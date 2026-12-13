@@ -10,7 +10,8 @@
 #    digest) takes the pre-upgrade backup and writes compose.yaml; then `config env`;
 # 2. the script sets `chain_bad` in `backup_proof` for each partition of `events` (the active partitions of
 #    system.parts) with its own SQL, so the next backup copies bases (docs/spec/deploy.md#backup);
-# 3. `backup run` starts in the running maintain container of v0.10, and the script waits until ClickHouse runs a
+# 3. `backup run` starts in the running maintain container of v0.10 (its image entrypoint, the binary, by the absolute
+#    name that the container gives), and the script waits until ClickHouse runs a
 #    BACKUP statement of it that copies a base (a `BACKUP TABLE` with no `base_backup` setting, system.processes); a
 #    backup that ends before it copies a base fails the check, because the row needs a base in progress;
 # 4. one `docker compose up -d`, while that base copy runs:
@@ -98,7 +99,13 @@ check "$(pg "$a" "SELECT count(*) FROM backup_proof WHERE tbl = 'events' AND cha
   "events partitions with chain_bad"
 
 # 3. A backup of the old maintain, copying a base.
-docker exec "$maintain" bigbrotr backup run > busy-backup.out 2>&1 &
+# The image has the static binary and CA certificates only (docs/spec/security.md, deploy.md#hardening): no shell and
+# no PATH lookup to rely on. The services run the image entrypoint, the binary, with their role as the command
+# (deploy.md#compose-yaml), so the backup runs that entrypoint as the container names it (docker exec finds it as the
+# start of the container did).
+ep=$(docker inspect -f '{{if .Config.Entrypoint}}{{index .Config.Entrypoint 0}}{{end}}' "$maintain")
+[ -n "$ep" ] || acc_fail "the maintain container of $PREV_TAG has no entrypoint: cannot run backup run in it"
+docker exec "$maintain" "$ep" backup run > busy-backup.out 2>&1 &
 busy=$!
 base=0; i=0
 while [ $i -lt 600 ] && kill -0 "$busy" 2> /dev/null; do

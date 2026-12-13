@@ -6,15 +6,29 @@
 #   partition of it (`backup verify <id> --all`, docs/spec/cli.md#backup);
 # - `restore --json` exits 0 and prints bigbrotr.restore/1 with `orphans_removed` (docs/spec/cli.md#backup);
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
-#   restored rows (count() of that partition, before any role starts), those of `events` less `orphans_removed` in
-#   total (each `events` partition at most its manifest rows); each PostgreSQL table of `postgres[]` other than `cursor`
-#   and `relay` equals its `rows`, `relay` holds at least its `rows`, and `cursor` is not compared (restore's reconcile
-#   rebuilds `cursor` from the sessions and copies missing relays, docs/spec/deploy.md#restore; v0.3 row 5);
+#   restored rows (count() of that partition, before any role starts); the ClickHouse identity copies `relays` and
+#   `hosts` hold at least their rows (reconcile copies missing rows both ways, docs/spec/deploy.md#restore step 6);
+#   those of `events` less `orphans_removed`; each PostgreSQL table of `postgres[]` other than `cursor` and `relay`
+#   equals its `rows`, `relay` holds at least its `rows`, and `cursor` is not compared (restore's reconcile rebuilds
+#   `cursor` from the sessions and copies missing relays; v0.3 row 5);
+# - the rows that the merges of the new install collapsed since the start of the restore are added back, from its
+#   system.part_log (MergeParts: read_rows less rows, per table and partition), so a merge of restored parts is not a
+#   loss (v0.3 row 5). The script stops the merges (SYSTEM STOP MERGES) before the restore and again after it
+#   (quiesce of lib.sh), before the counts; the first stop holds only for tables that exist then (measured on
+#   26.8.59.11, see v0.3-restore.sh), and restore creates them, so merges run while it restores. `events`: restore
+#   hides the orphans with a lightweight DELETE (docs/spec/data.md, "After a restore"), and a merge after it also drops
+#   the hidden rows, so read_rows less rows of such a merge counts orphans again. So the merges of `events` that ended
+#   before that DELETE started (its start from system.query_log) are added back; those after it are a bound: with
+#   got = the restored rows plus the rows added back, each partition holds at most its manifest rows, and
+#   want - removed - merged <= got <= want - removed over the table (want: the manifest rows, removed:
+#   `orphans_removed`, merged: what the merges after the DELETE collapsed); the script prints the bound;
 # - `doctor` exit 0 on the restored install;
 # - the record is the 7-day record: staging's oldest sighting (src 0) is from RUN_START of the 7-day run or before;
-# - collect fetches the gap: within 3,600 s of the start of the restored install, its record holds events whose
-#   created_at lies between the cut of the backup and that start, first seen after that start by a history method
-#   (req or neg, with or without auth), so a live arrival does not count.
+# - collect fetches the gap: the restored install's record holds sightings (src 0) of events whose created_at lies
+#   between the cut of the backup and the start of the install, by a history method (req or neg, with or without
+#   auth, so a live arrival does not count), whose first_seen (the earliest of their key) is after that start. The row
+#   gives no time; the script waits at most 86,400 s (24 h: a history window of the gap may wait behind the backlog of
+#   the 7-day record) and prints the time it took.
 # Staging (project bigbrotr-staging, its install folder from the label com.docker.compose.project.working_dir of its
 # collect container) must run the build of the commit under test (same_build), so the backup and the restore are of
 # that build. The empty host is the install folder $ACC_WORK/restore-v1.0, made by `install` of lib.sh from staging's
@@ -25,15 +39,15 @@
 # under the staging identity. Staging's record is never written; only its backup target gets the new backup. The drill
 # reads BACKUP.json from a file:// target. The id of the drill's backup goes to $RUN_LOG/restore-backup.id: row 8
 # restores that backup on the target disks (v1.0-disks.sh reads it).
-# Tools: docker compose, jq, cmp.
+# Tools: docker compose, jq, cmp, python3.
 set -eu
 ACC_NAME=v1.0-restore
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" jq cmp
+need "docker compose" jq cmp python3
 P=bigbrotr-staging
 RUN_LOG=/work/staging/run7d
-GAP_WAIT_S=3600
+GAP_WAIT_S=86400
 name=$ACC_NAME
 fail() { acc_fail "$@"; }
 
@@ -101,26 +115,66 @@ sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=$target|" .env
 ./bigbrotr config env > config-env.log 2>&1 || { tail -n 20 config-env.log >&2; fail "config env failed"; }
 docker compose up -d --wait clickhouse postgres > /dev/null 2>&1 || fail "the engines of the new install do not start"
 ./bigbrotr restore --list | grep -q -F "$id" || fail "restore --list does not name the backup $id"
+ch "$dir" "SYSTEM STOP MERGES" > /dev/null || fail "SYSTEM STOP MERGES on the new install failed"
+rs_ms=$(python3 -c 'import time; print(int(time.time() * 1000))')
 code=0; ./bigbrotr restore "$id" --confirm="$id" --json > restore.json 2> restore.err || code=$?
 [ "$code" = 0 ] || { tail -n 20 restore.err >&2; fail "restore $id --json exited $code, not 0"; }
 removed=$(jq -r 'select(.format == "bigbrotr.restore/1") | .orphans_removed // empty' restore.json)
 echo "$removed" | grep -qxE '[0-9]+' || fail "restore --json printed no bigbrotr.restore/1 with orphans_removed"
 echo "$name: restore of $id removed $removed events without a restored sighting"
 
-# The counts against the manifest, per table and partition, before any role starts.
+# The merges since the start of the restore, then the counts against the manifest, per table and partition, before
+# any role starts.
+quiesce "$dir"
+ch "$dir" "SYSTEM FLUSH LOGS" > /dev/null || fail "SYSTEM FLUSH LOGS on the new install failed"
+RS="fromUnixTimestamp64Milli(toInt64($rs_ms))"
+del=$(ch "$dir" "SELECT count(), toUnixTimestamp64Micro(min(query_start_time_microseconds)) FROM system.query_log
+                 WHERE query_kind = 'Delete' AND has(tables, 'bigbrotr.events') AND type IN ('QueryStart', 'QueryFinish')
+                   AND event_time_microseconds >= $RS FORMAT TSV") || fail "system.query_log of the new install cannot be read"
+read -r n_del cut_us <<EOF2
+$del
+EOF2
+if [ "${n_del:-0}" = 0 ]; then
+  [ "$removed" = 0 ] || fail "restore removed $removed orphans, but system.query_log holds no DELETE on bigbrotr.events since the restore started: the merges of events cannot be split at it"
+  cut_us=$((rs_ms * 1000 + 1000000000000000))   # no DELETE: every merge of events ended before one
+  echo "$name: no DELETE on events in the restore; every merge since its start is added back"
+else
+  echo "$name: the orphan DELETE on events started at $cut_us us; merges of events after it are a bound"
+fi
+# One line per table and partition: "<table> <partition id> <collapsed before the DELETE> <collapsed after it>".
+ch "$dir" "SELECT table, partition_id, toInt64(sumIf(read_rows, b)) - toInt64(sumIf(rows, b)),
+                  toInt64(sumIf(read_rows, NOT b)) - toInt64(sumIf(rows, NOT b))
+           FROM (SELECT table, partition_id, read_rows, rows, toUnixTimestamp64Micro(event_time_microseconds) < $cut_us AS b
+                 FROM system.part_log WHERE database = 'bigbrotr' AND event_type = 'MergeParts' AND event_time_microseconds >= $RS)
+           GROUP BY table, partition_id FORMAT TSV" > merged.txt || fail "system.part_log of the new install cannot be read"
+# merged T P COLUMN: the rows that merges collapsed in table T, partition P (every partition when P is empty); COLUMN
+# 3 before the DELETE, 4 after it.
+merged() { awk -F '\t' -v t="$1" -v p="$2" -v c="$3" '$1 == t && (p == "" || $2 == p) { n += $c } END { print n + 0 }' merged.txt; }
 jq -r '.tables[] | "\(.table) \(.partition) \(.rows)"' "$manifest" > manifest-rows.txt
-ev_want=0; ev_got=0
+ev_want=0; ev_got=0; ev_after=0
 while read -r t p want; do
   if [ -n "$p" ]; then where="WHERE _partition_id = '$p'"; else where=""; fi
   got=$(ch "$dir" "SELECT count() FROM bigbrotr.\`$t\` $where") || fail "count of $t partition $p failed"
   if [ "$t" = events ]; then
-    ev_want=$((ev_want + want)); ev_got=$((ev_got + got))
-    [ "$got" -le "$want" ] || fail "restored events partition $p has $got rows, more than the $want of BACKUP.json"
-  else
-    [ "$got" = "$want" ] || fail "restored $t partition '$p' has $got rows, BACKUP.json $want"
+    m=$(merged events "$p" 3); a=$(merged events "$p" 4)
+    [ "$m" = 0 ] && [ "$a" = 0 ] || echo "$name: merges collapsed $m rows of events partition '$p' before the DELETE and $a after it"
+    got=$((got + m))
+    ev_want=$((ev_want + want)); ev_got=$((ev_got + got)); ev_after=$((ev_after + a))
+    [ "$got" -le "$want" ] || fail "restored events partition $p has $got rows (merges added back), more than the $want of BACKUP.json"
+    continue
   fi
+  m=$(merged "$t" "$p" 3); m=$((m + $(merged "$t" "$p" 4)))
+  [ "$m" = 0 ] || echo "$name: merges collapsed $m rows of $t partition '$p' before the counts"
+  got=$((got + m))
+  case $t in
+    relays|hosts) [ "$got" -ge "$want" ] || fail "restored $t partition '$p' has $got rows (merges added back), fewer than the $want of BACKUP.json" ;;
+    *) [ "$got" = "$want" ] || fail "restored $t partition '$p' has $got rows (merges added back), BACKUP.json $want" ;;
+  esac
 done < manifest-rows.txt
-[ "$ev_got" = $((ev_want - removed)) ] || fail "restored events: $ev_got rows, BACKUP.json $ev_want less orphans_removed $removed"
+lo=$((ev_want - removed - ev_after)); hi=$((ev_want - removed))
+echo "$name: events: $lo <= $ev_got <= $hi (BACKUP.json $ev_want, orphans_removed $removed, collapsed by merges after the DELETE $ev_after)"
+{ [ "$ev_got" -ge "$lo" ] && [ "$ev_got" -le "$hi" ]; } \
+  || fail "restored events: $ev_got rows (merges before the DELETE added back), not within $lo..$hi: BACKUP.json $ev_want less orphans_removed $removed, less up to $ev_after rows of merges after the DELETE"
 jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
 while read -r t want; do
   [ "$t" != cursor ] || continue   # rebuilt by reconcile from the sessions (deploy.md#restore)
@@ -136,6 +190,7 @@ echo "$name: every table and partition of BACKUP.json restored ($(grep -c . mani
 # The restored install starts with no backup target, then doctor and the gap.
 mv bigbrotr.toml.restored bigbrotr.toml
 sed -i 's|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=|' .env
+ch "$dir" "SYSTEM START MERGES" > /dev/null || fail "SYSTEM START MERGES on the new install failed"
 ./bigbrotr config check > /dev/null || fail "config check of the restored bigbrotr.toml failed"
 ./bigbrotr config env > config-env.log 2>&1 || { tail -n 20 config-env.log >&2; fail "config env failed"; }
 up=$(date +%s)
@@ -146,10 +201,12 @@ code=0; ./bigbrotr doctor --json > doctor.json 2> doctor.err || code=$?
 echo "$name: doctor exit 0"
 gap=0; end=$((up + GAP_WAIT_S))
 while [ "$(date +%s)" -lt "$end" ]; do
-  gap=$(ch "$dir" "SELECT uniqExact(id) FROM bigbrotr.sightings WHERE src = 0 AND created_at >= $cut_s AND created_at < $up
-            AND method IN ('req', 'neg', 'req_auth', 'neg_auth') AND first_seen >= fromUnixTimestamp64Milli(toInt64($up * 1000))")
+  gap=$(ch "$dir" "SELECT uniqExact(id) FROM (SELECT created_at, id, relay, method, min(first_seen) AS fs FROM bigbrotr.sightings
+              WHERE src = 0 AND created_at >= $cut_s AND created_at < $up AND method IN ('req', 'neg', 'req_auth', 'neg_auth')
+              GROUP BY created_at, id, relay, method) WHERE fs >= fromUnixTimestamp64Milli(toInt64($up * 1000))") \
+    || fail "the sightings of the restored install cannot be read"
   [ "$gap" -gt 0 ] && break
   sleep 60
 done
 [ "$gap" -gt 0 ] || fail "in $GAP_WAIT_S s collect fetched no event of the gap ($cut to the start) by req or neg"
-echo "$name: collect fetched $gap events of the gap since the start"
+echo "$name: collect fetched $gap events of the gap, $(($(date +%s) - up)) s after the start (the script waits at most $GAP_WAIT_S s)"

@@ -13,6 +13,8 @@
 #                                             memory (memory.tsv: memory.current read from the host,
 #                                             /sys/fs/cgroup/system.slice/docker-<id>.scope/, as no_oom does; the image
 #                                             has no shell and no cat; the container id is looked up at each sample),
+#                                             the bytes received by its network namespace (rx.tsv: every interface but
+#                                             lo in /proc/<pid>/net/dev, read from the host),
 #                                             the free bytes of the file system of BIGBROTR_DATA/clickhouse from the
 #                                             host (disk.tsv, df), one status/1 sample (shares.tsv: the two ingest
 #                                             shares; status.tsv: free disk, history guard, history work left,
@@ -46,13 +48,14 @@
 #   the Close comment). Limit: alert_state keeps one row per alert, so a script cannot count firings; once credit.txt
 #   holds one text, a second HistoryCreditZero that starts and ends between two minute samples has no text of its own;
 # - refusal: relays with refusals in more than 10% of their connection attempts on a day at most 5% of the relays of
-#   the run, judged over all relays and reported per family, from the `checks` rows (as v1.0-run72h.sh);
+#   the run, judged over all relays and reported per family, from the `checks` rows (as v1.0-run72h.sh: an attempt
+#   is an `open` row that dialed, so not status `skip` or `unknown` and not reason `blocked-address`);
 # - credit settles within 5 min inside 25% (docs/spec/flow.md#credit-settles): in each window of 3,600 s from
 #   RUN_START, the credit of each 10 s governor tick after the first 300 s of the window lies within +-25% of the
-#   median of those ticks: the largest |tick - median| / median over the windows is at most 0.25. No tick is lost: the
+#   median of those ticks: the largest |tick - median| / median over the windows is at most 0.25. Coverage: the
 #   ticks seen (the governor `at` of the samples, one sample every 2 s) start within 60 s of RUN_START, end within 60 s
-#   of the end, and no two ticks seen are more than 15 s apart (the 10 s tick plus a margin); a hole of the sampler
-#   shorter than a tick loses nothing;
+#   of the end, and no two ticks seen are more than 60 s apart (a late tick or a short stop of the sampler is no
+#   failure of the row; the check prints the first 20 gaps over 15 s, holes over 60 s marked);
 # - free disk above the history guard: in every minute sample, disk.free_bytes of status/1 and the free bytes that the
 #   host gives for the file system of BIGBROTR_DATA/clickhouse (disk.tsv, df) are both above disk.history_stop_bytes;
 # - history at least 90% of `bandwidth` while work is left, else `roles.collect.bottleneck` names a stage
@@ -64,9 +67,12 @@
 #   inside it (each session's bytes spread evenly over its time from started to ended) / its length >= 0.9 x
 #   `[resources] bandwidth` of the staging bigbrotr.toml (default "5MB/s", docs/spec/config.md). A session still open
 #   has no bytes yet (its row is written at open), so the check first waits, at most 3,600 s, until every req or neg
-#   session that started before the end of the run has ended. A stretch that fails while a session still open overlaps
-#   it cannot be judged: the row fails and names the session (run the check again when it has ended), so a hung
-#   session never hides a stretch. The check prints the time with work left, the time judged and each failing stretch;
+#   session that started before the end of the run has ended. The session bytes are the product's own number, so the
+#   check compares them with the host: for every stretch, the bytes of the ended sessions that overlap it are at most
+#   the bytes the collect container received (rx.tsv) from the first start to the last end of those sessions, and so
+#   are the bytes of all of them over the run (rx bytes hold live traffic and TLS too, so they are an upper bound).
+#   A stretch that fails while a session still open overlaps it cannot be judged: the row fails and names the session
+#   (run the check again when it has ended), so a hung session never hides a stretch. The check prints the time with work left, the time judged and each failing stretch;
 # - reported: the shares of refused and inconsistent sessions and the broad-filter flags per family, `sessions` bytes
 #   per day (as v1.0-run72h.sh).
 # Row 3 (the census part, census.md#exit-tests):
@@ -88,11 +94,17 @@
 # - relay_state_log equals the state computed again from the `checks` and `rounds` rows by the rules of
 #   census.md#health-evidence, #refusals and #life-cycle (the judge below, no product code): after each round since
 #   RUN_START, the computed state, health and round outcome equal those of the newest log row; 0 rounds differ;
-# - new connections per UTC clock hour from the `open` rows of `checks` (both writers) at most 12 per relay and 60 per
-#   host; a row that made no connection is not counted: status `skip` (a paused host, census.md#pace) and reason
-#   `blocked-address` (the dial guard refused the address);
+# - new connections per UTC clock hour from `checks` (both writers) at most 12 per relay and 60 per host. What counts
+#   is what census.md#pace step 2 and collect.md#limits put in the connection budget, "every census connection and
+#   HTTP request", "new connections and NIP-11 GETs": per relay the rows of the checks that dial, `open`, `nip11`,
+#   `write`, `stored` (a second connection) and `retained` (a new connection, census.md#write-probe); per host those
+#   rows of its relays plus `ssl` (one TLS handshake to the host and port). `read` and `http` use the `open` socket,
+#   `dns`, `net`, `geo` and `live` open no connection to the relay. A row that made no connection is not counted:
+#   status `skip` (the check did not run: a paused host, census.md#pace) and reason `blocked-address` (the dial guard
+#   refused the address). A row stored as `unknown` is counted: the census keeps the dials of a round that failed the
+#   canary as `unknown` (census.md#canary), so leaving them out would count fewer connections than were made;
 # - connections that write no `checks` row: the growth of bb_net_connections_opened_total (collect and census) less
-#   the `open` rows since RUN_START that made a connection, printed and said so.
+#   the checks rows since RUN_START that dial, printed and said so.
 # Tools: docker compose, jq, python3, curl.
 set -eu
 ACC_NAME=v1.0-run7d
@@ -125,6 +137,13 @@ cid() { (cd "$DIR" && docker compose ps -q "$1" | head -n 1); }
 mem_now() {
   c=$(cid collect) && i=$(docker inspect -f '{{.Id}}' "$c" 2> /dev/null) \
     && cat "/sys/fs/cgroup/system.slice/docker-$i.scope/memory.current" 2> /dev/null || echo x
+}
+# rx_now: the bytes received by the network namespace of the collect container (every interface but lo), read from
+# the host in /proc/<pid>/net/dev; the container is looked up at each sample; x when it cannot be read.
+rx_now() {
+  c=$(cid collect) && p=$(docker inspect -f '{{.State.Pid}}' "$c" 2> /dev/null) && [ "${p:-0}" -gt 0 ] \
+    && awk 'NR > 2 { sub(/:/, " "); if ($1 != "lo") s += $2 } END { if (NR > 2) printf "%.0f\n", s; else exit 1 }' "/proc/$p/net/dev" 2> /dev/null \
+    || echo x
 }
 # ch_data: the ClickHouse data folder of the stack, BIGBROTR_DATA of its .env (relative to the install folder)/clickhouse.
 ch_data() {
@@ -166,7 +185,7 @@ elif t is not None: print(t)' "$TOML" "$1" || fail "cannot read $1 of $TOML"
 if [ "${1:-}" = start ]; then
   DIR=$(stack_dir) || exit 1
   mkdir -p "$RUN_LOG"
-  for f in memory.tsv disk.tsv shares.tsv status.tsv alerts.tsv credit.tsv credit.err credit.txt metrics.tsv oracle.out; do rm -f "${RUN_LOG:?}/$f"; done
+  for f in memory.tsv rx.tsv disk.tsv shares.tsv status.tsv alerts.tsv credit.tsv credit.err credit.txt metrics.tsv oracle.out; do rm -f "${RUN_LOG:?}/$f"; done
   c=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(cid collect)")
   echo "$c" | grep -qxE '[0-9a-f]{40}' || fail "the image of collect on $P has no label org.opencontainers.image.revision"
   echo "$c" > "$RUN_LOG/RUN_COMMIT"
@@ -187,6 +206,7 @@ if [ "${1:-}" = start ]; then
   while [ "$(date +%s)" -lt "$end" ]; do
     t=$(date +%s)
     echo "$t $(mem_now)" >> "$RUN_LOG/memory.tsv"
+    echo "$t $(rx_now)" >> "$RUN_LOG/rx.tsv"
     echo "$t $(df -B1 --output=avail "$data" 2> /dev/null | tail -n 1 | tr -d ' ' | grep -xE '[0-9]+' || echo x)" >> "$RUN_LOG/disk.tsv"
     st=$(status_json)
     echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.ingest.dedupe_hit_ratio // "null") \(.roles.collect.ingest.repeated_bodies_ratio // "null")"' \
@@ -216,7 +236,7 @@ fi
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: run the start mode when the run starts"
 start=$(cat "$RUN_LOG/RUN_START")
 DIR=$(stack_dir) || exit 1
-for f in RUN_COMMIT restarts memory.tsv disk.tsv shares.tsv status.tsv credit.tsv metrics.tsv; do
+for f in RUN_COMMIT restarts memory.tsv rx.tsv disk.tsv shares.tsv status.tsv credit.tsv metrics.tsv; do
   test -s "$RUN_LOG/$f" || fail "no $RUN_LOG/$f: the start mode did not run"
 done
 rc=$(cat "$RUN_LOG/RUN_COMMIT")
@@ -295,7 +315,7 @@ if [ -s "$RUN_LOG/alerts.tsv" ] || [ -n "$fired" ]; then
   done
 fi
 
-ch "$DIR" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
+ch "$DIR" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open' AND c.status NOT IN ('skip', 'unknown') AND c.reason != 'blocked-address'),
     countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'
              AND (coalesce(c.http_status, 0) IN (429, 403) OR (coalesce(c.http_status, 0) = 503 AND c.retry_after IS NOT NULL)))
             OR (c.type = 'read' AND c.status = 'fail' AND c.reason = 'rate-limited'))
@@ -312,13 +332,17 @@ for line in open(sys.argv[3]):
     f = line.split()
     if len(f) != 4 or not all(x.lstrip("-").isdigit() for x in f): continue
     ticks[int(f[1]) / 1000] = int(f[2])   # one value per governor tick, keyed by its time
-# No tick lost: the ticks seen cover the run, and no two of them are more than one tick (10 s) plus a margin apart.
+# Coverage: the ticks seen cover the run with no hole over 60 s (a late tick upsert or a short stop of the sampler is
+# not a lost row; the row asks that the credit settles, not that every tick is seen). Every hole over 15 s is printed.
 seen = sorted(t for t in ticks if t0 <= t <= t0 + run)
-holes = [(a, b) for a, b in zip(seen, seen[1:]) if b - a > 15]
-print("governor ticks seen: %d; gaps over 15 s: %d%s" % (len(seen), len(holes),
-      (", the first at +%d s (%d s)" % (holes[0][0] - t0, holes[0][1] - holes[0][0])) if holes else ""))
+gaps = [(a, b) for a, b in zip(seen, seen[1:]) if b - a > 15]
+holes = [(a, b) for a, b in gaps if b - a > 60]
+print("governor ticks seen: %d; gaps over 15 s: %d; holes over 60 s: %d" % (len(seen), len(gaps), len(holes)))
+for a, b in gaps[:20]:
+    print("  %s from +%d s, %d s without a tick seen" % ("hole" if b - a > 60 else "gap ", a - t0, b - a))
+if len(gaps) > 20: print("  ... %d more" % (len(gaps) - 20))
 if not seen or seen[0] > t0 + 60 or seen[-1] < t0 + run - 60 or holes:
-    print("a governor tick was not seen: the credit cannot be judged on every tick")
+    print("the ticks seen do not cover the run within 60 s: the credit cannot be judged")
     sys.exit(1)
 ticks = {int(t): c for t, c in ticks.items()}
 win = {}
@@ -365,8 +389,8 @@ ch "$DIR" "SELECT id, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(en
   FROM bigbrotr.sessions FINAL WHERE method IN ('req', 'neg') AND started < $END_RUN AND (status = 'open' OR ended >= $S)
   FORMAT TSV" > "$RUN_LOG/history-sessions.tsv" || fail "the history sessions cannot be read"
 echo "history against bandwidth $bw ($bps B/s), in every stretch with history work left and no stage named:"
-python3 - "$start" "$RUN_S" "$bps" "$RUN_LOG/status.tsv" "$RUN_LOG/history-sessions.tsv" <<'EOF' || fail "history under 90% of bandwidth while work was left and roles.collect.bottleneck named no stage, or the row cannot be judged"
-import sys
+python3 - "$start" "$RUN_S" "$bps" "$RUN_LOG/status.tsv" "$RUN_LOG/history-sessions.tsv" "$RUN_LOG/rx.tsv" <<'EOF' || fail "history under 90% of bandwidth while work was left and roles.collect.bottleneck named no stage, session bytes over the bytes the collect container received, or the row cannot be judged"
+import sys, bisect
 t0, run, bps = int(sys.argv[1]) // 1000, int(sys.argv[2]), int(sys.argv[3])
 samples, miss = [], 0
 for line in open(sys.argv[4]):
@@ -379,7 +403,7 @@ if miss:
     sys.exit(1)
 samples.sort()
 # The bytes per second of the run: each ended session's bytes spread evenly over [started, ended), cut to the run.
-rate, still_open = [0.0] * (run + 1), []
+rate, still_open, ended = [0.0] * (run + 1), [], []
 for line in open(sys.argv[5]):
     f = line.split()
     if len(f) != 5: continue
@@ -387,6 +411,7 @@ for line in open(sys.argv[5]):
     if f[4] == "1":
         still_open.append((a, sid)); continue
     if b <= a: a = b - 1
+    ended.append((a, b, n))
     per = n / (b - a)
     lo, hi = max(int(a) - t0, 0), min(int(b) - t0, run)
     if lo < hi: rate[lo] += per; rate[hi] -= per
@@ -412,10 +437,48 @@ if cur is not None: stretches.append(cur)
 left_s = 60 * sum(1 for _, left, _ in samples if left)
 named_s = 60 * sum(1 for _, left, named in samples if left and named)
 still_open.sort()
+# The check of the session bytes from the host: the bytes that the network namespace of the collect container received
+# (rx.tsv, each minute) are an upper bound of the history bytes (live traffic, the answers of the engines and TLS add to them). A
+# session's bytes arrived somewhere between its start and its end, so the sessions that overlap a stretch are compared
+# with what the container received from the first start to the last end of them. A counter that falls (a new
+# network namespace) starts again from its new value.
+rx, cum, prev = [], 0, None
+for line in open(sys.argv[6]):
+    f = line.split()
+    if len(f) != 2 or not f[0].isdigit() or not f[1].isdigit(): continue
+    v = int(f[1])
+    if prev is not None: cum += v if v < prev else v - prev
+    prev = v; rx.append((int(f[0]), cum))
+rx_t = [t for t, _ in rx]
+def rx_between(a, b):   # bytes received from the last sample at or before a to the first at or after b; None outside
+    i, j = bisect.bisect_right(rx_t, a) - 1, bisect.bisect_left(rx_t, b)
+    return None if i < 0 or j >= len(rx) else rx[j][1] - rx[i][1]
+ended.sort()
+e_start = [x[0] for x in ended]
+longest = max((b - a for a, b, _ in ended), default=0)
+inside = [x for x in ended if rx_between(x[0], x[1]) is not None]
+whole = sum(n for _, _, n in inside)
+got = rx_between(min(a for a, _, _ in inside), max(b for _, b, _ in inside)) if inside else 0
+print("  bytes received by the collect container (host, /proc/<pid>/net/dev): %d samples; the %d ended req and neg sessions inside them hold %.1f GB, the container received %.1f GB in their time"
+      % (len(rx), len(inside), whole / 1e9, (got or 0) / 1e9))
+rx_bad = 1 if whole > (got or 0) else 0
+if not rx:
+    print("  rx.tsv holds no sample: the session bytes cannot be checked from the host"); rx_bad = 1
 judged_s = bad = unjudged = 0
 for a, b in stretches:
     e = min(b + 60, t0 + run)
     n = max(e - a, 1)
+    lo = bisect.bisect_left(e_start, a - longest - 1)
+    hi = bisect.bisect_left(e_start, e)
+    near = [x for x in ended[lo:hi] if x[1] > a and rx_between(x[0], x[1]) is not None]
+    if near:
+        h0, h1 = min(x[0] for x in near), max(x[1] for x in near)
+        sb, rb = sum(x[2] for x in near), rx_between(h0, h1)
+        if sb > rb:
+            rx_bad += 1
+            if rx_bad <= 20:
+                print("  stretch from +%d s, %d s: its %d sessions hold %.1f MB, and the container received %.1f MB from +%d s to +%d s: the session bytes are not true"
+                      % (a - t0, n, len(near), sb / 1e6, rb / 1e6, h0 - t0, h1 - t0))
     r = bytes_in(a, e) / n
     if r >= 0.9 * bps:
         judged_s += n; continue
@@ -436,7 +499,9 @@ if still_open:
           len(still_open), still_open[0][1], still_open[0][0] - t0))
 if unjudged:
     print("  a stretch under 90% overlaps a session that is still open: the row cannot be judged; run the check again when it has ended")
-sys.exit(1 if bad or unjudged else 0)
+if rx_bad:
+    print("  the req and neg sessions hold more bytes than the collect container received (%d cases): the bytes of the row are not true" % rx_bad)
+sys.exit(1 if bad or unjudged or rx_bad else 0)
 EOF
 
 ch "$DIR" "SELECT r.url, count(), countIf(s.status = 'refused'), countIf(s.status = 'inconsistent')
@@ -741,19 +806,26 @@ print("relay_state_log against the state computed again from checks and rounds: 
 sys.exit(1 if total_bad or not total else 0)
 EOF
 
-# An open row with status skip (a paused host) or reason blocked-address (the dial guard) made no connection.
-CONN="type = 'open' AND status != 'skip' AND reason != 'blocked-address' AND at >= $S"
-ch "$DIR" "SELECT 'relay', max(n) FROM (SELECT relay, toStartOfHour(at, 'UTC') AS h, count() AS n FROM bigbrotr.checks
-    WHERE $CONN AND relay != 0 GROUP BY relay, h)
+# The connection budget (census.md#pace step 2, collect.md#limits): every new connection and HTTP request of both
+# writers, from the checks rows that dial: per relay `open`, `nip11`, `write`, `stored`, `retained`; per host the same
+# rows of its relays plus `ssl` (one TLS handshake to the host). A row that made no connection is left out: status
+# `skip` (the check did not run) and reason `blocked-address` (the dial guard refused the address). A row stored as
+# `unknown` stays in: a round that failed the canary keeps its dials as `unknown` (census.md#canary).
+DIAL="status != 'skip' AND reason != 'blocked-address' AND at >= $S"
+RDIAL="type IN ('open', 'nip11', 'write', 'stored', 'retained') AND relay != 0"
+ch "$DIR" "SELECT * FROM (SELECT 'relay', count() AS n, toString(relay), toString(toStartOfHour(at, 'UTC')) AS h FROM bigbrotr.checks
+    WHERE $RDIAL AND $DIAL GROUP BY relay, h ORDER BY n DESC LIMIT 1)
   UNION ALL
-  SELECT 'host', max(n) FROM (SELECT host, toStartOfHour(at, 'UTC') AS h, count() AS n FROM bigbrotr.checks
-    WHERE $CONN GROUP BY host, h) FORMAT TSV" > "$RUN_LOG/conns-hour.tsv" || fail "the open rows cannot be read"
+  SELECT * FROM (SELECT 'host', count() AS n, toString(host), toString(toStartOfHour(at, 'UTC')) AS h FROM bigbrotr.checks
+    WHERE (($RDIAL) OR type = 'ssl') AND $DIAL GROUP BY host, h ORDER BY n DESC LIMIT 1) FORMAT TSV" > "$RUN_LOG/conns-hour.tsv" \
+  || fail "the checks rows that dial cannot be read"
 per_relay=$(awk '$1 == "relay" { print $2 }' "$RUN_LOG/conns-hour.tsv"); per_host=$(awk '$1 == "host" { print $2 }' "$RUN_LOG/conns-hour.tsv")
-echo "new connections in the busiest UTC clock hour, from the open rows of checks that made one: ${per_relay:-0} for one relay, ${per_host:-0} for one host"
+awk -F '\t' '{ printf "new connections in the busiest UTC clock hour for one %s: %d (%s %s, hour %s)\n", $1, $2, $1, $3, $4 }' "$RUN_LOG/conns-hour.tsv"
+echo "  counted from the checks rows that dial (open, nip11, write, stored, retained; ssl for the host), both writers"
 check "${per_relay:-0}" "<=" 12 "new connections to one relay in one UTC clock hour"
 check "${per_host:-0}" "<=" 60 "new connections to one host in one UTC clock hour"
 
-opens=$(ch "$DIR" "SELECT count() FROM bigbrotr.checks WHERE $CONN")
+dials=$(ch "$DIR" "SELECT count() FROM bigbrotr.checks WHERE (($RDIAL) OR type = 'ssl') AND $DIAL")
 metric=$(awk '$3 != "x" { k = $2; if (k in v) { d = $3 - v[k]; s += (d >= 0 ? d : $3) } v[k] = $3 } END { printf "%.0f", s }' "$RUN_LOG/metrics.tsv")
-echo "connections with no checks row: $((metric - opens)), counted from the metric bb_net_connections_opened_total of collect and census ($metric) less the open rows of checks since RUN_START that made a connection ($opens); the CLI and the census HTTP requests write no checks row"
+echo "connections with no checks row: $((metric - dials)), counted from the metric bb_net_connections_opened_total of collect and census ($metric) less the checks rows since RUN_START that dial ($dials); the CLI writes no checks row (collect.md#limits), and its connections are not in this metric"
 echo "$ACC_NAME: rows 2 and 3 pass"

@@ -21,7 +21,7 @@
 #   row 8: the results that v1.0-disks.sh judges, by its rule: of the reports in /work/staging/disks of each kind
 #          (loadtest/1 "--rows 1-4", crash-drill/1 "--cycles 20"), the newest whose commit is an ancestor of the tag
 #          with no change in a build path since, its `commit`; and the "#commit" line of cold.tsv (event by id cold is
-#          a pass value of row 8).
+#          a pass value of row 8), of optimize.txt and of restore.txt (the OPTIMIZE FINAL and restore times of row 8).
 # Tools: cargo, git, jq.
 set -eu
 ACC_NAME=v1.0-freeze
@@ -122,9 +122,11 @@ for kind in "loadtest/1 --rows 1-4" "crash-drill/1 --cycles 20"; do
   [ -n "$c8" ] || fail "row 8: no $kind report in /work/staging/disks with the code of $ref (the report v1.0-disks.sh judges)"
   commits="$commits 8=$c8"
 done
-c=$(sed -n '1s/^#commit \([0-9a-f]*\)$/\1/p' /work/staging/disks/cold.tsv 2> /dev/null || true)
-same_code "$c" || fail "row 8: /work/staging/disks/cold.tsv has no #commit with the code of $ref (v1.0-disks.sh judges it)"
-commits="$commits 8=$c"
+for f in cold.tsv optimize.txt restore.txt; do
+  c=$(sed -n '1s/^#commit \([0-9a-f]*\)$/\1/p' "/work/staging/disks/$f" 2> /dev/null || true)
+  same_code "$c" || fail "row 8: /work/staging/disks/$f has no #commit with the code of $ref (v1.0-disks.sh judges it)"
+  commits="$commits 8=$c"
+done
 for rc in $commits; do
   row=${rc%%=*}; c=${rc#*=}
   git cat-file -e "$c^{commit}" 2> /dev/null || fail "row $row: '$c' is not a commit of this repository"

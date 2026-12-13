@@ -16,16 +16,21 @@
 #   17375, 30024, 31234), app (30078, 1000, 334), social (0, 1, 3, 5, 6, 7, 9735, 10002), other (every other kind);
 #   the events of the run are the rows of `events` whose insert day `ins` is a whole UTC day inside the run (the
 #   partial first and last days are left out); each group's rows are
-#   copied into a scratch table with the DDL of `events` (database bb_estimate, dropped at the end; no product table
-#   changes), merged with OPTIMIZE FINAL; its bytes per event = sum(bytes_on_disk) of its active parts / its rows; its
-#   share = its rows / the rows of the run;
+#   copied into a scratch table with the DDL of `events` (SHOW CREATE TABLE bigbrotr.events), merged with OPTIMIZE
+#   FINAL; its bytes per event = sum(bytes_on_disk) of its active parts / its rows; its share = its rows / the rows
+#   of the run;
 # - total: sum(bytes_on_disk) of the active parts of every table of the database bigbrotr / the distinct events.
-# Tools: docker compose, jq, gh, git, python3.
+# The script only reads staging: SELECT and SHOW, no CREATE, INSERT or OPTIMIZE there, so no check of a run
+# (no_insert_rejected reads system.query_log of staging) sees a query of its own. The scratch table lives in a scratch
+# ClickHouse of its own: a container of the image that staging's clickhouse runs (the same engine, so the same bytes
+# for the same DDL), with no network (--network none) and no port, removed at the end with its data. The rows go from a
+# SELECT on staging to an INSERT in the scratch server through a pipe in the Native format.
+# Tools: docker, docker compose, jq, gh, git, python3.
 set -eu
 ACC_NAME=v1.0-estimate
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" jq gh git python3
+need docker "docker compose" jq gh git python3
 P=bigbrotr-staging
 RUN_LOG=/work/staging/run7d
 
@@ -40,7 +45,8 @@ candidate ""
 image=$IMAGE
 
 dir=$(mktemp -d)
-cleanup() { ch "$DIR" "DROP DATABASE IF EXISTS bb_estimate" > /dev/null 2>&1 || true; rm -rf "$dir"; }
+scratch="acc-estimate-$$"
+cleanup() { docker rm -f -v "$scratch" > /dev/null 2>&1 || true; rm -rf "$dir"; }
 trap cleanup EXIT
 docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work "$image" init --yes --json \
   > "$dir/init.json" 2> "$dir/init.err" || { tail -n 5 "$dir/init.err" >&2; acc_fail "init --yes --json failed"; }
@@ -61,15 +67,31 @@ sys.exit(0 if a == b else 1)' "$DIR/bigbrotr.toml" "$dir/bigbrotr.toml" \
 d0=$((start / 86400000 + 1)); d1=$(((start + 7 * 86400000) / 86400000))  # whole days: d0 <= ins < d1
 run_rows=$(ch "$DIR" "SELECT count() FROM bigbrotr.events FINAL WHERE ins >= $d0 AND ins < $d1")
 [ "$run_rows" -gt 0 ] || acc_fail "no event with an insert day in the 7 days of the run"
-ch "$DIR" "DROP DATABASE IF EXISTS bb_estimate SYNC"
-ch "$DIR" "CREATE DATABASE bb_estimate"
+# The scratch server: the ClickHouse image of staging, its own container and data, no network.
+ch_image=$(docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$P" ps -q clickhouse | head -n 1)" 2> /dev/null) \
+  || acc_fail "no clickhouse service on the staging stack"
+docker run -d --name "$scratch" --network none --ulimit nofile=262144:262144 "$ch_image" > /dev/null || acc_fail "the scratch ClickHouse ($ch_image) does not start"
+sch() { docker exec "$scratch" clickhouse-client --query "$1" < /dev/null; }       # a statement in the scratch server
+sin() { docker exec -i "$scratch" clickhouse-client --query "$1"; }               # an INSERT that reads stdin
+i=0
+until sch "SELECT 1" > /dev/null 2>&1; do i=$((i + 1)); [ $i -le 60 ] || acc_fail "the scratch ClickHouse does not answer after 60 s"; sleep 1; done
+# The DDL of events on staging, in the scratch database bb_estimate; a storage policy of staging is not in the scratch
+# server, and it changes where the parts are, not their bytes.
+ch "$DIR" "SHOW CREATE TABLE bigbrotr.events FORMAT TSVRaw" > "$dir/events.sql" || acc_fail "SHOW CREATE TABLE bigbrotr.events failed"
+sed -i -e '1s/^CREATE TABLE bigbrotr\.events\b/CREATE TABLE bb_estimate.g/' -e "s/storage_policy = '[^']*', *//" \
+  -e "s/, *storage_policy = '[^']*'//" -e "s/SETTINGS *storage_policy = '[^']*'//" "$dir/events.sql"
+grep -q '^CREATE TABLE bb_estimate.g' "$dir/events.sql" || acc_fail "SHOW CREATE TABLE bigbrotr.events gave no CREATE TABLE bigbrotr.events"
+sch "CREATE DATABASE bb_estimate" || acc_fail "CREATE DATABASE in the scratch ClickHouse failed"
 group() {  # group NAME KINDS-CONDITION: prints "NAME rows bytes"
-  ch "$DIR" "CREATE TABLE bb_estimate.g AS bigbrotr.events"
-  ch "$DIR" "INSERT INTO bb_estimate.g SELECT * FROM bigbrotr.events FINAL WHERE ins >= $d0 AND ins < $d1 AND ($2)"
-  ch "$DIR" "OPTIMIZE TABLE bb_estimate.g FINAL"
-  echo "$1 $(ch "$DIR" "SELECT sum(rows), sum(bytes_on_disk) FROM system.parts
+  sch "$(cat "$dir/events.sql")" || acc_fail "the DDL of events does not run in the scratch ClickHouse"
+  rm -f "$dir/select.failed"
+  { ch "$DIR" "SELECT * FROM bigbrotr.events FINAL WHERE ins >= $d0 AND ins < $d1 AND ($2) FORMAT Native" || : > "$dir/select.failed"; } \
+    | sin "INSERT INTO bb_estimate.g FORMAT Native" || acc_fail "the copy of the $1 events into the scratch ClickHouse failed"
+  [ ! -e "$dir/select.failed" ] || acc_fail "the SELECT of the $1 events on staging failed"
+  sch "OPTIMIZE TABLE bb_estimate.g FINAL" || acc_fail "OPTIMIZE FINAL in the scratch ClickHouse failed"
+  echo "$1 $(sch "SELECT sum(rows), sum(bytes_on_disk) FROM system.parts
     WHERE database = 'bb_estimate' AND table = 'g' AND active FORMAT TSV")"
-  ch "$DIR" "DROP TABLE bb_estimate.g SYNC"
+  sch "DROP TABLE bb_estimate.g SYNC"
 }
 enc="kind IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234)"
 app="kind IN (30078, 1000, 334)"

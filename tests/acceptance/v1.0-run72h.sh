@@ -41,7 +41,11 @@
 #   no text of its own;
 # - refusal: relays with refusals in more than 10% of their connection attempts on a day are at most 5% of the relays
 #   of the run, judged over all relays and reported per software family (oracle.py refusal), from the `checks` rows
-#   since RUN_START (collect and census): attempts = `open` rows; refusals = the refused class of census.md#refused;
+#   since RUN_START (collect and census): attempts = the `open` rows that dialed the relay; refusals = the refused
+#   class of census.md#refused. An `open` row made no attempt when census.md#check-result says no dial happened:
+#   status `skip` (the check did not run: a paused host, census.md#pace step 4), reason `blocked-address` (the dial
+#   guard refused the address) and status `unknown` (a fault on this installation's side, reason `monitor`; it is
+#   never relay evidence). Leaving these out only makes the share larger (a refused answer is a `fail` row);
 # - reported: the shares of refused and inconsistent sessions and the broad-filter flags per family, and the
 #   `sessions` bytes per day (the study "Sessions bytes per day": the bytes on disk of `sessions` times the share of
 #   its rows started since RUN_START, over the days since RUN_START).
@@ -211,8 +215,9 @@ elif [ "$fired" != 0 ]; then
   fail "HistoryCreditZero fired since RUN_START (alert_state), but no sample took its status --why credit text"
 fi
 
-# One line per relay and day: "0 <url> <day> <connection attempts> <refusals>" (the refused class, census.md#refused).
-ch "$DIR" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
+# One line per relay and day: "0 <url> <day> <connection attempts> <refusals>" (the refused class, census.md#refused);
+# an attempt is an `open` row that dialed: not skip, not unknown, not blocked-address (census.md#check-result).
+ch "$DIR" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open' AND c.status NOT IN ('skip', 'unknown') AND c.reason != 'blocked-address'),
     countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'
              AND (coalesce(c.http_status, 0) IN (429, 403) OR (coalesce(c.http_status, 0) = 503 AND c.retry_after IS NOT NULL)))
             OR (c.type = 'read' AND c.status = 'fail' AND c.reason = 'rate-limited'))
