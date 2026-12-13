@@ -1,16 +1,19 @@
-//! The hostile relay modes that act on the socket or on single messages (docs/spec/code.md#replay): what each
-//! one sends, built from `core` types and test keys. `lib.rs` applies them to the relay that plays the mode.
+//! The hostile relay modes (docs/spec/code.md#replay): what each one holds, sends and shows to a connection,
+//! built from `core` types and test keys. `lib.rs` applies them to the relay that plays the mode.
 
 use std::time::Duration;
 
-use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_core::verify::admit;
+use bigbrotr_core::{
+    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
+};
 use secp256k1::Keypair;
 use serde_json::Value;
 use tokio_tungstenite::tungstenite::handshake::server::ErrorResponse;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 
-use crate::fixtures::{self, SYNTHETIC_BASE};
-use crate::wire;
+use crate::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
+use crate::wire::{self, Filter};
 
 /// The start value of `max_event_size` (docs/spec/config.md#event-size): the `too_large` case of `Malformed` is
 /// one byte over it.
@@ -49,6 +52,39 @@ pub enum Hostile {
     /// (`Counters::skipped`), like strfry for a client that does not read.
     DropWhenUnread {
         buffer: usize,
+    },
+    /// Also holds `events` signed events of one `created_at`, `SYNTHETIC_BASE - 1`, of the kinds of
+    /// `fixtures::SYNTHETIC_KINDS` in turn.
+    SameSecond {
+        events: usize,
+    },
+    /// Also has `ids` kind 1 events of the test keys in its NIP-77 set, `ADVERTISED_PER_S` a second before
+    /// `SYNTHETIC_BASE`. With `serve` they are signed at spawn and served like the corpus; without, their ids are
+    /// made up, they are unsigned, and no `REQ` gets them.
+    Advertise {
+        ids: usize,
+        serve: bool,
+    },
+    /// Has the corpus, the ids every normal relay holds, in its NIP-77 set, and serves none of them.
+    AdvertisePopular,
+    /// Leaves the events of `hidden` out of its NIP-77 set, and with `broad_req` out of the answers of a filter
+    /// without `ids` too; a filter with `ids` gets them.
+    HideFromSet {
+        broad_req: bool,
+    },
+    /// A filter without `ids` matches nothing, in `REQ`, `COUNT` and the NIP-77 set: `REQ` gets an immediate
+    /// `EOSE`. A filter with `ids` is served.
+    EmptyAnswer,
+    /// Sends an `AUTH` challenge on each connection. The restricted kinds (docs/spec/collect.md#restricted) go only
+    /// to a connection authenticated as a party of the event: kind 4 its author or a `p`-tagged key, kind 1059 a
+    /// `p`-tagged key, kinds 78 and 30078 its author.
+    AuthorOnly,
+    /// Ignores the `until` of a `REQ` filter, for the stored answer and the live events.
+    IgnoreUntil,
+    /// A filter without `ids` gets no event older than `days` days before the newest event held at spawn; a filter
+    /// with `ids` gets every event.
+    DepthLimit {
+        days: u32,
     },
 }
 
@@ -96,8 +132,185 @@ pub(crate) fn upgrade_refusal(
     Some(answer)
 }
 
+/// The made-up ids of `Advertise` without `serve` share each second with this many others.
+const ADVERTISED_PER_S: usize = 1_000;
+
+/// The `created_at` of `SameSecond`.
+const SAME_SECOND: u64 = SYNTHETIC_BASE - 1;
+
+/// What a relay holds at spawn.
+pub(crate) struct Holding {
+    /// Served, sorted newest first, one copy per id.
+    pub(crate) stored: Vec<Event>,
+    /// In the NIP-77 set beside `stored` and never served; an event of it may be unsigned or made up.
+    pub(crate) announced: Vec<Event>,
+    /// `DepthLimit`: the oldest `created_at` a filter without `ids` gets.
+    pub(crate) depth_from: u64,
+}
+
+/// What the relay playing `mode` holds, given the sorted corpus.
+pub(crate) fn hold(mode: Option<&Hostile>, corpus: &[Event]) -> Holding {
+    let mut stored = corpus.to_vec();
+    let mut announced = Vec::new();
+    let mut depth_from = 0;
+    match mode {
+        Some(Hostile::Flood { months, .. }) => stored.extend(flood_history(*months)),
+        Some(Hostile::SameSecond { events }) => stored.extend(same_second(*events)),
+        Some(Hostile::Advertise { ids, serve: true }) => stored.extend(advertised(*ids, true)),
+        Some(Hostile::Advertise { ids, serve: false }) => announced = advertised(*ids, false),
+        Some(Hostile::AdvertisePopular) => announced = std::mem::take(&mut stored),
+        Some(Hostile::DepthLimit { days }) => {
+            let newest = corpus.iter().map(|e| e.created_at).max().unwrap_or(0);
+            depth_from = newest.saturating_sub(u64::from(*days) * 86_400);
+        }
+        _ => {}
+    }
+    stored.sort_by_key(crate::newest_first);
+    stored.dedup_by_key(|e| e.id);
+    Holding {
+        stored,
+        announced,
+        depth_from,
+    }
+}
+
+/// The events of `SameSecond`.
+fn same_second(events: usize) -> Vec<Event> {
+    let keys = fixtures::keys();
+    (0..events)
+        .map(|n| {
+            let kind = Kind(SYNTHETIC_KINDS[n % SYNTHETIC_KINDS.len()]);
+            let content = format!("same second {n}");
+            fixtures::signed(
+                &keys[n % keys.len()],
+                SAME_SECOND,
+                kind,
+                Vec::new(),
+                content,
+            )
+        })
+        .collect()
+}
+
+/// The `ids` entries of `Advertise`, newest first from `SYNTHETIC_BASE - 1`. A made-up one is kind 1 of a test key
+/// with a random id and no signature: a million real ones would take minutes to sign.
+fn advertised(ids: usize, signed: bool) -> Vec<Event> {
+    let keys = fixtures::keys();
+    let pubkeys: Vec<PubKey> = keys
+        .iter()
+        .map(|k| PubKey(k.x_only_public_key().0.to_byte_array()))
+        .collect();
+    let mut seed = 0xad5e_u64;
+    (0..ids)
+        .map(|n| {
+            let at = SYNTHETIC_BASE - 1 - u64::try_from(n / ADVERTISED_PER_S).unwrap_or(0);
+            if signed {
+                let content = format!("advertised {n}");
+                return fixtures::signed(&keys[n % keys.len()], at, Kind(1), Vec::new(), content);
+            }
+            let mut id = [0u8; 32];
+            for chunk in id.chunks_mut(8) {
+                chunk.copy_from_slice(&fixtures::splitmix64(&mut seed).to_be_bytes());
+            }
+            Event {
+                id: EventId(id),
+                pubkey: pubkeys[n % pubkeys.len()],
+                created_at: at,
+                kind: Kind(1),
+                tags: Vec::new(),
+                content: String::new(),
+                sig: [0; 64],
+            }
+        })
+        .collect()
+}
+
+/// The events `HideFromSet` hides: those whose id starts with an even byte, about half.
+fn hidden(e: &Event) -> bool {
+    e.id.0[0].is_multiple_of(2)
+}
+
+/// How a filter reaches an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// A `REQ` (its stored answer and its live events) or a `COUNT`.
+    Req,
+    /// The NIP-77 set of a `NEG-OPEN`.
+    Set,
+}
+
+/// What one connection of a relay may get.
+pub(crate) struct View<'a> {
+    pub(crate) mode: Option<&'a Hostile>,
+    pub(crate) depth_from: u64,
+    /// The keys the connection authenticated by NIP-42.
+    pub(crate) authed: &'a [PubKey],
+}
+
+impl View<'_> {
+    /// Whether a held event reaches the connection by the filter.
+    pub(crate) fn shows(&self, f: &Filter, e: &Event, access: Access) -> bool {
+        let by_ids = f.ids.is_some();
+        f.matches(e)
+            && match self.mode {
+                Some(Hostile::HideFromSet { broad_req }) => match access {
+                    Access::Set => !hidden(e),
+                    Access::Req => by_ids || !broad_req || !hidden(e),
+                },
+                Some(Hostile::EmptyAnswer) => by_ids,
+                Some(Hostile::AuthorOnly) => !e.kind.is_restricted() || self.party(e),
+                Some(Hostile::DepthLimit { .. }) => by_ids || e.created_at >= self.depth_from,
+                _ => true,
+            }
+    }
+
+    /// Whether an authenticated key is a party of a restricted event (docs/spec/collect.md#restricted).
+    fn party(&self, e: &Event) -> bool {
+        let author = self.authed.contains(&e.pubkey);
+        let tagged = || {
+            e.tags.iter().any(|t| {
+                t.first().is_some_and(|n| n == "p")
+                    && t.get(1)
+                        .is_some_and(|k| self.authed.iter().any(|a| wire::hex(&a.0) == *k))
+            })
+        };
+        match e.kind.0 {
+            4 => author || tagged(),
+            1059 => tagged(),
+            _ => author,
+        }
+    }
+}
+
+/// The key of a NIP-42 `AUTH` event for the connection's challenge: the event passes `core`'s admission (id and
+/// signature), is kind 22242 and carries the challenge. The `relay` tag is not compared: the challenge is new on each
+/// connection, so it already ties the event to this one, and clients write the URL in more than one form.
+pub(crate) fn authenticate(raw: &[u8], challenge: &str) -> Result<PubKey, &'static str> {
+    let r = Received {
+        relay: RelayId(0),
+        session: SessionId(0),
+        method: Method::Req,
+        raw: raw.to_vec().into(),
+        recv_ms: 0,
+    };
+    let max = u32::try_from(MAX_EVENT_SIZE).unwrap_or(u32::MAX);
+    let admitted = admit(&r, &KindPolicy::all(Level::Full), max, |_| None)
+        .map_err(|_| "invalid: the AUTH event does not verify")?;
+    let e = admitted.event();
+    if e.kind != Kind(22242) {
+        return Err("invalid: the AUTH event is not kind 22242");
+    }
+    let tag = |t: &Vec<String>| {
+        t.first().is_some_and(|n| n == "challenge") && t.get(1).is_some_and(|c| c == challenge)
+    };
+    if !e.tags.iter().any(tag) {
+        return Err("invalid: the AUTH event does not carry the challenge");
+    }
+    Ok(e.pubkey)
+}
+
 /// The history of `Flood`: one event a day for `months` × 30 days before `SYNTHETIC_BASE`, newest first.
-pub(crate) fn flood_history(months: u32) -> Vec<Event> {
+fn flood_history(months: u32) -> Vec<Event> {
     let keys = fixtures::keys();
     (1..=u64::from(months) * 30)
         .map(|day| {

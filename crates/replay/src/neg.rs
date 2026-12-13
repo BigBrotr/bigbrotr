@@ -5,21 +5,17 @@ use bigbrotr_core::{Event, EventId};
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 
 use crate::Nip77;
-use crate::wire::Filter;
 
 /// The relay side of one open reconciliation.
 pub(crate) struct Session(Negentropy<'static, NegentropyStorageVector>);
 
 impl Session {
-    /// The set of the relay is its stored events that match the filter; `limit` does not cut it. Above `max_sync`
-    /// events the answer is the strfry refusal. An event at `created_at` 2^64 - 1 is left out: negentropy reads
-    /// that time as the open upper bound, so it cannot be a member (docs/spec/collect.md#req-walk, rule 10).
-    pub(crate) fn open(stored: &[Event], filter: &Filter, limits: Nip77) -> Result<Self, String> {
-        let members = || {
-            stored
-                .iter()
-                .filter(|e| e.created_at != u64::MAX && filter.matches(e))
-        };
+    /// The set is `members`, the events of the relay that the filter reaches; `limit` does not cut it. Above
+    /// `max_sync` events the answer is the strfry refusal. An event at `created_at` 2^64 - 1 is left out:
+    /// negentropy reads that time as the open upper bound, so it cannot be a member
+    /// (docs/spec/collect.md#req-walk, rule 10).
+    pub(crate) fn open(members: &[&Event], limits: Nip77) -> Result<Self, String> {
+        let members = || members.iter().filter(|e| e.created_at != u64::MAX);
         if members().count() > limits.max_sync {
             return Err("blocked: too many query results".to_owned());
         }
