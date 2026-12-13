@@ -18,7 +18,7 @@ Commands named here are specified in [cli.md](cli.md); the `init` session itself
 - A key controls one or two mechanisms. No key changes the meaning of a row that is already written.
 - A constant becomes a key only when two real installations need different values. The constants are listed in [Constants](#constants).
 
-Why: a file can be versioned, reviewed and copied; the original Rust plan had 983 lines of TOML and a resolver of 1,379 lines (measured) for one deployment.
+Why: a file can be versioned, reviewed and copied, and a short file needs no resolver.
 
 Release: v0.1 (the file and `config check`); v0.7 (the format is settled); v1.0 (the format is frozen: from v1.0 no key is removed or renamed without an error that names the new form, and each release tests that the `bigbrotr.toml` of the release before it passes `config check` with no error).
 

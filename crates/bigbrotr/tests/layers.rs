@@ -2,7 +2,7 @@
 //! Rules 1, 2, 4, 6: every crate has a row in ALLOWED and every edge between workspace crates is in it.
 //! Rule 3: `core` has no I/O or async dependency and its source names no I/O or async item.
 //! Rule 5: only the writer of `store` holds an INSERT into `events` or `sightings`.
-//! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md, R-06).
+//! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md).
 //! Dependency policy (docs/spec/code.md#dependencies): every version requirement is exact, `=x.y.z`.
 //! Source of truth: the tables below (lock `plan`), not the manifests and sources they check.
 

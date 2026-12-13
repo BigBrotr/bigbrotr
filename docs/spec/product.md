@@ -56,7 +56,7 @@ Twelve rules. When two proposals conflict, the principle decides.
 |---|---|---|---|
 | P1 | The product is the repository | The crawler of the test corpus had no known outside installer: it needed 32 GB and PostgreSQL tuned by hand. | One `compose.yaml`, `bigbrotr init`, `docker compose up -d`. A release that does not install from its documentation is not released. |
 | P2 | One architecture at every size | A second small variant (LilBrotr) meant a second schema and two paths to keep alive. | Laptop and server use the same binary, engines and schema. Values in the file change, never the program. |
-| P3 | Few choices, good defaults | The original Rust plan had 983 lines of TOML and a resolver of 1,379 lines. | `init` asks four questions: which relays, what to store, how far back, how much memory. Every other key has one default, the value the project runs itself, with its reason next to it ([config.md#defaults](config.md#defaults)). Engines, schema, formats and protocols are the same for everyone; every other number is a written constant. |
+| P3 | Few choices, good defaults | Every key is a state that nobody tested, and a long file needs a resolver that hides what runs. | `init` asks four questions: which relays, what to store, how far back, how much memory. Every other key has one default, the value the project runs itself, with its reason next to it ([config.md#defaults](config.md#defaults)). Engines, schema, formats and protocols are the same for everyone; every other number is a written constant. |
 | P4 | Every resource has a ceiling | Without a memory limit, a leak in the crawler of the test corpus reached 54 GB. | Byte permits, memory shares per role, disk thresholds. Near a ceiling history slows first, then live; never a crash from exhaustion ([flow.md](flow.md)). |
 | P5 | No silent loss | Data lost without a trace makes every statistic that counts it false. | Every row has a content key: a crash or a replay repeats work, never a wrong row. A gap becomes a session with its outcome. |
 | P6 | Unknown is not zero | "Relay R does not have E" and "R was not asked" look the same unless the asking is recorded. | Sessions are the only proof of coverage. Every answer separates seen, not seen in a covered window, and unknown. |
@@ -64,7 +64,7 @@ Twelve rules. When two proposals conflict, the principle decides.
 | P8 | Every byte downloaded once | The crawler of the test corpus downloaded 3.4 events per event kept; for the full history that is 416 TB (estimate). | Ids first (NIP-77), then only the missing bodies. Signed, received and inserted times stay separate. |
 | P9 | One engine, one job | The crawler of the test corpus kept data and indexes in one PostgreSQL, with 9 index inserts per row and one writer. | ClickHouse is the store of record and the read engine; PostgreSQL holds coordination (megabytes); Parquet is only an export format. No RocksDB, no DuckLake. |
 | P10 | Numbers only if measured, with their status | The README, blog and tools of the crawler of the test corpus gave three different relay counts. | Documentation and output write "estimate" next to an estimate (`config check`, `init`); `init` reads the network rate from the header of the seed list, never from a constant. |
-| P11 | Command line first | The original Rust plan wrote 3,912 lines of interface before it connected to the first relay. | Every operator flow exists as a command with `--json` before a web page shows it. The HTTP API and the web pages arrive at v0.6, on the same query core as the CLI reads of v0.4 ([web.md](web.md)). |
+| P11 | Command line first | A command can be tested, put in a script and read in a log; a page shows only what a command already does. | Every operator flow exists as a command with `--json` before a web page shows it. The HTTP API and the web pages arrive at v0.6, on the same query core as the CLI reads of v0.4 ([web.md](web.md)). |
 | P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It signs NIP-66 only with the identity key (or the user's `key_file`) and an explicit setting ([nip66.md#enable](nip66.md#enable)), and NIP-85 (v0.10) only with a service key derived from a secret made on request, and an explicit setting ([nip85.md#enable](nip85.md#enable)). Signed events are pushed only to relays the operator lists, and served only by the installation's own relay interface ([What leaves and what is served](#outbound)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
 
 Release: v0.1
@@ -103,30 +103,7 @@ flowchart LR
 
 A role can run alone. Monitor only (from v0.5): `init --store nothing` writes a file in which every kind is `skip`; `config env` then writes `scale: 0` for the `collect` service ([deploy.md#services](deploy.md#services)), so the plain `docker compose up -d` starts no collector, and census measures the relays that `[collect] relays` names, with `"discovered"` the whole registry ([config.md#questions](config.md#questions)). Serve only: `serve` without `collect` serves a restored or imported archive. One `collect`, one `census` and one `maintain` run per database ([deploy.md#more-than-one-host](deploy.md#more-than-one-host)).
 
-Where the 15 services of the original Rust plan went:
-
-| Service of the original Rust plan | Where it lives | From |
-|---|---|---|
-| seeder | census registry: the seed list `config/seeds.txt` | v0.3 |
-| discoverer | census discovery (record, seeds, operator, optional directories) | v0.5 |
-| validator | census candidate validation and the alias test | v0.3 (validation steps 1 to 3), v0.5 (alias test) |
-| monitor | census checks per relay and per host | v0.3 (`open` + `read`), v0.5 (every check) |
-| nip66-publisher | census: NIP-66 signed with the identity key, kept as own events in PostgreSQL, pushed to the listed relays; served by the relay interface from v0.9 | v0.5 |
-| nip85-publisher | maintain: the assertions of each ranking run, signed only on change by a service key derived from `nip85_key` (never the identity key), kept as own events; census pushes them, serve serves them | v0.10 |
-| synchronizer | collect: live, paged REQ, NIP-77, revisits, audit, `refetch` | v0.1 to v0.5 |
-| ingest owner | collect write chain: at-least-once, 2 s epochs, content keys | v0.1 |
-| indexer | no separate role: the chain writes ClickHouse; maintain rebuilds `id_index` and `tags` | v0.2 |
-| importer | the command `bigbrotr import` (export folders, JSONL) | v0.4 |
-| exporter | the command `bigbrotr export` | v0.4 |
-| deriver | maintain: the statistics job per insert day; the query core reads current state | v0.4 (first set), v0.5 (second set), v0.8 |
-| ranker | maintain job, and the estimate from one key in serve | v0.10 |
-| api, dashboard | serve: `/v1` and the web interface | v0.6 |
-| archive-relay, search | serve | v0.9 |
-| mcp | a later row; until then the documentation shows the official ClickHouse MCP server with the reader user | later |
-| dvm | a later row (trigger below) | later |
-| contextvm | not in the product | — |
-
-The archive publisher of the original Rust plan (RocksDB, DuckLake) is gone: ClickHouse is the store of record. Pensieve archives are not an import format; JSONL of signed events is ([cli.md#import](cli.md#import)). Emergency locks become "stop the role", `[census.publish] enabled = false`, or `relay block`.
+ClickHouse is the store of record. Pensieve archives are not an import format; JSONL of signed events is ([cli.md#import](cli.md#import)). There is no emergency lock: to stop something, stop the role, set `[census.publish] enabled = false`, or use `relay block`.
 
 Release: per row
 
