@@ -749,12 +749,14 @@ let net = replay::Server::spawn(replay::Config {
                    Hostile::BadSigs { per_s: 10_000 }, Hostile::ForgedCopy, Hostile::Slow { bytes_per_s: 1 },
                    Hostile::SameSecond { events: 600 }, Hostile::Advertise { ids: 1_000_000, serve: false },
                    Hostile::Malformed, Hostile::NoPong,
-                   Hostile::Refuse(Refusal::Upgrade { status: 429, retry_after_s: Some(120), challenge: false }),
+                   Hostile::Refuse(Refusal::Upgrade { status: 429, retry_after_s: Some(120), headers: vec![] }),
                    Hostile::DropWhenUnread { buffer: 16_384 }, Hostile::EmptyAnswer, Hostile::HideFromSet { broad_req: true } ],
 }).await;
 ```
 
-Relay `relays + j` plays `hostile[j]`, after the normal relays. `Refuse` takes one answer of the refused class (`Refusal`): `Upgrade` (an HTTP status with or without `Retry-After` and `cf-mitigated: challenge`), `RateLimited` (`CLOSED rate-limited:` above a count of requests a minute) or `Notice` (a rate `NOTICE`, no other answer). `HideFromSet { broad_req }` hides its events from the NIP-77 set only, or with `broad_req` from broad `REQ` answers too; `DepthLimit { days }` counts the days back from its newest event.
+Relay `relays + j` plays `hostile[j]`, after the normal relays. `Refuse` takes one answer of the refused class (`Refusal`): `Upgrade` (an HTTP status with or without `Retry-After`, and headers of the set that the `open` row keeps: `Server`, `cf-mitigated`, `Via`), `RateLimited` (`CLOSED rate-limited:` above a count of requests a minute) or `Notice` (a rate `NOTICE`, no other answer). `HideFromSet { broad_req }` hides its events from the NIP-77 set only, or with `broad_req` from broad `REQ` answers too; `DepthLimit { days }` counts the days back from its newest event.
+
+`LimitConn { per_address, over }` answers a connection past the limit with `Over::Http503` or `Over::Drop`. `BrokenAaaa` is set at spawn; `Handle::broken_aaaa(relay)` gives the host name, the IPv6 address and the IPv4 address of the fixed table. The handle changes the network at run time: `set_hostile(relay, mode)` (a socket opened before keeps its mode), `stop_backend(relay)` (every upgrade gets 503, the open sockets close), and `cut_all()` and `restore_all()` (every relay refuses TCP, then serves again: the egress loss of `cycle::outage_drill`).
 
 | Hostile relay | What it does | Expected behaviour | Release |
 |---|---|---|---|

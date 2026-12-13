@@ -362,7 +362,7 @@ fn refuse() {
     let mode = Refusal::Upgrade {
         status: 429,
         retry_after_s: Some(120),
-        challenge: false,
+        headers: Vec::new(),
     };
     let handle = spawn(&rt, fixtures::synthetic(3), vec![Hostile::Refuse(mode)]);
     let (status, headers) = refused_upgrade(&handle, 0);
@@ -491,11 +491,16 @@ fn malformed_covers_every_reason() {
 /// truth: the refused class of docs/spec/collect.md#backoff.
 #[test]
 fn refuse_answers() {
-    let upgrade = |status, retry_after_s, challenge| {
+    let upgrade = |status, retry_after_s, challenge: bool| {
+        let headers = if challenge {
+            vec![(Header::CfMitigated, "challenge".to_owned())]
+        } else {
+            Vec::new()
+        };
         Hostile::Refuse(Refusal::Upgrade {
             status,
             retry_after_s,
-            challenge,
+            headers,
         })
     };
     let rt = paused();
@@ -985,4 +990,291 @@ fn until_and_depth_options() {
     recent.insert(old[0].id);
     assert_eq!(ids_of(&req(&mut ws, "r", &json!({"since": cut}))), recent);
     assert_eq!(ids_of(&req(&mut ws, "a", &json!({}))), recent);
+}
+
+/// A client subscribed to the live events of the relay.
+fn subscribed(handle: &Handle, relay: usize) -> Ws {
+    let mut ws = connect(handle, relay);
+    send(&mut ws, &json!(["REQ", "live", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "live").is_empty());
+    ws
+}
+
+/// Publishes the event on the relay; each socket reads it as the next message.
+fn live_reaches(handle: &Handle, relay: usize, sockets: &mut [&mut Ws], e: &Event) {
+    handle.publish(relay, e.clone());
+    for ws in sockets {
+        let got = verdict(raw_event(&text(ws), "live"), &[]).unwrap();
+        assert_eq!(got.event(), e);
+    }
+}
+
+/// Reads until the server ends the socket: a close frame or the end of the stream, never a text message.
+fn closes(ws: &mut Ws) {
+    loop {
+        match ws.read() {
+            Ok(Message::Close(_)) | Err(_) => return,
+            Ok(Message::Text(t)) => panic!("a message on a socket that should close: {t:.200}"),
+            Ok(_) => {}
+        }
+    }
+}
+
+/// A stream that counts the bytes it read.
+struct Counting {
+    tcp: TcpStream,
+    read: usize,
+}
+
+impl std::io::Read for Counting {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.tcp.read(buf)?;
+        self.read += n;
+        Ok(n)
+    }
+}
+
+impl std::io::Write for Counting {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+/// Property: behind `LimitConn { per_address: 2 }` two clients of 127.0.0.1 get 101 and live events; the third
+/// gets HTTP 503 without `Retry-After` (`Over::Http503`) or no byte before its read timeout (`Over::Drop`), while
+/// the two still get events. Source of truth: the limit of the row of docs/spec/code.md#replay and the events
+/// published here.
+#[test]
+fn limit_conn_third_gets_503() {
+    let rt = running();
+    let events = fixtures::synthetic(2);
+    let modes = vec![
+        Hostile::LimitConn {
+            per_address: 2,
+            over: Over::Http503,
+        },
+        Hostile::LimitConn {
+            per_address: 2,
+            over: Over::Drop,
+        },
+    ];
+    let handle = spawn(&rt, Vec::new(), modes);
+
+    let (mut a, mut b) = (subscribed(&handle, 0), subscribed(&handle, 0));
+    let (status, headers) = refused_upgrade(&handle, 0);
+    assert_eq!(status, 503);
+    assert!(!headers.contains_key("retry-after"), "{headers:?}");
+    live_reaches(&handle, 0, &mut [&mut a, &mut b], &events[0]);
+    assert_eq!(handle.counters(0).upgrades.len(), 3);
+
+    let (mut c, mut d) = (subscribed(&handle, 1), subscribed(&handle, 1));
+    let tcp = TcpStream::connect(handle.addr(1)).unwrap();
+    // Bounds the wait for the byte that must not come; the assertion is on the bytes, not on the time.
+    tcp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let third = Counting { tcp, read: 0 };
+    let Err(tungstenite::HandshakeError::Interrupted(mid)) =
+        tungstenite::client::client(handle.url(1), third)
+    else {
+        panic!("the third connection got an answer");
+    };
+    assert_eq!(mid.get_ref().get_ref().read, 0);
+    live_reaches(&handle, 1, &mut [&mut c, &mut d], &events[1]);
+    assert_eq!(handle.counters(1).upgrades.len(), 2);
+}
+
+/// Property: after `stop_backend` the open sockets close and every upgrade, also one under the limit, gets HTTP 503
+/// without `Retry-After`. Source of truth: the design of #632.
+#[test]
+fn limit_conn_backend_down() {
+    let rt = running();
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn(&rt, fixtures::synthetic(3), vec![mode]);
+    let (mut a, mut b) = (subscribed(&handle, 0), subscribed(&handle, 0));
+    handle.stop_backend(0);
+    closes(&mut a);
+    closes(&mut b);
+    for _ in 0..3 {
+        let (status, headers) = refused_upgrade(&handle, 0);
+        assert_eq!(status, 503);
+        assert!(!headers.contains_key("retry-after"), "{headers:?}");
+    }
+}
+
+/// Property: the `BrokenAaaa` relay gives the fixed table one host name, an IPv6 address whose TCP connect is
+/// refused and an IPv4 address on the same port that answers 101 and serves `REQ`. Source of truth: the connect
+/// result of the operating system and the corpus.
+#[test]
+fn broken_aaaa_serves_v4_only() {
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let handle = spawn_beside(&rt, corpus.clone(), 1, vec![Hostile::BrokenAaaa]);
+    assert_eq!(handle.broken_aaaa(0), None);
+    let (host, v6, v4) = handle.broken_aaaa(1).unwrap();
+    assert_eq!(v6.ip(), std::net::Ipv6Addr::LOCALHOST);
+    assert_eq!(v4, handle.addr(1));
+    assert_eq!(v6.port(), v4.port());
+    assert!(host.ends_with(".test"), "{host}");
+
+    let refused = TcpStream::connect(v6).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+
+    let tcp = TcpStream::connect(v4).unwrap();
+    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+    let url = format!("ws://{host}:{}/", v4.port());
+    let (mut ws, answer) = tungstenite::client::client(url, tcp).unwrap();
+    assert_eq!(answer.status().as_u16(), 101);
+    assert_eq!(ids_of(&req(&mut ws, "all", &json!({}))), ids_of(&corpus));
+}
+
+/// Property: a refused upgrade carries exactly its status, its `Retry-After` and the kept headers it was given (a
+/// value of 100 characters included), besides `content-length: 0` and `connection: close`; a header value that
+/// HTTP does not allow is refused at spawn. Source of truth: the kept headers of docs/spec/census.md#check-result.
+#[test]
+fn refuse_keeps_headers() {
+    let via = format!("1.1 {}", "v".repeat(96));
+    assert_eq!(via.len(), 100);
+    let blocked = vec![
+        (Header::CfMitigated, "challenge".to_owned()),
+        (Header::Server, "cloudflare".to_owned()),
+        (Header::Via, via.clone()),
+    ];
+    let upgrade = |status, retry_after_s, headers| Refusal::Upgrade {
+        status,
+        retry_after_s,
+        headers,
+    };
+    let cases = [
+        upgrade(403, None, blocked),
+        upgrade(429, Some(120), Vec::new()),
+        upgrade(503, Some(120), Vec::new()),
+        upgrade(503, None, vec![(Header::Server, "nginx".to_owned())]),
+    ];
+    let rt = running();
+    let handle = spawn(
+        &rt,
+        Vec::new(),
+        cases.iter().cloned().map(Hostile::Refuse).collect(),
+    );
+    let names = |h: Header| match h {
+        Header::Server => "server",
+        Header::CfMitigated => "cf-mitigated",
+        Header::Via => "via",
+    };
+    for (relay, case) in cases.iter().enumerate() {
+        let Refusal::Upgrade {
+            status,
+            retry_after_s,
+            headers,
+        } = case
+        else {
+            unreachable!()
+        };
+        let mut want: std::collections::HashMap<String, String> = headers
+            .iter()
+            .map(|(h, v)| (names(*h).to_owned(), v.clone()))
+            .collect();
+        if let Some(s) = retry_after_s {
+            want.insert("retry-after".to_owned(), s.to_string());
+        }
+        want.insert("content-length".to_owned(), "0".to_owned());
+        want.insert("connection".to_owned(), "close".to_owned());
+        assert_eq!(
+            refused_upgrade(&handle, relay),
+            (*status, want),
+            "relay {relay}"
+        );
+    }
+
+    let bad = Hostile::Refuse(Refusal::Upgrade {
+        status: 403,
+        retry_after_s: None,
+        headers: vec![(Header::Via, "a\nb".to_owned())],
+    });
+    let spawned = rt.block_on(Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![bad.clone()],
+        classes: Vec::new(),
+        served_log: None,
+    }));
+    assert_eq!(
+        spawned.err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::InvalidInput)
+    );
+    let set = handle.set_hostile(0, Some(bad)).unwrap_err();
+    assert_eq!(set.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// Property: a live socket opened before `set_hostile(Refuse 429)` keeps getting events, a new upgrade gets 429,
+/// and `set_hostile(None)` makes new upgrades succeed again; `BrokenAaaa` is refused after spawn. Source of truth:
+/// the events published here.
+#[test]
+fn mode_switch_keeps_open_socket() {
+    let rt = running();
+    let events = fixtures::synthetic(2);
+    let handle = spawn_beside(&rt, Vec::new(), 1, Vec::new());
+    let mut ws = subscribed(&handle, 0);
+    let refuse = Hostile::Refuse(Refusal::Upgrade {
+        status: 429,
+        retry_after_s: Some(120),
+        headers: Vec::new(),
+    });
+    handle.set_hostile(0, Some(refuse)).unwrap();
+    live_reaches(&handle, 0, &mut [&mut ws], &events[0]);
+    let (status, headers) = refused_upgrade(&handle, 0);
+    assert_eq!(
+        (status, headers.get("retry-after").map(String::as_str)),
+        (429, Some("120"))
+    );
+    live_reaches(&handle, 0, &mut [&mut ws], &events[1]);
+
+    handle.set_hostile(0, None).unwrap();
+    let mut fresh = subscribed(&handle, 0);
+    let later = &fixtures::synthetic(3)[2];
+    live_reaches(&handle, 0, &mut [&mut ws, &mut fresh], later);
+    let broken = handle
+        .set_hostile(0, Some(Hostile::BrokenAaaa))
+        .unwrap_err();
+    assert_eq!(broken.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// Property: after `cut_all` every relay, normal and hostile, refuses a TCP connect and its live sockets close;
+/// after `restore_all` every relay serves `REQ` again on its address. Source of truth: the connect result of the
+/// operating system and the corpus.
+#[test]
+fn cut_all_and_back() {
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn_beside(&rt, corpus.clone(), 2, vec![mode, Hostile::BrokenAaaa]);
+    let mut live: Vec<Ws> = (0..4).map(|r| subscribed(&handle, r)).collect();
+    rt.block_on(handle.cut_all());
+    for (relay, ws) in live.iter_mut().enumerate() {
+        closes(ws);
+        let refused = TcpStream::connect(handle.addr(relay)).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::ConnectionRefused,
+            "relay {relay}"
+        );
+    }
+    rt.block_on(handle.restore_all()).unwrap();
+    for relay in 0..4 {
+        let mut ws = connect(&handle, relay);
+        assert_eq!(
+            ids_of(&req(&mut ws, "all", &json!({}))),
+            ids_of(&corpus),
+            "relay {relay}"
+        );
+    }
 }
