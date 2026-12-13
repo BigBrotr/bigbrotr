@@ -202,7 +202,9 @@ async fn apply(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Error
 }
 
 /// ClickHouse has no transaction: the statements run one by one, and the ledger row is written after the last, so
-/// a file that failed half way is not recorded as applied.
+/// a file that stopped half way is not recorded as applied. Each statement of a file is safe to run again
+/// (`CREATE TABLE IF NOT EXISTS`, `CREATE USER IF NOT EXISTS`, `GRANT`), so the next `migrate` runs the file again
+/// whole and writes its row (docs/spec/data.md#migrations; the test `migrate::stopped_file_finishes`).
 async fn apply_clickhouse(store: &Store, m: &Migration) -> Result<(), Error> {
     let ch = store.clickhouse();
     for (i, statement) in statements(m.sql).into_iter().enumerate() {
@@ -327,7 +329,7 @@ async fn postgres_ledger(store: &Store) -> Result<Vec<Row>, Error> {
 
 /// The statements of a ClickHouse file, because its HTTP interface takes one statement per request. The file is
 /// cut at each `;` outside a string, a quoted name and a comment; a piece of only comments and blanks is dropped.
-pub(crate) fn statements(sql: &str) -> Vec<&str> {
+pub fn statements(sql: &str) -> Vec<&str> {
     let b = sql.as_bytes();
     let (mut out, mut start, mut i, mut code) = (Vec::new(), 0, 0, false);
     while i < b.len() {

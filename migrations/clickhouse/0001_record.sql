@@ -2,8 +2,9 @@
 -- The v0.1 tables of the record: events, sightings, sessions, relays, config_log, and the locators id_index and
 -- tags; the user collect. The DDL is the one of docs/spec/data.md, without the database name: migrate runs each
 -- statement in the database of its engine URL (bigbrotr in an installation, t_<unix>_<random> in a test).
+-- Each statement is safe to run again: a migrate that stopped half way runs the whole file again on its next start.
 
-CREATE TABLE events (
+CREATE TABLE IF NOT EXISTS events (
   kind        UInt16               CODEC(ZSTD(3)),
   pubkey      FixedString(32)      CODEC(ZSTD(3)),
   created_at  UInt64               CODEC(Delta, ZSTD(3)),
@@ -26,7 +27,7 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
          storage_policy = 'record';
 
-CREATE TABLE sightings (
+CREATE TABLE IF NOT EXISTS sightings (
   created_at UInt64          CODEC(Delta, ZSTD(3)),
   id         FixedString(32) CODEC(ZSTD(3)),        -- the rows of one id are adjacent: it compresses
   relay      UInt32          CODEC(Delta, ZSTD(3)), -- registry id of the address that produced the row
@@ -49,7 +50,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
          storage_policy = 'record';
 
 -- compared (v0.5) and missing_known (v0.3) are additive columns of later files.
-CREATE TABLE sessions (
+CREATE TABLE IF NOT EXISTS sessions (
   id      UInt64 CODEC(LZ4),                        -- PostgreSQL sequence session_id, never reused
   relay   UInt32 CODEC(LZ4),
   access  Enum8('anon' = 1, 'auth' = 2) CODEC(LZ4),
@@ -75,7 +76,7 @@ CREATE TABLE sessions (
 ORDER BY (relay, method, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
-CREATE TABLE relays (
+CREATE TABLE IF NOT EXISTS relays (
   id           UInt32 CODEC(LZ4),
   url          String CODEC(LZ4),          -- canonical URL with its path
   network      Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) CODEC(LZ4),
@@ -88,7 +89,7 @@ CREATE TABLE relays (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- One row per collect start or configuration reload
-CREATE TABLE config_log (
+CREATE TABLE IF NOT EXISTS config_log (
   at          DateTime64(3) CODEC(LZ4),
   config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
   provenance  Enum8('all' = 1, 'off' = 2) CODEC(LZ4),
@@ -96,7 +97,7 @@ CREATE TABLE config_log (
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
-CREATE TABLE id_index (
+CREATE TABLE IF NOT EXISTS id_index (
   id8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
@@ -105,7 +106,7 @@ CREATE TABLE id_index (
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, storage_policy = 'derived';
 
-CREATE TABLE tags (                     -- single-letter tags only (NIP-01)
+CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
   value      String         CODEC(ZSTD(3)),
   created_at UInt64         CODEC(ZSTD(3)),

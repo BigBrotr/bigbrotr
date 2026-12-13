@@ -121,6 +121,11 @@ impl TempDb {
         self.store.postgres()
     }
 
+    /// The password of the ClickHouse URL: the parameter `{password:String}` of a migration statement run by hand.
+    pub fn clickhouse_password(&self) -> &str {
+        &self.ch_admin.password
+    }
+
     /// A client of this database as `user`, a user that a migration created: it has the password of the engine URL.
     pub fn clickhouse_as(&self, user: &str) -> clickhouse::Client {
         clickhouse_client(&ClickHouseUrl {

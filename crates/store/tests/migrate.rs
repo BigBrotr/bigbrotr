@@ -2,7 +2,7 @@
 //! Each test finds a migration by its name part, never by its number (docs/spec/cli.md#migrate).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_store::migrations::{Mode, migrate};
+use bigbrotr_store::migrations::{CLICKHOUSE, Mode, migrate, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
@@ -233,4 +233,78 @@ async fn newer_schema_refused() {
         Vec::<String>::new(),
         "no ClickHouse table, not even the ledger"
     );
+}
+
+/// The ClickHouse schema of a pair: each table with its `CREATE` text, the database name taken out, and each grant
+/// on the database.
+async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
+    let rows: Vec<(String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT name, create_table_query FROM system.tables WHERE database = currentDatabase() \
+             UNION ALL SELECT concat('grant to ', assumeNotNull(user_name)), toString(access_type) \
+             FROM system.grants WHERE database = currentDatabase() AND user_name IS NOT NULL ORDER BY 1, 2",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(n, q)| (n, q.replace(&format!("{}.", db.name()), "")))
+        .collect()
+}
+
+// Property: a ClickHouse file that stopped after any of its statements, before its ledger row, is finished by the
+// next migrate: it succeeds, the ledger has one row per file, and the schema equals that of a migrate that never
+// stopped. The files before the stopped one are applied with their ledger rows, as a real run leaves them.
+// Source of truth: the files of migrations/, hashed here, the ledger DDL of docs/spec/data.md#migrations, and a
+// pair migrated in one run.
+#[tokio::test]
+async fn stopped_file_finishes() {
+    let whole = ch_schema(&TempDb::new().await).await;
+    assert!(
+        whole
+            .iter()
+            .any(|(n, g)| n == "grant to collect" && g == "INSERT")
+    );
+    let ledger = files("clickhouse");
+    for (j, m) in CLICKHOUSE.iter().enumerate() {
+        let file = statements(m.sql);
+        for cut in 1..=file.len() {
+            let db = TempDb::unmigrated().await;
+            let run = |sql: &str| {
+                db.clickhouse()
+                    .query_raw(sql)
+                    .param("password", db.clickhouse_password())
+                    .execute()
+            };
+            run("CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
+                 sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
+                 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1")
+                .await
+                .unwrap();
+            for (before, row) in CLICKHOUSE[..j].iter().zip(&ledger) {
+                for s in statements(before.sql) {
+                    run(s).await.unwrap();
+                }
+                db.clickhouse()
+                    .query("INSERT INTO schema_migrations VALUES (?, ?, ?, now64(3))")
+                    .bind(row.0)
+                    .bind(&row.1)
+                    .bind(&row.2)
+                    .execute()
+                    .await
+                    .unwrap();
+            }
+            for s in &file[..cut] {
+                run(s).await.unwrap();
+            }
+
+            let at = format!("{} stopped after statement {cut}", m.file());
+            migrate(db.store(), Mode::Apply)
+                .await
+                .unwrap_or_else(|e| panic!("{at}: {e}"));
+            assert_eq!(without_time(&ch_ledger(&db).await), ledger, "{at}");
+            assert_eq!(ch_schema(&db).await, whole, "{at}");
+        }
+    }
 }
