@@ -35,9 +35,10 @@ gh issue list --state all --search 'Close in:title' --limit 300 --json number,ti
   --jq '.[] | select(.milestone != null and .title == "Close " + .milestone.title) | "\(.milestone.title) \(.number)"' \
   > "$dir/closes" || acc_fail "cannot list the Close issues"
 while read -r stage n; do
-  gh issue view "$n" --json comments \
-    | jq -c --argjson n "$n" --arg s "$stage" '.comments[] | {issue: $n, stage: $s, at: .createdAt, body}' >> "$dir/comments.jsonl" \
-    || acc_fail "cannot read the comments of #$n"
+  # gh to a file first: in a pipe its exit code is lost, and a failed read would look like "no comment"
+  gh issue view "$n" --json comments > "$dir/issue.json" < /dev/null || acc_fail "cannot read the comments of #$n"
+  jq -c --argjson n "$n" --arg s "$stage" '.comments[] | {issue: $n, stage: $s, at: .createdAt, body}' "$dir/issue.json" \
+    >> "$dir/comments.jsonl" || acc_fail "cannot read the comments of #$n"
 done < "$dir/closes"
 touch "$dir/comments.jsonl"
 

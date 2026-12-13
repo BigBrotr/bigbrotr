@@ -6,13 +6,14 @@
 # audit day. tools/longrun job `density` (gates/density/run --max-hours 11) writes a loadtest/1 report with the
 # measures of row `density` (docs/spec/code.md#load-report); the script reads the newest one with the code under test,
 # else it runs the harness now. Pass values (start values):
-# - the setup: `sightings_month` at least 10,000,000,000;
+# - the setup: `sightings_month` at least 10,000,000,000; the one `OPTIMIZE FINAL` ran (`optimize_final_s` is a
+#   number); `import_orders` lists both orders, `oldest-first` and `newest-first`;
 # - chain under 50% of the epoch at 1 x live: `chain_epoch_max` < 0.5;
 # - the compaction of the month fits in free disk: `compaction_need_bytes` <= `free_bytes`;
 # - the reads of docs/spec/api.md#read-paths within 2 x the test corpus values: `read_ms` (p99) of each path at each of
 #   1, 10, 30 and 100 parts at most 2 x its value of docs/spec/code.md#load-report (id_index 10.3 ms, address 36 ms,
 #   by_author 7 ms, tags 17.6 ms, by_time 3 ms, relay_sightings 13.5 ms); a path with no value there is reported only;
-# - equal rows after each import order: `import_orders` at least 2 and `import_unequal` 0;
+# - equal rows after each import order: `import_unequal` 0;
 # - each scan within the reader's 4 GB: `scan_peak_bytes` of view bb.event and of view bb.sighting at most
 #   4,000,000,000 (max_memory_usage of the profile of `reader`, docs/spec/api.md#sql-limits);
 # - reported: `day_pass_s` and `rebuild_s`.
@@ -54,6 +55,8 @@ f=$(pick_row density gates/density/run --max-hours 11)
 echo "$ACC_NAME: report $f, commit $(jq -r .commit "$f")"
 m() { measure "$f" density "$@"; }
 check "$(m sightings_month)" ">=" 10000000000 "sightings of the month"
+# present only when it ran (docs/spec/code.md#load-report): measure fails when it is absent, check when it is no number
+check "$(m optimize_final_s)" ">=" 0 "the one OPTIMIZE FINAL of a full-density events partition, s"
 check "$(m chain_epoch_max)" "<" 0.5 "chain over the epoch at 1 x live"
 check "$(m compaction_need_bytes)" "<=" "$(m free_bytes)" "compaction of the month against free disk (bytes)"
 for path_ms in id_index:10.3 address:36 by_author:7 tags:17.6 by_time:3 relay_sightings:13.5; do
@@ -65,7 +68,11 @@ done
 jq -r '.measures[] | select(.row == "density" and .name == "read_ms") | select(.path as $p
   | ["id_index", "address", "by_author", "tags", "by_time", "relay_sightings"] | index($p) | not)
   | "  reported only: read \(.path) at \(.parts) parts p99 \(.value) ms"' "$f"
-check "$(m import_orders)" ">=" 2 "import orders"
+orders=$(m import_orders)
+for o in oldest-first newest-first; do
+  printf '%s' "$orders" | jq -e --arg o "$o" 'type == "array" and any(.[]; . == $o)' > /dev/null 2>&1 \
+    || acc_fail "import order $o not run: import_orders is $orders, want both oldest-first and newest-first"
+done
 check "$(m import_unequal)" == 0 "import orders whose rows differ from the month written"
 check "$(m scan_peak_bytes view bb.event)" "<=" 4000000000 "scan of bb.event as reader, peak bytes"
 check "$(m scan_peak_bytes view bb.sighting)" "<=" 4000000000 "scan of bb.sighting as reader, peak bytes"
