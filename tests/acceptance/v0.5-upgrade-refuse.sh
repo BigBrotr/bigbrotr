@@ -5,7 +5,7 @@
 # `candidate` of the commit under test (docs/spec/code.md#artefacts) and the bigbrotr.toml that `init --yes` of this
 # build writes (in a temp folder) are copied in, `config env`, the two engines run the new definition
 # (`docker compose up -d --wait clickhouse postgres`: the new compose.yaml pins the engine images and .env their
-# memory), and `migrate` of this build runs as the Compose service (lib.sh run_migrate, --no-deps) on that database.
+# memory; after it again only the two engines run), and `migrate` of this build runs as the Compose service (lib.sh run_migrate, --no-deps) on that database.
 # The container id of each engine is recorded before the first quiesce and must be the same after migrate (an engine
 # recreated would start the merges again). Pass:
 # - collect wrote sightings in the 10 minutes (else there is nothing to refuse);
@@ -50,6 +50,9 @@ rm -rf "$t"
 bb "$a" config env > /dev/null || acc_fail "config env of this build on its own bigbrotr.toml failed"
 (cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1) \
   || acc_fail "the engines of the new compose.yaml did not start (docker compose up -d --wait clickhouse postgres)"
+# A depends_on of the new definition may start a role with the engines: again only the two engines run.
+running=$(cd "$a" && docker compose ps --status running --services | sort | paste -sd ' ' -)
+[ "$running" = "clickhouse postgres" ] || acc_fail "after docker compose up -d --wait clickhouse postgres of the new compose.yaml the running services are '$running', want only clickhouse postgres"
 engines() { for e in clickhouse postgres; do echo "$e $(cd "$a" && docker compose ps -q "$e" | head -n 1)"; done; }
 ids0=$(engines)
 ! printf '%s\n' "$ids0" | grep -q ' $' || acc_fail "an engine does not run after docker compose up -d --wait clickhouse postgres"

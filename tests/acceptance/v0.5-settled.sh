@@ -18,10 +18,12 @@
 # - Each test is the one test of the test target `schema` of bigbrotr-store (crates/store/tests/schema/,
 #   docs/spec/code.md) whose path is <name> or <module>::<name>, from `cargo test -p bigbrotr-store --test schema --
 #   --list` (libtest prints the paths relative to the target, with no "schema::"), and runs with --exact; a failure
-#   counts only as the test's own failure (libtest "---- <path> stdout ----"). The text of that failure must name the
-#   changed table or column (tables_match_data_md), or the third pinned value (frozen_ddl_hash: the word "census" or
-#   "v0.5"; the name of the table or column is not enough, because the logical (v0.2) or physical (v0.3) hash could
-#   also hold the table by mistake).
+#   counts only as the test's own failure (libtest "---- <path> stdout ----"). The text of that failure must name what
+#   data.md#freeze says it names: for tables_match_data_md the changed table and the changed column; for
+#   frozen_ddl_hash the pinned set that differs, by the word `census` (the name of the table or column is not enough,
+#   because the logical (v0.2) or physical (v0.3) hash could also hold the table by mistake). A name counts as a word:
+#   case is ignored, and the characters around it are not letters, digits or `/` (so `census_hash` and
+#   `CENSUS_TABLES` name census; a file path such as `schema/census.rs` does not).
 # - A proxy: one column type per table is the only change. A hash that leaves out the keys, enum values or codecs of
 #   these tables still passes here; the test itself (tables_match_data_md, data.md#freeze) must compare those.
 # No study gates this row: the studies run beside the build (ROADMAP.md, Studies).
@@ -69,15 +71,18 @@ passes() {
   cargo_test "$1" || { tail -n 20 "$w/test.out" >&2; acc_fail "$1 fails$2"; }
   grep -q 'test result: ok. [1-9]' "$w/test.out" || acc_fail "$1 did not run$2"
 }
-# fails PATH WHAT NAMES: the test PATH must fail by its own assertion on the changed worktree, and its failure text
-# (libtest "---- <path> stdout ----" up to "failures:") must name one of NAMES (an ERE of words), so a failure for
-# another reason (a later migration that no longer applies) does not count.
+# fails PATH WHAT NAME...: the test PATH must fail by its own assertion on the changed worktree, and its failure text
+# (libtest "---- <path> stdout ----" up to "failures:") must name every NAME as a word (`_` counts as a boundary), so
+# a failure for another reason (a later migration that no longer applies) does not count.
 fails() {
-  if cargo_test "$1"; then acc_fail "$1 passes with $2: the row is not met"; fi
-  grep -qF -- "---- $1 stdout ----" "$w/test.out" || { tail -n 20 "$w/test.out" >&2; acc_fail "with $2, $1 did not run to its own failure (build error?)"; }
-  awk -v h="---- $1 stdout ----" '$0 == h { on = 1; next } on && /^failures:$/ { exit } on' "$w/test.out" \
-    | grep -Eiq "(^|[^[:alnum:]_/])($3)([^[:alnum:]_/]|\$)" \
-    || { tail -n 20 "$w/test.out" >&2; acc_fail "with $2, $1 fails, but its failure text does not name $(echo "$3" | sed 's/|/ or /g')"; }
+  p=$1; what=$2; shift 2
+  if cargo_test "$p"; then acc_fail "$p passes with $what: the row is not met"; fi
+  grep -qF -- "---- $p stdout ----" "$w/test.out" || { tail -n 20 "$w/test.out" >&2; acc_fail "with $what, $p did not run to its own failure (build error?)"; }
+  awk -v h="---- $p stdout ----" '$0 == h { on = 1; next } on && /^failures:$/ { exit } on' "$w/test.out" > "$w/failure.txt"
+  for n in "$@"; do
+    grep -Eiq "(^|[^[:alnum:]/])$n([^[:alnum:]/]|\$)" "$w/failure.txt" \
+      || { tail -n 20 "$w/test.out" >&2; acc_fail "with $what, $p fails, but its failure text does not name $n (data.md#freeze)"; }
+  done
 }
 # change TABLE WHERE: one column type of bigbrotr.TABLE changed in every migration that creates it, and with WHERE
 # = both also in docs/spec/data.md; prints "<column> <old type> -> <new type>".
@@ -134,10 +139,10 @@ passes "$match" " on the commit"
 passes "$hash" " on the commit"
 for t in $tables; do
   c=$(change "$t" migrations) || acc_fail "cannot change a column of bigbrotr.$t in the migrations"
-  fails "$match" "bigbrotr.$t changed in the migrations only ($c)" "$t|${c%% *}"
+  fails "$match" "bigbrotr.$t changed in the migrations only ($c)" "$t" "${c%% *}"
   restore
   c=$(change "$t" both) || acc_fail "cannot change a column of bigbrotr.$t in the migrations and data.md"
-  fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)" 'census|v0\.5'
+  fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)" census
   restore
   echo "$ACC_NAME: bigbrotr.$t ($c): $match fails on a change in the migrations only, $hash on a change in both"
 done

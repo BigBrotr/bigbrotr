@@ -8,15 +8,16 @@
 #   sh tests/acceptance/v0.5-census.sh start   when the run starts: writes RUN_START (Unix ms) and RUN_COMMIT (the label
 #                                              org.opencontainers.image.revision of the collect image) into $RUN, the
 #                                              RestartCount of collect, census and maintain (lib.sh run_marks), the
-#                                              attempts of each candidate and the catch-all endpoints
+#                                              attempts of each candidate, the catch-all endpoints, and per month the
+#                                              count and checksum of the sightings (FINAL) with ins before the UTC day
+#                                              of RUN_START
 #   sh tests/acceptance/v0.5-census.sh         the check, when the run ends (about 2 h later)
 # SQL is the script's own, through lib.sh ch and pg on the staging folder (ClickHouse user admin, secrets/ch_admin).
 # The check first judges the run (docs/EXIT.md#runs): RUN_COMMIT is an ancestor of the commit under test with the same
-# record path (lib.sh run_commit); collect and census run the build of RUN_COMMIT (the label
-# org.opencontainers.image.revision of their images). Printed, not judged (row 5 lists neither): the same containers as
-# at RUN_START with oom_kill 0 (lib.sh no_oom) and no InsertRejected (lib.sh no_insert_rejected). The census code is
-# outside the record path: to judge the run on the exact build it ran, run the check with COMMIT=$(cat $RUN/RUN_COMMIT)
-# (default COMMIT: origin/dev, lib.sh).
+# record path (lib.sh run_commit); collect, census, maintain and the image of the `cli` service (the wrapper
+# ./bigbrotr runs it for `maintain rebuild`) are the build of RUN_COMMIT (the label org.opencontainers.image.revision
+# of their images). Printed, not judged (row 5 lists neither): the same containers as at RUN_START with oom_kill 0
+# (lib.sh no_oom) and no InsertRejected (lib.sh no_insert_rejected).
 # Pass values, one check each (docs/EXIT.md#v0.5 row 5):
 # - at least 5,000 candidates validated, by validations that ran to their end, counted apart: passes, the distinct
 #   relays with a relay_state_log row with reason `validated` into `active` or `alias` since RUN_START that is the first
@@ -28,10 +29,23 @@
 #   `alias` since RUN_START (from_state differs from to_state), and each candidate validated since RUN_START on an
 #   endpoint (scheme, host, port) that is catch-all at RUN_START or at the check, has an alias_tests row since
 #   RUN_START: the row of its URL (or its relay id), or the endpoint row of its scheme, host and port with
-#   catch_all = 1 (any row of that scheme, host and port, whatever its path: the row does not fix the path). An endpoint
-#   is catch-all when the registry says so (endpoint.catch_all at RUN_START or at the check), or when an alias_tests row
-#   of its scheme, host and port has catch_all = 1 in the 30 days before RUN_START or since (step 1 is cached 30 days;
-#   the script's own record, not only the product's flag). The
+#   catch_all = 1 (any row of that scheme, host and port, whatever its path: the row does not fix the path). A
+#   candidate needs no row when no other URL of its scheme, host and port was `active` when it was validated (no test
+#   runs, census.md#alias-test): the state of a URL at that time is the to_state of its newest relay_state_log row
+#   before it (a URL with no relay_state_log row: its state now), by the script's own SQL. An endpoint is catch-all
+#   when any of these says so: the registry (endpoint.catch_all at RUN_START or at the check); the newest alias_tests
+#   row with a catch_all value of its scheme, host and port up to RUN_START (in the 30 days before it: step 1 is cached
+#   30 days) or up to the check (argMax(catch_all, at)); or the script's own step 1 at the check
+#   (census.md#alias-test): for each distinct (scheme, host, port) of the candidates validated since RUN_START, one
+#   connection to <scheme>://<host>:<port>/bb-<16 random hex>, one ["REQ", <sub>, {"limit":1}] (never an EVENT), and a
+#   valid NIP-01 answer (census.md#validation step 2: EOSE, an EVENT with that subscription id, CLOSED with a reason,
+#   or an AUTH challenge; a NOTICE alone is not enough) within the open timeout (10 s, Tor 30 s) and the silence rule
+#   (30 s, Tor 90 s) makes it catch-all. At most 32 connections at a time, 8 through Tor. A .onion endpoint goes
+#   through the SOCKS5 proxy of the staging `tor` service (socks5h, deploy.md#services: the name is never resolved
+#   here); without that service, and for .i2p and .loki, the endpoint is skipped and the count printed. A connect,
+#   TLS or timeout error before the upgrade, or HTTP 429 or 503 (a refusal, census.md#check-result), gives no
+#   answer: printed as error, not catch-all. The endpoints where the script's
+#   step 1 and endpoint.catch_all at the check disagree are printed. The
 #   rows on the host classes of the row (catch-all, hosts with at least 10 URLs, haven hosts of
 #   tests/acceptance/data/families.tsv, hypertuna.com, lang.relays.land) are printed; a class with no test since RUN_START adds no check (step 1 is kept 30 days);
 # - a changed alias decision changes relay_day after `maintain rebuild relay_day` and no sightings row: a relay A that
@@ -48,11 +62,16 @@
 #   n of B per day equals the direct count of distinct (created_at, id) of the sightings whose address maps to B in
 #   the map at that version (the script's own argMax(canonical, version) over relay_canon rows with version up to it,
 #   an address with no such row is its own relay; not the product's dictionary), ins up to the new done_ins, pseudo
-#   relays left out; and the sightings did not change: count and checksum of every column of all sightings (FINAL) with ins up to the old done_ins are equal before
-#   and after, and no mutation of bigbrotr.sightings was created during the rebuild;
+#   relays left out; and no sightings row changed: per month (the partition value), the count and the checksum of
+#   every column of the sightings (FINAL) with ins before the UTC day of RUN_START are equal at RUN_START and at the
+#   check (a late copy of an old key merges by min, so these rows cannot change; the months that prune_log shows
+#   removed as a whole since RUN_START are left out), the same holds for ins up to the old done_ins before and after
+#   the rebuild, and no mutation of bigbrotr.sightings (ALTER UPDATE or DELETE, lightweight DELETE) was created since
+#   RUN_START (a prune with --kind, --author, --id or --import during the run also fails here: run again);
 # - at least 5 Tor relays with an `open` check `ok` or `fail` since RUN_START, by census or collect; a Tor relay is a
 #   relay whose URL host ends in .onion (the script's own test, not the product's `network`).
-# Tools: docker compose, docker, git, python3, awk, comm.
+# Tools: docker compose, docker, git, python3 with the module websockets (13 or later; Debian: python3-websockets),
+# awk, comm.
 set -eu
 STAGING=${STAGING:-/work/staging}
 RUN=${RUN:-$STAGING/run-v0.5-census}
@@ -61,14 +80,17 @@ ACC_NAME=v0.5-census
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need "docker compose" docker git python3 awk comm
+python3 -I -c 'import websockets.sync.client' 2> /dev/null \
+  || acc_fail "python3 module websockets (13 or later) is not installed: install it on this host (Debian: python3-websockets)"
 d=${STAGING_DIR:-$STAGING/current}
 test -s "$d/compose.yaml" || acc_fail "no staging stack in $d (compose.yaml): the run did not happen"
 case "$(cd "$RUN" 2> /dev/null && pwd -P)/" in "$(cd "$d" && pwd -P)"/*) acc_fail "the run folder $RUN is inside the install folder $d";; esac
 p=$(cd "$d" && docker compose config --no-interpolate --format json < /dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])' 2> /dev/null) \
   || acc_fail "docker compose config failed in $d"
 [ "$p" = bigbrotr-staging ] || acc_fail "Compose in $d addresses the project '$p', not bigbrotr-staging (set COMPOSE_PROJECT_NAME in $d/.env)"
-# The port of a relay URL in PostgreSQL: written, else the default of its scheme.
-PORT="coalesce(substring(r.url from '^wss?://(?:\[[^]]*\]|[^/:]*):([0-9]+)')::integer, CASE WHEN r.url LIKE 'wss:%' THEN 443 ELSE 80 END)"
+# port_of ALIAS: the port of the URL of the relay row ALIAS in PostgreSQL: written, else the default of its scheme.
+port_of() { echo "coalesce(substring($1.url from '^wss?://(?:\[[^]]*\]|[^/:]*):([0-9]+)')::integer, CASE WHEN $1.url LIKE 'wss:%' THEN 443 ELSE 80 END)"; }
+PORT=$(port_of r)
 # The first registry row of a relay: a candidate that enters the registry (no state before).
 FIRST="(l.from_state IS NULL OR l.from_state = '')"
 # The catch-all endpoints now, one line "<host name> <scheme> <port>".
@@ -77,6 +99,15 @@ catch_all() { pg "$d" "SELECT h.name, e.scheme, e.port FROM endpoint AS e JOIN h
 CHHOST="extract(url, '^wss?://([[][^]]*[]]|[^/:?#]*)')"
 CHPORT="if(extract(url, '^wss?://(?:[[][^]]*[]]|[^/:?#]*):([0-9]+)') = '', if(protocol(url) = 'wss', 443, 80),
            toUInt32(extract(url, '^wss?://(?:[[][^]]*[]]|[^/:?#]*):([0-9]+)')))"
+# sightings_months DAY: per month of sightings (its partition value), the count and the checksum of every column of
+# the rows (FINAL) with ins before DAY (days since 1970-01-01, UTC), one line "<month> <count> <sum>".
+sightings_months() {
+  o=$(ch "$d" "SELECT multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(toDateTime(least(created_at, 4294967295)))) AS p,
+                  count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, ins, kind))
+           FROM bigbrotr.sightings FINAL WHERE ins < $1 GROUP BY p ORDER BY p
+           SETTINGS do_not_merge_across_partitions_select_final = 1 FORMAT TSV") || return 1
+  [ -z "$o" ] || printf '%s\n' "$o" | tr '\t' ' '
+}
 
 if [ "${1:-}" = start ]; then
   mkdir -p "$RUN"
@@ -88,7 +119,10 @@ if [ "${1:-}" = start ]; then
   run_marks "$RUN" "$d" collect census maintain
   pg "$d" "SELECT url, attempts FROM candidate" > "$RUN/candidates.start" || acc_fail "cannot read the candidate table"
   catch_all > "$RUN/catch-all.start" || acc_fail "cannot read the endpoint table"
-  echo "$ACC_NAME: RUN_START $(cat "$RUN/RUN_START"), RUN_COMMIT $(cat "$RUN/RUN_COMMIT") written to $RUN; $(grep -c . "$RUN/candidates.start" || true) candidates, $(grep -c . "$RUN/catch-all.start" || true) catch-all endpoints"
+  rm -f "$RUN/sightings.day"
+  sightings_months $(($(cat "$RUN/RUN_START") / 86400000)) > "$RUN/sightings.start" || acc_fail "cannot read bigbrotr.sightings"
+  echo $(($(cat "$RUN/RUN_START") / 86400000)) > "$RUN/sightings.day"
+  echo "$ACC_NAME: RUN_START $(cat "$RUN/RUN_START"), RUN_COMMIT $(cat "$RUN/RUN_COMMIT") written to $RUN; $(grep -c . "$RUN/candidates.start" || true) candidates, $(grep -c . "$RUN/catch-all.start" || true) catch-all endpoints, $(grep -c . "$RUN/sightings.start" || true) months of sightings before day $(cat "$RUN/sightings.day")"
   exit 0
 fi
 
@@ -96,12 +130,17 @@ test -s "$RUN/RUN_START" || acc_fail "no $RUN/RUN_START: run the start mode when
 start=$(cat "$RUN/RUN_START")
 run_commit "$RUN"
 rc=$(cat "$RUN/RUN_COMMIT")
-for v in collect census; do
+for v in collect census maintain; do
   c=$(cd "$d" && docker compose ps -q "$v" | head -n 1)
   [ -n "$c" ] || acc_fail "$v does not run in $d"
   r=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$c" 2> /dev/null) || r=""
   [ "$r" = "$rc" ] || acc_fail "$v in $d runs the build of '${r:-no revision label}', not of RUN_COMMIT $rc"
 done
+# The wrapper ./bigbrotr runs `docker compose run --rm cli`: the image of the service cli runs the rebuild.
+ci=$(cd "$d" && docker compose --profile cli config --format json < /dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["services"]["cli"]["image"])' 2> /dev/null) \
+  || acc_fail "the Compose project in $d has no service cli with an image (the wrapper ./bigbrotr runs it)"
+r=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ci" 2> /dev/null) || r=""
+[ "$r" = "$rc" ] || acc_fail "the cli image $ci in $d is the build of '${r:-no revision label}', not of RUN_COMMIT $rc"
 # Printed, not judged: row 5 does not list oom_kill or InsertRejected (docs/EXIT.md#runs: only in the rows that list them).
 for f in no_oom no_insert_rejected; do
   if r=$( ($f "$RUN" "$d") 2>&1); then echo "$ACC_NAME: $f: ok (printed only, row 5 does not list it)"
@@ -134,30 +173,159 @@ echo "$ACC_NAME: hosts tested since RUN_START: $(grep -c . "$RUN/hosts-tested.tx
   "hosts with at least 10 URLs $(comm -12 "$RUN/hosts-many.txt" "$RUN/hosts-tested.txt" | wc -l); haven hosts $(comm -12 "$RUN/hosts-haven.txt" "$RUN/hosts-tested.txt" | wc -l);" \
   "hypertuna.com $(grep -cx hypertuna.com "$RUN/hosts-tested.txt" || true); lang.relays.land $(grep -cx lang.relays.land "$RUN/hosts-tested.txt" || true)"
 catch_all > "$RUN/catch-all.end" || acc_fail "cannot read the endpoint table"
-ch "$d" "SELECT DISTINCT $CHHOST, protocol(url), $CHPORT FROM bigbrotr.alias_tests
-         WHERE catch_all = 1 AND at >= $since - INTERVAL 30 DAY FORMAT TSV" > "$RUN/catch-all.tsv" \
-  || acc_fail "cannot read bigbrotr.alias_tests"
+# The newest step 1 result of each endpoint in alias_tests: up to RUN_START (in the 30 days before it) and up to now.
+ch "$d" "SELECT $CHHOST AS h, protocol(url) AS s, $CHPORT AS p FROM bigbrotr.alias_tests
+         WHERE catch_all IS NOT NULL AND at >= $since - INTERVAL 30 DAY GROUP BY h, s, p
+         HAVING argMaxIf(assumeNotNull(catch_all), at, at < $since) = 1 OR argMax(assumeNotNull(catch_all), at) = 1
+         FORMAT TSV" > "$RUN/catch-all.tsv" || acc_fail "cannot read bigbrotr.alias_tests"
 tr '\t' ' ' < "$RUN/catch-all.tsv" > "$RUN/catch-all.tests"
-sort -u "$RUN/catch-all.start" "$RUN/catch-all.end" "$RUN/catch-all.tests" > "$RUN/catch-all.any"
-echo "$ACC_NAME: catch-all endpoints: $(grep -c . "$RUN/catch-all.any" || true) ($(sort -u "$RUN/catch-all.start" "$RUN/catch-all.end" | grep -c . || true) from endpoint.catch_all, $(grep -c . "$RUN/catch-all.tests" || true) from alias_tests rows with catch_all = 1)"
-# The relays that need a verdict: "<id> <url> <host> <scheme> <port> <why>".
+# The relays that need a verdict: "<id> <url> <host> <scheme> <port> <why>"; a validated candidate has a 7th word:
+# `peer` when another URL of its scheme, host and port was active when it was validated, else `alone` (no test runs).
 pg "$d" "SELECT DISTINCT r.id, r.url, coalesce(h.name, '-'), split_part(r.url, ':', 1), $PORT, 'alias' FROM relay_state_log AS l
            JOIN relay AS r ON r.id = l.relay LEFT JOIN host AS h ON h.id = r.host
          WHERE l.at >= $pgsince AND (l.to_state = 'alias' OR l.from_state = 'alias') AND l.from_state IS DISTINCT FROM l.to_state" > "$RUN/alias-changes.txt" \
   || acc_fail "cannot read relay_state_log"
-pg "$d" "SELECT DISTINCT r.id, r.url, coalesce(h.name, '-'), split_part(r.url, ':', 1), $PORT, 'validated' FROM relay_state_log AS l
-           JOIN relay AS r ON r.id = l.relay LEFT JOIN host AS h ON h.id = r.host
+pg "$d" "SELECT DISTINCT r.id, r.url, coalesce(h.name, '-'), split_part(r.url, ':', 1), $PORT, 'validated',
+                CASE WHEN EXISTS (SELECT 1 FROM relay AS o WHERE o.id <> r.id AND o.host = r.host
+                                    AND split_part(o.url, ':', 1) = split_part(r.url, ':', 1) AND $(port_of o) = $PORT
+                                    AND coalesce((SELECT s.to_state FROM relay_state_log AS s WHERE s.relay = o.id AND s.at < l.at
+                                                  ORDER BY s.at DESC LIMIT 1),
+                                                 CASE WHEN NOT EXISTS (SELECT 1 FROM relay_state_log AS s WHERE s.relay = o.id)
+                                                      THEN o.state END) = 'active')
+                     THEN 'peer' ELSE 'alone' END
+         FROM relay_state_log AS l JOIN relay AS r ON r.id = l.relay LEFT JOIN host AS h ON h.id = r.host
          WHERE l.at >= $pgsince AND l.reason = 'validated' AND l.to_state IN ('active', 'alias') AND $FIRST" > "$RUN/validated.txt" \
   || acc_fail "cannot read relay_state_log"
+# The script's own step 1 (census.md#alias-test) on each endpoint of the validated candidates: "<host> <scheme> <port>
+# <url>" in, "<host> <scheme> <port> <catch-all|path|error|skipped> <detail>" out. It sends one REQ, never an EVENT.
+awk '!(($3 " " $4 " " $5) in s) { s[$3 " " $4 " " $5] = 1; print $3, $4, $5, $2 }' "$RUN/validated.txt" > "$RUN/endpoints.txt"
+tc=$(cd "$d" && docker compose ps -q tor 2> /dev/null | head -n 1) || tc=""
+tp=""
+[ -z "$tc" ] || tp=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$tc" 2> /dev/null | awk '{ print $1 }')
+python3 -I - "${tp:+$tp:9050}" "$RUN/endpoints.txt" > "$RUN/step1.txt" <<'EOF' || acc_fail "the script's own step 1 failed"
+import json, secrets, socket, struct, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+from websockets.sync.client import connect
+proxy, path = sys.argv[1], sys.argv[2]
+eps = [line.split() for line in open(path) if line.strip()]
+tor_slots = threading.Semaphore(8)
+def recvn(s, n):
+    b = b""
+    while len(b) < n:
+        c = s.recv(n - len(b))
+        if not c:
+            raise OSError("the SOCKS5 proxy closed the connection")
+        b += c
+    return b
+def socks(host, port, t):  # TCP to host:port through the SOCKS5 proxy, which resolves the name (socks5h)
+    ph, pp = proxy.rsplit(":", 1)
+    s = socket.create_connection((ph, int(pp)), t)
+    try:
+        s.sendall(b"\x05\x01\x00")
+        if recvn(s, 2) != b"\x05\x00":
+            raise OSError("the SOCKS5 proxy refused the greeting")
+        h = host.encode("ascii")
+        s.sendall(b"\x05\x01\x00\x03" + bytes([len(h)]) + h + struct.pack(">H", port))
+        r = recvn(s, 4)
+        if r[1] != 0:
+            raise OSError("SOCKS5 CONNECT failed with code %d" % r[1])
+        if r[3] == 1:
+            recvn(s, 4 + 2)
+        elif r[3] == 4:
+            recvn(s, 16 + 2)
+        else:
+            recvn(s, recvn(s, 1)[0] + 2)
+        return s
+    except BaseException:
+        s.close()
+        raise
+def valid(m, sub):  # a valid NIP-01 answer, census.md#validation step 2; a NOTICE alone is not one
+    if not isinstance(m, list) or not m:
+        return False
+    if m[0] == "EOSE":
+        return True
+    if m[0] == "EVENT":
+        return len(m) >= 3 and m[1] == sub
+    if m[0] == "CLOSED":
+        return len(m) >= 3 and isinstance(m[2], str)
+    if m[0] == "AUTH":
+        return len(m) >= 2 and isinstance(m[1], str)
+    return False
+def step1(scheme, host, port, t_open, t_read):
+    uri = "%s://%s:%d/bb-%s" % (scheme, "[%s]" % host if ":" in host else host, port, secrets.token_hex(8))
+    sub = "bb-" + secrets.token_hex(4)
+    try:
+        sock = socks(host, port, t_open) if host.endswith(".onion") else socket.create_connection((host, port), t_open)
+    except (OSError, ValueError, UnicodeError) as e:
+        return "error connect: %s" % e
+    try:
+        with connect(uri, sock=sock, open_timeout=t_open, close_timeout=2, compression=None, max_size=2 ** 21,
+                     user_agent_header="bigbrotr-acceptance-test") as ws:
+            ws.send(json.dumps(["REQ", sub, {"limit": 1}]))
+            end = time.monotonic() + t_read
+            while True:
+                left = end - time.monotonic()
+                if left <= 0:
+                    return "path no valid NIP-01 answer in %d s" % t_read
+                try:
+                    raw = ws.recv(timeout=left)
+                except TimeoutError:
+                    return "path no valid NIP-01 answer in %d s" % t_read
+                try:
+                    m = json.loads(raw)
+                except ValueError:
+                    continue
+                if valid(m, sub):
+                    return "catch-all " + m[0]
+    except InvalidStatus as e:  # 429 and 503 are a refusal for now (census.md#check-result), not an answer on the path
+        c = e.response.status_code
+        return ("error refused: HTTP %d" if c in (429, 503) else "path no upgrade: HTTP %d") % c
+    except ConnectionClosed:
+        return "path closed with no valid NIP-01 answer"
+    except InvalidHandshake as e:
+        return "path no upgrade: %s" % e
+    except (OSError, TimeoutError) as e:
+        return "error %s" % e
+    finally:
+        sock.close()
+def probe(ep):
+    try:
+        scheme, port, host = ep[1], int(ep[2]), urlsplit(ep[3]).hostname or ""
+        if host.endswith((".i2p", ".loki")) or (host.endswith(".onion") and not proxy):
+            return "skipped no proxy for this network"
+        if host.endswith(".onion"):
+            with tor_slots:
+                return step1(scheme, host, port, 30, 90)
+        return step1(scheme, host, port, 10, 30)
+    except Exception as e:  # one endpoint never stops the others
+        return "error %s: %s" % (type(e).__name__, e)
+with ThreadPoolExecutor(32) as pool:
+    for ep, r in zip(eps, pool.map(probe, eps)):
+        print(ep[0], ep[1], ep[2], " ".join(r.split())[:160])
+EOF
+awk '$4 == "catch-all" { print $1, $2, $3 }' "$RUN/step1.txt" > "$RUN/catch-all.step1"
+echo "$ACC_NAME: own step 1 on $(grep -c . "$RUN/endpoints.txt" || true) endpoints of the validated candidates:" \
+  "$(awk '{ n[$4]++ } END { printf "catch-all %d, path %d, error %d, skipped %d", n["catch-all"], n["path"], n["error"], n["skipped"] }' "$RUN/step1.txt")$([ -n "$tp" ] || echo " (no staging tor service: .onion skipped)")"
+dis=$(awk 'function h(x) { gsub(/[][]/, "", x); return x }
+           FILENAME == ARGV[1] { c[h($1) " " $2 " " $3] = 1; next }
+           ($4 == "catch-all" && !((h($1) " " $2 " " $3) in c)) || ($4 == "path" && (h($1) " " $2 " " $3) in c) { print $1 ":" $3 " (" $2 ") own " $4 }' \
+  "$RUN/catch-all.end" "$RUN/step1.txt")
+echo "$ACC_NAME: own step 1 and endpoint.catch_all at the check disagree on $(printf '%s' "$dis" | grep -c . || true) endpoints${dis:+: $(echo "$dis" | head -n 10 | tr '\n' ';')}"
+sort -u "$RUN/catch-all.start" "$RUN/catch-all.end" "$RUN/catch-all.tests" "$RUN/catch-all.step1" > "$RUN/catch-all.any"
+echo "$ACC_NAME: catch-all endpoints: $(grep -c . "$RUN/catch-all.any" || true) ($(sort -u "$RUN/catch-all.start" "$RUN/catch-all.end" | grep -c . || true) from endpoint.catch_all, $(grep -c . "$RUN/catch-all.tests" || true) from alias_tests, $(grep -c . "$RUN/catch-all.step1" || true) from the own step 1)"
 # Host names are compared without the square brackets of an IPv6 address.
-awk 'function h(x) { gsub(/[][]/, "", x); return x }
-     FILENAME == ARGV[1] { c[h($1) " " $2 " " $3] = 1; next } (h($3) " " $4 " " $5) in c' "$RUN/catch-all.any" "$RUN/validated.txt" \
+: > "$RUN/alone.txt"
+awk -v alone="$RUN/alone.txt" 'function h(x) { gsub(/[][]/, "", x); return x }
+     FILENAME == ARGV[1] { c[h($1) " " $2 " " $3] = 1; next }
+     (h($3) " " $4 " " $5) in c { if ($7 == "peer") print; else print > alone }' "$RUN/catch-all.any" "$RUN/validated.txt" \
   | cat "$RUN/alias-changes.txt" - > "$RUN/need-verdict.txt"
 missing=$(awk -F '\t' 'function h(x) { gsub(/[][]/, "", x); return x }
                        FILENAME == ARGV[1] { if ($1 != 0) r[$1] = 1; u[$2] = 1; if ($4 == 1) e[$5 " " h($6) " " $7] = 1; next }
                        !(($1 in r) || ($2 in u) || (($4 " " h($3) " " $5) in e)) { print $2 " (" $6 ")" }' \
   "$RUN/alias_tests.tsv" FS=' ' "$RUN/need-verdict.txt")
-echo "$ACC_NAME: relays that need a verdict: $(grep -c . "$RUN/alias-changes.txt" || true) into or out of alias, $(( $(grep -c . "$RUN/need-verdict.txt" || true) - $(grep -c . "$RUN/alias-changes.txt" || true) )) validated on a catch-all endpoint"
+echo "$ACC_NAME: relays that need a verdict: $(grep -c . "$RUN/alias-changes.txt" || true) into or out of alias, $(( $(grep -c . "$RUN/need-verdict.txt" || true) - $(grep -c . "$RUN/alias-changes.txt" || true) )) validated on a catch-all endpoint; $(grep -c . "$RUN/alone.txt" || true) validated on a catch-all endpoint with no other active URL there (no test runs, no row needed)"
 [ -z "$missing" ] || acc_fail "relays with no alias_tests row of their URL or catch-all endpoint since RUN_START: $(echo "$missing" | head -n 5 | tr '\n' ' ')"
 
 # A changed alias decision changes the relay statistics after the rebuild and no sightings row.
@@ -187,7 +355,6 @@ before=$(ch "$d" "$sum") || acc_fail "cannot read bigbrotr.sightings"
 echo "$ACC_NAME: relay $a became an alias of $b; relay_day rows of $a before the rebuild: $(ch "$d" "SELECT count() FROM bigbrotr.relay_day FINAL WHERE relay = $a AND $kept"); removed months: ${removed:-none}"
 UUID="SELECT uuid FROM system.tables WHERE database = 'bigbrotr' AND name = 'relay_day'"
 uuid0=$(ch "$d" "$UUID") || acc_fail "cannot read system.tables"
-t0=$(ch "$d" "SELECT toUnixTimestamp(now())")
 bb "$d" maintain rebuild relay_day > "$RUN/rebuild.log" 2>&1 < /dev/null || { tail -n 20 "$RUN/rebuild.log" >&2; acc_fail "maintain rebuild relay_day failed"; }
 read -r canon1 done1 epoch1 <<EOF
 $(pg "$d" "SELECT canon, done_ins, epoch FROM derived WHERE tbl = 'relay_day' AND state = 'ok'")
@@ -218,9 +385,20 @@ ch "$d" "WITH m AS (SELECT relay, argMax(canonical, version) AS c FROM bigbrotr.
 cmp -s "$RUN/relay_day-b.tsv" "$RUN/direct-b.tsv" || { diff "$RUN/relay_day-b.tsv" "$RUN/direct-b.tsv" | head -n 6 >&2
   acc_fail "after the rebuild relay_day of $b differs from the direct count of its pairs through the relay map at version $canon1"; }
 [ "$(ch "$d" "$sum")" = "$before" ] || acc_fail "the sightings changed in the rebuild (count or checksum, ins <= $done0)"
-m=$(ch "$d" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND table = 'sightings' AND create_time >= toDateTime($t0)")
-[ "$m" = 0 ] || acc_fail "the rebuild created $m mutations of bigbrotr.sightings"
-echo "$ACC_NAME: after the rebuild: uuid $uuid1 (was $uuid0), epoch $epoch1 (was $epoch0), map version $canon1 (was $canon0; $a maps to $b from version $vab), no row of $a, relay_day of $b equals its direct count on $(grep -c . "$RUN/direct-b.tsv" || true) days, sightings unchanged"
+# No sightings row changed since RUN_START: the rows with ins before its UTC day, per month, against the start mode.
+test -s "$RUN/sightings.day" || acc_fail "no $RUN/sightings.day: run the start mode of this script when the census run starts"
+rm_run=$(ch "$d" "SELECT arrayStringConcat(arraySort(groupUniqArray(toUInt32(replaceAll(m, '-', '')))), ' ')
+                  FROM bigbrotr.prune_log FINAL ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m
+                  WHERE what IN ('months', 'keep', 'provenance') AND updated >= $since") || acc_fail "cannot read bigbrotr.prune_log"
+sightings_months "$(cat "$RUN/sightings.day")" > "$RUN/sightings.end" || acc_fail "cannot read bigbrotr.sightings"
+diffm=$(awk -v rm=" $rm_run " 'index(rm, " " $1 " ") { next } FILENAME == ARGV[1] { a[$1] = $2 " " $3; next } { b[$1] = $2 " " $3 }
+                              END { for (k in a) if (a[k] != b[k]) print k; for (k in b) if (!(k in a)) print k }' \
+          "$RUN/sightings.start" "$RUN/sightings.end" | sort -n | head -n 5 | tr '\n' ' ')
+[ -z "$diffm" ] || acc_fail "sightings rows with ins before day $(cat "$RUN/sightings.day") changed since RUN_START (count or checksum differ in the months $diffm)"
+m=$(ch "$d" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND table = 'sightings' AND create_time >= toDateTime(intDiv($start, 1000))") \
+  || acc_fail "cannot read system.mutations"
+[ "$m" = 0 ] || acc_fail "$m mutations of bigbrotr.sightings were created since RUN_START (an alias decision or a prune during the run: run again without a prune)"
+echo "$ACC_NAME: after the rebuild: uuid $uuid1 (was $uuid0), epoch $epoch1 (was $epoch0), map version $canon1 (was $canon0; $a maps to $b from version $vab), no row of $a, relay_day of $b equals its direct count on $(grep -c . "$RUN/direct-b.tsv" || true) days; sightings unchanged in the rebuild and since RUN_START ($(grep -c . "$RUN/sightings.end" || true) months with ins before day $(cat "$RUN/sightings.day"); removed since RUN_START: ${rm_run:-none}), no mutation since RUN_START"
 
 # 5 Tor relays measured, by census or collect.
 tor=$(ch "$d" "SELECT uniqExact(relay) FROM bigbrotr.checks WHERE type = 'open' AND at >= $since AND status IN ('ok', 'fail')
