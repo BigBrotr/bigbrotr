@@ -919,8 +919,10 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
     };
     let mode = lock(&shared.relays[relay]).hostile.clone();
     let mut over = None;
-    // Held while the connection lives, so the count of its address goes down however the task ends.
-    let _counted = match (&mode, tcp.peer_addr()) {
+    // The place of the connection in the count of its address. It goes back before the bytes that end the
+    // connection for the client, the HTTP answer or the close frame: a client that read them finds the place free.
+    // Else it goes back when the task ends, however it ends.
+    let mut counted = match (&mode, tcp.peer_addr()) {
         (
             Some(Hostile::LimitConn {
                 per_address,
@@ -967,6 +969,7 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
         })
     };
     if let Some(answer) = answer {
+        drop(counted);
         let _ = wr.write_all(&answer).await;
         let _ = wr.shutdown().await;
         return;
@@ -1063,7 +1066,10 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
                     queued.fetch_sub(1, Ordering::Relaxed);
                     (bytes, Some((Method::Live, vec![id])), false)
                 }
-                Out::Close => (wire::close_frame(), None, true),
+                Out::Close => {
+                    drop(counted.take());
+                    (wire::close_frame(), None, true)
+                }
             };
             let written = match slow {
                 None => wr.write_all(&bytes).await,

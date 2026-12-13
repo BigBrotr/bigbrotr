@@ -1411,11 +1411,11 @@ fn write_mode_is_the_mode_of_the_connection() {
     );
 }
 
-/// Property: the `LimitConn` proxy counts every open TCP connection of one address, a NIP-11 GET too, for as long
-/// as it lives: with one socket open a GET gets the document and, once answered, leaves its place, so a second
-/// socket still gets 101; with two open, a GET gets 503 without `Retry-After`, like the third upgrade. The relay
-/// records each request that reached it with its path and `User-Agent`. Source of truth: the order of the
-/// connections and nginx `limit_conn`, which answers 503.
+/// Property: the `LimitConn` proxy counts every open TCP connection of one address, a NIP-11 GET too, until its
+/// answer goes out: with one socket open a GET gets the document and leaves its place before the client can read
+/// the answer, so a second socket still gets 101; with two open, a GET gets 503 without `Retry-After`, like the
+/// third upgrade. The relay records each request that reached it with its path and `User-Agent`. Source of truth:
+/// the order of the connections and nginx `limit_conn`, which answers 503.
 #[test]
 fn limit_conn_counts_nip11_gets() {
     let rt = runtime();
@@ -1453,6 +1453,28 @@ fn limit_conn_counts_nip11_gets() {
         .collect();
     let (ws, get) = (("/", Some(AGENT)), ("/info", Some(AGENT)));
     assert_eq!(seen, vec![ws, get, ws, get, ws]);
+}
+
+/// Property: a `LimitConn` relay gives the place of a closed socket back before its close frame goes out: a client
+/// at the limit that closed one socket and read the close frame of the relay opens another at once, and both
+/// sockets serve. Source of truth: the limit of the mode and the order of the connections.
+#[test]
+fn limit_conn_frees_the_place_of_a_closed_socket() {
+    let rt = runtime();
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn_hostile(&rt, fixtures::synthetic(5), vec![mode]);
+    let addr = handle.addr(0);
+    let mut first = connect_at(addr, "/");
+    let mut second = connect_at(addr, "/");
+    first.close(None).unwrap();
+    while !matches!(first.read().unwrap(), Message::Close(_)) {}
+    let mut third = connect_at(addr, "/");
+    for ws in [&mut second, &mut third] {
+        assert_eq!(req(ws, "all", &[json!({})]).len(), 5);
+    }
 }
 
 /// Property: `cut_all` closes both listeners of a `TwoPorts` relay and `restore_all` opens both again on the same

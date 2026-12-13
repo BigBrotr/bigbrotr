@@ -89,6 +89,8 @@ pub enum Hostile {
     },
     /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
     /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
+    /// A place is free before the answer of its GET or the close frame of its socket goes out, so a client that
+    /// read one opens another connection at once.
     LimitConn {
         per_address: usize,
         over: Over,
