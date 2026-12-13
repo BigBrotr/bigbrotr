@@ -946,7 +946,7 @@ Decides: R-55
 <a id="staging"></a>
 ## Staging instance
 
-The project runs a staging instance on the development VM, under `/work/staging`, from the first stage. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on the development pool, which has no redundancy, so it is never the only copy of anything. `/data` is not used before the production install at v1.0, which is the owner's step.
+The project runs a staging instance on the development VM, under `/work/staging`, from the first stage; its install folder (its `compose.yaml`, `.env`, `bigbrotr.toml` and `secrets/`) is `/work/staging/current`, and so for `/work/staging-2` and `/work/staging-3` at v1.0. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on the development pool, which has no redundancy, so it is never the only copy of anything. `/data` is not used before the production install at v1.0, which is the owner's step.
 
 **The soak.** Staging runs the newest green build of `dev` all the time, with the Compose install exactly as a user does it, on the widest relay set the stage supports. A new build replaces the old one; the data is dropped and built again when the schema changed. A watcher (the sweeper, in its maintenance pass) reads its `status`, `doctor`, alerts and oracle results and opens one issue per defect (label `correctness`), so slow defects (memory growth, refusals, drift) are found while the code is young. The soak gates nothing: no stage waits for it. On it run:
 

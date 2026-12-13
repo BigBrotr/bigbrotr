@@ -194,6 +194,7 @@ Decides: C-CLI-3, C-CLI-4, C-DEP-4, C-DEP-5, C-PRD-4
 | `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
 | `[serve]` | who may read the instance | serve | v0.6 |
+| `[search]` | whether the text index of NIP-50 search is built | maintain | v0.9 |
 
 What is not in the file, and where it lives:
 
@@ -656,6 +657,28 @@ Release: v0.6
 
 Decides: C-OUT-2, C-OUT-4, C-PRD-7, R-41, R-53, R-54
 
+<a id="search"></a>
+## [search]
+
+| Key | Type | Meaning | From |
+|---|---|---|---|
+| `enabled` | boolean, default `true` | build and keep the text index `content_text` of NIP-50 search ([api.md#search](api.md#search)) | v0.9 |
+
+The text index costs disk and insert speed (measured at 120.4 M events with content: 145 B per event with content, 1.04 × the compressed `content` column; bulk insert −58%, [api.md#search](api.md#search)). An operator who does not need search turns it off. The index stays in the schema in both states, so the schema has one form ([data.md#events](data.md#events)); only its data changes. maintain makes the engine match the key at start:
+
+- Off, when the table does not exclude the index yet: the table setting `exclude_materialize_skip_indexes_on_merge = 'content_text'` on `events` (a merge neither builds nor keeps the index), the user setting `exclude_materialize_skip_indexes_on_insert = 'content_text'` on the ClickHouse users that insert into `events`, `collect` and `admin` (`ALTER USER … MODIFY SETTINGS`: an insert does not build the index; no client sends a setting), then `ALTER TABLE events CLEAR INDEX content_text` (the data already built is removed). The other skip index of `events`, `ins_mm`, is still built: the global settings `materialize_skip_indexes_on_insert` and `materialize_skip_indexes_on_merge` would stop it too. Search is `disabled`.
+- On, when the table still excludes the index (after the v0.9 migration, which adds the index in this form, or after a time off): maintain removes both settings (`ALTER USER … DROP SETTINGS`, `ALTER TABLE events RESET SETTING`), then runs `ALTER TABLE events MATERIALIZE INDEX content_text`: a heavy mutation in the background, under the governor ([deploy.md#upgrade](deploy.md#upgrade)). Search is `building` until the mutation is done, then `ready`. maintain runs `MATERIALIZE INDEX` only on this change: on parts that have the index it builds the index again (measured).
+
+Measured on ClickHouse 26.8 (text-index study, part 2): with both settings, no part has index data (`system.data_skipping_indices` 0 B) after inserts and merges; a change of the user setting applies to the next insert of the user, with no restart of collect; a merge while the table excludes the index drops the index data of its parts. A search on parts without the index still gives the right rows; it reads every part in full (265 s for one term at 120.4 M events). Turning the key on costs one full build: 333 s on 12 cores at 120.4 M events with content, about 4.6 h at 10 G events (estimate, linear); its memory bound is the `Open:` line of [api.md#search](api.md#search). Turning it off costs one `CLEAR INDEX` (3.8 s at 1 M events, measured).
+
+The state is read from the engine, never stored: `disabled` when the table setting excludes `content_text`; `building` while a `MATERIALIZE INDEX content_text` mutation is not done (`system.mutations`, with `parts_to_do` for the progress); else `ready`.
+
+Restart: maintain.
+
+Release: v0.9
+
+Decides: —
+
 <a id="constants"></a>
 ## Constants
 
@@ -816,6 +839,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `[census]` | probe, publishing, databases | census |
 | `[rank]`, `[rank.publish]` | seeds, NIP-85 publication | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
+| `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared | maintain |
 
 Every role logs the hash of the file at start. `status` compares it with the file on disk and flags a file that changed and was not applied:
 
