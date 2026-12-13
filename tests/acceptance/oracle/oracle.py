@@ -640,13 +640,13 @@ def judge_relay(rounds, rows, start, want=None):
     - a census connection belongs to the round its `round` column names; a collect row to the slice that holds `at`;
       a live row counts for every slice that overlaps [at, last_at];
     - every fresh connection is one round outcome, in the order of `at`; a slice with a live row and no fresh
-      connection is one answered round (a `skip` row is no connection; an open that succeeded with no read row, or an
+      connection is one answered round (a `skip` row, or an open that succeeded with no read row, is no round; an
       unknown one: either); a slice stored as unknown is one unknown round for every active relay, and
       for a dormant relay only when the census checked it in that slice (else either);
     - three failed collect connections in a row are one failed round (each further three one more); an answered or
       limited round, and an unknown slice, end that run;
-    - a failed or refused connection while a live row overlaps the slice is limited, unless the dial guard refused it
-      (a failed collect connection: limited at once, or counted toward its run of three first: either);
+    - a failed or refused connection while a live row overlaps the slice is limited at once (a failed collect
+      connection does not count toward its run of three), unless the dial guard refused it;
       a 503 without Retry-After with a host socket open is limited when the last answered round is at most 7 days old;
     - "In a row": a failed round adds to the run toward down; an answered or limited round ends it, and so does an
       unknown slice (one relay's unknown outcome in a slice stored ok: either); a refused round neither adds to it nor ends it;
@@ -764,13 +764,7 @@ def judge_relay(rounds, rows, start, want=None):
                             os_ = {"yes": ["failed"], "no": ["limited"], "either": ["failed", "limited"]}[v]
                         for o2 in os_:
                             cc = c
-                            if o2 == "failed" and by_collect:
-                                if live:
-                                    # "A live row makes every failed or refused fresh connection of its round a
-                                    # limited round" (collect.md), or the run of three first: both.
-                                    n = outcome(cc, rid, op["at"], "limited")
-                                    if n is not None:
-                                        step[(n, True)] = None
+                            if o2 == "failed" and by_collect and not live:   # beside a live row: limited at once
                                 rn = cc[4] + 1
                                 cc = cc[:4] + (rn,) + cc[5:]
                                 if rn % 3:
@@ -787,14 +781,13 @@ def judge_relay(rounds, rows, start, want=None):
                                     # ends the run; whether this one does too, the text does not say: both.
                                     step[(n[:3] + cc[3:5] + n[5:], m)] = None
                     cur = list(step)
-                fresh = [cn for cn, _ in conns if cn[0]["status"] != "skip"]   # a skip row: the check did not run
-                if live and all(connection_outcome(*cn) in (None, "unknown") for cn in fresh):
+                outs = [connection_outcome(*cn) for cn, _ in conns]
+                if live and all(x in (None, "unknown") for x in outs):
                     ans = [(c, True) for c in (outcome(b, rid, a, "answered"),) if c is not None]
-                    # An open that succeeded with no read row (a history or audit connection) proves no outcome,
-                    # and an unknown one is a fault on the census side, "never counted as relay evidence": read as
-                    # a fresh connection it gives the slice its outcome (none, or unknown), read as no connection
-                    # the live row answers. With no such row the slice is answered.
-                    cur = cur + ans if fresh else ans
+                    # A skip row, or an open with no read row, is no round: the live row answers the slice. An
+                    # unknown check is a fault on the census side, "never counted as relay evidence": read as a
+                    # round it gives the slice its unknown outcome, read as no round the live row answers: both.
+                    cur = cur + ans if "unknown" in outs else ans
                 ends = []
                 for c, m in cur:
                     ends += dormant(c, rid, b_end, m)
@@ -1072,15 +1065,15 @@ def self_test():
     assert jr(rds[3:5], lim_skip, "up", "answered", 0, None) == [(4, "up", "limited"), (5, "up", "answered")], \
         "a skip row is no fresh connection: the live slice is answered"
     st0 = start_state("active", "flaky", "failed", (1,), (0,), None, (0, 0))
-    assert judge_relay(rds[3:4], [row("open", 910000)] + live, st0) == [[], [(4, "active", "up", "answered", "")]], \
-        "an open with no read row beside a live row: no round, or the live row answers"
+    assert judge_relay(rds[3:4], [row("open", 910000)] + live, st0) == [[(4, "active", "up", "answered", "")]], \
+        "an open with no read row beside a live row is no round: the live row answers"
     unk_live = [row("open", 910000, 4, 1, status="unknown")] + live
     assert judge_relay(rds[3:4], unk_live, st0) == [[(4, "active", "flaky", "unknown", "")],
                                                    [(4, "active", "up", "answered", "")]], \
         "an unknown census check beside a live row: the unknown round, or the live row answers"
     one_fail = [row("open", 910000, status="fail", reason="timeout")] + live
-    assert judge_relay(rds[3:4], one_fail, st0) == [[], [(4, "active", "flaky", "limited", "")]], \
-        "one failed collect connection beside a live row: limited at once, or the first of a run of three"
+    assert judge_relay(rds[3:4], one_fail, st0) == [[(4, "active", "flaky", "limited", "")]], \
+        "one failed collect connection beside a live row is limited at once"
     assert judge_relay(rds[3:4], [row("open", 910000 + i, status="fail", reason="timeout") for i in range(3)] + live,
                        st0) == [[(4, "active", "flaky", "limited", "")]], "three failed beside a live row: limited"
     one_unk = [row("open", 10000, 1, 1, status="fail", reason="timeout"), row("open", 310000, 2, 1, status="unknown"),
