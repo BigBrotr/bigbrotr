@@ -236,21 +236,25 @@ async fn newer_schema_refused() {
 }
 
 /// The ClickHouse schema of a pair: each table with its `CREATE` text, the database name taken out, and each grant
-/// on the database.
+/// on the database, sorted here: an `ORDER BY` after a `UNION ALL` sorts only its last `SELECT`, and the server
+/// returns the two parts in either order.
 async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     let rows: Vec<(String, String)> = db
         .clickhouse()
         .query(
             "SELECT name, create_table_query FROM system.tables WHERE database = currentDatabase() \
              UNION ALL SELECT concat('grant to ', assumeNotNull(user_name)), toString(access_type) \
-             FROM system.grants WHERE database = currentDatabase() AND user_name IS NOT NULL ORDER BY 1, 2",
+             FROM system.grants WHERE database = currentDatabase() AND user_name IS NOT NULL",
         )
         .fetch_all()
         .await
         .unwrap();
-    rows.into_iter()
+    let mut rows: Vec<_> = rows
+        .into_iter()
         .map(|(n, q)| (n, q.replace(&format!("{}.", db.name()), "")))
-        .collect()
+        .collect();
+    rows.sort();
+    rows
 }
 
 // Property: a ClickHouse file that stopped after any of its statements, before its ledger row, is finished by the
