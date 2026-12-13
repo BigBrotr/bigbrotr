@@ -8,9 +8,9 @@
 #   sh tests/acceptance/v0.5-census.sh start   when the run starts: writes RUN_START (Unix ms) and RUN_COMMIT (the label
 #                                              org.opencontainers.image.revision of the collect image) into $RUN, the
 #                                              RestartCount of collect, census and maintain (lib.sh run_marks), the
-#                                              attempts of each candidate, the catch-all endpoints, and per month the
-#                                              count and checksum of the sightings (FINAL) with ins before the UTC day
-#                                              of RUN_START
+#                                              attempts of each candidate, the catch-all endpoints, each relay and its
+#                                              state, and per month the count and checksum of the sightings that the
+#                                              run must leave as they are (below)
 #   sh tests/acceptance/v0.5-census.sh         the check, when the run ends (about 2 h later)
 # SQL is the script's own, through lib.sh ch and pg on the staging folder (ClickHouse user admin, secrets/ch_admin).
 # The check first judges the run (docs/EXIT.md#runs): RUN_COMMIT is an ancestor of the commit under test with the same
@@ -26,7 +26,10 @@
 #   counted once however many attempts it added, only for the URLs with no `relay` row at the check (so a pass that also
 #   adds an attempt is not counted twice);
 # - a verdict in alias_tests for every URL the alias test tests: each relay with a relay_state_log row into or out of
-#   `alias` since RUN_START (from_state differs from to_state), and each candidate validated since RUN_START on an
+#   `alias` since RUN_START (from_state differs from to_state; so that this list and the next miss no relay, a relay
+#   that is not in the registry at the start mode needs its first relay_state_log row, and a relay whose state went
+#   into or out of `alias` since the start mode needs a relay_state_log row of that change since RUN_START: the
+#   registry against the start mode, own SQL), and each candidate validated since RUN_START on an
 #   endpoint (scheme, host, port) that is catch-all at RUN_START or at the check, has an alias_tests row since
 #   RUN_START: the row of its URL (or its relay id), or the endpoint row of its scheme, host and port with
 #   catch_all = 1 (any row of that scheme, host and port, whatever its path: the row does not fix the path). A
@@ -63,9 +66,11 @@
 #   the map at that version (the script's own argMax(canonical, version) over relay_canon rows with version up to it,
 #   an address with no such row is its own relay; not the product's dictionary), ins up to the new done_ins, pseudo
 #   relays left out; and no sightings row changed: per month (the partition value), the count and the checksum of
-#   every column of the sightings (FINAL) with ins before the UTC day of RUN_START are equal at RUN_START and at the
-#   check (a late copy of an old key merges by min, so these rows cannot change; the months that prune_log shows
-#   removed as a whole since RUN_START are left out), the same holds for ins up to the old done_ins before and after
+#   every column of the sightings (FINAL) with ins before the UTC day of RUN_START, or local (src 0) live or req rows
+#   first seen more than 10 min before RUN_START, are equal at RUN_START and at the check (a late copy of an old key
+#   merges by min, so these rows cannot change; collect writes the receive time within seconds, so a row added in the
+#   run with an older first_seen, such as a copy of A's rows under B, shows; the months that prune_log shows removed
+#   as a whole since RUN_START are left out; A is a relay with rows before the day of RUN_START), the same holds for ins up to the old done_ins before and after
 #   the rebuild, and no mutation of bigbrotr.sightings (ALTER UPDATE or DELETE, lightweight DELETE) was created since
 #   RUN_START (a prune with --kind, --author, --id or --import during the run also fails here: run again);
 # - at least 5 Tor relays with an `open` check `ok` or `fail` since RUN_START, by census or collect; a Tor relay is a
@@ -99,12 +104,18 @@ catch_all() { pg "$d" "SELECT h.name, e.scheme, e.port FROM endpoint AS e JOIN h
 CHHOST="extract(url, '^wss?://([[][^]]*[]]|[^/:?#]*)')"
 CHPORT="if(extract(url, '^wss?://(?:[[][^]]*[]]|[^/:?#]*):([0-9]+)') = '', if(protocol(url) = 'wss', 443, 80),
            toUInt32(extract(url, '^wss?://(?:[[][^]]*[]]|[^/:?#]*):([0-9]+)')))"
-# sightings_months DAY: per month of sightings (its partition value), the count and the checksum of every column of
-# the rows (FINAL) with ins before DAY (days since 1970-01-01, UTC), one line "<month> <count> <sum>".
+# sightings_months START: per month of sightings (its partition value), the count and the checksum of every column of
+# the rows (FINAL) that a run that starts at START (Unix ms) must leave as they are: ins before the UTC day of START
+# (days since 1970-01-01), or a local live or req row (src 0) first seen more than 10 min before START (collect writes
+# the receive time within seconds; a copy of an old row made in the run would carry its old first_seen). One line
+# "<month> <count> <sum>".
 sightings_months() {
   o=$(ch "$d" "SELECT multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(toDateTime(least(created_at, 4294967295)))) AS p,
                   count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, ins, kind))
-           FROM bigbrotr.sightings FINAL WHERE ins < $1 GROUP BY p ORDER BY p
+           FROM bigbrotr.sightings FINAL
+           WHERE ins < intDiv($1, 86400000)
+              OR (src = 0 AND method IN ('live', 'req', 'live_auth', 'req_auth') AND first_seen < fromUnixTimestamp64Milli(toInt64($1 - 600000)))
+           GROUP BY p ORDER BY p
            SETTINGS do_not_merge_across_partitions_select_final = 1 FORMAT TSV") || return 1
   [ -z "$o" ] || printf '%s\n' "$o" | tr '\t' ' '
 }
@@ -119,10 +130,11 @@ if [ "${1:-}" = start ]; then
   run_marks "$RUN" "$d" collect census maintain
   pg "$d" "SELECT url, attempts FROM candidate" > "$RUN/candidates.start" || acc_fail "cannot read the candidate table"
   catch_all > "$RUN/catch-all.start" || acc_fail "cannot read the endpoint table"
+  pg "$d" "SELECT id, state FROM relay ORDER BY id" > "$RUN/relays.start" || acc_fail "cannot read the relay table"
   rm -f "$RUN/sightings.day"
-  sightings_months $(($(cat "$RUN/RUN_START") / 86400000)) > "$RUN/sightings.start" || acc_fail "cannot read bigbrotr.sightings"
+  sightings_months "$(cat "$RUN/RUN_START")" > "$RUN/sightings.start" || acc_fail "cannot read bigbrotr.sightings"
   echo $(($(cat "$RUN/RUN_START") / 86400000)) > "$RUN/sightings.day"
-  echo "$ACC_NAME: RUN_START $(cat "$RUN/RUN_START"), RUN_COMMIT $(cat "$RUN/RUN_COMMIT") written to $RUN; $(grep -c . "$RUN/candidates.start" || true) candidates, $(grep -c . "$RUN/catch-all.start" || true) catch-all endpoints, $(grep -c . "$RUN/sightings.start" || true) months of sightings before day $(cat "$RUN/sightings.day")"
+  echo "$ACC_NAME: RUN_START $(cat "$RUN/RUN_START"), RUN_COMMIT $(cat "$RUN/RUN_COMMIT") written to $RUN; $(grep -c . "$RUN/candidates.start" || true) candidates, $(grep -c . "$RUN/catch-all.start" || true) catch-all endpoints, $(grep -c . "$RUN/relays.start" || true) relays, $(grep -c . "$RUN/sightings.start" || true) months of sightings that the run must leave as they are"
   exit 0
 fi
 
@@ -196,6 +208,21 @@ pg "$d" "SELECT DISTINCT r.id, r.url, coalesce(h.name, '-'), split_part(r.url, '
          FROM relay_state_log AS l JOIN relay AS r ON r.id = l.relay LEFT JOIN host AS h ON h.id = r.host
          WHERE l.at >= $pgsince AND l.reason = 'validated' AND l.to_state IN ('active', 'alias') AND $FIRST" > "$RUN/validated.txt" \
   || acc_fail "cannot read relay_state_log"
+# The registry against relay_state_log: a relay that is new since the start mode has its first relay_state_log row,
+# and a relay whose state went into or out of `alias` since then has a relay_state_log row of that change since
+# RUN_START. So the lists above miss no relay.
+test -e "$RUN/relays.start" || acc_fail "no $RUN/relays.start: run the start mode of this script when the census run starts"
+pg "$d" "SELECT r.id, r.state,
+                EXISTS (SELECT 1 FROM relay_state_log AS l WHERE l.relay = r.id AND $FIRST),
+                EXISTS (SELECT 1 FROM relay_state_log AS l WHERE l.relay = r.id AND l.at >= $pgsince
+                          AND (l.to_state = 'alias' OR l.from_state = 'alias') AND l.from_state IS DISTINCT FROM l.to_state)
+         FROM relay AS r ORDER BY r.id" > "$RUN/relays.end" || acc_fail "cannot read the relay table"
+nolog=$(awk 'FILENAME == ARGV[1] { s[$1] = $2; next }
+             !($1 in s) { if ($3 != "t") print $1 " (new, no first relay_state_log row)"; next }
+             ((s[$1] == "alias") != ($2 == "alias")) && $4 != "t" { print $1 " (" s[$1] " to " $2 ", no relay_state_log row of the change)" }' \
+        "$RUN/relays.start" "$RUN/relays.end")
+echo "$ACC_NAME: relays since the start mode: $(awk 'FILENAME == ARGV[1] { s[$1] = 1; next } !($1 in s) { n++ } END { print n + 0 }' "$RUN/relays.start" "$RUN/relays.end") new, $(awk 'FILENAME == ARGV[1] { s[$1] = $2; next } ($1 in s) && ((s[$1] == "alias") != ($2 == "alias")) { n++ } END { print n + 0 }' "$RUN/relays.start" "$RUN/relays.end") into or out of alias"
+[ -z "$nolog" ] || acc_fail "registry changes with no relay_state_log row: $(echo "$nolog" | head -n 5 | tr '\n' ' ')"
 # The script's own step 1 (census.md#alias-test) on each endpoint of the validated candidates: "<host> <scheme> <port>
 # <url>" in, "<host> <scheme> <port> <catch-all|path|error|skipped> <detail>" out. It sends one REQ, never an EVENT.
 awk '!(($3 " " $4 " " $5) in s) { s[$3 " " $4 " " $5] = 1; print $3, $4, $5, $2 }' "$RUN/validated.txt" > "$RUN/endpoints.txt"
@@ -260,6 +287,7 @@ def step1(scheme, host, port, t_open, t_read):
         sock = socks(host, port, t_open) if host.endswith(".onion") else socket.create_connection((host, port), t_open)
     except (OSError, ValueError, UnicodeError) as e:
         return "error connect: %s" % e
+    sock.settimeout(None)  # open_timeout limits the handshake and the loop below the silence; a socket timeout would cut both
     try:
         with connect(uri, sock=sock, open_timeout=t_open, close_timeout=2, compression=None, max_size=2 ** 21,
                      user_agent_header="bigbrotr-acceptance-test") as ws:
@@ -344,10 +372,10 @@ removed=$(ch "$d" "SELECT arrayStringConcat(arraySort(groupUniqArray(toUInt32(re
                    WHERE what IN ('months', 'keep', 'provenance')") || acc_fail "cannot read bigbrotr.prune_log"
 kept="toYYYYMM(day) NOT IN [${removed:-0}]"
 ids=$(echo "$changed" | cut -d ' ' -f1 | paste -sd, -)
-a=$(ch "$d" "SELECT relay FROM bigbrotr.sightings WHERE relay IN ($ids) AND ins <= $done0
+a=$(ch "$d" "SELECT relay FROM bigbrotr.sightings WHERE relay IN ($ids) AND ins <= $done0 AND ins < $(cat "$RUN/sightings.day")
                AND toYYYYMM(toDate(toDateTime(least(created_at, 4294967295)))) NOT IN [${removed:-0}]
              GROUP BY relay ORDER BY relay LIMIT 1") || acc_fail "cannot read bigbrotr.sightings"
-[ -n "$a" ] || acc_fail "no relay that changed to an alias since RUN_START has sightings with ins up to $done0: the statistics change cannot be judged; run again"
+[ -n "$a" ] || acc_fail "no relay that changed to an alias since RUN_START has sightings with ins up to $done0 and before the day of RUN_START: the statistics change cannot be judged; run again"
 b=$(echo "$changed" | awk -v a="$a" '$1 == a { print $2 }')
 sum="SELECT count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, ins, kind)) FROM bigbrotr.sightings FINAL
      WHERE ins <= $done0 SETTINGS do_not_merge_across_partitions_select_final = 1 FORMAT TSV"
@@ -390,15 +418,15 @@ test -s "$RUN/sightings.day" || acc_fail "no $RUN/sightings.day: run the start m
 rm_run=$(ch "$d" "SELECT arrayStringConcat(arraySort(groupUniqArray(toUInt32(replaceAll(m, '-', '')))), ' ')
                   FROM bigbrotr.prune_log FINAL ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m
                   WHERE what IN ('months', 'keep', 'provenance') AND updated >= $since") || acc_fail "cannot read bigbrotr.prune_log"
-sightings_months "$(cat "$RUN/sightings.day")" > "$RUN/sightings.end" || acc_fail "cannot read bigbrotr.sightings"
+sightings_months "$start" > "$RUN/sightings.end" || acc_fail "cannot read bigbrotr.sightings"
 diffm=$(awk -v rm=" $rm_run " 'index(rm, " " $1 " ") { next } FILENAME == ARGV[1] { a[$1] = $2 " " $3; next } { b[$1] = $2 " " $3 }
                               END { for (k in a) if (a[k] != b[k]) print k; for (k in b) if (!(k in a)) print k }' \
           "$RUN/sightings.start" "$RUN/sightings.end" | sort -n | head -n 5 | tr '\n' ' ')
-[ -z "$diffm" ] || acc_fail "sightings rows with ins before day $(cat "$RUN/sightings.day") changed since RUN_START (count or checksum differ in the months $diffm)"
+[ -z "$diffm" ] || acc_fail "sightings rows with ins before day $(cat "$RUN/sightings.day"), or local live or req rows first seen more than 10 min before RUN_START, changed or were added since RUN_START (count or checksum differ in the months $diffm; a chain lag above 10 min also shows here: run again)"
 m=$(ch "$d" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND table = 'sightings' AND create_time >= toDateTime(intDiv($start, 1000))") \
   || acc_fail "cannot read system.mutations"
 [ "$m" = 0 ] || acc_fail "$m mutations of bigbrotr.sightings were created since RUN_START (an alias decision or a prune during the run: run again without a prune)"
-echo "$ACC_NAME: after the rebuild: uuid $uuid1 (was $uuid0), epoch $epoch1 (was $epoch0), map version $canon1 (was $canon0; $a maps to $b from version $vab), no row of $a, relay_day of $b equals its direct count on $(grep -c . "$RUN/direct-b.tsv" || true) days; sightings unchanged in the rebuild and since RUN_START ($(grep -c . "$RUN/sightings.end" || true) months with ins before day $(cat "$RUN/sightings.day"); removed since RUN_START: ${rm_run:-none}), no mutation since RUN_START"
+echo "$ACC_NAME: after the rebuild: uuid $uuid1 (was $uuid0), epoch $epoch1 (was $epoch0), map version $canon1 (was $canon0; $a maps to $b from version $vab), no row of $a, relay_day of $b equals its direct count on $(grep -c . "$RUN/direct-b.tsv" || true) days; sightings unchanged in the rebuild and since RUN_START ($(grep -c . "$RUN/sightings.end" || true) months; removed since RUN_START: ${rm_run:-none}), no mutation since RUN_START"
 
 # 5 Tor relays measured, by census or collect.
 tor=$(ch "$d" "SELECT uniqExact(relay) FROM bigbrotr.checks WHERE type = 'open' AND at >= $since AND status IN ('ok', 'fail')

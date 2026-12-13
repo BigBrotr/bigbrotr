@@ -26,13 +26,20 @@
 #   `CENSUS_TABLES` name census; a file path such as `schema/census.rs` does not).
 # - A proxy: one column type per table is the only change. A hash that leaves out the keys, enum values or codecs of
 #   these tables still passes here; the test itself (tables_match_data_md, data.md#freeze) must compare those.
+# - The engines: the schema tests use TempDb on the engines of compose.yaml (docs/spec/code.md#integration). As the
+#   commit's own tools/gate does, the script runs `docker compose up -d --wait --no-recreate clickhouse postgres` in the
+#   scratch worktree (compose.yaml names the project bigbrotr-dev, so it finds the running dev engines and never
+#   recreates them), sets BB_TEST_CLICKHOUSE and BB_TEST_POSTGRES to the defaults of that tools/gate unless they are
+#   set, and asks ClickHouse for its version over that URL and PostgreSQL for `SELECT 1` (psql in its container, as
+#   tools/gate does). Else it fails with "engines
+#   not running".
 # No study gates this row: the studies run beside the build (ROADMAP.md, Studies).
-# Tools: cargo, git, python3.
+# Tools: cargo, git, python3, docker compose, curl.
 set -eu
 ACC_NAME=v0.5-settled
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need cargo git python3
+need cargo git python3 "docker compose" curl
 s=$(sha)
 tables="rounds checks docs certs ip_info alias_tests transitions retention"
 mig=$(git ls-tree --name-only "$s" migrations/clickhouse/ | grep '\.sql$' | while read -r p; do git show "$s:$p"; done)
@@ -52,6 +59,18 @@ cleanup
 mkdir -p "$ACC_WORK"
 git worktree add -q --detach "$w" "$s" > /dev/null 2>&1 || acc_fail "git worktree add $w $s failed"
 trap cleanup EXIT
+# The engines of the tests, started and addressed as the commit's own tools/gate does.
+for v in BB_TEST_CLICKHOUSE BB_TEST_POSTGRES; do
+  eval "x=\${$v:-}"
+  [ -n "$x" ] || x=$(sed -n "s/^export $v=\\\${$v:-\(.*\)}\$/\1/p" "$w/tools/gate")
+  [ -n "$x" ] || acc_fail "tools/gate of $s sets no default for $v, and it is not set: engines not running"
+  export "$v=$x"
+done
+(cd "$w" && docker compose up -d --wait --no-recreate clickhouse postgres > "$w/engines.out" 2>&1) \
+  || { tail -n 5 "$w/engines.out" >&2; acc_fail "engines not running: docker compose up -d --wait --no-recreate clickhouse postgres failed in $w"; }
+curl -sf "$BB_TEST_CLICKHOUSE/?query=SELECT%20version()" > /dev/null || acc_fail "engines not running: ClickHouse does not answer at BB_TEST_CLICKHOUSE"
+(cd "$w" && docker compose exec -T postgres psql -U bigbrotr -d postgres -Atc 'SELECT 1' < /dev/null > /dev/null 2>&1) \
+  || acc_fail "engines not running: PostgreSQL of compose.yaml does not answer"
 
 # test_path NAME: the path of the one test NAME (or <module>::NAME) of the test target schema of bigbrotr-store.
 test_path() {
