@@ -1990,7 +1990,7 @@ CREATE TABLE bigbrotr.rank_runs (                -- one row per computation, kep
   listed       UInt32,                           -- nodes whose winner at the cut has known tags
   dangling     UInt32,                           -- nodes with no out-edge
   edges        UInt64,
-  old_lists    UInt32,                           -- listed winners with created_at before T - 365 days
+  aged_lists   UInt32,                           -- listed winners with created_at before T - 365 days
   passes       UInt16,
   l1           Float64,                          -- the last L1 change
   converged    UInt8,
@@ -2018,7 +2018,7 @@ CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
-After a converged run is written, maintain drops every `rank` partition but the two newest (with the drop settings of [data.md#drop-limits](data.md#drop-limits)). `rank_runs` is never truncated or rebuilt; the backup copies it with the statistics tables. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`old_lists`), and 527,115 nodes are dangling.
+After a converged run is written, maintain drops every `rank` partition but the two newest (with the drop settings of [data.md#drop-limits](data.md#drop-limits)). `rank_runs` is never truncated or rebuilt; the backup copies it with the statistics tables. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
 
 **From another key, on request.** `GET /v1/rank?from=<pubkey>` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr rank --from <key>` estimate the personalized PageRank from one key over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
 
