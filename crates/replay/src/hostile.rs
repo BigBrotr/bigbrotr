@@ -98,8 +98,8 @@ pub enum Hostile {
     /// Its host name has an IPv6 address on which nothing listens and an IPv4 address that serves
     /// (`Handle::broken_aaaa`). Only at spawn: the IPv6 port is held from then on.
     BrokenAaaa,
-    /// Answers on every path of its host with the same events and NIP-77 set: replay never reads the path of an
-    /// upgrade. With `nip11_root_only` a NIP-11 GET gets the document only at `/` and 404 on any other path; with
+    /// Answers on every path of its host with the same events and NIP-77 set: a relay on its own listener never
+    /// reads the path of an upgrade. With `nip11_root_only` a NIP-11 GET gets the document only at `/` and 404 on any other path; with
     /// `volatile_limit` the document has a `limitation.created_at_lower_limit` that is new on each GET.
     CatchAll {
         nip11_root_only: bool,
