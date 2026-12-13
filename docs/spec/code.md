@@ -1037,7 +1037,7 @@ Release: v0.1; the committed schemas from the first settled document (`doctor/1`
 | No Nostr bytes in logs, issues, commits | log helpers take ids; the log test | the bytes come from strangers |
 | Exact dependency versions, one list | `[workspace.dependencies]` with `=x.y.z`; `cargo audit` | see [Dependency policy](#dependencies) |
 | Code size recorded | product and test lines per crate at each close against the estimate | see [Code size](#code-size) |
-| PR size | one complete mechanism in one lane per PR, no line limit; a fresh reviewer reads every PR ([DECISIONS.md](../../DECISIONS.md)) | a mechanism split over PRs is reviewed in pieces that each look right |
+| PR size | one complete mechanism in one lane per PR, no line limit ([the compile rule](#compile-rule) is the exception); a fresh reviewer reads every PR ([DECISIONS.md](../../DECISIONS.md)) | a mechanism split over PRs is reviewed in pieces that each look right |
 | No unreviewed commit | a commit after the last "Review:" comment of a PR gets a review of the diff since that comment before the merge train takes it; a plan PR with a commit after its last review gets the plan review again; the one escalation rule is written in `DECISIONS.md` and read by `tools/merge-train` | a fix for a red gate or a conflict is where logic changes under pressure |
 | A wrong specification has a path | an implementer PR may change the specification section that its issue cites, in the same PR, with a line `Spec change:` and the reason; the reviewer checks that line first. A wrong settled or frozen item ([ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or `DECISIONS.md` row: the implementer opens the PR as a draft with the line `Spec conflict: <anchor>: <reason>`, labels the issue `blocked` and ends; `tools/next` prints `replan #N` for it, so the planner drafts the decision at once | otherwise the review loop enforces a wrong text, or the implementer builds it |
 
@@ -1122,10 +1122,10 @@ The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect
 <a id="compile-rule"></a>
 **The compile rule.** A new variant of a public enum, or a changed public signature, can stop a file of another lane from compiling: a `match` with no wildcard arm (E0004), a call (E0061, E0308). Then no order of two PRs keeps `dev` green: the arm cannot be written before the variant exists, and the variant cannot merge without the arm. An issue that the plan writes with such a change in view names both lanes. For every other issue, the PR that makes the change also repairs the file of the other lane, inside these bounds:
 
-- It changes only the lines that the compiler error names: the arms of the new variants, the changed call. An arm takes the behaviour of the nearest existing arm of the same class, or the values that a `Spec answer:` comment names.
+- It changes only the lines that the compiler error names: the arms of the new variants, the changed call. A new variant joins an existing arm (`A | New => ...`) only when every value of that arm is right for it: for an error, the same exit code and the same problem. Else its arm takes the values that the specification or a `Spec answer:` comment names; with neither, the repair is a spec conflict.
 - It adds no function, type, test or behaviour to the other lane. A repair that needs one is a spec conflict (`AGENTS.md`), and the planner answers it.
 - The PR body has one line per file, `Other lane: <path>: <error code>: <what>`. The Hardening issue of that lane, or the Close issue when the lane has none, gets one finding line: the test and the final wording of the arm belong to that lane.
-- The PR does not hold the other lane. The PR that merges second resolves a text conflict in the file.
+- While it is open, the PR holds one slot of the other lane: `tools/next` counts an open PR as a holder of each lane that its files touch, so a lane at its cap starts no issue until the PR merges. The PR itself never waits for that lane. The measured cost is in `DECISIONS.md`, "The compile rule". The PR that merges second resolves a text conflict in the file.
 
 No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
 
