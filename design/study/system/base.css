@@ -207,7 +207,7 @@ dl.facts > dd.w { font-family: var(--font-text); }
    selected row are whole, and the text keeps the edge of the column. */
 .scroll-x { padding-inline: 12px; margin-inline: -12px; }
 .scroll-x::before, pre.code::before, pre.term::before {
-  content: "scrolls sideways \2192"; display: block; position: sticky; left: 0; width: max-content; overflow: hidden;
+  content: "scrolls sideways \2192"; content: "scrolls sideways \2192" / ""; display: block; position: sticky; left: 0; width: max-content; overflow: hidden;
   height: calc(var(--scrolls, 0) * var(--lh-xs)); margin-bottom: calc(var(--scrolls, 0) * var(--s-1));
   font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); white-space: nowrap;
 }
@@ -325,8 +325,8 @@ details.fold { border-top: var(--hair) solid var(--line); }
 /* One disclosure sign everywhere: + when closed, the minus sign when open. The sign hangs in the text edge. */
 summary { list-style: none; cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
-summary::before { content: "+"; font-family: var(--font-mono); color: var(--muted); margin-right: 0.5ch; }
-details[open] > summary::before { content: "\2212"; color: var(--ink); }
+summary::before { content: "+"; content: "+" / ""; font-family: var(--font-mono); color: var(--muted); margin-right: 0.5ch; }
+details[open] > summary::before { content: "\2212"; content: "\2212" / ""; color: var(--ink); }
 details.fold > summary { display: flex; align-items: baseline; gap: var(--s-2); width: max-content; max-width: 100%; padding: var(--s-2) 0; cursor: pointer; list-style: none; color: var(--ink); }
 details.fold > summary::before { width: 1ch; margin-right: 0; }
 details.fold > summary:hover, details.fold > summary.is-hover { color: var(--accent); }

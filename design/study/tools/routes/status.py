@@ -148,7 +148,7 @@ def lag_block(mode="ok"):
     if mode == "down":
         na = '<span class="na">–</span>'
         rows = [["socket → admitted", q("0.03", "s"), "check and dedupe of each copy", na],
-                ["admitted → epoch closed", q("2.0", "s"), f"about the epoch: one write each {q(2, 's')}", na],
+                ["admitted → epoch closed", q("2.00", "s"), f"about the epoch: one write each {q(2, 's')}", na],
                 ["epoch → chain acknowledged", unk(), "the engine wrote the epoch",
                  f"none since {t('10:36:39')}; one epoch waits; reading paused"],
                 ["acknowledged → derived", unk(), "the read indexes have the rows", f"last at {t('10:36:39')}"],
@@ -156,10 +156,10 @@ def lag_block(mode="ok"):
                  f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}", "firing"]]
     else:
         rows = [["socket → admitted", q("0.03", "s"), "check and dedupe of each copy"],
-                ["admitted → epoch closed", q("2.0", "s"), f"about the epoch: one write each {q(2, 's')}"],
+                ["admitted → epoch closed", q("2.00", "s"), f"about the epoch: one write each {q(2, 's')}"],
                 ["epoch → chain acknowledged", q("0.31", "s"), f"the engine wrote the epoch; {d('16')} % of the epoch"],
-                ["acknowledged → derived", q("0.9", "s"), "the read indexes have the rows"],
-                ["<b>receive → queryable, p95</b>", f"<b>{q('3.4', 's')}</b>",
+                ["acknowledged → derived", q("0.90", "s"), "the read indexes have the rows"],
+                ["<b>receive → queryable, p95</b>", f"<b>{q("3.40", "s")}</b>",
                  f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}"]]
     cols = [W.C("Stage", "words"), W.C("Seconds", "num", r=True), W.C("What it is", "words", br=True)]
     if mode == "down":
@@ -381,18 +381,18 @@ RULE = {
 
 
 def alerts_block(firing=(), warnings_=(), resolved=None, notify=None, source=None, early=None):
-    parts = [f'<h4>Firing: <span class="d">{len(firing)}</span></h4>']
+    parts = [f'<h3 class="minor">Firing: <span class="d">{len(firing)}</span></h3>']
     parts.append(W.table(ALERT_COLS, list(firing), size="wide", extra_cls="alerts") if firing else W.say("No alert is firing."))
     # when the early signs cannot be evaluated, their count is unknown, never 0
     wn = f'{unk()} for <span class="d">2</span>' if early else f'<span class="d">{len(warnings_)}</span>'
-    parts.append(f'<h4>Warnings, which wake nobody: {wn}</h4>')
+    parts.append(f'<h3 class="minor">Warnings, which wake nobody: {wn}</h3>')
     parts.append(W.table(ALERT_COLS, list(warnings_), size="wide", extra_cls="alerts") if warnings_ else
                  W.say((early or "Neither <code>PartsHigh</code> nor <code>ChainSlow</code> is firing.") + " They are early signs, apart from "
                        "the alerts above: they come about half an hour before <code>LiveLagHigh</code>."))
     res = resolved if resolved is not None else [
         ["<code>LiveLagHigh</code>", sev("warn"), W.at("2026-12-09 03:30:20Z"), W.at("2026-12-09 03:36:02Z"),
          RULE["LiveLagHigh"], f"<span class='nowrap'>live p95 {q('6.2', 's')}{SEP}{doc('LiveLagHigh', 'live-lag-high')}</span>"]]
-    parts.append(f'<h4>Resolved in the last {q(24, "h")}: <span class="d">{len(res)}</span></h4>')
+    parts.append(f'<h3 class="minor">Resolved in the last {q(24, "h")}: <span class="d">{len(res)}</span></h3>')
     parts.append(W.table(RESOLVED_COLS, res, size="wide", extra_cls="alerts") if res else W.say("None."))
     parts.append(facts([
         ("notify", notify or f"<code>on</code>{SEP}last sent {t('03:36:02')} ({W.mark('ok')}delivered)", "never the URL"),

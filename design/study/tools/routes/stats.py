@@ -51,7 +51,7 @@ def qform(action, fields, note=""):
 
 
 def as_of_field(value="", hint=None, complete=S.COMPLETE_TO):
-    return W.field("as_of", "Counted to insert day", value=value,
+    return W.field("as_of", "Counted to insert day", value=value, placeholder="YYYY-MM-DD",
                    hint=hint or f"the numbers as they were then; empty: {d(complete)}")
 
 
@@ -59,7 +59,7 @@ def cite(question, filt, denom, cmd, as_of=True, config=None):
     """The cite string of the document (api.md#cut), printed unchanged. A question kept only in its last state refuses
     as_of (api.md#cut): its command has none."""
     cut = S.CITE_CUT.replace("config 3c1f9a02e7d4", f"config {config}") if config else S.CITE_CUT
-    return W.cite(f"bigbrotr {S.VERSION} · {question} {filt} · {cut} · {denom} · ./bigbrotr stats {cmd}"
+    return W.cite(f"bigbrotr {W.VERSION_MARK} · {question} {filt} · {cut} · {denom} · ./bigbrotr stats {cmd}"
                   + (f" --as-of {S.COMPLETE_TO}" if as_of else ""))
 
 
@@ -112,11 +112,12 @@ def coverage_block(values, col, json, cov=None, when=None, so_far=None):
         + W.table([C("Month", "key"), C(col, "num"), C("Relays covered", "num", k="covered"),
                    C("Collected", "num", k="collected"), C("Weighted by events", "num", k="weighted")],
                   rows, form="compare", dense=True),
-        source=W.src(["bb.coverage_month"], json=json, sql=SQL_DENOM.removeprefix("-- "), when=when))
+        source=W.src(["bb.coverage_month"], json=json, sql_doc=SQL_DENOM, when=when))
 
 
 OPEN = ("outlined: the month so far")
-SQL_DENOM = "-- the denominators of a month: denominators.sql (statistics.md#coverage)"
+SQL_DENOM = "statistics#coverage"     # the query of the denominators of a month: its text in the docs
+DENOM_NOTE = "-- the denominators of each month: statistics, coverage"
 
 
 # ---------------------------------------------------------------- events
@@ -201,7 +202,7 @@ def events_page():
         source=W.src(["bb.kind_day", "bb.coverage_month"], json="/v1/stats/events?period=month&month=2026-11",
                      sql="SELECT kind, sum(n) AS events, sum(bytes) AS content_bytes\nFROM bb.kind_day\n"
                          "WHERE day >= '2026-11-01' AND day < '2026-12-01'\nGROUP BY kind\nORDER BY events DESC;\n"
-                         + SQL_DENOM))
+                         + DENOM_NOTE))
     body = (head("Events per day, per month and kind", "/v1/stats/events?period=month&since=2025-12&until=2026-12",
                  f"by <code>created_at</code>{SEP}counts what this installation stored, among the relays it covered")
             + form + figs + W.grid(months, cover, days, kinds)
@@ -296,7 +297,7 @@ def authors_page():
         W.field("until", "Created to", value="2026-12"),
         W.field("month", "Only one", hint="empty: every month")],
         note='No <code>as_of</code>: active authors keep only their last state. At an earlier cut: '
-             '<a href="/docs/0.6/api#sql-recipes">SQL recipe 12</a>.')
+             f'<a href="{W.doc("api#sql-recipes")}">SQL recipe 12</a>.')
     figs = W.figs([(f"Monthly, {d(S.MONTH)}", n(S.ACTIVE_MONTH), "authors"),
                    (f"Weekly, from {W.day(WEEKS[-1][0])}", n(WEEKS[-1][1]), "authors"),
                    (f"Daily, {W.day(S.DAY)}", n(S.ACTIVE_DAY), "authors"),
@@ -372,14 +373,14 @@ def deletions_page():
         span=6,
         source=W.src(["bb.deletion"], json="/v1/stats/deletions?since=2025-12&until=2026-11",
                      sql="SELECT tk, uniqExact(target) AS targets\nFROM bb.deletion\nGROUP BY tk;\n"
-                         "-- the same-author rule of tk = 'e' joins bb.event_by_id (statistics.md#deletion)"))
+                         "-- the same-author rule of tk = 'e' joins bb.event_by_id (statistics, deletion)"))
     marked = W.block(
         "marked", "Current events marked",
         W.table([C("Mark", "key"), C("Events", "num")], [[d(k), n(v)] for k, v in MARKED.items()], form="plain", extra_cls="own",
                 dense=True)
         + W.say("The current events (the latest version of each replaceable event and every other event) that a "
                 "request marks. Events in the whole record that requests mark: "
-                '<a href="/docs/0.6/api#sql-recipes">SQL recipe 11</a>.')
+                f'<a href="{W.doc("api#sql-recipes")}">SQL recipe 11</a>.')
         + W.say("With <code>as_of</code>, targets and marked are not shown: they keep only their last state."),
         span=6,
         # no bb view holds the marked totals of the current events: the JSON has them, the recipe gives the whole record
@@ -441,13 +442,12 @@ def overlap_page():
         W.field("group_containment", "A group from", value="0.99", hint="containment both ways"),
         W.field("group_min_shared", "and at least", value="10000", hint="shared events")],
         note='No <code>as_of</code>: overlap keeps only its last state. At an earlier cut: '
-             '<a href="/docs/0.6/api#sql-recipes">SQL recipe 13</a>.')
+             f'<a href="{W.doc("api#sql-recipes")}">SQL recipe 13</a>.')
     figs = W.figs([(f"Distinct content groups, {d(S.MONTH)}", n(GROUPS), f"of the {n(1000)} relays of the stored set"),
                    ("Groups of more than one relay", n(len(GROUPED)), f"{n(sum(g[1] for g in GROUPED))} relays in them"),
                    ("Group threshold", d("0.99"), f"containment both ways, and {n(10_000)} shared events at least")],
                   "Overlap in short", source=W.src(["bb.overlap"], json="/v1/stats/overlap?month=2026-11",
-                  sql="-- the content groups query of statistics.md#overlap, with\n-- group_containment = 0.99, "
-                      "group_min_shared = 10000"))
+                  sql_doc="statistics#overlap"))
     matrix = W.block(
         "matrix", f"The six relays with the most events, {d(S.MONTH)}",
         W.say("Each cell is a containment: the share of the events of the relay of the row that relay of the column "
@@ -481,8 +481,7 @@ def overlap_page():
                         f"events and share at least {n(10_000)}. The other {n(ALONE)} relays of the "
                         "stored set are groups of one. A threshold in the form changes the URL, never a stored fact."),
         source=W.src(["bb.overlap"], json="/v1/stats/overlap?month=2026-11",
-                     sql="-- the content groups query of statistics.md#overlap, with\n-- group_containment = 0.99, "
-                         "group_min_shared = 10000"))
+                     sql_doc="statistics#overlap"))
     body = (head("Overlap between relays", "/v1/stats/overlap?month=2026-11",
                  f"Jaccard and containment per pair{SEP}provenance <code>all</code>")
             + form + figs + W.grid(matrix, pairs, groups)
@@ -627,7 +626,7 @@ def behind_page():
     body = (W.title("Events per day, per month and kind", json="/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                     sub=[a("/stats", "Statistics"), f"complete to {W.day(BEHIND_TO)}", f"{lag} behind"])
             + events_form("day", "2026-11-09", "2026-12-08", complete=BEHIND_TO) + note + W.grid(days)
-            + W.cite(f"bigbrotr {S.VERSION} · events 2026-11-09..2026-12-08, period day · cut ins ≤ {BEHIND_TO} · map 14 "
+            + W.cite(f"bigbrotr {W.VERSION_MARK} · events 2026-11-09..2026-12-08, period day · cut ins ≤ {BEHIND_TO} · map 14 "
                      f"· imports 1 · config 3c1f9a02e7d4 · schema 9 · relays covered 1,295 of 1,601 (2026-11) · "
                      f"./bigbrotr stats events --period day --since 2026-11-09 --until 2026-12-08 --as-of {BEHIND_TO}"))
     return W.Page("stats-events-behind.html", "/stats/events", "Events", body, place="Statistics", verdict="warn",
@@ -725,7 +724,7 @@ def rebuilding_page():
 
 def monitor_page():
     body = (head("Statistics", None, "one page per question", back=False).replace(
-                f"complete to {W.day(S.COMPLETE_TO)}", "nothing to count")
+                f"complete to {W.day(S.COMPLETE_TO)}", "not collected")
             + W.notice("note", "Not collected: this installation runs only the census",
                        "It checks relays and measures their health; it asks no relay for events, so no statistic of "
                        f"events, authors or replication exists here. The relay pages ({a('/relays', 'relays')}) have "
@@ -788,7 +787,7 @@ def as_of_page():
                     sub=[a("/stats", "Statistics"), f"as of insert day {W.day(AS_OF_DAY)}", "by <code>created_at</code>"])
             + form + note + W.grid(months, coverage_block(EVENTS_THEN, "Events", f"/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of={AS_OF_DAY}",
                                                           cov=COV_AT_CUT, when=f"insert day {W.day(AS_OF_DAY)}"))
-            + W.cite(f"bigbrotr {S.VERSION} · events 2025-12..2026-11, period month · cut ins ≤ {AS_OF_DAY} · map 14 · "
+            + W.cite(f"bigbrotr {W.VERSION_MARK} · events 2025-12..2026-11, period month · cut ins ≤ {AS_OF_DAY} · map 14 · "
                      f"imports 1 · config 3c1f9a02e7d4 · schema 9 · relays covered {COV_THEN[1]:,} of {COV_THEN[0]:,} "
                      f"(2026-11) · ./bigbrotr stats events --period month --since 2025-12 --until 2026-11 --as-of {AS_OF_DAY}"))
     return W.Page("stats-events-as-of.html", "/stats/events", "Events", body, place="Statistics",
@@ -871,11 +870,11 @@ API = {
     "stats-events-as-of": ("/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of=2026-12-01",
                            "SELECT toStartOfMonth(day) AS month, sum(n) AS events\nFROM bigbrotr.kind_day FINAL\n"
                            "WHERE ins <= toUInt16(toDate('2026-12-01')) AND day >= '2025-12-01' AND day < '2026-12-01'\n"
-                           "GROUP BY month\nORDER BY month;\n-- the denominators at that cut: denominators.sql with cov from "
-                           "the sessions (statistics.md#coverage)"),
+                           "GROUP BY month\nORDER BY month;\n-- the denominators at that cut, with the coverage of the "
+                           "sessions: statistics, coverage"),
     "stats-events-month": ("/v1/stats/events?period=month&since=2025-12&until=2026-12",
                            "SELECT toStartOfMonth(day) AS month, sum(n) AS events\nFROM bb.kind_day\n"
-                           "WHERE day >= '2025-12-01' AND day <= '2026-12-08'\nGROUP BY month\nORDER BY month;\n" + SQL_DENOM),
+                           "WHERE day >= '2025-12-01' AND day <= '2026-12-08'\nGROUP BY month\nORDER BY month;\n" + DENOM_NOTE),
     "stats-events-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                          "SELECT day, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
                          "GROUP BY day\nORDER BY day;"),
@@ -884,7 +883,7 @@ API = {
                           "ORDER BY k;"),
     "stats-authors-month": ("/v1/stats/active-authors?period=month&since=2025-12&until=2026-12",
                             "SELECT start, n AS authors\nFROM bb.active_authors\nWHERE period = 'month' AND start >= '2025-12-01'\n"
-                            "ORDER BY start;\n" + SQL_DENOM),
+                            "ORDER BY start;\n" + DENOM_NOTE),
     "stats-deletions-month": ("/v1/stats/deletions?since=2025-12&until=2026-11",
                               "SELECT toStartOfMonth(day) AS month, kind, sum(n) AS requests\nFROM bb.kind_day\n"
                               "WHERE kind IN (5, 62) AND day >= '2025-12-01' AND day < '2026-12-01'\nGROUP BY month, kind\nORDER BY month, kind;"),

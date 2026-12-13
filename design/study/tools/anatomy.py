@@ -35,7 +35,7 @@ PARTS = [
     ("#provenance", '<b>"Which relays had it"</b>: the group heading and one sentence on what absence means.'),
     ("#timeline", '<b>"Provenance timeline"</b>: one mark per relay at its first live sighting, as time after '
                   '<code>created_at</code> on a log axis (1 s, 1 min, 1 h, 1 d); under 2 s it reads "&lt; 2 s".'),
-    ("#seen", '<b>"Seen on"</b>: one row per relay and method, with presence, first seen, time after '
+    ("#seen", '<b>"Holding it now"</b>: one row per relay and method, with presence, first seen, time after '
               '<code>created_at</code> and the session that recorded it; the absent and unknown relays are one link each.'),
 ]
 

@@ -341,7 +341,7 @@ def fit_class(session):
 def pre(cls, body, session, style=""):
     st = f' style="{style}"' if style else ""
     return (f'<pre class="{cls} cols-{session.width if not session.machine else "machine"}'
-            f'{fit_class(session)}"{st}>{body}</pre>')
+            f'{fit_class(session)}" tabindex="0"{st}>{body}</pre>')   # it may scroll sideways: the keyboard can scroll it
 
 
 def render(session, way):

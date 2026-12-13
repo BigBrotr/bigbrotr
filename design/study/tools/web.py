@@ -194,7 +194,7 @@ def figs(items, label="In short", source=None):
         cells.append(f'<div><p class="fig-label">{lab}</p><p class="fig-num{unk}">{num}</p>'
                      + (f'<p class="fig-sub">{sub}</p>' if sub else "") + "</div>")
     k = f" n{len(items)}" if len(items) < 4 else ""
-    out = f'<section class="figs{k}" aria-label="{esc(label)}">' + "".join(cells) + "</section>"
+    out = f'<div class="figs{k}" role="group" aria-label="{esc(label)}">' + "".join(cells) + "</div>"   # a group, not a landmark
     return out + (f'\n<div class="figs-src">{source}</div>' if source else "")
 
 
@@ -211,16 +211,19 @@ def facts(rows, cls=""):
     return "".join(out)
 
 
-def src(views, json=None, sql=None, when=None, pg=False, words=None):
+def src(views, json=None, sql=None, when=None, pg=False, words=None, sql_doc=None):
     """The source line of a block: the view · as of · JSON · SQL. A block read from PostgreSQL says "no SQL";
-    a block with no twin says "no JSON"."""
+    a block with no twin says "no JSON". A query too long for the line (sql_doc) links its text in the
+    documentation of the release; a disclosure always holds a statement, never only a comment."""
     # a view name is a value (mono); words that describe a source are text (a space and no call)
     parts = [f'<span class="w">{esc(v)}</span>' if " " in v and "(" not in v else f"<span>{esc(v)}</span>" for v in views]
     if words:
         parts.append(f'<span class="w">{words}</span>')
     parts.append(f"<span>as of {when or asof()}</span>")
     twin = [f'<a href="{esc(json)}">JSON</a>' if json else '<span class="w">no JSON</span>']
-    if sql:
+    if sql_doc:
+        twin.append(f'<a href="{doc(sql_doc)}">SQL</a>')
+    elif sql:
         twin.append(f"<details><summary>SQL</summary><pre>{esc(sql)}</pre></details>")
     elif pg or views or words:              # a block that names a source and has no query says so
         twin.append('<span class="w">no SQL</span>')
@@ -318,7 +321,8 @@ def unbroken(text):
     """A command or a cite string that breaks only at a plain space: a flag keeps its value ("--period month"),
     a date keeps its hyphens, a dot never starts a line. A token longer than 30 characters (an id, a URL) may break
     anywhere, so it fits a phone."""
-    tokens = re.findall(r"--\S+ (?!--)[^\s·]+|\S+ ·|\S+", text)
+    # "./bigbrotr stats arrival-spread": the program and its command stay on one line
+    tokens = re.findall(r"\./bigbrotr (?:stats )?[^\s·-]\S*|--\S+ (?!--)[^\s·]+|\S+ ·|\S+", text)
     def long(tok):                     # an address kind:pubkey:d breaks after its colons, never inside a part
         parts = tok.split(":")
         if len(parts) == 3 and len(parts[1]) == 64:
@@ -329,7 +333,38 @@ def unbroken(text):
             flag, val = tok.split(" ", 1)
             return f'<span class="nowrap">{flag}</span> {val}'
         return tok
-    return " ".join(f'<span class="nowrap">{tok}</span>' if len(tok) <= 30 else long(tok) for tok in tokens)
+    return " ".join(f'<span class="nowrap">{tok}</span>' if len(tok) <= 30 or tok.startswith("./bigbrotr ") else long(tok)
+                    for tok in tokens)
+
+
+# What a template finds wrong while it builds a page; build.py --check reports each one.
+PROBLEMS = []
+# A cell that is only a number (with its unit): its column is "num", right-aligned, so the digits line up.
+DEC_CELL = re.compile(r"[\d,]+(?:\.(\d+))?(?: ([^\d\s]+))?")      # a number, its decimals, its unit
+NUMBER_CELL = re.compile(r"[−+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s?(?:%|ms|s|h|d|GB|MB|TB|M|k))?")
+
+def kind_words(v):
+    """A Kind cell: the number in mono and its name in the text face, wherever a table shows a kind."""
+    bare = re.sub(r"<[^>]+>", "", str(v)).strip()
+    if bare.isdigit() and int(bare) in S.KIND_NAME:
+        core = v if "<" in str(v) else d(int(bare))
+        return f'{core} <span class="unit">{S.KIND_NAME[int(bare)]}</span>'
+    return v
+
+
+# The version in a text made before its page (a cite string): render() puts the version of the page in its place,
+# so a page and its cite can never name two versions.
+VERSION_MARK = "\x00version\x00"
+
+
+# The documentation site of the page's release (api.md: the binary serves only /docs and /docs/problems; the
+# rest of the documentation, the statistics and the SQL recipes, is on the site of the release).
+DOCS_MARK = "\x00docs\x00"
+
+
+def doc(path):
+    """The address of a part of the documentation of this page's release: doc("statistics#relay-reach")."""
+    return f"https://bigbrotr.com/docs/{DOCS_MARK}/{path}"
 
 
 def cite(text):
@@ -349,11 +384,12 @@ def field(name, label, value="", placeholder="", hint=None, wide=False, mono=Tru
     v = f' value="{esc(value)}"' if value else ""
     ph = f' placeholder="{esc(placeholder)}"' if placeholder else ""
     inv = ' aria-invalid="true"' if invalid else ""
-    note = f'<p class="hint">{hint}</p>' if hint else ""
+    note = f'<p class="hint" id="h-{name}">{hint}</p>' if hint else ""
     if invalid:
-        note = f'<p class="field-note">{mark("err")}<span>{invalid}</span></p>'
+        note = f'<p class="field-note" id="h-{name}">{mark("err")}<span>{invalid}</span></p>'
+    desc = f' aria-describedby="h-{name}"' if note else ""      # a screen reader reads the hint with the field
     return (f'<div class="f{" wide" if wide else ""}"><label for="f-{name}">{label} <code>{esc(name)}</code></label>'
-            f'<input class="field{"" if mono else " t"}" id="f-{name}" name="{esc(name)}" type="{typ}"{v}{ph}{inv} spellcheck="false" autocomplete="off">{note}</div>')
+            f'<input class="field{"" if mono else " t"}" id="f-{name}" name="{esc(name)}" type="{typ}"{v}{ph}{inv}{desc} spellcheck="false" autocomplete="off">{note}</div>')
 
 
 def form(action, fields, submit, method="get", extra=""):
@@ -367,7 +403,7 @@ def ubox(value="", disabled=None, big=True):
     dis = " disabled" if disabled else ""
     v = f' value="{esc(value)}"' if value else ""
     note = f'<p class="hint">{disabled}</p>' if disabled else ""
-    return (f'<form class="ubox" action="/go" role="search"><label class="sr" for="go-q">An identifier to open</label>'
+    return (f'<form class="ubox" action="/go" role="search" aria-label="Open from this page"><label class="sr" for="go-q">An identifier to open</label>'
             f'<input class="field" id="go-q" name="q" type="search"{v}{dis} placeholder="Paste an event id, note1, nevent1, naddr1, npub1, nprofile1 or a relay URL" spellcheck="false" autocomplete="off">'
             f'<button class="btn primary"{dis}>Go</button></form>{note}')
 
@@ -397,7 +433,7 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
 
     form="list":    a table of things. In a block narrower than the table needs it becomes a list: each row a
                     group, the first cell its name, the other cells with their labels. size "" (up to five short
-                    columns, a list under 480 px), "mid" (under 620 px) or "wide" (under 960 px).
+                    columns, a list under 480 px), "mid" (under 620 px) or "wide" (under 960 px), "xl" (under 1,080 px) or "xxl" (under 1,100 px: the relay list with one more column, its cells closer).
     form="compare": a table that compares numbers across columns. It keeps its columns and scrolls inside its own
                     box, which says so; its first column stays.
     form="plain":   a small table of two or three columns that fits every width.
@@ -406,8 +442,12 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
     head = []
     for c in cols:
         num = " class=\"num\"" if c.kind == "num" else ""
-        head.append(f"<th{num}>{c.head}</th>")
+        # a link in a head (a sort): in the list form the head is hidden, so the link leaves the tab order there and
+        # its words stay for a screen reader (.sort-t); the line .lonly above the table holds the link
+        twin = (f'<span class="sort-t">{re.sub(r"<a [^>]*>|</a>", "", c.head)}</span>' if "<a " in c.head else "")
+        head.append(f"<th{num}>{c.head}{twin}</th>")
     body = []
+    named = any(re.sub("<[^>]+>", " ", c.head).strip().lower() == "name" for c in cols)   # a Name column says the kind
     for row in rows:
         attrs = ""
         if isinstance(row, dict):
@@ -422,6 +462,8 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
             row = row["cells"]
         cells = []
         for i, (c, v) in enumerate(zip(cols, row)):
+            if re.sub("<[^>]+>", " ", c.head).strip().lower() == "kind" and not named:
+                v = kind_words(v)
             cl = []
             if c.kind == "num":
                 cl.append("num")
@@ -445,6 +487,29 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
             ca = f' class="{" ".join(cl)}"' if cl else ""
             cells.append(f"<td{ca}{label}>{content}</td>")
         body.append(f"<tr{attrs}>" + "".join(cells) + "</tr>")
+    for i, c in enumerate(cols):
+        cells_of = [r.get("cells") if isinstance(r, dict) else r for r in rows]
+        texts = [re.sub(r"<[^>]+>|&nbsp;|\u00a0", " ", r[i]).strip() for r in cells_of if r and i < len(r)]
+        texts = [t for t in texts if t]
+        ident = re.sub("<[^>]+>", " ", c.head).strip().lower() in ("kind", "round", "session", "run")   # a name, not a quantity
+        if re.sub("<[^>]+>", " ", c.head).strip().lower() == "kind" and any(x.isdigit() and int(x) not in S.KIND_NAME for x in texts):
+            PROBLEMS.append("a kind with no name: add it to sample.KIND_NAME (a Kind cell is the number and its name)")
+        if i > 0 and c.kind == "val" and not ident and len(texts) > 1 and all(NUMBER_CELL.fullmatch(re.sub(r"\s+", " ", t)) for t in texts):
+            PROBLEMS.append(f"the column {re.sub('<[^>]+>', ' ', c.head).strip()!r} holds only numbers: make it num, right-aligned")
+        # one form per column: values of one unit and one size have the same decimals, so the points line up
+        # (three significant figures, as 26.2 MB over 244 MB, keep a form: their integer parts differ)
+        if c.kind == "num":
+            forms = {}
+            for t in texts:
+                m = DEC_CELL.fullmatch(re.sub(r"\s+", " ", t))
+                if m and m.group(0).split(" ")[0] != "0":
+                    whole = m.group(0).split(" ")[0].split(".")[0].replace(",", "")
+                    forms.setdefault((m.group(2) or "", len(whole)), set()).add(len(m.group(1) or ""))
+            if any(len(v) > 1 for v in forms.values()):
+                PROBLEMS.append(f"the column {re.sub('<[^>]+>', ' ', c.head).strip()!r} mixes decimals in one unit: one form per column")
+    # a link in a column head (a sort) is hidden with the head in the list form: a line above the table holds it there
+    sorts = [re.sub(r"<br>", " ", re.sub(r"<span[^>]*>|</span>", "", c.head)) for c in cols if "<a " in c.head]
+    lonly = (f'<p class="lonly ls-{size}">Sort by: {", ".join(sorts)}</p>' if sorts and form == "list" else "")
     cls = ["tbl"]
     if len(cols) <= 3 and form != "compare" and "own" not in extra_cls:
         cls.append("own")                   # two or three columns keep their own width (SPEC, layout)
@@ -460,8 +525,8 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
     t = (f'<table class="{" ".join(cls)}">{capt}<thead><tr>' + "".join(head) + "</tr></thead><tbody>"
          + "".join(body) + "</tbody></table>")
     if form == "compare":
-        return f'<div class="scroll-x">{t}</div>'
-    return t
+        return f'<div class="scroll-x" tabindex="0">{t}</div>'
+    return lonly + t
 
 
 def cursor(key, fhash):
@@ -477,10 +542,24 @@ def hatch_row(words):
     return {"cls": "unrec", "span": f'<span class="on-hatch">{words}</span>'}
 
 
+# ---------------------------------------------------------------- a key in a table or a list
+def key_cell(npub, name=False):
+    """A key: the one cut of an npub (17 + 7 characters, the whole one in its title), linked to its author page; with
+    name, its profile name or "no profile stored". The name is content of the record: mono, as the h1 of the author
+    page. "no profile stored" is words about the record: the text face."""
+    short = a(f"/authors/{npub}", f'<span class="d" title="{npub}">{npub[:17]}…{npub[-7:]}</span>')
+    if name is False:
+        return short
+    return short + " " + (f'<span class="d">{esc(name)}</span>' if name
+                          else '<span class="words muted">no profile stored</span>')
+
+
 # ---------------------------------------------------------------- the page
 PLACES = [("Relays", "/relays"), ("Events", "/events"), ("Coverage", "/coverage"), ("Statistics", "/stats"),
           ("Map", "/map")]
 OPERATOR_PLACES = [("Status", "/status"), ("Config", "/config")]
+# /rank arrives at v0.10 (web.md:75) and is not a public page (web.md:51): from then on it is a place after Statistics
+RANK_PLACE, RANK_FROM = ("Rank", "/rank"), (0, 10)
 # a monitor-only installation (web.md#states): the places of collected data are shown, not linked, on every page
 MONITOR = "not collected: this installation runs only the census"
 MONITOR_OFF = {"Events": MONITOR}      # coverage and statistics pages exist and say "not collected" (web.md:406)
@@ -512,6 +591,7 @@ class Page:
     footer_extra: str = None
     snapshot: str = None            # the demo snapshot (web.md#demo): its date; static files, no operator, no search
     store_down: bool = False        # ClickHouse does not answer: the documents of the page answer 503, so no link to them
+    version: str = None             # a page of a later stage shows the version that brings it (analytics 0.8.0, search 0.9.0, rank 0.10.0)
 
 
 def bar(p):
@@ -519,6 +599,9 @@ def bar(p):
     open only /login, so the bar holds the brand alone."""
     anon_private = not p.operator and not p.public and not p.snapshot
     places = [] if anon_private else list(PLACES) + (OPERATOR_PLACES if p.operator else [])
+    if (places and p.version and tuple(int(x) for x in p.version.split(".")[:2]) >= RANK_FROM
+            and (p.operator or not p.public)):
+        places.insert(places.index(("Statistics", "/stats")) + 1, RANK_PLACE)
     links = []
     for label, path in places:
         cur = ' aria-current="page"' if p.place == label else ""
@@ -528,7 +611,7 @@ def bar(p):
             links.append(f'<a href="{esc(href(path))}"{cur}>{label}</a>')
     find = ""
     if not p.home and not p.own_box and not p.snapshot and not anon_private:
-        find = ('<form class="find" action="/go" role="search"><label class="sr" for="q">Event id, npub, naddr or relay URL</label>'
+        find = ('<form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">Event id, npub, naddr or relay URL</label>'
                 '<input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off">'
                 '<button>Go</button></form>')
     return ('<header class="bar"><div class="in">\n'
@@ -544,7 +627,7 @@ def context(p):
     # a role that runs another hash than the file says so (config.md: "file changed, not applied")
     behind = S.CONFIG_BEHIND.get(p.file)
     lag = f"{SEP}{behind[0]} runs {d(behind[1])}" if behind else ""
-    left = f'<span class="v">BigBrotr {d(S.VERSION)}{SEP}config {d(cfg)}{lag}{SEP}{when}</span>'
+    left = f'<span class="v">BigBrotr {d(p.version or S.VERSION)}{SEP}config {d(cfg)}{lag}{SEP}{when}</span>'
     right = ""
     if p.operator:
         word = {"ok": "ok", "warn": "warn", "fail": "fail"}[p.verdict]
@@ -557,7 +640,7 @@ def context(p):
         right = '<span class="who">public mode</span>'
     else:                               # a page served without a token in private mode
         right = '<span class="who">private mode</span>'
-    return f'<div class="ctx"><div class="wrap">{left}{right}</div></div>'
+    return f'<section class="ctx" aria-label="This installation and its data"><div class="wrap">{left}{right}</div></section>'
 
 
 def wbr(url):
@@ -572,12 +655,12 @@ def wbr(url):
 
 def footer(p):
     if p.snapshot:
-        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
+        lines = [f"<p><b>BigBrotr {d(p.version or S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
                  "<code>bigbrotr serve snapshot</code></p>"]
     else:
         # the listen address is an operator fact: an anonymous page does not show it
         served = f"{SEP}served by <code>serve</code> on {d(S.LISTEN)}" if p.operator else ""
-        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{served}"
+        lines = [f"<p><b>BigBrotr {d(p.version or S.VERSION)}</b>{SEP}read-only{served}"
                  f"{SEP}{'public' if p.public else 'private'} mode</p>"]
     twin = []
     if isinstance(p.json, list):            # a page made from several documents names each one
@@ -588,13 +671,14 @@ def footer(p):
         twin.append(f'this page as JSON: <a href="{esc(p.json)}"><code>{wbr(p.json)}</code></a>')
     if p.cli:
         twin.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
-    lines += [f"<p>{x}</p>" for x in twin]      # one line each: a long address never pushes the command apart
+    # one line each, the whole width: an address and a command are mono values, not running text
+    lines += [f'<p class="twin" data-check-skip="measure">{x}</p>' for x in twin]
     # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
     anon_private = not p.operator and not p.public and not p.snapshot
     # a snapshot holds only the aggregate pages (web.md#demo): its footer points to the project site, not to /about
     ends = ([] if anon_private else
-            ['<a href="https://bigbrotr.com/docs/0.6/api">API reference</a>'] if p.snapshot else
-            [a("/about", "About this installation"), '<a href="/docs">API reference</a>'])
+            [f'<a href="{doc("api")}">API reference</a>'] if p.snapshot else
+            [a("/about", "About this installation"), a("/docs", "API reference")])
     if not p.operator and not p.snapshot:
         ends.append(a("/login", "operator login"))
     if p.footer_extra:
@@ -638,4 +722,11 @@ def render(p):
             + status_js + "\n</head>\n<body>\n"
             '<a class="skip" href="#main">Skip to content</a>\n'
             + bar(p) + "\n" + context(p) + "\n"
-            + f'<main id="main" class="wrap">\n{nip_whole(snapshot_body(p))}\n</main>\n' + footer(p) + "\n</body>\n</html>\n")
+            + f'<main id="main" class="wrap">\n{nip_whole(snapshot_body(p))}\n</main>\n' + footer(p) + "\n</body>\n</html>\n"
+            ).replace(VERSION_MARK, p.version or S.VERSION).replace(DOCS_MARK, ".".join((p.version or S.VERSION).split(".")[:2]))
+
+
+def keyboard_scroll(html):
+    """A box that can scroll sideways (pre.code, pre.term, .scroll-x) takes the focus (tabindex 0), so that the
+    arrow keys scroll it; its focus ring is the ring of every control."""
+    return re.sub(r'<(pre|div) class="((?:code|term|scroll-x)\b[^"]*)"(?![^>]*tabindex)', r'<\1 class="\2" tabindex="0"', html)

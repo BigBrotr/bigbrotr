@@ -222,7 +222,11 @@ def latest_checks(late=False, span=12):
                                 sql="SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = 'wss://relay.damus.io'\nORDER BY type;"))
 
 
-def nip11_block(fetched="2026-12-09 10:33:03Z", tested="11 42 77", span=5):
+# the last NIP-11 fetch of the relay: every page that names it reads this one time
+NIP11_AT = "2026-12-09 10:33:03Z"
+
+
+def nip11_block(fetched=NIP11_AT, tested="11 42 77", span=5):
     lim = W.facts([
         ("declared NIPs", d("11 42 45 50 77")),
         ("tested NIPs", f'{d(tested)} <span class="note">what this installation saw work</span>'),
@@ -489,7 +493,7 @@ DOC = """{
 
 
 def docs_view():
-    versions = [("4f1c…77d0", "2026-11-30 06:12:40Z", "2026-12-09 10:33:03Z", "current"),
+    versions = [("4f1c…77d0", "2026-11-30 06:12:40Z", NIP11_AT, "current"),
                 ("a83b…c2f4", "2026-06-02 11:40:09Z", "2026-11-30 05:42:38Z", ""),
                 ("0d6e…19ab", "2026-01-02 08:03:12Z", "2026-06-02 11:10:07Z", "")]
     # the current version is the selected row: the line at its left says so, no column of dashes
@@ -509,7 +513,7 @@ def docs_view():
                         W.say(f"As the relay serves it at <code>https://relay.damus.io</code> with "
                               "<code>Accept: application/nostr+json</code>, shown as escaped text. Declared, not measured.")
                         + f'<pre class="code"><code>{W.esc(DOC)}</code></pre>',
-                        aside=f"fetched {W.at('2026-12-09 10:33:03Z')}", span=7,
+                        aside=f"fetched {W.at(NIP11_AT)}", span=7,
                         source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/docs/4f1c9a2e77d0", sql="SELECT d.first_at, d.body\nFROM bb.relay_health_day h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nWHERE h.relay_url = 'wss://relay.damus.io'\nORDER BY h.day DESC\nLIMIT 1;")),
                 W.block("diff", f"What changed on {W.day('2026-11-30')}",
                         W.table(dcols, drows, form="list", size="", dense=True)
