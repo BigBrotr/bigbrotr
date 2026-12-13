@@ -1,0 +1,25 @@
+# The cargo-fuzz project of net: outside the workspace, built with the nightly toolchain only
+# (docs/spec/code.md#fuzz). One target per public parser of net; crates/net/tests/fuzzed.rs checks the list.
+[package]
+name = "bigbrotr-net-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the build flags of cargo-fuzz never reach the product workspace.
+[workspace]
+
+[dependencies]
+bigbrotr-core = { path = "../../core" }
+bigbrotr-net = { path = ".." }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "neg_msg"
+path = "fuzz_targets/neg_msg.rs"
+test = false
+doc = false
+bench = false
