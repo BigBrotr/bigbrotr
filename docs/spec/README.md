@@ -79,7 +79,7 @@ Every version mark is 1 until v1.0. Before v1.0 a change edits the definition of
 
 | Mark | What it names | Pattern that the test reads |
 |---|---|---|
-| document name | each `--json` and API document, the export manifest, the reports of the load test and the crash drill ([api.md#documents](api.md#documents), [code.md#load-report](code.md#load-report)) | `bigbrotr\.[a-z0-9_.]+/(\d+)`, `loadtest/(\d+)(?![\d-])`, `crash-drill/(\d+)(?![\d-])` |
+| document name | each `--json` and API document, the export manifest, the reports of the load test and the crash drill ([api.md#documents](api.md#documents), [code.md#load-report](code.md#load-report)) | `bigbrotr\.[a-z0-9_.]+/(\d+)`, `loadtest/(\d+)(?:[^\d-]\|$)`, `crash-drill/(\d+)(?:[^\d-]\|$)` |
 | committed schema file | the JSON Schema of a settled document ([code.md#migrations](code.md#migrations)) | `schemas/[a-z0-9_.]+-(\d+)\.json` |
 | API path prefix | `/v1` ([api.md#versioning](api.md#versioning)) | ``(?:^\|[\s"'`(])/v(\d+)\b`` |
 | URL rules | `norm_version` ([census.md#url-rules](census.md#url-rules)) | `norm_version\s*=\s*(\d+)`, `URL rules v(\d+)` |
@@ -95,7 +95,7 @@ Migrations follow the same rule at the v0.10 close: the fold ([data.md#fold](dat
 **The check.** The gate test `schema::no_trail` (from the v0.10 close, [code.md#migrations](code.md#migrations)) reads this section and checks the files under `crates/`, `migrations/`, `config/`, `deploy/`, `tests/`, `gates/`, `tools/` and `docs/`, and `compose.yaml`:
 
 1. Each engine has the migration file `0001_record.sql`, and every other migration file is in the test's list of files added after the v0.10 tag. The list is empty at the v0.10 close; the pull request that adds such a file adds it to the list. A schema change between the fold and the v0.10 tag edits `0001_record.sql` ([data.md#fold](data.md#fold)).
-2. No pattern of the table captures a number above 1. The test reads each pattern as its cell writes it, with `\|` read as `|`. A row whose patterns match nothing fails too, so a mark that goes also leaves the table.
+2. No pattern of the table captures a number above 1. The test reads each pattern as its cell writes it, with `\|` read as `|`, in the syntax of the Rust `regex` crate (no look-around), one line at a time. A row whose patterns match nothing fails too, so a mark that goes also leaves the table.
 3. No word of the `Words:` line below, case ignored. A word that ends in `-` matches at the start of a word, a word that starts with `_` at the end of an identifier, any other word at the start of an identifier. That line is the only line it skips.
 4. No `allow(dead_code)` and no `expect(dead_code)` under `crates/*/src/`, so the lint of the gate (`clippy -D warnings`, [code.md#ci](code.md#ci)) fails on a field of the configuration or the flag types that no code reads, as long as no derived trait reads the field. Every table of the folded files is read: a `FROM` or a `JOIN` names it in SQL text under `crates/*/src/` or `crates/jobs/sql/`, or in a view of the folded files. A `bb` view is an interface for SQL users and counts as read. No check covers a column that no code reads; the review and the simplify sweep of each close look for one.
 
