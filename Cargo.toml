@@ -8,8 +8,8 @@ exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"   # equals rust-toolchain.toml; raised only by the dependency sweep
-license = "MIT OR Apache-2.0"
+rust-version = "1.100"   # equals rust-toolchain.toml; raised only by the owner (a core file)
+license = "MIT OR Apache-2.0"   # both licence files at the root
 repository = "https://github.com/BigBrotr/bigbrotr"
 publish = false
 
@@ -55,16 +55,19 @@ webpki-roots = "=1.0.12"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
-unreachable_pub = "warn"
+unreachable_pub = "warn"    # the public surface is the table of docs/spec/code.md#workspace, nothing more
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"   # clippy -D warnings does not deny a cargo lint; no dead dependency
 
 [workspace.lints.clippy]
 unwrap_used = "deny"        # allowed in tests by clippy.toml
 expect_used = "deny"
-panic = "deny"              # a relay byte must never reach a panic
+panic = "deny"              # a relay byte must never reach a panic; fatal errors return Err to main
 dbg_macro = "deny"
 todo = "deny"
 print_stdout = "deny"       # the CLI writes through one output type
-as_conversions = "deny"     # TryFrom, never a silent cut
+as_conversions = "deny"     # u64 session ids, u32 relay ids, u64 times: TryFrom, never a silent cut
 await_holding_lock = "deny"
 large_futures = "warn"
 

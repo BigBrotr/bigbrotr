@@ -1,4 +1,5 @@
-# The cargo-fuzz project of core (docs/spec/code.md#fuzz): outside the workspace, built with nightly only.
+# The cargo-fuzz project of core: outside the workspace, built with the nightly toolchain only
+# (docs/spec/code.md#fuzz). One target per public parser of core; crates/core/tests/fuzzed.rs checks the list.
 [package]
 name = "bigbrotr-core-fuzz"
 version = "0.0.0"
@@ -8,9 +9,19 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+# Its own workspace: the build flags of cargo-fuzz never reach the product workspace.
+[workspace]
+
 [dependencies]
 bigbrotr-core = { path = ".." }
 libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "event_parse"
+path = "fuzz_targets/event_parse.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "url_canonical"
@@ -18,6 +29,3 @@ path = "fuzz_targets/url_canonical.rs"
 test = false
 doc = false
 bench = false
-
-# Its own workspace: without this table cargo refuses the build, the `exclude` of the root notwithstanding (tried).
-[workspace]
