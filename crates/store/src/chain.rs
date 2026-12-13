@@ -19,12 +19,17 @@ pub const EPOCH_MIN: Duration = Duration::from_secs(2);
 const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_MAX: Duration = Duration::from_secs(5);
 
-/// One row for the open epoch.
+/// One row for the open epoch, or the watermark of the producer.
 #[derive(Debug)]
 pub enum Item {
     Copy(Admitted, Seen),
     Session(SessionRow),
     Cursor(CursorMove),
+    /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
+    /// rows it covers came before it on the channel, so they are in the open epoch or an earlier one. The epoch
+    /// sealed next takes the highest W received, 0 before any: only the producer knows which rows are still on
+    /// their way, so the seal time is never W (docs/spec/collect.md, W).
+    Watermark(i64),
 }
 
 type InFlight = Pin<Box<dyn Future<Output = (Writer, Ack)> + Send>>;
@@ -44,13 +49,14 @@ pub async fn run(
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     tick.tick().await;
     let (mut due, mut closed, mut last_sealed) = (false, false, false);
+    let mut w_ms = 0;
     loop {
         // The epoch is due and no chain is in flight: seal it and start its chain.
         if !last_sealed
             && (due || closed || open.full())
             && let Some(mut w) = idle.take()
         {
-            open.seal(now_ms());
+            open.seal(now_ms(), w_ms);
             number += 1;
             let sealed = std::mem::replace(&mut open, Epoch::new(number));
             chain = Some(Box::pin(async move {
@@ -69,6 +75,7 @@ pub async fn run(
                 Some(Item::Copy(a, seen)) => open.push(a, seen),
                 Some(Item::Session(s)) => open.push_session(s),
                 Some(Item::Cursor(c)) => open.push_cursor(c),
+                Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                 None => closed = true,
             },
             _ = tick.tick(), if !due && !closed => due = true,

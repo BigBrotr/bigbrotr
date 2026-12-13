@@ -23,11 +23,13 @@ const PG_TIMEOUT: Duration = Duration::from_secs(5);
 const DAY_MS: i64 = 86_400_000;
 
 /// The rows of one epoch. Only the `push` methods add rows; only store makes an epoch (`chain::run`, the test kit),
-/// because its number and its seal time decide the `batch` row and the `ins` of every row.
+/// because its number, its seal time and its W decide the `batch` row and the `ins` of every row.
 #[derive(Clone, Debug)]
 pub struct Epoch {
     number: u64,
-    sealed_ms: i64,
+    /// W, the `w` of its `batch` row: the receive time up to which the producer had sent every live row when the
+    /// epoch was sealed (docs/spec/collect.md, terms).
+    w_ms: i64,
     ins: u16,
     /// One body row per id: the first copy of the epoch brings it.
     bodies: Vec<EventRow>,
@@ -45,7 +47,7 @@ impl Epoch {
     pub(crate) fn new(number: u64) -> Epoch {
         Epoch {
             number,
-            sealed_ms: 0,
+            w_ms: 0,
             ins: 0,
             bodies: Vec::new(),
             body_ids: HashSet::new(),
@@ -123,9 +125,10 @@ impl Epoch {
             || self.sessions.len() >= EPOCH_ROWS
     }
 
-    /// Sets the seal time, and with it the `ins` of every row: the UTC day of the seal, whenever the commit runs.
-    pub(crate) fn seal(&mut self, at_ms: i64) {
-        self.sealed_ms = at_ms;
+    /// Sets the `ins` of every row, the UTC day of the seal time `at_ms` whenever the commit runs, and W. W is not the
+    /// seal time: a row received before the seal can still be on its way to the epoch.
+    pub(crate) fn seal(&mut self, at_ms: i64, w_ms: i64) {
+        self.w_ms = w_ms;
         self.ins = day(at_ms);
         for b in &mut self.bodies {
             b.ins = self.ins;
@@ -223,7 +226,7 @@ pub struct CursorMove {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ack {
     pub epoch: u64,
-    /// W: the seal time of the epoch, in milliseconds.
+    /// W of the epoch, in milliseconds.
     pub w_ms: i64,
     pub rows: u64,
     pub chain_ms: u32,
@@ -240,6 +243,10 @@ pub struct Writer {
     /// The epoch whose ClickHouse steps are acknowledged and whose transaction is not: its retry runs only the
     /// transaction. An epoch number names one epoch.
     written: Option<u64>,
+    /// The epoch and the PostgreSQL transaction id of the last epoch transaction this writer sent. A retry asks
+    /// PostgreSQL whether that transaction committed, so a lost answer is never taken for the `batch` row of another
+    /// writer with the same epoch number.
+    sent: Option<(u64, String)>,
     next_epoch: u64,
 }
 
@@ -261,10 +268,10 @@ impl Writer {
             pg: None,
             copied: copied.into_iter().collect(),
             written: None,
+            sent: None,
             next_epoch: 1,
         };
-        let last: i64 = w
-            .pg()
+        let last: i64 = connection(&mut w.pg, &w.pg_config)
             .await?
             .query_one("SELECT coalesce(max(epoch), 0) FROM batch", &[])
             .await
@@ -307,12 +314,16 @@ impl Writer {
         let chain_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
         let ack = Ack {
             epoch: epoch.number,
-            w_ms: epoch.sealed_ms,
+            w_ms: epoch.w_ms,
             rows: epoch.rows(),
             chain_ms,
         };
-        let client = self.pg().await?;
-        let done = tokio::time::timeout(PG_TIMEOUT, pg::commit_epoch(client, &ack, epoch)).await;
+        let client = connection(&mut self.pg, &self.pg_config).await?;
+        let done = tokio::time::timeout(
+            PG_TIMEOUT,
+            pg::commit_epoch(client, &ack, epoch, &mut self.sent),
+        )
+        .await;
         match done {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
@@ -336,8 +347,7 @@ impl Writer {
     /// nothing confirms what they read after W (docs/spec/collect.md#start-stop-crash). A `req` or `neg` session
     /// then covers nothing; a live one covers `[started, W)`. Returns the number of sessions closed.
     pub async fn close_open_sessions(&mut self) -> Result<u64, Error> {
-        let w: i64 = self
-            .pg()
+        let w: i64 = connection(&mut self.pg, &self.pg_config)
             .await?
             .query_one(
                 "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'",
@@ -372,27 +382,6 @@ impl Writer {
         Ok(open)
     }
 
-    /// The connection of the writer, opened again when it closed or timed out.
-    async fn pg(&mut self) -> Result<&mut tokio_postgres::Client, Error> {
-        let client = match self.pg.take() {
-            Some(c) if !c.is_closed() => c,
-            _ => {
-                let (client, connection) = self
-                    .pg_config
-                    .connect(tokio_postgres::NoTls)
-                    .await
-                    .map_err(pg_error("connect the writer"))?;
-                tokio::spawn(async move {
-                    if let Err(e) = connection.await {
-                        tracing::warn!(error = %e, "writer postgres connection ended");
-                    }
-                });
-                client
-            }
-        };
-        Ok(self.pg.insert(client))
-    }
-
     /// Step 1: the copy of each relay that the epoch cites and that has none yet, from the registry.
     async fn copy_relays(&mut self, epoch: &Epoch) -> Result<(), Error> {
         let mut missing: Vec<u32> = epoch.relays().difference(&self.copied).copied().collect();
@@ -404,8 +393,7 @@ impl Writer {
             .iter()
             .filter_map(|r| i32::try_from(*r).ok())
             .collect();
-        let rows = self
-            .pg()
+        let rows = connection(&mut self.pg, &self.pg_config)
             .await?
             .query(
                 "SELECT r.id, r.url, r.network, coalesce(r.host, 0), r.norm_version, r.secret_path, \
@@ -510,6 +498,30 @@ impl Writer {
     async fn insert_sessions(&self, epoch: &Epoch) -> Result<(), Error> {
         insert_all(&self.ch, "sessions", epoch.sessions.iter()).await
     }
+}
+
+/// The connection of the writer in `slot`, opened again when it closed or timed out. A function of the two fields,
+/// not of the writer, so the epoch transaction can borrow the connection and `Writer::sent` at once.
+async fn connection<'a>(
+    slot: &'a mut Option<tokio_postgres::Client>,
+    config: &tokio_postgres::Config,
+) -> Result<&'a mut tokio_postgres::Client, Error> {
+    let client = match slot.take() {
+        Some(c) if !c.is_closed() => c,
+        _ => {
+            let (client, connection) = config
+                .connect(tokio_postgres::NoTls)
+                .await
+                .map_err(pg_error("connect the writer"))?;
+            tokio::spawn(async move {
+                if let Err(e) = connection.await {
+                    tracing::warn!(error = %e, "writer postgres connection ended");
+                }
+            });
+            client
+        }
+    };
+    Ok(slot.insert(client))
 }
 
 /// One INSERT of all `rows` into `table`; none when there is no row.

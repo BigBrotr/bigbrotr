@@ -191,10 +191,10 @@ pub fn epoch(number: u64) -> Epoch {
     Epoch::new(number)
 }
 
-/// Seals `epoch` at `at_ms`, as `chain::run` does when the epoch is due: the `ins` of its rows is the UTC day of
-/// that time.
-pub fn seal(epoch: &mut Epoch, at_ms: i64) {
-    epoch.seal(at_ms);
+/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as `chain::run` does when the epoch is due: the `ins` of its
+/// rows is the UTC day of `at_ms`, and `w_ms` is the `w` of its `batch` row.
+pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
+    epoch.seal(at_ms, w_ms);
 }
 
 impl Drop for TempDb {

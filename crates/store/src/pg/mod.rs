@@ -110,26 +110,44 @@ impl SessionIds {
     }
 }
 
-/// The transaction of an epoch: its `batch` row with W, then the cursors that moved. A `batch` row that is already
-/// there is kept: the transaction of the same epoch committed, and its answer was lost.
+/// The transaction of an epoch: its `batch` row with W, then the cursors that moved. `sent` is the epoch and the
+/// transaction id of the last transaction sent before this one. When that transaction is of this epoch and
+/// committed, its answer was lost (or the epoch is sent again after its ack): nothing is written again. Any other
+/// `batch` row of this epoch number, of another writer, makes the INSERT fail: it never confirms this epoch.
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
     ack: &Ack,
     epoch: &Epoch,
+    sent: &mut Option<(u64, String)>,
 ) -> Result<(), tokio_postgres::Error> {
+    if let Some((number, xid)) = sent.as_ref()
+        && *number == ack.epoch
+    {
+        let status: Option<String> = pg
+            .query_one("SELECT pg_xact_status($1::text::xid8)", &[xid])
+            .await?
+            .get(0);
+        if status.as_deref() == Some("committed") {
+            return Ok(());
+        }
+    }
     pg.batch_execute("BEGIN; SET LOCAL statement_timeout = 5000")
         .await?;
     let number = i64::try_from(ack.epoch).unwrap_or(i64::MAX);
     let ins = i32::from(epoch.ins());
     let rows = i64::try_from(ack.rows).unwrap_or(i64::MAX);
     let chain_ms = i32::try_from(ack.chain_ms).unwrap_or(i32::MAX);
-    pg.execute(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-         VALUES ($1, 'collect', timestamptz 'epoch' + $2::bigint * interval '1 millisecond', $3, $4, $5) \
-         ON CONFLICT (epoch) DO NOTHING",
-        &[&number, &ack.w_ms, &ins, &rows, &chain_ms],
-    )
-    .await?;
+    let xid: String = pg
+        .query_one(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+             VALUES ($1, 'collect', timestamptz 'epoch' + $2::bigint * interval '1 millisecond', $3, $4, $5) \
+             RETURNING pg_current_xact_id()::text",
+            &[&number, &ack.w_ms, &ins, &rows, &chain_ms],
+        )
+        .await?
+        .get(0);
+    // Kept before COMMIT is sent: an answer lost after it must still find this transaction.
+    *sent = Some((ack.epoch, xid));
     for (relay, stream, pos) in epoch.cursors() {
         let relay = i32::try_from(relay.0).unwrap_or(i32::MAX);
         pg.execute(

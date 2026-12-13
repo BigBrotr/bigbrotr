@@ -17,6 +17,8 @@ use bigbrotr_store::writer::{CursorMove, Epoch, SessionMethod, SessionRow, Strea
 /// 2026-12-09 23:59:59.900 UTC, the last 100 ms of day 20796: every commit of these tests runs on a later day.
 const SEAL_MS: i64 = 1_796_860_799_900;
 const SEAL_DAY: u16 = 20_796;
+/// The W of the producer at that seal: 5 min earlier, so a test that finds the seal time as W fails.
+const W_MS: i64 = SEAL_MS - 300_000;
 
 /// The steps of the chain, in order, by the table each one inserts into; `batch` is the PostgreSQL transaction.
 const STEPS: [&str; 7] = [
@@ -82,7 +84,7 @@ fn walk(number: u64, events: &[Event], relays: &[RelayId], first_session: u64) -
             pos: i64::try_from(t_from).unwrap(),
         });
     }
-    testkit::seal(&mut epoch, SEAL_MS);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
     epoch
 }
 
@@ -257,7 +259,7 @@ async fn chain_stops_between_inserts() {
         let ack = w.commit(&epoch).await.unwrap();
         assert_eq!(
             (ack.epoch, ack.w_ms, ack.rows),
-            (1, SEAL_MS, 200 + 200 * 5 + 5)
+            (1, W_MS, 200 + 200 * 5 + 5)
         );
         assert_eq!(dump(&db).await, want, "{step}");
     }
@@ -450,7 +452,7 @@ async fn run_commits_every_item() {
 
 // Property: `close_open_sessions` gives every open session a final `interrupted` row at W, the `w` of the last
 // batch row, and leaves closed sessions alone; a `req` session then covers nothing. Source of truth: the
-// sessions FINAL rows read by the test, and the W written by the commit (the seal time).
+// sessions FINAL rows read by the test, and the W the test sealed the epoch with.
 #[tokio::test]
 async fn open_sessions_close_at_w() {
     let db = TempDb::new().await;
@@ -458,7 +460,7 @@ async fn open_sessions_close_at_w() {
     let mut epoch = testkit::epoch(1);
     epoch.push_session(session(1, relays[0], 100, 200, Status::Open));
     epoch.push_session(session(2, relays[1], 100, 200, Status::Ok));
-    testkit::seal(&mut epoch, SEAL_MS);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
     let mut w = db.writer().await;
     w.commit(&epoch).await.unwrap();
     assert_eq!(w.close_open_sessions().await.unwrap(), 1);
@@ -471,11 +473,76 @@ async fn open_sessions_close_at_w() {
     assert_eq!(
         rows,
         [
-            (1, "interrupted".to_owned(), 200, 200, SEAL_MS),
+            (1, "interrupted".to_owned(), 200, 200, W_MS),
             (2, "ok".to_owned(), 100, 200, 1_796_860_700_000),
         ]
     );
     assert_eq!(w.close_open_sessions().await.unwrap(), 0);
+}
+
+// Property: W is the watermark of the producer, never the time of the seal: each epoch takes the highest
+// `Item::Watermark` received before its seal, 0 before any, and an open live session closes at that W, so its window
+// never claims a copy received after it. Source of truth: the watermarks the test sends, and docs/spec/collect.md
+// (W: "the receive time up to which every live row of every relay is in a confirmed epoch").
+#[tokio::test]
+async fn run_takes_w_from_the_producer() {
+    use bigbrotr_store::chain::{Item, run};
+    const START: i64 = 1_796_860_000_000;
+    let db = TempDb::new().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(2);
+    let live = SessionRow {
+        method: SessionMethod::Live,
+        started_ms: START,
+        ..session(1, relay, 0, 0, Status::Open)
+    };
+    let runs = [
+        // No watermark yet: W is 0.
+        (
+            vec![
+                Item::Session(live),
+                Item::Copy(copy(&events[0], relay, START + 100), Seen::New),
+            ],
+            0,
+        ),
+        // A copy received after the last watermark is in the epoch, but W stays below it; a lower watermark is
+        // ignored.
+        (
+            vec![
+                Item::Watermark(START + 200),
+                Item::Copy(copy(&events[1], relay, START + 300), Seen::New),
+                Item::Watermark(START + 150),
+            ],
+            START + 200,
+        ),
+    ];
+    for (items, w) in runs {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let (acks, ack) = tokio::sync::watch::channel(None);
+        let chain = tokio::spawn(run(rx, db.writer().await, acks));
+        for item in items {
+            tx.send(item).await.unwrap();
+        }
+        drop(tx);
+        chain.await.unwrap();
+        assert_eq!(ack.borrow().unwrap().w_ms, w);
+        assert_eq!(
+            pg_count(
+                &db,
+                "SELECT (extract(epoch FROM w) * 1000)::bigint FROM batch ORDER BY epoch DESC LIMIT 1"
+            )
+            .await,
+            w
+        );
+    }
+    assert_eq!(db.writer().await.close_open_sessions().await.unwrap(), 1);
+    let ended: Vec<(String, i64)> = db
+        .clickhouse()
+        .query("SELECT toString(status), toUnixTimestamp64Milli(ended) FROM sessions FINAL")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(ended, [("interrupted".to_owned(), START + 200)]);
 }
 
 // Property: a row that cites a relay with no registry row is refused before any insert. Source of truth: the
@@ -485,7 +552,7 @@ async fn unknown_relay_is_refused() {
     let db = TempDb::new().await;
     let mut epoch = testkit::epoch(1);
     epoch.push(copy(&synthetic(1)[0], RelayId(77), 1), Seen::New);
-    testkit::seal(&mut epoch, SEAL_MS);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
     let e = db.writer().await.commit(&epoch).await.unwrap_err();
     assert_eq!(e.to_string(), "relay 77 is not in the registry");
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
@@ -522,7 +589,7 @@ mod writer {
         for (i, e) in synthetic(30).iter().enumerate() {
             epoch.push(copy(e, relays[i % 2], 5), Seen::New);
         }
-        testkit::seal(&mut epoch, SEAL_MS);
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
         let mut w = db.writer().await;
         w.commit(&epoch).await.unwrap();
         w.commit(&walked).await.unwrap();
@@ -575,7 +642,7 @@ mod writer {
                 Seen::Unsure,
             );
         }
-        testkit::seal(&mut epoch, SEAL_MS);
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
         db.writer().await.commit(&epoch).await.unwrap();
         let bodies: Vec<(String, String, u32, String, u64, String)> = db
             .clickhouse()
@@ -657,6 +724,89 @@ mod pg {
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 0);
         w.commit(&epoch).await.unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 3);
+    }
+
+    // Property: an epoch number whose `batch` row another writer committed is never acknowledged, and the
+    // transaction that found it moves no cursor; the `batch` row stays the other writer's. Source of truth: the
+    // batch and cursor tables, read by the test, and data.md#postgresql (`w`: "all rows of this writer up to w are
+    // written").
+    #[tokio::test]
+    async fn epoch_of_another_writer_is_refused() {
+        let db = TempDb::new().await;
+        let relays = relays(&db, 2).await;
+        // Both writers open before either commits, so both number their first epoch 1.
+        let (mut w1, mut w2) = (db.writer().await, db.writer().await);
+        let epoch = |stream, relay, w_ms| {
+            let mut e = testkit::epoch(1);
+            e.push_cursor(CursorMove {
+                relay,
+                stream,
+                pos: 42,
+            });
+            testkit::seal(&mut e, SEAL_MS, w_ms);
+            e
+        };
+        let first = epoch(Stream::History, relays[0], 1_000_000);
+        let second = epoch(Stream::Live, relays[1], 2_000_000);
+        assert_eq!(w1.commit(&first).await.unwrap().epoch, 1);
+        for _ in 0..2 {
+            let e = w2.commit(&second).await.unwrap_err();
+            assert!(e.to_string().contains("batch_pkey"), "{e}");
+        }
+        let batch: Vec<(i64, i64)> = db
+            .postgres()
+            .query(
+                "SELECT epoch, (extract(epoch FROM w) * 1000)::bigint FROM batch",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(batch, [(1, 1_000_000)]);
+        assert_eq!(
+            db.store().cursor(relays[1], Stream::Live).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            db.store().cursor(relays[0], Stream::History).await.unwrap(),
+            Some(42)
+        );
+    }
+
+    // Property: a transaction that committed but whose answer the writer never read is acknowledged by the retry
+    // of its epoch, with no second transaction. Source of truth: the batch and cursor tables, read by the test.
+    #[tokio::test]
+    async fn lost_answer_is_acknowledged() {
+        let db = TempDb::new().await;
+        let relays = relays(&db, 3).await;
+        let epoch = walk(1, &synthetic(20), &relays, 1_000);
+        let mut w = db.writer().await;
+        // A deferred trigger holds the COMMIT of the transaction on a lock of the test's connection.
+        db.postgres()
+            .batch_execute(
+                "CREATE FUNCTION hold_commit() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$BEGIN PERFORM pg_advisory_xact_lock(7); RETURN NULL; END$$; \
+                 CREATE CONSTRAINT TRIGGER hold_commit AFTER INSERT ON batch DEFERRABLE INITIALLY DEFERRED \
+                 FOR EACH ROW EXECUTE FUNCTION hold_commit(); \
+                 SELECT pg_advisory_lock(7)",
+            )
+            .await
+            .unwrap();
+        // The writer stops waiting for the answer while COMMIT is sent, as when its 5 s run out; then COMMIT ends.
+        tokio::select! {
+            r = w.commit(&epoch) => panic!("COMMIT answered while held: {r:?}"),
+            _ = waiting(&db) => {}
+        }
+        db.postgres()
+            .batch_execute("SELECT pg_advisory_unlock(7)")
+            .await
+            .unwrap();
+        // The retry runs on the same connection, after the COMMIT: a second INSERT of epoch 1 would fail.
+        assert_eq!(w.commit(&epoch).await.unwrap().epoch, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 3);
     }
@@ -851,7 +1001,7 @@ mod chain {
             }
         }
         epoch.push_session(session(s.number, s.relays[0], 0, 1, Status::Ok));
-        testkit::seal(&mut epoch, SEAL_MS);
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
         if let Some(f) = c.fault {
             refuse(db, STEPS[f]).await;
             let failed = s.writer.commit(&epoch).await;
