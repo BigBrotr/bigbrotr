@@ -1,3 +1,106 @@
-//! The coordination row functions of lane store-schema: one function per row kind of the registry, the cursors and
-//! the jobs (docs/spec/code.md#lanes). Empty until the first of them; this module exists so that the lane adds files
-//! here and never edits `lib.rs`.
+//! The coordination row functions of lane store-schema: one file per table, typed rows, and the only SQL that reads
+//! or writes these tables (docs/spec/code.md#lanes, docs/spec/data.md#postgresql).
+//!
+//! Each function takes any `GenericClient`: a plain connection, or the transaction of the caller (the epoch
+//! transaction of docs/spec/data.md#postgresql deletes `wanted` rows with the cursors and the batch row). Times are
+//! arguments, never the clock of the database, so a test injects them.
+
+pub mod governor;
+pub mod marked_day;
+pub mod relay_status;
+pub mod wanted;
+
+use std::error::Error as StdError;
+
+use tokio_postgres::Row;
+use tokio_postgres::types::{FromSql, Type};
+
+use crate::{Error, pg_error};
+
+type BoxError = Box<dyn StdError + Sync + Send>;
+
+/// A closed set of words in a `text` column. `as_str` is the word that a statement binds; `FromSql` refuses a word
+/// outside the set, so a row read back is always a value of the enum.
+macro_rules! text_enum {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $word:literal,)+ }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$vmeta])* $variant,)+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $word,)+
+                }
+            }
+        }
+
+        impl<'a> tokio_postgres::types::FromSql<'a> for $name {
+            fn from_sql(
+                ty: &tokio_postgres::types::Type,
+                raw: &'a [u8],
+            ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+                match <&str as tokio_postgres::types::FromSql>::from_sql(ty, raw)? {
+                    $($word => Ok($name::$variant),)+
+                    other => Err(format!("{} is no {}", other, stringify!($name)).into()),
+                }
+            }
+
+            fn accepts(ty: &tokio_postgres::types::Type) -> bool {
+                <&str as tokio_postgres::types::FromSql>::accepts(ty)
+            }
+        }
+    };
+}
+pub(crate) use text_enum;
+
+/// A `jsonb` value read back. The binary form is a version byte 1 and the JSON text. A statement binds JSON as
+/// text with the cast `$n::text::jsonb`: the crate has no `ToSql` of `serde_json`.
+struct Json(serde_json::Value);
+
+impl<'a> FromSql<'a> for Json {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Json, BoxError> {
+        let text = match (ty, raw.split_first()) {
+            (&Type::JSONB, Some((1, rest))) => rest,
+            (&Type::JSONB, _) => return Err("jsonb of an unknown version".into()),
+            _ => raw,
+        };
+        Ok(Json(serde_json::from_slice(text)?))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::JSONB | Type::JSON)
+    }
+}
+
+/// An event id in a `bytea` column: 32 bytes, else the read fails.
+struct Id([u8; 32]);
+
+impl<'a> FromSql<'a> for Id {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Id, BoxError> {
+        let bytes = <&[u8] as FromSql>::from_sql(ty, raw)?;
+        Ok(Id(bytes.try_into().map_err(|_| {
+            format!("an id of {} bytes, not 32", bytes.len())
+        })?))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        <&[u8] as FromSql>::accepts(ty)
+    }
+}
+
+/// Column `i` of `row`, with the step in the error.
+fn get<'a, T: FromSql<'a>>(row: &'a Row, i: usize, at: &str) -> Result<T, Error> {
+    row.try_get(i).map_err(pg_error(at))
+}
+
+fn json(row: &Row, i: usize, at: &str) -> Result<Option<serde_json::Value>, Error> {
+    Ok(get::<Option<Json>>(row, i, at)?.map(|j| j.0))
+}
+
+/// JSON as the text that `$n::text::jsonb` binds.
+fn json_text(value: Option<&serde_json::Value>) -> Option<String> {
+    value.map(serde_json::Value::to_string)
+}
