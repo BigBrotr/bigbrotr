@@ -62,7 +62,7 @@ A relay is a canonical URL with its path (URL rules v1, [census.md#url-rules](ce
 | `candidate` (a row of the candidate table, not yet a relay) | Not validated. A mention is not permission to dial. |
 | `dormant` | Down for 7 days; only the census checks it, once a day ([census.md#life-cycle](census.md#life-cycle)). |
 | `blocked` | Only the user blocks and unblocks. Past rows stay. |
-| `alias` | An address proved to be a copy of another relay on the same scheme, host and port. Recorded, never connected, never measured; its past sightings keep their own relay id ([census.md](census.md)). |
+| `alias` | An address proved to be a copy of another relay on the same endpoint (scheme, host and port), or a `ws` address proved to be a copy of a `wss` relay of the same host on the default ports ([census.md#scheme-pair](census.md#scheme-pair)). Recorded, never connected, never measured; its past sightings keep their own relay id ([census.md](census.md)). |
 | `network = import` | A placeholder relay for imported data ([data.md](data.md)). |
 | the instance's own archive relay URL (from v0.9) | A sighting on our own archive relay would distort every replication count. |
 
@@ -164,6 +164,7 @@ Test vectors specific to collect (`net::dial`, each one a test; the address vect
 | `wss://relay.example.com` | `93.184.215.14`; upgrade answers `503` without `Retry-After` | failure `http 503`: the failure ladder; for the census a `limited` round while collect holds a socket to the host, else a failed round |
 | `wss://relay.example.com` | AAAA `2a01:4f8::1` (no answer), A `93.184.215.14` | IPv4 starts 250 ms after IPv6 and wins; the `open` row records `family = v4` |
 | `ws://<56-char v3>.onion` | — | the name goes to the SOCKS5 proxy unresolved; no public DNS query (v0.5; before v0.5 collect connects to clearnet only and refuses an overlay URL before any dial) |
+| `wss://<56-char v3>.onion` | — | through the SOCKS5 proxy, then TLS with SNI the onion name and the normal certificate checks; a self-signed certificate fails with reason `tls: <cause>` and no upgrade is sent (v0.5) |
 
 Overlay names never touch public DNS: the full name goes to the SOCKS5 proxy (`socks5h`). The proxy address is infrastructure from the environment, not a relay URL, so the guard does not apply to it.
 
@@ -895,7 +896,7 @@ collect answers a challenge only after a `CLOSED` with `auth-required:` or `rest
 ← ["EOSE","L1"]
 ```
 
-AUTH is never sent over a connection that failed TLS checks (such connections do not exist: [#dial-guard](#dial-guard)).
+AUTH is never sent over a connection that failed TLS checks (such connections do not exist: [#dial-guard](#dial-guard)). It is sent over a `ws` connection on clearnet, which has no TLS ([security.md#plain-ws](security.md#plain-ws)): the signed answer names the relay URL and the challenge, so a copy that an on-path party takes is of use only against that relay for that challenge. Replay relays are `ws` ([code.md#replay](code.md#replay)), so every AUTH test on them covers it.
 
 Release: v0.5.
 
