@@ -1,10 +1,11 @@
-//! The types that cross lanes: the event, its parsing and verification, the admitted copy, the session status, byte permits, the refused class, canonical URLs. No I/O, not async.
+//! The types that cross lanes: the event, its parsing and verification, the admitted copy, the session status, byte permits, the refused class, the retry waits, canonical URLs. No I/O, not async.
 
 pub mod doc;
 mod event;
 pub mod permit;
 pub mod policy;
 pub mod refusal;
+pub mod retry;
 pub mod session;
 pub mod url;
 pub mod verify;

@@ -1,6 +1,7 @@
 //! Everything that talks to a relay: the dial guard, one actor per relay, the message codec, live, the REQ walk, the NIP-77 client.
 
 pub mod dial;
+pub mod msg;
 pub mod neg;
 pub mod walk;
 
