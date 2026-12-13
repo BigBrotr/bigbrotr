@@ -1,7 +1,7 @@
 # The 19,286 relay URLs of the test corpus (relay.parquet), one per line, for url::corpus_has_no_collision.
 # Each path segment that URL rule R11 marks secret is replaced by its SHA-256 hex: no token is committed,
 # and distinct URLs stay distinct. Made once, read only, with DuckDB 2.0.1 in the folder of the test corpus:
-# SELECT regexp_extract(url, '^(wss?://[^/]*)', 1) || array_to_string(list_transform(string_split(regexp_extract(url, '^wss?://[^/]*(.*)$', 1), '/'), lambda s: CASE WHEN regexp_full_match(s, '[0-9A-Fa-f]{32,}|[A-Za-z0-9_-]{40,}') OR (regexp_full_match(s, '[A-Za-z0-9]{20,}') AND regexp_matches(s, '[0-9]') AND regexp_matches(s, '[A-Za-z]')) THEN sha256(s) ELSE s END), '/') AS url FROM 'relay.parquet' ORDER BY 1
+# SELECT regexp_extract(url, '^(wss?://[^/]*)', 1) || array_to_string(list_transform(string_split(regexp_extract(url, '^wss?://[^/]*(.*)$', 1), '/'), lambda s: CASE WHEN regexp_matches(s, '[0-9A-Fa-f](-?[0-9A-Fa-f]){31,}|[A-Za-z0-9_-]{40,}') OR (regexp_full_match(s, '[A-Za-z0-9]{20,}') AND regexp_matches(s, '[0-9]') AND regexp_matches(s, '[A-Za-z]')) THEN sha256(s) ELSE s END), '/') AS url FROM 'relay.parquet' ORDER BY 1
 ws://22gqcvl3hf42j3galf4vl6pilbrb3qjk5qpbzrjphrr5xxybtmknvnid.onion
 ws://26y4g6zhbvmlto5umdacbriuklzqch2g6ww6pc56di4ey4k2wrphcgyd.onion
 ws://27ypi3pict42qgvutvkg5gjv353aasaqfkn6ifntilqwzizz55c2ilqd.onion
@@ -3970,14 +3970,17 @@ wss://hypertuna.com/17c571aba40525f9a9e4d7f75a6cc890021618daf7528fb4ea6b0292acf0
 wss://hypertuna.com/1952febc2a01f35eec33f0f139a8c32dff47ce1e46c26e53749412014632879a/s21-19c831042a0-a819-group
 wss://hypertuna.com/19619f61cf00d47a124030d7bb766c1f3938514c90e61b6f1c2774c9c2c68447/cross-open-mmmfzytb-51460a
 wss://hypertuna.com/19f7e4e960af01cad7c348141bcf595a68f552411e6902fc53f4f4b13e28a235/sexyPicsClub
+wss://hypertuna.com/1ac86959c54f82f8fe1bc04461b15dbe1528d74fa91d02219d11f6900ad04a57
 wss://hypertuna.com/1b4735b729fd3f689282520d69c83fe0e5b7dd0b35e15b4589b13e16d7233483/toothSalad
 wss://hypertuna.com/1c1ad4d55d6b9896b1fd1b08bc89694afa81780d01e05ff68e27b65dec58dbc3/s18-19c83057e5e-8ca5-group
 wss://hypertuna.com/1e87dbbad98d94353b45f926eb28092d815208e24192e9a5e953f5358db715eb/s06-19c840ef91b-8089-group
 wss://hypertuna.com/1f220fbaed6293ccda1ea8e9c25b75f41aa636cf233fbceb03a991266b1b34e7/s22-19c84304aaa-0806-group
 wss://hypertuna.com/1f28f41e70d63c75374bc0e51a8174362ce5323ac915b730b1d9456970f54d3c
 wss://hypertuna.com/1f91492852ba8fc671f65125430816d45117662d793dc4749a0b0a2b606410f0/fishmouth
+wss://hypertuna.com/20007a246eb8bb37119935e0f85e19630390a14a7c0e0715eb6f3380c1cf8297
 wss://hypertuna.com/2283732190eebce36e5c923c60c73b30099f86e9f5ec605f9ad9ccf3ff0ced6b/itsATuna
 wss://hypertuna.com/2354002e1e97be726df6e3e727342972f6d308c015970f15ca5935aa5ef17b36/s16-19c842330ab-1561-group
+wss://hypertuna.com/24aec2a51196b368df9570786b1294c02a1a872f83767a35b8fa9b7d6260eebf
 wss://hypertuna.com/26f87cbe0c1daabf095329834f76786fe5055ba4d4fdd35f3a2b0c443b8ce912/elFuegoTamale
 wss://hypertuna.com/2878977be7e3b34f8d8259dffd659cf8c0a07f39bef2d58f74de1356af833e1b/freshFilesRelay
 wss://hypertuna.com/2878977be7e3b34f8d8259dffd659cf8c0a07f39bef2d58f74de1356af833e1b/yeOldeRelay
@@ -4141,6 +4144,7 @@ wss://hypertuna.com/b7c481f0c94ee66d8fda69db13f156f73eff9d8cedb19e44285bbd4cf64d
 wss://hypertuna.com/b7e80d3796bc0e5d510a96a4c9044ab39f133a6093804ed08bc9301333f7b54e/closedTuna
 wss://hypertuna.com/b7e80d3796bc0e5d510a96a4c9044ab39f133a6093804ed08bc9301333f7b54e/papacitoPaco
 wss://hypertuna.com/b7e80d3796bc0e5d510a96a4c9044ab39f133a6093804ed08bc9301333f7b54e/yesYes
+wss://hypertuna.com/b98e598baaa7f67b6a18874f8e4edf123bd9118e1f3f930441a87b6141c09474
 wss://hypertuna.com/b9b8465219f16f462d70c07d7245544f5934251d0f820da87c7ead722b84be96/s19-19c842936dd-76c7-group
 wss://hypertuna.com/b9c59740bbf46c2e8b48514abbf11a03afc9a85ca065611eacd692839ffca12d/aggressivePedestrians
 wss://hypertuna.com/b9c59740bbf46c2e8b48514abbf11a03afc9a85ca065611eacd692839ffca12d/hi
@@ -4154,6 +4158,7 @@ wss://hypertuna.com/c28bd32c842917458c0d8e959124c93642a2d4f37eb782dde45e4eef3ece
 wss://hypertuna.com/c3a2f9dba136ca6003346a2db229cd30a1764fecde2bb32df5d55d880622dfad/bigNastyText
 wss://hypertuna.com/c45e785927d464a5545bb2a585a4027e4716f336cd7cf4b8d5a0c84d1e45cdc9/fishyFronald
 wss://hypertuna.com/c732e451e5309573dc166c3b8fd737dd23e33e7875f48874eb56c44a6c104fa2/sansSerifClub
+wss://hypertuna.com/c8d2dfc523031b4bdb4e0e24b69c3ded3dd3edda57e34245036a0c4d7fc267a7
 wss://hypertuna.com/c991eae231d51bb4e35588eca0194451cc276df21a0d2a6c9cdd531f4a1eb61f/s21-19c842e5886-4d65-group
 wss://hypertuna.com/ca84b6dbe75cc8d01bef29b70758794ff2d571604f10f38b76a04b5ffc660f42
 wss://hypertuna.com/ce71cdb9ac5666ab74cf30fcfcd832b5f1128829990a89e9a957aa7e438c2a1a/s21-19c839acc32-406a-group
@@ -4181,6 +4186,7 @@ wss://hypertuna.com/d9f093179d23dfd06dcd0b2a4c7d3fd50e56a9a8ed46c42b86e001de8225
 wss://hypertuna.com/da0960887aed942f45248afe484fc76c96b16d3843dd445a1c21bf4569a5ed64/niceVagenesAndBobs
 wss://hypertuna.com/da926dafbc44e0094f920af76c024785a6edb3379d64c359c8d7a2de536344a1/s20-19c83978330-8678-group
 wss://hypertuna.com/dad94ca7a2a595b3084bd73ff65669d0506d1e50f1605dda74c26ecbab50e5f3/s16-19c83d6c175-9ffb-group
+wss://hypertuna.com/dc7acd0c473107b2318d122fabc0b235173ccf031af32a523408a040402d556a
 wss://hypertuna.com/dd557c1e59a8ea742ff399e06e83bb61b9b51e71cda05f1586a4a78d40febf99/elSansSerifo
 wss://hypertuna.com/dec7b435d2cc3789722748442fa945eafdceaafb7fa92743e6fdbcda3d95cd74/floppersBeanBagToysForChildren
 wss://hypertuna.com/dec7b435d2cc3789722748442fa945eafdceaafb7fa92743e6fdbcda3d95cd74/goomba
@@ -4224,12 +4230,6 @@ wss://hypertuna.com/fc2fa4beb8d6b755969392f028b58adaafe53a05f309b5f772973d24c82c
 wss://hypertuna.com/fd0cfd40c758e6b3aed8f39df8d12047ee40af61d5693d779cf5af538f06bd93/s06-19c83bedf2e-569b-group
 wss://hypertuna.com/fd0d26e35ab057a016af548cb047a73277e36ccd408222d2f80e01d1ff3cdd63/s20-19c842c223d-dc2c-group
 wss://hypertuna.com/ff3b45b67164b5d4af95c72ebafca83306c437dcf64f302c259eb79f007d4efc/s05-19c840cf16f-eede-group
-wss://hypertuna.com/npub10darl6vvhc979u83065ke8a88utpmfxrxztft5vlfr3lcgheqf3qlrh0je:poolapogosIslands
-wss://hypertuna.com/npub10spe6dy3d0ccqpxmg73am4m93vhv4k4l2ue7ykryn4llhpjkrypqtastty:houseOfBlobs
-wss://hypertuna.com/npub13njhtgfk52damf2ce9jv73s273um2zycyx9tpuz689lw7qla8egs7ywyhc:tubliusMaximus
-wss://hypertuna.com/npub14elsptzkrn53w25cm2u7rqh6tpdlnpnvk3508z5f9qy9aua2335sh5rqsw:sansSerifClub
-wss://hypertuna.com/npub1qpens2gqcpv6lf4waly74mqyfcpfxqrudusckkz8urehsz6kqzjs9qp8vp:fallopianSociety
-wss://hypertuna.com/npub1qpens2gqcpv6lf4waly74mqyfcpfxqrudusckkz8urehsz6kqzjs9qp8vp:healthyBonjour
 wss://hypertuna.com/relay
 wss://hypertuna.com/relay/dynamo-zulu-mike
 wss://hypertuna.com/relay/haven
@@ -4897,7 +4897,7 @@ wss://lightning.red/inbox
 wss://lil-abode.spaces.coracle.social
 wss://lnb.bolverker.com/nostrclient/api/v1/relay
 wss://lnb.bolverker.com/nostrrelay/666
-wss://lnb.bolverker.com/nostrrelay/b07d5967-b20a-4e83-a713-8bbea0694660
+wss://lnb.bolverker.com/nostrrelay/6d2ac305a323362a9bf44d1906405ab454cdab0e45a0b5fcb88713aa75f1aa35
 wss://lnbits.anonymousgreen.com/nostrclient/api/v1/relay
 wss://lnbits.bitcago.com/nostrclient/api/v1/relay
 wss://lnbits.mcld.eu/nostrrelay/test

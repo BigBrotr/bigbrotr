@@ -208,6 +208,24 @@ mod url {
         assert!(u.secret_path());
     }
 
+    #[test]
+    fn vector_r11_uuid_path() {
+        let u = ok("wss://relay.example.com/3f2a9c1e-7b4d-4e8a-9c0f-1d2e3f4a5b6c");
+        assert_eq!(
+            u.as_str(),
+            "wss://relay.example.com/3f2a9c1e-7b4d-4e8a-9c0f-1d2e3f4a5b6c"
+        );
+        assert!(u.secret_path());
+    }
+
+    #[test]
+    fn vector_r11_key_joined_to_a_name() {
+        let segment = format!("npub1{}x4:myroom", "7k3v9q2m".repeat(7));
+        let u = ok(&format!("wss://groups.example.com/{segment}"));
+        assert_eq!(u.as_str(), format!("wss://groups.example.com/{segment}"));
+        assert!(u.secret_path());
+    }
+
     // Paths the vector table does not reach.
 
     #[test]
@@ -308,7 +326,14 @@ mod url {
         assert!(!secret(&"f".repeat(31)));
         assert!(secret(&format!("x/{}", "aZ9_-".repeat(8))));
         assert!(!secret(&"aZ9_-".repeat(8)[1..]));
-        assert!(!secret(&format!("{}.", "a".repeat(40))));
+        // The first two forms are runs inside a segment; a dash joins hex characters, two dashes end the run.
+        assert!(secret(&format!("{}.", "z".repeat(40))));
+        assert!(secret(&format!("name:{}", "f".repeat(32))));
+        assert!(!secret(&format!("{}.{}", "z".repeat(39), "z".repeat(39))));
+        assert!(secret("ffffffff-ffff-ffff-ffff-ffffffffffff"));
+        assert!(!secret("ffffffff-ffff-ffff-ffff-fffffffffff"));
+        assert!(!secret(&format!("{}--{}", "f".repeat(16), "f".repeat(16))));
+        assert!(!secret(&format!("{}.-{}", "f".repeat(16), "f".repeat(16))));
         // The third form: 20 or more letters and digits, at least one of each.
         assert!(secret(&format!("{}9", "a".repeat(19))));
         assert!(secret(&format!("Z{}", "1".repeat(19))));
