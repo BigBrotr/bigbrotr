@@ -10,11 +10,15 @@
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
 #   restored rows (count() of that partition on B, before any role starts), those of `events` less `orphans_removed`
 #   (over the table: the removed events lie in any partition, and no partition holds more than the manifest); each
-#   PostgreSQL table of `postgres[]` equals its `rows` (docs/spec/deploy.md#backup);
+#   PostgreSQL table of `postgres[]` other than `cursor` and `relay` equals its `rows`, and `relay` holds at least its
+#   `rows` (docs/spec/deploy.md#backup; restore's reconcile rebuilds the cursors from the sessions and copies missing
+#   relays between the engines, docs/spec/deploy.md#restore step 6, so those two may differ);
 # - `doctor` exits 0 on B;
 # - collect fetches the gap: 10 minutes after B starts, B holds sightings of this installation (src 0) of events with
-#   created_at between the end of the backup and the start of the restore, written after the restore (their insert day
-#   `ins` at or after the restore day and their first_seen after the restore start).
+#   created_at between the end of the backup and the start of the restore, of a history method (`req` or `neg`, or
+#   their `_auth` forms: the gap comes back through history; live delivers only new events, so a back-dated or
+#   re-broadcast live copy is no proof), written after the restore (their insert day `ins` at or after the restore day
+#   and their first_seen after the restore start).
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
 # Tools: docker, docker compose, jq, gh, git, sha256sum.
 set -eu
@@ -74,7 +78,11 @@ done < "$b/manifest-rows.txt"
 jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > "$b/manifest-pg.txt"
 while read -r t want; do
   got=$(pg "$b" "SELECT count(*) FROM \"$t\"") || acc_fail "count of PostgreSQL $t on B failed"
-  [ "$got" = "$want" ] || acc_fail "restored PostgreSQL $t has $got rows, BACKUP.json $want"
+  case $t in
+    cursor) echo "$ACC_NAME: PostgreSQL cursor has $got rows, BACKUP.json $want (rebuilt by reconcile, not compared)" ;;
+    relay) [ "$got" -ge "$want" ] || acc_fail "restored PostgreSQL relay has $got rows, fewer than the $want of BACKUP.json" ;;
+    *) [ "$got" = "$want" ] || acc_fail "restored PostgreSQL $t has $got rows, BACKUP.json $want" ;;
+  esac
 done < "$b/manifest-pg.txt"
 echo "$ACC_NAME: every table and partition of BACKUP.json restored ($(wc -l < "$b/manifest-rows.txt") partitions), events less $removed"
 mv "$b/bigbrotr.toml.restored" "$b/bigbrotr.toml"
@@ -85,7 +93,8 @@ bb "$b" doctor > "$b/doctor.out" || acc_fail "doctor on the new host exited $? (
 sleep 600
 gap=$(ch "$b" "SELECT count() FROM (SELECT created_at, id, relay, method, min(first_seen) AS fs, min(ins) AS i
                  FROM bigbrotr.sightings WHERE src = 0 AND created_at >= $backup_end AND created_at < $restore_start
+                   AND method IN ('req', 'neg', 'req_auth', 'neg_auth')
                  GROUP BY created_at, id, relay, method, src)
                WHERE fs >= fromUnixTimestamp64Milli(toInt64($restore_start * 1000)) AND i >= toUInt16(intDiv($restore_start, 86400))")
-echo "$ACC_NAME: sightings of the gap ($backup_end to $restore_start) written after the restore: $gap"
+echo "$ACC_NAME: history sightings of the gap ($backup_end to $restore_start) written after the restore: $gap"
 [ "$gap" -gt 0 ] || acc_fail "collect did not fetch the gap between the backup and the restore"

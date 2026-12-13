@@ -34,7 +34,7 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           checks rows from v0.3; the largest copy of a day counts), the relays with refusals above the share
           of their connection attempts on any day are at most the relay share of the relays of the run; per family.
   check-states --run DIR                                    the census part of the v0.3 run: the relay_state_log rows
-          of the census rounds since RUN_START equal the state, health, round outcome and dormant reason that this
+          (PostgreSQL, the authority; PG replaces its psql command) of the census rounds since RUN_START equal the state, health, round outcome and dormant reason that this
           file computes again from the `rounds` and `checks` rows (census and collect writers, `live` rows included),
           with the rules of docs/spec/census.md#life-cycle and #health-evidence: health changes, down-7d,
           refused-30d and the return of a dormant relay included (see judge_relay for each reading of the rules). A
@@ -49,6 +49,7 @@ MAX_MESSAGE = MAX_EVENT + 1024  # the WebSocket message limit: max_event_size + 
 STAGING = os.environ.get("STAGING") or \
     ("/work/staging/current" if os.path.exists("/work/staging/current/compose.yaml") else "/work/staging")
 CH = os.environ.get("CH", "docker compose exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin")
+PG = os.environ.get("PG", "docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -At -F '\t' -v ON_ERROR_STOP=1")
 DB = os.environ.get("DB", "bigbrotr")
 NOTHING = ("refused_auth", "refused_size", "refused_age", "violation", "inconsistent")  # statuses that cover nothing
 LIVE = ("live", "live_auth")  # the methods of a live arrival
@@ -251,6 +252,14 @@ def sql(query, external=None):
     p = subprocess.run(cmd, input=data or "", capture_output=True, text=True, env=env, cwd=cwd)  # never the caller's stdin: the client would read it
     if p.returncode != 0:
         sys.exit("oracle: clickhouse-client failed: %s" % (p.stderr.strip().splitlines() or ["?"])[-1])
+    return [l.split("\t") for l in p.stdout.splitlines() if l]
+
+def pgsql(query):
+    """Rows of the PostgreSQL of the staging stack (its folder), tab-separated; PG replaces the command."""
+    p = subprocess.run(shlex.split(PG) + ["-c", query], input="", capture_output=True, text=True,
+                       cwd=None if "PG" in os.environ else STAGING)
+    if p.returncode != 0:
+        sys.exit("oracle: psql failed: %s" % (p.stderr.strip().splitlines() or ["?"])[-1])
     return [l.split("\t") for l in p.stdout.splitlines() if l]
 
 def quote(s):
@@ -818,12 +827,11 @@ def check_states(opt):
             % (DB, start, 8 * DAY_MS, start, ", ".join(quote(x) for x in ANSWERS), DB, outside)):
         evidence[int(relay)] = (int(e_read) or None, int(e_all) or None)
     log = {}
-    for relay, at, f, t, h, o, reason, rid in sql(
-            "SELECT relay, toUnixTimestamp64Milli(at), toString(from_state), toString(to_state), toString(health), "
-            "toString(round_outcome), reason, round FROM %s.relay_state_log ORDER BY relay, at" % DB):
-        e = log.setdefault(int(relay), [])
-        if not e or e[-1][0] != int(at):   # (relay, at) is the key of the PostgreSQL table: a copy twice is one row
-            e.append((int(at), f, t, h, o, reason, int(rid)))
+    # PostgreSQL holds the authority of relay_state_log (docs/spec/data.md#relays: the ClickHouse copy comes after it).
+    for relay, at, f, t, h, o, reason, rid in pgsql(
+            "SELECT relay, floor(extract(epoch FROM at) * 1000)::bigint, coalesce(from_state, ''), to_state, coalesce(health, ''), "
+            "coalesce(round_outcome, ''), reason, coalesce(round, 0) FROM relay_state_log ORDER BY relay, at"):
+        log.setdefault(int(relay), []).append((int(at), f, t, h, o, reason, int(rid)))
     rows = {}
     for f in sql("SELECT relay, toString(type), toUnixTimestamp64Milli(at), round, method, toString(status), toString(reason), "
                  "ifNull(http_status, 0), ifNull(retry_after, ''), host_sockets, auth_challenge, "

@@ -2,26 +2,30 @@
 # v0.3 exit, row 6 of docs/EXIT.md#v0.3: the estimate of `init` (docs/spec/cli.md#init, docs/spec/config.md#init-files).
 # Pass: `init --yes --json` (bigbrotr.init/1) gives in `estimate.bytes_per_event` the bytes per event of each kind
 # group whose share of the events is over 1% (0.01), and `total`, each equal to the number of its `# bytes:` line of
-# the header of the shipped config/seeds.txt (docs/spec/census.md#seeds: `# bytes: <group> <share> <bytes per event>`).
+# the header of the shipped config/seeds.txt, read from the commit under test (COMMIT, lib.sh sha), not from the
+# working tree (docs/spec/census.md#seeds: `# bytes: <group> <share> <bytes per event>`).
 # The share is `estimate.event_share` (the row's words) or the share of the header line: a group over 1% in either is
 # compared, so a share that init reports wrongly cannot hide a group.
 # Reported, no pass value: the bytes per event of the row 1 run (RUN_START in $RUN_LOG, default
 # /work/staging/run-v0.3) by the definition of docs/spec/data.md#kind-group-ids, measured by the script's own SQL on
 # the staging ClickHouse (STAGING: see v0.3-run.sh): for each group the events first stored on the UTC days of the run
 # (`ins`) are copied into a scratch database that the script drops after, only when the ClickHouse disk has 4 times
-# their bytes free above the history guard of status/1; the total is that of the whole staging record.
-# Tools: docker, jq, awk.
+# their bytes free above the history guard of status/1; the total is that of the whole staging record. A trap drops
+# the scratch database when the script stops early.
+# Tools: docker, jq, awk, git.
 set -eu
 ACC_NAME=v0.3-estimate
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker jq awk
+need docker jq awk git
 if [ -z "${STAGING:-}" ]; then
   STAGING=/work/staging; [ -e /work/staging/current/compose.yaml ] && STAGING=/work/staging/current
 fi
 RUN_LOG=${RUN_LOG:-/work/staging/run-v0.3}
-test -s config/seeds.txt || acc_fail "no config/seeds.txt: the seed list is not shipped yet"
-seeds=$(awk '/^#/ { print; next } { exit }' config/seeds.txt | sed -n 's/^# bytes: \([a-z]*\) \([0-9.]*\) \([0-9.]*\)$/\1 \2 \3/p')
+c=$(sha) || exit 1
+seeds=$(git show "$c:config/seeds.txt" 2> /dev/null) || seeds=""
+[ -n "$seeds" ] || acc_fail "no config/seeds.txt in $c: the seed list is not shipped yet"
+seeds=$(printf '%s\n' "$seeds" | awk '/^#/ { print; next } { exit }' | sed -n 's/^# bytes: \([a-z]*\) \([0-9.]*\) \([0-9.]*\)$/\1 \2 \3/p')
 echo "$seeds" | grep -q '^total ' || acc_fail "the header of config/seeds.txt has no '# bytes: total' line"
 candidate ""
 dir="$ACC_WORK/estimate"
@@ -59,6 +63,7 @@ if [ -z "$guard" ] || [ -z "$need_b" ] || [ -z "$free_b" ] || [ "$free_b" -le $(
   echo "$ACC_NAME: the staging disk has not 4 times the bytes of the run's events free above the history guard: not measured"; exit 0
 fi
 s="t_estimate_$(date +%s)"
+trap 'ch "$STAGING" "DROP DATABASE IF EXISTS $s" > /dev/null 2>&1 || true' EXIT
 grp="multiIf(kind IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234), 'encrypted',
              kind IN (30078, 1000, 334), 'app', kind IN (0, 1, 3, 5, 6, 7, 9735, 10002), 'social', 'other')"
 {
@@ -73,4 +78,3 @@ grp="multiIf(kind IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30
   ch "$STAGING" "SELECT 'total of the record', round((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
                                      / (SELECT uniqExact(id) FROM bigbrotr.events))"
 } || echo "$ACC_NAME: the staging record cannot be read"
-ch "$STAGING" "DROP DATABASE IF EXISTS $s" || true

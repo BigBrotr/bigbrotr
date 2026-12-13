@@ -68,9 +68,13 @@ wait_verdict() {  # wait_verdict WANT|!WANT SECONDS
   done
   return 1
 }
+# maintain_metric NAME: the sum of the samples of NAME on the metrics port of maintain; `x` and exit 1 when the scrape
+# fails or the page has no sample of NAME, so a missed scrape never reads as 0.
 maintain_metric() {
   ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(cd "$a" && docker compose ps -q maintain)" | awk '{ print $1 }')
-  curl -fsS --max-time 10 "http://$ip:9467/metrics" | awk -v n="$1" '$1 == n || index($1, n "{") == 1 { s += $NF } END { printf "%.0f\n", s }'
+  page=$(curl -fsS --max-time 10 "http://$ip:9467/metrics" 2> /dev/null) || { echo x; return 1; }
+  printf '%s\n' "$page" | awk -v n="$1" '$1 == n || index($1, n "{") == 1 { seen = 1; s += $NF }
+    END { if (seen) printf "%.0f\n", s; else { print "x"; exit 1 } }'
 }
 
 # 1. Neither file set: nothing leaves.
@@ -92,7 +96,8 @@ wait "$dump" || true
 grep -q 'listening on' "$a/tcpdump.err" || { cat "$a/tcpdump.err" >&2; acc_fail "tcpdump did not listen in the network namespace of maintain"; }
 [ $rd = 1 ] || acc_fail "RoleDown did not fire in the 5 minutes with collect stopped: the capture tested no alert"
 if [ -s "$a/egress.txt" ]; then head -n 5 "$a/egress.txt" >&2; acc_fail "with neither alert target set, maintain opened a connection out of the host"; fi
-[ "$(maintain_metric bb_jobs_heartbeat_sent_total)" = 0 ] || acc_fail "with heartbeat_url not set, bb_jobs_heartbeat_sent_total is above 0"
+hb=$(maintain_metric bb_jobs_heartbeat_sent_total) || acc_fail "bb_jobs_heartbeat_sent_total of maintain cannot be read (scrape failed or no sample)"
+check "$hb" == 0 "with heartbeat_url not set, bb_jobs_heartbeat_sent_total of maintain"
 [ "$(count 0 9999999999 . .)" -eq 0 ] || acc_fail "the receiver got a request with neither target set"
 echo "$ACC_NAME: neither target set: no connection out of the host in 10 minutes, RoleDown included"
 

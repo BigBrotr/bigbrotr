@@ -4,13 +4,15 @@
 # install runs as `op`, a user that is not root and is in the `docker` group. In an empty folder, as op: compose.yaml of
 # the build (CI artefact `candidate`), `init --yes` (docs/spec/deploy.md#compose), then `docker compose up -d --wait`
 # and 1 h of collect. Meanwhile the independent oracle (oracle/oracle.py, no product code) listens on this host to the
-# first 4 relays of config/seeds.txt. Pass:
+# first 4 relays of config/seeds.txt of the commit under test (the shipped file). Pass:
 # - before `init` the cache of the clean host holds no image; before `docker compose up` it holds only the BigBrotr
 #   image that `init` ran: no engine image of the release;
 # - the data folder belongs to op;
 # - after the hour: `config check` and `doctor` exit 0;
 # - `bigbrotr event <id> --json` of an id that the oracle logged (a valid event, logged between minute 10 and minute
-#   55, of a kind outside the ephemeral range, the encrypted group and the restricted set) exits 0 and prints
+#   55, of a kind outside the ephemeral range, the encrypted group and the restricted set, of at most MAX_EVENT and in
+#   a message of at most MAX_MESSAGE of oracle.py; the first such pair inside a covering live session of its relay
+#   with a sighting of that relay in the record, by the script's own SQL, as check-live judges a pair) exits 0 and prints
 #   bigbrotr.event/1 with that event (id, pubkey, kind, created_at, sig equal to the bytes the oracle received) and its
 #   presence: served + announced + absent + unknown = relays, and served at least 1;
 # - `bigbrotr sql` (the reader user) returns that id from bb.event.
@@ -19,10 +21,12 @@ set -eu
 ACC_NAME=v0.3-install
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker jq python3
+need docker jq python3 git
 ORACLE=tests/acceptance/oracle/oracle.py
 candidate ""
-test -s config/seeds.txt || acc_fail "no config/seeds.txt: the seed list is not shipped yet"
+c=$(sha) || exit 1
+seeds=$(git show "$c:config/seeds.txt" 2> /dev/null) || seeds=""
+[ -n "$seeds" ] || acc_fail "no config/seeds.txt in the commit under test: the seed list is not shipped yet"
 h=acc-cleanhost
 cleanup() { docker rm -f "$h" > /dev/null 2>&1 || true; docker volume rm "$h" > /dev/null 2>&1 || true; }
 cleanup; trap cleanup EXIT
@@ -50,7 +54,7 @@ for d in clickhouse postgres; do
   [ "$(on stat -c %u "$data/$d")" = 1000 ] || acc_fail "the data folder $data/$d does not belong to op"
 done
 a="$ACC_WORK/install"; rm -rf "$a"; mkdir -p "$a"
-sed -n 's/^\(wss\{0,1\}:\/\/[^ #]*\).*/\1/p' config/seeds.txt | head -n 4 > "$a/oracle-relays.txt"
+printf '%s\n' "$seeds" | sed -n 's/^\(wss\{0,1\}:\/\/[^ #]*\).*/\1/p' | head -n 4 > "$a/oracle-relays.txt"
 python3 "$ORACLE" listen --relays "$a/oracle-relays.txt" --count 4 --seconds 3300 --out "$a/oracle" > "$a/oracle.out" 2>&1 &
 sleep 3600
 wait
@@ -58,10 +62,15 @@ wait
 on ./bigbrotr config check > /dev/null || acc_fail "config check exited $? after 1 h of collect"
 on ./bigbrotr doctor > "$a/doctor.out" || acc_fail "doctor exited $? after 1 h of collect (want 0)"
 
-pick=$(python3 - "$a/oracle" <<'EOF'
-import json, os, sys
+# The id to look up: the first logged pair, in time order, that passes the filter above, is at most MAX_EVENT in
+# canonical form and came in a message of at most MAX_MESSAGE (the product refuses larger ones by design, and
+# check-live leaves them out too), lies inside a covering live session of that relay (2 s margin, as check-live), and
+# has a sighting (src 0) of that relay in the record, by the script's own SQL on the ClickHouse of the clean host.
+CH="docker exec -i -u op -w /srv/bb $h sh -c 'CLICKHOUSE_PASSWORD=\$(cat secrets/ch_admin) exec docker compose exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin \"\$@\"' sh"
+pick=$(CH=$CH python3 - "$a/oracle" <<'EOF'
+import json, os, sys, time
 sys.path.insert(0, "tests/acceptance/oracle")
-from oracle import valid
+from oracle import valid, canonical_size, norm, quote, sql, MAX_EVENT, MAX_MESSAGE, NOTHING, RELAYS, DB
 log = sys.argv[1]
 done = json.load(open(os.path.join(log, "done")))
 events = {}
@@ -69,17 +78,40 @@ for line in open(os.path.join(log, "events.jsonl")):
     e = json.loads(line)["event"]
     events[e.get("id")] = e
 skip = {4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234, 78, 30078}
+cands, seen = [], set()
 for line in open(os.path.join(log, "pairs.tsv")):
     url, eid, created, t, kind, size = line.rstrip("\n").split("\t")
-    k, t = int(kind), int(t)
-    if done["start_ms"] + 600000 <= t <= done["start_ms"] + 3300000 and k not in skip and not 20000 <= k < 30000 \
-            and eid in events and valid(events[eid]):
-        e = events[eid]
+    k, t, url = int(kind), int(t), norm(url)
+    if (url, eid) in seen or not done["start_ms"] + 600000 <= t <= done["start_ms"] + 3300000 or k in skip \
+            or 20000 <= k < 30000 or int(size) > MAX_MESSAGE or eid not in events or not valid(events[eid]) \
+            or (canonical_size(events[eid]) or MAX_EVENT + 1) > MAX_EVENT:
+        continue
+    seen.add((url, eid))
+    cands.append((url, eid, int(created), t))
+now = int(time.time() * 1000)
+sessions = {}
+for url, started, ended, status in sql(
+        "SELECT r.nurl, toUnixTimestamp64Milli(s.started), toUnixTimestamp64Milli(s.ended), toString(s.status) "
+        "FROM %s.sessions AS s FINAL INNER JOIN %s AS r ON r.id = s.relay WHERE s.method = 'live' AND r.nurl IN (%s)"
+        % (DB, RELAYS, ",".join(quote(norm(u)) for u in done["relays"]) or "''")):
+    if status not in NOTHING:
+        sessions.setdefault(url, []).append((int(started), int(ended) if int(ended) > 0 else now))
+covered = [c for c in cands if any(a + 2000 <= c[3] <= b - 2000 for a, b in sessions.get(c[0], []))]
+found = {(u, i) for u, i in sql(
+    "SELECT DISTINCT p.url, p.id FROM pairs AS p INNER JOIN (SELECT r.nurl AS url, lower(hex(s.id)) AS id FROM %s.sightings AS s "
+    "INNER JOIN %s AS r ON r.id = s.relay WHERE s.src = 0 AND s.created_at IN (SELECT created_at FROM pairs)) AS s "
+    "ON s.url = p.url AND s.id = p.id" % (DB, RELAYS),
+    ("pairs", "url String, id String, created_at UInt64", [(u, i, c) for u, i, c, _ in covered]))} if covered else set()
+print("oracle ids: %d candidates, %d inside a covering live session, %d of them in the record" % (len(cands), len(covered), len(found)),
+      file=sys.stderr)
+for u, i, _, _ in covered:
+    if (u, i) in found:
+        e = events[i]
         print(e["id"], e["pubkey"], e["kind"], e["created_at"], e["sig"])
         break
 EOF
 )
-test -n "$pick" || acc_fail "the oracle logged no valid event to look up"
+test -n "$pick" || acc_fail "no oracle id to look up: no valid logged event inside a covering live session has a sighting of that relay in the record"
 read -r id pubkey kind created sig <<EOF
 $pick
 EOF

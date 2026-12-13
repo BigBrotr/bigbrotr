@@ -2,7 +2,9 @@
 # v0.3 exit, row 14 of docs/EXIT.md#v0.3: the smallest supported memory (docs/spec/flow.md#load-test): load test rows
 # 1, 3, 4 and 7 at `memory = "6GB"` with `--relays seeds:20`, about 2 h (estimate). Pass, from the measures of
 # docs/spec/code.md#load-report:
-# - each of rows 1, 3, 4 and 7 passes its values of docs/EXIT.md#load-test;
+# - each of rows 1, 3, 4 and 7 passes its values of docs/EXIT.md#load-test, but row 3's history range is read as
+#   90% to 105% of the `bandwidth` of the 6GB `bigbrotr.toml` of the run (18 to 21 MB/s at 20 MB/s), from
+#   `setup.bandwidth` of the report (a number of bytes per second, or a size such as "5MB/s"; MB is 10^6 B);
 # - collector memory, last 10 min at most 1.1 x the 10 min before (`small` `collector_memory_last_previous`);
 # - `oom_kill` 0 for collect and ClickHouse.
 # The script reads the newest report.json of `tests/load/run --memory 6GB --relays seeds:20 --rows 1,3,4,7` with the
@@ -18,6 +20,11 @@ f=$(report loadtest "--memory 6GB --relays seeds:20 --rows 1,3,4,7")
 { [ "$(jq -r .setup.memory "$f")" = 6GB ] && [ "$(jq -r .setup.relays "$f")" = 20 ]; } \
   || acc_fail "$f: setup is not memory 6GB with 20 relays"
 m() { measure "$f" "$@"; }
+bw=$(jq -r '.setup.bandwidth // empty | tostring' "$f" | awk '
+  /^[0-9.]+$/ { print $1 / 1e6; exit }
+  match($0, /^[0-9.]+ *[KMG]B\/s$/) { n = $0 + 0; u = $0; sub(/^[0-9. ]+/, "", u)
+    print n * (u ~ /^K/ ? 1e-3 : u ~ /^G/ ? 1e3 : 1); exit }')
+[ -n "$bw" ] || acc_fail "$f: setup.bandwidth is missing or not a rate: row 3's history range is a share of the bandwidth of the 6GB bigbrotr.toml"
 check "$(m 1 collector_cores step 1)" "<=" 1 "row 1 at 1 x: collector cores"
 check "$(m 1 clickhouse_cores step 1)" "<=" 2 "row 1 at 1 x: ClickHouse cores"
 check "$(m 1 live_p95_s step 10)" "<=" 5 "row 1 at 10 x: live p95 s"
@@ -27,8 +34,9 @@ check "$(m 1 read_pauses step 10)" == 0 "row 1 at 10 x: read pauses"
 check "$(m 3 live_p95_s)" "<=" 5 "row 3: live p95 s"
 check "$(m 3 credit_spread)" "<=" 0.25 "row 3: credit spread (docs/spec/flow.md#credit-settles)"
 check "$(m 3 collector_memory_last_first)" "<=" 1.1 "row 3: collector memory, last 10 min over the first"
-check "$(m 3 history_mb_s)" ">=" 18 "row 3: history MB/s"
-check "$(m 3 history_mb_s)" "<=" 21 "row 3: history MB/s"
+lo=$(awk -v b="$bw" 'BEGIN { print 0.9 * b }'); hi=$(awk -v b="$bw" 'BEGIN { print 1.05 * b }')
+check "$(m 3 history_mb_s)" ">=" "$lo" "row 3: history MB/s (90% of bandwidth $bw MB/s)"
+check "$(m 3 history_mb_s)" "<=" "$hi" "row 3: history MB/s (105% of bandwidth $bw MB/s)"
 check "$(m 3 parts_max)" "<" 600 "row 3: parts"
 check "$(m 3 inserts_delayed)" == 0 "row 3: delayed inserts"
 check "$(m 3 inserts_rejected)" == 0 "row 3: rejected inserts"

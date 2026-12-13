@@ -37,11 +37,16 @@
 #   10-minute interval that starts with history work left (status/1 `relays.history_done` below `relays.history`, or
 #   `governor.wanted` above 0), the history and audit bytes of collect (counter bb_net_bytes_received_total, every
 #   method but live; `bandwidth` limits both) are >= 0.9 x `[resources] bandwidth` of STAGING/bigbrotr.toml
-#   (default 5MB/s), or `roles.collect.bottleneck` names a stage (neither `none` nor `bandwidth`);
-# - each fired alert has its `fix` in status/1; the script prints each, for its cause in the Close comment;
-# - reported, no pass value: refusals per software family from the `checks` rows (oracle.py refusal), the relays
-#   with refused and inconsistent sessions and the broad-filter flags per family.
-# row 11, the census in the run:
+#   (default 5MB/s), or `roles.collect.bottleneck` names a stage (neither `none` nor `bandwidth`); a missed sample
+#   fails the interval: a failed scrape of the counter at either end, or a status sample at its start without the
+#   history work values; the run needs 7 samples, one each 10 minutes;
+# - each fired alert has its fix: every alert in status/1 has its `fix`; every alert_state row firing, or with since
+#   or resolved_at since RUN_START (so a short one between two samples too), has a fix (from status/1, else from the
+#   rule of docs/spec/flow.md#alerts); the script prints each, for its cause in the Close comment; a HistoryCreditZero
+#   in alert_state for the run needs its `status --why credit` text;
+# - reported, no pass value: refusals per software family from the `checks` rows (oracle.py refusal), the shares of
+#   the sessions since RUN_START that are `refused` and `inconsistent` per family, and the broad-filter flags per family.
+# row 11, the census in the run (relay_state_log read in PostgreSQL, its authority: docs/spec/data.md#relays):
 # - no health change from an unknown or refused round: no relay_state_log row since RUN_START with from_state =
 #   to_state changes the health of the row before it when its round outcome is unknown or refused, or its round is
 #   stored as unknown (a state change is judged by the next check);
@@ -51,7 +56,8 @@
 # - new connections per relay and UTC clock hour from the `open` rows of `checks` (census and collect) at most 12,
 #   per host at most 60 (docs/spec/collect.md: the budget hours are UTC clock hours);
 # - connections that write no `checks` row, counted from the counter bb_net_connections_opened_total of collect
-#   and census less the `open` rows since RUN_START: the script prints the number.
+#   and census less the `open` rows since RUN_START: the script prints the number (a failed scrape fails the row);
+# - reported: the relay_state_log rows since RUN_START in PostgreSQL and in its ClickHouse copy.
 # Tools: docker, docker compose, jq, curl, python3, awk, df, git.
 set -eu
 ACC_NAME=v0.3-run
@@ -70,13 +76,19 @@ cid() { (cd "$STAGING" && docker compose ps -q "$1" | head -n 1); }
 bbs() { (cd "$STAGING" && docker compose exec -T collect bigbrotr "$@"); }
 revision() { docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(docker inspect -f '{{.Image}}' "$1")"; }
 # metric SERVICE PORT NAME [SKIP]: the sum of the samples of a counter on the internal metrics port of a staging role
-# (docs/spec/deploy.md#services), leaving out the samples whose labels match SKIP.
+# (docs/spec/deploy.md#services), leaving out the samples whose labels match SKIP. It prints `x` and returns 1 when the
+# scrape fails or the page has no sample of NAME, so a missed scrape never reads as 0.
 metric() {
-  ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(cid "$1")" | awk '{ print $1 }')
-  curl -fsS --max-time 10 "http://$ip:$2/metrics" | awk -v n="$3" -v skip="${4:-^$}" \
-    '($1 == n || index($1, n "{") == 1) && $1 !~ skip { s += $NF } END { printf "%.0f\n", s }'
+  c=$(cid "$1") || c=""
+  [ -n "$c" ] || { echo x; return 1; }
+  ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$c" | awk '{ print $1 }')
+  page=$(curl -fsS --max-time 10 "http://$ip:$2/metrics" 2> /dev/null) || { echo x; return 1; }
+  printf '%s\n' "$page" | awk -v n="$3" -v skip="${4:-^$}" \
+    '$1 == n || index($1, n "{") == 1 { seen = 1; if ($1 !~ skip) s += $NF }
+     END { if (seen) printf "%.0f\n", s; else { print "x"; exit 1 } }'
 }
-conns() { echo $(($(metric collect 9464 bb_net_connections_opened_total) + $(metric census 9465 bb_net_connections_opened_total))); }
+# conns: bb_net_connections_opened_total of collect and census, summed; nothing and exit 1 when a scrape fails.
+conns() { a=$(metric collect 9464 bb_net_connections_opened_total) && b=$(metric census 9465 bb_net_connections_opened_total) && echo $((a + b)); }
 history_bytes() { metric collect 9464 bb_net_bytes_received_total 'method="live'; }
 active_ids() { pg "$STAGING" "SELECT id FROM relay WHERE state = 'active'" | sort -u; }
 # ch_free: the free bytes of the file system of the staging ClickHouse data folder (BIGBROTR_DATA/clickhouse).
@@ -116,10 +128,11 @@ if [ "${1:-}" = start ]; then
       fi
     fi
     if [ $((n % 60)) -eq 0 ]; then
-      left=$(echo "$st" | jq -r '(.roles.collect.relays.history_done // 0) < (.roles.collect.relays.history // 0)
-                                 or (.roles.collect.governor.wanted // 0) > 0')
-      neck=$(echo "$st" | jq -r '.roles.collect.bottleneck // "missing"')
-      printf '%s\t%s\t%s\t%s\n' "$t" "$(history_bytes || echo x)" "$left" "$neck" >> "$RUN_LOG/history.tsv"
+      left=$(echo "$st" | jq -r '.roles.collect | if .relays.history_done == null or .relays.history == null
+                                   or .governor.wanted == null then "x"
+                                 else .relays.history_done < .relays.history or .governor.wanted > 0 end' 2> /dev/null || echo x)
+      neck=$(echo "$st" | jq -r '.roles.collect.bottleneck // "missing"' 2> /dev/null || echo missing)
+      printf '%s\t%s\t%s\t%s\n' "$t" "$(history_bytes || true)" "$left" "$neck" >> "$RUN_LOG/history.tsv"
     fi
     n=$((n + 1))
     sleep $(( t + 10 - $(date +%s) > 0 ? t + 10 - $(date +%s) : 0 ))
@@ -165,12 +178,32 @@ if [ -s "$RUN_LOG/shares.bad" ]; then head -n 5 "$RUN_LOG/shares.bad" >&2; acc_f
 
 python3 "$ORACLE" check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540 || acc_fail "the live oracle on 5 relays"
 
+# Each fired alert: every alert_state row (docs/spec/flow.md#alerts) firing now, or with since or resolved_at since
+# RUN_START, so an alert that fired and resolved between two status samples counts too. Its fix: the one status/1
+# showed in a sample, else the Fix column of the rule in docs/spec/flow.md#alerts of the commit under test (the gate
+# test alerts::every_rule_has_fix_and_anchor holds the code to it).
+jq -s -e 'all(.[].alerts[]?; (.fix | length) > 0)' "$RUN_LOG/status.jsonl" > /dev/null || acc_fail "status/1 showed an alert without its fix"
+pg "$STAGING" "SELECT alert, state, coalesce(to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '-'),
+                      coalesce(to_char(resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '-')
+               FROM alert_state WHERE alert != 'heartbeat' AND (state = 'firing' OR since >= to_timestamp($start / 1000.0)
+                                                              OR resolved_at >= to_timestamp($start / 1000.0))
+               ORDER BY alert" > "$RUN_LOG/alerts.txt" || acc_fail "alert_state cannot be read"
+git show "$(sha):docs/spec/flow.md" | awk -F '|' '/^\| Alert \| Severity/ { f = 1; next } f && /^\| `/ { a = $2; gsub(/[` ]/, "", a); x = $6
+  gsub(/^ +| +$/, "", x); print a "\t" x; next } f && !/^\|/ { exit }' > "$RUN_LOG/alert-rules.tsv"
+test -s "$RUN_LOG/alert-rules.tsv" || acc_fail "docs/spec/flow.md#alerts of the commit under test has no rule table"
+while read -r name state since resolved; do
+  fix=$(jq -r -s --arg n "$name" '[.[].alerts[]? | select(.name == $n) | .fix | join(" ; ")] | first // empty' "$RUN_LOG/status.jsonl")
+  src="status/1"
+  if [ -z "$fix" ]; then fix=$(awk -F '\t' -v n="$name" '$1 == n { print $2 }' "$RUN_LOG/alert-rules.tsv"); src="docs/spec/flow.md#alerts"; fi
+  [ -n "$fix" ] || acc_fail "alert $name fired in the run (alert_state) and has no fix: no status/1 sample showed it and no rule of flow.md#alerts has that name"
+  echo "fired (name its cause in the Close comment): $name, $state, since $since, resolved $resolved · fix ($src): $fix"
+done < "$RUN_LOG/alerts.txt"
+if grep -q '^HistoryCreditZero ' "$RUN_LOG/alerts.txt" && [ ! -s "$RUN_LOG/credit.txt" ]; then
+  acc_fail "HistoryCreditZero fired in the run (alert_state), but no status sample caught it, so no status --why credit text"
+fi
 if [ -s "$RUN_LOG/credit.txt" ]; then
   echo "HistoryCreditZero fired; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
 fi
-jq -s -e 'all(.[].alerts[]?; (.fix | length) > 0)' "$RUN_LOG/status.jsonl" > /dev/null || acc_fail "an alert fired without its fix"
-jq -r -s '[.[].alerts[]? | "\(.name) · fix: \(.fix | join(" ; "))"] | unique | .[]' "$RUN_LOG/status.jsonl" \
-  | sed 's/^/fired (name its cause in the Close comment): /'
 
 awk -F '\t' -v s="$s0" '
   function median(a, k,   i, j, x) { for (i = 2; i <= k; i++) { x = a[i]; for (j = i - 1; j >= 1 && a[j] > x; j--) a[j + 1] = a[j]; a[j + 1] = x }
@@ -190,12 +223,16 @@ if [ -s "$RUN_LOG/disk.bad" ]; then head -n 5 "$RUN_LOG/disk.bad" >&2; acc_fail 
 bw=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^ *bandwidth *=/ { print; exit }' "$STAGING/bigbrotr.toml" \
   | sed -n 's/^ *bandwidth *= *"\([0-9.]*\) *\([KMG]\)B\/s".*/\1 \2/p')
 bw=$(echo "${bw:-5 M}" | awk '{ print $1 * ($2 == "K" ? 1e3 : $2 == "G" ? 1e9 : 1e6) }')
-awk -F '\t' -v bw="$bw" 'NR > 1 && left == "true" && $2 != "x" && b != "x" {
+awk -F '\t' -v bw="$bw" 'NR > 1 && left == "x" { printf "the interval from %d starts with no status sample of the history work\n", t; bad = 1 }
+  NR > 1 && left == "true" && (b !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) {
+    printf "the interval from %d has no history bytes sample at its start or end (a failed scrape of collect)\n", t; bad = 1 }
+  NR > 1 && left == "true" && b ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
     rate = ($2 - b) / ($1 - t)
     if (rate < 0.9 * bw && (neck == "none" || neck == "bandwidth" || neck == "missing")) {
       printf "history %.1f MB/s from %d, under 90%% of %.1f MB/s, and roles.collect.bottleneck %s names no stage\n", rate / 1e6, t, bw / 1e6, neck; bad = 1 } }
-  { t = $1; b = $2; left = $3; neck = $4 } END { exit bad }' "$RUN_LOG/history.tsv" \
-  || acc_fail "history under 90% of bandwidth while work was left, with no stage named"
+  { t = $1; b = $2; left = $3; neck = $4 }
+  END { if (NR < 7) { printf "%d history samples, want one each 10 minutes for 65 minutes (7)\n", NR; bad = 1 } exit bad }' "$RUN_LOG/history.tsv" \
+  || acc_fail "history under 90% of bandwidth while work was left, with no stage named, or a history sample missed"
 
 ch "$STAGING" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
     countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'
@@ -206,24 +243,39 @@ ch "$STAGING" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open')
   GROUP BY r.url, toDate(c.at)" > "$RUN_LOG/refusals.tsv" || acc_fail "the refusals cannot be read from checks"
 echo "refusals per family from the checks rows (reported; the pass value is a v1.0 row):"
 python3 "$ORACLE" refusal --samples "$RUN_LOG/refusals.tsv" --share 0.10 --relays 0.05 || true
-ch "$STAGING" "SELECT r.url, toString(s.status) FROM bigbrotr.sessions AS s FINAL INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r
-  ON r.id = s.relay WHERE s.started >= fromUnixTimestamp64Milli(toInt64($start)) AND toString(s.status) IN ('refused', 'inconsistent')
-  GROUP BY r.url, s.status" > "$RUN_LOG/sessions-refused.txt" || acc_fail "the sessions cannot be read"
-echo "relays with refused or inconsistent sessions, per family:"
-cut -f1 "$RUN_LOG/sessions-refused.txt" | sort -u | python3 "$ORACLE" software | awk '{ print $2 }' | sort | uniq -c
+ch "$STAGING" "SELECT r.url, count(), countIf(toString(s.status) = 'refused'), countIf(toString(s.status) = 'inconsistent')
+  FROM bigbrotr.sessions AS s FINAL INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
+  WHERE s.started >= fromUnixTimestamp64Milli(toInt64($start)) GROUP BY r.url" > "$RUN_LOG/sessions-status.tsv" \
+  || acc_fail "the sessions cannot be read"
+echo "refused and inconsistent shares of the sessions since RUN_START, per family (reported):"
+cut -f1 "$RUN_LOG/sessions-status.tsv" | python3 "$ORACLE" software > "$RUN_LOG/sessions-family.txt" || acc_fail "the families of the sessions cannot be read"
+awk -F '\t' 'NR == FNR { split($0, w, "  "); fam[w[1]] = w[2]; next }
+  { f = ($1 in fam) ? fam[$1] : "unknown"; n[f] += $2; r[f] += $3; i[f] += $4 }
+  END { for (f in n) printf "  %s: %d sessions, refused %.2f%%, inconsistent %.2f%%\n", f, n[f], 100 * r[f] / n[f], 100 * i[f] / n[f] }' \
+  "$RUN_LOG/sessions-family.txt" "$RUN_LOG/sessions-status.tsv" | sort
 pg "$STAGING" "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" \
   | python3 "$ORACLE" software | awk '{ print $2 }' | sort | uniq -c | sed 's/^/broad filters refused: /'
 
 # Row 11.
-n=$(ch "$STAGING" "SELECT count() FROM (
-    SELECT relay, at, from_state, to_state, toString(health) AS h, toString(round_outcome) AS o, round,
-           lagInFrame(toString(health), 1, '') OVER (PARTITION BY relay ORDER BY at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS before
-    FROM bigbrotr.relay_state_log)
-  WHERE at >= fromUnixTimestamp64Milli(toInt64($start)) AND from_state = to_state AND before != '' AND h != before
-    AND (o IN ('unknown', 'refused') OR round IN (SELECT round FROM bigbrotr.rounds WHERE status = 'unknown'))") \
+# relay_state_log is read in PostgreSQL, its authority (docs/spec/data.md#relays: the census writes it in the
+# transaction of the change and the ClickHouse copy after it). The rounds are a ClickHouse table.
+unknown=$(ch "$STAGING" "SELECT arrayStringConcat(groupArray(toString(round)), ',') FROM bigbrotr.rounds
+  WHERE toString(status) = 'unknown' AND started >= fromUnixTimestamp64Milli(toInt64($start)) - INTERVAL 1 DAY") \
+  || acc_fail "the rounds cannot be read"
+n=$(pg "$STAGING" "SELECT count(*) FROM (
+    SELECT relay, at, from_state, to_state, health, round_outcome, round,
+           lag(health) OVER (PARTITION BY relay ORDER BY at) AS before
+    FROM relay_state_log) AS l
+  WHERE at >= to_timestamp($start / 1000.0) AND from_state IS NOT DISTINCT FROM to_state AND before IS NOT NULL
+    AND health IS DISTINCT FROM before
+    AND (round_outcome IN ('unknown', 'refused') OR round = ANY('{${unknown}}'::integer[]))") \
   || acc_fail "relay_state_log cannot be read"
 echo "$ACC_NAME: health changes from an unknown or refused round since RUN_START: $n"
 check "$n" == 0 "health changes from an unknown or refused round"
+pgn=$(pg "$STAGING" "SELECT count(*) FROM relay_state_log WHERE at >= to_timestamp($start / 1000.0)") || pgn="?"
+chn=$(ch "$STAGING" "SELECT count() FROM (SELECT DISTINCT relay, at FROM bigbrotr.relay_state_log
+                     WHERE at >= fromUnixTimestamp64Milli(toInt64($start)))") || chn="?"
+echo "$ACC_NAME: relay_state_log rows since RUN_START: PostgreSQL $pgn, ClickHouse copy $chn (reported)"
 
 python3 "$ORACLE" check-states --run "$RUN_LOG" || acc_fail "relay_state_log differs from the state computed again from the checks rows"
 

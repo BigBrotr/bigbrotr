@@ -12,11 +12,10 @@
 # holds tests/upgrade/probe.sql of the commit under test (by its sha256); after the rollback the first line names the
 # version of candidate, every running BigBrotr service runs its image, `--version` prints it and the ledger of each
 # engine equals the migration files of the commit under test again (no probe row). And `doctor` exits 0 after the
-# upgrade and after the rollback, and the count of each scan view of bb of the rows
-# inserted before the backup (`ins` at or before `epoch.ins` of its BACKUP.json; a view with no `ins` column counts
-# every row), by the script's own SQL, equals its count at the backup, after the upgrade and after the rollback.
-# collect and census stop before the backup and stay stopped (the operator's own compose.override.yaml puts them in a
-# profile that is never turned on), so the insert day of the backup holds no row written after it.
+# upgrade and after the rollback, and the count of every row of each scan view of bb (lib.sh bb_counts), by the
+# script's own SQL, equals its count at the backup, after the upgrade and after the rollback. No `ins` cut: collect
+# and census stop before the backup and stay stopped (the operator's own compose.override.yaml puts them in a profile
+# that is never turned on), so the record does not change (the row's words: `ins` is a day and cannot cut inside it).
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
 # Tools: docker, docker compose, jq, gh, git, sha256sum.
 set -eu
@@ -42,20 +41,7 @@ sleep 600
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1)
 hold "$a" collect census
 bb "$a" backup run > "$a/backup.out" || acc_fail "backup run exited $?"
-bid=$(bb "$a" backup list --json | jq -r '.items | sort_by(.id) | last | .id // empty')
-cut=$(jq -r 'select(.format == "bigbrotr.backup/1") | .epoch.ins // empty' "$ACC_BACKUP/backups/$bid/BACKUP.json" 2> /dev/null || true)
-echo "$cut" | grep -qxE '[0-9]+' || acc_fail "no epoch.ins in BACKUP.json of the backup $bid"
-counts() {  # counts DIR: "<view> <rows>" of each scan view of bb, rows with ins <= cut where the view has ins
-  for v in $(ch "$1" "SELECT name FROM system.tables WHERE database = 'bb' AND engine = 'View'
-                       AND position(create_table_query, '{') = 0 ORDER BY name"); do
-    if [ "$(ch "$1" "SELECT count() FROM system.columns WHERE database = 'bb' AND table = '$v' AND name = 'ins'")" = 1 ]; then
-      echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\` WHERE ins <= $cut")"
-    else
-      echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\`")"
-    fi
-  done
-}
-counts "$a" > "$a/counts.backup"
+bb_counts "$a" > "$a/counts.backup"
 test -s "$a/counts.backup" || acc_fail "the database bb has no scan view"
 grep -qv ' 0$' "$a/counts.backup" || acc_fail "every bb view is empty after 10 minutes of collect"
 
@@ -92,7 +78,7 @@ bb "$a" doctor > "$a/doctor-upgrade.out" || acc_fail "doctor after the upgrade e
 runs "$new" "$new_image" "after the upgrade"
 [ "$(ch "$a" "SELECT count() FROM bigbrotr.schema_migrations WHERE sha256 = '$probe'")" = 1 ] \
   || acc_fail "after the upgrade the ClickHouse ledger has no row of tests/upgrade/probe.sql"
-counts "$a" > "$a/counts.upgrade"
+bb_counts "$a" > "$a/counts.upgrade"
 same "after the upgrade" "$a/counts.upgrade" || exit 1
 echo "$ACC_NAME: upgrade $old -> $new: doctor 0, bb counts equal"
 
@@ -108,6 +94,6 @@ bb "$a" restore "pre-$new" --confirm="$id" > "$a/restore.out" || acc_fail "resto
 bb "$a" doctor > "$a/doctor-rollback.out" || acc_fail "doctor after the rollback exited $? (want 0)"
 runs "$old" "$old_image" "after the rollback"
 ledger_equal "$a"
-counts "$a" > "$a/counts.rollback"
+bb_counts "$a" > "$a/counts.rollback"
 same "after the rollback" "$a/counts.rollback" || exit 1
 echo "$ACC_NAME: rollback to $old from backup $id (pre-$new): doctor 0, bb counts equal"
