@@ -13,11 +13,13 @@
 //! The network of the host must not decide the result either. The probe dials the IPv6 address of a relay first
 //! and its IPv4 address when that fails at TCP. New IPv4 connections start 1 s apart (`OPEN_GAP`: the IPv4 path of
 //! the development host refuses a faster stream with ICMP unreachable), and a canary connect every 15 s says
-//! whether IPv4 connections open at all: while it fails the IPv4 opens wait and their gap doubles. An IPv4 open
-//! that ends in ICMP unreachable, or fails at TCP while the canary fails, is tried again, up to three times in
-//! all; when the canary still fails at the last try the relay counts as `path_failed`. HTTP 5xx or an I/O error
-//! gets one more try. With over 5% of the relays not measured (`not_reached`, `path_failed`), the run prints
-//! `NOT VALID` and exits 1.
+//! whether IPv4 connections open at all: while it fails the IPv4 opens wait, take their turn only after it, and
+//! their gap doubles. An IPv4 open that ends in ICMP unreachable, or fails at TCP while the canary fails, is tried
+//! again, up to three times in all. Before a failure at TCP becomes the relay's outcome, one control connect to
+//! the canary address follows it at once; when that fails, or the canary failed at the last try, the relay counts
+//! as `path_failed`. HTTP 5xx or an I/O error gets one more try. A lookup with no answer (`dns_failed`,
+//! `dns_timeout`) gets three tries. With over 5% of the relays not measured (`not_reached`, `path_failed`, the
+//! lookups with no answer), the run prints `NOT VALID` and exits 1.
 //!
 //! Limits: at most 4 connections per address, 10 s to open, 30 s for each answer, two hours in all; the relays
 //! that the feed saw last are asked first. The feed events are not verified: a false `d` tag adds one candidate
@@ -406,7 +408,7 @@ async fn resolve(t: &Target) -> Result<Vec<SocketAddr>, String> {
     .await;
     let all: Vec<SocketAddr> = match found {
         Err(_) => return Err("dns_timeout".to_owned()),
-        Ok(Err(_)) => return Err("dns".to_owned()),
+        Ok(Err(e)) => return Err(dns_error(&e.to_string()).to_owned()),
         Ok(Ok(a)) => a.collect(),
     };
     let first = |v4: bool| {
@@ -420,6 +422,27 @@ async fn resolve(t: &Target) -> Result<Vec<SocketAddr>, String> {
         (true, false) => Err("guarded".to_owned()),
         (true, true) => Err("dns".to_owned()),
     }
+}
+
+/// Why a lookup failed: `dns` when a name server answered that the name has no address (the relay's outcome),
+/// `dns_failed` for any other failure, which this host or its resolver can cause (`SERVFAIL`, no answer). The
+/// standard library gives only the text of `gai_strerror`; these are the glibc texts of `EAI_NONAME` and
+/// `EAI_NODATA`.
+fn dns_error(text: &str) -> &'static str {
+    let no_name = [
+        "Name or service not known",
+        "No address associated with hostname",
+    ];
+    if no_name.iter().any(|n| text.contains(n)) {
+        "dns"
+    } else {
+        "dns_failed"
+    }
+}
+
+/// A lookup failure that says nothing about the relay.
+fn dns_unclear(e: &str) -> bool {
+    e == "dns_failed" || e == "dns_timeout"
 }
 
 /// Why a TCP connect failed. The cause can be this host (no free file, no free port), so the name says it.
@@ -521,23 +544,42 @@ async fn dial(
 /// fails. A burst of new IPv4 connections makes the network of the host refuse them all (measured on the
 /// development host: ICMP unreachable for relays that serve), and that would count as relays that are down.
 async fn paced_open(t: &Target, addr: SocketAddr, shared: &Shared) -> Result<Ws, String> {
-    let v4 = addr.is_ipv4();
-    let at = {
-        let mut next = shared.next_open[usize::from(v4)].lock().await;
-        let at = (*next).max(Instant::now());
-        *next = at
-            + if v4 {
-                Duration::from_millis(shared.open_gap_ms.load(Ordering::Relaxed))
-            } else {
-                OPEN_GAP_V6
-            };
-        at
-    };
-    tokio::time::sleep_until(at).await;
-    while v4 && shared.canary.failing.load(Ordering::Relaxed) && Instant::now() < shared.deadline {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    turn(shared, addr.is_ipv4()).await?;
     open(t, addr).await
+}
+
+/// The wait for one open: it ends at a slot of its own, a gap after the slot before. An IPv4 open takes its slot
+/// only while the canary passes, and takes a new one when the canary failed by the time its slot came: a slot
+/// taken before an outage would come due together with all the others at its end, as one burst. No slot is
+/// taken at or after the deadline, so the opens do not start at once there either.
+async fn turn(shared: &Shared, v4: bool) -> Result<(), String> {
+    let failing = || v4 && shared.canary.failing.load(Ordering::Relaxed);
+    loop {
+        while failing() {
+            if Instant::now() >= shared.deadline {
+                return Err("not_reached".to_owned());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let at = {
+            let mut next = shared.next_open[usize::from(v4)].lock().await;
+            let at = (*next).max(Instant::now());
+            *next = at
+                + if v4 {
+                    Duration::from_millis(shared.open_gap_ms.load(Ordering::Relaxed))
+                } else {
+                    OPEN_GAP_V6
+                };
+            at
+        };
+        if at >= shared.deadline {
+            return Err("not_reached".to_owned());
+        }
+        tokio::time::sleep_until(at).await;
+        if !failing() {
+            return Ok(());
+        }
+    }
 }
 
 /// What the canary saw: a TCP connect to a well-known IPv4 address every `CANARY_EVERY`, for as long as the relays
@@ -548,9 +590,36 @@ struct Canary {
     failed: AtomicU32,
     failing: AtomicBool,
     last_failed: StdMutex<Option<Instant>>,
+    /// The control connects of the relays, and how many of them failed.
+    controls: AtomicU32,
+    controls_failed: AtomicU32,
+}
+
+/// One TCP connect to the canary address.
+async fn canary_connects() -> bool {
+    matches!(
+        timeout(OPEN_TIMEOUT, TcpStream::connect(CANARY)).await,
+        Ok(Ok(_))
+    )
 }
 
 impl Canary {
+    /// A control connect right after a relay failed at TCP over IPv4: whether this host opens IPv4 connections at
+    /// that moment. The canary connects only every `CANARY_EVERY`, and between two of them other processes of the
+    /// host can take the IPv4 path; a refusal of the path reaches a connect a few milliseconds later too.
+    async fn control(&self) -> bool {
+        let ok = canary_connects().await;
+        self.controls.fetch_add(1, Ordering::Relaxed);
+        if !ok {
+            self.controls_failed.fetch_add(1, Ordering::Relaxed);
+            *self
+                .last_failed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        }
+        ok
+    }
+
     /// Whether a connect of the canary failed at `since` or later.
     fn failed_since(&self, since: Instant) -> bool {
         self.last_failed
@@ -565,10 +634,7 @@ impl Canary {
 async fn canary(shared: Arc<Shared>) {
     let (c, base) = (&shared.canary, shared.open_gap.as_millis() as u64);
     loop {
-        let ok = matches!(
-            timeout(OPEN_TIMEOUT, TcpStream::connect(CANARY)).await,
-            Ok(Ok(_))
-        );
+        let ok = canary_connects().await;
         let gap = shared.open_gap_ms.load(Ordering::Relaxed);
         if ok {
             c.passed.fetch_add(1, Ordering::Relaxed);
@@ -610,8 +676,9 @@ enum Next {
 }
 
 /// A failure at TCP on IPv4 gets up to three tries in all: always for ICMP unreachable, which is what the bad
-/// path of this host answers, also between two connects of the canary; for another failure only while the canary
-/// failed around it. HTTP 5xx or an I/O error gets two tries.
+/// path of this host answers, also between two connects of the canary; for another failure only while the path
+/// was bad (`bad_path`: the canary failed around it, or the control connect right after it failed). HTTP 5xx or
+/// an I/O error gets two tries. `tries` is `u32::MAX` when no time is left for another try.
 fn next_try(e: &str, v4: bool, bad_path: bool, tries: u32) -> Next {
     let path = at_tcp(e) && v4;
     if path && !bad_path && e != "tcp_unreachable" {
@@ -780,10 +847,24 @@ async fn probe(c: Candidate, shared: Arc<Shared>) -> Row {
         connected: false,
         answers: Answers::default(),
     };
-    let resolved = {
-        let _permit = shared.resolvers.acquire().await;
-        resolve(&c.target).await
-    };
+    // A lookup that failed with no answer that the name has no address is tried again, three tries in all, 20 s
+    // apart; when it still fails the relay is not measured.
+    let mut resolved = Err(String::new());
+    for tries in 1..=3 {
+        if tries > 1 {
+            if Instant::now() + RETRY_WAIT >= shared.deadline {
+                break;
+            }
+            tokio::time::sleep(RETRY_WAIT).await;
+        }
+        resolved = {
+            let _permit = shared.resolvers.acquire().await;
+            resolve(&c.target).await
+        };
+        if !matches!(&resolved, Err(e) if dns_unclear(e)) {
+            break;
+        }
+    }
     let addrs = match resolved {
         Ok(a) => a,
         Err(e) => {
@@ -805,18 +886,27 @@ async fn probe(c: Candidate, shared: Arc<Shared>) -> Row {
     let mut tries = 1;
     while let Err(e) = &dialed {
         let v4 = addr.is_ipv4();
-        if !can_pass(e, v4) || Instant::now() + RETRY_WAIT >= shared.deadline {
+        if !can_pass(e, v4) {
             break;
         }
         let failed_at = Instant::now();
-        tokio::time::sleep(RETRY_WAIT).await;
-        // The wait holds one connect of the canary.
-        let bad_path = at_tcp(e)
-            && v4
+        let tries_now = if failed_at + RETRY_WAIT >= shared.deadline {
+            u32::MAX
+        } else {
+            tries
+        };
+        let path = at_tcp(e) && v4;
+        // The last connect of the canary before the failure, or the one in progress.
+        let mut bad_path = path
             && shared
                 .canary
                 .failed_since(failed_at - OPEN_TIMEOUT - CANARY_EVERY);
-        match next_try(e, v4, bad_path, tries) {
+        // A failure that would be the relay's outcome gets a control connect first: so a refusal by this host that
+        // the canary did not see is not counted as a relay that is down. A relay that is down gets one control.
+        if path && !bad_path && next_try(e, v4, false, tries_now) == Next::Keep {
+            bad_path = !shared.canary.control().await;
+        }
+        match next_try(e, v4, bad_path, tries_now) {
             Next::Keep => break,
             Next::PathFailed => {
                 dialed = Err("path_failed".to_owned());
@@ -825,6 +915,7 @@ async fn probe(c: Candidate, shared: Arc<Shared>) -> Row {
             Next::Again => {
                 row.first_open.get_or_insert(e.clone());
                 tries += 1;
+                tokio::time::sleep(RETRY_WAIT).await;
                 dialed = dial(&c.target, addr, &shared).await;
             }
         }
@@ -1024,9 +1115,11 @@ fn top(counts: &BTreeMap<String, u64>, n: usize) -> String {
 /// The size of a relay's set for one of the windows, when the relay gave it.
 type Size = fn(&Answers) -> Option<u64>;
 
-/// A relay that the probe asked, or tried to: not one that the hour or the path of this host kept it from.
+/// A relay that the probe asked, or tried to: not one that the hour, the path of this host or a lookup with no
+/// answer kept it from.
 fn measured(r: &Row) -> bool {
     !matches!(r.answers.outcome.as_str(), "not_reached" | "path_failed")
+        && !dns_unclear(&r.answers.outcome)
 }
 
 fn complete(r: &Row) -> bool {
@@ -1039,7 +1132,7 @@ fn summary(rows: &[Row]) -> String {
     let done: Vec<&Row> = connected.iter().copied().filter(|r| complete(r)).collect();
     let mut out = format!("relays {} complete {}\n", reached.len(), done.len());
     out += &format!(
-        "connected {} f_connected {} f_all {} not_reached {} path_failed {}\n",
+        "connected {} f_connected {} f_all {} not_reached {} path_failed {} dns_unclear {}\n",
         connected.len(),
         share(done.len() as u64, connected.len() as u64),
         share(done.len() as u64, reached.len() as u64),
@@ -1048,6 +1141,9 @@ fn summary(rows: &[Row]) -> String {
             .count(),
         rows.iter()
             .filter(|r| r.answers.outcome == "path_failed")
+            .count(),
+        rows.iter()
+            .filter(|r| dns_unclear(&r.answers.outcome))
             .count()
     );
     // The third size is the hour COUNT, or the size of the NEG set where a complete relay gave no COUNT.
@@ -1458,12 +1554,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The result stands when at most 5% of the relays are not measured.
     let valid = rows.iter().filter(|r| !measured(r)).count() * 20 <= rows.len();
     let text = format!(
-        "{head}{}canary {passed} of {} TCP connects to {}:{} passed, IPv4 open gap at the end {} ms\n{}seconds {}\nresults {}/results.jsonl\n",
+        "{head}{}canary {passed} of {} TCP connects to {}:{} passed, IPv4 open gap at the end {} ms; control connects {} failed {}\n{}seconds {}\nresults {}/results.jsonl\n",
         summary(&rows),
         passed + failed,
         CANARY.0,
         CANARY.1,
         shared.open_gap_ms.load(Ordering::Relaxed),
+        shared.canary.controls.load(Ordering::Relaxed),
+        shared.canary.controls_failed.load(Ordering::Relaxed),
         if valid {
             ""
         } else {
@@ -1564,6 +1662,140 @@ mod tests {
         assert_eq!(next_try("http_503", false, false, 1), Next::Again);
         assert_eq!(next_try("http_503", true, false, 2), Next::Keep);
         assert_eq!(next_try("io", false, false, 2), Next::Keep);
+        // No time left for another try: the failure is decided now.
+        assert_eq!(
+            next_try("tcp_unreachable", true, false, u32::MAX),
+            Next::Keep
+        );
+        assert_eq!(
+            next_try("tcp_unreachable", true, true, u32::MAX),
+            Next::PathFailed
+        );
+        assert_eq!(next_try("http_503", false, false, u32::MAX), Next::Keep);
+    }
+
+    fn shared(deadline: Duration) -> Arc<Shared> {
+        Arc::new(Shared {
+            windows: windows(1_797_174_000),
+            deadline: Instant::now() + deadline,
+            resolvers: Semaphore::new(RESOLVERS),
+            sockets: [(); 2].map(|()| Arc::new(Semaphore::new(SOCKETS))),
+            per_address: Mutex::new(HashMap::new()),
+            open_gap: OPEN_GAP,
+            open_gap_ms: AtomicU64::new(OPEN_GAP.as_millis() as u64),
+            next_open: [(); 2].map(|()| Mutex::new(Instant::now())),
+            canary: Canary::default(),
+        })
+    }
+
+    /// The failing input of the review of round 1: 50 IPv4 opens wait through an outage of 180 s, and the run
+    /// ends 30 s after it. After the outage they start one gap apart, as before it (the time of the test is
+    /// tokio's paused clock), and no open starts at the deadline.
+    #[tokio::test(start_paused = true)]
+    async fn the_ipv4_opens_keep_their_gap_after_an_outage_and_at_the_deadline() {
+        let s = shared(Duration::from_secs(210));
+        let start = Instant::now();
+        s.canary.failing.store(true, Ordering::Relaxed);
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..50 {
+            let s = s.clone();
+            tasks.spawn(async move { turn(&s, true).await.map(|()| Instant::now()) });
+        }
+        // An IPv6 open does not wait for the canary of IPv4.
+        assert_eq!(turn(&s, false).await, Ok(()));
+        assert_eq!(Instant::now(), start);
+        tokio::time::sleep(Duration::from_secs(180)).await;
+        s.canary.failing.store(false, Ordering::Relaxed);
+        let mut opened = Vec::new();
+        while let Some(joined) = tasks.join_next().await {
+            match joined.unwrap() {
+                Ok(at) => opened.push(at - start),
+                Err(e) => assert_eq!(e, "not_reached"),
+            }
+        }
+        opened.sort();
+        assert!(opened.len() >= 29, "{} opens", opened.len());
+        assert!(opened[0] >= Duration::from_secs(180), "{opened:?}");
+        assert!(
+            *opened.last().unwrap() < Duration::from_secs(210),
+            "{opened:?}"
+        );
+        for pair in opened.windows(2) {
+            assert!(pair[1] - pair[0] >= OPEN_GAP, "{opened:?}");
+        }
+    }
+
+    /// An open whose slot comes while the canary fails takes a new slot after the outage, at the gap then.
+    #[tokio::test(start_paused = true)]
+    async fn a_slot_that_comes_in_an_outage_is_taken_again() {
+        let s = shared(Duration::from_secs(600));
+        let start = Instant::now();
+        *s.next_open[1].lock().await = start + Duration::from_secs(10);
+        let waiter = {
+            let s = s.clone();
+            tokio::spawn(async move { turn(&s, true).await.map(|()| Instant::now() - start) })
+        };
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        s.canary.failing.store(true, Ordering::Relaxed);
+        s.open_gap_ms.store(4000, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        s.canary.failing.store(false, Ordering::Relaxed);
+        let at = waiter.await.unwrap().unwrap();
+        // Its first slot (10 s) fell in the outage; the second is the first free one after it.
+        assert!(
+            at >= Duration::from_secs(105) && at <= Duration::from_secs(106),
+            "{at:?}"
+        );
+        assert_eq!(
+            *s.next_open[1].lock().await - start,
+            at + Duration::from_secs(4)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lookup_with_no_answer_is_not_a_relay_that_is_down() {
+        assert_eq!(
+            dns_error("failed to lookup address information: Name or service not known"),
+            "dns"
+        );
+        assert_eq!(
+            dns_error("failed to lookup address information: No address associated with hostname"),
+            "dns"
+        );
+        assert_eq!(
+            dns_error("failed to lookup address information: Temporary failure in name resolution"),
+            "dns_failed"
+        );
+        // A name that has no address by RFC 6761: the resolver of this host answers so itself, with no network.
+        let t = normalize("wss://relay.invalid").unwrap();
+        assert_eq!(resolve(&t).await.err().as_deref(), Some("dns"));
+        let row = |outcome: &str| Row {
+            url: String::new(),
+            feed_at: 0,
+            declared: None,
+            family: None,
+            ip: None,
+            v6_failed: None,
+            first_open: None,
+            connected: false,
+            answers: Answers {
+                outcome: outcome.to_owned(),
+                ..Answers::default()
+            },
+        };
+        let rows: Vec<Row> = [
+            "dns",
+            "dns_failed",
+            "dns_timeout",
+            "path_failed",
+            "tcp_refused",
+        ]
+        .into_iter()
+        .map(row)
+        .collect();
+        let text = summary(&rows);
+        assert!(text.starts_with("relays 2 complete 0\n"), "{text}");
+        assert!(text.contains("path_failed 1 dns_unclear 2\n"), "{text}");
     }
 
     #[test]
