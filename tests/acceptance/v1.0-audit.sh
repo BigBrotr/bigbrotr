@@ -12,7 +12,8 @@
 #   `compared` > 0, as docs/spec/statistics.md#relay-removal-month counts it; collect.md#audit does not say that a
 #   session with an empty local set (`compared` = 0) is a finished audit, so such a relay is not counted as audited;
 # - less than 1% of the ids of the reference list are missing from the record (start value): an id is there when this
-#   installation saw it, a sighting with src 0 (an imported row is not a fetch). The list is cut to the window of the
+#   installation saw it in the run, a sighting with src 0 (an imported row is not a fetch) first seen before
+#   RUN_START + 604,800 s (the soak after the run does not count). The list is cut to the window of the
 #   row, the 7 days of the run: ids whose created_at is in [RUN_START, RUN_START + 604,800 s); the same bound reads
 #   `sightings`; the script prints how many ids of the dumps the cut leaves out (a monthly dump holds other
 #   days). Events that no installation stores are left out, as oracle.py check-live does
@@ -75,7 +76,8 @@ dumps() {  # every event line of the dumps
 }
 IN_W="created_at >= $w0 AND created_at < $w1"
 # Missing: no sighting of this installation (src 0), so an imported row does not count as fetched.
-NOT_STORED="(created_at, toFixedString(unhex(id), 32)) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE src = 0 AND $IN_W)"
+NOT_STORED="(created_at, toFixedString(unhex(id), 32)) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE src = 0 AND $IN_W
+              AND first_seen < fromUnixTimestamp64Milli(toInt64($start + 604800000)))"
 # One row "agg <ids in the window> <ids outside> <whole days covered> <missing>", then one row "miss <id>" per missing id.
 dumps | jq -r 'select(.id | type == "string" and test("^[0-9a-f]{64}$")) | select(.kind < 20000 or .kind > 29999)
                | [.id, .created_at] | @tsv' \

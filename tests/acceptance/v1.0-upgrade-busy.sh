@@ -102,7 +102,7 @@ print(int(d.datetime.strptime(b, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=d.timezone.
 }
 new_migrate() {  # the migrate container that the `docker compose up -d` at $up started: not one of before, started after
   for c in $(docker compose ps -a -q migrate); do
-    case " $old_migrate " in *" $c "*) continue ;; esac
+    case " $migrate_before " in *" $c "*) continue ;; esac
     [ "$(started_ms "$c")" -ge "$up" ] || continue
     echo "$c"; return 0
   done
@@ -160,8 +160,8 @@ done
 echo "$ACC_NAME: backup run copies a base (query $qid); docker compose up -d now"
 
 # 4. One docker compose up -d.
-old_migrate=$(docker compose ps -a -q migrate | tr '\n' ' ')
-old_collect=$(docker compose ps -q collect)
+migrate_before=$(docker compose ps -a -q migrate | tr '\n' ' ')
+collect_before=$(docker compose ps -q collect)
 up=$(now_ms)
 code=0; docker compose up -d > up.out 2>&1 || code=$?
 m=$(migrated)
@@ -182,7 +182,7 @@ got=$(ch "$a" "SELECT version, name, sha256 FROM bigbrotr.schema_migrations WHER
 [ "$got" = "$want" ] || acc_fail "the ClickHouse ledger without the probe row differs from migrations/clickhouse/ of $under"
 echo "$ACC_NAME: the migrations applied in one docker compose up -d: both ledgers equal the files of $under, the probe added once in ClickHouse"
 collect=$(docker compose ps -q collect)
-{ [ -n "$collect" ] && [ "$collect" != "$old_collect" ]; } || acc_fail "docker compose up -d started no new collect container"
+{ [ -n "$collect" ] && [ "$collect" != "$collect_before" ]; } || acc_fail "docker compose up -d started no new collect container"
 cs=$(started_ms "$collect")
 resumed=0
 while [ $(($(now_ms) - up)) -le $((RESUME_S * 1000)) ]; do

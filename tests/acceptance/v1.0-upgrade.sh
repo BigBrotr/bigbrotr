@@ -59,7 +59,7 @@ test -s "$a/RUN_START" || acc_fail "no $a/RUN_START: run 'sh tests/acceptance/v1
 age=$(($(date +%s) - $(cat "$a/RUN_START") / 1000))
 [ "$age" -ge "$COLLECT_S" ] || acc_fail "$PREV_TAG collected for $age s, under the 86,400 s (24 h) of the row"
 rb=$(release_build "$PREV_TAG") || exit 1
-candidate "$rb"; old=$VERSION; old_image=$IMAGE
+candidate "$rb"; old=$VERSION; prev_image=$IMAGE
 candidate ""; new=$VERSION
 echo "$IMAGE" | grep -q '@sha256:[0-9a-f]\{64\}$' || acc_fail "the candidate image $IMAGE is not pinned by digest"
 [ "$new" != "$old" ] || acc_fail "the candidate has the version of $PREV_TAG ($old)"
@@ -131,9 +131,9 @@ bb "$a" restore "pre-$new" --confirm="$id" > "$a/restore.out" || acc_fail "resto
 (cd "$a" && docker compose up -d --wait > /dev/null 2>&1) || acc_fail "docker compose up -d after the rollback failed"
 mc=$(cd "$a" && docker compose ps -q maintain | head -n 1)
 [ -n "$mc" ] || acc_fail "rollback: maintain does not run"
-want=$(docker image inspect -f '{{.Id}}' "$old_image" 2> /dev/null) || acc_fail "rollback: the image $old_image of $PREV_TAG is not on this host"
+want=$(docker image inspect -f '{{.Id}}' "$prev_image" 2> /dev/null) || acc_fail "rollback: the image $prev_image of $PREV_TAG is not on this host"
 got=$(docker inspect -f '{{.Image}}' "$mc")
-[ "$got" = "$want" ] || acc_fail "rollback: maintain runs the image $got, not $old_image of $PREV_TAG ($want)"
+[ "$got" = "$want" ] || acc_fail "rollback: maintain runs the image $got, not $prev_image of $PREV_TAG ($want)"
 (COMMIT=$PREV_TAG; ledger_equal "$a")
 echo "$ACC_NAME: rollback: maintain runs the image of $PREV_TAG, the migration ledger equals the migrations of $PREV_TAG"
 judge rollback

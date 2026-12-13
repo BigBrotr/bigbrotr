@@ -46,9 +46,26 @@ else
 fi
 echo "$name: judged commit $(git rev-parse "$ref^{commit}")"
 
-# The tests, on this checkout.
+# The tests, in a clean worktree of the judged commit (no local edit or untracked file counts), on the engines that
+# the commit's own tools/gate uses: the defaults of BB_TEST_CLICKHOUSE and BB_TEST_POSTGRES from that tools/gate
+# unless set, and `docker compose up -d --wait --no-recreate clickhouse postgres` (the dev engines, never recreated).
+wt="$ACC_WORK/freeze-v1.0"
+export CARGO_TARGET_DIR="$ACC_WORK/freeze-v1.0-target"
+wt_rm() { git worktree remove --force "$wt" > /dev/null 2>&1 || rm -rf "$wt"; git worktree prune > /dev/null 2>&1 || true; }
+wt_rm
+mkdir -p "$ACC_WORK"
+git worktree add -q --detach "$wt" "$ref^{commit}" > /dev/null 2>&1 || fail "git worktree add $wt $ref failed"
+trap wt_rm EXIT
+for v in BB_TEST_CLICKHOUSE BB_TEST_POSTGRES; do
+  eval "x=\${$v:-}"
+  [ -n "$x" ] || x=$(sed -n "s/^export $v=\\\${$v:-\(.*\)}\$/\1/p" "$wt/tools/gate")
+  [ -n "$x" ] || fail "tools/gate of $ref sets no default for $v, and it is not set: engines not running"
+  export "$v=$x"
+done
+(cd "$wt" && docker compose up -d --wait --no-recreate clickhouse postgres > "$wt/engines.out" 2>&1) \
+  || { tail -n 5 "$wt/engines.out" >&2; fail "engines not running: docker compose up -d --wait --no-recreate clickhouse postgres failed in $wt"; }
 for t in tables_match_data_md frozen_ddl_hash fold_equals_chain no_trail; do
-  out=$(cargo test --locked -q -p bigbrotr-store "$t" 2>&1) || { echo "$out" | tail -n 20; fail "schema::$t fails"; }
+  out=$(cd "$wt" && cargo test --locked -q -p bigbrotr-store "$t" 2>&1) || { echo "$out" | tail -n 20; fail "schema::$t fails"; }
   echo "$out" | grep -q 'test result: ok. [1-9]' || fail "schema::$t did not run"
 done
 
@@ -64,7 +81,7 @@ for pair in v0.2.0:1 v0.3.0:2 v0.5.0:3; do
 done
 f=$(pinfile "$ref"); n=$(pins "$ref" "$f" | grep -c . || true)
 [ "$n" = 3 ] || fail "the file $f holds $n pinned values at $ref, not 3 (logical, physical, census)"
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"; wt_rm' EXIT
 : > "$tmp/planned"
 for c in $(git rev-list --reverse --topo-order v0.2.0.."$ref" -- "$f"); do
   pins "$c^" "$f" > "$tmp/before"; pins "$c" "$f" > "$tmp/after"
