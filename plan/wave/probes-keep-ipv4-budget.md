@@ -17,7 +17,7 @@ Lane: gates
 - `alias`: `ALL_SPACING = 1.0`. IPv6 first, IPv4 when that fails at TCP. After an IPv4 connect that fails at TCP, one control connect to `1.1.1.1:443` through the pace: when it fails too, the fault is local. An endpoint that ends on a local fault is `not_measured`, apart from `down`. Over 5% of the endpoints not measured: the line `NOT VALID` and exit 1.
 - `nip77-share`: `canary` and `Canary::control` take a slot of the IPv4 pace; a control takes the next slot, before the relay opens that wait.
 
-Out of scope: `transitions check`; `nip66-readers` (the row stops its runs); `tools/longrun` and the job limits (a run that no longer fits: a leftover under the lock `process`); a run on live relays.
+Out of scope: `transitions check`; `nip66-readers` and `probe-kind` (the row stops their runs); `tools/longrun` and the job limits (a run that no longer fits: a leftover under the lock `process`); a run on live relays.
 
 **Acceptance**
 - [ ] `gates/alias/run --self-test`, with a clock of the test: the starts of 3 endpoints and one control connect are each 1.0 s or more apart; a host with both families is dialled on IPv6 first; a report with 6% of the endpoints `not_measured` prints `NOT VALID`, and none of them is in a `down` count
