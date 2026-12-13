@@ -1,0 +1,23 @@
+# The cargo-fuzz project of core (docs/spec/code.md#fuzz): outside the workspace, built with nightly only.
+[package]
+name = "bigbrotr-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bigbrotr-core = { path = ".." }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "url_canonical"
+path = "fuzz_targets/url_canonical.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace: without this table cargo refuses the build, the `exclude` of the root notwithstanding (tried).
+[workspace]
