@@ -1,6 +1,8 @@
 //! Property: `admit` and the verification of the `nostr` crate give the same verdict, admit or reject, on every
 //! input: at least 100,000 generated, signed and mutated events, and the pathological cases of
-//! docs/spec/code.md#admitted.
+//! docs/spec/code.md#admitted. Each input runs three times, as the dedupe map could answer for the id of the signed
+//! event (step 8 of docs/spec/collect.md#verification): the fingerprint of its verified signature, a wrong
+//! fingerprint, and none.
 //! Source of truth: the `nostr` crate (a dev-dependency only): its own JSON parser, id serialization and Schnorr
 //! check. The events are signed with ids that it computes.
 //!
@@ -13,8 +15,8 @@
 
 mod common;
 
-use bigbrotr_core::verify::admit;
-use bigbrotr_core::{KindPolicy, Level};
+use bigbrotr_core::verify::{Check, admit};
+use bigbrotr_core::{EventId, KindPolicy, Level};
 use common::{MAX_EVENT_SIZE, Signer, map_strings, nostr_admits, received, spread, utf16_escape};
 use serde_json::Value;
 
@@ -265,25 +267,61 @@ fn valid_form(rng: &mut Rng, compact: &str) -> Vec<u8> {
 struct Tally {
     inputs: usize,
     admitted: usize,
+    /// Copies admitted by the fingerprint alone.
+    by_fingerprint: usize,
     disagree: Vec<String>,
 }
 
-fn check(raw: &[u8], tally: &mut Tally) {
-    let ours = admit(
-        &received(raw.to_vec()),
-        &KindPolicy::all(Level::Full),
-        MAX_EVENT_SIZE,
-        |_| None,
-    );
+/// The id and the signature fingerprint of the signed event, as the dedupe map holds them after its full check.
+struct Known {
+    id: EventId,
+    fingerprint: [u8; 8],
+}
+
+impl Known {
+    fn of(compact: &str) -> Self {
+        use sha2::Digest;
+        let v: Value = serde_json::from_str(compact).unwrap();
+        let hex32 = |s: &Value| -> [u8; 32] {
+            hex::decode(s.as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap()
+        };
+        let sig = hex::decode(v["sig"].as_str().unwrap()).unwrap();
+        Self {
+            id: EventId(hex32(&v["id"])),
+            fingerprint: sha2::Sha256::digest(&sig)[..8].try_into().unwrap(),
+        }
+    }
+}
+
+fn check(raw: &[u8], known: &Known, tally: &mut Tally) {
     let theirs = nostr_admits(raw);
-    tally.inputs += 1;
-    tally.admitted += usize::from(ours.is_ok());
-    if ours.is_ok() != theirs && tally.disagree.len() < 10 {
-        tally.disagree.push(format!(
-            "admit {:?}, nostr {theirs}: {}",
-            ours.map(|_| "admit"),
-            String::from_utf8_lossy(raw)
-        ));
+    let mut wrong = known.fingerprint;
+    wrong[0] ^= 1;
+    for (map, want) in [
+        (Some(known.fingerprint), Check::Fingerprint),
+        (Some(wrong), Check::Full),
+        (None, Check::Full),
+    ] {
+        let ours = admit(
+            &received(raw.to_vec()),
+            &KindPolicy::all(Level::Full),
+            MAX_EVENT_SIZE,
+            |id| (*id == known.id).then_some(map).flatten(),
+        );
+        tally.inputs += 1;
+        tally.admitted += usize::from(ours.is_ok());
+        let how = ours.as_ref().map(|a| a.check());
+        tally.by_fingerprint += usize::from(how == Ok(Check::Fingerprint));
+        if (ours.is_ok() != theirs || how.is_ok_and(|how| how != want)) && tally.disagree.len() < 10
+        {
+            tally.disagree.push(format!(
+                "admit {how:?} with the map {map:?}, nostr {theirs}: {}",
+                String::from_utf8_lossy(raw)
+            ));
+        }
     }
 }
 
@@ -293,6 +331,7 @@ fn run(seed: u64, signed: usize) -> Tally {
     let mut tally = Tally {
         inputs: 0,
         admitted: 0,
+        by_fingerprint: 0,
         disagree: Vec::new(),
     };
     let mut other: Value = serde_json::from_str(&signers[0].sign(1, 1, &[], "other")).unwrap();
@@ -309,9 +348,10 @@ fn run(seed: u64, signed: usize) -> Tally {
             &tags(&mut rng),
             &content,
         );
-        check(&valid_form(&mut rng, &compact), &mut tally);
+        let known = Known::of(&compact);
+        check(&valid_form(&mut rng, &compact), &known, &mut tally);
         for _ in 0..9 {
-            check(&mutate(&mut rng, &compact, &other), &mut tally);
+            check(&mutate(&mut rng, &compact, &other), &known, &mut tally);
         }
         other = serde_json::from_str(&compact).unwrap();
     }
@@ -330,6 +370,7 @@ fn admit_agrees_with_nostr() {
     });
     let inputs: usize = tallies.iter().map(|t| t.inputs).sum();
     let admitted: usize = tallies.iter().map(|t| t.admitted).sum();
+    let by_fingerprint: usize = tallies.iter().map(|t| t.by_fingerprint).sum();
     let disagree: Vec<&String> = tallies.iter().flat_map(|t| &t.disagree).collect();
     assert!(
         disagree.is_empty(),
@@ -340,11 +381,17 @@ fn admit_agrees_with_nostr() {
             .collect::<Vec<_>>()
             .join("\n")
     );
-    assert!(inputs >= 100_000, "{inputs} inputs");
+    assert!(inputs >= 300_000, "{inputs} runs of admit");
     // Both verdicts are common, so agreement is not agreement on one answer only.
     assert!(
         admitted > inputs / 20 && admitted < inputs / 2,
         "{admitted} of {inputs} admitted"
+    );
+    // The three runs of an input agree, and each copy admitted with the true fingerprint took the short path.
+    assert_eq!(
+        by_fingerprint * 3,
+        admitted,
+        "admitted by the fingerprint, of {admitted}"
     );
 }
 

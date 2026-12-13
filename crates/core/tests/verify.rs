@@ -11,7 +11,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use bigbrotr_core::verify::{Reject, admit};
+use bigbrotr_core::verify::{Check, Reject, admit};
 use bigbrotr_core::{Kind, KindPolicy, Level};
 use common::{MAX_EVENT_SIZE, Signer, nostr_admits, received};
 
@@ -193,6 +193,92 @@ fn first_failing_step_names_the_reason() {
     );
     let bad_sig = changed.replace(&changed[changed.len() - 10..changed.len() - 2], "00000000");
     assert_eq!(full(&bad_sig), Err(Reject::BadId));
+}
+
+/// The signature bytes of a compact event.
+fn sig_of(raw: &str) -> [u8; 64] {
+    let at = raw.find("\"sig\":\"").unwrap() + 7;
+    hex::decode(&raw[at..at + 128]).unwrap().try_into().unwrap()
+}
+
+/// The first 8 bytes of SHA-256 over the 64 signature bytes.
+fn fingerprint_of(raw: &str) -> [u8; 8] {
+    use sha2::Digest;
+    sha2::Sha256::digest(sig_of(raw))[..8].try_into().unwrap()
+}
+
+/// `raw` with its signature replaced by `sig`.
+fn with_sig(raw: &str, sig: &[u8; 64]) -> String {
+    let at = raw.find("\"sig\":\"").unwrap() + 7;
+    format!("{}{}{}", &raw[..at], hex::encode(sig), &raw[at + 128..])
+}
+
+/// Step 8 (docs/spec/collect.md#verification), the `ForgedCopy` case of docs/spec/code.md#replay: a known id served
+/// with another signature gets the full check, so an invalid one is `bad_sig` and a valid one is admitted with its
+/// own fingerprint. Source of truth: `secp256k1` signs the second, valid signature; SHA-256 here gives the
+/// fingerprints.
+#[test]
+fn forged_copy_fails() {
+    let s = Signer::new(2);
+    let raw = s.sign(1_765_000_000, 1, &[], "known");
+    let id = bigbrotr_core::parse(raw.as_bytes()).unwrap().event.id;
+    let true_fp = fingerprint_of(&raw);
+    let admit_with = |raw: &str, known: Option<[u8; 8]>| {
+        admit(
+            &received(raw.as_bytes().to_vec()),
+            &KindPolicy::all(Level::Full),
+            MAX_EVENT_SIZE,
+            |asked| (*asked == id).then_some(known).flatten(),
+        )
+    };
+
+    // the first copy: no fingerprint in the map, the full check sets it
+    let first = admit_with(&raw, None).unwrap();
+    assert_eq!((first.check(), first.fingerprint()), (Check::Full, true_fp));
+    // the same copy again: one SHA-256 of the signature
+    let copy = admit_with(&raw, Some(true_fp)).unwrap();
+    assert_eq!(
+        (copy.check(), copy.fingerprint()),
+        (Check::Fingerprint, true_fp)
+    );
+
+    // forged copies: one bit, one byte or the whole signature changed; each gets the full check and fails
+    let sig = sig_of(&raw);
+    let other = s.sign(1_765_000_000, 1, &[], "other");
+    let mut forged = vec![with_sig(&raw, &[0; 64]), with_sig(&raw, &sig_of(&other))];
+    for i in [0, 31, 32, 63] {
+        let mut bad = sig;
+        bad[i] ^= 1;
+        forged.push(with_sig(&raw, &bad));
+    }
+    for raw in &forged {
+        assert_ne!(fingerprint_of(raw), true_fp);
+        assert_eq!(
+            admit_with(raw, Some(true_fp)).err(),
+            Some(Reject::BadSig),
+            "{raw}"
+        );
+        assert!(!nostr_admits(raw.as_bytes()), "{raw}");
+    }
+
+    // another valid signature of the same id (other aux randomness): admitted after the full check, its own
+    // fingerprint
+    let keypair = secp256k1::Keypair::from_secret_bytes([2; 32]).unwrap();
+    let second = secp256k1::schnorr::sign_with_aux_rand(&id.0, &keypair, &[7; 32]).to_byte_array();
+    assert_ne!(second, sig);
+    let valid = with_sig(&raw, &second);
+    assert!(nostr_admits(valid.as_bytes()));
+    let a = admit_with(&valid, Some(true_fp)).unwrap();
+    assert_eq!(
+        (a.check(), a.fingerprint()),
+        (Check::Full, fingerprint_of(&valid))
+    );
+
+    // a copy with the true fingerprint still has its id computed again (step 6)
+    assert_eq!(
+        admit_with(&raw.replace("known", "knowN"), Some(true_fp)).err(),
+        Some(Reject::BadId)
+    );
 }
 
 /// The places that could build an `Admitted` other than `admit`: a struct literal outside verify.rs, a derive or

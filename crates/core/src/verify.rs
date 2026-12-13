@@ -15,6 +15,7 @@ pub struct Admitted {
     session: SessionId,
     method: Method,
     recv_ms: i64,
+    check: Check,
     fingerprint: [u8; 8],
     level: Level,
     extra_keys: u32,
@@ -46,7 +47,12 @@ impl Admitted {
         self.recv_ms
     }
 
-    /// The first 8 bytes of SHA-256 over the 64 signature bytes, set after the full Schnorr check.
+    pub fn check(&self) -> Check {
+        self.check
+    }
+
+    /// The first 8 bytes of SHA-256 over the 64 signature bytes: of a signature that passed the full Schnorr check,
+    /// or that equals the fingerprint of one that did.
     pub fn fingerprint(&self) -> [u8; 8] {
         self.fingerprint
     }
@@ -59,6 +65,15 @@ impl Admitted {
     pub fn extra_keys(&self) -> u32 {
         self.extra_keys
     }
+}
+
+/// How the signature of an admitted copy was checked (step 7 or 8 of docs/spec/collect.md#verification).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Check {
+    /// The full Schnorr check.
+    Full,
+    /// The fingerprint equals the one of a signature of this id that passed the full check.
+    Fingerprint,
 }
 
 /// Why a message left no row. Each variant is one counter per relay (docs/spec/collect.md#verification).
@@ -100,15 +115,16 @@ impl Reject {
 
 /// Steps 1 to 4 (`parse`), then a kind at `skip` is `Reject::Skipped`, then the canonical size against
 /// `max_event_size` (step 5), the id computed again (step 6, also for copies) and the full Schnorr check of the
-/// signature (step 7). The level of the kind is set after the checks.
+/// signature (step 7), or for a known id the fingerprint of the signature (step 8). The level of the kind is set
+/// after the checks.
 ///
-/// `fingerprint` is the dedupe map lookup of step 8 (v0.2): a known id whose fingerprint matches skips the full
-/// check. v0.1 checks every copy in full, so it is not read yet; collect passes `|_| None`.
+/// `fingerprint` is the dedupe map lookup: the fingerprint of the verified signature of a known id. A copy with that
+/// fingerprint costs one SHA-256 of 64 bytes; an id with no fingerprint, or another one, gets the full check.
 pub fn admit(
     r: &Received,
     policy: &KindPolicy,
     max_event_size: u32,
-    _fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>,
+    fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>,
 ) -> Result<Admitted, Reject> {
     let parsed = parse(&r.raw)?;
     let event = parsed.event;
@@ -124,23 +140,37 @@ pub fn admit(
     if EventId(Sha256::digest(&preimage).into()) != event.id {
         return Err(Reject::BadId);
     }
-    let pubkey =
-        secp256k1::XOnlyPublicKey::from_byte_array(event.pubkey.0).map_err(|_| Reject::BadSig)?;
-    let sig = secp256k1::schnorr::Signature::from_byte_array(event.sig);
-    secp256k1::schnorr::verify(&sig, &event.id.0, &pubkey).map_err(|_| Reject::BadSig)?;
-
-    let digest: [u8; 32] = Sha256::digest(event.sig).into();
-    let mut fingerprint = [0u8; 8];
-    fingerprint.copy_from_slice(&digest[..8]);
+    // A new id hashes its signature only after the full check passed: a rejected copy costs no SHA-256.
+    let known = fingerprint(&event.id);
+    let received = known.map(|_| sig_fingerprint(&event.sig));
+    let check = if known.is_some() && known == received {
+        Check::Fingerprint
+    } else {
+        let pubkey = secp256k1::XOnlyPublicKey::from_byte_array(event.pubkey.0)
+            .map_err(|_| Reject::BadSig)?;
+        let sig = secp256k1::schnorr::Signature::from_byte_array(event.sig);
+        secp256k1::schnorr::verify(&sig, &event.id.0, &pubkey).map_err(|_| Reject::BadSig)?;
+        Check::Full
+    };
+    let fingerprint = received.unwrap_or_else(|| sig_fingerprint(&event.sig));
     Ok(Admitted {
         raw_len: u32::try_from(r.raw.len()).unwrap_or(u32::MAX),
         relay: r.relay,
         session: r.session,
         method: r.method,
         recv_ms: r.recv_ms,
+        check,
         fingerprint,
         level,
         extra_keys: parsed.extra_keys,
         event,
     })
+}
+
+/// The first 8 bytes of SHA-256 over the 64 signature bytes.
+fn sig_fingerprint(sig: &[u8; 64]) -> [u8; 8] {
+    let digest: [u8; 32] = Sha256::digest(sig).into();
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&digest[..8]);
+    out
 }

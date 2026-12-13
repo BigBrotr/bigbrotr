@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StatusDoc",
+  "description": "The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL\n(docs/spec/flow.md#status), so it works with ClickHouse down.",
+  "type": "object",
+  "properties": {
+    "alerts": {
+      "description": "The firing alerts; empty until maintain evaluates the rules (v0.3, docs/spec/flow.md#alerts).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Alert"
+      }
+    },
+    "as_of_ms": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "bigbrotr": {
+      "description": "The version of the binary that built the document.",
+      "type": "string"
+    },
+    "config_hash": {
+      "type": "string"
+    },
+    "disk": {
+      "$ref": "#/$defs/Disk"
+    },
+    "format": {
+      "$ref": "#/$defs/StatusFormat"
+    },
+    "lag": {
+      "$ref": "#/$defs/Lag"
+    },
+    "memory": {
+      "$ref": "#/$defs/Memory"
+    },
+    "roles": {
+      "$ref": "#/$defs/Roles"
+    },
+    "schema": {
+      "$ref": "#/$defs/SchemaVersions"
+    },
+    "warnings": {
+      "description": "The firing warnings, with the fields of an alert; they wake nobody.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Alert"
+      }
+    }
+  },
+  "required": [
+    "format",
+    "bigbrotr",
+    "as_of_ms",
+    "config_hash",
+    "schema",
+    "roles",
+    "lag",
+    "disk",
+    "memory",
+    "alerts",
+    "warnings"
+  ],
+  "$defs": {
+    "Alert": {
+      "description": "One firing alert or warning of docs/spec/flow.md#alerts.",
+      "type": "object",
+      "properties": {
+        "doc": {
+          "description": "`https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.",
+          "type": "string"
+        },
+        "fix": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "since_ms",
+        "value",
+        "fix",
+        "doc"
+      ]
+    },
+    "CollectRelays": {
+      "description": "Relay counts by what collect does with them (docs/spec/api.md#res-status).",
+      "type": "object",
+      "properties": {
+        "backoff": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "beyond_live_budget": {
+          "description": "No live socket for the memory or the per-address cap: read by the daily `req` revisit.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "connecting": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "history": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "history_done": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "live": {
+          "description": "An open live subscription and an EOSE received.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "paused": {
+          "description": "The host is paused after a refusal, in a run of refused rounds shorter than 7 days.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "refusing": {
+          "description": "The run of refused rounds is 7 days or more.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "live",
+        "beyond_live_budget",
+        "connecting",
+        "backoff",
+        "paused",
+        "refusing",
+        "history",
+        "history_done"
+      ]
+    },
+    "CollectStatus": {
+      "description": "The `governor` row of collect (docs/spec/flow.md#governor).",
+      "type": "object",
+      "properties": {
+        "governor": {
+          "$ref": "#/$defs/Governor"
+        },
+        "heartbeat_age_s": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "ingest": {
+          "$ref": "#/$defs/Ingest"
+        },
+        "relays": {
+          "$ref": "#/$defs/CollectRelays"
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "state": {
+          "$ref": "#/$defs/RoleState"
+        }
+      },
+      "required": [
+        "state",
+        "since_ms",
+        "heartbeat_age_s",
+        "relays",
+        "ingest",
+        "governor"
+      ]
+    },
+    "Disk": {
+      "description": "The data folder's file system and the thresholds of `disk_free_min` (docs/spec/flow.md#disk).",
+      "type": "object",
+      "properties": {
+        "collection_stop_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "days_to_history_stop": {
+          "description": "At the growth of the last 7 days; null while the growth is not known.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "free_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "history_stop_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "refuse_bytes": {
+          "description": "The engine refusal: `disk_free_min` × 1.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "used_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "used_bytes",
+        "free_bytes",
+        "refuse_bytes",
+        "collection_stop_bytes",
+        "history_stop_bytes"
+      ]
+    },
+    "Governor": {
+      "description": "The inputs and the output of the governor tick (docs/spec/flow.md#governor).",
+      "type": "object",
+      "properties": {
+        "credit_ratio": {
+          "type": "number",
+          "format": "double"
+        },
+        "merge_pool_ratio": {
+          "type": "number",
+          "format": "double"
+        },
+        "parts_max": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "wanted": {
+          "description": "Ids announced by NIP-77 whose body is still missing.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "credit_ratio",
+        "parts_max",
+        "merge_pool_ratio",
+        "wanted"
+      ]
+    },
+    "Ingest": {
+      "description": "1-minute averages and the dedupe shares since collect started.",
+      "type": "object",
+      "properties": {
+        "copies_per_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "dedupe_hit_ratio": {
+          "description": "The share of copies of known ids resolved by the dedupe map in RAM.",
+          "type": "number",
+          "format": "double"
+        },
+        "events_per_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "repeated_bodies_ratio": {
+          "description": "Bodies already written that the dedupe map did not recognize.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "events_per_s",
+        "copies_per_s",
+        "dedupe_hit_ratio",
+        "repeated_bodies_ratio"
+      ]
+    },
+    "Lag": {
+      "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it.",
+      "type": "object",
+      "properties": {
+        "admit_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "chain_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "derived_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "epoch_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "live_p95_s": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "admit_s",
+        "epoch_s",
+        "chain_s",
+        "derived_s",
+        "live_p95_s"
+      ]
+    },
+    "Memory": {
+      "description": "The cgroup reading and the limit per service; the engines come with the other roles (v0.3).",
+      "type": "object",
+      "properties": {
+        "collect": {
+          "$ref": "#/$defs/MemoryUse"
+        }
+      },
+      "required": [
+        "collect"
+      ]
+    },
+    "MemoryUse": {
+      "type": "object",
+      "properties": {
+        "limit_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "used_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "used_bytes",
+        "limit_bytes"
+      ]
+    },
+    "RoleState": {
+      "description": "`stale`: the heartbeat is older than 3 ticks.",
+      "type": "string",
+      "enum": [
+        "running",
+        "idle",
+        "stopped",
+        "stale"
+      ]
+    },
+    "Roles": {
+      "description": "Keyed by role name; a role that does not run is absent.",
+      "type": "object",
+      "properties": {
+        "collect": {
+          "$ref": "#/$defs/CollectStatus"
+        }
+      }
+    },
+    "SchemaVersions": {
+      "description": "The last migration applied to each engine.",
+      "type": "object",
+      "properties": {
+        "clickhouse": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "postgres": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "clickhouse",
+        "postgres"
+      ]
+    },
+    "StatusFormat": {
+      "description": "The value of `format`: no other string reads as this document.",
+      "type": "string",
+      "enum": [
+        "bigbrotr.status/1"
+      ]
+    }
+  }
+}
