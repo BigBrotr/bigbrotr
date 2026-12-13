@@ -669,6 +669,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.8 | `spot::deleted_target_after_request` | [collect.md#spot-checks](collect.md#spot-checks) |
 | v0.8 | `arrival_spread_equals_direct`, `id_checks_equals_direct`, `id_checks_rates_never_pooled`, `deletion_compliance_equals_direct`, `no_holder_left_equals_direct`, `selective_absence_equals_direct` | [statistics.md#v08](statistics.md#v08), [Confounding cases](#confounding-cases) |
 | v0.9 | `search::analyzer_v1_vectors` | [api.md#search](api.md#search) |
+| v0.9 | `config::search_cost`, `search::memory_stop` | [config.md#search-cost](config.md#search-cost), [config.md#search-guard](config.md#search-guard) |
 | v0.5 | `own_events::one_per_address`, `own_events::retry_same_bytes`, `own_events::send_gives_up_event_stays`, `own_events::expired_removed` | [nip66.md#own-events](nip66.md#own-events) |
 | v0.9 | `own_events::served_equals_pushed`, `own_events_not_writable` | [api.md#archive-relay](api.md#archive-relay) |
 | v0.10 | `follow_span_equals_direct`, `author_counts_equals_direct`, `relay_reach_equals_direct`, `zap_amount_vectors`, `zap_month_equals_direct`, `rank_equals_reference`, `rank_at_past_cut`, `rank::threads_same_bytes`, `rank_no_output_without_convergence`, `rank_over_bound_does_not_run`, `rank::walk_vectors`, `rank::walks_threads_same_counts` | [statistics.md#v010](statistics.md#v010) |

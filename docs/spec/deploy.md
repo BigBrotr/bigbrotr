@@ -443,7 +443,7 @@ History costs bandwidth once. To fetch 1.4 G events from relays that hold each o
 
 So NIP-77 is the main history method; paged REQ only where a relay lacks it ([collect.md](collect.md)). With `provenance = "off"` NIP-77 loses its per-relay sets.
 
-On a small machine `config env` writes a ClickHouse overlay scaled to `memory`. Below 16 GB it lowers the mark cache to 256 MiB, turns off the uncompressed cache, uses 4 merge threads and at most 20 concurrent queries; above 16 GB it keeps the ClickHouse defaults. These are start values until the smallest-memory load test (v0.3).
+On a small machine `config env` writes a ClickHouse overlay scaled to `memory`. Below 16 GB it lowers the mark cache to 256 MiB, turns off the uncompressed cache, uses 4 merge threads (with the pool thresholds `number_of_free_entries_in_pool_to_execute_mutation`, `…_to_lower_max_size_of_merge` and `…_to_execute_optimize_entire_partition` lowered to 5, 2 and 6, the defaults 20, 8 and 25 scaled to the 8 slots of a pool of 4: with the defaults ClickHouse 26.8 does not start; measured) and at most 20 concurrent queries; above 16 GB it keeps the ClickHouse defaults. These are start values until the smallest-memory load test (v0.3).
 
 Release: v0.3 (`init` and `config check` print the same arithmetic)
 
@@ -829,6 +829,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | Clock offset | `ClockOffset` | no NTP on the host | install chrony or systemd-timesyncd; first-seen times are comparable again from then on |
 | Generated files stale | `status`, `config check` | `bigbrotr.toml`, `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env` | `bigbrotr config env`, then `docker compose up -d` |
 | A relay gives no events | `bigbrotr relay show <url>` | AUTH required, paused (rate limit) or refuses this installation (class `refused`), unreachable from this installation (`down`) | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
+| Search off by itself | `TextIndexStopped`; `status`: "text index stopped: not enough memory" | the largest part of `events` holds more text than the ClickHouse share can index ([config.md#search-guard](config.md#search-guard)) | raise `memory` to the row of [config.md#search-cost](config.md#search-cost), `bigbrotr config env`, `docker compose up -d`; or set `[search] enabled = false` |
 | Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" by design |
 | `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `bigbrotr reconcile`, then `bigbrotr scrub`; open an issue with `doctor --json` |
 
