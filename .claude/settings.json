@@ -3,8 +3,8 @@
   "model": "fable",
   "effortLevel": "high",
   "env": {
-    "CARGO_BUILD_JOBS": "4",
-    "RUST_TEST_THREADS": "8",
+    "CARGO_BUILD_JOBS": "2",
+    "RUST_TEST_THREADS": "4",
     "RUSTC_WRAPPER": "sccache",
     "SCCACHE_DIR": "/work/cache/sccache",
     "SCCACHE_CACHE_SIZE": "40G",
