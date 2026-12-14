@@ -844,17 +844,26 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         at: i64,
     ) -> Option<After> {
         let s = self.session(c, sub, at).await?;
+        // The receive time is read after the last wait of the frame, its permit and the id of a session that it
+        // opens: collect moves W up to 1 s before an instant at which no copy is on its channel, so only the checks
+        // may lie between this instant and the channel (docs/spec/collect.md, W).
+        let recv_ms = self.ctx.shared.clock.unix_ms();
         s.frame(len);
         let r = Received {
             relay: self.ctx.relay,
             session: s.id,
             method: s.method,
             raw,
-            recv_ms: at,
+            recv_ms,
         };
-        match s.admit(&r, &self.ctx.shared.limits) {
+        let admitted = s.admit(&r, &self.ctx.shared.limits);
+        if matches!(admitted, Ok(Some(_))) {
+            s.found += 1;
+        }
+        // A session that the keepalive ends, ends at its last frame: never before a copy of it.
+        c.last_frame_ms = recv_ms;
+        match admitted {
             Ok(Some(copy)) => {
-                s.found += 1;
                 self.ctx.report(Report::Copy { copy, permit }).await;
                 None
             }
