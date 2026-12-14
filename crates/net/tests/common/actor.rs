@@ -158,6 +158,7 @@ pub(crate) fn spawn_limits(
         limits,
         "ws://replay.test",
         Guard::default(),
+        roomy(),
     )
 }
 
@@ -165,7 +166,34 @@ pub(crate) fn spawn_limits(
 /// `relay.test`, the name of the front's certificate, and its guard trusts the test CA.
 pub(crate) fn spawn_wss(front: SocketAddr, limits: Limits) -> Run {
     let guard = Guard::default().with_roots(crate::common::tls::roots());
-    spawn_url(Some(front), None, limits, "wss://relay.test", guard)
+    spawn_url(
+        Some(front),
+        None,
+        limits,
+        "wss://relay.test",
+        guard,
+        roomy(),
+    )
+}
+
+/// The actor of the relay at `at`, with its byte permits from `pool` and its session ids from `ids`: a test that
+/// makes the actor wait for room or for an id.
+pub(crate) fn spawn_with(at: SocketAddr, pool: Pool, ids: Arc<dyn Ids>) -> Run {
+    spawn_url(
+        Some(at),
+        None,
+        limits(),
+        "ws://replay.test",
+        Guard::default(),
+        (pool, ids),
+    )
+}
+
+/// The pools of `POOL_BYTES` with the whole history pool as the credit, and the ids 1, 2, 3, …
+fn roomy() -> (Pool, Arc<dyn Ids>) {
+    let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+    pool.credit().set(POOL_BYTES);
+    (pool, Arc::new(Counter::default()))
 }
 
 /// The actor of `origin` (scheme and host), on the port of `at`.
@@ -175,6 +203,7 @@ fn spawn_url(
     limits: Limits,
     origin: &str,
     guard: Guard,
+    (pool, ids): (Pool, Arc<dyn Ids>),
 ) -> Run {
     // Before the actor exists: a thread that is at a callsite of the actor while another thread installs the
     // subscriber can keep that callsite off for the whole process (`common::log`).
@@ -193,13 +222,11 @@ fn spawn_url(
         }),
         table: table.clone(),
         clock: clock.clone(),
-        ids: Arc::new(Counter::default()),
+        ids,
         limits,
     };
     let url = canonical(&format!("{origin}:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
-    let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
-    pool.credit().set(POOL_BYTES);
     let actor = actor::spawn(
         bigbrotr_core::RelayId(7),
         url.clone(),
@@ -289,6 +316,7 @@ impl Run {
     /// A second actor beside this one, as in one collect process: the relay `relay` at `at`, under the same host
     /// name (`replay.test`), on the same per-address table and clock; its own resolver, session ids, pool and reports.
     pub(crate) fn beside(&self, at: SocketAddr, relay: bigbrotr_core::RelayId) -> Run {
+        let (pool, ids) = roomy();
         let (tx, lookups) = mpsc::unbounded_channel();
         let address = Arc::new(Mutex::new(Some(at.ip())));
         let shared = Shared {
@@ -299,13 +327,11 @@ impl Run {
             }),
             table: self.table.clone(),
             clock: self.clock.clone(),
-            ids: Arc::new(Counter::default()),
+            ids,
             limits: limits(),
         };
         let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
         let (sink, reports) = mpsc::channel(64);
-        let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
-        pool.credit().set(POOL_BYTES);
         let actor = actor::spawn(relay, url.clone(), None, shared, pool.clone(), sink);
         Run {
             actor,
