@@ -304,8 +304,10 @@ fn key_of(stored: &[Key], p: &Pick) -> Key {
 
 // Property: over 200 random batches, `resolve` returns exactly the keys of the batch that `events FINAL` holds, each
 // once with its first `ins`, also for keys with two unmerged rows, and a key that shares only some columns with a
-// stored one is not found; each batch is one query, a batch over BATCH keys one query per BATCH. Source of truth:
-// `events FINAL` (the version rule keeps the row with the earliest `ins` at one level) and the query log.
+// stored one is not found; each batch is one query, a batch over BATCH keys one query per BATCH. Every read runs as
+// `collect`, the user of the role, so it passes with the grants of that user and no more. Source of truth:
+// `events FINAL` (the version rule keeps the row with the earliest `ins` at one level), the query log, and the
+// grants of migration 0001.
 #[test]
 fn unsure_falls_back_to_one_batched_read() {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -316,13 +318,13 @@ fn unsure_falls_back_to_one_batched_read() {
     let truth: HashMap<Key, u16> = rt.block_on(async {
         stop_merges(&db).await;
         // 1,000 keys in one part; 100 of them again in a second part, half with a later `ins` and half with an
-        // earlier one.
+        // earlier one. The kinds pass 255 and every `created_at` passes 2^32, so each byte of a key counts.
         for sql in [
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5), \
-             SHA256(toString(number % 37)), 1700000000 + number % 50, SHA256(toString(number)), 'full', \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5 * 7001), \
+             SHA256(toString(number % 37)), 18000000000000000000 + number % 50, SHA256(toString(number)), 'full', \
              20500 + number % 3 FROM numbers(1000)",
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5), \
-             SHA256(toString(number % 37)), 1700000000 + number % 50, SHA256(toString(number)), 'full', \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5 * 7001), \
+             SHA256(toString(number % 37)), 18000000000000000000 + number % 50, SHA256(toString(number)), 'full', \
              if(number < 50, 20510, 20400) FROM numbers(100)",
         ] {
             db.clickhouse().query(sql).execute().await.unwrap();
@@ -357,6 +359,7 @@ fn unsure_falls_back_to_one_batched_read() {
     assert!(truth.values().any(|&ins| ins == 20400));
     let mut stored: Vec<Key> = truth.keys().copied().collect();
     stored.sort();
+    let collect = rt.block_on(db.store_as("collect"));
 
     let batches = RefCell::new(0u64);
     let cases = std::env::var_os("PROPTEST_CASES").map_or(200, |_| Config::default().cases);
@@ -367,7 +370,7 @@ fn unsure_falls_back_to_one_batched_read() {
     runner
         .run(&prop::collection::vec(pick(), 0..300), |picks| {
             let keys: Vec<Key> = picks.iter().map(|p| key_of(&stored, p)).collect();
-            let mut got = rt.block_on(resolve(db.store(), &keys)).unwrap();
+            let mut got = rt.block_on(resolve(&collect, &keys)).unwrap();
             got.sort_by_key(|f| f.key);
             let mut want: Vec<Found> = keys
                 .iter()
@@ -391,7 +394,7 @@ fn unsure_falls_back_to_one_batched_read() {
         b[..4].copy_from_slice(&n.to_le_bytes());
         key_of(&stored, &Pick::Random(b))
     }));
-    let got = rt.block_on(resolve(db.store(), &keys)).unwrap();
+    let got = rt.block_on(resolve(&collect, &keys)).unwrap();
     assert_eq!(got.len(), STORED);
     assert!(got.iter().all(|f| truth.get(&f.key) == Some(&f.ins)));
     assert_eq!(rt.block_on(fallback_reads(&db)), batches + 2);

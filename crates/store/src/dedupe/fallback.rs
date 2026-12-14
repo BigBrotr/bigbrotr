@@ -2,11 +2,13 @@
 //! the copies whose id the map does not know, as one batch of `events` keys. The body in hand gives all four key
 //! columns, so the read is a key lookup, and it returns the insert day of the stored key.
 //!
-//! The keys go to ClickHouse as RowBinary bytes that the table function `format` reads, never as a literal list: a
-//! list of 50,000 keys costs 0.4 to 2 s of parsing, and a literal list of 50,000 tuples passes the default
-//! `max_ast_elements` of 50,000. The bytes travel in hex as string parameters of the query, through the `clickhouse`
-//! client of the store: one form field is at most `http_max_field_value_size` (128 KiB), so the hex is cut into
-//! fields that the query joins again. An external table would need a file part, which the client does not send.
+//! The keys go to ClickHouse as bytes that the query cuts into keys, never as a literal list: a list of 50,000 keys
+//! costs 0.4 to 2 s of parsing, and a literal list of 50,000 tuples passes the default `max_ast_elements` of 50,000.
+//! The bytes travel in hex as string parameters of the query, through the `clickhouse` client of the store: one form
+//! field is at most `http_max_field_value_size` (128 KiB), so the hex is cut into fields that the query joins again.
+//! Plain functions cut the bytes, so the read needs SELECT on `events` and no more: the table function `format` on
+//! the same bytes needs CREATE TEMPORARY TABLE ON *.*, which the user of collect does not have. An external table
+//! would need a file part, which the client does not send.
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use serde::Deserialize;
@@ -18,9 +20,7 @@ pub const BATCH: usize = 50_000;
 
 /// The hex characters of one parameter: the default `http_max_field_value_size` of ClickHouse.
 const FIELD: usize = 128 * 1024;
-const STRUCTURE: &str =
-    "kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32)";
-/// The RowBinary bytes of a key.
+/// The bytes of a key: `kind` (2, little-endian), `pubkey` (32), `created_at` (8, little-endian), `id` (32).
 const KEY_BYTES: usize = 2 + 32 + 8 + 32;
 
 /// The key of `events`: `ORDER BY (kind, pubkey, created_at, id)`.
@@ -80,10 +80,15 @@ pub async fn resolve(store: &Store, keys: &[Key]) -> Result<Vec<Found>, Error> {
         let params: Vec<String> = (0..fields.len())
             .map(|n| format!("{{k{n}:String}}"))
             .collect();
+        // The offsets are those of `KEY_BYTES`, from 1.
         let sql = format!(
             "SELECT kind, pubkey, created_at, id, min(ins) AS ins FROM events \
-             WHERE (kind, pubkey, created_at, id) IN \
-             (SELECT * FROM format(RowBinary, '{STRUCTURE}', unhex(concat({})))) \
+             WHERE (kind, pubkey, created_at, id) IN (\
+             WITH unhex(concat({})) AS bytes \
+             SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
+             reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
+             FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
+             range(intDiv(length(bytes), {KEY_BYTES})))) AS k)) \
              GROUP BY kind, pubkey, created_at, id",
             params.join(", ")
         );
