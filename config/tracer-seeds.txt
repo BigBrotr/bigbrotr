@@ -1,0 +1,9 @@
+# The seed list that the tracer reads through BIGBROTR_SEEDS (docs/spec/census.md#seeds): v0.1 ships no
+# config/seeds.txt (it comes at v0.3), and config check and collect need a list for the memory need. The numbers are
+# the upper bound of docs/spec/config.md#shares, "Before the seed list": the whole network at 3 M distinct events a
+# day, the first line at 17.8% of it (534,000), the rate at which each other listed relay counts. relays_per_event
+# is read only for "discovered" (the value of the example header of census.md#seeds).
+# date: 2026-12-14
+# network_rate: 3000000
+# relays_per_event: 9.69
+wss://nos.lol  # 0.178 1

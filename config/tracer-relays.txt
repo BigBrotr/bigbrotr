@@ -1,0 +1,26 @@
+# The 20 relays of the v0.1 tracer (docs/EXIT.md#v0.1), each in its canonical form. The same list is [collect] relays
+# of config/tracer.toml; the test deploy::tracer_files_agree holds the two equal.
+# How chosen, on 2026-12-14: the clearnet relays (URLs with no path) with the most events in bucket 00 of the test
+# corpus that sent live events to a REQ with limit 0 within 45 s, with no AUTH; then the first relay of each software
+# family of tests/acceptance/data/families.tsv that the first ones miss, so that the list has 6 families.
+# The live oracle listens to the first 4 lines: high-volume relays readable with no AUTH, each with a family.
+wss://nos.lol
+wss://relay.ditto.pub
+wss://relay.dreamith.to
+wss://nostr.mom
+wss://nostr.dler.com
+wss://staging.yabu.me
+wss://no.str.cr
+wss://yabu.me
+wss://relay.nostr.net
+wss://relay.satlantis.io
+wss://relay.primal.net
+wss://nostr-01.yakihonne.com
+wss://offchain.pub
+wss://slick.mjex.me
+wss://directory.yabu.me
+wss://nostr.sathoarder.com
+wss://nostr.liberty.fans
+wss://relay.npubhaus.com
+wss://relay.mostro.network
+wss://relay.divine.video
