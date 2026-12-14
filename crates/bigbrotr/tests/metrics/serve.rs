@@ -351,8 +351,12 @@ fn scrape(addr: SocketAddr) -> String {
     body
 }
 
-/// The value of the sample `name` (with its labels) in a scrape.
-fn sample(body: &str, name: &str) -> Option<f64> {
+/// The value of the sample `name` (with its labels) in a scrape: an `f64`, or a `u64` for a count compared exactly.
+fn sample<T>(body: &str, name: &str) -> Option<T>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Debug,
+{
     body.lines()
         .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
         .map(|v| v.parse().unwrap())
@@ -478,41 +482,50 @@ fn handles_reach_the_role() {
     assert!(std::net::TcpStream::connect(addr).is_err());
 }
 
-/// `bb_net_requests_total` in a scrape, read as the integer it is.
-fn requests(addr: SocketAddr) -> u64 {
-    let body = scrape(addr);
-    body.lines()
-        .find_map(|l| l.strip_prefix("bb_net_requests_total "))
-        .unwrap_or_else(|| panic!("{body}"))
-        .parse()
-        .unwrap()
-}
-
 // Property: a scrape at the first instant of the role, before the thread of the endpoints may run, is answered; a
-// scrape while four threads are inside their counting loop is answered and reads every count made before it; the
-// scrape after the counts reads every count.
-// Source of truth: the counts written here by hand (4 x 250,000 before a barrier, then the counts each thread returns);
-// the barrier puts the middle scrape after the first counts and the stop flag keeps each thread in its loop until that
-// scrape is answered; the port is bound before the role starts, so a connect waits in the listen queue of the kernel.
+// scrape that starts while four threads are in their counting loops is answered and reads every count made before
+// it starts; the scrape after the counts reads every count.
+// Source of truth: the counts written here by hand (4 x 250,000 before a barrier, one more by each thread after it,
+// then the counts each thread returns). The role scrapes only after every thread reports its count after the
+// barrier, and from there a thread only counts until the stop flag, which the role raises after the answer.
+// Whether a count falls inside the encoding itself is up to the scheduler, and no assertion depends on it. The port
+// is bound before the role starts, so a connect waits in the listen queue of the kernel.
 #[test]
 fn scrape_during_start() {
     use std::sync::Barrier;
+    use std::sync::atomic::AtomicUsize;
 
+    /// Raises the stop flag when dropped, so a scrape that panics does not leave the counters in their loops.
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    const NAME: &str = "bb_net_requests_total";
     let (listener, addr) = loopback();
     let code = beside(listener, unset(), move |handles| {
-        assert_eq!(sample(&scrape(addr), "bb_net_requests_total"), Some(0.0));
+        assert_eq!(sample(&scrape(addr), NAME), Some(0_u64));
         let counted = Arc::new(Barrier::new(5));
-        let stop = Arc::new(AtomicBool::new(false));
+        let inside = Arc::new(AtomicUsize::new(0));
+        let stop = Stop(Arc::new(AtomicBool::new(false)));
         let counters: Vec<_> = (0..4)
             .map(|_| {
                 let requests = handles.net.requests.clone();
-                let (counted, stop) = (Arc::clone(&counted), Arc::clone(&stop));
+                let (counted, inside, stop) = (
+                    Arc::clone(&counted),
+                    Arc::clone(&inside),
+                    Arc::clone(&stop.0),
+                );
                 std::thread::spawn(move || {
                     for _ in 0..250_000 {
                         requests.inc();
                     }
                     counted.wait();
-                    let mut more = 0_u64;
+                    requests.inc();
+                    inside.fetch_add(1, Ordering::SeqCst);
+                    let mut more = 1_u64;
                     while !stop.load(Ordering::SeqCst) {
                         requests.inc();
                         more += 1;
@@ -522,12 +535,15 @@ fn scrape_during_start() {
             })
             .collect();
         counted.wait();
-        let during = requests(addr);
-        stop.store(true, Ordering::SeqCst);
+        while inside.load(Ordering::SeqCst) < 4 {
+            std::thread::yield_now();
+        }
+        let during: u64 = sample(&scrape(addr), NAME).unwrap();
+        drop(stop);
         let more: u64 = counters.into_iter().map(|c| c.join().unwrap()).sum();
         let total = 1_000_000 + more;
-        assert!((1_000_000..=total).contains(&during), "{during} of {total}");
-        assert_eq!(requests(addr), total);
+        assert!((1_000_004..=total).contains(&during), "{during} of {total}");
+        assert_eq!(sample(&scrape(addr), NAME), Some(total));
         0
     });
     assert_eq!(code, 0);
