@@ -1677,9 +1677,46 @@ fn served_log_names_the_path() {
 /// The loopback address of `spawn_on_*`: not 127.0.0.1, where the engines of the gate are.
 const OTHER_LOOPBACK: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 0, 2);
 
-/// Property: relays started on 127.0.0.2 answer a WebSocket upgrade there; their port on 127.0.0.1 refuses TCP;
-/// `Handle::addr` and `Handle::urls` name 127.0.0.2; an address that is not loopback is refused. Source of truth:
-/// the address given to `spawn_on` and the corpus.
+/// Asserts that no relay of `handle` listens on port `addr.port()` of 127.0.0.1. The port is free there, or a
+/// listener of another test holds it: the gate runs tests in parallel and they bind ephemeral ports of 127.0.0.1.
+/// So an accepted connection gets a GET at `path` with a header of its own, read to its end. A relay records each
+/// request in `Counters::http` before it answers, and answers every GET; so, once the answer is read, the header
+/// is in the counters of a relay exactly when that relay took the connection. A stranger that does not answer ends
+/// the read at `READ_LIMIT`, or with an error; it is not the relay either.
+fn not_on_localhost(handle: &Handle, relays: usize, addr: std::net::SocketAddr, path: &str) {
+    use std::io::{Read, Write};
+    let localhost = std::net::SocketAddr::from(([127, 0, 0, 1], addr.port()));
+    let mut tcp = match TcpStream::connect(localhost) {
+        Ok(tcp) => tcp,
+        Err(e) => {
+            assert_eq!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionRefused,
+                "{localhost}"
+            );
+            return;
+        }
+    };
+    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+    let probe = format!("{}-{}", addr, tcp.local_addr().unwrap().port());
+    let head = format!("GET {path} HTTP/1.1\r\nHost: {localhost}\r\nX-Probe: {probe}\r\n\r\n");
+    // A stranger can close or reset at once; then the write or the read fails, and the relay was not there.
+    if tcp.write_all(head.as_bytes()).is_ok() {
+        let _ = tcp.read_to_end(&mut Vec::new());
+    }
+    for relay in 0..relays {
+        let probed = handle
+            .counters(relay)
+            .http
+            .iter()
+            .any(|r| r.header("x-probe") == Some(probe.as_str()));
+        assert!(!probed, "relay {relay} listens on {localhost}{path}");
+    }
+}
+
+/// Property: relays started on 127.0.0.2 answer a WebSocket upgrade there; no relay listens on their port of
+/// 127.0.0.1; `Handle::addr` and `Handle::urls` name 127.0.0.2; an address that is not loopback is refused. Source
+/// of truth: the address given to `spawn_on`, the corpus, and the requests each relay counts.
 #[test]
 fn spawn_on_binds_the_address() {
     let rt = runtime();
@@ -1696,9 +1733,7 @@ fn spawn_on_binds_the_address() {
         assert_eq!(handle.urls()[relay], format!("ws://{addr}"));
         let mut ws = connect(&handle, relay);
         assert_eq!(req(&mut ws, "all", &[json!({})]).len(), corpus.len());
-        let localhost = std::net::SocketAddr::from(([127, 0, 0, 1], addr.port()));
-        let refused = TcpStream::connect(localhost).unwrap_err();
-        assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+        not_on_localhost(&handle, 2, addr, "/");
     }
 
     for ip in [
@@ -1714,8 +1749,9 @@ fn spawn_on_binds_the_address() {
 }
 
 /// Property: on 127.0.0.2 every listener of the network is there: the shared port of a `Paths` network, both
-/// listeners of `TwoPorts`, and each relay after `Handle::restart` and `restore_all`; each serves the corpus.
-/// Source of truth: the address given to `spawn_with_paths_on` and the corpus.
+/// listeners of `TwoPorts`, and each relay after `Handle::restart` and `restore_all`; each serves the corpus, and no
+/// relay listens on its port of 127.0.0.1. Source of truth: the address given to `spawn_with_paths_on`, the corpus,
+/// and the requests each relay counts.
 #[test]
 fn spawn_on_every_listener() {
     let rt = runtime();
@@ -1738,6 +1774,7 @@ fn spawn_on_every_listener() {
             assert_eq!(addr.ip(), OTHER_LOOPBACK, "{addr}{path}");
             let mut ws = connect_at(addr, path);
             assert_eq!(req(&mut ws, "all", &[json!({})]).len(), corpus.len());
+            not_on_localhost(handle, 3, addr, path);
         }
     };
     check(&handle);
@@ -1751,4 +1788,32 @@ fn spawn_on_every_listener() {
     rt.block_on(handle.cut_all());
     rt.block_on(handle.restore_all()).unwrap();
     check(&handle);
+}
+
+/// Property: `not_on_localhost` passes when a listener that is not the relay holds the port on 127.0.0.1, as a test
+/// running beside it can (the red full gate of #1235). Source of truth: the stranger is a std listener of this test.
+#[test]
+fn not_on_localhost_passes_a_stranger() {
+    use std::io::{Read, Write};
+    let rt = runtime();
+    let handle = rt
+        .block_on(Server::spawn_on(
+            OTHER_LOOPBACK,
+            config(fixtures::synthetic(2), 1, Rate::off()),
+        ))
+        .unwrap();
+    let addr = handle.addr(0);
+    // AddrInUse: a stranger of another test holds the port already, the same case.
+    let stranger = std::net::TcpListener::bind(("127.0.0.1", addr.port())).ok();
+    let answer = stranger.map(|stranger| {
+        std::thread::spawn(move || {
+            let (mut tcp, _) = stranger.accept().unwrap();
+            let _ = tcp.read(&mut [0; 512]);
+            let _ = tcp.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        })
+    });
+    not_on_localhost(&handle, 1, addr, "/");
+    if let Some(answer) = answer {
+        answer.join().unwrap();
+    }
 }
