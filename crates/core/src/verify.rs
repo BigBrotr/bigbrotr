@@ -1,10 +1,12 @@
-//! Admission: the verification chain of docs/spec/collect.md#verification and the only constructor of `Admitted`
-//! (docs/spec/code.md#admitted).
+//! Admission: the verification chain of docs/spec/collect.md#verification and the only constructor of `Admitted`;
+//! the check of a stored row, with no `Admitted` (docs/spec/code.md#admitted).
 
 use sha2::{Digest, Sha256};
 
 use crate::event::OUTSIDE_PREIMAGE;
-use crate::{Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId, parse};
+use crate::{
+    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
+};
 
 /// A copy that passed every check. Only `admit` builds one, so the writer takes no unverified event.
 #[derive(Clone, Debug)]
@@ -146,10 +148,7 @@ pub fn admit(
     let check = if known.is_some() && known == received {
         Check::Fingerprint
     } else {
-        let pubkey = secp256k1::XOnlyPublicKey::from_byte_array(event.pubkey.0)
-            .map_err(|_| Reject::BadSig)?;
-        let sig = secp256k1::schnorr::Signature::from_byte_array(event.sig);
-        secp256k1::schnorr::verify(&sig, &event.id.0, &pubkey).map_err(|_| Reject::BadSig)?;
+        signature(&event.id, &event.pubkey, &event.sig)?;
         Check::Full
     };
     let fingerprint = received.unwrap_or_else(|| sig_fingerprint(&event.sig));
@@ -165,6 +164,23 @@ pub fn admit(
         extra_keys: parsed.extra_keys,
         event,
     })
+}
+
+/// A stored `full` row: the id computed again from the fields (`BadId`), then the full Schnorr check (`BadSig`).
+pub fn stored(event: &Event) -> Result<(), Reject> {
+    if event.computed_id() != event.id {
+        return Err(Reject::BadId);
+    }
+    signature(&event.id, &event.pubkey, &event.sig)
+}
+
+/// The BIP-340 Schnorr check of `sig` on the 32 bytes of `id`. A stored `lean` row has no content, so its id cannot
+/// be computed again and only this check applies. A `pubkey` that is not an x-only point is `BadSig` too.
+pub fn signature(id: &EventId, pubkey: &PubKey, sig: &[u8; 64]) -> Result<(), Reject> {
+    let pubkey =
+        secp256k1::XOnlyPublicKey::from_byte_array(pubkey.0).map_err(|_| Reject::BadSig)?;
+    let sig = secp256k1::schnorr::Signature::from_byte_array(*sig);
+    secp256k1::schnorr::verify(&sig, &id.0, &pubkey).map_err(|_| Reject::BadSig)
 }
 
 /// The first 8 bytes of SHA-256 over the 64 signature bytes.
