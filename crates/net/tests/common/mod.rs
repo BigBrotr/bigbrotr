@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod actor;
+pub(crate) mod log;
 pub(crate) mod tap;
 
 use std::collections::HashSet;
