@@ -10,6 +10,7 @@ mod render;
 
 use std::process::ExitCode;
 
+use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
@@ -142,7 +143,11 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
     });
     match report {
         Ok(Report::Migrate(doc)) => out.document(&doc, |style| render::migrate(&doc, style)),
-        Ok(Report::Ops(report)) => match out.document(&report, |_| report.text()) {
+        Ok(Report::Ops(report)) => match out.document(&report, |style| match &report {
+            OpsReport::Doctor(doc) => render::doctor(doc, style),
+            OpsReport::Scrub(doc) => render::scrub(doc, style),
+            OpsReport::Reconcile(doc) => doc.text(),
+        }) {
             0 => report.exit_code(),
             failed => failed,
         },

@@ -441,3 +441,59 @@ fn v02_commands_print_their_flags() {
         Some(1)
     );
 }
+
+/// Property: in a pipe `doctor` and `scrub` print tab-separated rows with words for marks and bare numbers, each
+/// value equal to the one of their `--json` document, and `-q` prints only the count of `doctor` and the result of
+/// `scrub`. Source of truth: the "Pipe or file" and `-q` rows of docs/spec/cli.md#output, and the `--json` document
+/// of the same database.
+#[tokio::test]
+async fn doctor_and_scrub_in_a_pipe() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let run = |args: &[&str]| {
+        let out = bigbrotr(args, &env);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let doc: Value = serde_json::from_str(&run(&["doctor", "--json"])).unwrap();
+    let text = run(&["doctor"]);
+    let summary = format!(
+        "ok\t{}\t{}\t{}",
+        doc["summary"]["ok"], doc["summary"]["warn"], doc["summary"]["fail"]
+    );
+    for line in text.lines() {
+        let cells: Vec<&str> = line.split('\t').collect();
+        assert!(cells.len() >= 3, "{line}");
+        // The free disk moves between the two runs.
+        if let [section, key, value, ..] = cells[..]
+            && section != "disk"
+            && let Some(want) = doc[section][key].as_u64()
+        {
+            assert_eq!(value, want.to_string(), "{line}");
+        }
+    }
+    assert!(
+        text.contains("invariants\tsightings_without_event\t0\tok\n"),
+        "{text}"
+    );
+    assert_eq!(text.lines().last(), Some(summary.as_str()), "{text}");
+    assert!(!text.contains('✓'), "{text}");
+    assert_eq!(run(&["doctor", "-q"]), format!("{summary}\n"));
+
+    let scrub: Value = serde_json::from_str(&run(&["scrub", "--json"])).unwrap();
+    let line = format!(
+        "ok\t{}\t{}\t{}\n",
+        scrub["checked"], scrub["bad_id"], scrub["bad_sig"]
+    );
+    assert_eq!(run(&["scrub"]), line);
+    assert_eq!(run(&["scrub", "-q"]), line);
+}
