@@ -1,24 +1,24 @@
-Title: A reader query that reaches a limit fails with an error, never a short answer: bb_reader pins every overflow mode to 'throw'
+Title: A reader query that reaches a limit fails with an error, never a short answer: the profile bb_reader_modes pins every overflow mode to 'throw'
 Type: Task
 Labels: critical
 Milestone: v0.3
 Lane: store-schema
 Depends on: #627
 
-**Goal.** Every `*_overflow_mode` setting of the profile `bb_reader` is `'throw'` with `CONST`, so no `reader` query gets a short answer that looks complete.
+**Goal.** Every `*_overflow_mode` setting of `reader` is `'throw'` with `CONST`, in a profile that no run of `NNNN_reader` removes, so no `reader` query gets a short answer that looks complete.
 
-**Context.** Owner decision of 2026-12-15. Contract and measurements: `docs/spec/api.md#overflow` (the 11 settings, the short answers without the pins, the refusals with them, the HTTP exception block, the open session). #627 (PR #1332) creates `bb_reader` with `readonly = 2` and no mode pinned: `reader` can set `timeout_overflow_mode = 'break'` and gets a partial `count()` with no error.
+**Context.** Owner decision of 2026-12-15. Contract, SQL and measurements: `docs/spec/api.md#overflow`. `0006_reader.sql` of #627 (PR #1332) sets the whole of `bb_reader` at each run, and each `TempDb::new()` runs it on the global profile (`code.md#isolation`), so pins added to `bb_reader` go away.
 
-**Design.** A new ClickHouse migration after `NNNN_reader` (`data.md#migrations`: a merged file is never edited) adds the 11 pins in one `ALTER SETTINGS PROFILE bb_reader ADD SETTINGS ...` (measured on 26.8.59: safe to run again, the other settings stay). The test `reader_limits_never_break` (`crates/store/tests/schema/`) runs as the real `reader` through the store's ClickHouse client. Its truth is the engine, not the migration: the modes come from `system.settings` (name ends in `_overflow_mode`), the exact answers from `admin`.
+**Design.** A migration `NNNN_reader_modes` after `NNNN_reader` with the SQL of `api.md#sql-limits`: the profile `bb_reader_modes` with the 11 pins, then `ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes'`. No `INHERIT` (a run of `NNNN_reader` removes it). The test `reader_limits_never_break` (`crates/store/tests/schema/`) runs as `reader` through the store's client. Truth is the engine: the modes from `system.settings`, the pins from `system.settings_profile_elements` of the profiles of `SHOW CREATE USER reader`, the exact answers from `admin`.
 
 Cases:
-- Hostile: each mode set to `'break'` (`'any'` for `group_by_overflow_mode`) in a `SETTINGS` clause, a session `SET` and an HTTP URL parameter fails with `SETTING_CONSTRAINT_VIOLATION`; `'throw'` runs.
-- Race: n/a for the test. A session open across the migration keeps a mode it set before (measured, `api.md#overflow`); `reader` and its pins both land in v0.3, so no tag has that window. The PR says so.
-- Restricted, the query at the limit: under `max_result_rows = N`, N rows return whole, equal to `admin`'s answer; N + 1 rows fail with `TOO_MANY_ROWS_OR_BYTES` and the call returns no row, also when the limit is passed after the first block was sent (N = 3,000,000: a `200` response with the exception block).
+- Hostile: each mode set to `'break'` (`'any'` for `group_by_overflow_mode`) in a `SETTINGS` clause, a session `SET`, an HTTP URL parameter, and after `SET profile = 'default'`, fails with `SETTING_CONSTRAINT_VIOLATION`; `'throw'` runs.
+- Race: the test is the race: other databases migrate during it, so both files run again beside it. The test starts 4 `TempDb::new()` and repeats its probes until they end; no probe passes (measured: pins in `bb_reader` 1,277 of 5,000 through, `bb_reader_modes` 0 of 15,000).
+- Restricted, the query at the limit: under `max_result_rows = N`, N rows return whole, equal to `admin`'s answer; N + 1 rows fail with `TOO_MANY_ROWS_OR_BYTES` and the call returns no row, also after the first block (N = 3,000,000: a `200` with the exception block).
 
-Out of scope: `bb_public` (v0.6, its own migration, `api.md#sql-limits`); how `bigbrotr sql` prints an error.
+Out of scope: `bb_public` (v0.6, its pins are in its one profile statement); how `bigbrotr sql` prints an error.
 
 **Acceptance**
-- [ ] `schema::reader_limits_never_break`, hostile: every mode of `system.settings` is refused in the three forms above, and `SHOW CREATE SETTINGS PROFILE bb_reader` pins each one by SQL
-- [ ] `schema::reader_limits_never_break`, restricted: N rows whole, N + 1 rows an error and no row, in one block and after the first block; `max_rows_to_read` and `max_execution_time = 1` over the limit fail with `TOO_MANY_ROWS` and `TIMEOUT_EXCEEDED`
-- [ ] Mutant, run by hand and named in the PR: the migration with one pin left out turns the test red
+- [ ] `schema::reader_limits_never_break`, hostile and race: every mode is refused in the four forms while 4 `TempDb::new()` run; `getSetting` of each pin and of `max_memory_usage` keeps its value in every probe
+- [ ] `schema::reader_limits_never_break`, restricted: N rows whole, N + 1 an error and no row, in one block and after it; `max_rows_to_read` and `max_execution_time = 1` over the limit fail with `TOO_MANY_ROWS` and `TIMEOUT_EXCEEDED`
+- [ ] Mutants, run by hand on a ClickHouse of their own (never the shared engines), named in the PR: one pin left out turns the test red; the pins in `bb_reader` turn the race red
