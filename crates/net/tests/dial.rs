@@ -738,6 +738,8 @@ mod dial {
         .unwrap()
         .socket;
         assert_eq!(socket.peer, at);
+        // The send buffer of docs/spec/flow.md#path, step 2: 1 MiB, never the unbounded library default.
+        assert_eq!(socket.ws.get_config().max_write_buffer_size, 1024 * 1024);
         socket.ws.close(None).await.unwrap();
     }
 

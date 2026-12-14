@@ -1,16 +1,19 @@
 //! Property: keepalive and recovery of a live subscription (docs/spec/collect.md#live). A socket whose relay misses
 //! two pongs closes, and its session covers only the time a frame proved the relay there; a live subscription that
 //! comes back asks its gap with one `REQ` from the end of the previous live session − 120 s to the request time. A
-//! send that a relay does not take within 10 s ends the socket the same way.
+//! send that a relay does not take within 10 s ends the socket the same way; one that does not fit the 1 MiB send
+//! buffer ends it at once, and a relay that pings and reads nothing gets no more pongs than the kernel and that buffer
+//! hold.
 //! Source of truth: the replay server's counts of pings, upgrades and requests, with the time of each; for an order
 //! of messages that the replay server cannot send, the frames of a relay scripted in the test, in the NIP-01 form
-//! written here by hand.
+//! written here by hand; for the bytes on the way, the queues of both sockets in `/proc/net/tcp`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
 mod live {
+    use std::net::SocketAddr;
     use std::time::Duration;
 
     use bigbrotr_core::session::Status;
@@ -28,6 +31,9 @@ mod live {
     /// The payload of each ping of a relay that fills the socket buffers: 125 bytes, the most a control frame holds
     /// (RFC 6455, 5.5).
     const PING_PAYLOAD: [u8; 125] = [0; 125];
+    /// The answer of the actor to one such ping: 2 header bytes, the 4-byte mask of a client frame, the payload
+    /// (RFC 6455, 5.2).
+    const PONG: usize = 2 + 4 + PING_PAYLOAD.len();
     /// The send limit of the actor (start value).
     const SEND_WAIT: Duration = Duration::from_secs(10);
 
@@ -255,19 +261,113 @@ mod live {
         (listener, run, relay)
     }
 
-    /// Fills the socket buffers of the actor: the WebSocket layer of the actor answers each ping with a pong of the
-    /// same payload, which the relay never reads. Twice the largest send buffer the host gives a socket (the third
-    /// value of `tcp_wmem`), in pongs.
-    async fn fill(relay: &mut WebSocketStream<TcpStream>) {
+    /// Fills the socket buffers and the send buffer of the actor: the WebSocket layer of the actor answers each ping
+    /// with a pong of the same payload, which the relay never reads. Twice the largest send buffer the host gives a
+    /// socket (the third value of `tcp_wmem`), in pings; returns their count.
+    async fn fill(relay: &mut WebSocketStream<TcpStream>) -> usize {
         let wmem = std::fs::read_to_string("/proc/sys/net/ipv4/tcp_wmem").unwrap();
         let wmem_max: usize = wmem.split_whitespace().nth(2).unwrap().parse().unwrap();
-        for _ in 0..2 * wmem_max / PING_PAYLOAD.len() {
+        let pings = 2 * wmem_max / PING_PAYLOAD.len();
+        for _ in 0..pings {
             relay
                 .feed(Message::Ping(PING_PAYLOAD.to_vec().into()))
                 .await
                 .unwrap();
         }
         relay.flush().await.unwrap();
+        pings
+    }
+
+    /// The queues of a TCP socket in bytes, from `/proc/net/tcp`: the count of the kernel, not of the actor.
+    struct Queues {
+        /// Sent and not acknowledged, or not sent.
+        tx: usize,
+        /// Received and not read.
+        rx: usize,
+    }
+
+    /// The queues of the actor's socket and of the relay's.
+    fn queues(relay: &WebSocketStream<TcpStream>) -> (Queues, Queues) {
+        // An address as `/proc/net/tcp` prints it: the four bytes as one native integer, then the port.
+        fn hex(addr: SocketAddr) -> String {
+            let SocketAddr::V4(v4) = addr else {
+                panic!("an IPv4 relay")
+            };
+            format!(
+                "{:08X}:{:04X}",
+                u32::from_ne_bytes(v4.ip().octets()),
+                v4.port()
+            )
+        }
+        let tcp = relay.get_ref();
+        let (relay_end, actor_end) = (
+            hex(tcp.local_addr().unwrap()),
+            hex(tcp.peer_addr().unwrap()),
+        );
+        let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let of = |local: &str, remote: &str| {
+            let row = table
+                .lines()
+                .map(|l| l.split_whitespace().collect::<Vec<_>>())
+                .find(|f| f.get(1) == Some(&local) && f.get(2) == Some(&remote))
+                .unwrap();
+            let (tx, rx) = row[4].split_once(':').unwrap();
+            Queues {
+                tx: usize::from_str_radix(tx, 16).unwrap(),
+                rx: usize::from_str_radix(rx, 16).unwrap(),
+            }
+        };
+        (of(&actor_end, &relay_end), of(&relay_end, &actor_end))
+    }
+
+    /// Waits until the actor has read and answered every ping the relay sent: the actor's socket acknowledged each
+    /// (an event of the kernel, in real time, which the paused clock does not see), then no task can run. On the
+    /// paused clock the time moves only then, so the actor has read all its socket holds and written every pong it
+    /// could.
+    async fn delivered(relay: &WebSocketStream<TcpStream>) {
+        while queues(relay).1.tx > 0 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(queues(relay).0.rx, 0, "an idle actor read all it got");
+    }
+
+    /// The bytes on the way from the actor to the relay in the kernel, at most: the send queue of the actor's socket
+    /// and the receive queue of the relay's. A byte the relay's socket holds but has not acknowledged yet is in
+    /// both, so the sum is over by at most the receive queue, which `SO_RCVBUF` of the relay bounds.
+    fn in_kernel(relay: &WebSocketStream<TcpStream>) -> usize {
+        let (actor, relay) = queues(relay);
+        actor.tx + relay.rx
+    }
+
+    /// `SO_RCVBUF` of the relay's socket: what its receive queue holds at most.
+    fn relay_receive(relay: &WebSocketStream<TcpStream>) -> usize {
+        socket2::SockRef::from(relay.get_ref())
+            .recv_buffer_size()
+            .unwrap()
+    }
+
+    /// Fills the socket buffers of the actor and no more: pings in batches of 64 KiB of pongs, until the kernel
+    /// holds less than the pongs sent. The rest waits in the send buffer of the actor: less than one batch and two
+    /// relay receive queues (the error of `in_kernel` at both counts), far below its bound. A frame of the actor so
+    /// goes in, and its send waits for the kernel.
+    async fn fill_kernel(relay: &mut WebSocketStream<TcpStream>) {
+        const BATCH: usize = 64 * 1024 / PONG;
+        let error = relay_receive(relay);
+        delivered(relay).await;
+        let before = in_kernel(relay);
+        let mut sent = 0;
+        while in_kernel(relay) + error - before >= sent {
+            for _ in 0..BATCH {
+                relay
+                    .feed(Message::Ping(PING_PAYLOAD.to_vec().into()))
+                    .await
+                    .unwrap();
+            }
+            relay.flush().await.unwrap();
+            sent += BATCH * PONG;
+            delivered(relay).await;
+        }
     }
 
     /// The socket dropped: the relay reads what reached it, then the end of the stream, and no close frame; the
@@ -297,7 +397,7 @@ mod live {
         let open = run.open().await;
         assert_eq!(open.method, Method::Live);
         let opened = Instant::now();
-        fill(&mut relay).await;
+        fill_kernel(&mut relay).await;
 
         let end = run.end().await;
         // The ping at 60 s, then the send limit; the missed pongs would end the socket only at 180 s, and a close
@@ -307,6 +407,66 @@ mod live {
         assert_eq!(end.status, Status::Interrupted);
         // The session covers none of the time the send waited.
         assert!(end.ended_ms < run.clock.unix_ms_at(opened + Duration::from_secs(60)));
+        dropped(&listener, relay).await;
+    }
+
+    /// A relay that floods pings and reads nothing: the actor holds at most the send buffer of unsent pongs
+    /// (docs/spec/flow.md#path, step 2: 1 MiB) and drops the rest. When the relay reads again, the pongs it gets
+    /// before the next keepalive ping are at most what the kernel held (its own count), plus the send buffer and the
+    /// one pong held beside it. The flood is larger, so without the bound every ping gets its pong and the count is
+    /// over.
+    #[tokio::test(start_paused = true)]
+    async fn pongs_to_relay_that_stops_reading_are_bounded() {
+        const SEND_BUFFER: usize = 1024 * 1024;
+        let (_listener, mut run, mut relay) = deaf_relay(None).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        run.open().await;
+        let pings = fill(&mut relay).await;
+        delivered(&relay).await;
+        let kernel = in_kernel(&relay);
+        let held = kernel + SEND_BUFFER + PONG;
+        assert!(pings * PONG > held, "the flood must pass the bound");
+
+        let mut pongs = 0;
+        loop {
+            match relay.next().await.unwrap().unwrap() {
+                Message::Pong(_) => pongs += 1,
+                Message::Ping(_) => break,
+                // The live `REQ`, sent before the flood.
+                Message::Text(_) => {}
+                other => panic!("want a pong or the keepalive ping, got {other:?}"),
+            }
+        }
+        assert!(
+            pongs * PONG <= held,
+            "{pongs} pongs to {pings} pings: over {held} bytes"
+        );
+    }
+
+    /// A send that does not fit in the send buffer fails at once and ends the socket: it does not wait for the send
+    /// limit. Empty pings after the flood fill the send buffer to less than one empty frame from its bound, so the
+    /// keepalive ping at 60 s (an empty frame) cannot go in.
+    #[tokio::test(start_paused = true)]
+    async fn send_over_the_send_buffer_fails_at_once() {
+        const EMPTY_PONG: usize = 2 + 4;
+        let (listener, mut run, mut relay) = deaf_relay(None).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let open = run.open().await;
+        let opened = Instant::now();
+        fill(&mut relay).await;
+        // Each empty ping gets an empty pong; it goes in while the room left holds it.
+        for _ in 0..PONG.div_ceil(EMPTY_PONG) {
+            relay.feed(Message::Ping(Vec::new().into())).await.unwrap();
+        }
+        relay.flush().await.unwrap();
+        delivered(&relay).await;
+
+        let end = run.end().await;
+        assert_eq!(Instant::now() - opened, Duration::from_secs(60));
+        assert_eq!(
+            (end.session, end.status),
+            (open.session, Status::Interrupted)
+        );
         dropped(&listener, relay).await;
     }
 
@@ -322,7 +482,7 @@ mod live {
         write(&mut relay, r#"["EOSE","live"]"#).await;
         let live = run.open().await;
         assert_eq!(live.method, Method::Live);
-        fill(&mut relay).await;
+        fill_kernel(&mut relay).await;
         write(&mut relay, r#"["EOSE","gap"]"#).await;
         let asked = Instant::now();
         let gap_end = run.end().await;
@@ -347,7 +507,7 @@ mod live {
         let early = run.open().await;
         assert_eq!(early.method, Method::Req);
         assert!(matches!(run.next().await, Report::Copy(_)));
-        fill(&mut relay).await;
+        fill_kernel(&mut relay).await;
         write(&mut relay, r#"["EOSE","live"]"#).await;
         let asked = Instant::now();
         let early_end = run.end().await;
