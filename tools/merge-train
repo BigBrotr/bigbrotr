@@ -30,7 +30,7 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
           PR that waits is read by nobody.
   blocked a fix is due and four comments started one already (round 4): the closing issue gets the label blocked
           and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
-          rounds go on, from round 4 with the escalation model (tools/status).
+          rounds go on, from the round of the escalation row of DECISIONS.md with its model (tools/status).
   fix     the status gate/full failed on its head; or the last "Review:" comment is a must-fix and no commit came
           after it (on a plan PR the planner fixes it); or a box of the body is open and names no open issue (#N). round = the comments that started a
           fix (a must-fix review, a drop by the train). The escalation rule is one row of DECISIONS.md, read here:
