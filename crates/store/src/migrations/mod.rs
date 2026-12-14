@@ -47,6 +47,11 @@ pub const CLICKHOUSE: &[Migration] = &[
         name: "census",
         sql: include_str!("../../../../migrations/clickhouse/0003_census.sql"),
     },
+    Migration {
+        version: 4,
+        name: "disk_reads",
+        sql: include_str!("../../../../migrations/clickhouse/0004_disk_reads.sql"),
+    },
 ];
 
 /// The files of `migrations/postgres/`, in order.
