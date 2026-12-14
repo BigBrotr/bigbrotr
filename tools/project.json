@@ -15,7 +15,7 @@
   "owner": "VincenzoImp",
   "models": {
     "coordinator": "fable/high",
-    "deep": "fable/high",
+    "deep": "opus/high",
     "review": "opus/high",
     "workers": "opus/medium",
     "light": "opus/medium",
