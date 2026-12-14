@@ -43,7 +43,6 @@ impl Collect {
     fn start(db: &TempDb, urls: &[String]) -> Collect {
         let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
             .arg("collect")
-            .env_remove("BIGBROTR_CONFIG")
             .env("BIGBROTR_CONFIG", config(db, urls))
             .env("BIGBROTR_SEEDS", common::seeds(3_000_000))
             .env("BIGBROTR_CLICKHOUSE_URL", clickhouse_url(db, "collect"))
@@ -334,6 +333,38 @@ async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     ]
 }
 
+/// `bigbrotr doctor --json` on the test pair, as the admin user of the engine URL: every invariant of `doctor/1` is 0,
+/// and doctor exits 0 (with warnings, such as the stopped role; 3 with an invariant above 0, docs/spec/cli.md#doctor).
+fn assert_doctor_zero(db: &TempDb) {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["doctor", "--json"])
+        .env_remove("BIGBROTR_CONFIG")
+        .env(
+            "BIGBROTR_CLICKHOUSE_URL",
+            format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        )
+        .env("BIGBROTR_POSTGRES_URL", postgres_url(db))
+        .output()
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "doctor --json: {e}; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    let invariants = &doc["invariants"];
+    let values: Vec<u64> = invariants
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(values.len(), 6, "{invariants}");
+    assert!(values.iter().all(|&v| v == 0), "{invariants}");
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+}
+
 fn assert_invariants_zero(found: &[(&str, u64)], log: &str) {
     let broken: Vec<_> = found.iter().filter(|(_, n)| *n > 0).collect();
     assert!(
@@ -370,7 +401,7 @@ async fn live_open(db: &TempDb, c: &Collect, relays: u64) {
 }
 
 // Property: the record of a run holds each copy that the relays pushed after EOSE as one live sighting of that relay,
-// no other live sighting, and after a clean stop every invariant of doctor/1 is 0.
+// no other live sighting, and after a clean stop every invariant of doctor/1 is 0, in `doctor --json` and in SQL.
 // Source of truth: the push list of the replay server; the invariant rules of docs/spec/cli.md#doctor in SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replay_record_is_complete() {
@@ -421,6 +452,7 @@ async fn replay_record_is_complete() {
         0
     );
     assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
 }
 
 // Property: a second collect on the same database exits 1 with the line of docs/spec/collect.md#role, and the first
@@ -509,6 +541,7 @@ async fn sigterm_is_clean() {
         "{live:?}"
     );
     assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
 }
 
 // Property: after SIGKILL, the next start closes every session that was open as `interrupted` at W of the last
@@ -566,6 +599,7 @@ async fn kill_9_then_restart() {
         0
     );
     assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
 }
 
 // Property: a writer that ClickHouse refuses stops the reads of every actor, so the memory of collect stays under
@@ -628,4 +662,5 @@ async fn full_channel_stops_reads() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert_eq!(live_pairs(&db).await, pushed);
     assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
 }
