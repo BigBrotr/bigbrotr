@@ -2,12 +2,19 @@
 //! (docs/spec/deploy.md#secrets).
 
 use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
 
+use bigbrotr_core::permit::Pool;
 use bigbrotr_store::Store;
-use bigbrotr_store::disk;
+use bigbrotr_store::disk::{self, DiskFreeMin};
+use bigbrotr_store::governor::{Governor, Limits};
+use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::users::{USERS, set_users};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
+use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::transfer::Received;
+use tokio::sync::{mpsc, watch};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`.
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -215,4 +222,71 @@ async fn collect_runs_doctor() {
         .await
         .unwrap();
     assert_eq!(disk::volume(&collect).await.unwrap().total, total);
+}
+
+// Property: a governor tick as the user collect, which runs the governor in the collect container, reads every signal
+// and writes its row on a migrated database. Source of truth: the number of insert blocks into a table with merges
+// stopped (one part each), and system.disks as the admin user, equal within 1 GB as other tests write beside this one.
+// The first tick writes no row when a read fails, so a row with P, M and L known proves that every read passed; before
+// the grants of 0005_governor_reads.sql the engine refused system.parts, system.metrics and system.events with
+// ACCESS_DENIED (issue #1185).
+#[tokio::test]
+async fn collect_runs_governor() {
+    const GB: u64 = 1_000_000_000;
+    const BLOCKS: u16 = 20;
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    for sql in [
+        "CREATE TABLE flood (x UInt64) ENGINE = MergeTree ORDER BY x PARTITION BY tuple()"
+            .to_owned(),
+        "SYSTEM STOP MERGES flood".to_owned(),
+        format!(
+            "INSERT INTO flood SELECT number FROM numbers({BLOCKS}) SETTINGS max_block_size = 1, \
+             max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
+        ),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
+    }
+    let collect = store_as(&db, "collect").await;
+    let pool = Pool::new(GB, GB, GB);
+    let (_ended, ended_rx) = mpsc::channel(1);
+    let (_running, running_rx) = watch::channel(None);
+    let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
+    let mut g = Governor::new(
+        pool.credit(),
+        Limits {
+            max: GB,
+            disk_free_min: DiskFreeMin::Bytes(0),
+            transfer_per_month: 0,
+        },
+        Received::default(),
+        ended_rx,
+        running_rx,
+        epoch_tx,
+        StoreMetrics::default(),
+    );
+    let at = UNIX_EPOCH + Duration::from_secs(1_000);
+
+    g.tick(&collect, at).await.unwrap();
+
+    let r = row::read(db.postgres())
+        .await
+        .unwrap()
+        .expect("no governor row");
+    assert_eq!(r.at, at);
+    assert_eq!(r.p, Some(f32::from(BLOCKS)));
+    assert!(r.m.is_some() && r.l == Some(0.0), "{:?} {:?}", r.m, r.l);
+    let free: u64 = ch
+        .query(
+            "SELECT min(free_space) FROM system.disks WHERE name IN \
+             (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name IN ('record', 'derived'))",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(
+        u64::try_from(r.disk_free).unwrap().abs_diff(free) < GB,
+        "{} against {free}",
+        r.disk_free
+    );
 }
