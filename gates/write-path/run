@@ -1,17 +1,43 @@
 #!/bin/sh
 # The harness of the study "Write path at p95 1 s" (ROADMAP.md#studies, #526): synthetic epochs through the real
-# writer (store::Writer) at 300,000 sightings/s plus 20,000 events/s, with the ClickHouse user settings of one
-# option, on a scratch database pair t_<unix>_<random> of the engines of compose.yaml. No collect, no load test.
+# writer (store::Writer) at 300,000 sightings/s plus 20,000 events/s, with the settings of one option, on a scratch
+# database pair t_<unix>_<random>. No collect, no load test.
 #   gates/write-path/run <option> [--minutes N]
-# <option>: the name of a file gates/write-path/options/<option>.sql (A, B). --minutes N: the measured time after a
-# warm-up of 2 minutes (default 10). Prints "commit <sha>", "chain_p50_ms N", "chain_p95_ms N", "rows_passed N",
-# the read-back counts, the invariants, the settings seen in system.query_log and the parts at the end; one line per
-# epoch goes to DIR/epochs.csv and the printed lines to DIR/summary.txt (DIR: $BB_SCRATCH/gates/write-path/<start
-# time>, BB_SCRATCH default /work/scratch). Exits 1 with "NOT VALID" when a read-back count, an invariant or a
-# setting is wrong. Engines: BB_TEST_CLICKHOUSE and BB_TEST_POSTGRES, as tools/gate sets them.
+# <option>: the name of a file gates/write-path/options/<option>.sql. --minutes N: the measured time after a
+# warm-up of 2 minutes (default 10).
+# The engines are its own (gates/write-path/compose.yaml: cores 16-23, its own volumes), started empty for each run
+# and removed at its end: no test of a gate runs on the engine that is measured, and no run sees the parts of the
+# one before. One run at a time (a lock file). A full gate pauses these engines when the run is a tools/longrun
+# job: the harness reads the freeze from the cgroup of the ClickHouse container and measures no epoch that saw it.
+# Prints "commit <sha>", "epochs N", "chain_p50_ms N", "chain_p95_ms N", "rows_passed N", "freezes N", the
+# read-back counts, the invariants, the settings it found applied, one "insert <table>" line per table and the parts
+# at the end; one line per epoch goes to DIR/epochs.csv and the printed lines to DIR/summary.txt (DIR:
+# $BB_SCRATCH/gates/write-path/<start time>, BB_SCRATCH default /work/scratch). Exits 1 with "NOT VALID" when a
+# read-back count, an invariant or a setting is wrong.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${BB_CACHE_DIR:-/work/cache}/target-write-path}
 export CARGO_TARGET_DIR
 cargo build --quiet --release --locked --manifest-path "$here/Cargo.toml"
-exec "$CARGO_TARGET_DIR/release/write-path" --options "$here/options" --commit "$(git -C "$here" rev-parse HEAD)" "$@"
+
+# tools/longrun sets COMPOSE_PROJECT_NAME to the project whose containers a full gate pauses.
+project=${COMPOSE_PROJECT_NAME:-bigbrotr-write-path}
+compose() { docker compose -p "$project" -f "$root/compose.yaml" -f "$here/compose.yaml" "$@"; }
+scratch=${BB_SCRATCH:-/work/scratch}/gates/write-path
+mkdir -p "$scratch"
+exec 9> "$scratch/run.lock"
+flock -n 9 || { echo "write-path: another run holds the engines of $project" >&2; exit 1; }
+trap 'compose down --volumes > /dev/null 2>&1 || true' EXIT
+trap 'exit 143' TERM INT
+compose down --volumes > /dev/null 2>&1 || true   # a run that was killed left its engines and their data
+compose up -d --wait clickhouse postgres >&2
+
+# The file that says "frozen 1" while the container is paused (cgroup v2); none where it does not exist.
+pid=$(docker inspect -f '{{.State.Pid}}' "$(compose ps -q clickhouse)")
+events=/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$pid/cgroup")/cgroup.events
+[ -r "$events" ] && set -- --frozen "$events" "$@"
+
+BB_TEST_CLICKHOUSE=http://bigbrotr:bigbrotr@127.0.0.1:18323 \
+BB_TEST_POSTGRES=postgres://bigbrotr:bigbrotr@127.0.0.1:15532/postgres \
+  "$CARGO_TARGET_DIR/release/write-path" --options "$here/options" --commit "$(git -C "$here" rev-parse HEAD)" "$@"

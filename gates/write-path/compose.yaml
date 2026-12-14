@@ -1,0 +1,17 @@
+# The engines of gates/write-path/run, joined to the root compose.yaml, so the images, the users and the storage
+# policies are the ones of the development engines:
+#   docker compose -p bigbrotr-write-path -f compose.yaml -f gates/write-path/compose.yaml up -d --wait clickhouse postgres
+# Its own project, so its data is in the volumes bigbrotr-write-path_*, never in the ones that the gates share, and
+# no test of a gate runs on the engine that is measured. The cores are the ones of the tools/longrun job write-path
+# (CPUS of tools/longrun): the containers of a job are children of dockerd, so taskset does not reach them. The
+# memory of ClickHouse is its share on the load test machine, (24 GB - 2.15 GB) x 62% (docs/spec/config.md#shares);
+# with the 2 GB of PostgreSQL in the root file it is STACK_KB of the job.
+services:
+  clickhouse:
+    ports: !override ["127.0.0.1:18323:8123"]
+    cpuset: "16-23"
+    mem_limit: 13500m
+
+  postgres:
+    ports: !override ["127.0.0.1:15532:5432"]
+    cpuset: "16-23"

@@ -75,19 +75,29 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
     # DIR, a run on the spent DIR sends only the kind 5 events again and fails, and a second run of the study is a new
     # DIR in this line, by a PR that says why. The count is the relays with a state at the last read.
     "nip66-keep": ("gates/nip66-readers/run keep --out /work/scratch/studies/nip66-keep", r"relays \d+ decided (\d+)", 24 * 365),
+    # study (gates nothing): the chain time of the real writer at 300,000 sightings/s plus 20,000 events/s, per option
+    # 30 minutes after a warm-up of 2, each on engines of its own that start empty (gates/write-path/compose.yaml).
+    # About 100 minutes of unpaused time. An epoch that saw the engines paused is not measured (the harness reads the
+    # freeze). The count is the measured epochs of the first option; the lines of each run stay in
+    # /work/scratch/gates/write-path/<start time>/summary.txt.
+    "write-path": ("gates/write-path/run A --minutes 30 && gates/write-path/run K --minutes 30 && "
+                   "gates/write-path/run N --minutes 30", r"epochs (\d+)", 24 * 365),
 }
 REQUIRES = {"density": "gates/density/run", "mutants": "crates/core/src/lib.rs", "crash": "tests/load/crash-drill",
             "loadtest": "tests/load/run", "scale": "tests/load/run", "multimonth": "gates/multimonth/run",
             "alias": "gates/alias/run", "alias-no-event": "gates/alias/run", "nip77-share": "gates/nip77-share/run",
-            "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run"}  # a job is due only when this path exists in origin/dev
+            "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run",
+            "write-path": "gates/write-path/compose.yaml"}  # a job is due only when this path exists in origin/dev
 PATHS = {"mutants": ["crates/core", "crates/net", "crates/store"], "crash": ["crates", "migrations"],
          "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
-STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multimonth": 24000000, "scale": 11000000}
+STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multimonth": 24000000, "scale": 11000000,
+            "write-path": 15500000}
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
                        # (docs/spec/flow.md), the same bound for density, crash and multimonth; scale runs at the
-                       # computed memory of the whole network, "11GB" (docs/spec/config.md)
+                       # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
+                       # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml)
 STAGING_KB = 6000000   # the memory limits of the staging stack in /work/staging sum to at most this (start value)
 TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
            "nip77-share": 3 * 3600,  # its own limit is 2 h; the build and the last sessions come on top
@@ -95,8 +105,8 @@ TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one h
            "nip66-keep": 4 * 3600,   # its last read starts 2 h after the 30166; the second tries and the kind 5 come on top
            "alias-no-event": 4 * 3600}  # about 2 h; the second chances and the holds after a local fault come on top
 OK_EXIT = {"mutants": (0, 2)}        # cargo mutants exits 2 when a mutant survives: a result (its docs)
-STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112}  # the study issue that waits, with the label blocked, for the job's result
-PAUSE = {"density", "crash", "loadtest", "scale", "multimonth"}  # the jobs that load the disk: paused while a full gate runs
+STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526}  # the study issue that waits, with the label blocked, for the job's result
+PAUSE = {"density", "crash", "loadtest", "scale", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
 POLL = 5               # seconds between two reads of the gate slots, and the step of the time a job ran
