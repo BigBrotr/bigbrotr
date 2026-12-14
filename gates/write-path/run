@@ -1,0 +1,17 @@
+#!/bin/sh
+# The harness of the study "Write path at p95 1 s" (ROADMAP.md#studies, #526): synthetic epochs through the real
+# writer (store::Writer) at 300,000 sightings/s plus 20,000 events/s, with the ClickHouse user settings of one
+# option, on a scratch database pair t_<unix>_<random> of the engines of compose.yaml. No collect, no load test.
+#   gates/write-path/run <option> [--minutes N]
+# <option>: the name of a file gates/write-path/options/<option>.sql (A, B). --minutes N: the measured time after a
+# warm-up of 2 minutes (default 10). Prints "commit <sha>", "chain_p50_ms N", "chain_p95_ms N", "rows_passed N",
+# the read-back counts, the invariants, the settings seen in system.query_log and the parts at the end; one line per
+# epoch goes to DIR/epochs.csv and the printed lines to DIR/summary.txt (DIR: $BB_SCRATCH/gates/write-path/<start
+# time>, BB_SCRATCH default /work/scratch). Exits 1 with "NOT VALID" when a read-back count, an invariant or a
+# setting is wrong. Engines: BB_TEST_CLICKHOUSE and BB_TEST_POSTGRES, as tools/gate sets them.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${BB_CACHE_DIR:-/work/cache}/target-write-path}
+export CARGO_TARGET_DIR
+cargo build --quiet --release --locked --manifest-path "$here/Cargo.toml"
+exec "$CARGO_TARGET_DIR/release/write-path" --options "$here/options" --commit "$(git -C "$here" rev-parse HEAD)" "$@"
