@@ -1,7 +1,8 @@
 //! The files of the dev Compose stack, the v0.1 tracer and the staging stack (docs/spec/deploy.md#services,
 //! #staging, docs/EXIT.md#v0.1): the relay lists agree, the configurations are valid, the memory limits are the
-//! shares, the healthcheck of collect is the release form, staging binds 127.0.0.1 on its own cores and its install
-//! leaves a run alone, the image toolchain is the pinned one. Each file is read as text here; the sources of truth are
+//! shares, the dev ClickHouse has the storage policies, the healthcheck of collect is the release form, staging binds
+//! 127.0.0.1 on its own cores, its size is the size rule, its install builds on those cores and leaves a run alone,
+//! the image toolchain is the pinned one. Each file is read as text here; the sources of truth are
 //! the spec rules each test names.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -15,6 +16,17 @@ mod install;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// STAGING_KB of tools/longrun: the memory reserve of staging (the host-budget row of DECISIONS.md), in KiB.
+fn staging_kb() -> u64 {
+    read("tools/longrun")
+        .lines()
+        .find_map(|l| l.strip_prefix("STAGING_KB = "))
+        .and_then(|l| l.split_whitespace().next())
+        .expect("tools/longrun has STAGING_KB")
+        .parse()
+        .unwrap()
 }
 
 fn read(path: &str) -> String {
@@ -238,9 +250,11 @@ fn shares(memory: &str) -> (u64, u64, u64) {
     (rest * 62 / 100, rest * 28 / 100, rest * 3 / 100)
 }
 
-// Property: the staging configuration collects the 20 relays of config/tracer-relays.txt, and config check accepts
-// it with the seed list that its collect reads. Source of truth: docs/spec/deploy.md#staging (v0.1: the tracer
-// relays) and the list file that the acceptance scripts count.
+// Property: the staging configuration collects the 20 relays of config/tracer-relays.txt, config check accepts it
+// with the seed list that its collect reads, and its `memory` is the size rule of a stage: the need that config check
+// computes for those relays x 1.25, rounded up to a whole GB (a smaller memory, as "6GB" or "7GB", fails here).
+// Source of truth: docs/spec/deploy.md#staging (v0.1: the tracer relays; "Size per stage"), the host-budget row of
+// DECISIONS.md, and the list file that the acceptance scripts count.
 #[test]
 fn staging_files_agree() {
     let table: toml::Table = read("deploy/staging/bigbrotr.toml").parse().unwrap();
@@ -265,6 +279,14 @@ fn staging_files_agree() {
         out.status.success(),
         "config check: {}",
         String::from_utf8_lossy(&out.stdout)
+    );
+    let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let need = check["collect"]["need_bytes"].as_u64().unwrap();
+    let memory = table["resources"]["memory"].as_str().unwrap();
+    assert_eq!(
+        memory,
+        format!("{}GB", (need * 5).div_ceil(4_000_000_000)),
+        "the staging memory for a need of {need} bytes"
     );
 }
 
@@ -338,15 +360,92 @@ fn staging_limits_are_its_shares() {
         let want_ports: Vec<(&str, &str)> = port.map(|p| ("127.0.0.1", p)).into_iter().collect();
         assert_eq!(ports, want_ports, "{name}: published ports");
     }
-    let staging_kb: u64 = read("tools/longrun")
-        .lines()
-        .find_map(|l| l.strip_prefix("STAGING_KB = "))
-        .and_then(|l| l.split_whitespace().next())
-        .expect("tools/longrun has STAGING_KB")
-        .parse()
-        .unwrap();
+    let staging_kb = staging_kb();
     assert!(
         sum <= staging_kb * 1024,
         "the limits sum to {sum} bytes, over STAGING_KB {staging_kb}"
     );
+}
+
+/// Stops a Compose project of a test and removes its volumes, also when the test fails.
+struct Down(String);
+
+impl Drop for Down {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["compose", "-p", &self.0, "down", "-v", "--remove-orphans"])
+            .current_dir(root())
+            .output();
+    }
+}
+
+// Property: the ClickHouse of the dev compose.yaml, started as Compose starts it (a project of its own here, with no
+// published port), has the storage policies record and derived, and a MergeTree table on each takes an insert and
+// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). Source of
+// truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both) and ClickHouse's
+// own system.storage_policies.
+#[test]
+fn dev_clickhouse_has_the_storage_policies() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let project = format!(
+        "t_{}_{}{}",
+        now.as_secs(),
+        std::process::id(),
+        now.subsec_nanos()
+    );
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ports = dir.join("ports.yaml");
+    std::fs::write(&ports, "services: {clickhouse: {ports: !override []}}\n").unwrap();
+    let _down = Down(project.clone());
+    let compose = |args: &[&str]| {
+        Command::new("docker")
+            .args(["compose", "-p", &project, "-f", "compose.yaml", "-f"])
+            .arg(&ports)
+            .args(args)
+            .current_dir(root())
+            .output()
+            .unwrap()
+    };
+    let up = compose(&["up", "-d", "--wait", "clickhouse"]);
+    assert!(
+        up.status.success(),
+        "up: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let query = |sql: &str| {
+        let out = compose(&[
+            "exec",
+            "-T",
+            "clickhouse",
+            "clickhouse-client",
+            "--user",
+            "bigbrotr",
+            "--password",
+            "bigbrotr",
+            "--multiquery",
+            "-q",
+            sql,
+        ]);
+        assert!(
+            out.status.success(),
+            "{sql}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        query("SELECT policy_name FROM system.storage_policies ORDER BY policy_name"),
+        "default\nderived\nrecord\n"
+    );
+    let got = query(
+        "CREATE TABLE r (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record';
+         CREATE TABLE d (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived';
+         INSERT INTO r VALUES (41); INSERT INTO d VALUES (42);
+         SELECT name, storage_policy, (SELECT x FROM r) + 0, (SELECT x FROM d) + 0 FROM system.tables
+         WHERE database = currentDatabase() ORDER BY name",
+    );
+    assert_eq!(got, "d\tderived\t41\t42\nr\trecord\t41\t42\n");
 }

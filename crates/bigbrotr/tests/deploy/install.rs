@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::root;
+use super::{root, staging_kb};
 
 /// A new, empty staging folder; its name is also a Compose project name of its own (t_UNIXSECONDS_RANDOM).
 fn staging(test: &str) -> (PathBuf, String) {
@@ -199,4 +199,146 @@ fn install_switch_ends_the_run() {
         .output()
         .unwrap();
     assert!(down.status.success(), "{}", stderr(&down));
+}
+
+/// `docker <args>` in `dir`, with no project name from the caller's environment.
+fn docker(dir: &Path, args: &[&str]) -> Output {
+    Command::new("docker")
+        .args(args)
+        .env_remove("COMPOSE_PROJECT_NAME")
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+/// Removes the stack, the builder and the image of a build test, also when the test fails.
+struct Cleanup {
+    dir: PathBuf,
+    project: String,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let image = format!("{}/probe:1", self.project);
+        docker(&self.dir, &["compose", "down", "--remove-orphans"]);
+        docker(&self.dir, &["buildx", "rm", "--force", &self.project]);
+        docker(&self.dir, &["image", "rm", "--force", &image]);
+    }
+}
+
+/// A build folder of project `project` whose service probe builds `{project}/probe:1` with the step `run`, on the
+/// cores `cpuset`; `other` adds a service with no build.
+fn build_folder(dir: &Path, project: &str, run: &str, cpuset: &str, other: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(".done"), "").unwrap();
+    std::fs::write(
+        dir.join("compose.yaml"),
+        format!(
+            "name: {project}\nservices:\n  probe:\n    build: {{context: ., dockerfile_inline: \"FROM busybox:1.37\\n\
+             RUN {run}\"}}\n    image: {project}/probe:1\n    cpuset: \"{cpuset}\"\n    entrypoint: [sleep, \"86400\"]\n    \
+             stop_signal: SIGKILL\n{other}"
+        ),
+    )
+    .unwrap();
+}
+
+// Property: install builds the image of a stack in a BuildKit builder of the project's name whose container has the
+// one cpuset of the stack's services and STAGING_KB as its memory and swap limit, so each build step sees only those
+// cores. Services with two cpusets: exit 1 with one line, no builder, no `current`. A build that fails: exit 1, no
+// `current`; the next install (after a failed or killed build) builds again and switches. The same build again with
+// its image present makes no builder. Source of truth: docs/spec/code.md#ci ("Staging and the measurement jobs get
+// separate cores"), the cores of docs/spec/deploy.md#staging, STAGING_KB of tools/longrun (the host-budget row of
+// DECISIONS.md), and the kernel's Cpus_allowed_list of a build step. The cores here are "0", which every host has.
+#[test]
+fn install_builds_on_the_staging_cores() {
+    let (dir, project) = staging("build");
+    let sha = head();
+    let build = dir.join(&sha);
+    let _cleanup = Cleanup {
+        dir: build.clone(),
+        project: project.clone(),
+    };
+    let builder = |dir: &Path| {
+        docker(dir, &["buildx", "inspect", &project])
+            .status
+            .success()
+    };
+
+    let other = "  other: {image: 'busybox:1.37', cpuset: \"1\"}\n";
+    build_folder(&build, &project, "true", "0", other);
+    let out = install(&dir);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("do not share one cpuset") && err.lines().count() == 1,
+        "{err}"
+    );
+    assert!(!builder(&dir), "two cpusets: no builder");
+    assert!(!dir.join("current").exists(), "two cpusets: no current");
+
+    build_folder(&build, &project, "false", "0", "");
+    let out = install(&dir);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("docker compose build"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!dir.join("current").exists(), "a failed build: no current");
+
+    build_folder(
+        &build,
+        &project,
+        "grep Cpus_allowed_list /proc/self/status > /cpus",
+        "0",
+        "",
+    );
+    let out = install(&dir);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        std::fs::read_link(dir.join("current")).unwrap(),
+        PathBuf::from(&sha)
+    );
+    let cpus = docker(
+        &dir,
+        &[
+            "run",
+            "--rm",
+            "--entrypoint",
+            "cat",
+            &format!("{project}/probe:1"),
+            "/cpus",
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&cpus.stdout),
+        "Cpus_allowed_list:\t0\n",
+        "{}",
+        stderr(&cpus)
+    );
+    let limits = docker(
+        &dir,
+        &[
+            "inspect",
+            &format!("buildx_buildkit_{project}0"),
+            "--format",
+            "{{.HostConfig.CpusetCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}",
+        ],
+    );
+    let bytes = staging_kb() * 1024;
+    assert_eq!(
+        String::from_utf8_lossy(&limits.stdout).trim(),
+        format!("0 {bytes} {bytes}"),
+        "{}",
+        stderr(&limits)
+    );
+
+    assert!(docker(&dir, &["buildx", "rm", &project]).status.success());
+    let out = install(&dir);
+    assert!(
+        out.status.success(),
+        "the same build again: {}",
+        stderr(&out)
+    );
+    assert!(!builder(&dir), "the image is there: no builder");
 }
