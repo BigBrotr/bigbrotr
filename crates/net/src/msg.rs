@@ -278,7 +278,7 @@ impl<'a> Reader<'a> {
     /// The bytes of the next value, not read: a string to its closing quote, an object or array to the bracket that
     /// closes it (with no recursion, so no depth reaches the stack), anything else to the next `,`, `]`, `}` or
     /// space. Whether the value is valid JSON is the reader's question: `admit` for an event.
-    fn value(&mut self) -> Result<&'a [u8], Malformed> {
+    pub(crate) fn value(&mut self) -> Result<&'a [u8], Malformed> {
         self.skip_space();
         let start = self.at;
         match self.raw.get(self.at) {

@@ -87,6 +87,13 @@ impl<S> Limit<S> {
         &self.io
     }
 
+    /// The limit of the messages that start from here on: a NIP-77 session reads its frames on the history socket
+    /// with a limit of its own (docs/spec/flow.md#path, step 2). The limit of tungstenite, set at the upgrade, must
+    /// not be below it.
+    pub(crate) fn set_max(&mut self, max: usize) {
+        self.frames.max = u64::try_from(max).unwrap_or(u64::MAX);
+    }
+
     /// What the mark that tungstenite gave last says; each mark gives one.
     pub(crate) fn mark(&mut self) -> Option<Mark> {
         self.frames.marks.pop_front()

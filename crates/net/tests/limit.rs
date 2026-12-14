@@ -636,7 +636,7 @@ mod limit {
             t_from: fixtures::SYNTHETIC_BASE,
             t_to: fixtures::SYNTHETIC_BASE + 1,
         };
-        run.actor.history(w, Class::Paged, SessionId(101));
+        run.actor.history(w, Class::Paged, SessionId(101), None);
         let mut conn = raw.accept().await;
         let Some(Message::Text(req)) = conn.next().await else {
             panic!("want the history REQ");

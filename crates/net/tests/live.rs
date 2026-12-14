@@ -534,7 +534,7 @@ mod live {
             t_from: to - 3_600,
             t_to: to,
         };
-        run.actor.history(w, Class::Paged, SessionId(101));
+        run.actor.history(w, Class::Paged, SessionId(101), None);
         let (tcp, _) = listener.accept().await.unwrap();
         let mut relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
         let open = run.open().await;
@@ -561,7 +561,7 @@ mod live {
             }
         }
 
-        run.actor.history(w, Class::Paged, SessionId(102));
+        run.actor.history(w, Class::Paged, SessionId(102), None);
         let (tcp, _) = listener.accept().await.unwrap();
         let mut relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
         assert!(read(&mut relay).await.starts_with(r#"["REQ","h2","#));

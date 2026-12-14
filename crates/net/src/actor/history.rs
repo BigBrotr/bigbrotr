@@ -2,7 +2,10 @@
 //! subscription at a time on it, the windows and body fetches in turn, at most one request in flight. A window is
 //! read by the paged REQ walk (`crate::walk`), with its spot checks; a body fetch asks ids, 500 per filter. Every
 //! request waits for room under the ceiling of its host (rule 6) and goes out only with the permit for its answer
-//! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit.
+//! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit. A window of a NIP-77 relay is
+//! reconciled instead (`sync`).
+
+mod sync;
 
 use std::time::Duration;
 
@@ -15,7 +18,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::{Ctx, GOODBYE_WAIT, Report, Running, SEND_WAIT, stop_signal};
+use super::{Ctx, GOODBYE_WAIT, LocalSet, Report, Running, SEND_WAIT, stop_signal};
 use crate::addr::Kind;
 use crate::dial::{self, Resolve, Socket};
 use crate::limit::Mark;
@@ -28,6 +31,8 @@ const IDLE: Duration = Duration::from_secs(600);
 const IDS_PER_FILTER: usize = 500;
 /// The page of a relay until a walk measures a lower cut (docs/spec/collect.md#class, start value).
 const PAGE_START: usize = 500;
+/// The frame limit of a relay until the probe measures it (#583): the strfry frame, the largest the spec allows.
+const FRAME_START: usize = 500_000;
 /// The p95 event size of a relay that has no measurement: a request reserves this many bytes per event it can get
 /// (docs/spec/flow.md#permits, item 3).
 const EVENT_BYTES_START: usize = 2_500;
@@ -37,6 +42,12 @@ pub(super) enum Work {
     Window {
         w: Window,
         session: SessionId,
+    },
+    /// A window of a NIP-77 relay.
+    Sync {
+        w: Window,
+        session: SessionId,
+        local: LocalSet,
     },
     Fetch {
         ids: Vec<EventId>,
@@ -62,6 +73,9 @@ pub(super) struct History<R> {
     subs: u64,
     /// The relay's page (docs/spec/collect.md#class): each walk starts with the cut that the walk before measured.
     page: usize,
+    /// The largest negentropy frame of the client, in bytes before hex (docs/spec/collect.md#class): halved, down to
+    /// `neg::FRAME_MIN`, by a close or a `NOTICE` right after one of our NIP-77 frames.
+    frame_limit: usize,
 }
 
 /// How one request ended.
@@ -92,6 +106,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             socket: None,
             subs: 0,
             page: PAGE_START,
+            frame_limit: FRAME_START,
         }
     }
 
@@ -112,6 +127,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             match work {
                 Some(Work::Window { w, session }) => self.walk(w, session).await,
+                Some(Work::Sync { w, session, local }) => self.sync(w, session, local).await,
                 Some(Work::Fetch { ids, session }) => self.fetch(&ids, session).await,
                 None => break,
             }
@@ -506,16 +522,21 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The history socket of the relay, on its own place of the per-address table. `None`: the dial failed or
-    /// `stop` came first.
+    /// `stop` came first. tungstenite takes the larger of the two message limits, so that a NIP-77 session can raise
+    /// the limit of `Limit` on the same socket; `Limit` reads with `message_max` until it does.
     async fn dial(&mut self) -> Option<Socket> {
         let s = &self.ctx.shared;
+        let most = s.limits.message_max.max(s.limits.neg_message_max);
         let dialled = tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => return None,
-            d = dial::dial(&self.ctx.url, &s.guard, s.resolver.as_ref(), &s.table, Kind::Other, s.limits.message_max) => d,
+            d = dial::dial(&self.ctx.url, &s.guard, s.resolver.as_ref(), &s.table, Kind::Other, most) => d,
         };
         match dialled {
-            Ok(open) => Some(open.socket),
+            Ok(mut open) => {
+                open.socket.ws.get_mut().set_max(s.limits.message_max);
+                Some(open.socket)
+            }
             Err(e) => {
                 tracing::debug!(relay = self.ctx.relay.0, reason = %e, "history dial failed");
                 None

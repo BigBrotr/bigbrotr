@@ -4,7 +4,8 @@
 //!
 //! v0.1: live, keepalive, recovery, the failure ladder and the 1% rule. v0.2: one `Report` type for everything the
 //! actor tells collect, the byte permit of each copy, `Limits`, and the history queue (`history`) with the paged REQ
-//! walk and its spot checks. The token bucket, renewal, the shared host pause, NIP-77 and AUTH come with later issues.
+//! walk and its spot checks, and the NIP-77 session. The token bucket, renewal, the shared host pause and AUTH come
+//! with later issues.
 
 mod history;
 
@@ -197,6 +198,13 @@ pub enum Report {
 /// Bounded: a full channel stops the reads of the actor.
 pub type Sink = mpsc::Sender<Report>;
 
+/// The local set of a NIP-77 session: the ids this installation saw on the relay in the window, with their
+/// `created_at` (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece
+/// of the window is found by its bounds; its bytes hold a history permit for the session's life
+/// (docs/spec/flow.md#permits, item 4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalSet(pub Vec<(u64, EventId)>);
+
 /// What the actors of one process share.
 pub struct Shared<R> {
     pub guard: Guard,
@@ -240,11 +248,21 @@ pub struct Handle {
 impl Handle {
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
-    /// (docs/spec/collect.md#req-walk, rule 5). The window is read by a paged REQ walk; at each spot check step the
-    /// actor sends `Report::Checkpoint` and waits for `check`. Until NIP-77 comes, every class is walked.
-    pub fn history(&self, w: Window, _class: Class, session: SessionId) {
+    /// (docs/spec/collect.md#req-walk, rule 5). Class `nip77`: a NIP-77 session against `local`, which reports
+    /// `Need` and `Have` per piece of the window (docs/spec/collect.md#nip77); no `local` is an empty set. Every
+    /// other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
+    /// `check`; `local` is not read.
+    pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
+        let work = match class {
+            Class::Nip77 => Work::Sync {
+                w,
+                session,
+                local: local.unwrap_or_default(),
+            },
+            Class::Paged | Class::Live => Work::Window { w, session },
+        };
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
-        let _ = self.work.send(Work::Window { w, session });
+        let _ = self.work.send(work);
     }
 
     /// The answer to the `Report::Checkpoint` of `session`: each id is asked once by id; the served ones come as
@@ -423,6 +441,8 @@ struct Running {
     pages: u64,
     received: u64,
     invalid: u64,
+    /// `neg`: the size of the relay's set for the window, summed over its pieces.
+    remote_ids: u64,
     rejected: BTreeMap<String, u32>,
     span: Span,
 }
@@ -1202,6 +1222,7 @@ impl<R> Ctx<R> {
             pages: 0,
             received: 0,
             invalid: 0,
+            remote_ids: 0,
             rejected: BTreeMap::new(),
             span,
         }
@@ -1253,9 +1274,9 @@ impl<R> Ctx<R> {
             // for no time, never backwards.
             ended_ms: at.max(s.started_ms),
             found: s.found,
-            // `missing`, `remote_ids` and `unserved` are NIP-77 counts: no session fills them yet.
+            // `missing` and `unserved` are counts of the body fetch of the wanted ids, which collect closes.
             missing: 0,
-            remote_ids: 0,
+            remote_ids: s.remote_ids,
             bytes: s.bytes,
             messages: s.messages,
             pages: s.pages,

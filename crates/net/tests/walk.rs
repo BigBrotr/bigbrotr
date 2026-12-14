@@ -679,7 +679,7 @@ async fn against_replay() {
     };
     // An id that no relay holds: each check asks it and gets nothing, so each check passes.
     let unknown = EventId([0xee; 32]);
-    run.actor.history(w, Class::Paged, SessionId(101));
+    run.actor.history(w, Class::Paged, SessionId(101), None);
     let (reports, checkpoints, end) = walk_to_end(&mut run, SessionId(101), &[unknown]).await;
 
     let mut copies: HashMap<EventId, (u64, usize)> = HashMap::new();
@@ -791,13 +791,13 @@ async fn one_request_in_flight() {
     };
     let fetched: Vec<EventId> = corpus[..3].iter().map(|e| e.id).collect();
     let unknown = EventId([0xee; 32]);
-    run.actor.history(w, Class::Paged, SessionId(101));
+    run.actor.history(w, Class::Paged, SessionId(101), None);
     let mut copies = Vec::new();
     let end = loop {
         match run.next().await {
             Report::Checkpoint { session, .. } => {
                 run.actor.fetch(fetched.clone(), SessionId(101));
-                run.actor.history(w, Class::Paged, SessionId(102));
+                run.actor.history(w, Class::Paged, SessionId(102), None);
                 run.actor.check(session, vec![unknown]);
             }
             Report::SessionEnd(e) if e.session == SessionId(101) => break e,
@@ -866,7 +866,7 @@ async fn silence_closes_interrupted() {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 10,
     };
-    run.actor.history(w, Class::Paged, SessionId(101));
+    run.actor.history(w, Class::Paged, SessionId(101), None);
     assert_eq!(run.open().await.session, SessionId(101));
     // While the request is out it holds the reservation of its answer: page × 2,500 B.
     for _ in 0..1_000 {
@@ -916,7 +916,7 @@ async fn credit_and_pause_stop_the_next_page() {
     };
 
     run.pool.credit().set(0);
-    run.actor.history(w, Class::Paged, SessionId(101));
+    run.actor.history(w, Class::Paged, SessionId(101), None);
     let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
     assert_eq!((end.status, end.window), (RowStatus::Budget, nothing));
 
@@ -929,7 +929,7 @@ async fn credit_and_pause_stop_the_next_page() {
             wait_s: 60,
         },
     );
-    run.actor.history(w, Class::Paged, SessionId(102));
+    run.actor.history(w, Class::Paged, SessionId(102), None);
     let (_, _, end) = walk_to_end(&mut run, SessionId(102), &[]).await;
     assert_eq!((end.status, end.window), (RowStatus::Refused, nothing));
     assert_eq!(net.counters(0).reqs.len(), 1, "only the live REQ went out");
@@ -947,7 +947,7 @@ async fn check_served_is_inconsistent() {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 10,
     };
-    run.actor.history(w, Class::Paged, SessionId(101));
+    run.actor.history(w, Class::Paged, SessionId(101), None);
     let held = corpus[3].id;
     let (reports, checkpoints, end) = walk_to_end(&mut run, SessionId(101), &[held]).await;
     assert_eq!(checkpoints, [w]);
