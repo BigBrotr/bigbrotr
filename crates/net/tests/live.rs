@@ -521,8 +521,9 @@ mod live {
     }
 
     /// The history socket has the same send limit. A relay that stops reading during a history request: the `CLOSE`
-    /// after its `EOSE` waits at most 10 s, then the session ends, the socket drops with no close frame, and the next
-    /// request dials again. Without the limit the history queue waits on that `CLOSE` forever and asks nothing more.
+    /// at the end of the walk waits at most 10 s, then the session ends, the socket drops with no close frame, and the
+    /// next request dials again. Without the limit the history queue waits on that `CLOSE` forever and asks nothing
+    /// more.
     #[tokio::test(start_paused = true)]
     async fn history_close_to_relay_that_stops_reading() {
         let (listener, mut run, mut live) = deaf_relay(None).await;
@@ -541,6 +542,11 @@ mod live {
         assert!(read(&mut relay).await.starts_with(r#"["REQ","h1","#));
         fill_kernel(&mut relay).await;
         write(&mut relay, r#"["EOSE","h1"]"#).await;
+        // An empty page ends the walk at its spot check; with nothing to test the check passes, then the `CLOSE`.
+        let Report::Checkpoint { session, .. } = run.next().await else {
+            panic!("want the checkpoint of the empty page");
+        };
+        run.actor.check(session, Vec::new());
         let asked = Instant::now();
         let end = run.end().await;
         assert_eq!(Instant::now() - asked, SEND_WAIT);
