@@ -24,16 +24,17 @@ RED     = a reporter issue: its title ends in " failed" and hosted CI or a trust
 OWNER   = ready, with the label needs-owner: only the owner does it, and it goes first.
           "[waiting N h]": the hours since it became ready (its last dependency closed, else its creation).
 READY   = dependencies closed, lanes free, locks free, and a place up to the stage after the start stage (DECISIONS.md,
-          "Plan ahead, start one stage at a time"). The place: the earliest stage of the issue and of the open issues
+          "Plan ahead, start the earliest stage first and fill the free workers from the next one"; a "Hardening"
+          issue: a place up to the start stage). The place: the earliest stage of the issue and of the open issues
           that wait for it, through any chain. The start stage: the earliest place of an issue that can move: no wait
           label (needs-time, needs-owner) and READY, held, FLIGHT, blocked by a question of the plan (the label blocked
           with no open dependency, a closed replacement, a "#N?"), or waiting for an issue that can move; a Close issue moves only through what
           it waits for. A worker can start every READY line at the same time. Order: the label correctness first, then
           the earlier place, then the label critical, then "blocks N" (open issues that wait for it), then number. A
           correctness issue with no milestone is in the wave.
-held    = "<- stage M": a place two or more stages after the start stage M; in no lane queue. RED, correctness and
-          "Run:" issues are never held so. Else: dependencies closed, but a lane is full (its cap) or a lock is taken:
-          by FLIGHT issues, by open PRs whose diff touches its paths ("Paths" of the tables "Lanes" and "Locks" of ROADMAP.md; checked with two lanes or
+held    = "<- stage M": a place two or more stages after the start stage M, or a "Hardening" issue with a place after
+          M: the fill never takes it; in no lane queue. RED, correctness and "Run:" issues are never held so. Else:
+          dependencies closed, but a lane is full (its cap) or a lock is taken: by FLIGHT issues, by open PRs whose diff touches its paths ("Paths" of the tables "Lanes" and "Locks" of ROADMAP.md; checked with two lanes or
           more; a file is in the lane with the longest path that holds it, and in every lock that holds it; the PR of a
           FLIGHT issue counts once), or by READY issues before it ("queue"). The diff of a PR whose body says
           "Refs #<a Close issue>" (a sweeper or close-pass PR) holds nothing: the train settles an overlap. The diff of
@@ -41,8 +42,11 @@ held    = "<- stage M": a place two or more stages after the start stage M; in n
 FLIGHT  = assigned, or an open PR closes it or says "Refs #N" (a Hardening issue takes several PRs; a Close issue
           is never FLIGHT by Refs): a worker is on it. "stale" = assigned for STALE_HOURS with no PR.
 blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or has the label blocked or needs-time
-          (needs-owner alone is OWNER). Only the current milestone's are listed; one line counts those of later
-          milestones (--all lists them).
+          (needs-owner alone is OWNER). "end of stage: #N": a "Hardening" issue is work for the end of its stage; it
+          waits for each other open issue of its lanes (its Lane line and the word after ": " of its title) whose
+          milestone or place is its milestone, not another "Hardening" issue or an issue that waits for it; it moves
+          only through them. Only the current milestone's are listed; one line counts those of later milestones (--all
+          lists them).
 LOOSE   = open with no milestone: no session sees it; give it a milestone.
 dry     = the lanes of ROADMAP.md with no open issue in the wave and no issue, open or closed, in the next row
           to plan: the first row after the current one with no open "Close" issue. One issue of that row with the
@@ -57,8 +61,9 @@ Lock "process" (ROADMAP.md): the process files that the run changes (tools/next,
 signs, .github/ISSUE_TEMPLATE); read like every lock from the table "Locks".
 Then the action lines, in the order of work of docs/LOOP.md:
 start   = RED and READY issues a worker starts now: up to the workers of tools/profile minus the FLIGHT issues
-          (more while READY issues wait). RED always starts. "model=" on a light issue (no lane, only the locks
-          docs or plan), and on an issue with the label critical when the critical model of tools/profile is not the
+          (more while READY issues wait). A FLIGHT study of the next stage with no open PR is a planner run that holds
+          its worker: it counts in flight; any other study does not. RED always starts. "model=" on a light issue (no
+          lane, only the locks docs or plan), and on an issue with the label critical when the critical model of tools/profile is not the
           workers' model. "branch=N-slug": the branch is on origin (git ls-remote): an earlier implementer ended with
           no PR, and the next one continues that branch.
 publish = issue files in plan/wave/ of this checkout (dev) that tools/publish-issues would publish: no open issue has
@@ -74,8 +79,9 @@ replan  = (1) of the issues with a place up to the stage after the start stage a
           blocks the most others has the label blocked and no open dependency, or has been startable for over
           STARTABLE_DAYS and nobody works on it; each other one blocked by the label blocked alone ("#N <- label
           blocked, no PR"). A line of the next stage needs a worker slot left after the start line and the studies of
-          the next stage, one each (the owner on #1249, 2026-12-14); a later place has none. And an open
-          issue whose replacing issues are all closed ("Replaces:" above). None while a PR "Plan restructure" is open. (2) Always: an open
+          the next stage, one each (the owner on #1249, 2026-12-14), and says "claim": the coordinator assigns the
+          issue (FLIGHT: it holds the worker) and removes the assignee when the planner run ends; a later place has
+          none. And an open issue whose replacing issues are all closed ("Replaces:" above). None while a PR "Plan restructure" is open. (2) Always: an open
           trusted PR whose body has a "Spec conflict: <anchor>: <reason>" line (AGENTS.md) and no "Spec answer:"
           comment: the planner answers with an erratum or a DECISIONS.md row.
 close   = the first milestone, in stage order, whose only open issue is its "Close" issue and whose close pass is not
@@ -234,6 +240,8 @@ labels = lambda i: {l["name"] for l in i.get("labels") or []}
 login = lambda i: (i.get("author") or {}).get("login", "")
 study = lambda i: (i.get("title") or "").startswith("Study:")
 lanes_of = lambda i: [] if study(i) else field(i.get("body"), "lane")  # a study holds no lane: the planner runs it
+hardening = lambda i: (i.get("title") or "").startswith("Hardening")
+crew = lambda i: re.findall(r"^Hardening \S+: *(\S+)$", (i.get("title") or "").strip())  # "Hardening v0.2: core" -> ["core"]
 keys = lambda i: ["lane " + l for l in lanes_of(i)] + ["lock " + k for k in field(i.get("body"), "locks")]
 
 def is_red(i, trusted):
@@ -318,35 +326,53 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         waited = int((now - stamp(i["startable"])).total_seconds() // 3600) if kind == "OWNER" and now and i.get("startable") else 0
         tail = ("  <- " + note[kind] if kind in note else "  [blocks %d]" % shown * (shown > 0) + "  [critical]" * ("critical" in labels(i))
                 + "  [correctness]" * ("correctness" in labels(i)) + "  [waiting %d h]" % waited * (waited > 0))
+        i["pr"] = pr_of.get(n)
         rows.append([kind, i, tail, -shown, b])
-    # The order of starts (DECISIONS.md, "Plan ahead, start one stage at a time"). The place of an issue: the earliest
+    # The order of starts (DECISIONS.md, "Plan ahead, start the earliest stage first ..."). The place of an issue: the earliest
     # stage of it and of the open issues that wait for it, through any chain. It can move with no wait label when it is
     # READY, held or FLIGHT, or blocked by a question of the plan (the label blocked with no open dependency, a closed
     # replacement, a "#N?"). A Close issue moves only through what it waits for: alone, it waits for the owner. The start
     # stage: the earliest place of an issue that can move. An issue that waits for one that moves needs no term: the
-    # place of a dependency is never later than the place of the issue that waits for it.
+    # place of a dependency is never later than the place of the issue that waits for it. A Hardening issue waits at the
+    # end of its stage for issues that can have a later place than its own: it moves through them, one term.
     home = {i["number"]: (stage(i["milestone"].get("title")), i["milestone"].get("title")) for i in issues
             if i.get("milestone") and "later" not in labels(i)}
-    def place(n):
+    def above(n):  # n and every open issue that waits for it, through any chain
         seen, todo = {n}, [n]
         while todo:  # the seen set ends a Depends on cycle
             for w in waiters.get(todo.pop(), ()):
                 if w not in seen:
                     seen.add(w); todo.append(w)
-        return min((home[m] for m in seen if m in home), default=None)
+        return seen
     for r in rows:
-        r[1]["place"] = place(r[1]["number"])
-    moves = lambda r: not labels(r[1]) & set(WAITS) and not (r[1].get("title") or "").startswith("Close ") and (
+        r[1]["place"] = min((home[m] for m in above(r[1]["number"]) if m in home), default=None)
+    # A Hardening issue is work for the end of its stage ((3)): it waits for each other open issue of its lanes whose
+    # milestone or place is its stage; not for another Hardening issue or one that waits for it, as no such wait can end.
+    for row in rows:
+        i = row[1]
+        if not hardening(i) or row[0] not in ("READY", "held", "blocked") or not i.get("milestone"):
+            continue
+        its, up, mine = stage(i["milestone"].get("title")), above(i["number"]), set(lanes_of(i) + crew(i))
+        of = lambda o: stage(o["milestone"].get("title")) if o.get("milestone") else None
+        end = sorted(o["number"] for _, o, *_ in rows if set(lanes_of(o)) & mine and not hardening(o) and o["number"] not in up
+                     and o["number"] not in i["open"] and its in (of(o), (o["place"] or [None])[0]))
+        if end:
+            i["end"] = end
+            then = row[2][len("  <- "):] + ", " if row[0] == "blocked" else ""
+            row[0], row[2], row[3] = "blocked", "  <- %send of stage: %s" % (then, " ".join("#%d" % n for n in end)), 0
+    by = {r[1]["number"]: r for r in rows}
+    alone = lambda r: not labels(r[1]) & set(WAITS) and not (r[1].get("title") or "").startswith("Close ") and (
         r[0] != "blocked" or "blocked" in labels(r[1]) and not r[1]["open"] or r[1].get("replaced") or any(d not in known for d in needs(r[1])))
+    moves = lambda r: alone(r) or not labels(r[1]) & set(WAITS) and any(alone(by[n]) for n in r[1].get("end", ()))
     start = min((r[1]["place"] for r in rows if moves(r) and r[1]["place"]), default=None)
     after = min((s for s in [(stage(t), t) for t in stages] + list(home.values()) if start and s[0] > start[0]), default=None)
     for kind, i, *_ in rows:
         i["early"] = not (start and i["place"] and i["place"][0] > start[0])
         i["next"] = bool(after and i["place"] and i["place"][0] == after[0])
         i["measured"] = False
-    for row in rows:  # two or more stages after the start stage: held, in no lane queue
+    for row in rows:  # two or more stages after the start stage, or a Hardening issue after it: held, in no lane queue
         kind, i = row[0], row[1]
-        far = start and i["place"] and i["place"][0] > (after or start)[0]
+        far = start and i["place"] and i["place"][0] > (start if hardening(i) else after or start)[0]
         if kind in ("READY", "held") and far and not fixing(i) and not (i.get("title") or "").startswith("Run:"):
             row[0], row[2] = "held", "  <- stage " + start[1]
             i["measured"] = study(i) and kind == "READY" and bool(measured and measured(i["number"]))
@@ -507,7 +533,8 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
     number -> a pushed branch "N-slug" (an earlier implementer ended with no PR: the next one continues it);
     publish: the unpublished files of plan/wave (unpublished()); report: the close pass of close is done, no report yet."""
     out, model = [], prof["models"]
-    flight = sum(r[0] == "FLIGHT" and not study(r[1]) for r in rows)  # a study takes no worker slot: the planner runs it
+    # a study takes no worker slot (the planner runs it), but a claimed one of the next stage with no PR holds its worker (5)
+    flight = sum(r[0] == "FLIGHT" and (not study(r[1]) or r[1].get("next") and not r[1].get("pr")) for r in rows)
     studies = [r for r in rows if r[0] == "READY" and study(r[1]) or r[1].get("measured")]  # a result: in flight, any stage
     ready = [r for r in rows if r[0] in ("RED", "READY") and r not in studies and (not first or r[0] == "RED" or "correctness" in labels(r[1]))]
     lane = lambda i: ",".join(lanes_of(i)) or "-"
@@ -537,15 +564,16 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
         since = top and top[1].get("startable")
         lines = []  # (row, line)
         if top and "blocked" in labels(top[1]) and not top[1].get("open"):
-            lines.append((top, "  replan  bottleneck #%d  <- it blocks %d and has the label blocked model=%s" % (top[1]["number"], top[4], model["deep"])))
+            lines.append((top, "  replan  bottleneck #%d  <- it blocks %d and has the label blocked" % (top[1]["number"], top[4])))
         elif top and top[0] in ("READY", "held") and since and (now - stamp(since)).days > STARTABLE_DAYS:
-            lines.append((top, "  replan  bottleneck #%d  <- it blocks %d, startable for %d d, nobody on it model=%s" % (
-                top[1]["number"], top[4], (now - stamp(since)).days, model["deep"])))
+            lines.append((top, "  replan  bottleneck #%d  <- it blocks %d, startable for %d d, nobody on it" % (
+                top[1]["number"], top[4], (now - stamp(since)).days)))
         named = top[1]["number"] if top and "blocked" in labels(top[1]) and not top[1].get("open") else None
-        lines += [(r, "  replan  #%d  <- label blocked, no PR model=%s" % (r[1]["number"], model["deep"])) for r in mine  # a question of the plan
+        lines += [(r, "  replan  #%d  <- label blocked, no PR" % r[1]["number"]) for r in mine  # a question of the plan
                   if r[0] == "blocked" and "blocked" in labels(r[1]) and not r[1].get("open") and not r[1].get("replaced") and r[1]["number"] != named]
         late = [r for r, _ in lines if not r[1].get("early", True)][spare:]  # the next stage beyond the free slots: no line
-        out += [l for r, l in lines if not any(r is x for x in late)]
+        # a line of the next stage takes a free worker: the coordinator claims the issue until the planner run ends (5)
+        out += [l + ", claim" * (not r[1].get("early", True)) + " model=" + model["deep"] for r, l in lines if not any(r is x for x in late)]
     said = lambda prefix: any((c.get("body") or "").startswith(prefix) for c in comments)
     if close:
         rest = [r for r in rows if r[1]["number"] != close["number"] and (r[1].get("milestone") or {}).get("title") == milestone]
@@ -763,24 +791,91 @@ def self_test():
     ask = lambda m, extra=(): [one(300, "in flight", "v0.1", "Lane: a", assignees=[{"login": "a"}]), one(340, "question", m, "Lane: b", ["blocked"])] + list(extra)
     replans = lambda wave, k: [l for l in act(plan(wave, set(), "v0.1", [], now, stages=stages), prof={"workers": k, "workers_raised": k})
                                if l.startswith("replan")]
-    assert replans(ask("v0.2"), 2) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"], "v0.2, one worker slot left"
+    assert replans(ask("v0.2"), 2) == ["replan  #340  <- label blocked, no PR, claim model=opus/xhigh"], "v0.2, one worker slot left"
     assert replans(ask("v0.2"), 1) == [], "v0.2, no worker slot left"
     assert replans(ask("v0.3"), 9) == [], "v0.3: two stages after the start stage"
     assert replans(ask("v0.1"), 1) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"], "the start stage needs no free worker"
-    assert replans(ask("v0.2", [one(308, "ci/x failed", None, author=BOT)]), 2) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"], \
+    assert replans(ask("v0.2", [one(308, "ci/x failed", None, author=BOT)]), 2) == ["replan  #340  <- label blocked, no PR, claim model=opus/xhigh"], \
         "a RED start takes no worker slot"
     assert replans(ask("v0.2", [one(341, "Study: next", "v0.2")]), 2) == [], "the study of the next stage took the slot"
-    assert replans(ask("v0.2", [one(341, "Study: next", "v0.2")]), 3) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"]
+    assert replans(ask("v0.2", [one(341, "Study: next", "v0.2")]), 3) == ["replan  #340  <- label blocked, no PR, claim model=opus/xhigh"]
     pair = ask("v0.2", [one(342, "waits", "v0.2", "Lane: c\nDepends on: #340"), one(343, "question too", "v0.2", "Lane: d", ["blocked"])])
-    assert replans(pair, 2) == ["replan  bottleneck #340  <- it blocks 1 and has the label blocked model=opus/xhigh"], "one slot: the bottleneck first"
-    assert replans(pair, 3) == ["replan  bottleneck #340  <- it blocks 1 and has the label blocked model=opus/xhigh",
-                                "replan  #343  <- label blocked, no PR model=opus/xhigh"], "two slots: both"
+    assert replans(pair, 2) == ["replan  bottleneck #340  <- it blocks 1 and has the label blocked, claim model=opus/xhigh"], "one slot: the bottleneck first"
+    assert replans(pair, 3) == ["replan  bottleneck #340  <- it blocks 1 and has the label blocked, claim model=opus/xhigh",
+                                "replan  #343  <- label blocked, no PR, claim model=opus/xhigh"], "two slots: both"
     raced = plan(ask("v0.2"), set(), "v0.1", [], now, stages=stages)  # race: the label changes after plan() read it
     assert raced[1][1]["number"] == 340 and raced[1][0] == "blocked", raced
     raced[1][1]["labels"] = []
     assert not [l for l in act(raced, prof={"workers": 2, "workers_raised": 2}) if l.startswith("replan")], "blocked removed: no line"
     raced[1][1]["labels"] = [{"name": "blocked"}, {"name": "needs-time"}]
     assert not [l for l in act(raced, prof={"workers": 2, "workers_raised": 2}) if l.startswith("replan")], "a wait label added: no line"
+    claimed = ask("v0.2")
+    claimed[1]["assignees"] = [{"login": "o"}]
+    assert replans(claimed, 9) == [] and act(plan(claimed, set(), "v0.1", [], now, stages=stages))[0].endswith("2 in flight"), \
+        "the coordinator claimed #340 for the planner run: FLIGHT, it holds its worker, no second line"
+    # The shapes of "gh issue list --json number,title,body,labels,milestone,assignees,updatedAt,createdAt,author" and of
+    # "gh pr list --json number,title,body,comments,closingIssuesReferences,author,isCrossRepository", as gh prints them.
+    who = lambda l: {"id": "MDQ6VXNlcjE=", "is_bot": False, "login": l, "name": l}
+    def real(n, title, m, body="", lab=(), on=(), **more):
+        return dict({"number": n, "title": title, "body": body, "author": who("o"), "createdAt": "2026-12-10T16:49:13Z",
+                     "updatedAt": "2026-12-14T06:00:00Z", "assignees": [{"id": "U_%s" % l, "login": l, "name": l} for l in on],
+                     "labels": [{"id": "LA_%s" % x, "name": x, "description": "", "color": "5319E7"} for x in lab],
+                     "milestone": {"number": stage(m)[1], "title": m, "description": "", "dueOn": None} if m else None}, **more)
+    def pull(n, closes):
+        return {"number": n, "title": "x", "body": "Closes #%d" % closes, "comments": [], "author": who("o"), "isCrossRepository": False,
+                "closingIssuesReferences": [{"id": "I_%d" % closes, "number": closes, "url": "https://github.com/o/r/issues/%d" % closes,
+                                             "repository": {"id": "R_1", "name": "r", "owner": {"id": "O_1", "login": "o"}}}]}
+    look = lambda wave, closed=(), prs=(): {r[1]["number"]: (r[0], r[2].strip()) for r in plan(
+        wave, set(closed), "v0.1", list(prs), now, trusted={"o"}, stages=stages)}
+    begin = lambda wave, k=9, closed=(), prs=(): act(plan(wave, set(closed), "v0.1", list(prs), now, trusted={"o"}, stages=stages),
+                                                     prof={"workers": k, "workers_raised": k})[0]
+    print("--- hardening at the end: a Hardening issue waits for every other open issue of its lane in its stage")
+    hard, work = real(500, "Hardening v0.1: a", "v0.1", "Lane: a"), real(501, "lane a, v0.1", "v0.1", "Lane: a")
+    late = [real(502, "lane a, v0.2, needed in v0.1", "v0.2", "Lane: a"), real(503, "needs #502", "v0.1", "Lane: c\nDepends on: #502")]
+    assert look([hard, work]) == {500: ("blocked", "<- end of stage: #501"), 501: ("READY", "")}, look([hard, work])
+    assert look([hard] + late)[500] == ("blocked", "<- end of stage: #502"), "#502 has the place v0.1"
+    assert look([hard, work] + late)[500] == ("blocked", "<- end of stage: #501 #502")
+    assert look([hard, late[1]], closed={501, 502})[500] == ("READY", "") and begin([hard, late[1]], closed={501, 502}).startswith(
+        "start   #500 (a), #503 (c)"), "both closed: it starts"
+    assert look([dict(hard, body="Lane: a\nDepends on: #501"), work])[500] == ("blocked", "<- #501"), "on its Depends on line: once"
+    stray = [real(504, "lane a, waits for the Hardening", "v0.1", "Lane: a\nDepends on: #500"), real(505, "no lane", "v0.1"),
+             real(506, "lane a, v0.2", "v0.2", "Lane: a"), real(507, "Hardening v0.1: a, again", "v0.1", "Lane: a"),
+             real(508, "Close v0.1", "v0.1", "Depends on: #500"), real(509, "Study: lane a", "v0.1", "Lane: a"),
+             real(510, "lane a, later", "v0.1", "Lane: a", ["later"])]
+    assert look([hard] + stray)[500] == ("READY", "[blocks 2]"), "what waits for it, no lane, another stage, Hardening, a study, later: none"
+    assert look([dict(hard, body=""), work])[500] == ("blocked", "<- end of stage: #501"), "no Lane line: the lane of its title"
+    assert look([dict(hard, body="Lane: b"), work])[500] == ("blocked", "<- end of stage: #501"), "the lane of its title counts too"
+    assert look([dict(hard, title="Hardening v0.1: a b", body="Lane: b"), work])[500] == ("READY", ""), "no lane word in the title, no Lane line of a"
+    assert look([real(511, "Hardening v0.1: a", "v0.1", on=["o"]), work])[511] == ("FLIGHT", "<- assigned"), "in flight finishes"
+    assert look([hard, work], closed={501})[500][0] == "blocked", "race: #501 closed after the open list was read: it still waits"
+    assert look([hard, dict(work, labels=hard["labels"] + [{"name": "blocked"}])])[500] == ("blocked", "<- end of stage: #501")
+    print("--- hardening at the end: #N waits for time; a Hardening issue of the next stage is never taken by the fill")
+    second, fill = real(520, "Hardening v0.2: b", "v0.2", "Lane: b"), real(521, "lane d, v0.2", "v0.2", "Lane: d")
+    wave = [hard, work, second, fill]
+    assert look(wave)[520] == ("held", "<- stage v0.1") and begin(wave) == "start   #501 (a), #521 (d)  <- workers 9, 0 in flight", \
+        "start stage v0.1: the fill takes #521 of v0.2, never its Hardening issue #520\n%s" % begin(wave)
+    timed = [hard, dict(work, labels=[{"name": "needs-time"}]), second, fill]
+    assert look(timed)[500] == ("blocked", "<- end of stage: #501") and look(timed)[520] == ("READY", "") and \
+        begin(timed) == "start   #520 (b), #521 (d)  <- workers 9, 0 in flight", "#501 waits for time: the start stage is v0.2\n%s" % begin(timed)
+    assert look([hard, work, dict(second, title="Hardening v0.3: b", milestone=dict(second["milestone"], title="v0.3"))])[520] == \
+        ("held", "<- stage v0.1"), "two stages after: held, as every issue"
+    early = [real(530, "Hardening v0.2: e", "v0.2", "Lane: e"), real(531, "needs the Hardening", "v0.1", "Lane: f\nDepends on: #530"),
+             real(532, "lane e, v0.2", "v0.2", "Lane: e"), real(533, "far", "v0.3", "Lane: g")]
+    assert look(early)[530] == ("blocked", "<- end of stage: #532") and look(early)[533] == ("held", "<- stage v0.1"), \
+        "#530 has the place v0.1 and moves through #532: the start stage is v0.1, so v0.3 is held\n%s" % look(early)
+    print("--- next-stage planner run: a claimed study of the next stage with no PR holds its worker")
+    crowd = [real(540, "here", "v0.1", "Lane: a"), real(541, "busy", "v0.1", "Lane: b", on=["o"])]
+    probe = real(542, "Study: next", "v0.2", on=["o"])
+    assert begin(crowd, 3) == "start   #540 (a)  <- workers 3, 1 in flight"
+    assert begin(crowd + [probe], 3) == "start   #540 (a)  <- workers 3, 2 in flight", "one more in flight"
+    assert begin(crowd + [probe], 2) == "start   nothing  <- workers 2, 2 in flight", "it took the worker of #540"
+    for case, why in ((dict(probe, assignees=[]), "not claimed"), (dict(probe, assignees=[], labels=[{"name": "needs-time"}]), "queued"),
+                      (dict(probe, milestone=dict(probe["milestone"], title="v0.1")), "place v0.1"),
+                      (dict(probe, milestone=dict(probe["milestone"], title="v0.3")), "place v0.3"),
+                      (dict(probe, title="Study: next with a later user", body=""), "control: v0.2")):
+        want = "2 in flight" if why.startswith("control") else "1 in flight"
+        assert begin(crowd + [case], 3).endswith(want), (why, begin(crowd + [case], 3))
+    assert begin(crowd + [probe], 3, prs=[pull(600, 542)]).endswith("1 in flight"), "its PR is open: the planner run ended"
     print("--- one stage, hostile: a Depends on cycle, a title that holds a tools/next line; race: a dependency not read yet")
     cycle = [one(330, "a", "v0.1", "Depends on: #331"), one(331, "b", "v0.1", "Depends on: #330"), one(304, "far", "v0.3", "Lane: e")]
     assert see(cycle) == {330: ("blocked", "<- #331"), 331: ("blocked", "<- #330"), 304: ("READY", "")}, "the cycle ends; it cannot move"

@@ -28,8 +28,7 @@ open PR never holds back a start.
 6. `start`: READY issues of the start stage, then of the next one, in the
    printed order (`critical`, `blocks N`), up to the workers; a wait is a
    label, `needs-owner` or `needs-time`.
-7. `study`, `replan` (also each `blocked` issue with no PR and no open dependency), the `close` pass
-   (beside later work).
+7. `study`, `replan`, the `close` pass (beside later work).
 8. `plan` for a dry lane; then a due `sweep` or `soak`.
 
 ## A turn
@@ -47,7 +46,7 @@ A `model=` on a line is the model and effort to pass to that agent
 | `start` | For each issue: `gh issue edit N --add-assignee @me`, then an `implementer` with the number |
 | `study #N` | Claim it, start the `planner`. A queued measurement: `gh issue edit N --add-label needs-time --remove-assignee @me`; its result removes the label. One that `tools/longrun` cannot queue: the study says so, and a PR changes `tools/longrun` (lock `process`) |
 | `publish plan/wave` | `tools/publish-issues plan/wave`; refused at the cap `open_issues`: again later |
-| `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR |
+| `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR. With `claim`: claim N; remove the assignee when the planner run ends |
 | `replan PR #P #N <- Spec conflict: ...` | Start the `planner` with the line: a plan PR with the erratum or the `DECISIONS.md` row if the reason holds, and a `Spec answer:` comment on P |
 | `close M #N` | Start each agent the line names, in parallel, on issue N: `dogfood` = `reviewer` mode `milestone` (post its report on N); `simplify T` = `sweeper` targets T, word `Simplify:`; `tests` = `sweeper` target `tests`, word `Tests:`; `ci` = as the `ci #N` row; `report` = `sweeper` target `report`, word `Close report:` |
 | `record M #N <- names` | For each name, a fresh `reviewer` in mode `record` with that mechanism and issue N, never one that built it; post each report on N as it is |
