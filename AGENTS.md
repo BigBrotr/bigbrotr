@@ -29,8 +29,8 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 ## Hard rules
 
-- Nothing without a wave issue. New work enters only for a red `dev`, a security or correctness defect (label `correctness`), or a failing exit criterion; else a finding line on the "Hardening" or "Close" issue, or a one-sentence `later` issue.
-- Never edit an issue after work starts; a leftover is a new issue, same milestone and lane.
+- Nothing without a wave issue. New work enters only for a red `dev`, a security or correctness defect (label `correctness`), a failing exit criterion, or a change that an issue waits for (the leftover rule below); else a finding line on the "Hardening" or "Close" issue, or a one-sentence `later` issue.
+- Never edit an issue after work starts; a leftover is a new issue, same milestone and lane; a change of another lane that it waits for is a one-box issue of that lane, same milestone, on its `Depends on:` line (`.claude/agents/implementer.md`, step 4).
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the PR.
 - Never merge, tag or write a status by hand, push with `--no-verify`, or push to `main`.
 - A file outside every lane changes only under its lock. A core file (`PROTECTED` in `tools/profile`) is the owner's: a defect in it is a `needs-owner` issue.
