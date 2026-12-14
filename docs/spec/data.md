@@ -306,7 +306,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 |---|---|---|
 | `open` | In progress (the row written at open) | not yet |
 | `ok` | `req`: the last page was empty. `neg`: `missing = 0`. `live`: closed cleanly | all of it |
-| `interrupted` | Socket dropped, crash, generic `CLOSED`, announced ids never served | up to the point reached |
+| `interrupted` | Socket dropped, crash, generic `CLOSED`, announced ids never served; a live recovery, also at its `EOSE` ([collect.md#live](collect.md#live)) | up to the point reached; a live recovery: no |
 | `saturated` | More events in one second than the page limit, even split by kind | all except that second |
 | `refused_auth` | `CLOSED` with `auth-required` or `restricted` | no |
 | `refused_size` | NIP-77 refused for too many results even at the smallest window | no |
@@ -954,7 +954,7 @@ CREATE TABLE relay_state_log (           -- every change of state, health or rou
 CREATE TABLE cursor (
   relay  integer REFERENCES relay(id),
   stream text CHECK (stream IN ('live', 'history')),  -- one history subscription per relay (collect.md#req-walk)
-  pos    bigint,                         -- created_at reached (history) or receive time (live)
+  pos    bigint,                         -- created_at reached (history); live: start of the oldest gap no recovery answered, NULL = none (collect.md#live)
   pinned bigint,                         -- oldest receive time not yet acknowledged of a cold partition
   PRIMARY KEY (relay, stream)
 );
@@ -1182,7 +1182,7 @@ BEGIN;
 INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms)
   VALUES (918204, 'collect', '2026-12-09 10:14:22.000+00', 20796, 41877, 352);
 UPDATE cursor SET pos = 1796812800 WHERE relay = 412 AND stream = 'history';
-UPDATE cursor SET pos = 1796805310, pinned = NULL WHERE relay = 977 AND stream = 'live';
+UPDATE cursor SET pinned = NULL WHERE relay = 977 AND stream = 'live';
 DELETE FROM wanted WHERE (id, relay) IN (('\x9c1e…', 412), ('\x9c1e…', 1033));
 COMMIT;
 ```
@@ -1203,7 +1203,8 @@ Every 2 s the writer closes an epoch and writes it in a fixed order: `relays` an
 | No sighting before its body | `events` is the first step; NIP-77 ids without a body wait in `wanted` | `sightings_without_event` = 0 |
 | Every event has at least one sighting when provenance is `all` | Body and first sighting are in the same epoch | `events_without_sighting`, outside `off` periods and removed months. A crash between the two steps can leave a few; the statistics job reads `events` by `ins`, so counts stay exact ([statistics.md#no-sighting](statistics.md#no-sighting)) |
 | No session beyond the data | `sessions` after `sightings`; a final row waits for the cold rows of its relay ([flow.md#cold-wait](flow.md#cold-wait)) | `doctor`: sessions beyond data = 0 |
-| Progress is never newer than the data | cursors and W move only in the last transaction; a history cursor move waits with its final row | `doctor`: cursors beyond acknowledged = 0 |
+| Progress is never newer than the data | cursors and W move only in the last transaction; a cursor move waits with its final row | `doctor`: cursors beyond acknowledged = 0 |
+| The moves of one cursor are written in the order they were reported (from v0.2) | the final rows that move one cursor keep their report order from the actor to the commit ([flow.md#move-order](flow.md#move-order)) | `admit::final_rows_keep_order`, `chain::held_moves_keep_order`, `chain::moves_never_go_back` |
 | A relay or host has its copy before its first row | the copy is inserted synchronously before the first insert that cites it | `doctor`; `reconcile` copies missing rows both ways |
 | A relay or session id is never reused | PostgreSQL sequences; after a restore `reconcile` moves them above the maximum in ClickHouse | restore test with the two stores at different times |
 | `events.ins` is the first insert day of the id | the writer copies the stored `ins` from the dedupe map or the body store ([#events](#events)) | statistics validation against the record |

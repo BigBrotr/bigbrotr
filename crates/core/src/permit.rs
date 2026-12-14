@@ -206,6 +206,20 @@ impl Permit {
         self.bytes = total;
         true
     }
+
+    /// Moves `bytes` of this permit into a new permit of the same pool; the pool counts no byte more or less, so the
+    /// move never fails for want of room or credit. A history request holds its worst case, and each message of the
+    /// answer moves its received size out of it, so a spot check answer is read at credit 0 from that reservation
+    /// (docs/spec/flow.md#permits, item 3). `None` leaves the permit as it was: `bytes` is more than it holds, and
+    /// only a top-up (`try_grow`) can cover the rest.
+    pub fn split(&mut self, bytes: u64) -> Option<Permit> {
+        self.bytes = self.bytes.checked_sub(bytes)?;
+        Some(Permit {
+            pool: self.pool.clone(),
+            kind: self.kind,
+            bytes,
+        })
+    }
 }
 
 impl Drop for Permit {

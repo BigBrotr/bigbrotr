@@ -927,6 +927,11 @@ impl Relay {
                 if let Some(Hostile::Huge { bytes }) = mode {
                     c.send_text(&wire::event_msg(&sub, &hostile::huge(bytes, &sub)));
                 }
+                if let Some(Hostile::OversizedTwoForms { kind, created_at }) = mode {
+                    let e = hostile::oversized(kind, created_at);
+                    c.send_text(&wire::event_msg(&sub, &e));
+                    c.send_text(&hostile::escaped_msg(&sub, &e));
+                }
                 let first = self
                     .stored
                     .iter()
