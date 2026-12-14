@@ -19,7 +19,11 @@ fuzz_target!(|data: &[u8]| {
             sub.len()
         }
         RelayMsg::Eose { sub } => sub.len(),
-        RelayMsg::Closed { sub, message } => sub.len() + message.len(),
+        RelayMsg::Closed {
+            sub,
+            message,
+            params,
+        } => sub.len() + message.len() + params.as_ref().map_or(0, String::len),
         RelayMsg::Notice { message } => message.len(),
         RelayMsg::Other => 0,
     };

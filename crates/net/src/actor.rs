@@ -4,7 +4,8 @@
 //!
 //! v0.1: live, keepalive, recovery, the failure ladder and the 1% rule. v0.2: one `Report` type for everything the
 //! actor tells collect, the byte permit of each copy, `Limits`, and the history queue (`history`) with the paged REQ
-//! walk and its spot checks. The token bucket, renewal, the shared host pause, NIP-77 and AUTH come with later issues.
+//! walk and its spot checks, and the refused class: a refusal pauses the whole host, halves its request rate and never
+//! moves the failure ladder. The token bucket, renewal, NIP-77 and AUTH come with later issues.
 
 mod history;
 
@@ -15,7 +16,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject, admit};
@@ -30,8 +31,9 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 use tracing::Span;
 
 use crate::addr::{Clock, Kind, Table};
-use crate::dial::{self, Guard, Resolve, Socket};
+use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
+use crate::refused::{self, Answer};
 use crate::walk::Gap;
 use history::{Check, History, Work};
 
@@ -351,6 +353,8 @@ enum After {
     Stopped,
     Failure,
     Violation,
+    /// The relay refused the connection: the host pause, and no step on the failure ladder.
+    Refused,
 }
 
 /// Why a live session ended `interrupted`: the `cause` of its one log line, so that an operator sees why a relay
@@ -519,6 +523,16 @@ struct Conn {
     broken: bool,
 }
 
+impl Conn {
+    /// A request of the socket waits for its answer and got no frame yet: the live `REQ` before its first event or
+    /// `EOSE`, or the recovery `REQ` before its first event.
+    fn waits(&self) -> bool {
+        let live =
+            self.live.unanswered > 0 && self.live.early.is_none() && self.live.session.is_none();
+        live || self.gap.as_ref().is_some_and(|g| g.messages == 0)
+    }
+}
+
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     async fn run(mut self) {
         loop {
@@ -533,6 +547,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     self.violations = self.violations.saturating_add(1);
                     retry::violation(self.violations, spread())
                 }
+                After::Refused => self.ctx.pause_left(),
             };
             tokio::select! {
                 () = self.ctx.shared.clock.sleep(wait) => {}
@@ -549,10 +564,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         retry::failure(self.failures, now.saturating_sub(first), spread())
     }
 
-    /// A successful request ends the run of failures.
+    /// A successful request ends the run of failures, and the run of refusals of the host.
     fn success(&mut self) {
         self.failures = 0;
         self.first_failure = None;
+        self.ctx.shared.table.on_success(&self.ctx.url);
     }
 
     async fn connect(&mut self) -> After {
@@ -566,6 +582,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             // writes from v0.3 (docs/spec/census.md#checks).
             Ok(open) => self.read(open.socket).await,
             Err(e) => {
+                if self.ctx.refused_dial(&e).await {
+                    return After::Refused;
+                }
                 // A `revisit` (no live place on the address) is no failure for health, which v0.1 does not write; the
                 // ladder only paces the next attempt.
                 tracing::debug!(relay = self.ctx.relay.0, reason = %e, "dial failed");
@@ -652,13 +671,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// The keepalive and the subscription after a refusal pause. `Err` when the second pong in a row is missing or a
-    /// send fails.
+    /// The keepalive and the subscription after a refusal pause; a pause that a later refusal made longer moves
+    /// the subscription to its end. `Err` when the second pong in a row is missing or a send fails.
     async fn timers(&mut self, c: &mut Conn) -> Result<(), ()> {
         let now = self.ctx.shared.clock.now();
         if c.resubscribe_at.is_some_and(|r| r <= now) {
-            c.resubscribe_at = None;
-            self.subscribe(c).await?;
+            let left = self.ctx.pause_left();
+            if left.is_zero() {
+                c.resubscribe_at = None;
+                self.subscribe(c).await?;
+            } else {
+                c.resubscribe_at = Some(now + left);
+            }
         }
         if c.ping.next <= now {
             if c.ping.waiting {
@@ -729,11 +753,28 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.event(c, &sub, raw, text.len(), permit, at).await
             }
             RelayMsg::Eose { sub } => self.eose(c, &sub, text.len(), at).await,
-            RelayMsg::Closed { sub, message } => {
-                self.closed(c, &sub, &message, text.len(), at).await
+            RelayMsg::Closed {
+                sub,
+                message,
+                params,
+            } => {
+                self.closed(c, &sub, &message, params.as_deref(), text.len(), at)
+                    .await
             }
-            // v0.1 has no host pause: a `NOTICE` of the refused class only counts (docs/spec/collect.md#live).
-            RelayMsg::Notice { .. } | RelayMsg::Other => {
+            RelayMsg::Notice { message } => {
+                if let Some(s) = c.live.session.as_mut() {
+                    s.frame(text.len());
+                }
+                // A `NOTICE` of the refused class pauses the host; the live subscription stays open and is read
+                // (docs/spec/collect.md#live). It is a refusal only while a request of the socket has no other answer.
+                let answer = Answer::Notice {
+                    text: &message,
+                    answered: !c.waits(),
+                };
+                self.ctx.refused(&answer).await;
+                None
+            }
+            RelayMsg::Other => {
                 if let Some(s) = c.live.session.as_mut() {
                     s.frame(text.len());
                 }
@@ -870,10 +911,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c: &mut Conn,
         sub: &str,
         message: &str,
+        params: Option<&str>,
         len: usize,
         at: i64,
     ) -> Option<After> {
         let status = closed_status(message);
+        let answer = Answer::Closed { message, params };
         match sub {
             LIVE if c.live.unanswered > 0 || c.live.session.is_some() => {
                 c.live.unanswered = 0;
@@ -891,17 +934,19 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     self.close_socket(c).await;
                     return Some(After::Failure);
                 }
-                // v0.1: the larger of 60 s and the relay's value, in the actor; the subscription and the recovery
-                // follow. NIP-01 gives the relay's value no form, so none is read from the text.
-                let pause = Pause::next(Refusal::ClosedRateLimited, None, 0, at, spread());
-                let wait = u64::try_from(pause.until_ms.saturating_sub(at)).unwrap_or(0);
-                c.resubscribe_at = Some(self.ctx.shared.clock.now() + Duration::from_millis(wait));
+                // The host pause; after it the subscription and the recovery of the gap
+                // (docs/spec/collect.md#backoff, rule 3).
+                self.ctx.refused(&answer).await;
+                c.resubscribe_at = Some(self.ctx.shared.clock.now() + self.ctx.pause_left());
                 None
             }
             GAP => {
                 if let Some(mut s) = c.gap.take() {
                     s.frame(len);
                     self.ctx.end(s, status, at).await;
+                }
+                if status == Status::Refused {
+                    self.ctx.refused(&answer).await;
                 }
                 None
             }
@@ -1158,6 +1203,45 @@ impl<R> Ctx<R> {
     async fn report(&self, r: Report) {
         // A closed sink means collect stops: the read loops see it and end.
         let _ = self.sink.send(r).await;
+    }
+
+    /// `answer` of the relay, when it is a refusal (docs/spec/collect.md#backoff): the pause of the host and the
+    /// halved request rate (`Table::refused`), and `Report::Refused` to collect. Whether it was one. Its text is
+    /// relay input: it is counted, never logged.
+    async fn refused(&self, answer: &Answer<'_>) -> bool {
+        let Some(refusal) = refused::classify(answer) else {
+            return false;
+        };
+        let own = refused::own_wait_s(answer, self.shared.clock.unix_ms());
+        self.shared.table.refused(&self.url, refusal, own, spread());
+        self.report(Report::Refused {
+            relay: self.relay,
+            refusal,
+            retry_after_s: own,
+        })
+        .await;
+        true
+    }
+
+    /// A dial that failed with an upgrade answer of the refused class: `refused`.
+    async fn refused_dial(&self, failed: &dial::Failed) -> bool {
+        let DialError::Http(status) = failed.reason else {
+            return false;
+        };
+        let answer = Answer::Upgrade {
+            status,
+            retry_after: failed.kept.retry_after.as_deref(),
+        };
+        self.refused(&answer).await
+    }
+
+    /// The rest of the refusal pause of the host, zero when none runs.
+    fn pause_left(&self) -> Duration {
+        let Some(pause) = self.shared.table.paused(&self.url) else {
+            return Duration::ZERO;
+        };
+        let left = pause.until_ms.saturating_sub(self.shared.clock.unix_ms());
+        Duration::from_millis(u64::try_from(left).unwrap_or(0))
     }
 
     /// A permit of `kind` for a message of `len` bytes, when the pool has room. `None`: the message is larger than

@@ -55,6 +55,16 @@ impl Refusal {
         });
         found.then_some(Refusal::Notice)
     }
+
+    /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` carries none.
+    pub fn obeyed_s(self, own_value_s: Option<u32>) -> u32 {
+        match self {
+            Refusal::Http(_) | Refusal::ClosedRateLimited => {
+                own_value_s.unwrap_or(0).min(OWN_MAX_S)
+            }
+            Refusal::Notice => 0,
+        }
+    }
 }
 
 /// The first pause of a run of refusals, at least.
@@ -79,7 +89,7 @@ impl Pause {
     /// milliseconds parameter of NIP-01, in seconds); a `NOTICE` carries none, so it is not read for one.
     /// `prev_wait_s`: the wait of the refusal before in the same run, 0 for the first (a success resets it).
     /// `spread`: a random value in ±`SPREAD_PERMILLE`, so hosts refused together do not come back together; a
-    /// value outside is clamped.
+    /// value outside is clamped. The spread never ends the pause before the relay's own value: it is obeyed.
     pub fn next(
         refusal: Refusal,
         own_value_s: Option<u32>,
@@ -91,14 +101,10 @@ impl Pause {
             0 => FIRST_WAIT_S,
             prev => prev.saturating_mul(2).clamp(FIRST_WAIT_S, LADDER_MAX_S),
         };
-        let own = match refusal {
-            Refusal::Http(_) | Refusal::ClosedRateLimited => {
-                own_value_s.unwrap_or(0).min(OWN_MAX_S)
-            }
-            Refusal::Notice => 0,
-        };
+        let own = refusal.obeyed_s(own_value_s);
         let wait_s = ladder.max(own);
-        let wait = retry::spread(Duration::from_secs(u64::from(wait_s)), spread);
+        let wait = retry::spread(Duration::from_secs(u64::from(wait_s)), spread)
+            .max(Duration::from_secs(u64::from(own)));
         Pause {
             until_ms: now_ms.saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX)),
             wait_s,

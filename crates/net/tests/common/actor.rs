@@ -253,3 +253,38 @@ impl Run {
 pub(crate) fn unix_s(ms: i64) -> u64 {
     u64::try_from(ms.div_euclid(1000)).unwrap()
 }
+
+impl Run {
+    /// A second actor beside this one, as in one collect process: the relay `relay` at `at`, under the same host
+    /// name (`replay.test`), on the same per-address table and clock; its own resolver, session ids, pool and reports.
+    pub(crate) fn beside(&self, at: SocketAddr, relay: bigbrotr_core::RelayId) -> Run {
+        let (tx, lookups) = mpsc::unbounded_channel();
+        let address = Arc::new(Mutex::new(Some(at.ip())));
+        let shared = Shared {
+            guard: Guard::default(),
+            resolver: Arc::new(Answer {
+                ip: address.clone(),
+                lookups: tx,
+            }),
+            table: self.table.clone(),
+            clock: self.clock.clone(),
+            ids: Arc::new(Counter::default()),
+            limits: limits(),
+        };
+        let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
+        let (sink, reports) = mpsc::channel(64);
+        let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+        pool.credit().set(POOL_BYTES);
+        let actor = actor::spawn(relay, url.clone(), None, shared, pool.clone(), sink);
+        Run {
+            actor,
+            url,
+            table: self.table.clone(),
+            pool,
+            reports,
+            lookups,
+            clock: self.clock.clone(),
+            address,
+        }
+    }
+}

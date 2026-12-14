@@ -1110,6 +1110,18 @@ mod actor {
 
         let (end, net, mut run) = closed("rate-limited: slow down").await;
         assert_eq!(end.status, Status::Refused);
+        let refused = run.next().await;
+        assert!(
+            matches!(
+                refused,
+                Report::Refused {
+                    refusal: bigbrotr_core::refusal::Refusal::ClosedRateLimited,
+                    retry_after_s: None,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
         let gap = run.open().await;
         let live = run.open().await;
         let c = net.counters(0);
