@@ -474,7 +474,7 @@ Release: v0.2.
 <a id="metrics"></a>
 ## Metrics
 
-From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the crate that registers them and follow the name rule of [code.md#metrics](code.md#metrics): a gauge of a count now, such as `bb_net_sockets` or `bb_bigbrotr_fallback_queue`, has no unit suffix. No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
+From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the crate that registers them and follow the name rule of [code.md#metrics](code.md#metrics): a gauge of a count now, such as `bb_net_sockets` or `bb_bigbrotr_fallback_queue`, has no unit suffix. The tables below name every metric and so decide whether it measures or counts; a new metric gets its row here in the PR that registers it, and the gate fails on a registered metric that they do not name. No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
 
 Lag per stage, in seconds (age of the oldest item not yet passed) and rows (how many wait):
 
@@ -497,9 +497,9 @@ Metrics per stage:
 | spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | are the claims of relays true? |
 | writer and chain | `bb_store_epoch_rows_total{table}` · `bb_store_epoch_bytes` · `bb_store_chain_seconds{step}` · `bb_store_cold_bytes` | how heavy is an epoch? which chain step is slow? |
 | engine | `bb_store_parts_max{table}` · `bb_store_merge_pool_ratio` · `bb_store_inserts_delayed_total` · `bb_store_inserts_rejected_total` | does ClickHouse keep up with parts? |
-| governor | `bb_store_governor_credit_ratio` · `bb_store_epoch_seconds` · `bb_store_wanted_rows` · `bb_store_marked_days` | how much history comes in, and why not? |
+| governor | `bb_store_governor_credit_ratio` · `bb_store_epoch_seconds` · `bb_store_wanted_rows` · `bb_store_days_marked` (insert days marked for a locator rebuild) | how much history comes in, and why not? |
 | machine | `bb_store_disk_free_ratio` · `bb_store_disk_free_min_bytes` · `bb_bigbrotr_clock_offset_seconds` · cgroup CPU and memory | disk, clock, memory under the share? |
-| census | `bb_census_relays{state,health}` (count of relays per value, no relay label) · `bb_census_round_seconds` · `bb_census_canary_ok` (v0.3); `bb_census_discover_capped_total` · `bb_census_discover_host_capped_total` (v0.5) | how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
+| census | `bb_census_relays{state,health}` (count of relays per value, no relay label) · `bb_census_round_seconds` (age of the last finished round) · `bb_census_canary_ok` (v0.3); `bb_census_discover_capped_total` · `bb_census_discover_host_capped_total` (v0.5) | how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
 | alerts | `bb_jobs_alerts_firing{alert}` · `bb_jobs_notify_failed_total` · `bb_jobs_heartbeat_sent_total` | what fires, and does the notification reach its target? |
 
 Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.5 (discovery metrics).
