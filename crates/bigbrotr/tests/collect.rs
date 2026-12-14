@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::url::canonical;
-use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Filter, Hostile, Rate};
 use bigbrotr_store::testkit::TempDb;
 
@@ -651,6 +651,9 @@ async fn kill_during_gap() {
 
     for r in 0..2 {
         let since: Vec<Option<u64>> = gap_reqs(&net, r).iter().map(|f| f.since).collect();
+        // The span [W1 − 120 s, W2 − 120 s) gets no answered request again: a v0.1 limit (docs/spec/collect.md#live,
+        // "Limits at v0.1"). From v0.2 the live cursor keeps the start of the unanswered gap, and the third start asks
+        // from W1 − 120 s (#1309).
         assert_eq!(
             since,
             [Some(gap_since(w1)), Some(gap_since(w2))],
@@ -667,6 +670,198 @@ async fn kill_during_gap() {
         assert_eq!(s.3, started.max(w2), "{s:?}");
         assert_eq!(s.5, s.6, "{s:?}");
     }
+    assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
+}
+
+/// A gap `req` session (its filter has `since`): relay, `since`, `until`, `started` in ms, status, `t_from`, `t_to`,
+/// `found`, and the `out_of_filter` count of `rejected`.
+#[derive(Debug)]
+struct GapRow {
+    relay: u32,
+    since: u64,
+    until: u64,
+    started_ms: i64,
+    status: String,
+    t_from: u64,
+    t_to: u64,
+    found: u64,
+    out_of_filter: u32,
+}
+
+/// A `req` session row as read: relay, filter, `started` in ms, status, `t_from`, `t_to`, `found`, `out_of_filter`.
+type ReqRow = (u32, String, i64, String, u64, u64, u64, u32);
+
+/// The gap `req` sessions of the record, open ones too, by relay and start.
+async fn gap_rows(db: &TempDb) -> Vec<GapRow> {
+    let rows: Vec<ReqRow> = db
+        .clickhouse()
+        .query(
+            "SELECT relay, filter, toUnixTimestamp64Milli(started), toString(status), t_from, t_to, found, \
+             rejected['out_of_filter'] FROM sessions FINAL WHERE method = 'req' ORDER BY relay, started",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    rows.into_iter()
+        .filter_map(
+            |(relay, filter, started_ms, status, t_from, t_to, found, out_of_filter)| {
+                let f: serde_json::Value = serde_json::from_str(&filter).unwrap();
+                Some(GapRow {
+                    relay,
+                    since: f.get("since")?.as_u64().unwrap(),
+                    until: f["until"].as_u64().unwrap(),
+                    started_ms,
+                    status,
+                    t_from,
+                    t_to,
+                    found,
+                    out_of_filter,
+                })
+            },
+        )
+        .collect()
+}
+
+// Property: the `req` session of a recovery claims no window. After a restart every gap session of each relay ends
+// `interrupted` with `t_from` = `t_to` = `until` + 1; its filter has `since` = W − 120 s, W read by SQL before the
+// restart, and `until` = the second of its `started`; no `req` session is `ok`, no cursor moves, and after a clean stop
+// every invariant of doctor/1 is 0. The relays hold 600 events of the gap, more than the page of strfry (500), and 50
+// events after it, and answer: relay 0 the 600 and `EOSE`; relay 1 also the 50 after `until` (`IgnoreUntil`), which
+// admission drops as `out_of_filter`; relay 2 none and `EOSE` (`EmptyAnswer`: an answer cut before the events of the
+// window); relay 3 no `EOSE` (`NoEose`). While relay 3 has no answer, a second collect exits 1, then relay 3 drops its
+// socket: its next recovery asks from the same start, and the clean stop ends it.
+// Source of truth: docs/spec/collect.md#live ("Recovery after a gap", "The session of a recovery"), #sessions
+// (`interrupted`: a live recovery, also at its `EOSE`), #start-stop-crash (step 6), #role (one instance); W from the
+// `batch` rows by the SQL of this file; the events published to the replay relays and their `REQ` log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gap_session_claims_no_window() {
+    const AFTER_GAP: u64 = 3_600;
+    let db = TempDb::new().await;
+    let net = replay(4, Vec::new(), Rate::off()).await;
+    let first = Collect::start(&db, &urls(&net));
+    live_open(&db, &first, 4).await;
+    let (status, log) = first.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let w = w_ms(&db).await;
+    assert!(w > 0);
+    let w_s = u64::try_from(w.div_euclid(1000)).unwrap();
+    // Six runs of 100 events with seconds in [b, b + 100), b from W − 120 s: inside every gap filter, whose `until` is
+    // at or after W. Each base gives other seconds, so other ids.
+    let mut events: Vec<_> = (0..6)
+        .flat_map(|k| synthetic_at(100, w_s - 120 + k))
+        .collect();
+    // An hour after W: after the `until` of every gap of this test.
+    events.extend(synthetic_at(50, w_s + AFTER_GAP));
+    for r in 0..4 {
+        for e in &events {
+            net.publish(r, e.clone());
+        }
+    }
+    net.set_hostile(1, Some(Hostile::IgnoreUntil)).unwrap();
+    net.set_hostile(2, Some(Hostile::EmptyAnswer)).unwrap();
+    net.set_hostile(3, Some(Hostile::NoEose)).unwrap();
+
+    let second = Collect::start(&db, &urls(&net));
+    let ids = relay_ids(&db, &net).await;
+    let of = |rows: &[GapRow], r: usize, open: bool| {
+        rows.iter()
+            .filter(|g| g.relay == ids[r] && (g.status == "open") == open)
+            .count()
+    };
+    wait_until(
+        "relays 0 to 2 have answered their gap, relay 3 has its gap open",
+        &second,
+        || async {
+            let rows = gap_rows(&db).await;
+            (0..3).all(|r| of(&rows, r, false) == 1) && of(&rows, 3, true) == 1
+        },
+    )
+    .await;
+
+    let another = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .arg("collect")
+        .envs(env(&db, &urls(&net)))
+        .output()
+        .unwrap();
+    assert_eq!(
+        another.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&another.stderr)
+    );
+    net.kill(3).await;
+    net.restart(3).await.unwrap();
+    wait_until(
+        "relay 3 has a second gap open after the first one ended",
+        &second,
+        || async {
+            let rows = gap_rows(&db).await;
+            of(&rows, 3, false) >= 1 && of(&rows, 3, true) == 1 && gap_reqs(&net, 3).len() >= 2
+        },
+    )
+    .await;
+    let (status, log) = second.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+
+    let rows = gap_rows(&db).await;
+    for g in &rows {
+        assert_eq!(g.status, "interrupted", "{g:?}");
+        assert_eq!((g.t_from, g.t_to), (g.until + 1, g.until + 1), "{g:?}");
+        assert_eq!(g.since, gap_since(w), "{g:?}");
+        assert_eq!(
+            g.until,
+            u64::try_from(g.started_ms.div_euclid(1000)).unwrap(),
+            "{g:?}"
+        );
+    }
+    for (r, id) in ids.iter().enumerate() {
+        let reqs = gap_reqs(&net, r);
+        // Every recovery of a relay asks from the start of its oldest unanswered gap: W − 120 s.
+        assert!(
+            reqs.iter().all(|f| f.since == Some(gap_since(w))),
+            "relay {r}: {reqs:?}"
+        );
+        let of_relay: Vec<&GapRow> = rows.iter().filter(|g| g.relay == *id).collect();
+        assert_eq!(of_relay.len(), reqs.len(), "relay {r}: {of_relay:?}");
+        // The answer counts: relay 0 more events than a strfry page; relay 1 the same, and the 50 after `until` dropped.
+        let counts: Vec<(u64, u32)> = of_relay
+            .iter()
+            .map(|g| (g.found, g.out_of_filter))
+            .collect();
+        match r {
+            0 => assert_eq!(counts, [(600, 0)]),
+            1 => assert_eq!(counts, [(600, 50)]),
+            2 => assert_eq!(counts, [(0, 0)]),
+            _ => assert!(counts.len() >= 2, "{counts:?}"),
+        }
+    }
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE method = 'req' AND status = 'ok'"
+        )
+        .await,
+        0
+    );
+    let after_gap = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE created_at >= ?")
+        .bind(w_s + AFTER_GAP)
+        .fetch_one::<u64>()
+        .await
+        .unwrap();
+    assert_eq!(after_gap, 0);
+    let moved: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FROM cursor WHERE pos IS NOT NULL OR pinned IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(moved, 0);
     assert_invariants_zero(&invariants(&db).await, &log);
     assert_doctor_zero(&db);
 }
