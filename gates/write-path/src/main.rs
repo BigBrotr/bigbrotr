@@ -78,6 +78,9 @@ const EPOCH_ROWS: u64 = 1_000_000;
 const SESSIONS_ENDED_PER_S: u64 = 2;
 const MAX_EVENT_SIZE: u32 = 1 << 20;
 const SEED: u64 = 0x7772_6974_6570_6174;
+/// The id parts of the invariants that match ids: 2.4 M ids of a 38.4 M id run in one query used 0.68 GiB
+/// (measured on the development engine), so a run of 8 times as many events still fits the 7.45 GiB limit.
+const ID_PARTS: u64 = 16;
 /// The months of the events, as months before the current one, and the share of each in percent.
 const MONTHS: [(u32, u64); 4] = [(0, 70), (1, 10), (3, 10), (12, 10)];
 const WORDS: [&str; 24] = [
@@ -675,18 +678,23 @@ struct Pushed {
 /// the whole scratch database. Two rows of the table have no check here: a relay or session id is never reused (a
 /// restore) and `events.ins` from the dedupe map (no body is stored twice here); `events_ins_not_first` checks that
 /// the body has the insert day of its first sighting.
+///
+/// The three checks that match ids run once per id part `{p}` (`ID_PARTS`) and add the counts: the rows of one id
+/// are all in its part, on both sides. Over the whole run in one query, 38.4 M ids needed 7.65 GiB, above the limit
+/// of 7.45 GiB (#1229).
 async fn invariants(db: &TempDb) -> Result<Vec<(&'static str, u64)>, String> {
     let ch = db.clickhouse();
     let mut out = Vec::new();
     for (name, sql) in [
         (
             "sightings_without_event",
-            "SELECT count() FROM (SELECT DISTINCT created_at, id FROM sightings) \
-             WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)",
+            "SELECT count() FROM (SELECT DISTINCT created_at, id FROM sightings WHERE {p}) \
+             WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {p})",
         ),
         (
             "events_without_sighting",
-            "SELECT count() FROM events WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)",
+            "SELECT count() FROM events \
+             WHERE {p} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {p})",
         ),
         (
             // A final row claims the live rows of its relay up to `ended`: they are stored.
@@ -702,16 +710,25 @@ async fn invariants(db: &TempDb) -> Result<Vec<(&'static str, u64)>, String> {
         ),
         (
             "events_ins_not_first",
-            "SELECT count() FROM events AS e \
-             INNER JOIN (SELECT created_at, id, min(ins) AS first FROM sightings GROUP BY created_at, id) AS s \
+            "SELECT count() FROM (SELECT created_at, id, ins FROM events WHERE {p}) AS e \
+             INNER JOIN (SELECT created_at, id, min(ins) AS first FROM sightings WHERE {p} \
+                         GROUP BY created_at, id) AS s \
              USING (created_at, id) WHERE e.ins != s.first",
         ),
     ] {
-        let n: u64 = ch
-            .query(&format!("{sql} SETTINGS max_memory_usage = 8000000000"))
-            .fetch_one()
-            .await
-            .map_err(|e| format!("{name}: {e}"))?;
+        let parts = if sql.contains("{p}") { ID_PARTS } else { 1 };
+        let mut n = 0u64;
+        for k in 0..parts {
+            let part = format!("reinterpretAsUInt64(id) % {ID_PARTS} = {k}");
+            n += ch
+                .query(&format!(
+                    "{} SETTINGS max_memory_usage = 8000000000",
+                    sql.replace("{p}", &part)
+                ))
+                .fetch_one::<u64>()
+                .await
+                .map_err(|e| format!("{name}: {e}"))?;
+        }
         out.push((name, n));
     }
 
@@ -1321,6 +1338,29 @@ mod tests {
             again.now[0].0.event().id,
             gen_tick(&plan, 3).now[0].0.event().id
         );
+    }
+
+    // Property: the checks that run once per id part count each id once over all parts. Source of truth: the rows
+    // inserted here: 1,000 bodies, 3 sightings each for the ids 50..1100, so 100 ids with no body and 50 bodies with
+    // no sighting; 20 bodies with an `ins` after the one of their first sighting.
+    #[tokio::test]
+    async fn invariants_count_each_id_once() {
+        let db = TempDb::new().await;
+        let ch = db.clickhouse();
+        for sql in [
+            "INSERT INTO events (kind, created_at, id, ins) \
+             SELECT 1, 1790000000 + number % 7, SHA256(toString(number)), 1 + (number BETWEEN 100 AND 119) \
+             FROM numbers(1000)",
+            "INSERT INTO sightings (created_at, id, relay, method, ins) \
+             SELECT 1790000000 + number % 7, SHA256(toString(number)), r, 'live', 1 \
+             FROM numbers(50, 1050) ARRAY JOIN [1, 2, 3] AS r",
+        ] {
+            ch.query(sql).execute().await.unwrap();
+        }
+        let got: HashMap<_, _> = invariants(&db).await.unwrap().into_iter().collect();
+        assert_eq!(got["sightings_without_event"], 100);
+        assert_eq!(got["events_without_sighting"], 50);
+        assert_eq!(got["events_ins_not_first"], 20);
     }
 
     // Property: the build folder that `cargo test` makes here without CARGO_TARGET_DIR is ignored, so `git add -A`
