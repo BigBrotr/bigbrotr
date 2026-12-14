@@ -46,8 +46,10 @@ blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or h
           (needs-owner alone is OWNER). "end of stage: #N": a "Hardening" issue is work for the end of its stage; it
           waits for each other open issue of its lanes (its Lane line and the word after ": " of its title) whose
           milestone or place is its milestone, not another "Hardening" issue or an issue that waits for it through any
-          chain, end terms too (a cycle: the lower number keeps its term); it moves only through them. Only the current milestone's are listed; one line counts those of later milestones (--all
-          lists them).
+          chain, end terms too (a cycle: the lower number keeps its term). It waits for a term as for a dependency:
+          the term has its place when that is earlier, so a "Hardening" issue that an earlier stage waits for starts
+          there, after its terms. Only the current milestone's are listed; one line counts those of later milestones
+          (--all lists them).
 LOOSE   = open with no milestone: no session sees it; give it a milestone.
 dry     = the lanes of ROADMAP.md with no open issue in the wave and no issue, open or closed, in the next row
           to plan: the first row after the current one with no open "Close" issue. One issue of that row with the
@@ -277,7 +279,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
             swap.setdefault(n, set()).add(i["number"])
     done = {n: r["number"] for r in sorted(retired, key=lambda r: r["number"]) if ours(r) for n in own(r) if n not in swap}
     wave = [i for i in sorted(issues, key=lambda i: i["number"]) if "later" not in labels(i) and i["number"] not in swap]  # every milestone: pull-ahead
-    waiters = {}  # issue number -> the open issues that name it on their "Depends on" line
+    waiters = {}  # issue number -> the open issues that wait for it: its name on their "Depends on" line; below, an end term
     for i in issues:
         for d in needs(i):
             waiters.setdefault(d, set()).add(i["number"])
@@ -336,8 +338,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     # READY, held or FLIGHT, or blocked by a question of the plan (the label blocked with no open dependency, a closed
     # replacement, a "#N?"). A Close issue moves only through what it waits for: alone, it waits for the owner. The start
     # stage: the earliest place of an issue that can move. An issue that waits for one that moves needs no term: the
-    # place of a dependency is never later than the place of the issue that waits for it. A Hardening issue waits at the
-    # end of its stage for issues that can have a later place than its own: it moves through them, one term.
+    # place of a dependency is never later than the place of the issue that waits for it.
     home = {i["number"]: (stage(i["milestone"].get("title")), i["milestone"].get("title")) for i in issues
             if i.get("milestone") and "later" not in labels(i)}
     def above(n):  # n and every open issue that waits for it, through any chain
@@ -347,41 +348,32 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
                 if w not in seen:
                     seen.add(w); todo.append(w)
         return seen
-    for r in rows:
-        r[1]["place"] = min((home[m] for m in above(r[1]["number"]) if m in home), default=None)
     # A Hardening issue is work for the end of its stage ((3)): it waits for each other open issue of its lanes whose
     # milestone or place is its stage; not for another Hardening issue or one that waits for it, through any chain of
-    # Depends on and of the end terms taken so far, as no such wait can end (the lower number keeps its term).
-    on = {}  # issue number -> the open issues it waits for: its Depends on line, its replacements, its end terms
-    for d, ws in waiters.items():
-        for w in ws:
-            on.setdefault(w, set()).add(d)
-    def reaches(a, b):  # a waits for b, directly or through a chain
-        seen, todo = {a}, [a]
-        while todo:
-            for d in on.get(todo.pop(), ()):
-                if d == b:
-                    return True
-                if d not in seen:
-                    seen.add(d); todo.append(d)
-        return False
+    # Depends on and of the end terms taken so far, as no such wait can end (the lower number keeps its term). It waits
+    # for an end term as for a dependency, so the term has its place: a Hardening issue that an earlier stage waits for
+    # pulls its terms ahead with it, and that stage never holds what it waits for. A place that moves so can be the
+    # stage of another Hardening issue: the terms are taken again until none is new.
+    of = lambda o: stage(o["milestone"].get("title")) if o.get("milestone") else None
+    ends, more = {}, True  # Hardening issue number -> its end terms
+    while more:
+        more = False
+        for r in rows:
+            r[1]["place"] = min((home[m] for m in above(r[1]["number"]) if m in home), default=None)
+        for kind, i, *_ in rows:
+            if not hardening(i) or kind not in ("READY", "held", "blocked") or not i.get("milestone"):
+                continue
+            mine, up, had = set(lanes_of(i) + crew(i)), above(i["number"]), ends.setdefault(i["number"], set())
+            for o in [o for _, o, *_ in rows if set(lanes_of(o)) & mine and not hardening(o) and o["number"] not in i["open"] and
+                      of(i) in (of(o), (o["place"] or [None])[0]) and o["number"] not in up | had]:
+                had.add(o["number"]); waiters.setdefault(o["number"], set()).add(i["number"]); more = True
     for row in rows:
-        i = row[1]
-        if not hardening(i) or row[0] not in ("READY", "held", "blocked") or not i.get("milestone"):
-            continue
-        its, mine = stage(i["milestone"].get("title")), set(lanes_of(i) + crew(i))
-        of = lambda o: stage(o["milestone"].get("title")) if o.get("milestone") else None
-        end = sorted(o["number"] for _, o, *_ in rows if set(lanes_of(o)) & mine and not hardening(o)
-                     and o["number"] not in i["open"] and its in (of(o), (o["place"] or [None])[0]) and not reaches(o["number"], i["number"]))
+        end = sorted(ends.get(row[1]["number"], ()))
         if end:
-            i["end"] = end
-            on.setdefault(i["number"], set()).update(end)
             then = row[2][len("  <- "):] + ", " if row[0] == "blocked" else ""
             row[0], row[2], row[3] = "blocked", "  <- %send of stage: %s" % (then, " ".join("#%d" % n for n in end)), 0
-    by = {r[1]["number"]: r for r in rows}
-    alone = lambda r: not labels(r[1]) & set(WAITS) and not (r[1].get("title") or "").startswith("Close ") and (
+    moves = lambda r: not labels(r[1]) & set(WAITS) and not (r[1].get("title") or "").startswith("Close ") and (
         r[0] != "blocked" or "blocked" in labels(r[1]) and not r[1]["open"] or r[1].get("replaced") or any(d not in known for d in needs(r[1])))
-    moves = lambda r: alone(r) or not labels(r[1]) & set(WAITS) and any(alone(by[n]) for n in r[1].get("end", ()))
     start = min((r[1]["place"] for r in rows if moves(r) and r[1]["place"]), default=None)
     after = min((s for s in [(stage(t), t) for t in stages] + list(home.values()) if start and s[0] > start[0]), default=None)
     for kind, i, *_ in rows:
@@ -881,6 +873,29 @@ def self_test():
              real(532, "lane e, v0.2", "v0.2", "Lane: e"), real(533, "far", "v0.3", "Lane: g")]
     assert look(early)[530] == ("blocked", "<- end of stage: #532") and look(early)[533] == ("held", "<- stage v0.1"), \
         "#530 has the place v0.1 and moves through #532: the start stage is v0.1, so v0.3 is held\n%s" % look(early)
+    print("--- hardening at the end: a Hardening issue that an earlier stage waits for starts there, after its end terms")
+    pulled = [real(581, "Hardening v0.3: a", "v0.3", "Lane: a"), real(582, "lane b, needs the Hardening", "v0.1", "Lane: b\nDepends on: #581"),
+              real(583, "lane a, v0.3", "v0.3", "Lane: a"), real(584, "lane z, v0.2", "v0.2", "Lane: z")]  # the input of the review of PR #1325
+    turns, shut = [], set()
+    while len(shut) < len(pulled) and len(turns) < 9:  # each turn starts every READY issue, and the next one finds them closed
+        rest = [i for i in pulled if i["number"] not in shut]
+        turns.append(begin(rest, closed=shut).split("  <- ")[0])
+        shut |= {n for n, (kind, _) in look(rest, shut).items() if kind == "READY"}
+    assert turns == ["start   #583 (a), #584 (z)", "start   #581 (a)", "start   #582 (b)"], "two stages ahead: no turn without a start\n%s" % turns
+    assert look(pulled)[581] == ("blocked", "<- end of stage: #583") and look(pulled)[583] == ("READY", ""), "#583 has the place v0.1 through #581"
+    first = real(585, "Hardening v0.1: a", "v0.1", "Lane: a")
+    assert look([first] + pulled)[585] == ("blocked", "<- end of stage: #583") and look([first, pulled[2]])[585] == ("READY", ""), \
+        "#583 has the place v0.1 only through #581: the Hardening issue of v0.1 waits for it too"
+    knot = pulled[:2] + [dict(pulled[2], body="Lane: a\nDepends on: #582")]
+    assert look(knot)[581] == ("READY", "[blocks 2]"), "hostile: #583 waits for #581 through #582: no term"
+    here = real(586, "lane y, v0.1", "v0.1", "Lane: y")
+    assert look(pulled + [here])[583] == ("READY", "") and look([pulled[0], dict(pulled[1], milestone=None), pulled[2], here])[583] == \
+        ("held", "<- stage v0.1"), "hostile: an issue with no milestone pulls nothing ahead"
+    assert look(pulled + [here], closed={582})[583] == ("READY", ""), "race: #582 closed after the open list was read: the place holds this turn"
+    far = real(587, "lane x, v0.3", "v0.3", "Lane: x")
+    timed = pulled[:2] + [dict(pulled[2], labels=[{"name": "needs-time"}]), pulled[3], far]
+    assert look(pulled + [far])[587] == ("held", "<- stage v0.1") and look(timed)[581] == ("blocked", "<- end of stage: #583") and \
+        look(timed)[587] == ("READY", ""), "its term waits for time: v0.1 cannot move, the start stage is v0.2\n%s" % look(timed)
     print("--- hardening at the end, hostile: two Hardening issues that would wait for each other through their lanes")
     ring = [real(551, "Hardening v0.1: a", "v0.1", "Lane: a"), real(552, "Hardening v0.1: b", "v0.1", "Lane: b"),
             real(553, "lane a, needs #552", "v0.1", "Lane: a\nDepends on: #552"), real(554, "lane b, needs #551", "v0.1", "Lane: b\nDepends on: #551"),
