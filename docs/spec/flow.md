@@ -599,7 +599,7 @@ Open: the 25% of `SoleSourceHigh` and the 5% of `RefusedHigh` are start values, 
 
 collect writes two kinds of rows in PostgreSQL, so `status` works when ClickHouse is down and shows the last state when collect is stopped:
 
-- the `governor` row, every 10 s ([#governor](#governor)), with the stage summary;
+- the `governor` row, every 10 s ([#governor](#governor)), with the stage summary in `stages`: `transfer` (the count of the month, [#transfer](#transfer)) and `store` (the bytes of the active record parts and the size of the volume) from the governor, and `collect`, which collect builds at its own 10 s tick and gives the governor on a `watch` channel: its start, the relay counts, the ingest rates and shares, the lag of admission, of the locators and of live, its memory, the history line and its rows of `--stages`. `status` owns the shape of `collect`. A governor that no collect feeds (the tick of a job while collect is stopped) keeps the `collect` part of the row as it was, so `status` shows the last state;
 - one per-relay status row, upserted at the 10 s tick for the relays whose values changed: socket state, the outcome of the last connection and the failed run (counters for `status`; the census evidence is the `checks` rows, [collect.md#backoff](collect.md#backoff)), attempts, next attempt, last error, live rate and bucket, read pauses and the live sessions they ended, credit in flight, bytes served today, cold bytes, `pinned`, wanted rows, invalid shares, silence closes, spot checks today, the broad-filters flag, the depth limit, the host's new connections, requests and refusals today, sole-source share ([data.md#postgresql](data.md#postgresql)).
 
 `bigbrotr status --stages` shows each stage and names the bottleneck:
@@ -623,7 +623,7 @@ derived     id_index, tags   1.4 s    —               marked days 0
 bottleneck now: history bandwidth (60 MB/s). Idle: 24 cores, 81% of disk write.
 ```
 
-`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle. `status --json` carries it as `roles.collect.bottleneck`: the stage that limits now (a name of the `STAGE` column, or `bandwidth` for the history bandwidth), or `none`; and `relays.history_done` below `relays.history`, or `governor.wanted` above 0, means history work is left ([cli.md#status](cli.md#status)).
+`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle. `status --json` carries it as `roles.collect.bottleneck`: the stage that limits now (a name of the `STAGE` column, or `bandwidth` for the history bandwidth), or `none`; and `relays.history_done` below `relays.history`, or `governor.wanted` above 0, means history work is left ([cli.md#status](cli.md#status)). The bottleneck is the first stage, in the order of the table, that is at its limit: `bandwidth` with history at 90% of `bandwidth` or more; `permits` with the live pool or the history credit 90% in use or more; `dedupe` with the fallback queue at 90% of its 50,000 ids or more; `writer` with the cold total at its quota ([#cold-quota](#cold-quota)); `chain` with L above 0.5; `engine` with P above 300, M above 0.9 or a delayed insert in the last tick; `wanted` above 5,000,000 ids. These are the hot values of [#governor](#governor) and the holds of [#path](#path). With no stage at its limit the line says `none`.
 
 `bigbrotr status relay <url>` shows one relay's sockets and limits:
 
@@ -644,7 +644,7 @@ wss://relay.example.org · relay 912 · active · up · clearnet · paged
 
 The status page of the web interface shows the same stages ([web.md](web.md)).
 
-Release: v0.2 (`status`), v0.3 (the politeness and spot-check lines), v0.6 (status page).
+Release: v0.2 (`status`; the `Idle:` part of the bottleneck line waits for a source of the idle cores and the disk write), v0.3 (the politeness and spot-check lines), v0.6 (status page).
 
 <a id="load-test"></a>
 ## Flow tests
