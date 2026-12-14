@@ -560,7 +560,7 @@ Release: v0.1 (steps 1 to 7, full check of every copy), v0.2 (step 8).
 
 With many copies per event (23.08 per event by URL and 9.69 per canonical relay, measured on the test corpus), most copies that arrive are ids already known. The map in RAM answers "do I know this id?" in nanoseconds. Only doubtful cases read ClickHouse.
 
-**What an entry holds:** id (32 B), `created_at` (8 B), signature fingerprint (8 B), the epoch that carries it, and a flag `skipped`. About 64 B per entry with the hash table (estimate).
+**What an entry holds:** id (32 B), `created_at` (8 B), signature fingerprint (8 B), `kind` (2 B, the `kind` column of a `neg` sighting that cites the id), the epoch that carries it, and a flag `skipped`. About 64 B per entry with the hash table (estimate). A loaded window also keeps its ids sorted by `created_at` (48 B per id): the base of its local sets, and the set of a NIP-77 session with `provenance = "off"`.
 
 **Fill rules:**
 

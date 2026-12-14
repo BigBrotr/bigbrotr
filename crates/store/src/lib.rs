@@ -162,6 +162,8 @@ pub struct Store {
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
     /// secret files (v0.3, docs/spec/code.md#isolation).
     ch_password: String,
+    /// The ClickHouse URL: the fallback read of the dedupe map sends its request itself (`dedupe::fallback`).
+    ch_url: ClickHouseUrl,
 }
 
 impl Store {
@@ -206,6 +208,7 @@ impl Store {
             pg: pg_client,
             pg_config: pg.clone(),
             ch_password: ch.password.clone(),
+            ch_url: ch.clone(),
         })
     }
 

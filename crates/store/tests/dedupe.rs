@@ -1,0 +1,791 @@
+//! The dedupe map, its window loads and its fallback read on the engines of compose.yaml
+//! (docs/spec/collect.md#dedupe-map). The checks are SQL written here from the rules of docs/spec/data.md, never read
+//! from the map.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
+use bigbrotr_core::{
+    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
+};
+use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::Store;
+use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
+use bigbrotr_store::dedupe::{Map, Seen, Window};
+use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Epoch;
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
+
+/// The receive time of the copies, 2026-12-09 22:26:40 UTC.
+const NOW_MS: i64 = 1_796_860_000_000;
+/// The seal of every epoch: the last 100 ms of that day, and its W 5 min before.
+const SEAL_MS: i64 = 1_796_860_799_900;
+const W_MS: i64 = SEAL_MS - 300_000;
+const HOUR_MS: i64 = 3_600_000;
+
+fn policy() -> &'static KindPolicy {
+    static POLICY: OnceLock<KindPolicy> = OnceLock::new();
+    POLICY.get_or_init(|| KindPolicy::all(Level::Full))
+}
+
+/// The copy of `e` that `relay` served, through `admit` with the fingerprint of the map as its closure.
+fn admit_by(map: &Map, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Admitted, Reject> {
+    let r = Received {
+        relay,
+        session: SessionId(1_000),
+        method: Method::Req,
+        raw: e.to_json().into(),
+        recv_ms,
+    };
+    admit(&r, policy(), 1 << 20, |id| match map.lookup(id) {
+        Seen::Known { sig8 } => sig8,
+        Seen::New | Seen::Unsure => None,
+    })
+}
+
+/// The admission stage of collect for one copy, on the store side of docs/spec/collect.md#dedupe-map: a known id
+/// enters at once; an unknown one goes to the fallback read, then is a stray when `events` holds its key and new
+/// when it does not. The copy goes into the epoch with the answer.
+async fn stage(map: &mut Map, store: &Store, a: Admitted, epoch: &mut Epoch) -> Seen {
+    let seen = match map.lookup(&a.event().id) {
+        Seen::Unsure => {
+            let found = resolve(store, &[Key::of(a.event())]).await.unwrap();
+            if found.is_empty() {
+                map.enter(&a, epoch.number())
+            } else {
+                map.stray(&a, NOW_MS)
+            }
+        }
+        Seen::New | Seen::Known { .. } => map.enter(&a, epoch.number()),
+    };
+    epoch.push(a, seen);
+    seen
+}
+
+/// `n` relays in the registry of `db`.
+async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let url = canonical(&format!("wss://relay{i}.example.com")).unwrap();
+        out.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    out
+}
+
+/// 32 bytes from the hex of ClickHouse.
+fn event_id(hex: &str) -> EventId {
+    EventId(hex::decode(hex).unwrap().try_into().unwrap())
+}
+
+async fn ch_count(db: &TempDb, sql: &str, id: &EventId) -> u64 {
+    db.clickhouse()
+        .query(sql)
+        .bind(hex::encode(id.0))
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Every body row of `id`, merged or not: a second row is a second write.
+async fn body_rows(db: &TempDb, id: &EventId) -> u64 {
+    ch_count(db, "SELECT count() FROM events WHERE id = unhex(?)", id).await
+}
+
+/// The relays with a sighting of `id`.
+async fn sighting_relays(db: &TempDb, id: &EventId) -> Vec<u32> {
+    db.clickhouse()
+        .query("SELECT DISTINCT relay FROM sightings WHERE id = unhex(?) ORDER BY relay")
+        .bind(hex::encode(id.0))
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// No merge folds two body rows into one while a test counts them.
+async fn stop_merges(db: &TempDb) {
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES events")
+        .execute()
+        .await
+        .unwrap();
+}
+
+fn sealed(mut epoch: Epoch) -> Epoch {
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    epoch
+}
+
+/// The fallback reads that ClickHouse ran in this database.
+async fn fallback_reads(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SYSTEM FLUSH LOGS")
+        .execute()
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query(
+            "SELECT count() FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)')",
+        )
+        .bind(db.name())
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: a first copy with a false signature leaves nothing in the map, so the real event that arrives after it
+// is new and its body is written; once the real one is in, a copy with a false signature still fails and a copy with
+// the real signature passes by its fingerprint as a sighting only. Source of truth: the signature of the signed
+// event, and the body rows and sightings that ClickHouse holds.
+#[tokio::test]
+async fn false_first_copy_cannot_hide_the_real_one() {
+    let db = TempDb::new().await;
+    stop_merges(&db).await;
+    let relays = relays(&db, 3).await;
+    let e = synthetic(1).remove(0);
+    // The id does not cover the signature: the forged copy has the id of the real event.
+    let mut forged = e.clone();
+    forged.sig[7] ^= 0x40;
+    let mut map = Map::new();
+    let mut w = db.writer().await;
+
+    assert_eq!(
+        admit_by(&map, &forged, relays[0], NOW_MS).err(),
+        Some(Reject::BadSig)
+    );
+    assert_eq!(map.lookup(&e.id), Seen::Unsure);
+    let mut epoch = testkit::epoch(1);
+    let real = admit_by(&map, &e, relays[1], NOW_MS + 1).unwrap();
+    assert_eq!(
+        stage(&mut map, db.store(), real, &mut epoch).await,
+        Seen::New
+    );
+    w.commit(&sealed(epoch)).await.unwrap();
+    map.confirm(1);
+
+    assert_eq!(
+        admit_by(&map, &forged, relays[2], NOW_MS + 2).err(),
+        Some(Reject::BadSig)
+    );
+    let mut epoch = testkit::epoch(2);
+    let again = admit_by(&map, &e, relays[2], NOW_MS + 3).unwrap();
+    assert_eq!(again.check(), Check::Fingerprint);
+    assert!(matches!(
+        stage(&mut map, db.store(), again, &mut epoch).await,
+        Seen::Known { sig8: Some(_) }
+    ));
+    w.commit(&sealed(epoch)).await.unwrap();
+
+    assert_eq!(body_rows(&db, &e.id).await, 1);
+    let sig: String = db
+        .clickhouse()
+        .query("SELECT hex(sig) FROM events FINAL WHERE id = unhex(?)")
+        .bind(hex::encode(e.id.0))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(sig, hex::encode_upper(e.sig));
+    assert_eq!(
+        sighting_relays(&db, &e.id).await,
+        vec![relays[1].0, relays[2].0]
+    );
+}
+
+// Property: the ids that entered with an epoch leave the map when that epoch fails, so the next copy of each is new
+// and brings the body that the failed epoch did not write; the ids of a confirmed epoch, and an id known before,
+// stay. Source of truth: the body rows of ClickHouse after the engine refused the failed epoch.
+#[tokio::test]
+async fn failed_epoch_removes_its_ids() {
+    let db = TempDb::new().await;
+    stop_merges(&db).await;
+    let relays = relays(&db, 2).await;
+    let events = synthetic(20);
+    let (first, second) = events.split_at(10);
+    let mut map = Map::new();
+    let mut w = db.writer().await;
+
+    let mut epoch = testkit::epoch(1);
+    for e in first {
+        let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
+        assert_eq!(stage(&mut map, db.store(), a, &mut epoch).await, Seen::New);
+    }
+    w.commit(&sealed(epoch)).await.unwrap();
+    map.confirm(1);
+
+    let mut epoch = testkit::epoch(2);
+    for e in second {
+        let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
+        assert_eq!(stage(&mut map, db.store(), a, &mut epoch).await, Seen::New);
+    }
+    let known = admit_by(&map, &first[0], relays[1], NOW_MS).unwrap();
+    stage(&mut map, db.store(), known, &mut epoch).await;
+    db.revoke_insert("events").await;
+    assert!(w.commit(&sealed(epoch)).await.is_err());
+    map.drop_epoch(2);
+    db.grant_insert("events").await;
+    // A confirmed epoch has no ids to drop.
+    map.drop_epoch(1);
+
+    for e in first {
+        assert!(matches!(map.lookup(&e.id), Seen::Known { .. }), "{e:?}");
+    }
+    let mut epoch = testkit::epoch(3);
+    for e in second {
+        assert_eq!(map.lookup(&e.id), Seen::Unsure);
+        let a = admit_by(&map, e, relays[1], NOW_MS + 1).unwrap();
+        assert_eq!(stage(&mut map, db.store(), a, &mut epoch).await, Seen::New);
+    }
+    w.commit(&sealed(epoch)).await.unwrap();
+    for e in &events {
+        assert_eq!(body_rows(&db, &e.id).await, 1, "{e:?}");
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Pick {
+    Stored(usize),
+    /// A stored key with one column changed: the id alone does not match.
+    OtherKind(usize),
+    OtherPubkey(usize),
+    OtherCreatedAt(usize),
+    OtherId(usize),
+    Random([u8; 32]),
+}
+
+fn pick() -> impl Strategy<Value = Pick> {
+    prop_oneof![
+        (0..STORED).prop_map(Pick::Stored),
+        (0..STORED).prop_map(Pick::OtherKind),
+        (0..STORED).prop_map(Pick::OtherPubkey),
+        (0..STORED).prop_map(Pick::OtherCreatedAt),
+        (0..STORED).prop_map(Pick::OtherId),
+        any::<[u8; 32]>().prop_map(Pick::Random),
+    ]
+}
+
+const STORED: usize = 1_000;
+
+fn key_of(stored: &[Key], p: &Pick) -> Key {
+    let flip = |mut b: [u8; 32]| {
+        b[31] ^= 1;
+        b
+    };
+    match *p {
+        Pick::Stored(i) => stored[i],
+        Pick::OtherKind(i) => Key {
+            kind: Kind(stored[i].kind.0.wrapping_add(1)),
+            ..stored[i]
+        },
+        Pick::OtherPubkey(i) => Key {
+            pubkey: PubKey(flip(stored[i].pubkey.0)),
+            ..stored[i]
+        },
+        Pick::OtherCreatedAt(i) => Key {
+            created_at: stored[i].created_at + 1,
+            ..stored[i]
+        },
+        Pick::OtherId(i) => Key {
+            id: EventId(flip(stored[i].id.0)),
+            ..stored[i]
+        },
+        Pick::Random(b) => Key {
+            kind: Kind(1),
+            pubkey: PubKey(b),
+            created_at: 1_700_000_000,
+            id: EventId(b),
+        },
+    }
+}
+
+// Property: over 200 random batches, `resolve` returns exactly the keys of the batch that `events FINAL` holds, each
+// once with its first `ins`, also for keys with two unmerged rows, and a key that shares only some columns with a
+// stored one is not found; each batch is one query, a batch over BATCH keys one query per BATCH. Source of truth:
+// `events FINAL` (the version rule keeps the row with the earliest `ins` at one level) and the query log.
+#[test]
+fn unsure_falls_back_to_one_batched_read() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let db = rt.block_on(TempDb::new());
+    let truth: HashMap<Key, u16> = rt.block_on(async {
+        stop_merges(&db).await;
+        // 1,000 keys in one part; 100 of them again in a second part, half with a later `ins` and half with an
+        // earlier one.
+        for sql in [
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5), \
+             SHA256(toString(number % 37)), 1700000000 + number % 50, SHA256(toString(number)), 'full', \
+             20500 + number % 3 FROM numbers(1000)",
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5), \
+             SHA256(toString(number % 37)), 1700000000 + number % 50, SHA256(toString(number)), 'full', \
+             if(number < 50, 20510, 20400) FROM numbers(100)",
+        ] {
+            db.clickhouse().query(sql).execute().await.unwrap();
+        }
+        let rows: Vec<(u16, String, u64, String, u16)> = db
+            .clickhouse()
+            .query("SELECT kind, hex(pubkey), created_at, hex(id), ins FROM events FINAL")
+            .fetch_all()
+            .await
+            .unwrap();
+        rows.into_iter()
+            .map(|(kind, pubkey, created_at, id, ins)| {
+                let key = Key {
+                    kind: Kind(kind),
+                    pubkey: PubKey(event_id(&pubkey).0),
+                    created_at,
+                    id: event_id(&id),
+                };
+                (key, ins)
+            })
+            .collect()
+    });
+    let parts: u64 = rt.block_on(async {
+        db.clickhouse()
+            .query("SELECT count() FROM system.parts WHERE database = ? AND table = 'events' AND active")
+            .bind(db.name())
+            .fetch_one()
+            .await
+            .unwrap()
+    });
+    assert_eq!((truth.len(), parts), (STORED, 2), "two unmerged parts");
+    assert!(truth.values().any(|&ins| ins == 20400));
+    let mut stored: Vec<Key> = truth.keys().copied().collect();
+    stored.sort();
+
+    let batches = RefCell::new(0u64);
+    let cases = std::env::var_os("PROPTEST_CASES").map_or(200, |_| Config::default().cases);
+    let mut runner = TestRunner::new(Config {
+        cases,
+        ..Config::default()
+    });
+    runner
+        .run(&prop::collection::vec(pick(), 0..300), |picks| {
+            let keys: Vec<Key> = picks.iter().map(|p| key_of(&stored, p)).collect();
+            let mut got = rt.block_on(resolve(db.store(), &keys)).unwrap();
+            got.sort_by_key(|f| f.key);
+            let mut want: Vec<Found> = keys
+                .iter()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .filter_map(|k| truth.get(k).map(|&ins| Found { key: *k, ins }))
+                .collect();
+            want.sort_by_key(|f| f.key);
+            prop_assert_eq!(got, want);
+            *batches.borrow_mut() += u64::from(!keys.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    let batches = batches.into_inner();
+    assert_eq!(rt.block_on(fallback_reads(&db)), batches);
+
+    // One batch over BATCH: every stored key and random ones after it, in two reads.
+    let mut keys = stored.clone();
+    keys.extend((0u32..).take(BATCH + 1 - STORED).map(|n| {
+        let mut b = [0u8; 32];
+        b[..4].copy_from_slice(&n.to_le_bytes());
+        key_of(&stored, &Pick::Random(b))
+    }));
+    let got = rt.block_on(resolve(db.store(), &keys)).unwrap();
+    assert_eq!(got.len(), STORED);
+    assert!(got.iter().all(|f| truth.get(&f.key) == Some(&f.ins)));
+    assert_eq!(rt.block_on(fallback_reads(&db)), batches + 2);
+}
+
+// Property: a fallback read that the engine refuses is an error of the store with the code and name of the
+// ClickHouse exception, never an empty answer, which would make every copy new. Source of truth: the exception
+// ClickHouse gives for a table that does not exist (code 60, UNKNOWN_TABLE).
+#[tokio::test]
+async fn fallback_read_refused_is_an_error() {
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query("DROP TABLE events SYNC")
+        .execute()
+        .await
+        .unwrap();
+    let e = synthetic(1).remove(0);
+    let err = resolve(db.store(), &[Key::of(&e)]).await.unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("Code: 60") && text.contains("UNKNOWN_TABLE"),
+        "{text}"
+    );
+    assert_eq!(err.exit_code(), 1);
+}
+
+/// Writes the body of `e` with `ins` and no sighting, as collect does with provenance `off`.
+async fn store_body_only(db: &TempDb, e: &Event, ins: u16) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT ?, unhex(?), ?, unhex(?), unhex(?), ?, ?, ?, 'full', ?",
+        )
+        .bind(e.kind.0)
+        .bind(hex::encode(e.pubkey.0))
+        .bind(e.created_at)
+        .bind(hex::encode(e.id.0))
+        .bind(hex::encode(e.sig))
+        .bind(&e.tags)
+        .bind(&e.content)
+        .bind(u32::try_from(e.content.len()).unwrap())
+        .bind(ins)
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property: an event stored with no sighting is known: after provenance `off` then `all`, after the sightings of its
+// month are dropped, and after a crash between the `events` and `sightings` steps, a map that loaded the window
+// from `sightings` does not know it, the fallback read finds its key with its stored `ins`, and its returning copy
+// becomes a sighting with no second body row. Source of truth: the body rows and sightings of ClickHouse.
+#[tokio::test]
+async fn stored_without_sighting_is_known() {
+    let e = synthetic(1).remove(0);
+    let window = (e.created_at - 10, e.created_at + 10);
+    for case in [
+        "provenance off then all",
+        "sightings of the month dropped",
+        "crash between events and sightings",
+    ] {
+        let db = TempDb::new().await;
+        stop_merges(&db).await;
+        let relays = relays(&db, 2).await;
+        let mut w = db.writer().await;
+        let stored_ins = match case {
+            "provenance off then all" => {
+                store_body_only(&db, &e, 20_000).await;
+                20_000
+            }
+            "sightings of the month dropped" => {
+                let mut map = Map::new();
+                let mut epoch = testkit::epoch(1);
+                let a = admit_by(&map, &e, relays[0], NOW_MS).unwrap();
+                stage(&mut map, db.store(), a, &mut epoch).await;
+                w.commit(&sealed(epoch)).await.unwrap();
+                // What `prune --provenance` runs on a month (docs/spec/data.md#prune).
+                db.clickhouse()
+                    .query("ALTER TABLE sightings DROP PARTITION 202311")
+                    .execute()
+                    .await
+                    .unwrap();
+                testkit_day(SEAL_MS)
+            }
+            _ => {
+                let mut map = Map::new();
+                let mut epoch = testkit::epoch(1);
+                let a = admit_by(&map, &e, relays[0], NOW_MS).unwrap();
+                stage(&mut map, db.store(), a, &mut epoch).await;
+                db.revoke_insert("sightings").await;
+                assert!(w.commit(&sealed(epoch)).await.is_err());
+                // The crash: the process, its map and its writer are gone.
+                db.grant_insert("sightings").await;
+                w = db.writer().await;
+                testkit_day(SEAL_MS)
+            }
+        };
+        assert_eq!(body_rows(&db, &e.id).await, 1, "{case}");
+        assert!(sighting_relays(&db, &e.id).await.is_empty(), "{case}");
+
+        let mut map = Map::new();
+        let loaded = Window::read(db.store(), window.0, window.1, &relays, true)
+            .await
+            .unwrap();
+        map.load_window(loaded);
+        assert_eq!(map.lookup(&e.id), Seen::Unsure, "{case}");
+        assert_eq!(
+            resolve(db.store(), &[Key::of(&e)]).await.unwrap(),
+            vec![Found {
+                key: Key::of(&e),
+                ins: stored_ins
+            }],
+            "{case}"
+        );
+        let mut epoch = testkit::epoch(w_next(&db).await);
+        let a = admit_by(&map, &e, relays[1], NOW_MS + HOUR_MS).unwrap();
+        assert!(
+            matches!(
+                stage(&mut map, db.store(), a, &mut epoch).await,
+                Seen::Known { .. }
+            ),
+            "{case}"
+        );
+        w.commit(&sealed(epoch)).await.unwrap();
+        assert_eq!(body_rows(&db, &e.id).await, 1, "{case}");
+        assert_eq!(
+            sighting_relays(&db, &e.id).await,
+            vec![relays[1].0],
+            "{case}"
+        );
+    }
+}
+
+/// `ins` of an epoch sealed at `ms`: the UTC day.
+fn testkit_day(ms: i64) -> u16 {
+    u16::try_from(ms / 86_400_000).unwrap()
+}
+
+/// The number of the next epoch: one above the last `batch` row.
+async fn w_next(db: &TempDb) -> u64 {
+    let last: i64 = db
+        .postgres()
+        .query_one("SELECT coalesce(max(epoch), 0) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    u64::try_from(last).unwrap() + 1
+}
+
+// Property: the ids of a window leave the map when the window is closed and no other rule holds them; an id of the
+// last 48 h of arrival and an id of another open window stay; the arrival rule ends after 48 h and a stray after 1 h.
+// Source of truth: the sightings of each window range, read with SQL written here.
+#[tokio::test]
+async fn map_evicts_after_window() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 2).await;
+    let events = synthetic(40);
+    let mid = events.iter().map(|e| e.created_at).min().unwrap() + 20;
+    let (low, high) = (
+        (mid - 20, mid),
+        (mid, events.iter().map(|e| e.created_at).max().unwrap() + 1),
+    );
+    let mut w = db.writer().await;
+    let mut epoch = testkit::epoch(1);
+    {
+        let mut writer_map = Map::new();
+        for (i, e) in events.iter().enumerate() {
+            let a = admit_by(&writer_map, e, relays[i % 2], NOW_MS).unwrap();
+            stage(&mut writer_map, db.store(), a, &mut epoch).await;
+        }
+    }
+    w.commit(&sealed(epoch)).await.unwrap();
+
+    let ids_in = |(from, to): (u64, u64)| -> Vec<EventId> {
+        events
+            .iter()
+            .filter(|e| from <= e.created_at && e.created_at < to)
+            .map(|e| e.id)
+            .collect()
+    };
+    let in_sightings = |(from, to): (u64, u64)| {
+        let ch = db.clickhouse().clone();
+        async move {
+            let ids: Vec<String> = ch
+                .query("SELECT DISTINCT hex(id) FROM sightings WHERE created_at >= ? AND created_at < ?")
+                .bind(from)
+                .bind(to)
+                .fetch_all()
+                .await
+                .unwrap();
+            ids.iter().map(|id| event_id(id)).collect::<HashSet<_>>()
+        }
+    };
+    let (low_ids, high_ids) = (ids_in(low), ids_in(high));
+    assert!(!low_ids.is_empty() && !high_ids.is_empty());
+    assert_eq!(in_sightings(low).await, low_ids.iter().copied().collect());
+
+    let mut map = Map::new();
+    let a = map.load_window(
+        Window::read(db.store(), low.0, low.1, &relays, true)
+            .await
+            .unwrap(),
+    );
+    let b = map.load_window(
+        Window::read(db.store(), high.0, high.1, &relays, true)
+            .await
+            .unwrap(),
+    );
+    // One more id of the low range arrives now, and one of its loaded ids is a stray found by the fallback read.
+    let fresh = synthetic(400)
+        .into_iter()
+        .find(|e| low.0 <= e.created_at && e.created_at < low.1 && !events.contains(e))
+        .unwrap();
+    let arrived = admit_by(&map, &fresh, relays[0], NOW_MS).unwrap();
+    assert_eq!(map.enter(&arrived, 9), Seen::New);
+    map.confirm(9);
+    let stray_id = low_ids[0];
+    let stray_event = events.iter().find(|e| e.id == stray_id).unwrap();
+    let stray = admit_by(&Map::new(), stray_event, relays[1], NOW_MS).unwrap();
+    map.stray(&stray, NOW_MS);
+    for id in low_ids.iter().chain(&high_ids) {
+        assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
+    }
+
+    map.close_window(a);
+    map.expire(NOW_MS);
+    for id in &low_ids[1..] {
+        assert_eq!(map.lookup(id), Seen::Unsure, "{id:?}");
+    }
+    for id in high_ids.iter().chain([&fresh.id, &stray_id]) {
+        assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
+    }
+    map.expire(NOW_MS + HOUR_MS + 1_000);
+    assert_eq!(map.lookup(&stray_id), Seen::Unsure);
+    assert!(matches!(map.lookup(&fresh.id), Seen::Known { .. }));
+    map.expire(NOW_MS + 48 * HOUR_MS + 1_000);
+    assert_eq!(map.lookup(&fresh.id), Seen::Unsure);
+    for id in &high_ids {
+        assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
+    }
+    map.close_window(b);
+    map.expire(NOW_MS + 48 * HOUR_MS + 1_000);
+    for id in &high_ids {
+        assert_eq!(map.lookup(id), Seen::Unsure, "{id:?}");
+    }
+    assert_eq!(map.local_set(b, relays[0]), None);
+}
+
+/// The (created_at, id) rows of `sql`.
+async fn pairs(db: &TempDb, sql: &str) -> Vec<(u64, EventId)> {
+    let rows: Vec<(u64, String)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    rows.into_iter().map(|(c, id)| (c, event_id(&id))).collect()
+}
+
+// Property: the local set of a relay is the (created_at, id) of every sighting of this installation (`src = 0`) of
+// that relay in the window, sorted, with no imported sighting; the ids of the window include the imported ones; with
+// provenance `off` the set is every body of the window. Source of truth: SQL on `sightings` and `events`.
+#[tokio::test]
+async fn window_sets_equal_the_record() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 3).await;
+    let events = synthetic(60);
+    let mut w = db.writer().await;
+    let mut epoch = testkit::epoch(1);
+    let mut writer_map = Map::new();
+    for (i, e) in events.iter().enumerate().skip(1) {
+        // Relay 0 serves every event, relay 1 every second one; relay 2 none.
+        for (k, &r) in relays[..2].iter().enumerate() {
+            if k == 0 || i % 2 == 0 {
+                let a = admit_by(&writer_map, e, r, NOW_MS).unwrap();
+                stage(&mut writer_map, db.store(), a, &mut epoch).await;
+            }
+        }
+    }
+    w.commit(&sealed(epoch)).await.unwrap();
+    // Event 0 only from an import (src 5) by relay 0: its body is stored, it is no answer of relay 0 to us.
+    let imported = &events[0];
+    store_body_only(&db, imported, 20_000).await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             VALUES (?, unhex(?), ?, 'import', 5, 0, 20000, ?)",
+        )
+        .bind(imported.created_at)
+        .bind(hex::encode(imported.id.0))
+        .bind(relays[0].0)
+        .bind(imported.kind.0)
+        .execute()
+        .await
+        .unwrap();
+
+    let from = events.iter().map(|e| e.created_at).min().unwrap();
+    let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
+    let mut map = Map::new();
+    let all = map.load_window(
+        Window::read(db.store(), from, to, &relays[..2], true)
+            .await
+            .unwrap(),
+    );
+    for r in &relays[..2] {
+        let want = pairs(
+            &db,
+            &format!(
+                "SELECT DISTINCT created_at, hex(id) FROM sightings WHERE created_at >= {from} AND created_at < {to} \
+                 AND relay = {} AND src = 0 ORDER BY created_at, id",
+                r.0
+            ),
+        )
+        .await;
+        assert!(!want.is_empty());
+        assert_eq!(map.local_set(all, *r), Some(want), "{r:?}");
+    }
+    assert_eq!(map.local_set(all, relays[2]), None);
+    assert!(matches!(
+        map.lookup(&imported.id),
+        Seen::Known { sig8: None }
+    ));
+    assert!(
+        !map.local_set(all, relays[0])
+            .unwrap()
+            .iter()
+            .any(|(_, id)| *id == imported.id)
+    );
+    let known = map.known_id(&imported.id).unwrap();
+    assert_eq!(
+        (known.id(), known.created_at(), known.kind()),
+        (imported.id, imported.created_at, imported.kind)
+    );
+
+    let mut off = Map::new();
+    let window = off.load_window(
+        Window::read(db.store(), from, to, &[], false)
+            .await
+            .unwrap(),
+    );
+    let want = pairs(
+        &db,
+        &format!(
+            "SELECT DISTINCT created_at, hex(id) FROM events WHERE created_at >= {from} AND created_at < {to} \
+             ORDER BY created_at, id"
+        ),
+    )
+    .await;
+    assert_eq!(want.len(), events.len());
+    assert_eq!(off.local_set(window, relays[2]), Some(want));
+}
+
+// Property: a copy of an id in the map writes one `sightings` row and no `events` row, with no fallback read, and
+// the map gives the `KnownId` of the stored body. Source of truth: the body rows, the sightings and the query log of
+// ClickHouse.
+#[tokio::test]
+async fn known_id_writes_sighting_only() {
+    let db = TempDb::new().await;
+    stop_merges(&db).await;
+    let relays = relays(&db, 2).await;
+    let e = synthetic(1).remove(0);
+    let mut map = Map::new();
+    let mut w = db.writer().await;
+
+    let mut epoch = testkit::epoch(1);
+    let a = admit_by(&map, &e, relays[0], NOW_MS).unwrap();
+    assert_eq!(stage(&mut map, db.store(), a, &mut epoch).await, Seen::New);
+    w.commit(&sealed(epoch)).await.unwrap();
+    map.confirm(1);
+    let reads = fallback_reads(&db).await;
+    let bodies: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+
+    let mut epoch = testkit::epoch(2);
+    let copy = admit_by(&map, &e, relays[1], NOW_MS + 5).unwrap();
+    assert!(matches!(
+        stage(&mut map, db.store(), copy, &mut epoch).await,
+        Seen::Known { .. }
+    ));
+    w.commit(&sealed(epoch)).await.unwrap();
+
+    let after: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!((bodies, after), (1, 1));
+    assert_eq!(fallback_reads(&db).await, reads);
+    assert_eq!(
+        sighting_relays(&db, &e.id).await,
+        vec![relays[0].0, relays[1].0]
+    );
+    let known = map.known_id(&e.id).unwrap();
+    assert_eq!(
+        (known.id(), known.created_at(), known.kind()),
+        (e.id, e.created_at, e.kind)
+    );
+}
