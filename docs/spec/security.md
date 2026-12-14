@@ -52,7 +52,7 @@ Release: v0.1 onward, as in the table.
 
 | Input | Limit (start value) | Over the limit | Where the rule lives |
 |---|---|---|---|
-| WebSocket message from a relay | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | request closed, message-limit gap, reconnect | [flow.md](flow.md) |
+| WebSocket message from a relay | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | read and dropped, never held; a message-limit gap of its session; the socket stays for an `EVENT`, and ends for a message that is no `EVENT` | [config.md#event-size](config.md#event-size), [flow.md](flow.md#path) |
 | Event | one global size limit, `max_event_size`, 512 KiB (start value), on the canonical compact serialization | rejected with reason `too_large`, counted per relay and kind | [config.md#event-size](config.md#event-size), [collect.md](collect.md) |
 | Event JSON | strict: valid UTF-8, no duplicate key, seven fields with the right types and forms | rejected with its reason; an unknown extra key is dropped and counted | [collect.md](collect.md) |
 | Invalid share per relay | more than 1% invalid ids or signatures | disconnect, wait from 15 min; the state does not change | [collect.md](collect.md) |
@@ -90,7 +90,7 @@ Rule: every connection to a relay and every HTTP request for NIP-11 or a directo
 | HTTP redirects (NIP-11, directories) | at most 3; each target through the URL rules and the guard; no `https` → `http` |
 | WebSocket upgrade redirect | never followed: `fail` with reason `http` |
 | Overlay names | never resolved; the full name goes to the SOCKS5 proxy (`socks5h`) |
-| Tests that need loopback | the Cargo feature `test-dial`, never in a release build, which changes only the allow list of the guard; the release build job of hosted CI checks that the release binary refuses a host name that resolves to 127.0.0.1 with `blocked-address` ([collect.md#dial-guard](collect.md#dial-guard)) |
+| Tests that need loopback | the Cargo feature `test-dial`, never in a release build, which changes only the allow list of the guard and adds the test CA of `crates/net/tests/data/tls/` (names under `.test` only) to the trust roots; the release build job of hosted CI checks that the release binary refuses a host name that resolves to 127.0.0.1 with `blocked-address` ([collect.md#dial-guard](collect.md#dial-guard)) |
 
 Also covered, by the rules of [census.md#dial-guard](census.md#dial-guard): numeric host forms (`2130706433`, `0x7f.0.0.1`, `0177.0.0.1`, `127.1`), IPv6 zone ids, `fec0::/10` and `3fff::/20`, the addresses of the engine endpoints, and the final answers after a CNAME chain. A name with any blocked answer is refused.
 
