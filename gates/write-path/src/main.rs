@@ -1,8 +1,11 @@
 //! The harness of the study "Write path at p95 1 s" (`ROADMAP.md#studies`, #526).
 //!
 //! It pushes synthetic epochs through the writer of the product (`store::Writer`) on a scratch database pair of the
-//! test kit, as the ClickHouse user `wp_<database>` with the user settings of one option file, and times the commit
-//! of each epoch: the ClickHouse steps and the PostgreSQL transaction (`docs/spec/flow.md#epoch`).
+//! test kit, as the ClickHouse user `wp_<database>` with the settings of one option file, and times the commit of
+//! each epoch: the ClickHouse steps and the PostgreSQL transaction (`docs/spec/flow.md#epoch`). An option file
+//! holds user settings of the writer and table settings of the scratch database (`ALTER TABLE ... MODIFY SETTING`):
+//! the fsync settings and the part format are table settings, and the writer groups its INSERTs in code, so no user
+//! setting changes the work of the chain.
 //!
 //! The load: every 100 ms, 2,000 new signed events (20,000/s) and 30,000 sightings (300,000/s). A new event has a
 //! relay set of 9.69 relays on average (the test corpus after the alias merge, `docs/spec/data.md#engines`), in its
@@ -17,6 +20,12 @@
 //! The epoch follows `chain::run`: sealed every 2 s or at 1,000,000 sightings, one commit in flight, and while the
 //! next epoch is due and the commit runs, no row is pushed; the pushes behind time then catch up. The commit time is
 //! measured after a warm-up of 2 minutes. A commit that fails ends the run: the study needs no retry.
+//!
+//! A full gate pauses the engines of a `tools/longrun` job (`docker pause`). `--frozen FILE` names the
+//! `cgroup.events` file of the ClickHouse container: a thread reads it every 50 ms. An epoch whose commit saw the
+//! engine frozen is not measured, nor are the epochs of the 2 minutes after the freeze (a second warm-up); the time
+//! of the freeze is dropped, never caught up; and only a commit that failed while the engine was frozen is sent
+//! again. So a paused run measures fewer epochs, and no epoch that waited for a gate.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -24,6 +33,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -52,6 +62,8 @@ const TICK: Duration = Duration::from_millis(100);
 const TICK_MS: i64 = 100;
 const TICKS_PER_S: u64 = 10;
 const WARMUP_S: u64 = 120;
+/// How often the freeze of the engine is read. `tools/longrun` holds a pause for 5 s or more.
+const FROZEN_POLL: Duration = Duration::from_millis(50);
 const EVENTS_PER_TICK: u64 = 2_000;
 /// Sightings per tick: 15 per event (9.69 at once, 5.31 one second later).
 const SIGHTINGS_PER_TICK: u64 = 30_000;
@@ -110,11 +122,13 @@ struct Args {
     minutes: u64,
     options: PathBuf,
     commit: String,
+    frozen: Option<PathBuf>,
 }
 
 impl Args {
     fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         let (mut option, mut minutes, mut options, mut commit) = (None, 10, None, String::new());
+        let mut frozen = None;
         while let Some(a) = it.next() {
             let mut value = || it.next().ok_or(format!("{a} takes a value"));
             match a.as_str() {
@@ -127,6 +141,7 @@ impl Args {
                 }
                 "--options" => options = Some(PathBuf::from(value()?)),
                 "--commit" => commit = value()?,
+                "--frozen" => frozen = Some(PathBuf::from(value()?)),
                 _ if a.starts_with('-') || option.is_some() => {
                     return Err(format!("unknown argument {a}"));
                 }
@@ -149,17 +164,27 @@ impl Args {
             minutes,
             options,
             commit,
+            frozen,
         })
     }
 }
 
-/// The settings of an option file: one `name = value` per line; `--` starts a comment.
-fn read_option(path: &Path) -> Result<Vec<(String, String)>, String> {
+/// One setting of an option file: a user setting of the writer, or a setting of one table of the scratch database.
+#[derive(Debug, PartialEq)]
+struct Setting {
+    table: Option<String>,
+    name: String,
+    value: String,
+}
+
+/// The settings of an option file: one `name = value` (a user setting) or `table.name = value` (a table setting)
+/// per line; `--` starts a comment.
+fn read_option(path: &Path) -> Result<Vec<Setting>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     parse_option(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn parse_option(text: &str) -> Result<Vec<(String, String)>, String> {
+fn parse_option(text: &str) -> Result<Vec<Setting>, String> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.split("--").next().unwrap_or("").trim();
@@ -169,18 +194,27 @@ fn parse_option(text: &str) -> Result<Vec<(String, String)>, String> {
         let bad = || format!("line {}: not \"name = value\"", n + 1);
         let (name, value) = line.split_once('=').ok_or_else(bad)?;
         let (name, value) = (name.trim(), value.trim());
-        let name_ok = !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        let (table, name) = match name.split_once('.') {
+            Some((table, name)) => (Some(table), name),
+            None => (None, name),
+        };
+        let word = |w: &str| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        };
         let value_ok = !value.is_empty()
             && value
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
-        if !name_ok || !value_ok {
+        if !word(name) || !table.is_none_or(word) || !value_ok {
             return Err(bad());
         }
-        out.push((name.to_owned(), value.to_owned()));
+        out.push(Setting {
+            table: table.map(str::to_owned),
+            name: name.to_owned(),
+            value: value.to_owned(),
+        });
     }
     if out.is_empty() {
         return Err("no setting".to_owned());
@@ -207,6 +241,8 @@ struct EpochLine {
     sightings: u64,
     events: u64,
     measured: bool,
+    /// The frozen samples at the seal: more at the acknowledgement, and the commit saw the engine frozen.
+    frozen: u64,
 }
 
 type Commit = JoinHandle<(Writer, Result<Ack, bigbrotr_store::Error>, Duration)>;
@@ -248,7 +284,7 @@ async fn run(args: Args) -> Result<bool, String> {
 
 async fn measure(
     args: &Args,
-    settings: &[(String, String)],
+    settings: &[Setting],
     db: &TempDb,
     user: &str,
     report: &mut Report,
@@ -260,12 +296,27 @@ async fn measure(
     // the other runs that share the engine. The grants are those of `collect` (migrations/clickhouse/0001_record.sql).
     let password = format!("wp{}", db.name().rsplit('_').next().unwrap_or("0"));
     let name = db.name();
-    let list: Vec<String> = settings.iter().map(|(n, v)| format!("{n} = {v}")).collect();
-    for sql in [
+    let mut setup = vec![
         format!("CREATE USER {user} IDENTIFIED WITH sha256_password BY '{password}'"),
         format!("GRANT SELECT, INSERT ON {name}.* TO {user}"),
-        format!("ALTER USER {user} SETTINGS {}", list.join(", ")),
-    ] {
+    ];
+    let list: Vec<String> = settings
+        .iter()
+        .filter(|s| s.table.is_none())
+        .map(|s| format!("{} = {}", s.name, s.value))
+        .collect();
+    if !list.is_empty() {
+        setup.push(format!("ALTER USER {user} SETTINGS {}", list.join(", ")));
+    }
+    for s in settings {
+        if let Some(table) = &s.table {
+            setup.push(format!(
+                "ALTER TABLE {table} MODIFY SETTING {} = {}",
+                s.name, s.value
+            ));
+        }
+    }
+    for sql in setup {
         ch.query(&sql)
             .execute()
             .await
@@ -295,8 +346,12 @@ async fn measure(
 
     let ticks_total = (WARMUP_S + args.minutes * 60) * TICKS_PER_S;
     let warmup_ticks = WARMUP_S * TICKS_PER_S;
-    let start = Instant::now() + Duration::from_secs(1);
+    let mut start = Instant::now() + Duration::from_secs(1);
     let t0_ms = now_ms() + 1_000;
+    let frozen = watch_frozen(args.frozen.clone());
+    // No epoch is measured up to this tick: the warm-up, and the same time again after each freeze.
+    let mut warm_at = warmup_ticks;
+    let (mut frozen_seen, mut not_measured) = (0u64, 0u64);
     let plan = Arc::new(Plan::new(t0_ms, relays.clone()));
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get() / 2)
@@ -316,6 +371,7 @@ async fn measure(
         sightings: 0,
         events: 0,
         measured: false,
+        frozen: 0,
     };
     let mut open_items = 0u64;
     for &r in &relays {
@@ -335,6 +391,17 @@ async fn measure(
     loop {
         let pushing_done = j == ticks_total;
         let now = Instant::now();
+        let samples = frozen.samples.load(Ordering::Relaxed);
+        if samples != frozen_seen {
+            // The engine was frozen since the last turn. The time it took is dropped: the ticks go on from now at
+            // their rate, with no catch-up above the load of the study, and the warm-up starts again.
+            frozen_seen = samples;
+            warm_at = j + warmup_ticks;
+            start = now
+                .checked_sub(TICK * u32::try_from(j).unwrap_or(u32::MAX))
+                .unwrap_or(now);
+            ticker = tokio::time::interval_at(now + TICK, TICK);
+        }
         let full = open_line.sightings >= EPOCH_ROWS;
         if (now >= seal_at || full || pushing_done)
             && open_items > 0
@@ -352,14 +419,28 @@ async fn measure(
                     sightings: 0,
                     events: 0,
                     measured: false,
+                    frozen: 0,
                 },
             );
             line.sealed_ms = now.saturating_duration_since(start).as_millis();
-            line.measured = !pushing_done && j > warmup_ticks;
+            let warm = !pushing_done && j > warmup_ticks;
+            line.measured = warm && j > warm_at;
+            not_measured += u64::from(warm && !line.measured);
+            line.frozen = samples;
             open_items = 0;
+            let seen = frozen.clone();
             let task = tokio::spawn(async move {
                 let t = std::time::Instant::now();
-                let ack = w.commit(&sealed).await;
+                // A frozen engine can fail a commit (the 5 s limit of the epoch transaction). The same epoch goes
+                // again, as the writer allows after any failure; a try that saw no freeze gives the result.
+                let ack = loop {
+                    let before = seen.samples.load(Ordering::Relaxed);
+                    let ack = w.commit(&sealed).await;
+                    if ack.is_ok() || seen.samples.load(Ordering::Relaxed) == before {
+                        break ack;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                };
                 (w, ack, t.elapsed())
             });
             flight = Some((task, line));
@@ -370,13 +451,18 @@ async fn measure(
         if pushing_done && flight.is_none() && open_items == 0 {
             break;
         }
-        let due = Instant::now() >= seal_at || open_line.sightings >= EPOCH_ROWS;
+        let due = now >= seal_at || open_line.sightings >= EPOCH_ROWS;
         tokio::select! {
             r = async { match flight.as_mut() { Some((t, _)) => t.await, None => std::future::pending().await } },
                 if flight.is_some() => {
                 let (w, ack, took) = r.map_err(|e| format!("the commit task: {e}"))?;
                 let ack = ack.map_err(|e| format!("commit: {e}"))?;
-                if let Some((_, line)) = flight.take() {
+                if let Some((_, mut line)) = flight.take() {
+                    // An epoch that waited for a frozen engine is no sample of the chain.
+                    if line.measured && frozen.samples.load(Ordering::Relaxed) != line.frozen {
+                        line.measured = false;
+                        not_measured += 1;
+                    }
                     let ms = took.as_millis();
                     let _ = writeln!(
                         csv,
@@ -394,7 +480,7 @@ async fn measure(
             }
             _ = ticker.tick(), if !due && !pushing_done => {
                 let behind = Instant::now().saturating_duration_since(start + TICK * u32::try_from(j).unwrap_or(u32::MAX));
-                if j >= warmup_ticks {
+                if j >= warm_at {
                     behind_max = behind_max.max(behind);
                 }
                 let tick = gen_rx.recv().await.ok_or("the generator stopped")?;
@@ -467,6 +553,11 @@ async fn measure(
         args.minutes * 60 * (EVENTS_PER_TICK + SIGHTINGS_PER_TICK) * TICKS_PER_S
     ));
     report.line(format!("behind_ms_max {}", behind_max.as_millis()));
+    report.line(match &args.frozen {
+        Some(_) => format!("freezes {}", frozen.freezes.load(Ordering::Relaxed)),
+        None => "freezes not watched".to_owned(),
+    });
+    report.line(format!("epochs_not_measured {not_measured}"));
 
     let mut valid = true;
     for (table, sql, want) in [
@@ -498,7 +589,23 @@ async fn measure(
         .execute()
         .await
         .map_err(|e| format!("SYSTEM FLUSH LOGS: {e}"))?;
-    for (n, v) in settings {
+    for s in settings {
+        let (n, v) = (&s.name, &s.value);
+        if let Some(table) = &s.table {
+            let set: u64 = ch
+                .query(
+                    "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ? \
+                     AND match(create_table_query, ?)",
+                )
+                .bind(table)
+                .bind(format!("\\b{n} = {v}(,|\\s|$)"))
+                .fetch_one()
+                .await
+                .map_err(|e| format!("system.tables: {e}"))?;
+            report.line(format!("table_setting {table}.{n}={v} set {set}"));
+            valid &= set == 1;
+            continue;
+        }
         let (inserts, with): (u64, u64) = ch
             .query(
                 "SELECT count(), countIf(Settings[?] = ?) FROM system.query_log \
@@ -514,6 +621,31 @@ async fn measure(
             .map_err(|e| format!("system.query_log: {e}"))?;
         report.line(format!("setting {n}={v} inserts {with} of {inserts}"));
         valid &= inserts > 0 && with == inserts;
+    }
+    // Where the chain time goes: the INSERTs of the writer per table after the first warm-up, with the fsync calls
+    // of one INSERT (files and part directories) and their time. Every INSERT counts, also one of an epoch that is
+    // not measured.
+    let inserts: Vec<(String, u64, u64, u64, u64, u64)> = ch
+        .query(
+            "SELECT arrayElement(splitByChar('.', toString(tables[1])), 2) AS t, count(), \
+             toUInt64(quantileExact(0.5)(query_duration_ms)), toUInt64(quantileExact(0.95)(query_duration_ms)), \
+             toUInt64(round(avg(ProfileEvents['FileSync'] + ProfileEvents['DirectorySync']))), \
+             toUInt64(round(avg(ProfileEvents['FileSyncElapsedMicroseconds'] \
+                 + ProfileEvents['DirectorySyncElapsedMicroseconds']) / 1000)) \
+             FROM system.query_log WHERE event_date >= yesterday() AND type = 'QueryFinish' \
+             AND query_kind = 'Insert' AND user = ? AND current_database = ? AND event_time >= fromUnixTimestamp(?) \
+             GROUP BY t ORDER BY t",
+        )
+        .bind(user)
+        .bind(name)
+        .bind(t0_ms / 1_000 + i64::try_from(WARMUP_S).unwrap_or(0))
+        .fetch_all()
+        .await
+        .map_err(|e| format!("system.query_log: {e}"))?;
+    for (table, n, p50, p95, syncs, sync_ms) in inserts {
+        report.line(format!(
+            "insert {table} n {n} p50_ms {p50} p95_ms {p95} fsyncs {syncs} fsync_ms {sync_ms}"
+        ));
     }
     let parts: Vec<(String, String, u64)> = ch
         .query(
@@ -642,6 +774,48 @@ async fn invariants(db: &TempDb) -> Result<Vec<(&'static str, u64)>, String> {
         .map_err(|e| format!("record_parts_detached: {e}"))?;
     out.push(("record_parts_detached", detached));
     Ok(out)
+}
+
+/// What the watcher of `--frozen` saw: the samples with the engine frozen, and the freezes (a frozen sample after
+/// one that was not).
+#[derive(Default)]
+struct Frozen {
+    samples: AtomicU64,
+    freezes: AtomicU64,
+}
+
+impl Frozen {
+    /// One read of the file: `is` frozen now, `was` frozen at the read before.
+    fn read(&self, was: &mut bool, is: bool) {
+        if is {
+            self.samples.fetch_add(1, Ordering::Relaxed);
+            self.freezes.fetch_add(u64::from(!*was), Ordering::Relaxed);
+        }
+        *was = is;
+    }
+}
+
+/// A thread reads `file`, the `cgroup.events` of the ClickHouse container, every `FROZEN_POLL`: `docker pause`
+/// sets its line `frozen 1`. With no file nothing is read and nothing is ever frozen.
+fn watch_frozen(file: Option<PathBuf>) -> Arc<Frozen> {
+    let seen = Arc::new(Frozen::default());
+    if let Some(file) = file {
+        let seen = seen.clone();
+        std::thread::spawn(move || {
+            let mut was = false;
+            loop {
+                let is = std::fs::read_to_string(&file).is_ok_and(|s| is_frozen(&s));
+                seen.read(&mut was, is);
+                std::thread::sleep(FROZEN_POLL);
+            }
+        });
+    }
+    seen
+}
+
+/// Whether a `cgroup.events` text says that the group is frozen.
+fn is_frozen(events: &str) -> bool {
+    events.lines().any(|l| l.trim() == "frozen 1")
 }
 
 /// Removes the users of earlier runs whose database is gone: a run that was killed leaves its user.
@@ -1023,24 +1197,57 @@ mod tests {
     #[test]
     fn option_files_parse() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("options");
-        let b = read_option(&dir.join("B.sql")).unwrap();
+        let set = |table: Option<&str>, name: &str, value: &str| Setting {
+            table: table.map(str::to_owned),
+            name: name.to_owned(),
+            value: value.to_owned(),
+        };
         assert_eq!(
-            b,
-            [
-                ("async_insert".to_owned(), "0".to_owned()),
-                ("max_partitions_per_insert_block".to_owned(), "0".to_owned())
-            ]
+            read_option(&dir.join("A.sql")).unwrap()[0],
+            set(None, "async_insert", "0")
         );
-        assert_eq!(read_option(&dir.join("A.sql")).unwrap()[1].1, "100");
+        assert_eq!(
+            parse_option("a = 1 -- user\nevents.b_c = 0.5\n").unwrap(),
+            [set(None, "a", "1"), set(Some("events"), "b_c", "0.5")]
+        );
+        for file in std::fs::read_dir(&dir).unwrap() {
+            assert!(read_option(&file.unwrap().path()).is_ok());
+        }
         for bad in [
             "a = 1, readonly = 1",
             "a = 1; DROP USER x",
             "a = '1'",
             "-- only a comment",
             "a",
+            "t.a.b = 1",
+            ".a = 1",
+            "T.a = 1",
+            "t;x.a = 1",
         ] {
             assert!(parse_option(bad).is_err(), "{bad}");
         }
+    }
+
+    // Property: a `cgroup.events` text says frozen only by its line `frozen 1`. Source of truth: the two texts of
+    // the file of a container on the development host, read while it ran and after `docker pause`.
+    #[test]
+    fn frozen_is_the_line_of_cgroup_events() {
+        assert!(is_frozen("populated 1\nfrozen 1\n"));
+        assert!(!is_frozen("populated 1\nfrozen 0\n"));
+        assert!(!is_frozen("populated 1\n"));
+        assert!(!is_frozen(""));
+    }
+
+    // Property: frozen reads in a row are one freeze, a frozen read after one that was not is the next, and every
+    // frozen read is a sample. Source of truth: the counts of a hand-written sequence of reads.
+    #[test]
+    fn frozen_reads_in_a_row_are_one_freeze() {
+        let (seen, mut was) = (Frozen::default(), false);
+        for is in [false, true, true, true, false, false, true, false] {
+            seen.read(&mut was, is);
+        }
+        assert_eq!(seen.samples.load(Ordering::Relaxed), 4);
+        assert_eq!(seen.freezes.load(Ordering::Relaxed), 2);
     }
 
     // Property: the URLs of the writer keep the host, port and parameters of the engine URLs and name the database.
