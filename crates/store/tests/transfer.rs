@@ -1,0 +1,99 @@
+//! The monthly transfer as case tables: the daily history quota and the count of the month across days and months
+//! (docs/spec/flow.md#transfer).
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_store::transfer::{Month, day_quota};
+
+const GB: u64 = 1_000_000_000;
+
+/// The time `h` hours into the UTC day `day` (days since 1970-01-01).
+fn at(day: u64, h: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(day * 86_400 + h * 3_600)
+}
+
+/// 2026-12-01, the first day of a month of 31 days (`date -u -d 2026-12-01 +%s` / 86,400).
+const DEC_1: u64 = 20_788;
+
+// Property: the quota of a day is (cap − used) ÷ days left, today included, − the live bytes of the last 24 h, the
+// same as (cap − used − expected live) ÷ days left with expected live = live of the last day × days left; 0 when
+// live alone takes the rest or the month is over its cap.
+// Source of truth: the formula of docs/spec/flow.md#transfer, worked by hand for each row.
+#[test]
+fn day_quota_cases() {
+    // (cap, used, live of the last day, days left, quota; GB)
+    let cases = [
+        (310, 0, 0, 31, 10),
+        (500, 100, 5, 20, 15),
+        (500, 100, 20, 20, 0),
+        (500, 100, 25, 20, 0),
+        (500, 600, 0, 10, 0),
+        (500, 490, 4, 1, 6),
+        (300, 0, 0, 30, 10),
+    ];
+    for (cap, used, live, days, want) in cases {
+        let q = day_quota(cap * GB, used * GB, live * GB, days);
+        assert_eq!(q, want * GB, "{cap} {used} {live} {days}");
+        let expected_live = live * days;
+        let same = (cap.saturating_sub(used).saturating_sub(expected_live)) * GB / days;
+        assert_eq!(q, same, "the two forms: {cap} {used} {live} {days}");
+    }
+    // No day left is the last day.
+    assert_eq!(day_quota(10 * GB, 4 * GB, 0, 0), 6 * GB);
+}
+
+// Property: on a new UTC day the day counts start from 0 and the day gets its quota from the bytes used so far and
+// the live of the day before; a day with history paused burns nothing, so the days after it get more; a new month
+// starts the count from 0; a day with no count before it gives no live of the last day; a clock set back keeps the
+// day.
+// Source of truth: the formula and "A pause for other reasons does not burn the quota; it is used later" of
+// docs/spec/flow.md#transfer; December 2026 has 31 days, January 2027 31.
+#[test]
+fn month_across_days() {
+    let cap = 310 * GB;
+    // Dec 1: 10 GB a day for 31 days.
+    let d1 = Month::start(at(DEC_1, 0));
+    assert_eq!((d1.day, d1.used, d1.quota(cap)), (DEC_1, 0, 10 * GB));
+    // History uses the quota, and 1 GB of live arrives: the quota of the day does not move with its own bytes.
+    let d1 = d1.add(GB, 10 * GB);
+    assert_eq!(d1.quota(cap), 10 * GB);
+    assert!(d1.spent(cap));
+    assert!(!d1.spent(0), "a cap of 0 is no limit");
+    assert!(
+        !d1.spent(620 * GB),
+        "a cap raised by a restart applies at once"
+    );
+    assert_eq!(d1.at(at(DEC_1, 23)), d1, "same day");
+    // Dec 2: (310 − 11) ÷ 30 − 1 = 8.966 GB.
+    let d2 = d1.at(at(DEC_1 + 1, 0));
+    assert_eq!(
+        (d2.used, d2.live_today, d2.history_today, d2.live_last_day),
+        (11 * GB, 0, 0, GB)
+    );
+    assert_eq!(d2.quota(cap), 299 * GB / 30 - GB);
+    assert!(!d2.spent(cap));
+    // Dec 2 paused: only live. Dec 3 gets (310 − 12) ÷ 29 − 1 = 9.276 GB, more than Dec 2.
+    let d3 = d2.add(GB, 0).at(at(DEC_1 + 2, 1));
+    assert_eq!(d3.quota(cap), 298 * GB / 29 - GB);
+    assert!(d3.quota(cap) > d2.quota(cap));
+    // Collect down on Dec 4: on Dec 5 no live of the last day is known.
+    let d5 = d3.add(GB, GB).at(at(DEC_1 + 4, 0));
+    assert_eq!((d5.used, d5.live_last_day), (14 * GB, 0));
+    assert_eq!(d5.quota(cap), 296 * GB / 27);
+    // A clock set back keeps the day and its counts.
+    assert_eq!(d5.at(at(DEC_1 + 3, 0)), d5);
+    // Jan 1, 2027: a new month, the live of Dec 31 is the live of the last day.
+    let dec31 = Month {
+        day: DEC_1 + 30,
+        used: 300 * GB,
+        live_today: 2 * GB,
+        history_today: 0,
+        live_last_day: 0,
+    };
+    let jan1 = dec31.at(at(DEC_1 + 31, 0));
+    assert_eq!(
+        (jan1.day, jan1.used, jan1.live_last_day, jan1.quota(cap)),
+        (DEC_1 + 31, 0, 2 * GB, 310 * GB / 31 - 2 * GB)
+    );
+}
