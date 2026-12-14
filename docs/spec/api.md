@@ -1052,7 +1052,7 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
       "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "paused": 0, "refusing": 0, "history": 19, "history_done": 0 },
       "ingest": { "events_per_s": 6.4, "copies_per_s": 43.1, "dedupe_hit_ratio": 0.997, "repeated_bodies_ratio": 0.0 },
       "governor": { "credit_ratio": 1.0, "parts_max": 7, "merge_pool_ratio": 0.03, "wanted": 1204 },
-      "bottleneck": "none" },
+      "bottleneck": "sockets" },
     "census": { "state": "running", "since_ms": 1810111862000, "heartbeat_age_s": 7,
       "last_check_ms": 1810111921000, "relays": { "up": 19, "flaky": 0, "down": 1, "unknown": 0, "refusing": 0,
                                                   "addresses": 17, "addresses_cdn": 2 } },
