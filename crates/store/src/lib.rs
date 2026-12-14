@@ -168,16 +168,7 @@ impl Store {
     /// `clickhouse_url`: `http://user:password@host:port/database`; `postgres_url`: a libpq URL. Both connect as the
     /// admin user of the engine.
     pub async fn connect(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
-        let ch = ClickHouseUrl::parse(clickhouse_url).map_err(|reason| Error::Url {
-            engine: Engine::ClickHouse,
-            reason,
-        })?;
-        let pg = postgres_url
-            .parse::<tokio_postgres::Config>()
-            .map_err(|_| Error::Url {
-                engine: Engine::Postgres,
-                reason: "not a PostgreSQL URL",
-            })?;
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
         Store::open(&ch, &pg).await
     }
 
@@ -221,6 +212,45 @@ impl Store {
     pub(crate) fn postgres(&self) -> &tokio_postgres::Client {
         &self.pg
     }
+}
+
+/// The two engine URLs as `Store::connect` reads them, before any I/O.
+fn parse_urls(
+    clickhouse_url: &str,
+    postgres_url: &str,
+) -> Result<(ClickHouseUrl, tokio_postgres::Config), Error> {
+    let ch = ClickHouseUrl::parse(clickhouse_url).map_err(|reason| Error::Url {
+        engine: Engine::ClickHouse,
+        reason,
+    })?;
+    let pg = postgres_url
+        .parse::<tokio_postgres::Config>()
+        .map_err(|_| Error::Url {
+            engine: Engine::Postgres,
+            reason: "not a PostgreSQL URL",
+        })?;
+    Ok((ch, pg))
+}
+
+/// The hosts of the two engine URLs, for the dial guard, which refuses an engine address on every port
+/// (docs/spec/collect.md#dial-guard): the ClickHouse host, then each TCP host and each `hostaddr` of the PostgreSQL
+/// URL, in order, each once, an IPv6 literal without brackets. A Unix socket folder is no host. No connection and no
+/// lookup: the caller resolves a name. Why here: the store is the one reader of these URLs, and only
+/// `tokio-postgres` knows every form of a libpq URL (docs/spec/code.md#dependency-rules).
+pub fn engine_hosts(clickhouse_url: &str, postgres_url: &str) -> Result<Vec<String>, Error> {
+    let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+    let tcp = pg.get_hosts().iter().filter_map(|h| match h {
+        tokio_postgres::config::Host::Tcp(name) => Some(name.clone()),
+        tokio_postgres::config::Host::Unix(_) => None,
+    });
+    let addrs = pg.get_hostaddrs().iter().map(ToString::to_string);
+    let mut hosts: Vec<String> = Vec::new();
+    for host in std::iter::once(ch.host).chain(tcp).chain(addrs) {
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
 }
 
 pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {
@@ -353,6 +383,113 @@ mod tests {
             .get_subcommands()
             .map(|c| c.get_name().to_owned())
             .collect()
+    }
+
+    // Property: each host of the two URLs, once, in order; no socket folder. Source of truth: the URL forms of the
+    // libpq manual (34.1.1, 34.1.2) and RFC 3986 3.2.2, read by hand.
+    #[test]
+    fn engine_hosts_case_table() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "http://bigbrotr:pw@127.0.0.1:18123/t_1_2",
+                "postgresql://bigbrotr:pw@127.0.0.1:15432/t_1_2",
+                &["127.0.0.1"],
+            ),
+            (
+                "http://default:pw@clickhouse:8123/bigbrotr",
+                "postgresql://bigbrotr:pw@postgres:5432/bigbrotr",
+                &["clickhouse", "postgres"],
+            ),
+            (
+                "http://[::1]:8123",
+                "postgresql://u@[::1]:5432/db",
+                &["::1"],
+            ),
+            (
+                "http://clickhouse:8123",
+                "postgresql://u@pg-a:5432,[2001:db8::7]:5433/db",
+                &["clickhouse", "pg-a", "2001:db8::7"],
+            ),
+            (
+                "http://clickhouse:8123",
+                "postgresql://u@db.example/db?hostaddr=10.0.0.7",
+                &["clickhouse", "db.example", "10.0.0.7"],
+            ),
+            (
+                "http://clickhouse:8123",
+                "host=postgres,pg-b hostaddr=10.0.0.7,fd00::2 dbname=db",
+                &["clickhouse", "postgres", "pg-b", "10.0.0.7", "fd00::2"],
+            ),
+            (
+                "http://clickhouse:8123",
+                "postgresql://u@%2Fvar%2Frun%2Fpostgresql/db",
+                &["clickhouse"],
+            ),
+            (
+                "http://clickhouse",
+                "postgresql:///db?host=/run/postgresql",
+                &["clickhouse"],
+            ),
+        ];
+        for (ch, pg, want) in cases {
+            match super::engine_hosts(ch, pg) {
+                Ok(got) => assert_eq!(got, *want, "{pg}"),
+                Err(e) => panic!("{pg}: {e}"),
+            }
+        }
+    }
+
+    // Property: engine_hosts refuses each text that Store::connect refuses, with the same engine and reason, and the
+    // message holds no part of the URL. Source of truth: Store::connect itself, which fails before any I/O here.
+    #[tokio::test]
+    async fn engine_hosts_refuses_what_connect_refuses() {
+        let good_ch = "http://u:s3cret@clickhouse:8123/db";
+        let good_pg = "postgresql://u:s3cret@postgres:5432/db";
+        let cases = [
+            (super::Engine::ClickHouse, "http://u:s3cret@/db", good_pg),
+            (
+                super::Engine::ClickHouse,
+                "http://u:s3cret@:8123/db",
+                good_pg,
+            ),
+            (super::Engine::ClickHouse, "https://u:s3cret@h:1", good_pg),
+            (super::Engine::Postgres, good_ch, "s3cret"),
+            (
+                super::Engine::Postgres,
+                good_ch,
+                "postgresql://u:s3cret@[::1/db",
+            ),
+            (
+                super::Engine::Postgres,
+                good_ch,
+                "postgresql://u:s3cret@h:port/db",
+            ),
+            (
+                super::Engine::Postgres,
+                good_ch,
+                "host=h hostaddr=10.0.0.7,clickhouse password=s3cret",
+            ),
+        ];
+        for (engine, ch, pg) in cases {
+            let Err(super::Error::Url {
+                engine: e1,
+                reason: r1,
+            }) = super::engine_hosts(ch, pg)
+            else {
+                panic!("engine_hosts: case {engine}: want Error::Url");
+            };
+            let Err(super::Error::Url {
+                engine: e2,
+                reason: r2,
+            }) = super::Store::connect(ch, pg).await
+            else {
+                panic!("connect: case {engine}: want Error::Url");
+            };
+            assert_eq!((e1, r1), (engine, r2), "case {engine}");
+            assert_eq!(e2, engine);
+            let text = super::Error::Url { engine, reason: r1 }.to_string();
+            assert!(!text.contains("s3cret"), "case {engine}");
+        }
     }
 
     // Property: OpsCmd is flattened into StoreCmd, so the tree is `migrate`, then each command of OpsCmd in its

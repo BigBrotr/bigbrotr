@@ -6,6 +6,8 @@
 pub(crate) struct ClickHouseUrl {
     /// `http://host:port`, without user, password or path.
     pub(crate) origin: String,
+    /// The host of the origin, without port; an IPv6 literal without its brackets.
+    pub(crate) host: String,
     pub(crate) user: String,
     pub(crate) password: String,
     /// The path without its `/`; `None` is the default database of the user.
@@ -27,7 +29,14 @@ impl ClickHouseUrl {
             Some((u, h)) => (Some(u), h),
             None => (None, authority),
         };
-        if host.is_empty() {
+        let name = match host.strip_prefix('[') {
+            Some(literal) => match literal.split_once(']') {
+                Some((ip6, after)) if after.is_empty() || after.starts_with(':') => ip6,
+                _ => return Err("a bad IPv6 literal"),
+            },
+            None => host.split_once(':').map_or(host, |(name, _port)| name),
+        };
+        if name.is_empty() {
             return Err("no host");
         }
         let (user, password) = match userinfo {
@@ -47,6 +56,7 @@ impl ClickHouseUrl {
         }
         Ok(Self {
             origin: format!("http://{host}"),
+            host: name.to_owned(),
             user,
             password,
             database: (!path.is_empty()).then(|| path.to_owned()),
@@ -82,10 +92,18 @@ mod tests {
     fn parts() {
         let u = ClickHouseUrl::parse("http://bigbrotr:p%40ss@127.0.0.1:18123/t_1_2").unwrap();
         assert_eq!(u.origin, "http://127.0.0.1:18123");
+        assert_eq!(u.host, "127.0.0.1");
         assert_eq!((u.user.as_str(), u.password.as_str()), ("bigbrotr", "p@ss"));
         assert_eq!(u.database.as_deref(), Some("t_1_2"));
 
+        let u = ClickHouseUrl::parse("http://[::1]:8123").unwrap();
+        assert_eq!(
+            (u.origin.as_str(), u.host.as_str()),
+            ("http://[::1]:8123", "::1")
+        );
+
         let u = ClickHouseUrl::parse("http://clickhouse:8123/").unwrap();
+        assert_eq!(u.host, "clickhouse");
         assert_eq!(
             (u.user.as_str(), u.password.as_str(), u.database),
             ("default", "", None)
@@ -104,6 +122,10 @@ mod tests {
             "clickhouse:8123",
             "https://h:1",
             "http://u@/db",
+            "http://:8123/db",
+            "http://[::1",
+            "http://[::1]8123",
+            "http://[]:8123",
             "http://h/a/b",
             "http://u:%4@h",
             "http://u:%ff@h",
