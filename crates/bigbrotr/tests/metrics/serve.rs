@@ -329,3 +329,215 @@ async fn readyz_follows_the_engine() {
     assert_eq!(status, 503);
     assert!(body.starts_with("collect is not ready: W is 31,"), "{body}");
 }
+
+/// A listener on a port of its own on 127.0.0.1, for `beside`.
+fn loopback() -> (std::net::TcpListener, SocketAddr) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    (listener, addr)
+}
+
+/// A scrape from the thread of the role, which has no runtime: the body of a 200 answer.
+fn scrape(addr: SocketAddr) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw);
+    let (status, body) = answer(&raw);
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+/// The value of the sample `name` (with its labels) in a scrape.
+fn sample(body: &str, name: &str) -> Option<f64> {
+    body.lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+        .map(|v| v.parse().unwrap())
+}
+
+// Property: a count into each handle that `serving` passes to the role shows in a scrape of `/metrics` of the same
+// process, with the value the role wrote. The handles are taken apart with no `..`, so a new handle that this test
+// does not count into stops the build of the test.
+// Source of truth: the values written here by hand; the OpenMetrics text format (a counter is sampled as `_total`, a
+// histogram as `_count` and `_sum`); the names of docs/spec/flow.md#metrics.
+#[test]
+fn handles_reach_the_role() {
+    use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
+    use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
+
+    use crate::metrics::{BigbrotrMetrics, Handles, SpotKind, SpotLabel, SpotResult};
+
+    let (listener, addr) = loopback();
+    let code = beside(listener, unset(), move |handles: Handles| {
+        let Handles {
+            net,
+            store,
+            bigbrotr,
+        } = handles;
+        let NetMetrics {
+            requests,
+            connections_opened,
+            refused,
+            hosts_paused,
+        } = net;
+        requests.inc_by(11);
+        connections_opened.inc_by(12);
+        refused
+            .get_or_create(&AnswerLabel {
+                answer: "429".into(),
+            })
+            .inc_by(13);
+        hosts_paused.set(14);
+        let StoreMetrics {
+            chain_seconds,
+            epoch_rows_total,
+            governor_credit_ratio,
+            epoch_seconds,
+            parts_max,
+            merge_pool_ratio,
+            inserts_delayed_total,
+            inserts_rejected_total,
+            wanted_rows,
+            days_marked,
+            cold_bytes,
+            disk_free_ratio,
+            disk_free_min_bytes,
+        } = store;
+        let events = TableLabel {
+            table: "events".into(),
+        };
+        chain_seconds
+            .get_or_create(&StepLabel {
+                step: "events".into(),
+            })
+            .observe(0.25);
+        epoch_rows_total.get_or_create(&events).inc_by(21);
+        governor_credit_ratio.set(0.5);
+        epoch_seconds.set(2.5);
+        parts_max.get_or_create(&events).set(23);
+        merge_pool_ratio.set(0.125);
+        inserts_delayed_total.inc_by(24);
+        inserts_rejected_total.inc_by(25);
+        wanted_rows.set(26);
+        days_marked.set(27);
+        cold_bytes.set(28);
+        disk_free_ratio.set(0.75);
+        disk_free_min_bytes.set(29);
+        let BigbrotrMetrics {
+            live_lag_seconds,
+            spot_checks,
+            relays_without_live,
+            clock_offset_seconds,
+        } = bigbrotr;
+        live_lag_seconds.set(1.5);
+        spot_checks
+            .get_or_create(&SpotLabel {
+                kind: SpotKind::Walk,
+                result: SpotResult::Failed,
+            })
+            .inc_by(31);
+        relays_without_live.set(32);
+        clock_offset_seconds.set(-0.375);
+        let body = scrape(addr);
+        for (name, value) in [
+            ("bb_net_requests_total", 11.0),
+            ("bb_net_connections_opened_total", 12.0),
+            ("bb_net_refused_total{answer=\"429\"}", 13.0),
+            ("bb_net_hosts_paused", 14.0),
+            ("bb_store_chain_seconds_count{step=\"events\"}", 1.0),
+            ("bb_store_chain_seconds_sum{step=\"events\"}", 0.25),
+            ("bb_store_epoch_rows_total{table=\"events\"}", 21.0),
+            ("bb_store_governor_credit_ratio", 0.5),
+            ("bb_store_epoch_seconds", 2.5),
+            ("bb_store_parts_max{table=\"events\"}", 23.0),
+            ("bb_store_merge_pool_ratio", 0.125),
+            ("bb_store_inserts_delayed_total", 24.0),
+            ("bb_store_inserts_rejected_total", 25.0),
+            ("bb_store_wanted_rows", 26.0),
+            ("bb_store_days_marked", 27.0),
+            ("bb_store_cold_bytes", 28.0),
+            ("bb_store_disk_free_ratio", 0.75),
+            ("bb_store_disk_free_min_bytes", 29.0),
+            ("bb_bigbrotr_live_lag_seconds", 1.5),
+            (
+                "bb_bigbrotr_spot_checks_total{kind=\"walk\",result=\"failed\"}",
+                31.0,
+            ),
+            ("bb_bigbrotr_relays_without_live", 32.0),
+            ("bb_bigbrotr_clock_offset_seconds", -0.375),
+        ] {
+            assert_eq!(sample(&body, name), Some(value), "{name}: {body}");
+        }
+        7
+    });
+    assert_eq!(code, 7);
+    // The endpoints stop with the role: the port is closed.
+    assert!(std::net::TcpStream::connect(addr).is_err());
+}
+
+// Property: a scrape at the first instant of the role, before the thread of the endpoints may run, is answered; and
+// while four threads count into one handle, every scrape is answered, no scrape reads a smaller value than the one
+// before it, and the scrape after the counts reads every count.
+// Source of truth: the counts written here by hand (4 x 250,000); the port is bound before the role starts, so a
+// connect waits in the listen queue of the kernel.
+#[test]
+fn scrape_during_start() {
+    let (listener, addr) = loopback();
+    let code = beside(listener, unset(), move |handles| {
+        assert_eq!(sample(&scrape(addr), "bb_net_requests_total"), Some(0.0));
+        let counters: Vec<_> = (0..4)
+            .map(|_| {
+                let requests = handles.net.requests.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..250_000 {
+                        requests.inc();
+                    }
+                })
+            })
+            .collect();
+        let mut last = 0.0;
+        while !counters.iter().all(std::thread::JoinHandle::is_finished) {
+            let now = sample(&scrape(addr), "bb_net_requests_total").unwrap();
+            assert!(now >= last, "{now} after {last}");
+            last = now;
+        }
+        for c in counters {
+            c.join().unwrap();
+        }
+        assert_eq!(
+            sample(&scrape(addr), "bb_net_requests_total"),
+            Some(1_000_000.0)
+        );
+        0
+    });
+    assert_eq!(code, 0);
+}
+
+// Property: a role sees only its own registry: two roles in one process, each with its endpoints, count apart, and
+// handles from a registry that no endpoint serves show in neither scrape.
+// Source of truth: the counts written here by hand; docs/spec/code.md#metrics ("No global state; parallel tests do
+// not mix metrics").
+#[test]
+fn roles_do_not_mix() {
+    let (outer, outer_addr) = loopback();
+    let (inner, inner_addr) = loopback();
+    let code = beside(outer, unset(), move |outer_handles| {
+        outer_handles.net.requests.inc_by(1);
+        let (_, stray) = crate::metrics::registry();
+        stray.net.requests.inc_by(100);
+        stray.store.wanted_rows.set(100);
+        beside(inner, unset(), move |inner_handles| {
+            inner_handles.net.requests.inc_by(2);
+            for (addr, requests) in [(outer_addr, 1.0), (inner_addr, 2.0)] {
+                let body = scrape(addr);
+                assert_eq!(sample(&body, "bb_net_requests_total"), Some(requests));
+                assert_eq!(sample(&body, "bb_store_wanted_rows"), Some(0.0));
+            }
+            0
+        })
+    });
+    assert_eq!(code, 0);
+}
