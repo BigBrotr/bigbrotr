@@ -1,0 +1,200 @@
+//! The progress bar of a long operations command on stderr (docs/spec/cli.md#output): one bar per phase with count,
+//! measured speed and elapsed time; time left only after 5 minutes, written "about"; the finished bar stays with its
+//! measured time.
+
+use std::io::{IsTerminal, Write};
+use std::time::{Duration, Instant};
+
+use super::thousands;
+
+/// The cells of the bar.
+const WIDTH: u128 = 16;
+/// A redraw at most this often: a terminal cannot show more, and each draw is a write.
+const REDRAW: Duration = Duration::from_millis(100);
+/// Time left shows only after this much elapsed time, when the measured speed means something.
+const LEFT_AFTER: Duration = Duration::from_secs(300);
+
+/// Whether a command draws its bar: only on a terminal, never with `--json` or `-q` (docs/spec/cli.md#output).
+/// `--json` and `-q` are global flags of the binary, which `OpsCmd` does not receive: clap accepted the command
+/// line, so a `--json` word in it is that flag, and `-q` is the one setting that lowers the log level to errors.
+pub(crate) fn shown() -> bool {
+    std::io::stderr().is_terminal()
+        && !std::env::args_os().skip(1).any(|a| a == "--json")
+        && tracing::level_filters::LevelFilter::current()
+            >= tracing::level_filters::LevelFilter::WARN
+}
+
+/// One phase of `total` items, drawn on `out` with `\r` over the line before.
+pub struct Bar<W: Write> {
+    out: W,
+    phase: &'static str,
+    unit: &'static str,
+    total: u64,
+    done: u64,
+    start: Instant,
+    drawn: Option<Instant>,
+}
+
+impl<W: Write> Bar<W> {
+    pub fn new(out: W, phase: &'static str, unit: &'static str, total: u64) -> Self {
+        Bar {
+            out,
+            phase,
+            unit,
+            total,
+            done: 0,
+            start: Instant::now(),
+            drawn: None,
+        }
+    }
+
+    pub fn add(&mut self, n: u64) {
+        self.done += n;
+        let now = Instant::now();
+        if self.drawn.is_none_or(|t| now - t >= REDRAW) {
+            self.drawn = Some(now);
+            self.draw(false);
+        }
+    }
+
+    /// The last frame, with the count the phase reached and its measured time, and the end of the line.
+    pub fn finish(mut self) {
+        self.draw(true);
+    }
+
+    fn draw(&mut self, finished: bool) {
+        let text = frame(
+            self.phase,
+            self.unit,
+            self.done,
+            self.total,
+            self.start.elapsed(),
+            finished,
+        );
+        let end = if finished { "\n" } else { "" };
+        // A bar that cannot be written changes nothing in the result, so the command goes on.
+        let _ = write!(self.out, "\r{text}\x1b[K{end}");
+        let _ = self.out.flush();
+    }
+}
+
+/// One frame of the bar, as the examples of docs/spec/cli.md#output.
+fn frame(
+    phase: &str,
+    unit: &str,
+    done: u64,
+    total: u64,
+    elapsed: Duration,
+    finished: bool,
+) -> String {
+    let (d, t) = (u128::from(done), u128::from(total));
+    let filled = if finished || total == 0 {
+        WIDTH
+    } else {
+        (d.min(t) * WIDTH + t / 2) / t
+    };
+    let bar = format!(
+        "{phase:<10}{}{}  ",
+        "█".repeat(cells(filled)),
+        "░".repeat(cells(WIDTH - filled))
+    );
+    if finished {
+        return format!(
+            "{bar}{:<43}{}",
+            format!("{} {unit}", thousands(done)),
+            duration(elapsed)
+        );
+    }
+    let ms = elapsed.as_millis();
+    let rate = (d * 1000 + ms / 2).checked_div(ms).unwrap_or(0);
+    let tail = match (t.saturating_sub(d) * ms).checked_div(d) {
+        Some(left_ms) if elapsed >= LEFT_AFTER => format!("about {} left", minutes(left_ms)),
+        _ => duration(elapsed),
+    };
+    format!(
+        "{bar}{} / {} · {} % · {} {unit}/s · {tail}",
+        thousands(done),
+        thousands(total),
+        (d * 100).checked_div(t).unwrap_or(0),
+        thousands(u64::try_from(rate).unwrap_or(u64::MAX))
+    )
+}
+
+fn cells(n: u128) -> usize {
+    usize::try_from(n).unwrap_or(0)
+}
+
+/// An elapsed time as docs/spec/cli.md#output writes durations: `1.8 s`, `41 s`, `6 min 12 s`, `2 h 21 min`.
+fn duration(d: Duration) -> String {
+    let ms = d.as_millis();
+    if ms < 2_000 {
+        let tenths = (ms + 50) / 100;
+        format!("{}.{} s", tenths / 10, tenths % 10)
+    } else if ms < 60_000 {
+        format!("{} s", ms / 1000)
+    } else if ms < 3_600_000 {
+        let s = ms / 1000;
+        format!("{} min {} s", s / 60, s % 60)
+    } else {
+        minutes(ms)
+    }
+}
+
+/// A time in milliseconds to the nearest minute: `50 min`, `6 h 50 min`.
+fn minutes(ms: u128) -> String {
+    let m = (ms + 30_000) / 60_000;
+    if m < 60 {
+        format!("{m} min")
+    } else {
+        format!("{} h {} min", m / 60, m % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{duration, frame};
+
+    // Property: a running and a finished bar are drawn as the two example lines. Source of truth: the lines of
+    // docs/spec/cli.md#output, with the elapsed time that gives their speed of 3,912 events/s.
+    #[test]
+    fn frames_match_spec_examples() {
+        let elapsed = Duration::from_secs_f64(71_204_118.0 / 3_912.0);
+        assert_eq!(
+            frame("events", "events", 71_204_118, 167_425_709, elapsed, false),
+            "events    ███████░░░░░░░░░  71,204,118 / 167,425,709 · 42 % · 3,912 events/s · about 6 h 50 min left"
+        );
+        assert_eq!(
+            frame(
+                "relays",
+                "rows",
+                19_286,
+                19_286,
+                Duration::from_secs(3),
+                true
+            ),
+            "relays    ████████████████  19,286 rows                                3 s"
+        );
+    }
+
+    // Property: before 5 minutes the bar shows the elapsed time and no time left. Source of truth: "Time left appears
+    // only after 5 minutes" of docs/spec/cli.md#output.
+    #[test]
+    fn no_time_left_before_five_minutes() {
+        let text = frame("events", "events", 10, 100, Duration::from_secs(41), false);
+        assert!(text.ends_with("· 10 % · 0 events/s · 41 s"), "{text}");
+    }
+
+    // Property: durations in the forms of docs/spec/cli.md#output ("2 h 21 min, 41 s, 1.8 s").
+    #[test]
+    fn durations_in_spec_forms() {
+        assert_eq!(duration(Duration::from_millis(1_800)), "1.8 s");
+        assert_eq!(duration(Duration::from_secs(41)), "41 s");
+        assert_eq!(duration(Duration::from_secs(372)), "6 min 12 s");
+        assert_eq!(
+            duration(Duration::from_secs(2 * 3600 + 21 * 60)),
+            "2 h 21 min"
+        );
+    }
+}

@@ -6,7 +6,7 @@ use bigbrotr_core::Event;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::chain::{Item, run};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::scrub::ScrubDoc;
+use bigbrotr_store::ops::scrub::{self, ScrubDoc};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -135,4 +135,40 @@ async fn reads_every_row() {
     assert_eq!((doc.checked, doc.bad), (10_050, 0));
     let (_, doc) = scrub(&db, Some(7)).await;
     assert_eq!((doc.checked, doc.bad), (7, 0));
+}
+
+/// The count of the last frame that `bar` drew: the number after the cells of the bar.
+fn last_count(drawn: &[u8]) -> u64 {
+    let text = String::from_utf8(drawn.to_vec()).unwrap();
+    let last = text.rsplit('\r').next().unwrap();
+    assert!(
+        last.ends_with('\n'),
+        "the last frame ends the line: {last:?}"
+    );
+    let after = last.trim_start_matches(|c: char| c != '█' && c != '░');
+    let count = after
+        .trim_start_matches(['█', '░', ' '])
+        .split(' ')
+        .next()
+        .unwrap();
+    count.replace(',', "").parse().unwrap()
+}
+
+// Property: the bar counts each row scrub checks, of the rows of `events FINAL` at level `full` or of N with
+// `--sample N`, and its last frame shows `checked`. Source of truth: the number of events the test wrote.
+#[tokio::test]
+async fn bar_ends_at_checked() {
+    let events = synthetic(2_345);
+    let db = TempDb::new().await;
+    through_chain(&db, &events).await;
+    for (sample, want) in [(None, 2_345), (Some(7), 7), (Some(5_000), 2_345)] {
+        let total = scrub::total(db.store(), sample).await.unwrap();
+        assert_eq!(total, want);
+        let mut drawn = Vec::new();
+        let doc = scrub::check(db.store(), sample, Some(scrub::bar(&mut drawn, total)))
+            .await
+            .unwrap();
+        assert_eq!(doc.checked, want);
+        assert_eq!(last_count(&drawn), doc.checked);
+    }
 }
