@@ -1,8 +1,31 @@
-//! The relay life cycle rule (docs/spec/census.md#life-cycle, docs/spec/census.md#refusals). The words of a run of
-//! refusals come first, because the relay document carries them (`refused.words`, docs/spec/api.md#res-relay).
+//! The relay life cycle rule (docs/spec/census.md#life-cycle): from the stored rows of the round slices of one relay,
+//! the outcome of each round (docs/spec/census.md#health-evidence), every change of state, health and outcome (the
+//! rows of `relay_state_log`, docs/spec/data.md#relays) and the run of refusals with its words
+//! (docs/spec/census.md#refusals). The census runs it, and every test that computes `relay_state_log` again. No I/O
+//! and no clock: every time is an input, in milliseconds. The user's transitions, the canary and the mass-failure
+//! guard are not here: a slice comes in already marked `unknown` or not.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::doc::{CheckStatus, Health, RelayState};
+use crate::refusal::Refusal;
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Failed rounds in a row that make a `flaky` relay `down`, the one that made it `flaky` included (start value).
+pub const DOWN_AFTER: u32 = 3;
+/// Failed collect connections in a row, with no answered one between them, that make one failed round.
+pub const COLLECT_FAILS_PER_ROUND: u32 = 3;
+/// A `down` relay whose last answered round is this old becomes `dormant` with `down-7d` (start value).
+pub const DOWN_DORMANT_MS: i64 = 7 * DAY_MS;
+/// A run of refused rounds this old makes an `active` relay `dormant` with `refused-30d` (start value).
+pub const REFUSED_DORMANT_MS: i64 = 30 * DAY_MS;
+/// A run of refused rounds this old reads "refuses this installation" in place of "paused" (start value).
+pub const REFUSES_MS: i64 = 7 * DAY_MS;
+/// A 503 without `Retry-After` while this installation holds a socket to the host is `limited` up to this long after
+/// the last answered round, and a failed round after it (start value).
+pub const LIMITED_503_MS: i64 = 7 * DAY_MS;
 
 /// The one rule for a run of refused rounds, as every surface names it (docs/spec/census.md#refusals). A relay
 /// with no run has no word: `None`.
@@ -15,4 +38,434 @@ pub enum Words {
     Refuses,
     /// 7 days of HTTP 403 with `cf-mitigated`: "blocked by the CDN's bot protection".
     BotProtection,
+}
+
+/// The outcome of one round (docs/spec/census.md#health-evidence): `round_outcome` of `relay_state_log`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Outcome {
+    Answered,
+    Limited,
+    Failed,
+    Refused,
+    Unknown,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Answered => "answered",
+            Outcome::Limited => "limited",
+            Outcome::Failed => "failed",
+            Outcome::Refused => "refused",
+            Outcome::Unknown => "unknown",
+        }
+    }
+}
+
+/// The reason of a `relay_state_log` row that a round wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChangeReason {
+    /// A change of health or outcome, or a `dormant` relay that answered.
+    Round,
+    /// `down` and the last answered round 7 days old or more.
+    Down7d,
+    /// Every round refused or unknown for 30 days.
+    Refused30d,
+}
+
+impl ChangeReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChangeReason::Round => "round",
+            ChangeReason::Down7d => "down-7d",
+            ChangeReason::Refused30d => "refused-30d",
+        }
+    }
+}
+
+/// The closed reason list of a `checks` row (docs/spec/census.md#check-result); serde names them as the `reason`
+/// column stores them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckReason {
+    Timeout,
+    Dns,
+    PortClosed,
+    Unreachable,
+    Tls,
+    Http,
+    Protocol,
+    AuthRequired,
+    PaymentRequired,
+    Pow,
+    Restricted,
+    Blocked,
+    RateLimited,
+    Invalid,
+    Unsupported,
+    Duplicate,
+    Mute,
+    Error,
+    Missing,
+    Replaced,
+    AfterAuth,
+    Disabled,
+    NotApplicable,
+    NoDatabase,
+    Dependency,
+    Monitor,
+    BlockedAddress,
+}
+
+impl CheckReason {
+    /// A `CLOSED` prefix other than `rate-limited:`: the relay answered the `REQ`.
+    fn is_answer(self) -> bool {
+        matches!(
+            self,
+            CheckReason::AuthRequired
+                | CheckReason::PaymentRequired
+                | CheckReason::Pow
+                | CheckReason::Restricted
+                | CheckReason::Blocked
+                | CheckReason::Invalid
+                | CheckReason::Unsupported
+                | CheckReason::Duplicate
+                | CheckReason::Mute
+                | CheckReason::Error
+        )
+    }
+}
+
+/// The writer of a connection's rows: `method` below 128 is the census, from 128 collect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Writer {
+    Census,
+    Collect,
+}
+
+/// The fields of an `open` row that the rule reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub status: CheckStatus,
+    pub reason: Option<CheckReason>,
+    pub http_status: Option<u16>,
+    /// The answer had a `Retry-After` header.
+    pub retry_after: bool,
+    /// The answer had a `cf-mitigated` header.
+    pub cf_mitigated: bool,
+    /// The sockets of this installation open to relays of the same host when the connection started.
+    pub host_sockets: u16,
+}
+
+/// The fields of a `read` row that the rule reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub status: CheckStatus,
+    pub reason: Option<CheckReason>,
+    /// An `AUTH` challenge arrived: an answer of the relay.
+    pub auth_challenge: bool,
+}
+
+/// One connection to the relay: its `open` row and its `read` row, when it has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    /// `at` of the `open` row.
+    pub at_ms: i64,
+    pub writer: Writer,
+    pub open: Open,
+    pub read: Option<Read>,
+}
+
+/// One round slice of the census (a `rounds` row) and the rows of one relay in it: the connections whose `at` is in
+/// `[from_ms, to_ms)`, and the `live` rows `(at, last_at)` that overlap it. The caller selects the rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slice {
+    pub round: u32,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    /// The round is stored `unknown`: it failed the canary or the mass-failure guard.
+    pub unknown: bool,
+    pub live: Vec<(i64, i64)>,
+    pub attempts: Vec<Attempt>,
+}
+
+/// What the rule keeps of a relay between two slices. Health is `Unknown` in every state other than `active`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relay {
+    pub state: RelayState,
+    pub health: Health,
+    /// The reason of the latest change of state (`validated`, `down-7d`, …).
+    pub reason: String,
+    /// The last answered round, else the validation; `None` for a row that was never validated, which an answered
+    /// round does not make `active` (it must pass validation).
+    pub last_answered_ms: Option<i64>,
+    /// The first refused round of the current run of refusals.
+    pub refused_since_ms: Option<i64>,
+    /// Every refused round of the run was HTTP 403 on the upgrade.
+    pub refused_403_only: bool,
+    /// Every refused round of the run was HTTP 403 with `cf-mitigated`.
+    pub cf_mitigated: bool,
+    /// The run of failed rounds toward `down`.
+    pub failed_rounds: u32,
+    /// Failed collect connections not yet counted as a round.
+    pub collect_failed_run: u32,
+    /// The outcome of the last round; `None` before the first.
+    pub outcome: Option<Outcome>,
+}
+
+impl Relay {
+    /// A relay that passed validation at `at_ms`: `active`, `unknown`, reason `validated`.
+    pub fn validated(at_ms: i64) -> Relay {
+        Relay {
+            state: RelayState::Active,
+            health: Health::Unknown,
+            reason: "validated".to_owned(),
+            last_answered_ms: Some(at_ms),
+            refused_since_ms: None,
+            refused_403_only: false,
+            cf_mitigated: false,
+            failed_rounds: 0,
+            collect_failed_run: 0,
+            outcome: None,
+        }
+    }
+}
+
+/// One `relay_state_log` row that a round wrote. `alias_of` is 0: no round makes an alias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub at_ms: i64,
+    pub round: u32,
+    pub from_state: RelayState,
+    pub to_state: RelayState,
+    /// After the change.
+    pub health: Health,
+    pub outcome: Outcome,
+    pub reason: ChangeReason,
+}
+
+/// What one round says: the outcome, with the facts of a refused answer that the run of refusals keeps.
+#[derive(Clone, Copy)]
+enum Said {
+    Answered,
+    Limited,
+    Failed,
+    Refused { http_403: bool, cf_mitigated: bool },
+    Unknown,
+}
+
+/// What one connection says before the `live` rows and the 503 rule are read. `None`: the connection is no round,
+/// as an `open` with no `read` row (it proves no answer) or a skipped check.
+fn said(a: &Attempt) -> Option<Said> {
+    match a.open.status {
+        CheckStatus::Unknown => Some(Said::Unknown),
+        CheckStatus::Skip => None,
+        CheckStatus::Fail => {
+            let refusal = match (a.open.reason, a.open.http_status) {
+                (Some(CheckReason::Http), Some(status)) => {
+                    Refusal::from_upgrade(status, a.open.retry_after)
+                }
+                _ => None,
+            };
+            Some(match refusal {
+                Some(_) => {
+                    let http_403 = a.open.http_status == Some(403);
+                    Said::Refused {
+                        http_403,
+                        cf_mitigated: http_403 && a.open.cf_mitigated,
+                    }
+                }
+                None => Said::Failed,
+            })
+        }
+        CheckStatus::Ok => {
+            let read = a.read?;
+            match read.status {
+                CheckStatus::Skip => None,
+                CheckStatus::Unknown => Some(Said::Unknown),
+                _ if read.auth_challenge => Some(Said::Answered),
+                CheckStatus::Ok => Some(Said::Answered),
+                CheckStatus::Fail => Some(match read.reason {
+                    Some(CheckReason::RateLimited) => Said::Refused {
+                        http_403: false,
+                        cf_mitigated: false,
+                    },
+                    Some(reason) if reason.is_answer() => Said::Answered,
+                    _ => Said::Failed,
+                }),
+            }
+        }
+    }
+}
+
+/// A 503 without `Retry-After` while a socket to the host was open, up to 7 days after the last answered round.
+fn limited_503(a: &Attempt, last_answered_ms: Option<i64>) -> bool {
+    a.open.status == CheckStatus::Fail
+        && a.open.reason == Some(CheckReason::Http)
+        && a.open.http_status == Some(503)
+        && !a.open.retry_after
+        && a.open.host_sockets > 0
+        && last_answered_ms.is_some_and(|t| a.at_ms.saturating_sub(t) <= LIMITED_503_MS)
+}
+
+/// Judges the rounds of one slice in the order of `at`: the relay after them, and a change for each round that
+/// changed the state, the health or the outcome. A `limited` round ends the run of failed rounds, as it ends the run
+/// of collect; refused rounds neither count nor end it. An `alias` or `blocked` relay is never judged.
+pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Change>) {
+    let mut r = relay.clone();
+    let mut changes = Vec::new();
+    if matches!(r.state, RelayState::Alias | RelayState::Blocked) {
+        return (r, changes);
+    }
+    let mut attempts: Vec<&Attempt> = slice.attempts.iter().collect();
+    attempts.sort_by_key(|a| a.at_ms);
+    let live = slice
+        .live
+        .iter()
+        .any(|&(at, last_at)| at < slice.to_ms && last_at >= slice.from_ms);
+
+    if slice.unknown {
+        // The slice judges nothing and discards the collect rows; it ends both runs of failures.
+        r.failed_rounds = 0;
+        r.collect_failed_run = 0;
+        if live || attempts.iter().any(|a| said(a).is_some()) {
+            apply(&mut r, slice, slice.from_ms, Said::Unknown, &mut changes);
+        }
+        return (r, changes);
+    }
+
+    let mut any_round = false;
+    for a in attempts {
+        let Some(mut s) = said(a) else { continue };
+        let blocked = a.open.reason == Some(CheckReason::BlockedAddress);
+        match s {
+            Said::Refused { .. } if live => s = Said::Limited,
+            Said::Failed if !blocked && (live || limited_503(a, r.last_answered_ms)) => {
+                s = Said::Limited;
+            }
+            Said::Failed if a.writer == Writer::Collect => {
+                r.collect_failed_run += 1;
+                if r.collect_failed_run < COLLECT_FAILS_PER_ROUND {
+                    continue;
+                }
+                r.collect_failed_run = 0;
+            }
+            _ => {}
+        }
+        any_round = true;
+        apply(&mut r, slice, a.at_ms, s, &mut changes);
+    }
+    // A socket that delivered is an answered round when no fresh connection gave an outcome.
+    if live && !any_round {
+        apply(&mut r, slice, slice.from_ms, Said::Answered, &mut changes);
+    }
+    (r, changes)
+}
+
+/// Applies one round at `at_ms`, and logs it when the state, the health or the outcome changed.
+fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Change>) {
+    let before = (r.state, r.health, r.outcome);
+    let active = r.state == RelayState::Active;
+    let mut to_dormant = None;
+    let outcome = match s {
+        Said::Answered => {
+            end_refusals(r);
+            r.failed_rounds = 0;
+            r.collect_failed_run = 0;
+            if active || (r.state == RelayState::Dormant && r.last_answered_ms.is_some()) {
+                r.state = RelayState::Active;
+                r.health = Health::Up;
+                r.last_answered_ms = Some(at_ms);
+            }
+            Outcome::Answered
+        }
+        Said::Limited => {
+            end_refusals(r);
+            r.failed_rounds = 0;
+            r.collect_failed_run = 0;
+            Outcome::Limited
+        }
+        Said::Failed => {
+            end_refusals(r);
+            if active {
+                r.failed_rounds = r.failed_rounds.saturating_add(1);
+                if r.failed_rounds >= DOWN_AFTER {
+                    r.health = Health::Down;
+                } else if r.health != Health::Down {
+                    r.health = Health::Flaky;
+                }
+                let since_answer = r.last_answered_ms.map(|t| at_ms.saturating_sub(t));
+                if r.health == Health::Down && since_answer.is_some_and(|d| d >= DOWN_DORMANT_MS) {
+                    to_dormant = Some(ChangeReason::Down7d);
+                }
+            }
+            Outcome::Failed
+        }
+        Said::Refused {
+            http_403,
+            cf_mitigated,
+        } => {
+            let since = match r.refused_since_ms {
+                Some(since) => {
+                    r.refused_403_only &= http_403;
+                    r.cf_mitigated &= cf_mitigated;
+                    since
+                }
+                None => {
+                    r.refused_since_ms = Some(at_ms);
+                    r.refused_403_only = http_403;
+                    r.cf_mitigated = cf_mitigated;
+                    at_ms
+                }
+            };
+            if active && at_ms.saturating_sub(since) >= REFUSED_DORMANT_MS {
+                to_dormant = Some(ChangeReason::Refused30d);
+            }
+            Outcome::Refused
+        }
+        Said::Unknown => {
+            r.failed_rounds = 0;
+            r.collect_failed_run = 0;
+            Outcome::Unknown
+        }
+    };
+    if let Some(reason) = to_dormant {
+        r.state = RelayState::Dormant;
+        r.health = Health::Unknown;
+        r.failed_rounds = 0;
+        r.reason = reason.as_str().to_owned();
+    } else if r.state != before.0 {
+        r.reason = ChangeReason::Round.as_str().to_owned();
+    }
+    r.outcome = Some(outcome);
+    if (r.state, r.health, r.outcome) != before {
+        changes.push(Change {
+            at_ms,
+            round: slice.round,
+            from_state: before.0,
+            to_state: r.state,
+            health: r.health,
+            outcome,
+            reason: to_dormant.unwrap_or(ChangeReason::Round),
+        });
+    }
+}
+
+/// An answered, `limited` or failed round ends the run of refusals and its 403 rule.
+fn end_refusals(r: &mut Relay) {
+    r.refused_since_ms = None;
+    r.refused_403_only = false;
+    r.cf_mitigated = false;
+}
+
+/// The words of the relay's run of refusals at `now_ms`; `None` with no run. The line texts are the census's.
+pub fn words(relay: &Relay, now_ms: i64) -> Option<Words> {
+    let since = relay.refused_since_ms?;
+    Some(if now_ms.saturating_sub(since) < REFUSES_MS {
+        Words::Paused
+    } else if relay.refused_403_only && relay.cf_mitigated {
+        Words::BotProtection
+    } else {
+        Words::Refuses
+    })
 }
