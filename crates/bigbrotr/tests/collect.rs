@@ -15,6 +15,8 @@ use bigbrotr_replay::Rate;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::testkit::TempDb;
 
+#[path = "collect/admit.rs"]
+mod admit;
 mod common;
 
 use common::role::{
