@@ -393,7 +393,7 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | Content of every other kind | about 113 B | the same study: 40.5% of 278 B |
 | `full` body, all three parts | 447 B | measured, whole test corpus, after compaction; test corpus content is short (539 B raw mean), newer data is larger |
 | `meta` body | about 42 B | estimate: the measured id, pubkey, time and kind columns |
-| Sightings, at r relays per event | 5.38 B per row measured (times in seconds); about 6.6 B with millisecond live times; 64 B per event at r = 9.69 | measured, whole test corpus; +1.25 B per row estimate (from bucket 00) |
+| Sightings, at r relays per event | 5.38 B per row measured (times in seconds); about 6.9 B with millisecond live times; 67 B per event at r = 9.69 | measured, whole test corpus; +1.53 B per row measured on the live staging record ([data.md#codecs](data.md#codecs)) |
 | r, relays per event | 9.69 on the whole test corpus with aliases mapped to their relay | measured; 23.08 per address |
 | Locators and statistics tables | 117 B at `full` and `lean` (`id_index` 16.3 B and `tags` 37 B measured; the rest estimate from 5.3 GB + 5.4 GB on 167.4 M events); 80 B at `meta` (no tags) | measured and estimate |
 | Other record (sessions, relays, checks) | 15 B | estimate |
@@ -403,15 +403,15 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 
 | Answers | Relays · new events a day · r | Per event | Per month | All history (1.4 G events) | Live traffic a month | Memory need |
 |---|---|---|---|---|---|---|
-| the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 64 + 117 + 15 = 478 B | 44 GB | 669 GB | 2.2 TB | 11 GB |
-| the same with `--encrypted full` | same | 643 B | 59 GB | 900 GB | 2.2 TB | 11 GB |
-| `--store lean` | same | 365 B | 33 GB | 511 GB | 2.2 TB | 11 GB |
-| `--store meta` | same | 201 B | 18 GB | 281 GB | 2.2 TB | 11 GB |
+| the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 67 + 117 + 15 = 481 B | 44 GB | 673 GB | 2.2 TB | 11 GB |
+| the same with `--encrypted full` | same | 646 B | 59 GB | 904 GB | 2.2 TB | 11 GB |
+| `--store lean` | same | 368 B | 34 GB | 515 GB | 2.2 TB | 11 GB |
+| `--store meta` | same | 204 B | 19 GB | 286 GB | 2.2 TB | 11 GB |
 | `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 7 GB |
-| `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 10 + 117 + 15 = 424 B | 25 GB | 148 GB (180 days) | 0.23 TB | 6 GB |
-| the default at the planning rate | about 1,800 · 10 M · 9.69 | 478 B (4.8 GB a day) | 145 GB | 669 GB | 7.4 TB | 15 GB |
+| `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 11 + 117 + 15 = 425 B | 25 GB | 148 GB (180 days) | 0.23 TB | 6 GB |
+| the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 15 GB |
 
-Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.6 B per copy (64 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
+Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.9 B per copy (67 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
 
 The smallest supported memory is an error, not a warning: `config check` exits 2 below `"6GB"`, and `init` exits 2 without writing on a machine whose available memory is below it ([cli.md#init](cli.md#init)). Its value comes from the smallest-memory load test, a fast row on replay at v0.3 ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 14), and a 72 h run at that memory is a row of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 17). The other load test is the whole network with the computed memory (the scale run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
 

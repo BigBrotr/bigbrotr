@@ -197,16 +197,16 @@ The `encrypted` shares agree with the 9.8% of events and 43.5% of raw content by
 
 <a id="kind-group-ids"></a>**The groups that the estimate uses.** Every stored kind is in one group: `encrypted` (the list of [config.md#encrypted](config.md#encrypted)), `app` (30078, 1000, 334), `social` (0, 1, 3, 5, 6, 7, 9735, 10002), `other` (every other kind). Ephemeral kinds are `skip` at the default levels and in no group. The bytes per event of a group are the bytes on disk of its `events` rows over its events: the rows of the group's kinds copied into a scratch table with the DDL of `events`, merged with `OPTIMIZE FINAL`, and `sum(bytes_on_disk)` of its active parts over its rows. The bytes per event in total are `sum(bytes_on_disk)` of the active parts of every table of the database `bigbrotr` over the distinct events. The header of the seed list ([census.md#seeds](census.md#seeds)), the `init` estimate ([cli.md#init](cli.md#init)) and the check of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 4 all use this definition.
 
-Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 64 B (52.1 measured plus about 12 B for millisecond times), locators and statistics 117 B (80 B at `meta`, no `tags` rows), other record rows 15 B:
+Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 67 B (52.1 measured plus about 15 B for millisecond times: 9.69 × 1.53 B, [#codecs](#codecs)), locators and statistics 117 B (80 B at `meta`, no `tags` rows), other record rows 15 B:
 
 | What is kept | `events` per event | Total per event |
 |---|---|---|
-| every kind `full` | 447 (measured) | 643 |
-| the defaults: `encrypted = "lean"`, all else `full` | 447 − 278 × 0.595 = 282 | 478 |
-| no content anywhere (`lean`) | 169 | 365 |
-| index only (`meta`) | 42 | 201 |
+| every kind `full` | 447 (measured) | 646 |
+| the defaults: `encrypted = "lean"`, all else `full` | 447 − 278 × 0.595 = 282 | 481 |
+| no content anywhere (`lean`) | 169 | 368 |
+| index only (`meta`) | 42 | 204 |
 
-Provenance `off` removes the 64 B of sightings: 10% of the first total, 13% at the defaults, 32% at `meta` (estimate).
+Provenance `off` removes the 67 B of sightings: 10% of the first total, 14% at the defaults, 33% at `meta` (estimate).
 
 A slow volume for old data needs no kind list: whole months move by age with `TTL ... TO VOLUME` or `MOVE PARTITION` (a later row; trigger: a user with a second disk class asks).
 
@@ -1308,7 +1308,7 @@ SELECT max(b) FROM (
 | `sightings` 2026-03, one row per canonical relay / per address | 157,073,217 / 210,230,949 | 738 MiB / 831 MiB (measured, same) |
 | `events`, a month of 300 M events at the default levels | 300 M | about 85 GB (estimate: 282 B × 300 M) |
 | `events`, a month of 300 M events, heavy bodies, every kind `full` | 300 M | about 345 GB (estimate: 1,150 B × 300 M) |
-| `sightings`, a month of 300 M events | 2.9 G to 6.9 G | about 19 to 46 GB (estimate: 64.2 to 153 B × 300 M) |
+| `sightings`, a month of 300 M events | 2.9 G to 6.9 G | about 20 to 48 GB (estimate: 67.0 to 159.5 B × 300 M) |
 | `events`, the full-density month: 434 M events, every kind `full`, test corpus bodies | 434,401,737 | 195.9 GB = 182.4 GiB in one part after `OPTIMIZE` (measured, merged); 191.7 GiB in 54 parts before (measured) |
 | `sightings`, the same month, one row per address, live millisecond times | 10,026,331,550 | 52.5 GB = 48.9 GiB (measured, merged) |
 
@@ -1341,7 +1341,7 @@ Bytes per row after `OPTIMIZE FINAL`, compressed, with marks and primary key (me
 | `sightings` column | Codec | B/row, bucket 00, per address | Alternatives measured (B/row) |
 |---|---|---|---|
 | `id` | ZSTD(3) | 1.440 | ZSTD(1) 1.454, ZSTD(19) 1.447, LZ4 1.663, NONE 32.0 |
-| `first_seen` | ZSTD(3) | 1.263 | Delta+ZSTD 1.733; seconds 0.896 (live data needs milliseconds) |
+| `first_seen` | ZSTD(3) | 1.263 | Delta+ZSTD 1.733; seconds 0.896 (live data needs milliseconds). Live staging record, 19.0 M rows, 2.43 rows per event (#524): ZSTD(3) 2.075, Delta+ZSTD 2.237, DoubleDelta+ZSTD 2.249, seconds 0.541 |
 | `relay` | Delta, ZSTD(3) | 0.479 | ZSTD(3) 0.482, T64+ZSTD 0.550, T64 1.734 |
 | `created_at` | Delta, ZSTD(3) | 0.101 | DoubleDelta 0.110, T64 0.176 |
 | `kind` | ZSTD(1) | 0.057 | T64+ZSTD 0.134 |
@@ -1780,21 +1780,21 @@ Release: v0.1
 <a id="projection"></a>
 ## Projection to 10 G events
 
-Arithmetic from the measured bytes per event; every result is an estimate. Three cases: **base** = the default levels (`encrypted = "lean"`, every other kind `full`) on test corpus bodies (282 B, [#kind-groups](#kind-groups)), and 9.69 relays per event (live collection does not connect known aliases); **all full** = the same with every kind `full` (447.1 B); **heavy** = larger bodies at `full` (1,150 B, the earlier estimate from samples of late 2026) and 23.08 rows per event. Live `first_seen` in milliseconds adds 1.25 B per sighting (estimate) in every case. `sessions`, `samples`, `transitions`, `retention`, `relays` and the census are 15 B per event (estimate; `samples` about 4 B of it, [#samples](#samples)).
+Arithmetic from the measured bytes per event; every result is an estimate. Three cases: **base** = the default levels (`encrypted = "lean"`, every other kind `full`) on test corpus bodies (282 B, [#kind-groups](#kind-groups)), and 9.69 relays per event (live collection does not connect known aliases); **all full** = the same with every kind `full` (447.1 B); **heavy** = larger bodies at `full` (1,150 B, the earlier estimate from samples of late 2026) and 23.08 rows per event. Live `first_seen` in milliseconds adds 1.53 B per sighting in every case (measured on the live staging record, [#codecs](#codecs)). `sessions`, `samples`, `transitions`, `retention`, `relays` and the census are 15 B per event (estimate; `samples` about 4 B of it, [#samples](#samples)).
 
 | Part | Base, per event | Base at 10 G | All full, per event | All full at 10 G | Heavy, per event | Heavy at 10 G |
 |---|---|---|---|---|---|---|
 | `events` | 282 | 2.82 TB | 447.1 | 4.47 TB | 1,150 | 11.50 TB |
-| `sightings` | 9.69 × (5.38 + 1.25) = 64.2 | 0.64 TB | 64.2 | 0.64 TB | 23.08 × 6.63 = 153.0 | 1.53 TB |
+| `sightings` | 9.69 × (5.38 + 1.53) = 67.0 | 0.67 TB | 67.0 | 0.67 TB | 23.08 × 6.91 = 159.5 | 1.59 TB |
 | other record | 15 | 0.15 TB | 15 | 0.15 TB | 15 | 0.15 TB |
 | locators | 16.3 + 37 + 11.2 + 11.3 = 75.8 | 0.76 TB | 75.8 | 0.76 TB | 75.8 | 0.76 TB |
 | statistics | 40.8 (both sets: 6.82 GB on the test corpus) | 0.41 TB | 40.8 | 0.41 TB | 40.8 | 0.41 TB |
-| **total** | **478** | **4.78 TB** | **643** | **6.43 TB** | **1,435** | **14.35 TB** |
-| record only | 361 | 3.61 TB | 526 | 5.26 TB | 1,318 | 13.18 TB |
+| **total** | **481** | **4.81 TB** | **646** | **6.46 TB** | **1,441** | **14.41 TB** |
+| record only | 364 | 3.64 TB | 529 | 5.29 TB | 1,324 | 13.24 TB |
 
-Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.25 B of 3.00 + 1.25, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 3% above 478 and inside the ±30% of the estimate check ([#kind-groups](#kind-groups)). The planning numbers stay at 478 B until the next refresh of the seed header, which carries the measured bytes per kind.
+Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.53 B of 3.00 + 1.53, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 2.5% above 481 and inside the ±30% of the estimate check ([#kind-groups](#kind-groups)). The planning numbers stay at 481 B until the next refresh of the seed header, which carries the measured bytes per kind.
 
-At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 19 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 46 GB in the heavy case (estimates); 196 GB and 52 GB for the full-density month of 433 M events with every kind `full` (measured, merged, [#partitions](#partitions)).
+At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 20 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 48 GB in the heavy case (estimates); 196 GB and 52 GB for the full-density month of 433 M events with every kind `full` (measured, merged, [#partitions](#partitions)).
 
 Release: v0.1
 
