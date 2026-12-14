@@ -459,6 +459,35 @@ fn socket_room_holds_the_dedupe_map() {
         }
     }
     assert!(refused >= 20, "the sweep refused only {refused} files");
+
+    // Round 3 of the review of #1076: 6 relays, "6GB", connections = 313000000000 named memory >= "658812291GB",
+    // the u64 bound of a saturated need, which exits 2 again. The fix named is the exact need, and it passes.
+    let message = |relays: usize, memory: &str, n: usize| -> String {
+        let (out, doc) = check(&relays_file("huge", relays, memory, Some(n)), &[]);
+        assert_eq!(out.status.code(), Some(2), "{doc}");
+        assert_eq!(doc["errors"][0]["rule"], "collect-share", "{doc}");
+        doc["errors"][0]["message"].as_str().unwrap().to_owned()
+    };
+    let fix = |message: &str, prefix: &str| -> Option<String> {
+        let rest = message.split(prefix).nth(1)?;
+        Some(rest.chars().take_while(char::is_ascii_digit).collect())
+    };
+    let n = 313_000_000_000;
+    let m = message(6, "6GB", n);
+    let gb = fix(&m, "memory >= \"").unwrap_or_else(|| panic!("no memory fix: {m}"));
+    assert_ne!(gb, "658812291", "{m}");
+    pass("memory", 6, &format!("{gb}GB"), Some(n));
+    // 10^13 sockets need more than u64::MAX bytes: no memory holds them, so the error names only a smaller
+    // `connections` (floor held) or "auto" with its memory (floor not held), and each passes.
+    let n = 10_000_000_000_000;
+    let m = message(6, "16GB", n);
+    assert!(!m.contains("memory >="), "{m}");
+    let room = fix(&m, "connections <= ").unwrap_or_else(|| panic!("no connections fix: {m}"));
+    pass("room", 6, "16GB", Some(room.parse().unwrap()));
+    let m = message(4000, "6GB", n);
+    let gb = fix(&m, "connections = \"auto\" and memory >= \"")
+        .unwrap_or_else(|| panic!("no auto fix: {m}"));
+    pass("auto memory", 4000, &format!("{gb}GB"), None);
 }
 
 /// A file of the one relay of `head` with `lines` added to `[collect]` and `[resources]`.

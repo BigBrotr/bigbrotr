@@ -166,12 +166,12 @@ Seven rules. The test `crates/bigbrotr/tests/layers.rs` checks each one as the t
 | 1, 2, 4, 6 | every edge between workspace crates is in the hand-written table `ALLOWED`; a crate without a row fails | `crate_edges_point_down` |
 | 3 | `core` has no normal dependency on an I/O or async crate (`IO_CRATES`), and no code line under `crates/core/src` names `std::fs`, `std::net`, `std::process`, `tokio::`, `async fn`, `.await` or a socket or file type | `core_does_no_io` |
 | 5 | no file under `crates/*/src` or `crates/*/sql`, other than `crates/store/src/writer.rs` or `crates/store/src/writer/`, holds `INSERT INTO events`, `INSERT INTO sightings` (with or without `bigbrotr.`, any spacing or case) or a `.insert(…("events"))` call of the `clickhouse` crate; the engine grants are the second check ([data.md](data.md)) | `only_the_writer_inserts_events_and_sightings` |
+| 3, fuzzed | each public parser of `core` (a `pub fn` with a `&str` or `&[u8]` parameter that returns a `Result` or an `Option`) has a row in the hand-written table `FUZZED`, each row names a parser that exists, and its target under `crates/core/fuzz/fuzz_targets/` calls it in a code line ([Fuzzing](#fuzz)) | `core_parsers_are_fuzzed` |
 | 7, engine part | only `store`, `query` and `jobs` depend on an engine client crate | `only_three_crates_know_the_engines` |
-| 3 and 5, the scanners | a temporary tree with clean files passes, and the same tree with a planted `std::fs` in `core`, an `INSERT INTO sightings` in a `.sql` file and a `.insert::<Row>("bigbrotr.events")` call fails with exactly those three findings | `scanners_find_planted_violations` |
+| 3 and 5, the scanners | a temporary tree with clean files passes, and the same tree with a planted `std::fs` in `core`, an `INSERT INTO sightings` in a `.sql` file, a `.insert::<Row>("bigbrotr.events")` call, a parser of `core` with no row in `FUZZED` and a target that names its parser only in a comment fails with exactly those findings | `scanners_find_planted_violations` |
 
 Parts with no machine check yet:
 
-- Rule 3, "fuzzed": the issue that adds the first fuzz target adds the check that each public parser of `core` has a target ([Fuzzing](#fuzz)).
 - Rule 7, "analytics SQL lives in `crates/jobs/sql/`, never inline": the issue that creates `crates/jobs` (v0.4) adds a test that fails on a SQL `SELECT … GROUP BY` string literal in a `.rs` file of `jobs`.
 - Rule 7, "no Rust trait abstracts the engine": a design rule for review; no machine checks it.
 
