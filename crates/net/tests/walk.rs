@@ -496,6 +496,9 @@ fn refused_ends_at_point_reached() {
         (Stop::Silence, Status::Interrupted, true),
         (Stop::Closed("error"), Status::Interrupted, true),
         (Stop::Budget, Status::Budget, true),
+        // A page of only rejected events: not an empty page, and it moves no `until`.
+        (Stop::Rejected(5), Status::Interrupted, true),
+        (Stop::Rejected(1), Status::Interrupted, true),
         (Stop::Closed("auth-required"), Status::RefusedAuth, false),
         (Stop::Closed("restricted"), Status::RefusedAuth, false),
     ];
@@ -549,6 +552,54 @@ fn rejected_event_fills_the_page() {
     walk.on_page(&page_of(&events), true);
     assert_eq!(request(&walk).until, 1_000);
     assert_eq!(request(&walk).kinds, None);
+}
+
+/// A page of only rejected events is not an empty page (rule 3) and moves no `until`: the walk stops `interrupted`
+/// at the point reached, never `ok` over the window (`refused_ends_at_point_reached` checks it after a checkpoint).
+/// Source of truth: the status table of collect.md#sessions, `interrupted` covers the stretch walked and checked.
+#[test]
+fn rejected_page_moves_nothing() {
+    let w = Window { from: 0, to: 2_000 };
+    let interrupted = |walk: &Walk| {
+        let Step::Done(out) = walk.next() else {
+            panic!(
+                "the walk goes on after a page of rejected events: {:?}",
+                walk.next()
+            )
+        };
+        assert_eq!(
+            (out.status, out.window),
+            (
+                Status::Interrupted,
+                Window {
+                    from: 2_000,
+                    to: 2_000
+                }
+            )
+        );
+    };
+    // The first page: 500 at a relay of page 500, 300 at a relay that cuts at 300.
+    for count in [500, 300] {
+        let mut walk = Walk::new(w, None, 500);
+        for _ in 0..count {
+            walk.on_rejected();
+        }
+        walk.on_page(&[], true);
+        interrupted(&walk);
+    }
+
+    // In a saturated second, asked by kind: a full page of rejected events, asked again, would come again for ever.
+    let mut walk = Walk::new(w, Some(vec![Kind(1), Kind(2), Kind(3)]), 500);
+    let full: Vec<Ev> = (0..500).map(|n| ev(n, 1_500, 1)).collect();
+    walk.on_page(&page_of(&full), true);
+    assert_eq!(request(&walk).kinds, Some(vec![Kind(1)]));
+    walk.on_page(&page_of(&full), true);
+    assert_eq!(request(&walk).kinds, Some(vec![Kind(2), Kind(3)]));
+    for _ in 0..500 {
+        walk.on_rejected();
+    }
+    walk.on_page(&[], true);
+    interrupted(&walk);
 }
 
 #[test]

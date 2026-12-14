@@ -77,6 +77,8 @@ pub(crate) enum Stop {
     Silence,
     Budget,
     Closed(&'static str),
+    /// The page of the request at that step is this many events that fail admission.
+    Rejected(usize),
 }
 
 pub(crate) struct Run {
@@ -109,6 +111,16 @@ pub(crate) fn drive(
                 Stop::Silence => walk.on_silence(),
                 Stop::Budget => walk.on_budget(),
                 Stop::Closed(prefix) => walk.on_closed(prefix),
+                Stop::Rejected(n) => {
+                    assert!(
+                        matches!(walk.next(), Step::Request(_)),
+                        "no request at {at}"
+                    );
+                    for _ in 0..n {
+                        walk.on_rejected();
+                    }
+                    walk.on_page(&[], true);
+                }
             }
         }
         match walk.next() {

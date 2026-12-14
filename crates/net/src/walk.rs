@@ -312,6 +312,12 @@ impl Walk {
             self.mode = Mode::End(Status::Violation);
             return;
         }
+        if acc.received > 0 && acc.oldest.is_none() {
+            // Events came, and none has a trusted `created_at`: the page is not empty, so it does not end the walk,
+            // and it moves no boundary, so asking again gets the same page. The walk stops where it got to.
+            self.mode = Mode::End(Status::Interrupted);
+            return;
+        }
         match mem::replace(&mut self.mode, Mode::End(Status::Interrupted)) {
             Mode::Walk { until } => self.walk_page(until, acc),
             Mode::Split(split) => self.split_page(split, &acc),
@@ -332,7 +338,8 @@ impl Walk {
             }
         }
         let Some(oldest) = acc.oldest else {
-            // An empty page: the end of the walk, once its spot check passes (rule 3).
+            // An empty page, as `end_page` stops a walk at a page of only rejected events: the end of the walk, once
+            // its spot check passes (rule 3).
             return self.advance(None);
         };
         if acc.received >= self.page && oldest == acc.newest {
