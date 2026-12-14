@@ -1,0 +1,11 @@
+# The release-build job of .github/workflows/ci.yml runs collect in the release image with this file, with the line
+# "127.0.0.1 loopback.bigbrotr.test" in the /etc/hosts of the container: the release dial guard must refuse the relay with
+# "blocked-address" at dial time (docs/spec/collect.md#dial-guard). A host name, because a literal loopback URL is
+# refused earlier by URL rule R10 and proves nothing about the guard. The job checks R10 apart, on a copy with
+# wss://127.0.0.1.
+
+[collect]
+relays = ["wss://loopback.bigbrotr.test"]
+
+[resources]
+memory = "6GB"
