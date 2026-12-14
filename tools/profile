@@ -49,7 +49,7 @@ gate seconds per test of the last 10 trains over twice the median of the 10 befo
 None: W = S; while READY issues wait, with worker_full_after F: C when n >= F, else S, n = merged PRs since the last
 drop by the train (a fix still counts in (d)); without it: min(C, S + floor((n - 10) / 10)), n = merged PRs since
 the last drop or fix.
-Memory, against 90% of RAM. A worker build is WORKER_BUILD_KB (measured, CARGO_BUILD_JOBS=4). Staging is the
+Memory, against 90% of RAM. A worker build is WORKER_BUILD_KB (measured with CARGO_BUILD_JOBS=4; the agents use 2, so it is an upper bound). Staging is the
 `memory` of the [resources] table of the staging bigbrotr.toml (BB_STAGING, default
 /work/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. The workers that
 fit = floor((90% of RAM - engines - staging - one gate) / worker build). gate_slots = min(host_slots, floor((90% of
@@ -76,7 +76,7 @@ OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_st
 GATE_MARGIN = 1.25    # gate = the measured peak of one full gate x this (start value)
 SAMPLE_S = 0.2        # the sampling interval of the gate's memory
 # The memory of one worker build, KB: measured on the probe. memory.peak of a systemd-run
-# --user --scope around a cold "cargo test --no-run" with CARGO_BUILD_JOBS=4 (the agents' env) on cores 0-15,
+# --user --scope around a cold "cargo test --no-run" with CARGO_BUILD_JOBS=4 (the agents use 2 since 2026-12-14: an upper bound) on cores 0-15,
 # 2026-12-10: 993,720 KB for the probe of the audit (tokio, hyper, rustls, clap, serde, regex, sha2) and 2,138,980 KB
 # for a larger set (+ axum, sqlx, reqwest, secp256k1, tokio-tungstenite, tracing, proptest); the larger is the value.
 WORKER_BUILD_KB = 2138980
@@ -433,7 +433,7 @@ def staging_kb(root, path=None):
     return b[2] if b else 0
 
 def build_kb(root):
-    """KB of one worker build: WORKER_BUILD_KB (CARGO_BUILD_JOBS=4 of the agents' env)."""
+    """KB of one worker build: WORKER_BUILD_KB (measured with CARGO_BUILD_JOBS=4, an upper bound for the 2 of the agents)."""
     return WORKER_BUILD_KB
 
 def fit_workers(root, ram=None, staging=None):
