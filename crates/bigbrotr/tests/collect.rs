@@ -446,7 +446,16 @@ async fn kill_9_then_restart() {
         .unwrap();
     assert!(open.len() >= 4, "{open:?}");
 
-    let restarted = tokio::time::Instant::now();
+    // The stop must miss copies, or the gap has nothing to bring back. A relay pushes once in 10 ms and the four tick
+    // together, and the stop can be shorter: wait for a push after the kill before the restart.
+    let first_poll = Instant::now();
+    while !net.pushed().iter().any(|p| p.at >= stopped) {
+        assert!(
+            first_poll.elapsed() < DEADLINE,
+            "no copy was pushed while collect was stopped"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let second = Collect::start(&db, &urls(&net));
     // The sessions of the killed process stay `open` until the repair: only a session of the second process counts.
     let killed: Vec<u64> = open.iter().map(|(id, _)| *id).collect();
@@ -475,15 +484,8 @@ async fn kill_9_then_restart() {
     let ids = relay_ids(&db, &net).await;
     let req = pairs(&db, "req").await;
     // Every copy that a relay pushed while collect was stopped, and every body that the kill left without its
-    // sightings, is a pair of the corpus, so the equality covers both. The check below shows that the stop missed
-    // copies.
+    // sightings, is a pair of the corpus, so the equality covers both.
     assert_eq!(req, copies(&corpus, &ids));
-    assert!(
-        net.pushed()
-            .iter()
-            .any(|p| p.at >= stopped && p.at < restarted),
-        "no copy was pushed while collect was stopped"
-    );
     for (id, started) in open {
         let (status, ended): (String, i64) = db
             .clickhouse()
