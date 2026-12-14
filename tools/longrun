@@ -114,9 +114,10 @@ STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multi
                        # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml).
                        # A value rises with the limits of the job's own check (its check SQL, the engines of a study);
                        # the product limits of a path that the job measures never rise (docs/spec/config.md#shares).
-STAGING_KB = 9437184   # the staging reserve of the host-budget row of DECISIONS.md: the largest staging that the rule
-                       # (need_bytes of config check x 1.25, rounded up to a whole GB) gives up to the v0.2 close, "9GB"
-                       # as tools/profile reads memory (9 x 1024^2 KB); #1257 sets it again for v0.3
+STAGING_KB = 18874368  # the staging reserve of the host-budget row of DECISIONS.md: the largest staging that the rule
+                       # (need_bytes of config check x 1.25, rounded up to a whole GB) gives up to the v0.3 close; v0.3
+                       # runs every relay of the registry, about "14GB" to "18GB" (docs/spec/deploy.md#sizing), so "18GB"
+                       # as tools/profile reads memory (18 x 1024^2 KB); tools/profile reads only the digits of this line
 TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
            "nip77-share": 3 * 3600,  # its own limit is 2 h; the build and the last sessions come on top
            "nip66-feed": 3 * 3600,   # its last step starts 1.5 h after the first; its events expire after 3 h
