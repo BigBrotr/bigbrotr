@@ -1,0 +1,264 @@
+//! `bigbrotr.event/1` (docs/spec/api.md#res-event) and `bigbrotr.sightings/1` (docs/spec/api.md#res-sightings): one
+//! event with its presence summary, and the presence word of each collected relay with its proof.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{Missing, Presence, Provenance, WriteRelays};
+use crate::{Access, Method};
+
+format_word!(EventFormat, "bigbrotr.event/1");
+format_word!(SightingsFormat, "bigbrotr.sightings/1");
+
+/// One event, its storage level, its presence summary and the author's write relays at its `created_at`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventDoc {
+    pub format: EventFormat,
+    pub event: EventBody,
+    pub level: Stored,
+    pub verified: Verified,
+    /// The insert day of the first copy, `YYYY-MM-DD`.
+    pub ins: String,
+    pub provenance: Provenance,
+    /// Null with provenance `off`.
+    pub sightings: Option<SightingCounts>,
+    /// Null with provenance `off`.
+    pub presence: Option<EventPresence>,
+    /// Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at
+    /// `meta`, and with provenance `off`.
+    pub write_relays: Option<WriteRelays>,
+    pub marks: Marks,
+    /// Null when a count does not fit in the request budget, and before v0.4.
+    pub references: Option<References>,
+    pub missing: Missing,
+    pub links: EventLinks,
+}
+
+/// The seven fields of NIP-01, hex in lower case; `lean` has `content` null, `meta` also `tags` and `sig`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventBody {
+    pub id: String,
+    pub pubkey: String,
+    pub created_at: u64,
+    pub kind: u16,
+    pub tags: Option<Vec<Vec<String>>>,
+    pub content: Option<String>,
+    pub sig: Option<String>,
+}
+
+/// The storage level of the stored body (docs/spec/api.md#conventions); only a `full` event is a valid Nostr event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Stored {
+    Full,
+    Lean,
+    Meta,
+}
+
+/// The id and the signature were verified at admission on the full event, at every level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Verified {
+    pub id: bool,
+    pub sig: bool,
+    pub at: VerifiedAt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VerifiedAt {
+    Admission,
+}
+
+/// The sighting rows of the event by method (`bb.sightings_of`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SightingCounts {
+    pub rows: u64,
+    /// The first sighting of any method and source.
+    pub first_seen_ms: i64,
+    /// The first `live` sighting of this installation (`src = 0`); null when no relay sent it live.
+    pub first_live_ms: Option<i64>,
+    pub by_method: ByMethod,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ByMethod {
+    pub live: u64,
+    pub req: u64,
+    pub neg: u64,
+    pub import: u64,
+}
+
+/// The presence summary at `at_ms` (`bb.presence_of`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventPresence {
+    pub at_ms: i64,
+    #[serde(flatten)]
+    pub counts: Presence,
+}
+
+/// `replaced` comes from the direct current-state path from v0.3; the other marks need the `current` and
+/// `deletion` tables and are null before v0.4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Marks {
+    /// A kind 5 by the same author targets it.
+    pub deleted: Option<bool>,
+    /// A NIP-40 `expiration` in the past.
+    pub expired: Option<bool>,
+    /// A kind 62 of the author covers it.
+    pub vanished: Option<bool>,
+    /// A newer version of a replaceable or addressable event exists.
+    pub replaced: bool,
+}
+
+/// Exact counts of stored events that cite this event with an `e` tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct References {
+    pub cited_by_notes: u64,
+    pub reactions: u64,
+    pub reposts: u64,
+    pub zaps: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventLinks {
+    pub sightings: String,
+}
+
+/// A page of the collected relays of one event with their presence word at `at_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SightingsDoc {
+    pub format: SightingsFormat,
+    pub at_ms: i64,
+    /// Empty with provenance `off`.
+    pub items: Vec<Sighting>,
+    pub provenance: Provenance,
+    /// Null with provenance `off`.
+    pub presence: Option<Presence>,
+    pub missing: Missing,
+    pub next: Option<String>,
+    pub plan: String,
+    pub as_of_ms: i64,
+}
+
+/// One item of the page: its keys depend on the presence word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Sighting {
+    /// `served` or `announced`: one item per relay and method, with the first time seen.
+    Seen {
+        relay: String,
+        presence: SeenWord,
+        method: Method,
+        /// `0` for this installation, else the import's id.
+        src: u16,
+        first_seen_ms: i64,
+        /// First seen minus `created_at`, only for `live`; null for the other methods.
+        delay_ms: Option<i64>,
+        session: u64,
+        transitions: Vec<Transition>,
+    },
+    Absent {
+        relay: String,
+        presence: AbsentWord,
+        /// The end of the proving session, or the time of the removal.
+        absent_as_of_ms: i64,
+        proof: Proof,
+    },
+    Unknown {
+        relay: String,
+        presence: UnknownWord,
+        reason: UnknownReason,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SeenWord {
+    Served,
+    Announced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AbsentWord {
+    Absent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum UnknownWord {
+    Unknown,
+}
+
+/// The five reasons of docs/spec/api.md#presence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownReason {
+    NotAsked,
+    Refused,
+    NotProvable,
+    RestrictedKind,
+    Removed,
+}
+
+/// A `gone` or `back` of a later audit (docs/spec/collect.md#audit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Transition {
+    pub state: TransitionState,
+    pub at_ms: i64,
+    pub session: u64,
+    /// The removal cause of a `gone`, computed at read time; null for `back`.
+    pub cause: Option<RemovalCause>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TransitionState {
+    Gone,
+    Back,
+}
+
+/// docs/spec/statistics.md#removal-causes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalCause {
+    Retention,
+    Superseded,
+    Deleted,
+    Expired,
+    NotClassifiable,
+    Unexplained,
+}
+
+/// The proof of an `absent`: a closed session that covered the event's time and did not find it, or a later `gone`
+/// row after the relay served it (v0.5). The retention horizon comes with its source (v0.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Proof {
+    Session {
+        session: ProofSession,
+    },
+    Transition {
+        transition: Transition,
+        served_before: ServedBefore,
+    },
+}
+
+/// The session that proves absence at its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProofSession {
+    pub id: u64,
+    pub method: Method,
+    pub access: Access,
+    pub t_from: u64,
+    pub t_to: u64,
+    pub status: crate::session::Status,
+    pub ended_ms: i64,
+}
+
+/// The sighting before the removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServedBefore {
+    pub method: Method,
+    pub first_seen_ms: i64,
+}

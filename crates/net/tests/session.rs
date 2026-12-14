@@ -9,8 +9,11 @@ mod common;
 
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_net::walk::{CheckResult, Status, Walk, Window};
-use common::{CASES, Ev, FakeRelay, Stop, asked, drive, kinds, page, relay_content, rng, window};
-use rand::RngExt;
+use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
+use proptest::collection;
+use proptest::option;
+use proptest::prelude::*;
+use proptest::sample::Index;
 
 const STOPS: [Stop; 7] = [
     Stop::Silence,
@@ -22,83 +25,72 @@ const STOPS: [Stop; 7] = [
     Stop::Closed(""),
 ];
 
-#[test]
-fn written_window_is_read_window() {
-    for seed in 0..CASES {
-        let mut r = rng(seed);
-        let events = relay_content(&mut r);
-        let (page, w, kinds) = (page(&mut r), window(&mut r), kinds(&mut r));
+proptest! {
+    #![proptest_config(config("proptest-regressions/session.txt"))]
+
+    #[test]
+    fn written_window_is_read_window(
+        events in relay_content(),
+        (page, cut) in (page(), prop_oneof![Just(None), page().prop_map(Some)]),
+        w in window(),
+        kinds in kinds(),
+        hidden in collection::vec(any::<Index>(), 0..8),
+        stop in option::of((0..300usize, 0..STOPS.len())),
+    ) {
         let kinds = kinds.as_deref();
-        let cut = if r.random() {
-            page
-        } else {
-            common::page(&mut r).min(page)
-        };
+        // A relay that cuts at the page asked, or below it.
+        let cut = cut.map_or(page, |cut| cut.min(page));
         // Events left out of every page and served by id fail the spot check of their stretch.
-        let hidden: Vec<EventId> = events
-            .iter()
-            .filter(|_| r.random_ratio(1, 400))
-            .map(|e| e.id)
-            .collect();
+        let hidden: Vec<EventId> = if events.is_empty() {
+            Vec::new()
+        } else {
+            hidden.iter().map(|i| i.get(&events).id).collect()
+        };
         let relay = FakeRelay::new(&events, cut).hide(hidden);
-        let stop = r.random::<bool>().then(|| {
-            (
-                r.random_range(0..300),
-                STOPS[r.random_range(0..STOPS.len())],
-            )
-        });
         let run = drive(
             Walk::new(w, kinds.map(<[Kind]>::to_vec), page),
             &relay,
             kinds,
             &events,
-            stop,
+            stop.map(|(at, stop)| (at, STOPS[stop])),
         );
         let out = &run.outcome;
         let failed = run.checks.iter().any(|c| c.1 == CheckResult::Served);
-        assert_eq!(
-            failed,
-            out.status == Status::Inconsistent,
-            "seed {seed}: {out:?}"
-        );
-        assert_eq!(out.window.to, w.to, "seed {seed}");
+        prop_assert_eq!(failed, out.status == Status::Inconsistent, "{:?}", out);
+        prop_assert_eq!(out.window.to, w.to);
 
         if matches!(
             out.status,
             Status::Inconsistent | Status::Violation | Status::RefusedAuth
         ) {
-            assert_eq!(
-                out.window.from, w.to,
-                "seed {seed}: {:?} covers nothing",
-                out.status
-            );
-            assert!(out.saturated.is_empty(), "seed {seed}");
-            continue;
+            prop_assert_eq!(out.window.from, w.to, "{:?} covers nothing", out.status);
+            prop_assert!(out.saturated.is_empty());
+            return Ok(());
         }
         // The passed checks tile [from, to) down from the top; the written window is their union.
         let mut top = w.to;
         for (stretch, _) in &run.checks {
-            assert_eq!(stretch.to, top, "seed {seed}: checks in sequence");
-            assert!(stretch.from < stretch.to, "seed {seed}: an empty check");
+            prop_assert_eq!(stretch.to, top, "checks in sequence");
+            prop_assert!(stretch.from < stretch.to, "an empty check");
             top = stretch.from;
         }
-        assert_eq!(out.window.from, top, "seed {seed}: {out:?}");
+        prop_assert_eq!(out.window.from, top, "{:?}", out);
         if matches!(out.status, Status::Ok | Status::Saturated) {
-            assert_eq!(out.window.from, w.from.min(w.to), "seed {seed}");
+            prop_assert_eq!(out.window.from, w.from.min(w.to));
         }
         let gaps: Vec<u64> = out.saturated.iter().map(|g| g.second).collect();
-        assert!(
+        prop_assert!(
             gaps.iter()
                 .all(|s| (out.window.from..out.window.to).contains(s)),
-            "seed {seed}: a gap outside the window"
+            "a gap outside the window"
         );
         for e in events
             .iter()
             .filter(|e| asked(e, out.window, kinds) && !gaps.contains(&e.created_at))
         {
-            assert!(
+            prop_assert!(
                 run.ids.contains(&e.id),
-                "seed {seed}: {e:?} is in the written window and was not read"
+                "{:?} is in the written window and was not read", e
             );
         }
     }

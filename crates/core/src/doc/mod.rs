@@ -5,15 +5,65 @@
 //! schema changes only by added keys (docs/spec/code.md#migrations): `removed_or_retyped` is that check.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
-use schemars::{JsonSchema, Schema};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::de::{MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+/// The value of `format` of one document: one variant, so no other string reads as that document.
+macro_rules! format_word {
+    ($name:ident, $text:literal) => {
+        /// The value of `format`: no other string reads as this document.
+        #[derive(
+            Clone,
+            Copy,
+            Debug,
+            PartialEq,
+            Eq,
+            serde::Serialize,
+            serde::Deserialize,
+            schemars::JsonSchema,
+        )]
+        pub enum $name {
+            #[serde(rename = $text)]
+            V1,
+        }
+    };
+}
+
+mod event;
+mod presence;
+mod problem;
+mod relay;
 mod status;
 
+pub use event::{
+    AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
+    Proof, ProofSession, References, RemovalCause, SeenWord, ServedBefore, Sighting,
+    SightingCounts, SightingsDoc, SightingsFormat, Stored, Transition, TransitionState,
+    UnknownReason, UnknownWord, Verified, VerifiedAt,
+};
+pub use presence::{
+    CountError, Presence, PresenceCounts, StoppedByCause, UnknownByReason, WriteRelayCounts,
+    WriteRelays,
+};
+pub use problem::{Budget, Estimate, ProblemDoc, ProblemFormat};
+pub use relay::{
+    AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
+    DayEvents, Discovered, DnsCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
+    Limitation, Live, Nip11Check, OpenCheck, OpenSuccess, Pace, Phases, Reach, ReadCheck, Refused,
+    RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem, RelayLinks,
+    RelaysDoc, RelaysFormat, Removals, RetentionEntry, SeenOnlyHere, SelfLink, SessionItem,
+    SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage, YesNoUnknown,
+};
 pub use status::{
-    Alert, CollectRelays, CollectStatus, Disk, Governor, Ingest, Lag, Memory, MemoryUse, RoleState,
-    Roles, SchemaVersions, StatusDoc, StatusFormat,
+    AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,
+    Delivery, Disk, Governor, Ingest, Lag, LargestPart, MaintainStatus, Memory, MemoryUse, NextJob,
+    RankRun, RoleState, Roles, SchemaVersions, ServeStatus, SetupGap, SetupId, SetupState,
+    StatusDoc, StatusFormat, TextIndex, TextIndexStop, Verdict, VerdictState, VerifyCycle,
 };
 
 /// One document type of core.
@@ -27,14 +77,169 @@ pub struct Document {
 }
 
 /// Every document type of core.
-pub const DOCUMENTS: &[Document] = &[Document {
-    name: "status",
-    major: 1,
-    schema: schema_of::<StatusDoc>,
-}];
+pub const DOCUMENTS: &[Document] = &[
+    Document {
+        name: "status",
+        major: 1,
+        schema: schema_of::<StatusDoc>,
+    },
+    Document {
+        name: "event",
+        major: 1,
+        schema: schema_of::<EventDoc>,
+    },
+    Document {
+        name: "sightings",
+        major: 1,
+        schema: schema_of::<SightingsDoc>,
+    },
+    Document {
+        name: "relays",
+        major: 1,
+        schema: schema_of::<RelaysDoc>,
+    },
+    Document {
+        name: "relay",
+        major: 1,
+        schema: schema_of::<RelayDoc>,
+    },
+    Document {
+        name: "sessions",
+        major: 1,
+        schema: schema_of::<SessionsDoc>,
+    },
+    Document {
+        name: "checks",
+        major: 1,
+        schema: schema_of::<ChecksDoc>,
+    },
+    Document {
+        name: "problem",
+        major: 1,
+        schema: schema_of::<ProblemDoc>,
+    },
+];
 
 fn schema_of<T: JsonSchema>() -> Schema {
     schemars::schema_for!(T)
+}
+
+/// The words of docs/spec/api.md#conventions ("Missing words") for a `null` that is missing for a known cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum MissingWord {
+    /// Provenance off.
+    #[serde(rename = "not recorded")]
+    NotRecorded,
+    /// The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.
+    #[serde(rename = "not collected")]
+    NotCollected,
+    /// No `ok` audit covers it.
+    #[serde(rename = "not audited")]
+    NotAudited,
+    /// The census or the job that measures it is off, or an input kind is stored at `meta`.
+    #[serde(rename = "not measured")]
+    NotMeasured,
+}
+
+/// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the
+/// fields; an empty object when nothing is missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Missing(pub Vec<(String, MissingWord)>);
+
+impl Serialize for Missing {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (path, word) in &self.0 {
+            map.serialize_entry(path, word)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Missing {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Missing, D::Error> {
+        struct InOrder;
+
+        impl<'de> Visitor<'de> for InOrder {
+            type Value = Missing;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object of missing words")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Missing, A::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    out.push(entry);
+                }
+                Ok(Missing(out))
+            }
+        }
+
+        deserializer.deserialize_map(InOrder)
+    }
+}
+
+impl JsonSchema for Missing {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Missing".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        // The schema of a map from path to word; the order is the serializer's.
+        <BTreeMap<String, MissingWord>>::json_schema(generator)
+    }
+}
+
+/// `provenance` of the event's insert period (docs/spec/config.md#provenance).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Provenance {
+    All,
+    Off,
+}
+
+/// A value whose shape comes with its source in a later stage: always `null` until then. No value of it exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Later {}
+
+/// Who is contacted (docs/spec/api.md#conventions, "Relay words").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RelayState {
+    Active,
+    Dormant,
+    Alias,
+    Blocked,
+}
+
+/// How the last rounds went, from this installation; `down` reads "unreachable from this installation".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Health {
+    Up,
+    Flaky,
+    Down,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Network {
+    Clearnet,
+    Tor,
+    I2p,
+    Loki,
+}
+
+/// The status of a census check (docs/spec/census.md#check-result).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckStatus {
+    Ok,
+    Fail,
+    Skip,
+    Unknown,
 }
 
 /// Every key of a schema, as a path (`roles.collect.state`; `[]` stands for the items of an array), with its JSON

@@ -426,7 +426,7 @@ x-bigbrotr-as-of-ms: 1796812937104
   "ins": "2026-11-28",
   "provenance": "all",
   "sightings": { "rows": 27, "first_seen_ms": 1795874591412, "first_live_ms": 1795874591412,
-                 "by_method": { "live": 10, "req": 15, "neg": 2 } },
+                 "by_method": { "live": 10, "req": 15, "neg": 2, "import": 0 } },
   "presence": { "at_ms": 1796812937104, "relays": 1482,
                 "served": 24, "announced": 2, "absent": 1204, "stopped": 1, "unknown": 252,
                 "stopped_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "not_classifiable": 0, "unexplained": 1 },
@@ -435,6 +435,7 @@ x-bigbrotr-as-of-ms: 1796812937104
                     "served": 3, "announced": 0, "absent": 1, "unknown": 0 },
   "marks": { "deleted": false, "expired": false, "vanished": false, "replaced": false },
   "references": { "cited_by_notes": 14, "reactions": 31, "reposts": 3, "zaps": 2 },
+  "missing": {},
   "links": { "sightings": "/v1/events/9d2dc522…f06b/sightings" }
 }
 ```
@@ -470,6 +471,7 @@ $ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e0445
   "presence": { "relays": 1482, "served": 24, "announced": 2, "absent": 1204, "stopped": 1, "unknown": 252,
                 "stopped_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "not_classifiable": 0, "unexplained": 1 },
                 "unknown_by_reason": { "not_asked": 230, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0 } },
+  "missing": {},
   "next": "eyJrIjpbMTc5NTg3NDU5MTUxOSwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiYzhhMWYwZTI3YjkzZDRhNiJ9",
   "plan": "id_index",
   "as_of_ms": 1796812937104
@@ -553,6 +555,7 @@ $ curl -s 'http://localhost:7070/v1/relays?scope=known&network=tor&limit=2'
                     "not_classifiable": 0, "unexplained": 1, "back": 0, "audited": 380112, "unexplained_share": 0.0000026 },
       "history": { "from": 1717200000, "covered_ratio": 1.0, "last_status": "ok" },
       "reach": { "availability": 0.971, "judged_s": 2505600, "unknown_s": 86400 },
+      "missing": {},
       "links": { "self": "/v1/relays/ws/b4voatfe…ct52c63.onion" } },
     { "url": "ws://mlzqqphw…te63hyzr.onion", "network": "tor", "state": "dormant", "state_reason": "down-7d", "health": "unknown",
       "collected": false, "class": null, "software": "nostr-rs-relay", "version": "0.9.0",
@@ -642,6 +645,7 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
                                 "unexplained_share": 0.000092 },
                   "history": { "from": 1609459200, "covered_ratio": 0.98, "last_status": "ok" },
                   "days": [ { "day": "2026-11-12", "events": 1302118 }, … ] },
+  "missing": {},
   "links": { "checks": "/v1/relays/wss/relay.example.com/-/checks", "docs": "/v1/relays/wss/relay.example.com/-/docs",
              "sessions": "/v1/relays/wss/relay.example.com/-/sessions" },
   "as_of_ms": 1796825190104
@@ -678,7 +682,22 @@ $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/checks?type=op
 }
 ```
 
-`…/-/checks?type=&since=&until=` lists checks; `bigbrotr relay show <url> --checks --since 30d` prints the same page, and it is the source of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). `…/-/docs` lists the NIP-11 versions (sha256, first and last time fetched). `…/-/docs/{sha256}` returns `{"sha256", "fetched_ms", "document": <parsed JSON>}`, or `"raw": "<string>"` when the stored body is not valid JSON. `…/-/sessions?method=&status=&since=&until=` lists sessions with `method`, `access`, `t_from`, `t_to`, `started_ms`, `ended_ms`, `found`, `missing`, `status` (the statuses of [collect.md#sessions](collect.md#sessions), `inconsistent` and `refused` included).
+`…/-/checks?type=&since=&until=` lists checks; `bigbrotr relay show <url> --checks --since 30d` prints the same page, and it is the source of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). `…/-/docs` lists the NIP-11 versions (sha256, first and last time fetched). `…/-/docs/{sha256}` returns `{"sha256", "fetched_ms", "document": <parsed JSON>}`, or `"raw": "<string>"` when the stored body is not valid JSON. `…/-/sessions?method=&status=&since=&until=` lists sessions with `id`, `method`, `access`, `t_from`, `t_to`, `started_ms`, `ended_ms` (`null` while the session is open), `found`, `missing`, `status` (the statuses of [collect.md#sessions](collect.md#sessions), `inconsistent` and `refused` included).
+
+```text
+$ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/sessions?limit=2'
+{
+  "format": "bigbrotr.sessions/1",
+  "relay": "wss://relay.primal.net",
+  "items": [
+    { "id": 81402215, "method": "neg", "access": "anon", "t_from": 1795824000, "t_to": 1795910400,
+      "started_ms": 1796302790118, "ended_ms": 1796302818004, "found": 1204, "missing": 0, "status": "ok" },
+    { "id": 81266077, "method": "req", "access": "anon", "t_from": 1793491200, "t_to": 1795824000,
+      "started_ms": 1795885500016, "ended_ms": 1795885711940, "found": 41022, "missing": 0, "status": "ok" }
+  ],
+  "next": "eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0", "plan": "sessions", "as_of_ms": 1796812937104
+}
+```
 
 Release: v0.3 (CLI `relay show` with `live`, `copies`, `alerts`; `--sessions`, `--checks` with the `open` and `read` checks); v0.4 (`collection` from the statistics tables); v0.5 (every check, `-/docs`, `removals`, the census alert facts, `health_days`, the place and AS of `latency.vantage`); v0.6 (HTTP).
 
@@ -1032,7 +1051,8 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
     "collect": { "state": "running", "since_ms": 1810111862000, "heartbeat_age_s": 4,
       "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "paused": 0, "refusing": 0, "history": 19, "history_done": 0 },
       "ingest": { "events_per_s": 6.4, "copies_per_s": 43.1, "dedupe_hit_ratio": 0.997, "repeated_bodies_ratio": 0.0 },
-      "governor": { "credit_ratio": 1.0, "parts_max": 7, "merge_pool_ratio": 0.03, "wanted": 1204 } },
+      "governor": { "credit_ratio": 1.0, "parts_max": 7, "merge_pool_ratio": 0.03, "wanted": 1204 },
+      "bottleneck": "none" },
     "census": { "state": "running", "since_ms": 1810111862000, "heartbeat_age_s": 7,
       "last_check_ms": 1810111921000, "relays": { "up": 19, "flaky": 0, "down": 1, "unknown": 0, "refusing": 0,
                                                   "addresses": 17, "addresses_cdn": 2 } },

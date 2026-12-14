@@ -1,4 +1,165 @@
-//! The coordination rows in PostgreSQL (docs/spec/data.md#postgresql). `rows` holds the row functions of lane
-//! store-schema; the functions of the write chain and of collect join this module with their issues.
+//! The coordination rows in PostgreSQL (docs/spec/data.md#postgresql): the collect lock, the registry row of a
+//! relay, the session ids, the cursors and the transaction of an epoch. `rows` holds the row functions of lane
+//! store-schema.
 
 pub mod rows;
+
+use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::{RelayId, SessionId};
+
+use crate::writer::{Ack, Epoch, Stream};
+use crate::{Error, Store, pg_error};
+
+/// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
+const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
+/// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
+const SESSION_BLOCK: u64 = 1_000;
+
+impl Store {
+    /// Takes the collect lock on the connection of this store, which keeps it until the store is dropped.
+    /// `Err(CollectLocked)` when another process holds it: collect exits 1 (docs/spec/collect.md#role).
+    pub async fn collect_lock(&self) -> Result<(), Error> {
+        let taken: bool = self
+            .postgres()
+            .query_one("SELECT pg_try_advisory_lock($1)", &[&COLLECT_LOCK])
+            .await
+            .map_err(pg_error("take the collect lock"))?
+            .get(0);
+        if taken {
+            Ok(())
+        } else {
+            Err(Error::CollectLocked)
+        }
+    }
+
+    /// The registry id of `url`: the `host` and `relay` rows are inserted when missing, with `source` as the
+    /// discovery source (docs/spec/data.md#postgresql). The writer copies the row into `relays` in the first step of
+    /// the first epoch that cites the id, so the copy is in ClickHouse before any row of the relay.
+    pub async fn relay_id(&self, url: &RelayUrl, source: &str) -> Result<RelayId, Error> {
+        let pg = self.postgres();
+        let network = url.network().as_str();
+        pg.execute(
+            "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
+            &[&url.host(), &network],
+        )
+        .await
+        .map_err(pg_error("insert the host row"))?;
+        // norm_version 1: the URL rules v1 of core::url (docs/spec/census.md#url-rules).
+        let id: i32 = pg
+            .query_one(
+                "WITH new AS (\
+                   INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
+                                      discovered_at, discovered_source) \
+                   SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
+                   ON CONFLICT (url) DO NOTHING RETURNING id) \
+                 SELECT id FROM new UNION ALL SELECT id FROM relay WHERE url = $1",
+                &[
+                    &url.as_str(),
+                    &network,
+                    &url.secret_path(),
+                    &source,
+                    &url.host(),
+                ],
+            )
+            .await
+            .map_err(pg_error("insert the relay row"))?
+            .get(0);
+        u32::try_from(id)
+            .map(RelayId)
+            .map_err(|_| Error::NoRelay { relay: 0 })
+    }
+
+    /// The position of a cursor; `None` before its first move.
+    pub async fn cursor(&self, relay: RelayId, stream: Stream) -> Result<Option<i64>, Error> {
+        let relay = relay_key(relay)?;
+        let row = self
+            .postgres()
+            .query_opt(
+                "SELECT pos FROM cursor WHERE relay = $1 AND stream = $2",
+                &[&relay, &stream.as_str()],
+            )
+            .await
+            .map_err(pg_error("read a cursor"))?;
+        Ok(row.and_then(|r| r.get::<_, Option<i64>>(0)))
+    }
+}
+
+/// The session ids of one process: blocks of 1,000 from the sequence `session_id`. The value `n` of the sequence
+/// gives the ids `1000 n` to `1000 n + 999`, so ids are never reused while the sequence only grows.
+#[derive(Debug, Default)]
+pub struct SessionIds {
+    next: u64,
+    end: u64,
+}
+
+impl SessionIds {
+    pub async fn next(&mut self, store: &Store) -> Result<SessionId, Error> {
+        if self.next == self.end {
+            let n: i64 = store
+                .postgres()
+                .query_one("SELECT nextval('session_id')", &[])
+                .await
+                .map_err(pg_error("take a block of session ids"))?
+                .get(0);
+            self.next = u64::try_from(n).unwrap_or(0).saturating_mul(SESSION_BLOCK);
+            self.end = self.next.saturating_add(SESSION_BLOCK);
+        }
+        let id = SessionId(self.next);
+        self.next += 1;
+        Ok(id)
+    }
+}
+
+/// The transaction of an epoch: its `batch` row with W, then the cursors that moved. `sent` is the epoch and the
+/// transaction id of the last transaction sent before this one. When that transaction is of this epoch and
+/// committed, its answer was lost (or the epoch is sent again after its ack): nothing is written again. Any other
+/// `batch` row of this epoch number, of another writer, makes the INSERT fail: it never confirms this epoch.
+pub(crate) async fn commit_epoch(
+    pg: &tokio_postgres::Client,
+    ack: &Ack,
+    epoch: &Epoch,
+    sent: &mut Option<(u64, String)>,
+) -> Result<(), tokio_postgres::Error> {
+    if let Some((number, xid)) = sent.as_ref()
+        && *number == ack.epoch
+    {
+        let status: Option<String> = pg
+            .query_one("SELECT pg_xact_status($1::text::xid8)", &[xid])
+            .await?
+            .get(0);
+        if status.as_deref() == Some("committed") {
+            return Ok(());
+        }
+    }
+    pg.batch_execute("BEGIN; SET LOCAL statement_timeout = 5000")
+        .await?;
+    let number = i64::try_from(ack.epoch).unwrap_or(i64::MAX);
+    let ins = i32::from(epoch.ins());
+    let rows = i64::try_from(ack.rows).unwrap_or(i64::MAX);
+    let chain_ms = i32::try_from(ack.chain_ms).unwrap_or(i32::MAX);
+    let xid: String = pg
+        .query_one(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+             VALUES ($1, 'collect', timestamptz 'epoch' + $2::bigint * interval '1 millisecond', $3, $4, $5) \
+             RETURNING pg_current_xact_id()::text",
+            &[&number, &ack.w_ms, &ins, &rows, &chain_ms],
+        )
+        .await?
+        .get(0);
+    // Kept before COMMIT is sent: an answer lost after it must still find this transaction.
+    *sent = Some((ack.epoch, xid));
+    for (relay, stream, pos) in epoch.cursors() {
+        let relay = i32::try_from(relay.0).unwrap_or(i32::MAX);
+        pg.execute(
+            "INSERT INTO cursor (relay, stream, pos) VALUES ($1, $2, $3) \
+             ON CONFLICT (relay, stream) DO UPDATE SET pos = EXCLUDED.pos",
+            &[&relay, &stream.as_str(), &pos],
+        )
+        .await?;
+    }
+    pg.batch_execute("COMMIT").await
+}
+
+fn relay_key(relay: RelayId) -> Result<i32, Error> {
+    i32::try_from(relay.0).map_err(|_| Error::NoRelay { relay: relay.0 })
+}

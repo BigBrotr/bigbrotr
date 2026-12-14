@@ -1,0 +1,21 @@
+{
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#query-too-broad",
+  "title": "The filter needs more than one request budget",
+  "status": 422,
+  "detail": "the plan would read about 1.9 G rows; the budget is 200 M rows or 10 s",
+  "budget": {
+    "max_rows_to_read": 200000000,
+    "max_time_ms": 10000
+  },
+  "estimate": {
+    "rows": 1900000000,
+    "plan": "tags"
+  },
+  "fix": [
+    "add authors",
+    "narrow since/until",
+    "use SQL for scans"
+  ],
+  "request_id": "01JEZ7B1Q0D5F8T2W6H4Y9M3KC"
+}

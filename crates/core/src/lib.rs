@@ -5,6 +5,7 @@ mod event;
 pub mod permit;
 pub mod policy;
 pub mod refusal;
+pub mod relay_state;
 pub mod retry;
 pub mod session;
 pub mod url;
@@ -12,6 +13,8 @@ pub mod verify;
 
 pub use event::{Parsed, parse};
 pub use policy::KindPolicy;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// SHA-256 of the NIP-01 serialization of an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -52,8 +55,9 @@ pub enum Level {
     Skip,
 }
 
-/// How a copy reached us.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// How a copy reached us; the documents name it in lower case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Method {
     Live,
     Req,
@@ -62,14 +66,16 @@ pub enum Method {
 }
 
 /// The access of a session; store writes (`Method`, `Auth`) as the reserved `live_auth`, `req_auth`, `neg_auth`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Access {
     Anon,
     Auth,
 }
 
 /// How history is asked from a relay (docs/spec/collect.md#class).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Class {
     Nip77,
     Paged,

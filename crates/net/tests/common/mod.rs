@@ -2,9 +2,7 @@
 //! (newest first, `since` and `until` both included, at most `limit` and at most the relay's own cut), and a driver
 //! that answers each step of a walk from it (docs/spec/code.md#unit).
 //!
-//! The properties run `CASES` cases, each from the seeded generator `rng(seed)`; a failing case prints its seed.
-//! proptest, which code.md#unit names, is not a dependency of this crate: adding it changes `Cargo.lock` (lock
-//! `deps`).
+//! The generators are proptest strategies: a failing case shrinks and is saved under `proptest-regressions/`.
 
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
@@ -15,12 +13,11 @@ use std::collections::HashSet;
 
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_net::walk::{CheckResult, Filter, Outcome, Step, Walk, Window};
-use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
+use proptest::collection;
+use proptest::prelude::*;
+use proptest::test_runner::FileFailurePersistence;
 
-/// The proptest default (docs/spec/code.md#unit).
-pub(crate) const CASES: u64 = 256;
-/// A walk that asks more is in a loop: the generated cases need at most 2,845 requests (measured, cut relays too).
+/// A walk that asks more is in a loop: 20,000 generated cases needed at most 4,766 requests (measured, cut relays too).
 pub(crate) const MAX_REQUESTS: usize = 20_000;
 /// The window of the generated content.
 pub(crate) const DAY: u64 = 86_400;
@@ -160,57 +157,75 @@ pub(crate) fn drive(
     unreachable!()
 }
 
-pub(crate) fn rng(seed: u64) -> StdRng {
-    StdRng::seed_from_u64(seed)
-}
-
-pub(crate) fn id(rng: &mut StdRng) -> EventId {
-    EventId(rng.random())
+/// The configuration of every property: the proptest default of 256 cases (docs/spec/code.md#unit), and a failing case
+/// saved in `crates/net/proptest-regressions/<file>.txt`. The default place is beside the source file only under a crate
+/// with `lib.rs` or `main.rs` above it, which a file of `tests/` does not have. Cargo runs a test in its package root.
+pub(crate) fn config(file: &'static str) -> ProptestConfig {
+    ProptestConfig {
+        cases: 256,
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(file))),
+        ..ProptestConfig::default()
+    }
 }
 
 /// Up to 3,000 events in a day, crowded into few seconds and few kinds, so that boundary seconds, full seconds and
-/// kinds that fill a page alone are common.
-pub(crate) fn relay_content(rng: &mut StdRng) -> Vec<Ev> {
-    let n = rng.random_range(0..3_000usize);
-    let seconds: Vec<u64> = (0..rng.random_range(1..=n.max(1)))
-        .map(|_| rng.random_range(0..DAY))
-        .collect();
-    let kinds = rng.random_range(1..=6u16);
-    (0..n)
-        .map(|_| Ev {
-            id: id(rng),
-            created_at: seconds[rng.random_range(0..seconds.len())],
-            kind: Kind(rng.random_range(0..kinds)),
+/// kinds that fill a page alone are common. The first 8 bytes of an id order the events of one second; the next 8 are
+/// the event's place in the list, so a shrunk case keeps every id distinct.
+pub(crate) fn relay_content() -> impl Strategy<Value = Vec<Ev>> {
+    let seconds = prop_oneof![
+        collection::vec(0..DAY, 1..=8),
+        collection::vec(0..DAY, 1..3_000),
+    ];
+    (
+        collection::vec((any::<u64>(), any::<usize>(), any::<u16>()), 0..3_000),
+        seconds,
+        1..=6u16,
+    )
+        .prop_map(|(items, seconds, kinds)| {
+            items
+                .into_iter()
+                .zip(0u64..)
+                .map(|((order, second, kind), n)| {
+                    let mut id = [0u8; 32];
+                    id[..8].copy_from_slice(&order.to_be_bytes());
+                    id[8..16].copy_from_slice(&n.to_be_bytes());
+                    Ev {
+                        id: EventId(id),
+                        created_at: seconds[second % seconds.len()],
+                        kind: Kind(kind % kinds),
+                    }
+                })
+                .collect()
         })
-        .collect()
 }
 
 /// A page from 1 to 500, small in half the cases.
-pub(crate) fn page(rng: &mut StdRng) -> usize {
-    if rng.random() {
-        rng.random_range(1..=20)
-    } else {
-        rng.random_range(1..=500)
-    }
+pub(crate) fn page() -> impl Strategy<Value = usize> {
+    prop_oneof![1..=20usize, 1..=500usize]
 }
 
-/// Every kind, or a random part of the generated kinds.
-pub(crate) fn kinds(rng: &mut StdRng) -> Option<Vec<Kind>> {
-    rng.random::<bool>()
-        .then(|| (0..6u16).filter(|_| rng.random()).map(Kind).collect())
+/// Every kind, or a part of the generated kinds.
+pub(crate) fn kinds() -> impl Strategy<Value = Option<Vec<Kind>>> {
+    prop_oneof![
+        Just(None),
+        any::<[bool; 6]>().prop_map(|asked| Some(
+            (0..6u16)
+                .filter(|k| asked[usize::from(*k)])
+                .map(Kind)
+                .collect()
+        )),
+    ]
 }
 
 /// A window inside the day, the whole day in a quarter of the cases.
-pub(crate) fn window(rng: &mut StdRng) -> Window {
-    if rng.random_range(0..4) == 0 {
-        return Window { from: 0, to: DAY };
-    }
-    let a = rng.random_range(0..=DAY);
-    let b = rng.random_range(0..=DAY);
-    Window {
-        from: a.min(b),
-        to: a.max(b),
-    }
+pub(crate) fn window() -> impl Strategy<Value = Window> {
+    prop_oneof![
+        1 => Just(Window { from: 0, to: DAY }),
+        3 => (0..=DAY, 0..=DAY).prop_map(|(a, b)| Window {
+            from: a.min(b),
+            to: a.max(b),
+        }),
+    ]
 }
 
 pub(crate) fn asked(e: &Ev, w: Window, kinds: Option<&[Kind]>) -> bool {

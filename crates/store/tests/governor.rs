@@ -5,12 +5,14 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
+use bigbrotr_store::disk::{DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, Disk, EPOCH_MIN, Governor, Guards, Live, Signals, State, step,
+    self as gov, Bulk, Disk, EPOCH_MIN, Governor, Limits, Live, Signals, State, step,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::transfer::{Month, Received};
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, watch};
 
@@ -22,8 +24,10 @@ const MB: u64 = 1_000_000;
 /// The thresholds of the table of docs/spec/flow.md#disk with `disk_free_min` = 180 GB: collection 240 GB, history
 /// 300 GB, resume 12 GB above a guard.
 const GUARDS: Guards = Guards {
+    refuse: 180 * GB,
     collection: 240 * GB,
     history: 300 * GB,
+    alert: 360 * GB,
     resume: 12 * GB,
 };
 
@@ -191,16 +195,16 @@ fn decide() {
 fn decide_epoch_rule() {
     let hot = sig(400, 0.95, 0.3);
     let zero = state(0, 2, Bulk::Pause);
-    let first = step(&hot, &zero, false, MAX, &GUARDS);
+    let first = step(&hot, &zero, false, MAX, &GUARDS, false);
     assert_eq!((first.state.epoch, first.pressed), (EPOCH_MIN, true));
     let mut now = first.state;
     for want in [4, 8, 10, 10] {
-        let s = step(&hot, &now, true, MAX, &GUARDS);
+        let s = step(&hot, &now, true, MAX, &GUARDS, false);
         assert_eq!(s.state.epoch, Duration::from_secs(want));
         now = s.state;
     }
     // A pressed tick, then one at 300 parts: no doubling.
-    let s = step(&sig(300, 0.95, 0.3), &zero, true, MAX, &GUARDS);
+    let s = step(&sig(300, 0.95, 0.3), &zero, true, MAX, &GUARDS, false);
     assert_eq!((s.state.epoch, s.pressed), (EPOCH_MIN, false));
     // Credit above 0 after the halving: not pressed.
     let s = step(
@@ -209,16 +213,17 @@ fn decide_epoch_rule() {
         true,
         MAX,
         &GUARDS,
+        false,
     );
     assert_eq!((s.state.epoch, s.pressed), (EPOCH_MIN, false));
     // Back: 10 s, 5 s, 2.5 s, 2 s, then the credit.
     let calm = sig(100, 0.5, 0.1);
     let mut now = state(0, 10, Bulk::Pause);
     for want in [5_000, 2_500, 2_000] {
-        now = step(&calm, &now, false, MAX, &GUARDS).state;
+        now = step(&calm, &now, false, MAX, &GUARDS, false).state;
         assert_eq!((now.epoch.as_millis(), now.credit), (want, 0));
     }
-    now = step(&calm, &now, false, MAX, &GUARDS).state;
+    now = step(&calm, &now, false, MAX, &GUARDS, false).state;
     assert_eq!(now, state(50 * MB, 2, Bulk::MayStart));
 }
 
@@ -345,7 +350,7 @@ fn decide_worked_example() {
     let mut now = state(MAX, 2, Bulk::Pause);
     let mut pressed = false;
     for (tick, p, m, l, credit, epoch, bulk, reason) in table {
-        let s = step(&sig(p, m, l), &now, pressed, MAX, &GUARDS);
+        let s = step(&sig(p, m, l), &now, pressed, MAX, &GUARDS, false);
         assert_eq!(s.state, state(credit, epoch, bulk), "tick {tick}");
         match (reason, &s.reason) {
             (None, None) => {}
@@ -404,9 +409,13 @@ fn sole_source_closes_first() {
         ..free(239)
     };
     assert_eq!(gov::decide(&flood, &full, MAX, &GUARDS), closed);
-    let reason = step(&free(299), &full, false, MAX, &GUARDS).reason.unwrap();
+    let reason = step(&free(299), &full, false, MAX, &GUARDS, false)
+        .reason
+        .unwrap();
     assert!(reason.contains("history guard"), "{reason}");
-    let reason = step(&free(239), &sole, false, MAX, &GUARDS).reason.unwrap();
+    let reason = step(&free(239), &sole, false, MAX, &GUARDS, false)
+        .reason
+        .unwrap();
     assert!(reason.contains("collection guard"), "{reason}");
 }
 
@@ -422,18 +431,27 @@ struct Writer {
 
 /// A governor on its own pools, with guards that a test disk never reaches, and its writer.
 fn new_governor(pool: &Pool, m: metrics::StoreMetrics) -> (Governor, Writer) {
+    transfer_governor(pool, 0, Received::default(), m)
+}
+
+/// `new_governor` with `transfer_per_month` and the counters of the sockets.
+fn transfer_governor(
+    pool: &Pool,
+    transfer_per_month: u64,
+    received: Received,
+    m: metrics::StoreMetrics,
+) -> (Governor, Writer) {
     let (ended, ended_rx) = mpsc::channel(16);
     let (running, running_rx) = watch::channel(None);
     let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
-    let guards = Guards {
-        collection: 0,
-        history: 0,
-        resume: 0,
-    };
     let g = Governor::new(
         pool.credit(),
-        MAX,
-        guards,
+        Limits {
+            max: MAX,
+            disk_free_min: DiskFreeMin::Bytes(0),
+            transfer_per_month,
+        },
+        received,
         ended_rx,
         running_rx,
         epoch_tx,
@@ -560,6 +578,8 @@ async fn signals_from_engine() {
         "bb_store_inserts_delayed_total",
         "bb_store_inserts_rejected_total",
         "bb_store_wanted_rows",
+        "bb_store_disk_free_ratio",
+        "bb_store_disk_free_min_bytes",
     ] {
         // A counter has its HELP line on the family name, without `_total`.
         let family = name.trim_end_matches("_total");
@@ -687,5 +707,224 @@ async fn unfed_governor_lets_bulk_start() {
     assert_eq!(
         (r.at, r.l, r.bulk),
         (time(t - 10), Some(0.0), Bulk::MayStart)
+    );
+}
+
+// Property: bulk work gets `may_start` only from a calm tick at the 2 s epoch. P > 600, a hot tick that takes the
+// credit below 1% of the cap and the history guard give `pause`; a hot tick that leaves credit keeps the go-ahead (the
+// import of the worked example runs through ticks 3 to 8); the collection guard gives `stop`, which holds only while
+// that guard holds: after it a dead band or an epoch halving gives `pause`, not `stop` and not `may_start`.
+// Source of truth: the `bulk` paragraph and the rule of docs/spec/flow.md#governor, step 3 and the worked example of
+// docs/spec/flow.md#give-up-order; the guards of docs/spec/flow.md#disk at 180 GB (collection 240, history 300 GB).
+#[test]
+fn bulk_go_ahead() {
+    let on = |s: Signals, gb: u64| Signals {
+        disk_free: gb * GB,
+        ..s
+    };
+    let calm = sig(100, 0.5, 0.1);
+    let dead = sig(200, 0.5, 0.1);
+    let going = state(400 * MB, 2, Bulk::MayStart);
+    // (name, signals, state before, bulk after)
+    let cases = [
+        ("P > 600", sig(601, 0.5, 0.1), going, Bulk::Pause),
+        (
+            "hot below 1%",
+            sig(400, 0.5, 0.1),
+            state(19 * MB, 2, Bulk::MayStart),
+            Bulk::Pause,
+        ),
+        (
+            "hot with credit left",
+            sig(400, 0.5, 0.1),
+            going,
+            Bulk::MayStart,
+        ),
+        ("history guard", on(calm, 299), going, Bulk::Pause),
+        ("collection guard", on(calm, 239), going, Bulk::Stop),
+        (
+            "dead band keeps a pause",
+            dead,
+            state(0, 2, Bulk::Pause),
+            Bulk::Pause,
+        ),
+        (
+            "calm at a 4 s epoch",
+            calm,
+            state(0, 4, Bulk::Pause),
+            Bulk::Pause,
+        ),
+        (
+            "calm at the 2 s epoch",
+            calm,
+            state(0, 2, Bulk::Pause),
+            Bulk::MayStart,
+        ),
+    ];
+    for (name, s, now, want) in cases {
+        assert_eq!(gov::decide(&s, &now, MAX, &GUARDS).bulk, want, "{name}");
+    }
+    // After the collection guard, 400 GB free: a dead band, an epoch halving, then a calm tick at 2 s.
+    let closed = gov::decide(&on(calm, 239), &state(0, 4, Bulk::Pause), MAX, &GUARDS);
+    assert_eq!((closed.bulk, closed.disk), (Bulk::Stop, Disk::Collection));
+    let mut now = closed;
+    for (s, want) in [
+        (dead, Bulk::Pause),
+        (calm, Bulk::Pause),
+        (calm, Bulk::MayStart),
+    ] {
+        now = gov::decide(&on(s, 400), &now, MAX, &GUARDS);
+        assert_eq!(now.bulk, want, "{now:?}");
+    }
+    assert_eq!(now.epoch, EPOCH_MIN);
+}
+
+/// A row of the governor written at `at` with `bulk`.
+fn row_at(at: SystemTime, bulk: Bulk) -> row::Governor {
+    row::Governor {
+        at,
+        credit: 0,
+        cap: 1,
+        epoch_ms: 2_000,
+        live: Live::Reading,
+        bulk,
+        guard: Disk::None,
+        p: None,
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 0,
+        wanted: 0,
+        reason: "test".to_owned(),
+        stages: serde_json::json!({}),
+    }
+}
+
+// Property: `go_ahead` gives the `bulk` of a fresh row; no row, a row written 31 s ago and a row 31 s ahead of the
+// clock are no go-ahead (`pause`).
+// Source of truth: "treat a row older than 30 s as no go-ahead" of docs/spec/flow.md#governor; the times are written
+// into the row, nothing waits.
+#[tokio::test]
+async fn go_ahead_needs_a_fresh_row() {
+    let db = TempDb::new().await;
+    assert_eq!(gov::go_ahead(db.store()).await, Bulk::Pause, "no row");
+    let now = SystemTime::now();
+    let s = Duration::from_secs;
+    let cases = [
+        (now - s(31), Bulk::MayStart, Bulk::Pause),
+        (now + s(31), Bulk::MayStart, Bulk::Pause),
+        (now - s(5), Bulk::MayStart, Bulk::MayStart),
+        (now - s(5), Bulk::Stop, Bulk::Stop),
+        (now - s(5), Bulk::Pause, Bulk::Pause),
+    ];
+    for (at, bulk, want) in cases {
+        row::upsert(db.postgres(), &row_at(at, bulk)).await.unwrap();
+        assert_eq!(gov::go_ahead(db.store()).await, want, "{bulk:?} at {at:?}");
+    }
+}
+
+// Property: a day whose history quota is used sets the credit to 0 whatever the engine says, and names the reason
+// once; the rest of the state (bulk, the epoch rule) follows the rule as without it: two hot ticks at credit 0
+// double the epoch.
+// Source of truth: "When the day's quota runs out: credit 0 until 00:00 UTC" and "Live is never cut" of
+// docs/spec/flow.md#transfer; the epoch rule of docs/spec/flow.md#governor.
+#[test]
+fn day_spent_cuts_the_credit() {
+    let calm = sig(100, 0.5, 0.1);
+    let going = state(400 * MB, 2, Bulk::MayStart);
+    let first = step(&calm, &going, false, MAX, &GUARDS, true);
+    assert_eq!(first.state, state(0, 2, Bulk::MayStart));
+    let reason = first.reason.unwrap();
+    assert!(reason.contains("transfer_per_month"), "{reason}");
+    assert!(!reason.contains("+5%"), "{reason}");
+    let again = step(&calm, &first.state, false, MAX, &GUARDS, true);
+    assert_eq!((again.state, again.reason), (first.state, None));
+    let hot = sig(400, 0.5, 0.1);
+    let pressed = step(&hot, &going, false, MAX, &GUARDS, true);
+    assert!(pressed.pressed);
+    let doubled = step(&hot, &pressed.state, true, MAX, &GUARDS, true);
+    assert_eq!(doubled.state.epoch, Duration::from_secs(4));
+    let free = step(&calm, &first.state, false, MAX, &GUARDS, false);
+    assert_eq!(free.state.credit, 50 * MB);
+}
+
+/// 2026-12-13 12:00 UTC, in seconds: 19 days left in December, today included.
+const DEC_13_NOON: u64 = 20_800 * 86_400 + 43_200;
+
+/// The `transfer` object of the governor row.
+async fn month_of_row(db: &TempDb) -> Month {
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    serde_json::from_value(r.stages["transfer"].clone()).unwrap()
+}
+
+// Property: the governor counts the bytes the sockets received into the month of its row; when history used the day's
+// quota the credit is 0 on the pool; a new governor on the same database (a restart) keeps the bytes used and the
+// spent day; the next UTC day gives a new quota and the credit rises again.
+// Source of truth: the formula of docs/spec/flow.md#transfer worked by hand (cap 1.9 GB, 19 days left, no live
+// yesterday: 100 MB a day); "The month's received bytes survive a restart" of issue #623.
+#[tokio::test]
+async fn transfer_survives_a_restart() {
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let cap = 1_900 * MB;
+    let received = Received::default();
+    let (mut g, _w) = transfer_governor(
+        &pool,
+        cap,
+        received.clone(),
+        metrics::StoreMetrics::default(),
+    );
+    received.live(7 * MB);
+    let t = raise_credit(&mut g, &pool, &db, DEC_13_NOON).await;
+    let m = month_of_row(&db).await;
+    assert_eq!(
+        (m.day, m.quota(cap), m.used, m.live_today),
+        (20_800, 100 * MB, 7 * MB, 7 * MB)
+    );
+
+    received.history(100 * MB);
+    run(&mut g, &db, &[t]).await;
+    assert_eq!(pool.credit().get(), 0);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert!(r.reason.contains("transfer_per_month"), "{}", r.reason);
+    assert_eq!(month_of_row(&db).await.used, 107 * MB);
+
+    // A restart: a new governor and new counters on the same row.
+    let received = Received::default();
+    let (mut g, _w) = transfer_governor(
+        &pool,
+        cap,
+        received.clone(),
+        metrics::StoreMetrics::default(),
+    );
+    received.live(3 * MB);
+    for at in [t + 10, t + 20, t + 30] {
+        run(&mut g, &db, &[at]).await;
+        assert_eq!(
+            pool.credit().get(),
+            0,
+            "the spent day holds after the restart"
+        );
+    }
+    let m = month_of_row(&db).await;
+    assert_eq!(
+        (m.used, m.history_today, m.live_today),
+        (110 * MB, 100 * MB, 10 * MB)
+    );
+
+    // Dec 14: (1,900 − 110) ÷ 18 − 10 = 89.44 MB, and history goes on.
+    let dec_14 = 20_801 * 86_400 + 10;
+    raise_credit(&mut g, &pool, &db, dec_14).await;
+    let m = month_of_row(&db).await;
+    assert_eq!(
+        (
+            m.day,
+            m.used,
+            m.history_today,
+            m.live_last_day,
+            m.quota(cap)
+        ),
+        (20_801, 110 * MB, 0, 10 * MB, 1_790 * MB / 18 - 10 * MB)
     );
 }

@@ -1288,12 +1288,13 @@ The month is the unit of compaction, of `prune` by date, of `keep` and of a move
 
 A block of random events touches many partitions: up to 135 for one 1 M-row block of the test corpus (measured). Bulk inserts set `max_partitions_per_insert_block = 0`. The limits on cold parts per epoch are in [flow.md#path](flow.md#path).
 
-**The largest partition.** A compaction or a prune rewrite of a partition needs about its size free (up to 1.34 × measured at full density, [#compaction](#compaction)), so the disk guard `disk_free_min = "auto"` is computed from the largest record partition ([flow.md#disk](flow.md#disk)). `maintain` reads it each day:
+**The largest partition.** A compaction or a prune rewrite of a partition needs about its size free (up to 1.34 × measured at full density, [#compaction](#compaction)), so the disk guard `disk_free_min = "auto"` is computed from the largest record partition ([flow.md#disk](flow.md#disk)). The governor reads it at each tick and `maintain` at its own; a record table is one of the storage policy `record`, and an unpartitioned one (`sessions`, `relays`: the one partition `all`) has no month to size:
 
 ```sql
 SELECT max(b) FROM (
   SELECT table, partition, sum(bytes_on_disk) AS b FROM system.parts
-  WHERE database = 'bigbrotr' AND active AND table IN ('events', 'sightings')
+  WHERE database = 'bigbrotr' AND active AND partition_id != 'all' AND table IN
+    (SELECT name FROM system.tables WHERE database = 'bigbrotr' AND storage_policy = 'record')
   GROUP BY table, partition);
 ```
 

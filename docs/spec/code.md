@@ -334,7 +334,8 @@ impl Epoch {
 impl Writer {
     /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
-    pub async fn commit(&mut self, epoch: Epoch) -> Result<Ack, Error>;
+    /// The epoch is borrowed, so a retry sends the same rows without a copy of them.
+    pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error>;
     pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // per relay and in total (flow.md#cold-quota)
 }
 pub mod dedupe {
@@ -465,6 +466,7 @@ impl std::error::Error for Error { fn source(&self) -> Option<&(dyn std::error::
 
 - One enum per library crate, explicit variants, no macros, no `thiserror`, no `anyhow`, no `Other(String)`. A caller must tell "retry" from "stop".
 - `main` maps errors to exit codes: 0 ok, 1 runtime or engine error, 2 usage, configuration, schema or a request that can never succeed (a too-broad filter), 3 a check found a problem, 4 not found ([cli.md#exit-codes](cli.md#exit-codes)).
+- The exit code of an error is a method beside its enum (`store::Error::exit_code`). The problem document of a store error is made by `store_problem` in `crates/bigbrotr/src/main.rs` (lane `app`), a `match` with no wildcard arm: the PR that adds a variant to `store::Error` adds its arm there ([the compile rule](#compile-rule)).
 
 Release: v0.1.
 
@@ -1051,7 +1053,7 @@ Release: v0.1; the committed schemas from the first settled document (`doctor/1`
 | No Nostr bytes in logs, issues, commits | log helpers take ids; the log test | the bytes come from strangers |
 | Exact dependency versions, one list | `[workspace.dependencies]` with `=x.y.z`; `cargo audit` | see [Dependency policy](#dependencies) |
 | Code size recorded | product and test lines per crate at each close against the estimate | see [Code size](#code-size) |
-| PR size | one complete mechanism in one lane per PR, no line limit; a fresh reviewer reads every PR ([DECISIONS.md](../../DECISIONS.md)) | a mechanism split over PRs is reviewed in pieces that each look right |
+| PR size | one complete mechanism in one lane per PR, no line limit ([the compile rule](#compile-rule) is the exception); a fresh reviewer reads every PR ([DECISIONS.md](../../DECISIONS.md)) | a mechanism split over PRs is reviewed in pieces that each look right |
 | No unreviewed commit | a commit after the last "Review:" comment of a PR gets a review of the diff since that comment before the merge train takes it; a plan PR with a commit after its last review gets the plan review again; the one escalation rule is written in `DECISIONS.md` and read by `tools/merge-train` | a fix for a red gate or a conflict is where logic changes under pressure |
 | A wrong specification has a path | an implementer PR may change the specification section that its issue cites, in the same PR, with a line `Spec change:` and the reason; the reviewer checks that line first. A wrong settled or frozen item ([ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or `DECISIONS.md` row: the implementer opens the PR as a draft with the line `Spec conflict: <anchor>: <reason>`, labels the issue `blocked` and ends; `tools/next` prints `replan #N` for it, so the planner drafts the decision at once | otherwise the review loop enforces a wrong text, or the implementer builds it |
 
@@ -1132,6 +1134,14 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most two
 | docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` | hand-written references and the user pages, outside the lanes; a lock path is a prefix, so `docs/` would also take `docs/spec/` |
 
 The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`, a file under `crates/store/src/ops/` is lane `store-ops` and a file under `crates/serve/src/web/` is lane `web`. A lane that carries more than about 80 agent hours in one phase is split by paths into sub-lanes. Each shared entry point of two sub-lanes is created by one contract issue before the sub-lane starts: `StoreCmd` with an empty `OpsCmd` (store, store-ops, store-schema), the clap tree with `config env` (app, deploy), `JobsCmd` with an empty `IoCmd` (data, data-io), the router with an empty web router (serve, web). A later issue that must change a shared file names both lanes on its `Lane:` line. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
+
+<a id="compile-rule"></a>
+**The compile rule.** A new variant of a public enum, or a changed public signature, can stop a file of another lane from compiling: a `match` with no wildcard arm (E0004), a call (E0061, E0308). Then no order of two PRs keeps `dev` green: the arm cannot be written before the variant exists, and the variant cannot merge without the arm. An issue that the plan writes with such a change in view names both lanes. For every other issue, the PR that makes the change also repairs the file of the other lane, inside these bounds:
+
+- It changes only the lines that the compiler error names: the arms of the new variants, the changed call. A new variant joins an existing arm (`A | New => ...`) only when every value of that arm is right for it: for an error, the same exit code and the same problem. Else its arm takes the values that the specification or a `Spec answer:` comment names; with neither, the repair is a spec conflict.
+- It adds no function, type, test or behaviour to the other lane. A repair that needs one is a spec conflict (`AGENTS.md`), and the planner answers it.
+- The PR body has one line per file, `Other lane: <path>: <error code>: <what>`. The Hardening issue of that lane, or the Close issue when the lane has none, gets one finding line: the test and the final wording of the arm belong to that lane.
+- While it is open, the PR holds one slot of the other lane: `tools/next` counts an open PR as a holder of each lane that its files touch, so a lane at its cap starts no issue until the PR merges. The PR itself never waits for that lane. The measured cost is in `DECISIONS.md`, "The compile rule". The PR that merges second resolves a text conflict in the file.
 
 No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
 

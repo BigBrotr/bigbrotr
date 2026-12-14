@@ -2,6 +2,7 @@
 
 mod cli;
 mod config;
+mod date;
 mod doc;
 mod render;
 
@@ -11,7 +12,7 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
 
-use cli::{Cli, Command, ConfigCmd, Global, Out, SchemaCmd};
+use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, SchemaCmd};
 use doc::{ConfigCheckDoc, ProblemDoc};
 
 // The edges of the layer table (tests/layers.rs) until code uses them.
@@ -62,7 +63,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
     match command {
         Command::Config(ConfigCmd::Check { file, strict }) => {
             let path = file.unwrap_or_else(|| global.config.clone());
-            let checked = config::check(&path);
+            let checked = config::check(&path, date::Date::today());
             let doc = ConfigCheckDoc::new(path.display().to_string(), checked, strict);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
                 0 => doc.exit(),
@@ -71,7 +72,26 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         }
         Command::Schema(SchemaCmd::Json { command }) => schema_json(&command, out),
         Command::Store(cmd) => store(cmd, out),
+        // The parsed arguments go to their owners: status to the status module (#555), the relay commands to the
+        // collect scheduler (#584). Until each is built, the command says so and does nothing.
+        Command::Status(_) => unbuilt("status", out),
+        Command::Relay(RelayCmd::Probe { .. }) => unbuilt("relay probe", out),
+        Command::Relay(RelayCmd::Sync { .. }) => unbuilt("relay sync", out),
     }
+}
+
+/// A command whose arguments this build reads but whose work is not in it yet: exit 1, nothing done.
+fn unbuilt(command: &str, out: &Out) -> u8 {
+    out.problem(
+        &ProblemDoc::new(
+            "unbuilt",
+            format!("bigbrotr {command} is not in this build"),
+            501,
+            format!("this build reads the arguments of {command} but does not run it yet; nothing was done"),
+            vec!["bigbrotr --version".into()],
+        ),
+        1,
+    )
 }
 
 fn schema_json(words: &[String], out: &Out) -> u8 {
@@ -198,11 +218,23 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "docker compose ps clickhouse",
         ),
-        Error::Postgres { .. } => (
+        Error::Postgres { .. } | Error::Timeout { .. } => (
             "store-unavailable",
             "PostgreSQL does not answer",
             503,
             "docker compose ps postgres",
+        ),
+        Error::CollectLocked => (
+            "collect-locked",
+            "another collect holds this database",
+            503,
+            "docker compose ps collect",
+        ),
+        Error::NoRelay { .. } => (
+            "internal",
+            "an epoch cites a relay that the registry does not hold",
+            500,
+            "bigbrotr doctor",
         ),
         Error::Changed { .. } | Error::Newer { .. } => (
             "schema-mismatch",

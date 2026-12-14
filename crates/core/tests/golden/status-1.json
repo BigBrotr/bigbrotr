@@ -1,0 +1,144 @@
+{
+  "format": "bigbrotr.status/1",
+  "bigbrotr": "0.6.0",
+  "as_of_ms": 1810112043000,
+  "verdict": {
+    "state": "ok",
+    "reason": null,
+    "fix": []
+  },
+  "setup": [
+    {
+      "id": "backup",
+      "state": "none",
+      "fix": [
+        "set BIGBROTR_BACKUP_URL in .env",
+        "bigbrotr config env",
+        "docker compose up -d"
+      ]
+    },
+    {
+      "id": "heartbeat",
+      "state": "off",
+      "fix": [
+        "write the secret file heartbeat_url (deploy.md#monitoring)",
+        "docker compose up -d"
+      ]
+    }
+  ],
+  "config_hash": "3c1f9a02",
+  "config_applied": true,
+  "generated_current": true,
+  "schema": {
+    "clickhouse": 9,
+    "postgres": 6
+  },
+  "roles": {
+    "collect": {
+      "state": "running",
+      "since_ms": 1810111862000,
+      "heartbeat_age_s": 4,
+      "relays": {
+        "live": 18,
+        "beyond_live_budget": 0,
+        "connecting": 1,
+        "backoff": 1,
+        "paused": 0,
+        "refusing": 0,
+        "history": 19,
+        "history_done": 0
+      },
+      "ingest": {
+        "events_per_s": 6.4,
+        "copies_per_s": 43.1,
+        "dedupe_hit_ratio": 0.997,
+        "repeated_bodies_ratio": 0.0
+      },
+      "governor": {
+        "credit_ratio": 1.0,
+        "parts_max": 7,
+        "merge_pool_ratio": 0.03,
+        "wanted": 1204
+      },
+      "bottleneck": "none"
+    },
+    "census": {
+      "state": "running",
+      "since_ms": 1810111862000,
+      "heartbeat_age_s": 7,
+      "last_check_ms": 1810111921000,
+      "relays": {
+        "up": 19,
+        "flaky": 0,
+        "down": 1,
+        "unknown": 0,
+        "refusing": 0,
+        "addresses": 17,
+        "addresses_cdn": 2
+      }
+    },
+    "serve": {
+      "state": "running",
+      "since_ms": 1810111863000,
+      "heartbeat_age_s": 0,
+      "listen": "127.0.0.1:7070",
+      "access": "private",
+      "requests": 0
+    },
+    "maintain": {
+      "state": "idle",
+      "since_ms": 1810111862000,
+      "heartbeat_age_s": 9,
+      "next": [
+        {
+          "job": "backup",
+          "at_ms": 1810198260000
+        }
+      ],
+      "text_index": null,
+      "rank": null
+    }
+  },
+  "lag": {
+    "admit_s": 0.03,
+    "epoch_s": 2.0,
+    "chain_s": 0.07,
+    "derived_s": 0.9,
+    "live_p95_s": 1.8
+  },
+  "disk": {
+    "used_bytes": 312004118,
+    "free_bytes": 212118002176,
+    "refuse_bytes": 10000000000,
+    "collection_stop_bytes": 13300000000,
+    "history_stop_bytes": 16700000000,
+    "days_to_history_stop": null
+  },
+  "memory": {
+    "collect": {
+      "used_bytes": 402653184,
+      "limit_bytes": 1638924288
+    }
+  },
+  "backup": {
+    "target": null,
+    "last_ok_ms": null,
+    "verify": {
+      "cycle_done": 0,
+      "cycle_total": 0,
+      "last_failure_ms": null
+    }
+  },
+  "notify": {
+    "on": true,
+    "last_sent_ms": 1810111990000,
+    "last_error": null
+  },
+  "heartbeat": {
+    "on": false,
+    "last_sent_ms": null,
+    "last_error": null
+  },
+  "alerts": [],
+  "warnings": []
+}
