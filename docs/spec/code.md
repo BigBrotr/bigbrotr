@@ -1168,7 +1168,7 @@ The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect
 <a id="harness-lock"></a>
 **The lock of a harness.** A crate under `gates/` (lane `gates`) that links a crate of the workspace by path is its own workspace with its own `Cargo.lock` (today `gates/write-path`: `bigbrotr-core`, `bigbrotr-store`), and `tools/gate fast` builds it with `--locked`. A PR that changes the dependencies of a linked crate also changes that lock: with the old lock `--locked` refuses the new manifest, and with the new lock it refuses the old manifest, so no order of two PRs keeps `dev` green. The PR writes the lock of each such harness, under the same rule and inside these bounds:
 
-- Cargo writes it, not a hand: `cargo metadata --offline --format-version 1 --manifest-path gates/<name>/Cargo.toml > /dev/null`. No other file of the harness changes.
+- Cargo writes it, not a hand: `cargo metadata --offline --format-version 1 --manifest-path gates/<name>/Cargo.toml > /dev/null`; when the cache holds a newer version of a package than the root `Cargo.lock`, `cargo update --offline --manifest-path gates/<name>/Cargo.toml -p <name> --precise <version>` sets the version of the root lock. The `Cargo.toml` of the harness does not change; a repair of its source under the compile rule stays allowed.
 - Each package entry that the change adds to that lock, or changes in it, is in the root `Cargo.lock` of the same PR with the same name, version and checksum. Else (the harness pins a version of its own, or its `Cargo.toml` must change) the repair is a spec conflict.
 - The PR body has the line `Other lane: gates/<name>/Cargo.lock: --locked: <what>`; the finding line and the slot of lane `gates` are as above.
 
