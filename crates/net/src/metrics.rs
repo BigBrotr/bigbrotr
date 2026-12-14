@@ -1,6 +1,8 @@
 //! The metrics of `net` (docs/spec/code.md#metrics, docs/spec/flow.md#metrics): one `register` into the registry of
 //! the process, with the prefix `bb_net`. No metric has a relay label.
 
+use std::sync::atomic::AtomicU64;
+
 use bigbrotr_core::refusal::Refusal;
 use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::metrics::counter::Counter;
@@ -37,6 +39,11 @@ pub struct NetMetrics {
     pub refused: Family<AnswerLabel, Counter>,
     /// `bb_net_hosts_paused`: the hosts whose refusal pause runs.
     pub hosts_paused: Gauge,
+    /// `bb_net_read_pause_seconds_total`: the time live sockets were not read: no token of the bucket, no permit, the
+    /// cold quota, or a full channel to collect (docs/spec/collect.md#live).
+    pub read_pause_seconds: Counter<f64, AtomicU64>,
+    /// `bb_net_live_pause_ends_total`: the live sessions that the pause limit ended.
+    pub live_pause_ends: Counter,
 }
 
 pub fn register(registry: &mut Registry) -> NetMetrics {
@@ -62,6 +69,16 @@ pub fn register(registry: &mut Registry) -> NetMetrics {
         "hosts_paused",
         "Hosts whose refusal pause runs now",
         metrics.hosts_paused.clone(),
+    );
+    r.register(
+        "read_pause_seconds",
+        "Seconds in which a live socket was not read: no token, no permit, the cold quota or a full channel",
+        metrics.read_pause_seconds.clone(),
+    );
+    r.register(
+        "live_pause_ends",
+        "Live sessions that the live pause limit ended",
+        metrics.live_pause_ends.clone(),
     );
     metrics
 }
