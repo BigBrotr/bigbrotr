@@ -5,7 +5,7 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::doctor::{DoctorDoc, RECONCILE_V02};
+use bigbrotr_store::ops::doctor::{DoctorDoc, RECONCILE};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::TempDb;
@@ -41,7 +41,7 @@ const FAULTS: [(&str, &str); 7] = [
     ),
 ];
 
-/// The three keys that `reconcile` (v0.2) repairs: docs/spec/cli.md#doctor.
+/// The three keys that `reconcile` repairs: docs/spec/cli.md#doctor.
 const RECONCILE_KEYS: [&str; 3] = [
     "cursors_beyond_acknowledged",
     "relays_missing_in_clickhouse",
@@ -122,7 +122,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
 }
 
 // Property: each planted fault raises exactly its invariant to 1 and leaves the other five at 0; doctor exits 3, and
-// the three invariants that reconcile repairs print the v0.2 repair. The record with no fault has every invariant
+// the three invariants that reconcile repairs print it as their repair. The record with no fault has every invariant
 // at 0 and exits 0. Source of truth: the faults planted here with SQL, one rule of docs/spec/data.md#write-chain
 // each, on a record written by the writer.
 #[tokio::test]
@@ -161,10 +161,10 @@ async fn finds_seeded_faults() {
         assert_eq!(doc.findings.len(), 1, "{fault}");
         let finding = &doc.findings[0];
         assert_eq!(finding.key, format!("invariants.{key}"), "{fault}");
-        let reconcile = finding.fix.iter().any(|f| f == RECONCILE_V02);
+        let reconcile = finding.fix.iter().any(|f| f == RECONCILE);
         assert_eq!(reconcile, RECONCILE_KEYS.contains(&key), "{fault}");
         assert_eq!(
-            report.text().contains("repair: bigbrotr reconcile (v0.2)"),
+            report.text().contains("  bigbrotr reconcile: "),
             RECONCILE_KEYS.contains(&key),
             "{fault}: {}",
             report.text()
