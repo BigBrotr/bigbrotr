@@ -8,7 +8,7 @@ use std::fmt::Write;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::{PER_PARTITION, thousands};
+use super::{Marks, PER_PARTITION, thousands};
 use crate::migrations::{self, Mode, Step};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
@@ -222,9 +222,9 @@ impl DoctorDoc {
         }
     }
 
-    /// The text for people: a rendering of this document and nothing more (docs/spec/cli.md#rules).
-    pub fn text(&self) -> String {
-        let mark = |good: bool| if good { "ok" } else { "error:" };
+    /// The text for people, from this document and the marks alone (docs/spec/cli.md#rules).
+    pub fn render(&self, marks: Marks) -> String {
+        let mark = |good: bool| marks.of(good);
         let mut s = String::new();
         let e = &self.engines;
         let _ = writeln!(

@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::progress::{self, Bar};
-use super::{PER_PARTITION, thousands};
+use super::{Marks, PER_PARTITION, thousands};
 use crate::{Error, Store, ch_error};
 
 /// `bigbrotr.scrub/1` (docs/spec/api.md#documents).
@@ -157,11 +157,11 @@ impl ScrubDoc {
         }
     }
 
-    /// The text for people: a rendering of this document and nothing more (docs/spec/cli.md#short-commands).
-    pub fn text(&self) -> String {
+    /// The text for people, from this document and the marks alone (docs/spec/cli.md#short-commands).
+    pub fn render(&self, marks: Marks) -> String {
         let mut s = format!(
             "{} checked {} · bad id {} · bad signature {}\n",
-            if self.ok { "ok" } else { "error:" },
+            marks.of(self.ok),
             thousands(self.checked),
             thousands(self.bad_id),
             thousands(self.bad_sig)
