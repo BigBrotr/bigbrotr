@@ -1247,10 +1247,11 @@ Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`
 -- migrations/clickhouse/NNNN_reader.sql (v0.3). The password comes from the secret ch_reader at migrate time.
 CREATE SETTINGS PROFILE bb_reader SETTINGS
     readonly = 2,                              -- SELECT; SET only inside these constraints
-    max_execution_time = 600 MAX 3600,         -- a session may raise it, up to one hour
+    max_execution_time = 600 MIN 1 MAX 3600,   -- a session may raise it, up to one hour; 0 (no limit) is refused
     max_memory_usage = 4000000000 CONST,
     max_threads = 4 CONST,
-    max_concurrent_queries_for_user = 16,      -- the operator's slots (start value)
+    max_concurrent_queries_for_user = 16 CONST,  -- the operator's slots (start value)
+    use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
     max_result_bytes = 1000000000 CONST,
     workload = 'reads_operator' CONST;
 CREATE USER reader IDENTIFIED WITH sha256_password BY '…' SETTINGS PROFILE bb_reader;
@@ -1288,6 +1289,7 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every 
 ```
 
 - `serve` connects as `reader` for token requests and as `reader_public` for anonymous ones, so every API read is inside the CPU share. The writer users (`collect`, `census`, `admin`) run in `writes`.
+- `readonly = 2` lets a query of `reader` set every setting that the profile does not constrain, so each setting that would pass a limit of [flow.md](flow.md#reader-limits) has a constraint. Without one, on ClickHouse 26.8: `max_concurrent_queries_for_user = 1000` in the query ran 20 of 20 queries at once; `use_concurrency_control = 0` took the query out of `reads` (no CPU slot granted, 6 threads at peak); `max_execution_time = 0` passed `MAX 3600` and meant no time limit (measured). Settings that pass no limit stay free: `max_final_threads`, `max_streams_to_max_threads_ratio`, `aggregation_memory_efficient_merge_threads` and `max_download_threads` left a query at 4 cores of CPU time (CPU time over wall time 3.6 to 3.9), and `max_untracked_memory` with `memory_profiler_step` at 100 GB left the 4 GB cap in force (measured, the same engine).
 - `reader_public` has `readonly = 1` and its whole budget in the profile with `CONST`, so `serve` sends no setting for an anonymous request and ClickHouse refuses a read over the budget even when the core's estimate is wrong or skipped. A view that sets a setting inside its own definition still runs for this user, and so does a parametric view: on ClickHouse 26.8.59 a `readonly = 1` user ran a view and a parametric view whose definitions carry `SETTINGS do_not_merge_across_partitions_select_final = 1`, a query over the `CONST` row limit failed with `TOO_MANY_ROWS`, a query-level `SETTINGS` clause failed with `READONLY`, and `EXPLAIN ESTIMATE` worked (measured).
 - Tests (v0.6): `public_budget_enforced_by_engine` (an anonymous request whose read is over 20 M rows, sent with the core's estimate turned off, is refused by ClickHouse with `TOO_MANY_ROWS` and reaches the client as `422 query-too-broad`); `public_reads_scan_views` (`bb.event` with a kind and a one-day range, and `bb.sightings_of`, run as `reader_public`).
 - `max_concurrent_threads` is written by `migrate` from the core count of the ClickHouse host: half the CPU slots (start value). The limits are the ones of [flow.md](flow.md#reader-limits); this section is their SQL.

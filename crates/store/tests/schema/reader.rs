@@ -83,28 +83,40 @@ async fn reader_cannot_write() {
     }
 }
 
-// Property: reader cannot pass its limits: a SET of memory, threads, result size or workload fails, in the query and
-// in the session; the time may go up to one hour and not beyond; a query that asks for more memory than 4 GB, or
-// runs longer than its time, is stopped by the engine. Source of truth: the profile of docs/spec/api.md#sql-limits
-// (max_memory_usage 4000000000 CONST, max_threads 4 CONST, 16 queries, max_execution_time 600 MAX 3600,
-// workload reads_operator CONST) and the engine's own errors. The memory case asks for one 4.8 GB array: the engine
+// Property: reader cannot pass its limits: a SET of memory, threads, result size, workload, the number of its queries
+// or the CPU scheduling fails, in the query and in the session; the time may go up to one hour, not beyond and not to
+// 0 (no limit); a query that asks for more memory than 4 GB, or runs longer than its time, is stopped by the engine.
+// Source of truth: the profile of docs/spec/api.md#sql-limits (max_memory_usage 4000000000 CONST, max_threads 4
+// CONST, max_concurrent_queries_for_user 16 CONST, use_concurrency_control 1 CONST, max_execution_time 600 MIN 1
+// MAX 3600, workload reads_operator CONST) and the engine's own errors. Before the CONST, a query with
+// max_concurrent_queries_for_user = 1000 ran as the 17th to 20th of 20 at once, and one with use_concurrency_control
+// = 0 took no CPU slot of the workload (review of #1332). The memory case asks for one 4.8 GB array: the engine
 // refuses the second of its two allocations, after about 2 GiB.
 #[tokio::test]
 async fn reader_cannot_raise_limits() {
     let db = TempDb::new().await;
     let reader = db.clickhouse_as("reader");
-    let settings: (u64, u64, u64, u64, u64, String) = reader
+    let settings: (u64, u64, u64, u64, u64, String, bool) = reader
         .query(
             "SELECT toUInt64(getSetting('readonly')), toUInt64(getSetting('max_memory_usage')), \
              toUInt64(getSetting('max_threads')), toUInt64(getSetting('max_concurrent_queries_for_user')), \
-             toUInt64(getSetting('max_execution_time')), toString(getSetting('workload'))",
+             toUInt64(getSetting('max_execution_time')), toString(getSetting('workload')), \
+             toBool(getSetting('use_concurrency_control'))",
         )
         .fetch_one()
         .await
         .unwrap();
     assert_eq!(
         settings,
-        (2, 4_000_000_000, 4, 16, 600, "reads_operator".to_owned())
+        (
+            2,
+            4_000_000_000,
+            4,
+            16,
+            600,
+            "reads_operator".to_owned(),
+            true
+        )
     );
 
     for (name, value) in [
@@ -113,7 +125,11 @@ async fn reader_cannot_raise_limits() {
         ("max_threads", "16"),
         ("max_result_bytes", "0"),
         ("workload", "'writes'"),
+        ("max_concurrent_queries_for_user", "1000"),
+        ("max_concurrent_queries_for_user", "0"),
+        ("use_concurrency_control", "0"),
         ("max_execution_time", "3601"),
+        ("max_execution_time", "0"),
     ] {
         let e = as_reader(&db, &format!("SELECT 1 SETTINGS {name} = {value}")).await;
         assert!(

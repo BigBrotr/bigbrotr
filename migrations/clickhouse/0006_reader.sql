@@ -6,8 +6,10 @@
 -- removes them and their grants. {password:String} is the password of the engine URL; the user step of migrate then
 -- sets the one of the secret file ch_reader. {reads_threads:UInt64} is half the cores of the ClickHouse host: migrate
 -- writes it into the text, because the engine takes no query parameter in a SETTINGS clause.
--- Users, profiles, resources and workloads are global and every test database migrates at once, so each is created
--- only when missing and never altered here (docs/spec/code.md#isolation). Each statement is safe to run again.
+-- Users, resources and workloads are global and every test database migrates at once, so each is created only when
+-- missing and never altered here (docs/spec/code.md#isolation). The profile is the one exception: each run sets it to
+-- the values below, the same values in every run, so an engine with an older bb_reader takes these limits.
+-- Each statement is safe to run again.
 
 CREATE DATABASE IF NOT EXISTS bb;
 
@@ -19,12 +21,16 @@ CREATE WORKLOAD IF NOT EXISTS writes IN all SETTINGS priority = 0;
 CREATE WORKLOAD IF NOT EXISTS reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
 CREATE WORKLOAD IF NOT EXISTS reads_operator IN reads SETTINGS priority = 0;
 
-CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader SETTINGS
+-- readonly = 2 lets a query set every setting that has no constraint: each setting that would pass a limit is CONST
+-- (docs/spec/api.md#sql-limits). The profile has no settings before the ALTER, and reader is created after it.
+CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader;
+ALTER SETTINGS PROFILE bb_reader SETTINGS
     readonly = 2,                              -- SELECT; SET only inside these constraints
-    max_execution_time = 600 MAX 3600,         -- a session may raise it, up to one hour
+    max_execution_time = 600 MIN 1 MAX 3600,   -- a session may raise it, up to one hour; 0 (no limit) is refused
     max_memory_usage = 4000000000 CONST,
     max_threads = 4 CONST,
-    max_concurrent_queries_for_user = 16,      -- the operator's slots (start value)
+    max_concurrent_queries_for_user = 16 CONST,  -- the operator's slots (start value)
+    use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
     max_result_bytes = 1000000000 CONST,
     workload = 'reads_operator' CONST;
 
@@ -221,12 +227,20 @@ CREATE OR REPLACE VIEW bb.event_by_id (
   content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
   ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
 ) AS
+WITH
+  -- the id_index rows of the 8-byte prefix: prefixes collide, so up to 8 events (a 64-bit multi-collision of 9 ids)
+  (SELECT groupArray((kind, created_at, pk4)) FROM (
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index WHERE id8 = substring(unhex({id:String}), 1, 8)
+     LIMIT 8)) AS l
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins
 FROM bigbrotr.events AS e FINAL
-WHERE (e.kind, e.created_at) IN (SELECT kind, created_at FROM bigbrotr.id_index
-                                 WHERE id8 = substring(unhex({id:String}), 1, 8))   -- every id8 match: prefixes collide
+-- the events key range of each row, as in bb.feed: kind and created_at from the tuple in has(l, ...), the pubkey
+-- prefix from startsWith, one term per row
+WHERE (startsWith(e.pubkey, l[1].3) OR startsWith(e.pubkey, l[2].3) OR startsWith(e.pubkey, l[3].3) OR startsWith(e.pubkey, l[4].3)
+       OR startsWith(e.pubkey, l[5].3) OR startsWith(e.pubkey, l[6].3) OR startsWith(e.pubkey, l[7].3) OR startsWith(e.pubkey, l[8].3))
+  AND has(l, (e.kind, e.created_at, substring(e.pubkey, 1, 4)))
   AND e.id = unhex({id:String})
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.event: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';
@@ -293,15 +307,62 @@ CREATE OR REPLACE VIEW bb.feed (
   content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
   ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
 ) AS
+WITH
+  -- the newest 100 locator rows of the kind, read in key order from the end; a row that unmerged parts hold up to
+  -- four times counts once (a replay or a level raise writes it again)
+  (SELECT groupArray((created_at, id8, pk4)) FROM (
+     SELECT DISTINCT created_at, id8, pk4 FROM (
+       SELECT created_at, id8, pk4 FROM bigbrotr.by_time WHERE kind = {kind:UInt16}
+       ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 400)
+     ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 100)) AS n
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins
 FROM bigbrotr.events AS e FINAL
+-- One key range of events per locator row: the kind, the pubkey prefix pk4, and created_at, which the engine takes
+-- from the tuple in has(n, ...). It finds no key range through substring(pubkey, 1, 4) or an array of prefixes, only
+-- through a constant prefix in startsWith: so one term per row, and the rows read do not grow with the kind. A row of
+-- n that does not exist is a tuple of zeros: its range holds no row of n.
 WHERE e.kind = {kind:UInt16}
-  AND (e.created_at, substring(e.id, 1, 8)) IN (SELECT created_at, id8 FROM bigbrotr.by_time WHERE kind = {kind:UInt16})
+  AND (startsWith(e.pubkey, n[1].3) OR startsWith(e.pubkey, n[2].3) OR startsWith(e.pubkey, n[3].3)
+       OR startsWith(e.pubkey, n[4].3) OR startsWith(e.pubkey, n[5].3) OR startsWith(e.pubkey, n[6].3)
+       OR startsWith(e.pubkey, n[7].3) OR startsWith(e.pubkey, n[8].3) OR startsWith(e.pubkey, n[9].3)
+       OR startsWith(e.pubkey, n[10].3) OR startsWith(e.pubkey, n[11].3) OR startsWith(e.pubkey, n[12].3)
+       OR startsWith(e.pubkey, n[13].3) OR startsWith(e.pubkey, n[14].3) OR startsWith(e.pubkey, n[15].3)
+       OR startsWith(e.pubkey, n[16].3) OR startsWith(e.pubkey, n[17].3) OR startsWith(e.pubkey, n[18].3)
+       OR startsWith(e.pubkey, n[19].3) OR startsWith(e.pubkey, n[20].3) OR startsWith(e.pubkey, n[21].3)
+       OR startsWith(e.pubkey, n[22].3) OR startsWith(e.pubkey, n[23].3) OR startsWith(e.pubkey, n[24].3)
+       OR startsWith(e.pubkey, n[25].3) OR startsWith(e.pubkey, n[26].3) OR startsWith(e.pubkey, n[27].3)
+       OR startsWith(e.pubkey, n[28].3) OR startsWith(e.pubkey, n[29].3) OR startsWith(e.pubkey, n[30].3)
+       OR startsWith(e.pubkey, n[31].3) OR startsWith(e.pubkey, n[32].3) OR startsWith(e.pubkey, n[33].3)
+       OR startsWith(e.pubkey, n[34].3) OR startsWith(e.pubkey, n[35].3) OR startsWith(e.pubkey, n[36].3)
+       OR startsWith(e.pubkey, n[37].3) OR startsWith(e.pubkey, n[38].3) OR startsWith(e.pubkey, n[39].3)
+       OR startsWith(e.pubkey, n[40].3) OR startsWith(e.pubkey, n[41].3) OR startsWith(e.pubkey, n[42].3)
+       OR startsWith(e.pubkey, n[43].3) OR startsWith(e.pubkey, n[44].3) OR startsWith(e.pubkey, n[45].3)
+       OR startsWith(e.pubkey, n[46].3) OR startsWith(e.pubkey, n[47].3) OR startsWith(e.pubkey, n[48].3)
+       OR startsWith(e.pubkey, n[49].3) OR startsWith(e.pubkey, n[50].3) OR startsWith(e.pubkey, n[51].3)
+       OR startsWith(e.pubkey, n[52].3) OR startsWith(e.pubkey, n[53].3) OR startsWith(e.pubkey, n[54].3)
+       OR startsWith(e.pubkey, n[55].3) OR startsWith(e.pubkey, n[56].3) OR startsWith(e.pubkey, n[57].3)
+       OR startsWith(e.pubkey, n[58].3) OR startsWith(e.pubkey, n[59].3) OR startsWith(e.pubkey, n[60].3)
+       OR startsWith(e.pubkey, n[61].3) OR startsWith(e.pubkey, n[62].3) OR startsWith(e.pubkey, n[63].3)
+       OR startsWith(e.pubkey, n[64].3) OR startsWith(e.pubkey, n[65].3) OR startsWith(e.pubkey, n[66].3)
+       OR startsWith(e.pubkey, n[67].3) OR startsWith(e.pubkey, n[68].3) OR startsWith(e.pubkey, n[69].3)
+       OR startsWith(e.pubkey, n[70].3) OR startsWith(e.pubkey, n[71].3) OR startsWith(e.pubkey, n[72].3)
+       OR startsWith(e.pubkey, n[73].3) OR startsWith(e.pubkey, n[74].3) OR startsWith(e.pubkey, n[75].3)
+       OR startsWith(e.pubkey, n[76].3) OR startsWith(e.pubkey, n[77].3) OR startsWith(e.pubkey, n[78].3)
+       OR startsWith(e.pubkey, n[79].3) OR startsWith(e.pubkey, n[80].3) OR startsWith(e.pubkey, n[81].3)
+       OR startsWith(e.pubkey, n[82].3) OR startsWith(e.pubkey, n[83].3) OR startsWith(e.pubkey, n[84].3)
+       OR startsWith(e.pubkey, n[85].3) OR startsWith(e.pubkey, n[86].3) OR startsWith(e.pubkey, n[87].3)
+       OR startsWith(e.pubkey, n[88].3) OR startsWith(e.pubkey, n[89].3) OR startsWith(e.pubkey, n[90].3)
+       OR startsWith(e.pubkey, n[91].3) OR startsWith(e.pubkey, n[92].3) OR startsWith(e.pubkey, n[93].3)
+       OR startsWith(e.pubkey, n[94].3) OR startsWith(e.pubkey, n[95].3) OR startsWith(e.pubkey, n[96].3)
+       OR startsWith(e.pubkey, n[97].3) OR startsWith(e.pubkey, n[98].3) OR startsWith(e.pubkey, n[99].3)
+       OR startsWith(e.pubkey, n[100].3))
+  -- prefixes collide: the row decides
+  AND has(n, (e.created_at, substring(e.id, 1, 8), substring(e.pubkey, 1, 4)))
 ORDER BY created_at DESC, id
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The events of kind {kind}, newest first, as bb.event, through by_time. Add a LIMIT.';
+COMMENT 'The newest 100 events of kind {kind}, newest first, as bb.event: the newest 100 rows of by_time, each read on its own events key range. Older events of a kind: bb.event with the kind and a created_at range.';
 
 CREATE OR REPLACE VIEW bb.tagged (
   id         String COMMENT 'Event id, lower-case hex.',
@@ -385,8 +446,7 @@ WITH
   unhex({id:String}) AS eid,
   -- the event: its body, else its locator row when the body was removed
   e AS (SELECT kind, created_at FROM (
-          SELECT kind, created_at, 0 AS pref FROM bigbrotr.events
-          WHERE created_at IN (SELECT created_at FROM bigbrotr.id_index WHERE id8 = substring(eid, 1, 8)) AND id = eid
+          SELECT kind, created_at, 0 AS pref FROM bb.event_by_id(id = {id:String})
           UNION ALL
           SELECT kind, created_at, 1 AS pref FROM bigbrotr.id_index WHERE id8 = substring(eid, 1, 8))
         ORDER BY pref, created_at LIMIT 1),
@@ -457,7 +517,7 @@ WITH
                                   toUnixTimestamp64Milli(ended)), ended,
                             asked AND status IN ('refused_auth', 'refused_size', 'refused_age')) AS refused_session
             FROM sess GROUP BY c),
-  -- the five restricted kinds of docs/spec/collect.md#restricted: no session proves their absence
+  -- the four restricted kinds of docs/spec/collect.md#restricted: no session proves their absence
   has([4, 1059, 78, 30078], k) AS restricted,
   'Tuple(session Tuple(id UInt64, method String, access String, t_from UInt64, t_to UInt64, status String, ended_ms Int64))'
     AS session_json

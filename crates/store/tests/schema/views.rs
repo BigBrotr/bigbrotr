@@ -341,6 +341,218 @@ async fn lookups_hit_their_key() {
     }
 }
 
+/// The 32 bytes that `salt` makes of `n` (an SQL expression): an id or an author of the feed fixture. The hash
+/// depends on the type of its argument, so a literal and a `number` of `numbers()` both go through UInt64.
+fn bytes32(n: &str, salt: &str) -> String {
+    format!(
+        "toFixedString(concat(sipHash128(toUInt64({n}), '{salt}'), sipHash128(toUInt64({n}), '{salt}2')), 32)"
+    )
+}
+
+/// The id of event `n` of the batch `ins` of the feed fixture.
+fn feed_id(n: &str, ins: u16) -> String {
+    bytes32(&format!("{n} + {ins} * 10000000"), "id")
+}
+
+/// Write `rows` events of `kind` by SQL, row `number` by the author and at the created_at of the SQL expressions
+/// given, with `ins` as the mark of the batch; then its id_index and by_time rows `locators` times (2: a replayed
+/// epoch).
+async fn feed_events(
+    db: &TempDb,
+    rows: u64,
+    kind: u16,
+    author: &str,
+    created_at: &str,
+    ins: u16,
+    locators: u8,
+) {
+    let ch = db.clickhouse();
+    ch.query_raw(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT {kind}, {author}, {created_at}, {}, '', [], 'x', 1, 'full', {ins} FROM numbers({rows})",
+        feed_id("number", ins),
+    ))
+    .execute()
+    .await
+    .unwrap();
+    for _ in 0..locators {
+        for sql in [
+            "INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)",
+            "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
+        ] {
+            ch.query_raw(&format!("{sql} FROM events WHERE ins = {ins}"))
+                .execute()
+                .await
+                .unwrap();
+        }
+    }
+}
+
+/// The rows of `sql` as `reader`, with the rows it read and its peak memory from the query log.
+async fn read_cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64, u64) {
+    let query_id = format!("{}_{phase}", db.name());
+    let ids: Vec<String> = db
+        .clickhouse_as("reader")
+        .query(&fixture::views(db, sql))
+        .with_setting("query_id", &query_id)
+        .fetch_all()
+        .await
+        .unwrap();
+    let ch = db.clickhouse();
+    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let (read, memory): (u64, u64) = ch
+        .query(
+            "SELECT read_rows, memory_usage FROM system.query_log \
+             WHERE query_id = ? AND type = 'QueryFinish'",
+        )
+        .bind(&query_id)
+        .fetch_one()
+        .await
+        .unwrap();
+    (ids, read, memory)
+}
+
+// Property: bb.feed reads the newest 100 events of a kind, and bb.event_by_id one event, on their own key ranges, so
+// their rows read and their memory do not grow with the size of the kind. With 250,000 events of kind 1, and then with
+// 1,210,121 (older events; 200,000 more by the author of the newest event; an author with the 4-byte prefix of author
+// 60, with an event at its created_at that has no locator row; 100,000 newer events of kind 7), the feed is the same
+// 100 events, it reads at most 2 granules of events per event and 4 granules of by_time, and its memory at most
+// doubles; bb.event_by_id of the newest event (of the author with 200,000 events) reads at most 4 granules. The views
+// of the first review read every event of the kind twice (6,006,144 rows at 3 M, 180 B of memory per event) and every
+// event of the kind and month. Source of truth: the head events written here (author i writes event i at T0 + i, i <
+// 120, its locator rows twice: the feed is i = 119 down to 20), and the granule of 1,024 rows of events and by_time
+// (0001_record.sql, 0002_keep.sql).
+#[tokio::test]
+async fn lookups_do_not_grow_with_the_kind() {
+    const T0: u64 = 1_734_000_000; // 2024-12-12
+    let db = TempDb::new().await;
+    let author = |n: &str| bytes32(n, "author");
+    feed_events(
+        &db,
+        120,
+        1,
+        &author("number"),
+        &format!("{T0} + number"),
+        1,
+        2,
+    )
+    .await;
+    // 250,000 older events of 5,000 authors over the 40 days before T0
+    let filler = bytes32("number % 5000", "filler");
+    feed_events(
+        &db,
+        250_000,
+        1,
+        &filler,
+        &format!("{T0} - 1 - number % 3456000"),
+        2,
+        1,
+    )
+    .await;
+    let optimize = || async {
+        db.clickhouse()
+            .query("OPTIMIZE TABLE events FINAL")
+            .execute()
+            .await
+            .unwrap();
+    };
+    optimize().await;
+    let expected: Vec<String> = db
+        .clickhouse()
+        .query(&format!(
+            "SELECT lower(hex({})) FROM numbers(20, 100) ORDER BY number DESC",
+            feed_id("number", 1)
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let feed = "SELECT id FROM bb.feed(kind = 1)";
+    let (small, read_small, memory_small) = read_cost(&db, feed, "feed_small").await;
+    assert_eq!(small, expected);
+    // a kind with no locator row: every term is the range of a row of zeros
+    assert_eq!(
+        fixture::rows(&db, "SELECT id FROM bb.feed(kind = 2)").await,
+        Vec::<String>::new()
+    );
+
+    let filler = bytes32("number % 20000", "filler");
+    feed_events(
+        &db,
+        750_000,
+        1,
+        &filler,
+        &format!("{T0} - 1 - number * 7 % 34560000"),
+        3,
+        1,
+    )
+    .await;
+    feed_events(
+        &db,
+        200_000,
+        1,
+        &author("119"),
+        &format!("{T0} - 1 - number * 5"),
+        4,
+        1,
+    )
+    .await;
+    let collide = format!(
+        "toFixedString(concat(substring({}, 1, 4), substring({}, 5, 28)), 32)",
+        author("60"),
+        author("1000000")
+    );
+    feed_events(&db, 1, 1, &collide, &format!("{T0} + 60"), 5, 0).await;
+    feed_events(
+        &db,
+        10_000,
+        1,
+        &collide,
+        &format!("{T0} - 1 - number * 60"),
+        6,
+        1,
+    )
+    .await;
+    let other = bytes32("number % 1000", "other");
+    feed_events(
+        &db,
+        100_000,
+        7,
+        &other,
+        &format!("{T0} + 1000 + number"),
+        7,
+        1,
+    )
+    .await;
+    optimize().await;
+    let kind: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM (SELECT id FROM events FINAL WHERE kind = 1)")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(kind, 120 + 250_000 + 750_000 + 200_000 + 1 + 10_000);
+    let (large, read_large, memory_large) = read_cost(&db, feed, "feed_large").await;
+    assert_eq!(large, expected);
+    let (one, read_one, _) = read_cost(
+        &db,
+        &format!("SELECT id FROM bb.event_by_id(id = '{}')", expected[0]),
+        "by_id",
+    )
+    .await;
+    assert_eq!(one, &expected[..1]);
+    assert!(read_one <= 4 * 1024, "bb.event_by_id read {read_one} rows");
+
+    let bound = (2 * 100 + 4) * 1024;
+    assert!(
+        read_small <= bound && read_large <= bound,
+        "rows read {read_small}, then {read_large}; bound {bound}"
+    );
+    assert!(
+        memory_large <= 2 * memory_small,
+        "memory {memory_small} B, then {memory_large} B with 5 times the kind"
+    );
+}
+
 // Property: bb.coverage is the union of the written windows of the closed sessions of one method and access on every
 // address of the canonical relay, less their saturated seconds and the months that a prune_log row removed; an open
 // session and another access add nothing; two windows that touch join. Source of truth: the sessions of the fixture
