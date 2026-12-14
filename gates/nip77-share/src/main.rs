@@ -1992,4 +1992,18 @@ mod tests {
             assert!(size < 1_000 || (64.0..64.1).contains(&per_id), "{per_id}");
         }
     }
+
+    // Property: the build folder that `cargo test` makes here without CARGO_TARGET_DIR is ignored, so `git add -A`
+    // cannot commit it. Source of truth: `git check-ignore`.
+    #[test]
+    fn the_build_folder_is_ignored() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["check-ignore", "-q", "target/debug/x"])
+            .status()
+            .expect("git runs");
+        assert!(status.success());
+    }
 }
