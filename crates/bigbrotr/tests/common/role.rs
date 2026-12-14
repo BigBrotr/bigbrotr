@@ -1,0 +1,295 @@
+//! `bigbrotr collect` as a process against replay relays on loopback and the engines of compose.yaml, for the tests
+//! of the role and of its logs. Every wait is on an event: a row in an engine, a line of the role's log, the exit of
+//! the process. A wait that never ends fails the test at its deadline.
+
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bigbrotr_core::Event;
+use bigbrotr_core::url::canonical;
+use bigbrotr_replay::{Config, Paths, Rate};
+use bigbrotr_store::testkit::TempDb;
+
+const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
+const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
+/// The deadline of a wait: far above what each wait takes, so only a lost event reaches it.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
+/// A clean stop ends within 30 s (docs/spec/collect.md#start-stop-crash).
+pub(crate) const CLEAN_STOP: Duration = Duration::from_secs(30);
+
+/// One `bigbrotr collect` process with the lines of its stderr.
+pub(crate) struct Collect {
+    child: Child,
+    log: Arc<Mutex<Vec<String>>>,
+    /// The end of stderr: the process has ended.
+    ended: Arc<AtomicBool>,
+}
+
+impl Collect {
+    /// Starts collect on the test pair of `db` with the relays `urls`, stdout to null.
+    pub(crate) fn start(db: &TempDb, urls: &[String]) -> Collect {
+        Self::start_with(db, urls, &[], Stdio::null())
+    }
+
+    /// Starts collect with the global options `args` and its stdout to `stdout`.
+    pub(crate) fn start_with(
+        db: &TempDb,
+        urls: &[String],
+        args: &[&str],
+        stdout: Stdio,
+    ) -> Collect {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(args)
+            .arg("collect")
+            .envs(env(db, urls))
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let ended = Arc::new(AtomicBool::new(false));
+        let (sink, end) = (Arc::clone(&log), Arc::clone(&ended));
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                sink.lock().unwrap().push(line);
+            }
+            end.store(true, Ordering::Relaxed);
+        });
+        Collect { child, log, ended }
+    }
+
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub(crate) fn log(&self) -> String {
+        self.log.lock().unwrap().join("\n")
+    }
+
+    /// Lines of the log that hold `text`.
+    pub(crate) fn count(&self, text: &str) -> usize {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains(text))
+            .count()
+    }
+
+    /// Sends SIGTERM and waits for the exit, at most `CLEAN_STOP`.
+    pub(crate) async fn term(mut self) -> (ExitStatus, String) {
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.pid().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let first = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                // The reader thread ends at the end of the pipe: every line is in once it has.
+                while !self.ended() {
+                    assert!(first.elapsed() < CLEAN_STOP, "stderr stays open");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                return (status, self.log());
+            }
+            assert!(
+                first.elapsed() < CLEAN_STOP,
+                "no exit {CLEAN_STOP:?} after SIGTERM; log:\n{}",
+                self.log()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// SIGKILL: the unclean stop of a crash.
+    pub(crate) fn kill(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+
+    /// The resident memory of the process, in kB (`VmRSS` of /proc).
+    pub(crate) fn rss_kb(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.pid())).unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+}
+
+impl Drop for Collect {
+    fn drop(&mut self) {
+        // A failed test leaves no process behind.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The environment of collect on the test pair of `db` with the relays `urls`. ClickHouse is reached as the user
+/// `collect`, the writer user of an installation (docs/spec/code.md#isolation).
+pub(crate) fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
+    vec![
+        ("BIGBROTR_CONFIG", config(db, urls).display().to_string()),
+        (
+            "BIGBROTR_SEEDS",
+            super::seeds(3_000_000).display().to_string(),
+        ),
+        ("BIGBROTR_CLICKHOUSE_URL", clickhouse_url(db, "collect")),
+        ("BIGBROTR_POSTGRES_URL", postgres_url(db)),
+        ("BB_TEST_HOSTS", hosts(urls)),
+    ]
+}
+
+/// The URLs of the replay relays by names that the URL rules accept: relay `i` is `r<i>.replay.test` (RFC 6761
+/// reserves `.test`), one host each, so the per-host budgets of `net::addr` hold one relay. A relay on a shared
+/// listener keeps its path.
+pub(crate) fn urls(net: &bigbrotr_replay::Handle) -> Vec<String> {
+    (0..net.urls().len())
+        .map(|i| {
+            let url = net.url(i);
+            let path = url
+                .trim_start_matches("ws://")
+                .find('/')
+                .map_or("", |at| &url["ws://".len() + at..]);
+            format!("ws://r{i}.replay.test:{}{path}", net.addr(i).port())
+        })
+        .collect()
+}
+
+/// `BB_TEST_HOSTS` for `urls`: each name at 127.0.0.1, where the replay server listens.
+fn hosts(urls: &[String]) -> String {
+    let names: Vec<String> = urls
+        .iter()
+        .map(|u| format!("{}=127.0.0.1", canonical(u).unwrap().host()))
+        .collect();
+    names.join(",")
+}
+
+/// A file with the relays and a memory whose collect share holds 20 relays, in the target folder of the tests.
+pub(crate) fn config(db: &TempDb, urls: &[String]) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("collect");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}.toml", db.name()));
+    let list: Vec<String> = urls.iter().map(|u| format!("\"{u}\"")).collect();
+    std::fs::write(
+        &path,
+        format!(
+            "[collect]\nrelays = [{}]\n\n[resources]\nmemory = \"8GB\"\n",
+            list.join(", ")
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// The ClickHouse URL of the test pair as `user`, with the password of the engine URL (docs/spec/code.md#isolation).
+pub(crate) fn clickhouse_url(db: &TempDb, user: &str) -> String {
+    let base = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let (scheme, rest) = base.split_once("://").unwrap();
+    let (_, at) = rest.split_once('@').unwrap();
+    format!(
+        "{scheme}://{user}:{}@{}/{}",
+        db.clickhouse_password(),
+        at.trim_end_matches('/'),
+        db.name()
+    )
+}
+
+/// The ClickHouse URL of the test pair as the admin user of the engine URL.
+pub(crate) fn clickhouse_admin_url(db: &TempDb) -> String {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    format!("{}/{}", ch.trim_end_matches('/'), db.name())
+}
+
+pub(crate) fn postgres_url(db: &TempDb) -> String {
+    let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
+    format!("{}/{}", pg.rsplit_once('/').unwrap().0, db.name())
+}
+
+/// Replay relays with no stored event and no live rate but `Handle::publish`, or `rate` a second each.
+pub(crate) async fn replay(
+    relays: usize,
+    corpus: Vec<Event>,
+    rate: Rate,
+) -> bigbrotr_replay::Handle {
+    replay_at(relays, corpus, rate, Vec::new()).await
+}
+
+/// `replay` with the listeners of `Server::spawn_with_paths`.
+pub(crate) async fn replay_at(
+    relays: usize,
+    corpus: Vec<Event>,
+    rate: Rate,
+    ports: Vec<Paths>,
+) -> bigbrotr_replay::Handle {
+    bigbrotr_replay::Server::spawn_with_paths(
+        Config {
+            corpus,
+            relays,
+            rate,
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+        ports,
+    )
+    .await
+    .unwrap()
+}
+
+/// Polls `probe` until it holds; the deadline names `what`.
+pub(crate) async fn wait_until<F, Fut>(what: &str, c: &Collect, mut probe: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let first = Instant::now();
+    while !probe().await {
+        assert!(
+            !c.ended(),
+            "collect ended before: {what}; log:\n{}",
+            c.log()
+        );
+        assert!(
+            first.elapsed() < DEADLINE,
+            "not reached in {DEADLINE:?}: {what}; log:\n{}",
+            c.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+pub(crate) async fn count(db: &TempDb, sql: &str) -> u64 {
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
+}
+
+pub(crate) async fn epochs(db: &TempDb) -> i64 {
+    db.postgres()
+        .query_one("SELECT count(*) FROM batch WHERE writer = 'collect'", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Every replay relay has its live session open in the record: the relay sent `EOSE`, so what it pushes from now
+/// is a live copy (docs/spec/collect.md#live).
+pub(crate) async fn live_open(db: &TempDb, c: &Collect, relays: u64) {
+    wait_until("every relay has its live session open", c, || async {
+        count(
+            db,
+            "SELECT count() FROM sessions FINAL WHERE method = 'live' AND status = 'open'",
+        )
+        .await
+            == relays
+    })
+    .await;
+}

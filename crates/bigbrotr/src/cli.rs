@@ -39,7 +39,7 @@ pub(crate) struct Global {
     /// Print only the result; on stderr only errors
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     pub(crate) quiet: bool,
-    /// More detail on stderr; -vv adds debug lines
+    /// More detail on stderr: each -v adds one log level
     #[arg(short, long, global = true, action = ArgAction::Count)]
     pub(crate) verbose: u8,
     /// Color of the symbols on a terminal; NO_COLOR is respected
@@ -71,6 +71,13 @@ pub(crate) enum Command {
     /// json
     #[command(subcommand)]
     Schema(SchemaCmd),
+}
+
+impl Command {
+    /// A role runs until a signal and logs from `info`; a command logs from `warn` (docs/spec/code.md#roles).
+    pub(crate) fn is_role(&self) -> bool {
+        matches!(self, Command::Collect)
+    }
 }
 
 /// `status` (docs/spec/cli.md#status).
@@ -318,34 +325,8 @@ pub(crate) fn usage_doc(problem: &ProblemDoc) {
 }
 
 /// NO_COLOR set and not empty (no-color.org).
-fn no_color() -> bool {
+pub(crate) fn no_color() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
-}
-
-/// Logs on stderr: JSON lines off a terminal, compact text on one (docs/spec/code.md#logs).
-pub(crate) fn logs(global: &Global) {
-    let level = match (global.quiet, global.verbose) {
-        (true, _) => tracing::Level::ERROR,
-        (false, 0) => tracing::Level::WARN,
-        (false, 1) => tracing::Level::INFO,
-        (false, 2) => tracing::Level::DEBUG,
-        (false, _) => tracing::Level::TRACE,
-    };
-    let builder = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_max_level(level);
-    if std::io::stderr().is_terminal() {
-        builder
-            .compact()
-            .with_ansi(match global.color {
-                Color::Always => true,
-                Color::Never => false,
-                Color::Auto => !no_color(),
-            })
-            .init();
-    } else {
-        builder.json().init();
-    }
 }
 
 #[cfg(test)]
