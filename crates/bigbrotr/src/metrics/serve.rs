@@ -522,6 +522,34 @@ mod tests {
         assert_eq!(answered, Some((200, "alive\n".into())));
     }
 
+    // Property: a client that announces a large body and sends it slowly gets its whole answer, never an echo of
+    // its body, and holds its slot no longer than `CLIENT_WAIT` after the answer: `CONNECTIONS` such clients fill
+    // the cap, and once that time is past a scrape is answered.
+    // Source of truth: `CLIENT_WAIT`, `CONNECTIONS`; RFC 9112 (Content-Length); the paused tokio clock, which moves
+    // only when every task waits; the marker bytes written here.
+    #[tokio::test(start_paused = true)]
+    async fn slow_body_is_bounded() {
+        let (addr, _stop, _task) = server(unset()).await;
+        let mut slow = Vec::new();
+        for _ in 0..CONNECTIONS {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.write_all(b"GET /healthz HTTP/1.1\r\nContent-Length: 1000000\r\n\r\nrelay")
+                .await
+                .unwrap();
+            let raw = read_all(&mut s).await;
+            assert!(!String::from_utf8(raw.clone()).unwrap().contains("relay"));
+            assert_eq!(answer(&raw), (200, "alive\n".into()));
+            // The body goes on, slowly: the server reads it and drops it.
+            s.write_all(b"relay").await.unwrap();
+            slow.push(s);
+        }
+        let mut over = TcpStream::connect(addr).await.unwrap();
+        assert!(read_all(&mut over).await.is_empty());
+        tokio::time::sleep(CLIENT_WAIT + Duration::from_millis(1)).await;
+        assert_eq!(get(addr, "/healthz").await, (200, "alive\n".into()));
+        drop(slow);
+    }
+
     // Property: a stop during a request lets that request end with a whole answer, then the port is closed.
     // Source of truth: `STOP_WAIT`; the kernel answers a connect to a closed port with a refusal.
     #[tokio::test]

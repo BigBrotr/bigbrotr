@@ -72,7 +72,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         }
         Command::Schema(SchemaCmd::Json { command }) => schema_json(&command, out),
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
-            &metrics::registry(),
+            &metrics::reference_registry(),
         ))),
         Command::Store(cmd) => store(cmd, out),
         Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, || {

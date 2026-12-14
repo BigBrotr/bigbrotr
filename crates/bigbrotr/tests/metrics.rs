@@ -55,10 +55,11 @@ async fn listening(c: &Collect) -> SocketAddr {
     json["addr"].as_str().unwrap().parse().unwrap()
 }
 
-// Property: during a collect run against two replay relays the endpoints answer from the start: `/metrics` lists
-// `bb_bigbrotr_admitted_total`, `/healthz` answers 200, `/readyz` 200 once an epoch is acknowledged, then 503 with the
-// age when the `batch` row is set 31 s old and no newer one can commit, and 200 again when it can. The port is bound on
-// 127.0.0.1 only, and a scrape during the clean stop gets a whole answer or none.
+// Property: during a collect run against two replay relays, as the SQL users of the role, the endpoints answer from
+// the start: `/metrics` lists `bb_bigbrotr_admitted_total`, `/healthz` answers 200, `/readyz` 503 while no epoch can
+// commit, 200 once an epoch is acknowledged, then 503 with the age when the `batch` row is set 31 s old and no newer
+// one can commit, and 200 again when it can. The port is bound on 127.0.0.1 only, and a scrape or a probe during the
+// clean stop gets a whole answer or none.
 // Source of truth: docs/spec/deploy.md#monitoring (the endpoint table); docs/spec/collect.md#start-stop-crash ("Ready":
 // an epoch acknowledged in the last 30 s); the `batch` rows set by this SQL with the clock of PostgreSQL, the clock of
 // this host; Linux refuses a connect to an address where nothing listens.
@@ -66,6 +67,8 @@ async fn listening(c: &Collect) -> SocketAddr {
 async fn endpoints() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
+    // No epoch can commit until the start is checked: the start is not ready.
+    db.refuse_insert_postgres("batch").await;
     let c = Collect::start(&db, &urls(&net));
     let addr = listening(&c).await;
     assert!(addr.ip().is_loopback());
@@ -78,6 +81,14 @@ async fn endpoints() {
         "{body}"
     );
     assert_eq!(get(addr, "/healthz").await, Some((200, "alive\n".into())));
+    assert_eq!(
+        get(addr, "/readyz").await,
+        Some((
+            503,
+            "collect is not ready: no epoch of collect is acknowledged yet\n".into()
+        ))
+    );
+    db.allow_insert_postgres("batch").await;
     wait_until("/readyz answers 200", &c, || async {
         get(addr, "/readyz").await.unwrap().0 == 200
     })
@@ -105,13 +116,22 @@ async fn endpoints() {
     })
     .await;
 
-    // Scrapes until the port closes, during the clean stop.
+    // Scrapes and probes until the port closes, during the clean stop: each a whole answer. A probe may find the
+    // engines gone or W old, so it is 200 or 503 with a reason.
     let scrapes = tokio::spawn(async move {
         let mut answered = 0;
         while let Some((status, body)) = get(addr, "/metrics").await {
             assert_eq!(status, 200);
             assert!(body.ends_with("# EOF\n"));
             answered += 1;
+            let Some((status, body)) = get(addr, "/readyz").await else {
+                break;
+            };
+            assert!(
+                (status, body.as_str()) == (200, "ready\n")
+                    || (status == 503 && body.starts_with("collect is not ")),
+                "{status} {body}"
+            );
         }
         answered
     });
