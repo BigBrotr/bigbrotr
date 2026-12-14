@@ -475,6 +475,12 @@ impl Writer {
                     .inc_by(n);
             }
         }
+        // After the transaction: a line names only an epoch with its `batch` row (docs/spec/code.md#logs).
+        tracing::debug!(
+            rows = ack.rows,
+            chain_ms = ack.chain_ms,
+            "epoch acknowledged"
+        );
         Ok(ack)
     }
 
