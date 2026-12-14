@@ -512,8 +512,8 @@ async fn run_commits_every_item() {
     assert_eq!(sightings_without_event(&db).await, 0);
 }
 
-// Property: `close_open_sessions` gives every open session a final `interrupted` row at W, the `w` of the last
-// batch row, and leaves closed sessions alone; a `req` session then covers nothing. Source of truth: the
+// Property: `close_open_sessions` gives every open session a final `interrupted` row at W, the highest `w` of the
+// batch rows of collect, and leaves closed sessions alone; a `req` session then covers nothing. Source of truth: the
 // sessions FINAL rows read by the test, and the W the test sealed the epoch with.
 #[tokio::test]
 async fn open_sessions_close_at_w() {
@@ -1031,6 +1031,37 @@ mod pg {
         assert_eq!(pg_count(&db, "SELECT count(*) FROM relay").await, 2);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM host").await, 1);
     }
+
+    // Property: W is the highest `w` of the batch rows of collect: none before the first epoch, never lowered by a
+    // later epoch sealed with W 0, and never moved by a row of another writer. Source of truth: the W of each epoch
+    // that the test seals, and data.md#postgresql (`w`: "all rows of this writer up to w are written").
+    #[tokio::test]
+    async fn w_is_the_highest_collect_w() {
+        let db = TempDb::new().await;
+        assert_eq!(db.store().w_ms().await.unwrap(), None);
+        let mut w = db.writer().await;
+        let mut last = None;
+        for (number, w_ms) in [(1, W_MS - 60_000), (2, W_MS)] {
+            let mut e = testkit::epoch(number);
+            testkit::seal(&mut e, SEAL_MS, w_ms);
+            last = Some(w.commit(&e).await.unwrap());
+        }
+        let second = last.unwrap();
+        assert_eq!(second.w_ms, W_MS);
+        assert_eq!(db.store().w_ms().await.unwrap(), Some(second.w_ms));
+        let mut restart = testkit::epoch(3);
+        testkit::seal(&mut restart, SEAL_MS, 0);
+        w.commit(&restart).await.unwrap();
+        db.postgres()
+            .execute(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                 VALUES (4, 'import:1', timestamptz 'epoch' + $1::bigint * interval '1 millisecond', 0, 0, 0)",
+                &[&(W_MS + 60_000)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(db.store().w_ms().await.unwrap(), Some(second.w_ms));
+    }
 }
 
 mod chain {
@@ -1162,5 +1193,57 @@ mod chain {
         s.writer.commit(&epoch).await.unwrap();
         assert_eq!(sightings_without_event(db).await, 0, "{c:?}");
         s.stored.extend(bodies);
+    }
+
+    // Property: after an unclean stop, the open sessions close at the W that `Store::w_ms` gives, also when the
+    // newest batch row is the first epoch after a restart, sealed with W 0 before any watermark. Source of truth:
+    // the watermark the test sends, and docs/spec/collect.md#start-stop-crash ("open sessions close at W").
+    #[tokio::test]
+    async fn close_open_sessions_closes_at_w() {
+        use bigbrotr_store::chain::{Item, run};
+        const START: i64 = 1_796_860_000_000;
+        let db = TempDb::new().await;
+        let relay = relays(&db, 1).await[0];
+        let live = SessionRow {
+            method: SessionMethod::Live,
+            started_ms: START,
+            ..session(1, relay, 0, 0, Status::Open)
+        };
+        let runs = [
+            vec![Item::Session(live), Item::Watermark(START + 500)],
+            // The restart: no watermark before the seal of its first epoch.
+            Vec::new(),
+        ];
+        for (items, w) in runs.into_iter().zip([START + 500, 0]) {
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            let (acks, mut ack) = tokio::sync::watch::channel(None);
+            let chain = tokio::spawn(run(rx, db.writer().await, acks));
+            for item in items {
+                tx.send(item).await.unwrap();
+            }
+            ack.changed().await.unwrap();
+            assert_eq!(ack.borrow().unwrap().w_ms, w);
+            // The unclean stop: the chain ends with the session still open.
+            chain.abort();
+            let _ = chain.await;
+        }
+        assert_eq!(
+            pg_count(
+                &db,
+                "SELECT (extract(epoch FROM w) * 1000)::bigint FROM batch ORDER BY epoch DESC LIMIT 1"
+            )
+            .await,
+            0
+        );
+        let w = db.store().w_ms().await.unwrap();
+        assert_eq!(w, Some(START + 500));
+        assert_eq!(db.writer().await.close_open_sessions().await.unwrap(), 1);
+        let ended: Vec<(String, i64)> = db
+            .clickhouse()
+            .query("SELECT toString(status), toUnixTimestamp64Milli(ended) FROM sessions FINAL")
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(ended, [("interrupted".to_owned(), w.unwrap())]);
     }
 }
