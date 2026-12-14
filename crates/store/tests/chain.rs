@@ -2223,4 +2223,44 @@ mod chain {
             assert_eq!(coordination(&db).await, want, "{held}: lost answer");
         }
     }
+
+    // Property: two moves of one cursor in one epoch, one with a `pos` and one without, merge per column in either
+    // order: the `pos` of the move that has one and the `pinned` change of the move that has one are both committed,
+    // and the move without a `pos` does not undo the other. Source of truth: the `cursor` rows read by SQL, against
+    // the values the test moved (code.md#interfaces: "the later `pos` and the later `pinned` change win").
+    #[tokio::test]
+    async fn one_cursor_moved_twice_in_one_epoch() {
+        let db = TempDb::new().await;
+        let r = relays(&db, 2).await;
+        let key = |r: RelayId| i32::try_from(r.0).unwrap();
+        let mut w = db.writer().await;
+        let at = |relay, pos, pinned| CursorMove {
+            pos,
+            ..live(relay, pinned, Vec::new())
+        };
+        let mut first = testkit::epoch(1);
+        first.push_cursor(at(r[0], Some(1_000), Pinned::Set(500)));
+        first.push_cursor(at(r[1], Some(1_000), Pinned::Keep));
+        testkit::seal(&mut first, SEAL_MS, W_MS);
+        w.commit(&first).await.unwrap();
+
+        let mut second = testkit::epoch(2);
+        // A `pos` move, then a `pinned` clear without a `pos`.
+        second.push_cursor(at(r[0], Some(2_000), Pinned::Keep));
+        second.push_cursor(at(r[0], None, Pinned::Clear));
+        // A `pinned` set without a `pos`, then a `pos` move.
+        second.push_cursor(at(r[1], None, Pinned::Set(1_500)));
+        second.push_cursor(at(r[1], Some(3_000), Pinned::Keep));
+        testkit::seal(&mut second, SEAL_MS, W_MS);
+        w.commit(&second).await.unwrap();
+
+        let (_, cursors, _) = coordination(&db).await;
+        assert_eq!(
+            cursors,
+            vec![
+                (key(r[0]), "live".to_owned(), Some(2_000), None),
+                (key(r[1]), "live".to_owned(), Some(3_000), Some(1_500)),
+            ]
+        );
+    }
 }
