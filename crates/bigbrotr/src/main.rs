@@ -146,7 +146,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             0 => report.exit_code(),
             failed => failed,
         },
-        Err(e) => out.problem(&store_problem(&e), e.exit_code()),
+        Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
     }
 }
 
@@ -198,66 +198,105 @@ fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
         })
 }
 
+/// The exit code of a store error. A refused login or a missing grant fails again on a retry without a change: 2
+/// (docs/spec/cli.md#exit-codes); the rest takes `Error::exit_code`.
+fn store_exit(e: &Error) -> u8 {
+    match e {
+        Error::ClickHouse { source, .. } if clickhouse_needs_change(&source.to_string()) => 2,
+        Error::Postgres { .. } if postgres_refused(e) => 2,
+        _ => e.exit_code(),
+    }
+}
+
 fn store_problem(e: &Error) -> ProblemDoc {
-    let (name, title, status, fix) = match e {
+    let (name, title, status, fix): (_, String, _, _) = match e {
         Error::Url { .. } => (
             "engine-url",
-            "an engine URL cannot be read",
+            "an engine URL cannot be read".into(),
             400,
             "check BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
         ),
         // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
         Error::ClickHouse { source, .. } if clickhouse_refused(&source.to_string()) => (
             "store-unavailable",
-            "ClickHouse refused the login",
+            "ClickHouse refused the login".into(),
             503,
             "check the user and password in BIGBROTR_CLICKHOUSE_URL",
         ),
-        // SQLSTATE class 28: invalid authorization specification (28000, 28P01).
-        Error::Postgres { source, .. }
-            if source
-                .as_db_error()
-                .is_some_and(|d| d.code().code().starts_with("28")) =>
-        {
-            (
-                "store-unavailable",
-                "PostgreSQL refused the login",
-                503,
-                "check the user and password in BIGBROTR_POSTGRES_URL",
-            )
-        }
+        // The user logs in but lacks a grant that a migration gives (found in #1180).
+        Error::ClickHouse { source, .. } if clickhouse_denied(&source.to_string()) => (
+            "store-privilege",
+            format!(
+                "the ClickHouse user lacks {}",
+                missing_grant(&source.to_string())
+            ),
+            403,
+            "bigbrotr migrate",
+        ),
+        Error::Postgres { .. } if postgres_refused(e) => (
+            "store-unavailable",
+            "PostgreSQL refused the login".into(),
+            503,
+            "check the user and password in BIGBROTR_POSTGRES_URL",
+        ),
         Error::ClickHouse { .. } => (
             "store-unavailable",
-            "ClickHouse does not answer",
+            "ClickHouse does not answer".into(),
             503,
             "docker compose ps clickhouse",
         ),
         Error::Postgres { .. } | Error::Timeout { .. } => (
             "store-unavailable",
-            "PostgreSQL does not answer",
+            "PostgreSQL does not answer".into(),
             503,
             "docker compose ps postgres",
         ),
         Error::CollectLocked => (
             "collect-locked",
-            "another collect holds this database",
+            "another collect holds this database".into(),
             503,
             "docker compose ps collect",
         ),
         Error::NoRelay { .. } => (
             "internal",
-            "an epoch cites a relay that the registry does not hold",
+            "an epoch cites a relay that the registry does not hold".into(),
             500,
             "bigbrotr doctor",
         ),
         Error::Changed { .. } | Error::Newer { .. } => (
             "schema-mismatch",
-            "the schema does not match this binary",
+            "the schema does not match this binary".into(),
             409,
             "bigbrotr doctor",
         ),
     };
-    ProblemDoc::new(name, title.into(), status, e.to_string(), vec![fix.into()])
+    ProblemDoc::new(name, title, status, e.to_string(), vec![fix.into()])
+}
+
+/// The grant that ClickHouse names in an `ACCESS_DENIED` (497) text: "it's necessary to have the grant <grant>.".
+fn missing_grant(text: &str) -> String {
+    text.split_once("necessary to have the grant ")
+        .and_then(|(_, rest)| rest.split_once(". ").or_else(|| rest.split_once(" (")))
+        .map_or_else(
+            || "a grant".to_owned(),
+            |(grant, _)| format!("the grant {}", grant.trim_end_matches('.')),
+        )
+}
+
+/// PostgreSQL refused the login: SQLSTATE class 28, invalid authorization specification (28000, 28P01).
+fn postgres_refused(e: &Error) -> bool {
+    matches!(e, Error::Postgres { source, .. }
+        if source.as_db_error().is_some_and(|d| d.code().code().starts_with("28")))
+}
+
+/// A refused login or a missing grant: the text of the ClickHouse error names its code.
+fn clickhouse_needs_change(text: &str) -> bool {
+    clickhouse_refused(text) || clickhouse_denied(text)
+}
+
+/// The ClickHouse error name of a missing grant: `ACCESS_DENIED` (497).
+fn clickhouse_denied(text: &str) -> bool {
+    text.contains("(ACCESS_DENIED)")
 }
 
 /// The ClickHouse error names of a refused login: `AUTHENTICATION_FAILED` (516), `REQUIRED_PASSWORD` (194).
