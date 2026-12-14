@@ -52,7 +52,7 @@ Release: v0.1 onward, as in the table.
 
 | Input | Limit (start value) | Over the limit | Where the rule lives |
 |---|---|---|---|
-| WebSocket message from a relay | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | request closed, message-limit gap, reconnect | [flow.md](flow.md) |
+| WebSocket message from a relay | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | read and dropped, never held; a message-limit gap of its session; the socket stays for an `EVENT`, and ends for a message that is no `EVENT` | [config.md#event-size](config.md#event-size), [flow.md](flow.md#path) |
 | Event | one global size limit, `max_event_size`, 512 KiB (start value), on the canonical compact serialization | rejected with reason `too_large`, counted per relay and kind | [config.md#event-size](config.md#event-size), [collect.md](collect.md) |
 | Event JSON | strict: valid UTF-8, no duplicate key, seven fields with the right types and forms | rejected with its reason; an unknown extra key is dropped and counted | [collect.md](collect.md) |
 | Invalid share per relay | more than 1% invalid ids or signatures | disconnect, wait from 15 min; the state does not change | [collect.md](collect.md) |

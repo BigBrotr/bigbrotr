@@ -127,13 +127,27 @@ impl TempDb {
         &self.ch_admin.password
     }
 
-    /// A client of this database as `user`, a user that a migration created: it has the password of the engine URL.
-    pub fn clickhouse_as(&self, user: &str) -> clickhouse::Client {
-        clickhouse_client(&ClickHouseUrl {
+    /// The URL of this database as `user`, a user that a migration created: it has the password of the engine URL.
+    fn clickhouse_url_as(&self, user: &str) -> ClickHouseUrl {
+        ClickHouseUrl {
             user: user.to_owned(),
             database: Some(self.name.clone()),
             ..self.ch_admin.clone()
-        })
+        }
+    }
+
+    /// A client of this database as `user`.
+    pub fn clickhouse_as(&self, user: &str) -> clickhouse::Client {
+        clickhouse_client(&self.clickhouse_url_as(user))
+    }
+
+    /// A store of this pair as `user` in ClickHouse, as the role of that user opens it: its reads pass only with the
+    /// grants of the user. It has its own PostgreSQL connection: with the store's connection, the 2 of a test.
+    pub async fn store_as(&self, user: &str) -> Store {
+        match Store::open(&self.clickhouse_url_as(user), &self.store.pg_config).await {
+            Ok(s) => s,
+            Err(e) => panic!("store of {} as {user}: {e}", self.name),
+        }
     }
 
     /// The writer as the user `collect`, the user of the role that writes the record, with its own PostgreSQL

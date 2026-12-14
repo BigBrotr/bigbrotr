@@ -342,15 +342,27 @@ mod tests {
         cmd: super::StoreCmd,
     }
 
-    // Property: OpsCmd is flattened into StoreCmd, so the tree is `migrate` and the commands of OpsCmd.
-    // Source of truth: the database commands of docs/spec/cli.md#command-tree, in the order of that table.
-    #[test]
-    fn store_cmd_lists_migrate() {
-        let names: Vec<String> = Cli::command()
+    #[derive(Parser)]
+    struct OpsCli {
+        #[command(subcommand)]
+        cmd: super::ops::OpsCmd,
+    }
+
+    fn names<C: CommandFactory>() -> Vec<String> {
+        C::command()
             .get_subcommands()
             .map(|c| c.get_name().to_owned())
-            .collect();
-        assert_eq!(names, ["migrate", "doctor", "reconcile", "scrub"]);
+            .collect()
+    }
+
+    // Property: OpsCmd is flattened into StoreCmd, so the tree is `migrate`, then each command of OpsCmd in its
+    // order; a new command of lane store-ops changes no line here. Source of truth: the tree of OpsCmd parsed alone.
+    #[test]
+    fn store_cmd_flattens_ops() {
+        let ops = names::<OpsCli>();
+        assert!(!ops.is_empty());
+        let want: Vec<String> = std::iter::once("migrate".to_owned()).chain(ops).collect();
+        assert_eq!(names::<Cli>(), want);
         assert!(matches!(
             Cli::try_parse_from(["bigbrotr", "migrate"]).unwrap().cmd,
             super::StoreCmd::Migrate

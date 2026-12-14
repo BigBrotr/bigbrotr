@@ -343,19 +343,14 @@ impl Writer {
         Ok(ack)
     }
 
-    /// Closes every `open` session at W, the `w` of the last `batch` row, as `interrupted`: after an unclean stop
-    /// nothing confirms what they read after W (docs/spec/collect.md#start-stop-crash). A `req` or `neg` session
-    /// then covers nothing; a live one covers `[started, W)`. Returns the number of sessions closed.
+    /// Closes every `open` session at W (`Store::w_ms`), 0 before any epoch, as `interrupted`: after an unclean
+    /// stop nothing confirms what they read after W (docs/spec/collect.md#start-stop-crash). A `req` or `neg`
+    /// session then covers nothing; a live one covers `[started, W)`. Returns the number of sessions closed.
     pub async fn close_open_sessions(&mut self) -> Result<u64, Error> {
-        let w: i64 = connection(&mut self.pg, &self.pg_config)
-            .await?
-            .query_one(
-                "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'",
-                &[],
-            )
+        let w = pg::w_ms(connection(&mut self.pg, &self.pg_config).await?)
             .await
             .map_err(pg_error("read W"))?
-            .get(0);
+            .unwrap_or(0);
         let open: u64 = self
             .ch
             .query("SELECT count() FROM sessions FINAL WHERE status = 'open'")
