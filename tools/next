@@ -40,12 +40,13 @@ held    = "<- stage M": a place two or more stages after the start stage M, or a
           "Refs #<a Close issue>" (a sweeper or close-pass PR) holds nothing: the train settles an overlap. The diff of
           the PR of a Study issue holds only locks.
 FLIGHT  = assigned, or an open PR closes it or says "Refs #N" (a Hardening issue takes several PRs; a Close issue
-          is never FLIGHT by Refs): a worker is on it. "stale" = assigned for STALE_HOURS with no PR.
+          is never FLIGHT by Refs): a worker is on it. "stale" = assigned for STALE_HOURS with no PR. A claimed planner
+          run (the label blocked, no PR, no open dependency) holds its worker only, no lane or lock.
 blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or has the label blocked or needs-time
           (needs-owner alone is OWNER). "end of stage: #N": a "Hardening" issue is work for the end of its stage; it
           waits for each other open issue of its lanes (its Lane line and the word after ": " of its title) whose
-          milestone or place is its milestone, not another "Hardening" issue or an issue that waits for it; it moves
-          only through them. Only the current milestone's are listed; one line counts those of later milestones (--all
+          milestone or place is its milestone, not another "Hardening" issue or an issue that waits for it through any
+          chain, end terms too (a cycle: the lower number keeps its term); it moves only through them. Only the current milestone's are listed; one line counts those of later milestones (--all
           lists them).
 LOOSE   = open with no milestone: no session sees it; give it a milestone.
 dry     = the lanes of ROADMAP.md with no open issue in the wave and no issue, open or closed, in the next row
@@ -290,8 +291,10 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         return len(seen)
     flight = [i for i in wave if (i.get("milestone") or fixing(i)) and (i["number"] in pr_of or i.get("assignees"))]
     holders = {}  # key -> who holds it: "#N" for a FLIGHT issue, "PR #P" for an open PR diff that is not of one of them
+    # a claimed planner run (the label blocked, no PR, no open dependency) holds its worker only, no lane or lock (5)
+    planner = lambda i: "blocked" in labels(i) and i["number"] not in pr_of and not any(d in opened or d in swap for d in needs(i) if d != i["number"])
     for i in flight:
-        for k in keys(i):
+        for k in [] if planner(i) else keys(i):
             holders.setdefault(k, []).append("#%d" % i["number"])
     for k, held in (touched or {}).items():
         for h in [held] if isinstance(held, str) else held:
@@ -347,17 +350,32 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     for r in rows:
         r[1]["place"] = min((home[m] for m in above(r[1]["number"]) if m in home), default=None)
     # A Hardening issue is work for the end of its stage ((3)): it waits for each other open issue of its lanes whose
-    # milestone or place is its stage; not for another Hardening issue or one that waits for it, as no such wait can end.
+    # milestone or place is its stage; not for another Hardening issue or one that waits for it, through any chain of
+    # Depends on and of the end terms taken so far, as no such wait can end (the lower number keeps its term).
+    on = {}  # issue number -> the open issues it waits for: its Depends on line, its replacements, its end terms
+    for d, ws in waiters.items():
+        for w in ws:
+            on.setdefault(w, set()).add(d)
+    def reaches(a, b):  # a waits for b, directly or through a chain
+        seen, todo = {a}, [a]
+        while todo:
+            for d in on.get(todo.pop(), ()):
+                if d == b:
+                    return True
+                if d not in seen:
+                    seen.add(d); todo.append(d)
+        return False
     for row in rows:
         i = row[1]
         if not hardening(i) or row[0] not in ("READY", "held", "blocked") or not i.get("milestone"):
             continue
-        its, up, mine = stage(i["milestone"].get("title")), above(i["number"]), set(lanes_of(i) + crew(i))
+        its, mine = stage(i["milestone"].get("title")), set(lanes_of(i) + crew(i))
         of = lambda o: stage(o["milestone"].get("title")) if o.get("milestone") else None
-        end = sorted(o["number"] for _, o, *_ in rows if set(lanes_of(o)) & mine and not hardening(o) and o["number"] not in up
-                     and o["number"] not in i["open"] and its in (of(o), (o["place"] or [None])[0]))
+        end = sorted(o["number"] for _, o, *_ in rows if set(lanes_of(o)) & mine and not hardening(o)
+                     and o["number"] not in i["open"] and its in (of(o), (o["place"] or [None])[0]) and not reaches(o["number"], i["number"]))
         if end:
             i["end"] = end
+            on.setdefault(i["number"], set()).update(end)
             then = row[2][len("  <- "):] + ", " if row[0] == "blocked" else ""
             row[0], row[2], row[3] = "blocked", "  <- %send of stage: %s" % (then, " ".join("#%d" % n for n in end)), 0
     by = {r[1]["number"]: r for r in rows}
@@ -863,6 +881,21 @@ def self_test():
              real(532, "lane e, v0.2", "v0.2", "Lane: e"), real(533, "far", "v0.3", "Lane: g")]
     assert look(early)[530] == ("blocked", "<- end of stage: #532") and look(early)[533] == ("held", "<- stage v0.1"), \
         "#530 has the place v0.1 and moves through #532: the start stage is v0.1, so v0.3 is held\n%s" % look(early)
+    print("--- hardening at the end, hostile: two Hardening issues that would wait for each other through their lanes")
+    ring = [real(551, "Hardening v0.1: a", "v0.1", "Lane: a"), real(552, "Hardening v0.1: b", "v0.1", "Lane: b"),
+            real(553, "lane a, needs #552", "v0.1", "Lane: a\nDepends on: #552"), real(554, "lane b, needs #551", "v0.1", "Lane: b\nDepends on: #551"),
+            real(559, "lane z, v0.2", "v0.2", "Lane: z")]
+    assert look(ring) == {551: ("blocked", "<- end of stage: #553"), 552: ("READY", "[blocks 1]"), 553: ("blocked", "<- #552"),
+                          554: ("blocked", "<- #551"), 559: ("READY", "")}, look(ring)
+    assert begin(ring).startswith("start   #552 (b), #559 (z)"), "#552 drops the term that closes the cycle: v0.1 moves\n%s" % begin(ring)
+    real_end = ring + [real(555, "lane b, free", "v0.1", "Lane: b")]
+    assert look(real_end)[552] == ("blocked", "<- end of stage: #555") and begin(real_end).startswith("start   #555 (b), #559 (z)"), \
+        "the cycle term goes, a real end stays\n%s" % look(real_end)
+    three = [real(561, "Hardening v0.1: a", "v0.1", "Lane: a"), real(562, "Hardening v0.1: b", "v0.1", "Lane: b"),
+             real(563, "Hardening v0.1: c", "v0.1", "Lane: c"), real(564, "lane a", "v0.1", "Lane: a\nDepends on: #562"),
+             real(565, "lane b", "v0.1", "Lane: b\nDepends on: #563"), real(566, "lane c", "v0.1", "Lane: c\nDepends on: #561")]
+    assert {n: k for n, (k, _) in look(three).items() if n < 564} == {561: "blocked", 562: "blocked", 563: "READY"} and \
+        look(three)[562] == ("blocked", "<- end of stage: #565"), "a cycle of three: the last term goes\n%s" % look(three)
     print("--- next-stage planner run: a claimed study of the next stage with no PR holds its worker")
     crowd = [real(540, "here", "v0.1", "Lane: a"), real(541, "busy", "v0.1", "Lane: b", on=["o"])]
     probe = real(542, "Study: next", "v0.2", on=["o"])
@@ -876,6 +909,15 @@ def self_test():
         want = "2 in flight" if why.startswith("control") else "1 in flight"
         assert begin(crowd + [case], 3).endswith(want), (why, begin(crowd + [case], 3))
     assert begin(crowd + [probe], 3, prs=[pull(600, 542)]).endswith("1 in flight"), "its PR is open: the planner run ended"
+    print("--- next-stage planner run: a claimed replan holds its worker, no lane or lock")
+    here, asked = real(570, "lane a, v0.1", "v0.1", "Lane: a\nLocks: spec"), real(571, "question", "v0.2", "Lane: a\nLocks: spec", ["blocked"], ["o"])
+    assert look([here, asked]) == {570: ("READY", ""), 571: ("FLIGHT", "<- assigned")} and \
+        begin([here, asked], 3) == "start   #570 (a)  <- workers 3, 1 in flight", "the planner run holds a worker, not lane a or lock spec"
+    stale = dict(asked, updatedAt="2025-12-01T00:00:00Z")  # the self-test clock is 2026-01-01
+    assert look([here, stale])[570] == ("READY", "") and look([here, stale])[571][1].endswith("stale"), "a claim left after the run: no lane"
+    assert look([here, asked], prs=[pull(601, 571)])[570] == ("held", "<- lane a: #571, lock spec: #571"), "its PR is open: an implementer"
+    assert look([here, dict(asked, body="Lane: a\nDepends on: #572"), real(572, "open", "v0.2", "Lane: q")])[570][0] == "held", \
+        "an open dependency: not a planner run"
     print("--- one stage, hostile: a Depends on cycle, a title that holds a tools/next line; race: a dependency not read yet")
     cycle = [one(330, "a", "v0.1", "Depends on: #331"), one(331, "b", "v0.1", "Depends on: #330"), one(304, "far", "v0.3", "Lane: e")]
     assert see(cycle) == {330: ("blocked", "<- #331"), 331: ("blocked", "<- #330"), 304: ("READY", "")}, "the cycle ends; it cannot move"
