@@ -25,12 +25,13 @@ use common::role::{
     postgres_url, replay, urls, wait_until,
 };
 
-/// W: the `w` of the `batch` row of collect with the highest epoch, in Unix milliseconds; 0 before any.
+/// W: the highest `w` of the `batch` rows of collect, in Unix milliseconds; 0 before any. Not the `w` of the newest
+/// row: an epoch sealed before the first watermark of a process has `w` 0 and confirms no live row
+/// (docs/spec/collect.md#live, "a W of 0 writes nothing").
 async fn w_ms(db: &TempDb) -> i64 {
     db.postgres()
         .query_one(
-            "SELECT coalesce((SELECT (extract(epoch FROM w) * 1000)::bigint FROM batch \
-             WHERE writer = 'collect' ORDER BY epoch DESC LIMIT 1), 0)",
+            "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'",
             &[],
         )
         .await
@@ -420,8 +421,10 @@ async fn kill_9_then_restart() {
     let net = replay(4, corpus.clone(), Rate::live(100.0)).await;
     let first = Collect::start(&db, &urls(&net));
     live_open(&db, &first, 4).await;
-    wait_until("live copies are in the record", &first, || async {
+    // W > 0 too: the epochs before the first watermark are sealed with `w` 0, and a W of 0 asks no gap.
+    wait_until("live copies and a W are in the record", &first, || async {
         count(&db, "SELECT count() FROM sightings WHERE method = 'live'").await > 200
+            && w_ms(&db).await > 0
     })
     .await;
     first.kill();
@@ -433,15 +436,6 @@ async fn kill_9_then_restart() {
         gap_since(w) <= first_s,
         "the corpus starts before the gap: W {w} ms, first second {first_s}"
     );
-    let orphans: Vec<String> = db
-        .clickhouse()
-        .query(
-            "SELECT DISTINCT lower(hex(id)) FROM events \
-             WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)",
-        )
-        .fetch_all()
-        .await
-        .unwrap();
     let open: Vec<(u64, i64)> = db
         .clickhouse()
         .query(
@@ -480,28 +474,16 @@ async fn kill_9_then_restart() {
 
     let ids = relay_ids(&db, &net).await;
     let req = pairs(&db, "req").await;
+    // Every copy that a relay pushed while collect was stopped, and every body that the kill left without its
+    // sightings, is a pair of the corpus, so the equality covers both. The check below shows that the stop missed
+    // copies.
     assert_eq!(req, copies(&corpus, &ids));
-    let while_stopped: Vec<(String, u32)> = net
-        .pushed()
-        .iter()
-        .filter(|p| p.at >= stopped && p.at < restarted)
-        .map(|p| (hex::encode(p.id.0), ids[p.relay]))
-        .collect();
-    assert!(!while_stopped.is_empty());
-    for copy in &while_stopped {
-        assert!(
-            req.contains(copy),
-            "pushed while stopped, no req sighting: {copy:?}"
-        );
-    }
-    for id in &orphans {
-        for r in &ids {
-            assert!(
-                req.contains(&(id.clone(), *r)),
-                "body {id} without a req sighting of relay {r}"
-            );
-        }
-    }
+    assert!(
+        net.pushed()
+            .iter()
+            .any(|p| p.at >= stopped && p.at < restarted),
+        "no copy was pushed while collect was stopped"
+    );
     for (id, started) in open {
         let (status, ended): (String, i64) = db
             .clickhouse()
@@ -978,6 +960,14 @@ async fn kill_in_gap_answer() {
         "the events start before the second gap: W2 {w2} ms, first second {first_s}"
     );
 
+    // The kill can come after the `req` copies of the second start are in ClickHouse and before its first epoch is
+    // acknowledged: then W2 is W1 and its gap sessions are not in the record. So the wait counts the gap sessions that
+    // are new after the kill, those of the third start.
+    let killed: BTreeSet<(u32, i64)> = gap_rows(&db)
+        .await
+        .iter()
+        .map(|g| (g.relay, g.started_ms))
+        .collect();
     for r in 0..2 {
         net.set_hostile(r, None).unwrap();
     }
@@ -987,7 +977,11 @@ async fn kill_in_gap_answer() {
         &third,
         || async {
             let rows = gap_rows(&db).await;
-            rows.len() == 4 && rows.iter().all(|g| g.status != "open")
+            rows.iter()
+                .filter(|g| !killed.contains(&(g.relay, g.started_ms)))
+                .count()
+                == 2
+                && rows.iter().all(|g| g.status != "open")
         },
     )
     .await;
