@@ -277,17 +277,8 @@ pub type Ws = WebSocketStream<Limit<MaybeTlsStream<TcpStream>>>;
 pub struct Socket {
     pub ws: Ws,
     pub peer: SocketAddr,
-    /// The nonce of the marks of this socket (`Limit`).
-    nonce: [u8; limit::NONCE],
     /// The socket's place on `peer` in the per-address table: it returns when the socket drops.
     _slot: SocketSlot,
-}
-
-impl Socket {
-    /// The first bytes of a message above the message limit, when `msg` is the mark that `Limit` read in its place.
-    pub(crate) fn dropped<'a>(&self, msg: &'a [u8]) -> Option<&'a [u8]> {
-        msg.strip_prefix(&self.nonce)
-    }
 }
 
 /// An address family.
@@ -598,8 +589,7 @@ pub async fn dial(
     } else {
         (MaybeTlsStream::Plain(won.stream), None)
     };
-    let nonce: [u8; limit::NONCE] = rand::random();
-    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, stream, message_max, nonce))
+    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, stream, message_max))
         .await
         .unwrap_or_else(|_| Err(Failed::new(DialError::Timeout, Phases::default())));
     let phases = Phases::after_tcp(
@@ -625,7 +615,6 @@ pub async fn dial(
         socket: Socket {
             ws,
             peer: won.peer,
-            nonce,
             _slot: slot,
         },
         family: Family::of(won.peer),
@@ -745,12 +734,11 @@ fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialError> {
 }
 
 /// The upgrade, which must answer `101`; an answer other than `101` gives its kept headers. `dial` adds the phases
-/// and the families to a failure. `Limit` reads the frames above TLS, with the marks of `nonce`.
+/// and the families to a failure. `Limit` reads the frames above TLS.
 async fn upgrade(
     url: &RelayUrl,
     stream: MaybeTlsStream<TcpStream>,
     message_max: usize,
-    nonce: [u8; limit::NONCE],
 ) -> Result<Ws, Box<Failed>> {
     let fail = |reason| Failed::new(reason, Phases::default());
     let request = url
@@ -763,9 +751,8 @@ async fn upgrade(
         .max_write_buffer_size(SEND_BUFFER);
     // `client_async_with_config` takes the `Host` header from the URL and returns any status other than 101 as an
     // error: it follows no redirect.
-    let stream = Limit::new(stream, message_max, nonce);
-    match tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await {
-        Ok((ws, _)) => Ok(ws),
+    match limit::client(request, stream, message_max, config).await {
+        Ok(ws) => Ok(ws),
         Err(tungstenite::Error::Http(answer)) => {
             let mut failed = fail(DialError::Http(answer.status().as_u16()));
             failed.kept = Kept::of(answer.headers());

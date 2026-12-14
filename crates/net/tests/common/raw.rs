@@ -1,7 +1,8 @@
 //! A relay whose bytes the test writes as they go on the wire, for the cases of the message limit that the replay
 //! relay cannot send: a frame cut or stalled inside its payload, a length that the payload never fills, a message in
-//! fragments with a ping between them. tungstenite answers the upgrade; after it the relay writes only the bytes of
-//! the test, so it never answers a ping by itself, and it reads the frames of the client on the read half alone.
+//! fragments with a ping between them, an upgrade answer with bare `\n` line ends. tungstenite answers the upgrade, or
+//! the test with bare `\n`; after it the relay writes only the bytes of the test, so it never answers a ping by
+//! itself, and it reads the frames of the client on the read half alone.
 
 // Test code: clippy.toml allows these in #[test] functions only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -9,11 +10,12 @@
 use std::net::SocketAddr;
 
 use futures_util::StreamExt;
-use tokio::io::{AsyncWriteExt, Join, Sink};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, Join, Sink};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 pub(crate) struct Raw {
@@ -41,14 +43,28 @@ impl Raw {
             .await
             .unwrap()
             .into_inner();
-        let (read, write) = tcp.into_split();
-        let read = WebSocketStream::from_raw_socket(
-            tokio::io::join(read, tokio::io::sink()),
-            Role::Server,
-            None,
-        )
-        .await;
-        Conn { read, write }
+        Conn::of(tcp).await
+    }
+
+    /// The next connection, its upgrade answered with bare `\n` line ends, which httparse, and so tungstenite, takes.
+    pub(crate) async fn accept_bare_lf(&self) -> Conn {
+        let (mut tcp, _) = self.listener.accept().await.unwrap();
+        tcp.set_nodelay(true).unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(tcp.read_u8().await.unwrap());
+        }
+        let request = String::from_utf8(request).unwrap();
+        let key = request
+            .lines()
+            .find_map(|l| l.strip_prefix("Sec-WebSocket-Key: "))
+            .unwrap();
+        let answer = format!(
+            "HTTP/1.1 101 Switching Protocols\nUpgrade: websocket\nConnection: Upgrade\nSec-WebSocket-Accept: {}\n\n",
+            derive_accept_key(key.as_bytes())
+        );
+        tcp.write_all(answer.as_bytes()).await.unwrap();
+        Conn::of(tcp).await
     }
 }
 
@@ -60,6 +76,17 @@ pub(crate) struct Conn {
 }
 
 impl Conn {
+    async fn of(tcp: TcpStream) -> Self {
+        let (read, write) = tcp.into_split();
+        let read = WebSocketStream::from_raw_socket(
+            tokio::io::join(read, tokio::io::sink()),
+            Role::Server,
+            None,
+        )
+        .await;
+        Conn { read, write }
+    }
+
     /// The next message of the client; `None` at the end of the socket.
     pub(crate) async fn next(&mut self) -> Option<Message> {
         self.read.next().await.and_then(Result::ok)

@@ -8,7 +8,7 @@
 
 mod history;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
@@ -31,6 +31,7 @@ use tracing::Span;
 
 use crate::addr::{Clock, Kind, Table};
 use crate::dial::{self, Guard, Resolve, Socket};
+use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::walk::Gap;
 use history::{Check, History, Work};
@@ -55,6 +56,11 @@ const GOODBYE_WAIT: Duration = Duration::from_secs(1);
 /// socket buffers, and a send without a limit would then hold the actor, its timers and its stop forever. The actor
 /// reads nothing while a send waits, so the start value is the live pause limit (docs/spec/collect.md#live).
 const SEND_WAIT: Duration = Duration::from_secs(10);
+/// The live sessions that messages above the message limit may end in `LIVE_DROPS_SPAN` while the socket stays: the
+/// one after them ends the socket (docs/spec/config.md#event-size). The count and the span of the no-thrash rule
+/// (docs/spec/collect.md#live, rule 3), start values.
+const LIVE_DROPS: usize = 2;
+const LIVE_DROPS_SPAN: Duration = Duration::from_secs(3_600);
 
 /// The subscription ids of the actor: digits, letters and `-` only (`ClientMsg`).
 const LIVE: &str = "live";
@@ -297,6 +303,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         failures: 0,
         first_failure: None,
         violations: 0,
+        live_drops: VecDeque::new(),
     };
     let task = tokio::spawn(async move {
         tokio::join!(actor.run(), history.run());
@@ -344,6 +351,8 @@ struct Actor<R> {
     first_failure: Option<Duration>,
     /// Violations in a row.
     violations: u32,
+    /// The clock times of the live sessions that messages above the limit ended, in the last `LIVE_DROPS_SPAN`.
+    live_drops: VecDeque<Duration>,
 }
 
 /// How a socket ended.
@@ -401,7 +410,7 @@ struct Running {
     filter: Filter,
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
-    /// The socket ended at a message above the message limit (docs/spec/config.md#event-size).
+    /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
     message_limit: bool,
     /// The saturated seconds of a walk inside its written window (docs/spec/collect.md#req-walk).
     saturated: Vec<Gap>,
@@ -517,6 +526,8 @@ struct Conn {
     /// A send failed or ran out of time: what the socket holds of it is unknown, so nothing more is written on it
     /// and it only drops.
     broken: bool,
+    /// The subscription of the message above the limit whose `Head` mark came and whose `Tail` did not.
+    dropping: Option<String>,
 }
 
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
@@ -594,6 +605,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             resubscribe_at: None,
             last_frame_ms: self.ctx.shared.clock.unix_ms(),
             broken: false,
+            dropping: None,
         };
         if self.subscribe(&mut c).await.is_err() {
             return self.lost(&mut c).await;
@@ -634,13 +646,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     continue;
                 }
                 Message::Close(_) => return self.close(&mut c, at, Cause::CloseFrame).await,
-                Message::Binary(mark) => {
-                    // A binary frame is no NIP-01 message, unless it is the mark of a message above the limit.
-                    if let Some(head) = c.socket.dropped(&mark) {
-                        let sub = RelayMsg::event_sub(head);
-                        if let Some(after) = self.dropped(&mut c, sub, at).await {
-                            return after;
-                        }
+                Message::Binary(_) => {
+                    // Every binary message is a mark: `limit::Limit` drops those of the relay, no NIP-01 messages.
+                    if let Some(mark) = c.socket.ws.get_mut().mark()
+                        && let Some(after) = self.dropped(&mut c, mark, at).await
+                    {
+                        return after;
                     }
                     continue;
                 }
@@ -813,28 +824,60 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// A message above the message limit, read and dropped unheld by `limit::Limit` (docs/spec/config.md#event-size);
-    /// `sub`: the subscription of an `EVENT`, from its first bytes. Its session holds the message-limit gap and the
-    /// socket stays. A live session ends at the message, and the next one starts at once on the same subscription: the
-    /// live coverage misses this message only, which the gap names, so no recovery asks for it again. A message that
-    /// is no `EVENT` (a `CLOSED`, an `EOSE`) cannot be read, so the socket ends, every session with the gap.
-    async fn dropped(&mut self, c: &mut Conn, sub: Option<String>, at: i64) -> Option<After> {
-        let Some(sub) = sub else {
+    /// A mark of a text message above the message limit, which `limit::Limit` reads and drops unheld
+    /// (docs/spec/config.md#event-size). At its `Head` the session of its subscription counts the message and its bytes
+    /// so far and holds the message-limit gap, and the socket stays. A live session ends at the message, and the next
+    /// one starts at once on the same subscription: the live coverage misses this message only, which the gap names,
+    /// so no recovery asks for it again; past `LIVE_DROPS` in `LIVE_DROPS_SPAN` the socket ends instead. A message that
+    /// is no `EVENT` (a `CLOSED`, an `EOSE`) cannot be read, so the socket ends, every session with the gap. At its
+    /// `Tail` the rest of its bytes count in the session of its subscription that runs then.
+    async fn dropped(&mut self, c: &mut Conn, mark: Mark, at: i64) -> Option<After> {
+        let (head, bytes) = match mark {
+            Mark::Head { head, bytes } => (head, bytes),
+            Mark::Tail { bytes } => {
+                let sub = c.dropping.take()?;
+                let s = running(c, &sub)?;
+                s.bytes = s.bytes.saturating_add(bytes);
+                return None;
+            }
+        };
+        let Some(sub) = RelayMsg::event_sub(&head) else {
+            // Counted on the live session, as a message that is no NIP-01.
+            if let Some(s) = c.live.session.as_mut() {
+                s.messages += 1;
+                s.bytes = s.bytes.saturating_add(bytes);
+            }
             return Some(self.close(c, at, Cause::MessageLimit).await);
         };
-        self.session(c, &sub, at).await?.message_limit = true;
-        if sub == LIVE
-            && let Some(live) = c.live.session.take()
-        {
-            self.violations = 0;
-            self.log_interrupted(live.id, Cause::MessageLimit);
-            self.ctx.end(live, Status::Interrupted, at).await;
-            let window = Window { t_from: 0, t_to: 0 };
-            let next = self
-                .open(Method::Live, c.live.filter, Some("resume"), at, window)
-                .await;
-            c.live.session = Some(next);
+        let s = self.session(c, &sub, at).await?;
+        s.messages += 1;
+        s.bytes = s.bytes.saturating_add(bytes);
+        s.message_limit = true;
+        let live = sub == LIVE && c.live.session.is_some();
+        c.dropping = Some(sub);
+        if !live {
+            return None;
         }
+        let now = self.ctx.shared.clock.now();
+        while self
+            .live_drops
+            .front()
+            .is_some_and(|&t| now.saturating_sub(t) >= LIVE_DROPS_SPAN)
+        {
+            self.live_drops.pop_front();
+        }
+        if self.live_drops.len() >= LIVE_DROPS {
+            return Some(self.close(c, at, Cause::MessageLimit).await);
+        }
+        self.live_drops.push_back(now);
+        let live = c.live.session.take()?;
+        self.log_interrupted(live.id, Cause::MessageLimit);
+        self.ctx.end(live, Status::Interrupted, at).await;
+        let window = Window { t_from: 0, t_to: 0 };
+        let next = self
+            .open(Method::Live, c.live.filter, Some("resume"), at, window)
+            .await;
+        c.live.session = Some(next);
         None
     }
 
@@ -951,6 +994,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
 
     /// The 1% rule ended the session of `sub`: it ends `violation`, the others on the socket `interrupted`.
     async fn violation(&mut self, c: &mut Conn, sub: &str, at: i64) -> After {
+        settle(c);
         let (live, early, gap) = (c.live.session.take(), c.live.early.take(), c.gap.take());
         let status_of = |violating: bool| {
             if violating {
@@ -980,6 +1024,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// The socket ends by `cause`: every session on it ends `interrupted` at `at`; at a message limit, each holds the
     /// gap, and the live request gets a row even when its session had not started.
     async fn close(&mut self, c: &mut Conn, at: i64, cause: Cause) -> After {
+        settle(c);
         let message_limit = cause == Cause::MessageLimit;
         for mut s in [c.live.early.take(), c.gap.take()].into_iter().flatten() {
             s.message_limit = message_limit;
@@ -1009,6 +1054,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// `stop`: every session on the socket ends now, the last instant read, then a short goodbye to the relay. The
     /// live session ends `ok` at `Stop::Clean` and `interrupted` at `Stop::Removed`; the others end `interrupted`.
     async fn goodbye(&mut self, mut c: Conn) -> After {
+        settle(&mut c);
         let at = self.ctx.shared.clock.unix_ms();
         for s in [c.live.early.take(), c.gap.take()].into_iter().flatten() {
             self.ctx.end(s, Status::Interrupted, at).await;
@@ -1094,6 +1140,25 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     ) -> Running {
         let id = self.ctx.shared.ids.next().await;
         self.ctx.open(id, method, filter, start, at, window).await
+    }
+}
+
+/// The session of `sub` that runs now; none is opened.
+fn running<'c>(c: &'c mut Conn, sub: &str) -> Option<&'c mut Running> {
+    match sub {
+        LIVE => c.live.session.as_mut().or(c.live.early.as_mut()),
+        GAP => c.gap.as_mut(),
+        _ => None,
+    }
+}
+
+/// The socket ends: the bytes of dropped messages that no mark counted (a message whose end never came) count in the
+/// session of the message that ran, else in the live session, as a message that is no NIP-01.
+fn settle(c: &mut Conn) {
+    let left = c.socket.ws.get_ref().unmarked();
+    let sub = c.dropping.take();
+    if let Some(s) = running(c, sub.as_deref().unwrap_or(LIVE)) {
+        s.bytes = s.bytes.saturating_add(left);
     }
 }
 

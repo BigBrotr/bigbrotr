@@ -327,8 +327,9 @@ mod actor {
     /// A message of `max_event_size` + 1 KiB + 1 byte is a message-limit gap of its session, counts no `too_large`,
     /// and costs no new connection. `Huge` sends one before the answer to each `REQ`, so it is an early event: the
     /// early `req` session holds the gap, and the live session starts at the `EOSE` of the subscription with `since`,
-    /// on the same socket. At the limit itself the message is read, and its event, above `max_event_size`, is a
-    /// `too_large` copy.
+    /// on the same socket. The early session counts each dropped message once and each of its bytes, beside its two
+    /// `EOSE`s (docs/spec/collect.md#sessions: the cost of the session). At the limit itself the message is read, and
+    /// its event, above `max_event_size`, is a `too_large` copy.
     #[tokio::test(start_paused = true)]
     async fn message_over_limit_is_a_gap() {
         let limit = limits().message_max;
@@ -346,7 +347,11 @@ mod actor {
         assert_eq!(end.status, Status::Interrupted);
         assert_eq!(end.filter, r#"{"limit":0,"gap":"message_limit"}"#);
         assert!(end.rejected.is_empty(), "{:?}", end.rejected);
-        assert_eq!((end.found, end.messages), (0, 2));
+        let eose = br#"["EOSE","live"]"#.len();
+        assert_eq!(
+            (end.found, end.messages, end.bytes),
+            (0, 4, u64::try_from(2 * (limit + 1) + 2 * eose).unwrap())
+        );
         let live = run.open().await;
         assert_eq!(live.method, Method::Live);
         assert!(
