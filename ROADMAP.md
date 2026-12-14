@@ -26,7 +26,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## How the work is ordered
 
-- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed, whatever its stage; earlier stages and `critical` go first.
+- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Issues start only in the earliest stage with work that waits for neither time nor the owner, `critical` first (`DECISIONS.md`, "Plan ahead").
 - The planner writes the issues of each decided stage; the coordinator publishes them.
 - A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
@@ -53,7 +53,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## Studies
 
-Each study is a `Study:` issue of v1.0, with no lane or worker slot, run by the planner once its dependencies close (a long measurement: `tools/longrun` or staging). It gates only the v1.0 close; a result that changes a decision is a plan PR.
+Each study is a `Study:` issue of the stage it informs, with no lane or worker slot, run by the planner once its dependencies close and its stage starts issues (a long measurement: `tools/longrun` or staging). Its stage closes after it; a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|
@@ -74,11 +74,11 @@ Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 2
 | core | `crates/core/` | the event, `Admitted`, URL rules, permits, the documents | yes | v0.1 |
 | net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | yes | v0.1 |
 | store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | yes | v0.1 |
-| store-schema | `migrations/`, `deploy/clickhouse/`, `crates/store/src/migrations/`, `crates/store/src/schema/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/` | the migrations (tables, users, `bb.*` views), the ledger and `migrate`, the settled-DDL tests, `SCHEMA.md`, the coordination row functions | yes | v0.1 |
-| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json` | backup and its manifest, `backup verify`, restore, compaction, prune, the repair, `doctor`, `scrub` (`OpsCmd`) | yes | v0.1 |
+| store-schema | `migrations/`, `deploy/clickhouse/`, `crates/store/src/migrations/`, `crates/store/src/schema/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/`, `crates/store/tests/migrate.rs` | the migrations (tables, users, `bb.*` views), the ledger and `migrate`, the settled-DDL tests, `SCHEMA.md`, the coordination row functions | yes | v0.1 |
+| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json`, `crates/store/schemas/scrub-1.json` | backup and its manifest, `backup verify`, restore, compaction, prune, the repair, `doctor`, `scrub` (`OpsCmd`) | yes | v0.1 |
 | app | `crates/bigbrotr/` | the CLI, the configuration file, `init`, render, status, alerts, `maintain`, keys | no | v0.1 |
 | deploy | `crates/bigbrotr/src/deploy/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/maintain.yaml`, `deploy/observe/`, `deploy/proxy/`, `deploy/staging/` | Compose, the image, `config env`, the shipped lists (`config/`), staging | no | v0.1 |
-| collect | `crates/bigbrotr/src/collect/` | the scheduler, admission, the collect wiring | yes | v0.1 |
+| collect | `crates/bigbrotr/src/collect/`, `crates/bigbrotr/tests/collect.rs`, `crates/bigbrotr/tests/collect/` | the scheduler, admission, the collect wiring | yes | v0.1 |
 | census | `crates/census/`, `deploy/census.yaml` | relay state, checks, NIP-66 format | no | v0.3 |
 | data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | yes | v0.4 |
 | data-io | `crates/jobs/src/io/`, `crates/jobs/tests/io/` | export and import formats, `export`, `import`, `keep`, `refetch` (`IoCmd`) | yes | v0.4 |

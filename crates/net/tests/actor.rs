@@ -1,7 +1,8 @@
 //! Property: the actor reports every live session with its true start, end and status, one case per v0.1 row of the
 //! table of docs/spec/collect.md#live; the 1% rule of docs/spec/collect.md#verification; a message above the
 //! message limit is a named gap (docs/spec/config.md#event-size); each copy holds the byte permit of its message
-//! (docs/spec/flow.md#permits); the history queue asks one request at a time (docs/spec/collect.md#req-walk, rule 5).
+//! (docs/spec/flow.md#permits); the history queue asks one request at a time (docs/spec/collect.md#req-walk, rule 5),
+//! and a body fetch asks at most 500 ids per filter, each under the host ceiling (docs/spec/collect.md#limits).
 //! Source of truth: the replay server, its own code and not the actor's: the requests and pings it counts, the time
 //! of each, the events it pushes; and the rules of the spec, written here by hand.
 
@@ -14,10 +15,13 @@ mod actor {
     use std::collections::HashSet;
     use std::time::Duration;
 
+    use tokio::time::Instant;
+
     use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Access, Class, Event, EventId, Method, RelayId, SessionId, Window};
     use bigbrotr_net::actor::{Limits, Report, SessionEnd, Stop};
+    use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
     use crate::common::actor::{config, limits, replay, spawn, spawn_limits, unix_s};
@@ -460,7 +464,8 @@ mod actor {
     /// Three windows and one fetch given at once reach the relay one after the other. The relay writes 1 byte a
     /// second, so the n bytes of the `EOSE` of a request take n − 1 s to leave; each next history `REQ` reaches the
     /// relay only after that, and each subscription is closed: the relay never has two history subscriptions of the
-    /// actor at once.
+    /// actor at once. The relay holds nothing: each walk is one empty page and a spot check with nothing to test, so
+    /// it covers its whole window.
     #[tokio::test(start_paused = true)]
     async fn history_queue_one_at_a_time() {
         let net = replay(config(
@@ -483,17 +488,17 @@ mod actor {
         for (w, id) in windows.iter().zip([101, 102, 103]) {
             let open = run.open().await;
             assert_eq!((open.session, open.method), (SessionId(id), Method::Req));
+            let Report::Checkpoint {
+                session, stretch, ..
+            } = run.next().await
+            else {
+                panic!("want the checkpoint of the empty page");
+            };
+            assert_eq!((session, stretch), (open.session, *w));
+            run.actor.check(session, Vec::new());
             let end = run.end().await;
             assert_eq!(end.session, open.session);
-            // One request, no spot check: the written window covers nothing, the asked one is in the filter.
-            assert_eq!(end.status, Status::Interrupted);
-            assert_eq!(
-                end.window,
-                Window {
-                    t_from: w.t_to,
-                    t_to: w.t_to
-                }
-            );
+            assert_eq!((end.status, end.window), (Status::Ok, *w));
             assert_eq!(
                 end.filter,
                 format!(r#"{{"since":{},"until":{}}}"#, w.t_from, w.t_to - 1)
@@ -512,6 +517,7 @@ mod actor {
         let range = |w: Window| Filter {
             since: Some(w.t_from),
             until: Some(w.t_to - 1),
+            limit: Some(500),
             ..Filter::default()
         };
         let by_id = Filter {
@@ -596,6 +602,7 @@ mod actor {
             match run.next().await {
                 // The actor numbers its own sessions 1, 2, …; the history sessions are 101 and 102.
                 Report::SessionEnd(e) if e.session.0 > 100 => ends.push(e),
+                Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
                 other => reports.push(other),
             }
         }
@@ -612,6 +619,59 @@ mod actor {
         );
         let c = net.counters(0);
         assert_ne!(c.reqs[1].sub, c.reqs[2].sub);
+    }
+
+    /// A fetch of 1,200 ids asks three filters, of 500, 500 and 200 ids, in order, and gets every body as a `req`
+    /// copy of its session. Each filter is a request under the host ceiling: the test fills the ceiling first, so
+    /// no filter goes out before that minute has passed. Source of truth: the `REQ`s that the replay relay counts,
+    /// and the time of each.
+    #[tokio::test(start_paused = true)]
+    async fn fetch_splits_500() {
+        let corpus = fixtures::synthetic(1_200);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+
+        let full = Instant::now();
+        for _ in 0..REQUESTS_PER_MINUTE {
+            let _slot = run.table.try_request(&run.url).unwrap();
+        }
+        assert!(run.table.try_request(&run.url).is_err());
+        let ids: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+        run.actor.fetch(ids.clone(), SessionId(101));
+        let mut got = HashSet::new();
+        while got.len() < ids.len() {
+            let Report::Copy { copy, .. } = run.next().await else {
+                panic!("want a copy of the fetch");
+            };
+            assert_eq!(
+                (copy.session(), copy.method()),
+                (SessionId(101), Method::Req)
+            );
+            assert!(got.insert(copy.event().id), "a body came twice");
+        }
+        assert_eq!(got, ids.iter().copied().collect());
+
+        let c = net.counters(0);
+        let fetched: Vec<usize> = (0..c.reqs.len())
+            .filter(|&i| c.reqs[i].sub != "live")
+            .collect();
+        let asked: Vec<Vec<EventId>> = fetched
+            .iter()
+            .map(|&i| c.reqs[i].filters[0].ids.clone().unwrap())
+            .collect();
+        assert_eq!(
+            asked.iter().map(Vec::len).collect::<Vec<_>>(),
+            [500, 500, 200]
+        );
+        assert_eq!(asked.concat(), ids);
+        for &i in &fetched {
+            assert_eq!(c.reqs[i].filters.len(), 1);
+            assert!(
+                c.requests[i] >= full + Duration::from_secs(60),
+                "a filter went out over the full ceiling"
+            );
+        }
     }
 
     /// The start values of docs/spec/collect.md#live, docs/spec/config.md#event-size, docs/spec/flow.md#path and

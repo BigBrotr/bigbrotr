@@ -183,6 +183,13 @@ fn exit_codes() {
     );
     assert_eq!(bigbrotr(&["--no-such-flag"], &[]).status.code(), Some(2));
     assert_eq!(bigbrotr(&["nosuch"], &[]).status.code(), Some(2));
+    let out = bigbrotr(&["health", "nosuch"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("invalid value 'nosuch'") && stderr.contains("[possible values: collect]"),
+        "{stderr}"
+    );
     assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
     assert_eq!(bigbrotr(&["--help"], &[]).status.code(), Some(0));
 
@@ -220,8 +227,9 @@ fn exit_codes() {
 }
 
 /// Property: an engine that refuses the login is named as such, with the URL variable to fix, never "does not
-/// answer", and the wrong password is never printed. Source of truth: the engines of compose.yaml, asked with a
-/// password that they refuse; docs/spec/cli.md#rules (what, why, ways forward).
+/// answer", exits 2, and the wrong password is never printed. Source of truth: the engines of compose.yaml, asked with
+/// a password that they refuse; docs/spec/cli.md#rules (what, why, ways forward) and #exit-codes (2: a retry without a
+/// change fails again).
 #[test]
 fn refused_login_names_the_url() {
     let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
@@ -252,12 +260,108 @@ fn refused_login_names_the_url() {
                 ("BIGBROTR_POSTGRES_URL", pg.as_str()),
             ],
         );
-        assert_ne!(out.status.code(), Some(0), "{engine}");
+        // A retry without a change fails again: 2, not the 1 of an engine that does not answer (review of #1076).
+        assert_eq!(out.status.code(), Some(2), "{engine}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["title"], format!("{engine} refused the login"), "{doc}");
         assert!(doc["fix"][0].as_str().unwrap().contains(var), "{doc}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(!stderr.contains("refused-pw") && !doc.to_string().contains("refused-pw"));
+    }
+}
+
+/// Property: a ClickHouse user that logs in but lacks a grant is named with the grant that ClickHouse asks for and the
+/// fix `bigbrotr migrate`, never "does not answer", and exits 2. Source of truth: the engine of compose.yaml, asked by
+/// the user `collect` after its SELECT on this database is revoked, so ClickHouse itself refuses the read of the
+/// ledger; docs/spec/cli.md#exit-codes (a retry without a change fails again: 2).
+#[tokio::test]
+async fn missing_grant_names_the_grant_and_migrate() {
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query(&format!("REVOKE SELECT ON {}.* FROM collect", db.name()))
+        .execute()
+        .await
+        .unwrap();
+    let (ch, pg) = urls(&db);
+    let (scheme, rest) = ch.split_once("://").unwrap();
+    let (head, host) = rest.split_once('@').unwrap();
+    let (_, password) = head.split_once(':').unwrap();
+    let ch = format!("{scheme}://collect:{password}@{host}");
+    let out = bigbrotr(
+        &["migrate", "--json"],
+        &[
+            ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ],
+    );
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{doc}");
+    assert_eq!(doc["type"], "/docs/problems#store-privilege", "{doc}");
+    let title = doc["title"].as_str().unwrap();
+    assert!(
+        title.starts_with("the ClickHouse user lacks the grant SELECT"),
+        "{doc}"
+    );
+    assert!(title.contains(&format!(" ON {}.", db.name())), "{doc}");
+    assert_eq!(doc["fix"], serde_json::json!(["bigbrotr migrate"]), "{doc}");
+}
+
+/// Property: `doctor` and `scrub` through the binary exit 0 on a clean record and 3 once the record breaks: an event
+/// with no sighting is an invariant of `doctor/1` above 0, and its id is not the hash of its fields, a wrong row of
+/// `scrub/1`; each prints its document with `--json` and words, never a symbol, into a pipe. Source of truth:
+/// docs/spec/cli.md#exit-codes (3: "doctor with an invariant above 0", "scrub with wrong rows") and #output (a pipe:
+/// symbols become words); the planted row, an id of 32 bytes 0xcd that no event fields hash to.
+#[tokio::test]
+async fn doctor_and_scrub_exit_0_then_3() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let run = |command: &str, json: bool| {
+        let args: &[&str] = if json {
+            &[command, "--json"]
+        } else {
+            &[command]
+        };
+        let out = bigbrotr(args, &env);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        (out.status.code(), stdout, stderr)
+    };
+    let format = |stdout: &str| -> Value {
+        serde_json::from_str::<Value>(stdout).unwrap()["format"].clone()
+    };
+    for (command, doc) in [
+        ("doctor", "bigbrotr.doctor/1"),
+        ("scrub", "bigbrotr.scrub/1"),
+    ] {
+        let (code, stdout, stderr) = run(command, true);
+        assert_eq!(code, Some(0), "{command}: {stdout}{stderr}");
+        assert_eq!(format(&stdout), doc, "{command}");
+    }
+
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
+             [], '', 0, 'full', 20797)",
+        )
+        .execute()
+        .await
+        .unwrap();
+    for (command, doc) in [
+        ("doctor", "bigbrotr.doctor/1"),
+        ("scrub", "bigbrotr.scrub/1"),
+    ] {
+        let (code, stdout, stderr) = run(command, true);
+        assert_eq!(code, Some(3), "{command}: {stdout}{stderr}");
+        assert_eq!(format(&stdout), doc, "{command}");
+        let (code, text, stderr) = run(command, false);
+        assert_eq!(code, Some(3), "{command}: {text}{stderr}");
+        assert!(text.contains("error:"), "{command}: {text}");
+        assert!(!text.contains(['✓', '✗', '⚠']), "{command}: {text}");
     }
 }
 
@@ -343,4 +447,60 @@ fn v02_commands_print_their_flags() {
             .code(),
         Some(1)
     );
+}
+
+/// Property: in a pipe `doctor` and `scrub` print tab-separated rows with words for marks and bare numbers, each
+/// value equal to the one of their `--json` document, and `-q` prints only the count of `doctor` and the result of
+/// `scrub`. Source of truth: the "Pipe or file" and `-q` rows of docs/spec/cli.md#output, and the `--json` document
+/// of the same database.
+#[tokio::test]
+async fn doctor_and_scrub_in_a_pipe() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let run = |args: &[&str]| {
+        let out = bigbrotr(args, &env);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let doc: Value = serde_json::from_str(&run(&["doctor", "--json"])).unwrap();
+    let text = run(&["doctor"]);
+    let summary = format!(
+        "ok\t{}\t{}\t{}",
+        doc["summary"]["ok"], doc["summary"]["warn"], doc["summary"]["fail"]
+    );
+    for line in text.lines() {
+        let cells: Vec<&str> = line.split('\t').collect();
+        assert!(cells.len() >= 3, "{line}");
+        // The free disk moves between the two runs.
+        if let [section, key, value, ..] = cells[..]
+            && section != "disk"
+            && let Some(want) = doc[section][key].as_u64()
+        {
+            assert_eq!(value, want.to_string(), "{line}");
+        }
+    }
+    assert!(
+        text.contains("invariants\tsightings_without_event\t0\tok\n"),
+        "{text}"
+    );
+    assert_eq!(text.lines().last(), Some(summary.as_str()), "{text}");
+    assert!(!text.contains('✓'), "{text}");
+    assert_eq!(run(&["doctor", "-q"]), format!("{summary}\n"));
+
+    let scrub: Value = serde_json::from_str(&run(&["scrub", "--json"])).unwrap();
+    let line = format!(
+        "ok\t{}\t{}\t{}\n",
+        scrub["checked"], scrub["bad_id"], scrub["bad_sig"]
+    );
+    assert_eq!(run(&["scrub"]), line);
+    assert_eq!(run(&["scrub", "-q"]), line);
 }

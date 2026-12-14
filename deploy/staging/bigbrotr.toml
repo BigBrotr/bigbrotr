@@ -28,7 +28,7 @@ relays = [
 ]
 
 [resources]
-# The size of staging at v0.1. The 20 relays need 6.34 GB (config check, with config/tracer-seeds.txt), so "6GB"
-# refuses them (at most 4 relays) and the stage takes "7GB". The memory limits of compose.override.yaml are the
-# shares of this value (docs/spec/config.md#shares; deploy::staging_limits_are_its_shares).
-memory = "7GB"
+# The size of staging at v0.1 (docs/spec/deploy.md#staging): the need of config check for the 20 relays,
+# 6.34 GB, x 1.25, rounded up to a whole GB. The memory limits of compose.override.yaml are the shares of this value
+# (docs/spec/config.md#shares; deploy::staging_limits_are_its_shares).
+memory = "8GB"

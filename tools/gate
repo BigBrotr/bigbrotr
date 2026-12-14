@@ -33,7 +33,8 @@
 # the worker builds, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
 # builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. RUST_TEST_THREADS
 # is 8 unless set: one test process does not take every core of the shared engines.
-# Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there).
+# Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
+# keeps .git/gate-red-<UTC time>-<commit>.log, the last 20.
 set -eu
 
 LIMIT='ulimit -v 16000000'
@@ -227,6 +228,10 @@ case "$mode" in
     if wait "$child"; then state=success; else state=failure; fi
     took=$(( $(date +%s) - start ))
     cp "$dir.log" "$log"  # its own log first: gates that run at once must not mix their lines
+    if [ "$state" = failure ]; then  # the next run overwrites gate.log: a red one keeps its own copy, the last 20 stay
+      cp "$dir.log" "${log%.log}-red-$(date -u +%Y%m%dT%H%M%SZ)-$(echo "$sha" | cut -c1-9).log"
+      ls -1t "${log%.log}"-red-*.log | tail -n +21 | while read -r f; do rm -f "$f"; done
+    fi
     tests=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$dir.log" | awk '{ s += $1 } END { print s + 0 }')
     [ "$state" = success ] || tail -n 30 "$dir.log"
     echo "gate/full $state for $sha in ${took}s, $tests tests"

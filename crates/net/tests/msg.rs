@@ -5,8 +5,9 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod msg {
-    use bigbrotr_core::EventId;
+    use bigbrotr_core::{EventId, Kind};
     use bigbrotr_net::msg::{ClientMsg, Filter, Malformed, RelayMsg};
+    use bigbrotr_net::walk;
 
     fn sub(s: &str) -> String {
         s.to_owned()
@@ -166,6 +167,27 @@ mod msg {
         assert_eq!(
             ClientMsg::Close { sub: sub("r-1") }.encode(),
             r#"["CLOSE","r-1"]"#
+        );
+        let page = |kinds| {
+            ClientMsg::ReqPage {
+                sub: sub("h7"),
+                filter: walk::Filter {
+                    since: 1_793_491_200,
+                    until: 1_796_083_199,
+                    kinds,
+                    limit: 500,
+                },
+            }
+            .encode()
+        };
+        // The wire example of docs/spec/collect.md#req-walk.
+        assert_eq!(
+            page(None),
+            r#"["REQ","h7",{"since":1793491200,"until":1796083199,"limit":500}]"#
+        );
+        assert_eq!(
+            page(Some(vec![Kind(1), Kind(30023)])),
+            r#"["REQ","h7",{"since":1793491200,"until":1796083199,"kinds":[1,30023],"limit":500}]"#
         );
         let mut low = [0u8; 32];
         low[31] = 0x0a;

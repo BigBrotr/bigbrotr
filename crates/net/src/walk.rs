@@ -40,6 +40,17 @@ pub enum Step {
     Done(Outcome),
 }
 
+/// What the actor does with one event of a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// Inside the asked filter and not returned before at the boundary second: a copy of the session.
+    New,
+    /// An id of the boundary second that the request before returned already (rule 2): dropped.
+    Seen,
+    /// Outside the asked filter (rule 9): counted and dropped.
+    Out,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckResult {
     /// No sampled id was served, or there was nothing to sample.
@@ -195,10 +206,10 @@ impl Walk {
     }
 
     /// Events of the request out, in the order received; `eose`: this call ends the page (rule 3: only `EOSE` does).
-    /// Returns, for each event, whether it is inside the asked filter; the others are counted and must be dropped.
-    pub fn on_page(&mut self, events: &[(EventId, u64, Kind)], eose: bool) -> Vec<bool> {
+    /// Returns the fate of each event: only a `New` one is a copy of the session.
+    pub fn on_page(&mut self, events: &[(EventId, u64, Kind)], eose: bool) -> Vec<Fate> {
         let Step::Request(asked) = self.next() else {
-            return vec![false; events.len()];
+            return vec![Fate::Out; events.len()];
         };
         let boundary = match self.mode {
             Mode::Walk { until } => Some(until),
@@ -211,15 +222,18 @@ impl Walk {
                     .kinds
                     .as_ref()
                     .is_none_or(|k| k.binary_search(&kind).is_ok());
-            keep.push(inside);
             let a = &mut self.acc;
             a.received += 1;
             if !inside {
                 a.out += 1;
+                keep.push(Fate::Out);
                 continue;
             }
             if boundary != Some(created_at) || !self.seen.contains(&id) {
                 a.new += 1;
+                keep.push(Fate::New);
+            } else {
+                keep.push(Fate::Seen);
             }
             if a.oldest.is_none_or(|o| created_at < o) {
                 a.oldest = Some(created_at);
@@ -236,6 +250,14 @@ impl Walk {
             self.end_page();
         }
         keep
+    }
+
+    /// An event of the request out that failed admission: the relay sent it, so it counts toward the page (a full
+    /// page stays full), and its `created_at` is not trusted, so it moves no boundary.
+    pub fn on_rejected(&mut self) {
+        if matches!(self.mode, Mode::Walk { .. } | Mode::Split(_)) {
+            self.acc.received += 1;
+        }
     }
 
     pub fn on_check(&mut self, result: CheckResult) {
@@ -270,6 +292,12 @@ impl Walk {
         self.stop(Status::Budget);
     }
 
+    /// Invalid ids or signatures above 1% of the copies (docs/spec/collect.md#verification): the session covers
+    /// nothing.
+    pub fn on_violation(&mut self) {
+        self.stop(Status::Violation);
+    }
+
     fn stop(&mut self, status: Status) {
         if !matches!(self.mode, Mode::End(_)) {
             self.mode = Mode::End(status);
@@ -282,6 +310,12 @@ impl Walk {
         self.out_of_filter += acc.out;
         if acc.out > acc.received / 100 {
             self.mode = Mode::End(Status::Violation);
+            return;
+        }
+        if acc.received > 0 && acc.oldest.is_none() {
+            // Events came, and none has a trusted `created_at`: the page is not empty, so it does not end the walk,
+            // and it moves no boundary, so asking again gets the same page. The walk stops where it got to.
+            self.mode = Mode::End(Status::Interrupted);
             return;
         }
         match mem::replace(&mut self.mode, Mode::End(Status::Interrupted)) {
@@ -304,7 +338,8 @@ impl Walk {
             }
         }
         let Some(oldest) = acc.oldest else {
-            // An empty page: the end of the walk, once its spot check passes (rule 3).
+            // An empty page, as `end_page` stops a walk at a page of only rejected events: the end of the walk, once
+            // its spot check passes (rule 3).
             return self.advance(None);
         };
         if acc.received >= self.page && oldest == acc.newest {

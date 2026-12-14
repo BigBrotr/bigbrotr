@@ -6,7 +6,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor::{DoctorDoc, RECONCILE};
-use bigbrotr_store::ops::{OpsCmd, OpsReport};
+use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{SessionMethod, SessionRow};
@@ -170,6 +170,39 @@ async fn finds_seeded_faults() {
             report.text()
         );
     }
+}
+
+// Property: one document renders on a terminal as in a pipe, with `✓` for each `ok` mark and `✗` for each `error:`
+// (docs/spec/cli.md#output), and nothing else changes. Source of truth: the one fault planted here, so 10 checks pass
+// (2 engines, 3 schema, 5 invariants) and 3 marks fail (its invariant, the summary, its finding).
+#[tokio::test]
+async fn marks_on_a_terminal() {
+    let db = TempDb::new().await;
+    let (relays, mut ids) = record(&db, &synthetic(5)).await;
+    plant(&db, "relay only in PostgreSQL", &relays, &mut ids).await;
+    let (report, _) = doctor(&db).await;
+    let pipe = report.render(Marks::PIPE);
+    let terminal = report.render(Marks {
+        ok: "✓",
+        error: "✗",
+    });
+    assert_eq!(report.text(), pipe);
+    assert!(!pipe.contains(['✓', '✗']), "{pipe}");
+    let (pipe_lines, terminal_lines): (Vec<&str>, Vec<&str>) =
+        (pipe.lines().collect(), terminal.lines().collect());
+    assert_eq!(pipe_lines.len(), terminal_lines.len(), "{terminal}");
+    for (p, t) in pipe_lines.iter().zip(&terminal_lines) {
+        let (p, t): (Vec<&str>, Vec<&str>) = (p.split(' ').collect(), t.split(' ').collect());
+        assert_eq!(p.len(), t.len(), "{t:?}");
+        for pair in p.into_iter().zip(t).filter(|(p, t)| p != t) {
+            assert!(matches!(pair, ("ok", "✓") | ("error:", "✗")), "{pair:?}");
+        }
+    }
+    assert_eq!(
+        (terminal.matches('✓').count(), terminal.matches('✗').count()),
+        (10, 3),
+        "{terminal}"
+    );
 }
 
 /// Returns when a backend of this database other than the test's own waits on a lock.

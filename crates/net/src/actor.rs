@@ -3,8 +3,8 @@
 //! its true start, end and status, so that no session claims coverage that it did not have.
 //!
 //! v0.1: live, keepalive, recovery, the failure ladder and the 1% rule. v0.2: one `Report` type for everything the
-//! actor tells collect, the byte permit of each copy, `Limits`, and the history queue (`history`). The token bucket,
-//! renewal, the shared host pause and AUTH come with later issues.
+//! actor tells collect, the byte permit of each copy, `Limits`, and the history queue (`history`) with the paged REQ
+//! walk and its spot checks. The token bucket, renewal, the shared host pause, NIP-77 and AUTH come with later issues.
 
 mod history;
 
@@ -32,7 +32,8 @@ use tracing::Span;
 use crate::addr::{Clock, Kind, Table};
 use crate::dial::{self, Guard, Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
-use history::{History, Work};
+use crate::walk::Gap;
+use history::{Check, History, Work};
 
 /// A WebSocket ping goes out this long after the socket opened, and again after each ping.
 const PING_EVERY: Duration = Duration::from_secs(60);
@@ -175,10 +176,12 @@ pub enum Report {
         refusal: Refusal,
         retry_after_s: Option<u32>,
     },
-    /// A REQ walk at a spot check step: it waits for the ids to check.
+    /// A REQ walk at a spot check step: it waits for the ids to check (`Handle::check`). The check leaves out the
+    /// ids of the `saturated` seconds of the stretch: the walk claims nothing there (docs/spec/collect.md#req-walk).
     Checkpoint {
         session: SessionId,
         stretch: Window,
+        saturated: Vec<u64>,
     },
     SessionOpen(SessionOpen),
     SessionEnd(SessionEnd),
@@ -223,17 +226,25 @@ pub enum Stop {
 pub struct Handle {
     stop: watch::Sender<Option<Stop>>,
     work: mpsc::UnboundedSender<Work>,
+    checks: mpsc::UnboundedSender<Check>,
     task: JoinHandle<()>,
 }
 
 impl Handle {
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
-    /// (docs/spec/collect.md#req-walk, rule 5). Until the walk and NIP-77 come, every class is asked with one `REQ`
-    /// of the window, which checks nothing, so its row covers nothing.
+    /// (docs/spec/collect.md#req-walk, rule 5). The window is read by a paged REQ walk; at each spot check step the
+    /// actor sends `Report::Checkpoint` and waits for `check`. Until NIP-77 comes, every class is walked.
     pub fn history(&self, w: Window, _class: Class, session: SessionId) {
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
         let _ = self.work.send(Work::Window { w, session });
+    }
+
+    /// The answer to the `Report::Checkpoint` of `session`: each id is asked once by id; the served ones come as
+    /// `Copy`, and one served id ends the walk `inconsistent` (docs/spec/collect.md#spot-checks). No ids: nothing
+    /// to test, the check passes.
+    pub fn check(&self, session: SessionId, ids: Vec<EventId>) {
+        let _ = self.checks.send(Check { session, ids });
     }
 
     /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time. Its
@@ -269,6 +280,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
 ) -> Handle {
     let (stop, stopped) = watch::channel(None);
     let (work, queue) = mpsc::unbounded_channel();
+    let (checks, answers) = mpsc::unbounded_channel();
     let ctx = Ctx {
         relay,
         url,
@@ -276,7 +288,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
     };
-    let history = History::new(ctx.clone(), queue, stopped.clone());
+    let history = History::new(ctx.clone(), queue, answers, stopped.clone());
     let actor = Actor {
         ctx,
         stopped,
@@ -289,7 +301,12 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     let task = tokio::spawn(async move {
         tokio::join!(actor.run(), history.run());
     });
-    Handle { stop, work, task }
+    Handle {
+        stop,
+        work,
+        checks,
+        task,
+    }
 }
 
 /// What the live part and the history part of one actor share: who the relay is, and where reports and permits go.
@@ -336,6 +353,46 @@ enum After {
     Violation,
 }
 
+/// Why a live session ended `interrupted`: the `cause` of its one log line, so that an operator sees why a relay
+/// keeps losing its live session without reading the `filter` column of `sessions`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    /// The relay closed the socket: a close frame, or the end of the stream after it.
+    CloseFrame,
+    ReadError,
+    /// A message above the message limit (docs/spec/config.md#event-size).
+    MessageLimit,
+    MissedPongs,
+    SendFailed,
+    /// A `CLOSED` of the live subscription with no refusal prefix; the prefix from `CLOSED_PREFIXES`, else `other`.
+    Closed(&'static str),
+    /// The 1% rule ended another session on the socket.
+    Violation,
+    /// `Stop::Removed`, or the handle dropped.
+    Stop,
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Cause::CloseFrame => "close_frame",
+            Cause::ReadError => "read_error",
+            Cause::MessageLimit => "message_limit",
+            Cause::MissedPongs => "missed_pongs",
+            Cause::SendFailed => "send_failed",
+            Cause::Closed(prefix) => return write!(f, "closed:{prefix}"),
+            Cause::Violation => "violation",
+            Cause::Stop => "stop",
+        };
+        f.write_str(name)
+    }
+}
+
+/// The machine-readable prefixes of NIP-01 that end a live session `interrupted` (`rate-limited:`, `auth-required:`
+/// and `restricted:` are refusals). A log line names the prefix of a `CLOSED` only from this list: the text itself is
+/// relay bytes, which never enter a log (docs/spec/code.md#logs).
+const CLOSED_PREFIXES: [&str; 6] = ["duplicate", "pow", "blocked", "invalid", "mute", "error"];
+
 /// One session while it runs.
 struct Running {
     id: SessionId,
@@ -346,6 +403,8 @@ struct Running {
     start: Option<&'static str>,
     /// The socket ended at a message above the message limit (docs/spec/config.md#event-size).
     message_limit: bool,
+    /// The saturated seconds of a walk inside its written window (docs/spec/collect.md#req-walk).
+    saturated: Vec<Gap>,
     started_ms: i64,
     window: Window,
     found: u64,
@@ -368,6 +427,17 @@ impl Running {
         if self.message_limit {
             members.push(r#""gap":"message_limit""#.to_owned());
         }
+        if !self.saturated.is_empty() {
+            let gaps: Vec<String> = self
+                .saturated
+                .iter()
+                .map(|g| {
+                    let kinds: Vec<String> = g.kinds.iter().map(|k| k.0.to_string()).collect();
+                    format!(r#"{{"second":{},"kinds":[{}]}}"#, g.second, kinds.join(","))
+                })
+                .collect();
+            members.push(format!(r#""saturated":[{}]"#, gaps.join(",")));
+        }
         members.retain(|m| !m.is_empty());
         format!("{{{}}}", members.join(","))
     }
@@ -386,15 +456,13 @@ impl Running {
         self.pages += 1;
     }
 
-    /// One `EVENT` of this session through `admit`. `Err(())` when the 1% rule ends the session.
+    /// One `EVENT` of this session through `admit`. `Err(())` when the 1% rule ends the session. The caller counts
+    /// an admitted copy in `found` when it keeps it.
     fn admit(&mut self, r: &Received, limits: &Limits) -> Result<Option<Admitted>, ()> {
         self.received += 1;
         // v0.1 has no dedupe map: every copy gets the full check (docs/spec/collect.md#verification).
         match admit(r, &POLICY, limits.max_event_size, |_| None) {
-            Ok(a) => {
-                self.found += 1;
-                Ok(Some(a))
-            }
+            Ok(a) => Ok(Some(a)),
             Err(reject) => {
                 let key = match reject {
                     Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
@@ -552,9 +620,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 Some(Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong {
                     ..
                 }))) => {
-                    return self.close(&mut c, at, true).await;
+                    return self.close(&mut c, at, Cause::MessageLimit).await;
                 }
-                Some(Err(_)) | None => return self.close(&mut c, at, false).await,
+                Some(Err(_)) => return self.close(&mut c, at, Cause::ReadError).await,
+                None => return self.close(&mut c, at, Cause::CloseFrame).await,
             };
             c.last_frame_ms = at;
             let text = match msg {
@@ -564,7 +633,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     c.ping.missed = 0;
                     continue;
                 }
-                Message::Close(_) => return self.close(&mut c, at, false).await,
+                Message::Close(_) => return self.close(&mut c, at, Cause::CloseFrame).await,
                 // A ping gets its pong from the WebSocket layer; a binary frame is no NIP-01 message.
                 Message::Ping(_) | Message::Binary(_) | Message::Frame(_) => continue,
             };
@@ -575,7 +644,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             };
             let Some(permit) = permit else {
                 // Larger than the whole live pool: it can never be held, like a message above the limit.
-                return self.close(&mut c, at, true).await;
+                return self.close(&mut c, at, Cause::MessageLimit).await;
             };
             if let Some(after) = self.message(&mut c, &text, permit, at).await {
                 return after;
@@ -717,6 +786,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         match s.admit(&r, &self.ctx.shared.limits) {
             Ok(Some(copy)) => {
+                s.found += 1;
                 self.ctx.report(Report::Copy { copy, permit }).await;
                 None
             }
@@ -811,7 +881,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if let Some(early) = c.live.early.take() {
                     self.ctx.end(early, status, at).await;
                 }
-                self.end_live(live, c.live.filter, status, at, false).await;
+                let cause = Cause::Closed(closed_prefix(message));
+                self.end_live(live, c.live.filter, status, at, cause).await;
                 if status != Status::Refused {
                     // `refused_auth` (no AUTH before v0.5) and every other `CLOSED` end the socket.
                     self.close_socket(c).await;
@@ -855,33 +926,41 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.ctx.end(s, status_of(sub == GAP), at).await;
         }
         if let Some(s) = live {
-            self.end_live(Some(s), c.live.filter, status_of(live_violates), at, false)
+            let status = status_of(live_violates);
+            self.end_live(Some(s), c.live.filter, status, at, Cause::Violation)
                 .await;
         }
         self.close_socket(c).await;
         After::Violation
     }
 
-    /// The socket ends: every session on it ends `interrupted` at `at`; with `message_limit`, each holds the gap, and
-    /// the live request gets a row even when its session had not started.
-    async fn close(&mut self, c: &mut Conn, at: i64, message_limit: bool) -> After {
+    /// The socket ends by `cause`: every session on it ends `interrupted` at `at`; at a message limit, each holds the
+    /// gap, and the live request gets a row even when its session had not started.
+    async fn close(&mut self, c: &mut Conn, at: i64, cause: Cause) -> After {
+        let message_limit = cause == Cause::MessageLimit;
         for mut s in [c.live.early.take(), c.gap.take()].into_iter().flatten() {
             s.message_limit = message_limit;
             self.ctx.end(s, Status::Interrupted, at).await;
         }
         let live = c.live.session.take();
         if live.is_some() || message_limit {
-            self.end_live(live, c.live.filter, Status::Interrupted, at, message_limit)
+            self.end_live(live, c.live.filter, Status::Interrupted, at, cause)
                 .await;
         }
         self.close_socket(c).await;
         After::Failure
     }
 
-    /// Two missed pongs, or a send that failed: the relay was last there at its last frame.
+    /// Two missed pongs, or a send that failed (which marks the socket broken): the relay was last there at its last
+    /// frame.
     async fn lost(&mut self, c: &mut Conn) -> After {
         let at = c.last_frame_ms;
-        self.close(c, at, false).await
+        let cause = if c.broken {
+            Cause::SendFailed
+        } else {
+            Cause::MissedPongs
+        };
+        self.close(c, at, cause).await
     }
 
     /// `stop`: every session on the socket ends now, the last instant read, then a short goodbye to the relay. The
@@ -896,6 +975,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 Some(Stop::Clean) => Status::Ok,
                 Some(Stop::Removed) | None => Status::Interrupted,
             };
+            if status == Status::Interrupted {
+                self.log_interrupted(live.id, Cause::Stop);
+            }
             self.ctx.end(live, status, at).await;
         }
         let goodbye = async {
@@ -906,14 +988,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         After::Stopped
     }
 
-    /// The live session ends; a live request that ended before its session started gets a row that covers nothing.
+    /// The live session ends by `cause`; a live request that ended before its session started gets a row that covers
+    /// nothing.
     async fn end_live(
         &mut self,
         live: Option<Running>,
         filter: Filter,
         status: Status,
         at: i64,
-        message_limit: bool,
+        cause: Cause,
     ) {
         let mut s = match live {
             Some(s) => {
@@ -927,11 +1010,25 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.open(Method::Live, filter, None, at, window).await
             }
         };
-        s.message_limit |= message_limit;
+        s.message_limit |= cause == Cause::MessageLimit;
         if status != Status::Violation {
             self.violations = 0;
         }
+        if status == Status::Interrupted {
+            self.log_interrupted(s.id, cause);
+        }
         self.ctx.end(s, status, at).await;
+    }
+
+    /// The one line of a live session that ends `interrupted`. The relay is its id: its URL is relay bytes, which
+    /// never enter a log (docs/spec/code.md#logs).
+    fn log_interrupted(&self, session: SessionId, cause: Cause) {
+        tracing::warn!(
+            relay = self.ctx.relay.0,
+            session = session.0,
+            cause = %cause,
+            "live session interrupted"
+        );
     }
 
     /// The socket closes; its place in the per-address table returns when it drops. A broken socket gets no close
@@ -982,6 +1079,7 @@ impl<R> Ctx<R> {
             filter,
             start,
             message_limit: false,
+            saturated: Vec::new(),
             started_ms: at,
             window,
             found: 0,
@@ -1076,6 +1174,18 @@ fn closed_status(message: &str) -> Status {
     } else {
         Status::Interrupted
     }
+}
+
+/// The NIP-01 prefix of a `CLOSED` text when it is one of `CLOSED_PREFIXES`, else `other`.
+fn closed_prefix(message: &str) -> &'static str {
+    CLOSED_PREFIXES
+        .into_iter()
+        .find(|p| {
+            message
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+        .unwrap_or("other")
 }
 
 fn method_name(m: Method) -> &'static str {

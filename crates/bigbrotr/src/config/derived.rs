@@ -290,18 +290,23 @@ pub(crate) fn room_for(share: u64, events_per_day: u64) -> u64 {
 
 /// The memory whose collect share holds `sockets` and the fixed parts at `events_per_day`: the share is 28% of what
 /// the helper roles leave (docs/spec/config.md#shares, "computed need").
+/// Above `u64::MAX` it saturates: no `memory` holds it.
 pub(crate) fn need(sockets: u64, events_per_day: u64) -> u64 {
-    sockets
-        .saturating_mul(SOCKET)
-        .saturating_add(fixed_parts(map(events_per_day)))
-        .saturating_mul(100)
-        .div_ceil(SHARES[1])
-        .saturating_add(CENSUS + MAINTAIN)
+    u64::try_from(need_wide(sockets, events_per_day)).unwrap_or(u64::MAX)
 }
 
-/// `need` in whole GB, rounded up: the `memory` that a fix names.
-pub(crate) fn memory_for(sockets: u64, events_per_day: u64) -> u64 {
-    need(sockets, events_per_day).div_ceil(GB)
+/// `need` in u128: `sockets × R × 100` passes `u64::MAX` at about 3.1e11 sockets (review of #1076).
+fn need_wide(sockets: u64, events_per_day: u64) -> u128 {
+    let share =
+        u128::from(sockets) * u128::from(SOCKET) + u128::from(fixed_parts(map(events_per_day)));
+    (share * 100).div_ceil(u128::from(SHARES[1])) + u128::from(CENSUS + MAINTAIN)
+}
+
+/// `need` in whole GB, rounded up: the `memory` that a fix names; `None` when that many GB is above `u64::MAX` bytes,
+/// so no `memory` value holds it.
+pub(crate) fn memory_for(sockets: u64, events_per_day: u64) -> Option<u64> {
+    let gb = u64::try_from(need_wide(sockets, events_per_day).div_ceil(u128::from(GB))).ok()?;
+    gb.checked_mul(GB).map(|_| gb)
 }
 
 /// The sockets of the computed need: every relay live and the full history pool (docs/spec/config.md#shares).

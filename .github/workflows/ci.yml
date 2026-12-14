@@ -3,7 +3,9 @@
 # a clean runner, a cold build, the release artefact, the image and the advisories.
 # - Push to dev: every job, no job or path selection. Never on a pull request: a merge needs
 #   the commit status "gate/full", which tools/gate writes on the development host.
-# - One run per branch in progress, one waiting; a newer push replaces the waiting one: the batch.
+# - Each push run starts at once, beside the runs before it: no concurrency group. The v0.1 criterion (under
+#   600 s, tests/acceptance/v0.1-ci.sh) counts from the start of the run, so a run that waits for another fails it;
+#   a queue measured 717 s and 824 s for runs of about 400 s.
 # - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
 #   the fuzz targets, one job per target. By hand, on one branch: gh workflow run ci.yml --ref BRANCH
 # tools/promote moves main to a commit whose push run is green; the artefact of that run is
@@ -14,7 +16,8 @@
 # A job's timeout-minutes: about 1.5 times its slowest run seen. A step that needs the network is
 # retried once. A flaky test goes into quarantine with an issue, never into a retry loop.
 # Action tags: checkout and upload-artifact from the playbook template (checked there on
-# 2026-12-05); rust-cache v2 and install-action v2 (checked on GitHub on 2026-12-09).
+# 2026-12-05); rust-cache v2 and install-action v2 (checked on GitHub on 2026-12-09); cache v6 (checked on GitHub
+# on 2026-12-14).
 name: ci
 
 on:
@@ -23,10 +26,6 @@ on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: false
 
 permissions:
   actions: read          # job changed reads the push runs
@@ -70,30 +69,64 @@ jobs:
           git config --global user.name ci && git config --global user.email ci@example.com
           tools/gate full --no-status
 
+  # One release build: the image. Its static musl binary is the artefact, so the artefact and the image are the
+  # same bytes. No cache: what this job builds is what a release builds.
   release-build:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 7                        # slowest of the first ten push runs after #511: 278 s
+    env:
+      IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
-      - name: Build the real artefact, with no cache
+      - name: Build the release image, with no cache; its binary is the artefact
         run: |
-          cargo build --release --locked -p bigbrotr
-          ./target/release/bigbrotr --version
+          docker build --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE" .
+          id=$(docker create "$IMAGE")
+          docker cp "$id":/usr/local/bin/bigbrotr bigbrotr && docker rm "$id"
+          ./bigbrotr --version
       - uses: actions/upload-artifact@v7
         with:
           name: bigbrotr-linux-amd64
-          path: target/release/bigbrotr
-      - name: Build the image and push dev-SHA (once a Dockerfile exists; never latest)
+          path: bigbrotr
+      # docs/spec/collect.md#dial-guard: the release guard refuses a host name that resolves to loopback with
+      # blocked-address, at dial time, and writes no session; URL rule R10 refuses a literal loopback URL before.
+      # A build with the feature test-dial dials loopback and fails this step. The full gate builds no release
+      # binary, so this is the only place for the check.
+      - name: The release image refuses a relay that resolves to loopback, and a literal loopback URL
+        env:
+          DB: bigbrotr
+        run: |
+          docker compose up -d --wait clickhouse postgres
+          tmp=$(mktemp -d) && chmod 755 "$tmp"
+          sed 's#wss://loopback.bigbrotr.test#wss://127.0.0.1#' config/ci-loopback.toml > "$tmp/literal.toml"
+          chmod 644 "$tmp/literal.toml"
+          # The engines of compose.yaml on the host network; collect as the writer user that migrate creates.
+          run=(docker run --rm --network host --add-host loopback.bigbrotr.test:127.0.0.1
+            -v "$PWD/config:/etc/bigbrotr:ro" -v "$tmp:/ci:ro" -e BIGBROTR_SEEDS=/etc/bigbrotr/tracer-seeds.txt
+            -e BIGBROTR_POSTGRES_URL="postgres://bigbrotr:bigbrotr@127.0.0.1:15432/$DB")
+          "${run[@]}" -e BIGBROTR_CLICKHOUSE_URL="http://bigbrotr:bigbrotr@127.0.0.1:18123/$DB" "$IMAGE" migrate
+          run+=(-e BIGBROTR_CLICKHOUSE_URL="http://collect:bigbrotr@127.0.0.1:18123/$DB" "$IMAGE")
+          # timeout stops the docker client with SIGTERM, which it passes to collect: the clean stop.
+          rc=0; timeout 30 "${run[@]}" -v -c /etc/bigbrotr/ci-loopback.toml collect 2> "$tmp/collect.log" || rc=$?
+          cat "$tmp/collect.log"
+          [ "$rc" = 124 ] || { echo "collect ended with $rc before the 30 s"; exit 1; }
+          jq -e -s 'any(.[]; .msg == "dial failed" and .reason == "blocked-address")' "$tmp/collect.log" > /dev/null \
+            || { echo "no blocked-address for wss://loopback.bigbrotr.test"; exit 1; }
+          n=$(docker compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr -q "SELECT count() FROM $DB.sessions")
+          [ "$n" = 0 ] || { echo "$n session rows: a dial reached loopback"; exit 1; }
+          rc=0; "${run[@]}" -c /ci/literal.toml collect 2> "$tmp/literal.log" || rc=$?
+          cat "$tmp/literal.log"
+          [ "$rc" = 2 ] && grep -qF '"wss://127.0.0.1": the URL rules refuse it: loopback address' "$tmp/literal.log" \
+            || { echo "wss://127.0.0.1 was not refused by the URL rules (exit $rc)"; exit 1; }
+      - name: Push the image dev-SHA (never latest)
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ -f Dockerfile ] || { echo "no Dockerfile yet"; exit 0; }
-          tag=ghcr.io/bigbrotr/bigbrotr:dev-$(git rev-parse --short=12 HEAD)
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker build -t "$tag" . && docker push "$tag"
+          docker push "$IMAGE"
 
   long:
     needs: changed
@@ -138,11 +171,24 @@ jobs:
     name: fuzz ${{ matrix.crate }}/${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
+      # The corpus that earlier runs grew, on top of the committed seeds (docs/spec/code.md#fuzz). A cache entry
+      # cannot be overwritten, so each run saves under its own key and the next restores the newest by prefix.
+      - uses: actions/cache/restore@v6
+        with:
+          path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ matrix.crate }}-${{ matrix.target }}-
       - name: One parser fuzz target, 25 minutes
         run: |
           rustup toolchain install nightly --profile minimal
           cargo install --locked cargo-fuzz
           cd crates/${{ matrix.crate }} && cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=1500
+      # Also after a crash: the corpus that led to it is worth keeping.
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}
 
   report:
     if: failure() && github.ref == 'refs/heads/dev'
