@@ -31,8 +31,9 @@
 # and as LIMIT while nothing is measured. Engines run in containers with their own limits (compose.yaml). At most
 # gate_slots of tools/profile full gates run at once: host_slots of tools/project.json, lowered so that the gates,
 # the worker builds, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
-# builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. RUST_TEST_THREADS
-# is 8 unless set: one test process does not take every core of the shared engines.
+# builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. A full gate
+# sets RUST_TEST_THREADS=8 (one test process does not take every core of the shared engines) and unsets the
+# CARGO_BUILD_JOBS of the agents' environment (2): the gate owns its cores.
 # Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
 # keeps .git/gate-red-<UTC time>-<commit>.log, the last 20.
 set -eu
@@ -161,6 +162,7 @@ full() {
   sh tools/gate self-test > /dev/null
   python3 .claude/hooks/protect-tests.py --self-test > /dev/null
   PYTHONDONTWRITEBYTECODE=1 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null  # the oracle's id and signature vectors
+  sh gates/wait-healthy self-test > /dev/null  # a harness waits through the pause of a gate (#1307)
 }
 
 usage() { sed -n '2,9p' "$0"; exit 2; }
@@ -211,6 +213,7 @@ case "$mode" in
     fi
     unset RUSTC_WRAPPER
     export RUST_TEST_THREADS=8   # the gate owns its cores: not the 4 of the agents' environment
+    unset CARGO_BUILD_JOBS        # nor their 2 build jobs
     full ;;
   __hold)                      # internal, self-test: take a slot of the repository $1 and hold it
     target_slot "$1" || exit 1

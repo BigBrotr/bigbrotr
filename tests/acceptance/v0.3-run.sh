@@ -54,7 +54,7 @@
 #   one-minute window between two one-minute samples (both ends are its samples). A sample says work is left when
 #   status/1 `relays.history_done` is below `relays.history` or `governor.wanted` is above 0 (the words of
 #   flow.md#status); a sample without these values is a missed sample and fails. A window where both samples say work
-#   is left: the history and audit bytes of collect in it (counter bb_net_bytes_received_total, every method but
+#   is left: the history and audit bytes of collect in it (counter bb_net_received_bytes_total, every method but
 #   live; `bandwidth` limits both) are >= 0.9 x `[resources] bandwidth` of STAGING/bigbrotr.toml
 #   (docs/spec/config.md#resources: KB/s, KiB/s, MB/s, MiB/s, GB/s, GiB/s, TB/s; 5MB/s when the key is absent; a
 #   value the script cannot read, or "0" (no limit, so no number to judge), fails with one line), or
@@ -126,7 +126,7 @@ metric() {
 }
 # conns: bb_net_connections_opened_total of collect and census, summed; nothing and exit 1 when a scrape fails.
 conns() { a=$(metric collect 9464 bb_net_connections_opened_total) && b=$(metric census 9465 bb_net_connections_opened_total) && echo $((a + b)); }
-history_bytes() { metric collect 9464 bb_net_bytes_received_total 'method="live'; }
+history_bytes() { metric collect 9464 bb_net_received_bytes_total 'method="live'; }
 # collect_rx: the rx bytes of every interface but lo in the network namespace of collect (/proc/<pid>/net/dev, read
 # from the host); `x` and exit 1 when it cannot be read.
 collect_rx() {
