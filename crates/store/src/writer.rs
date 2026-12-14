@@ -2,7 +2,8 @@
 //! holds the rows of about 2 s; `Writer::commit` writes it through both engines in the fixed order of
 //! docs/spec/flow.md#epoch, and acknowledges it only after the PostgreSQL transaction (docs/spec/data.md#write-chain).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::session::Status;
@@ -11,7 +12,8 @@ use bigbrotr_core::{Access, EventId, Level, Method, RelayId, SessionId};
 use serde::{Serialize, Serializer};
 use tracing::Instrument;
 
-use crate::dedupe::Seen;
+use crate::dedupe::{KnownId, Seen};
+use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
 use crate::{Error, ch_error, pg, pg_error};
 
 /// An epoch is sealed at 128 MB of `events` rows (docs/spec/flow.md#epoch).
@@ -31,15 +33,31 @@ pub struct Epoch {
     /// epoch was sealed (docs/spec/collect.md, terms).
     w_ms: i64,
     ins: u16,
-    /// One body row per id: the first copy of the epoch brings it.
-    bodies: Vec<EventRow>,
-    body_ids: HashSet<[u8; 32]>,
+    /// One body row per id, at the richest level that a copy of the epoch brought.
+    bodies: Vec<Body>,
+    /// The index in `bodies` of each id.
+    body_at: HashMap<[u8; 32], usize>,
     body_bytes: usize,
     /// One row per sighting key of this installation; a later copy of the same key keeps the earliest time.
     sightings: HashMap<([u8; 32], u32, i8), SightingRow>,
     sessions: Vec<SessionRecord>,
-    /// The last move of each cursor in this epoch.
-    cursors: BTreeMap<(RelayId, Stream), i64>,
+    /// The moves of each cursor in this epoch, merged.
+    cursors: BTreeMap<(RelayId, Stream), Move>,
+}
+
+/// A body row, and the stored `ins` of its id when the body store already holds it.
+#[derive(Clone, Debug)]
+struct Body {
+    row: EventRow,
+    stored: Option<u16>,
+}
+
+/// The merged moves of one cursor: the last `pos`, the last `pinned` change, every `wanted` id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Move {
+    pub(crate) pos: Option<i64>,
+    pub(crate) pinned: Pinned,
+    pub(crate) wanted: BTreeSet<EventId>,
 }
 
 impl Epoch {
@@ -50,7 +68,7 @@ impl Epoch {
             w_ms: 0,
             ins: 0,
             bodies: Vec::new(),
-            body_ids: HashSet::new(),
+            body_at: HashMap::new(),
             body_bytes: 0,
             sightings: HashMap::new(),
             sessions: Vec::new(),
@@ -62,59 +80,122 @@ impl Epoch {
         self.number
     }
 
-    /// An admitted copy: its body when the dedupe map does not know the id and the epoch has no body of it yet,
-    /// and its sighting.
+    /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and its
+    /// sighting. A known id writes only its sighting (docs/spec/data.md#events).
     pub fn push(&mut self, a: Admitted, seen: Seen) {
+        self.push_copy(&a, !matches!(seen, Seen::Known { .. }), None);
+    }
+
+    /// A body of an id that the body store already holds, at the level of its kind, and its sighting: a richer row
+    /// (`refetch`, an import of full events). `ins` is the insert day of the stored id, as the fallback read on the
+    /// `events` key gives it (`dedupe::fallback::Found`), so the row keeps the first insert day of the id: the version
+    /// rule then keeps the richer row with that day (docs/spec/data.md#events, "`ins` of a stored id").
+    pub fn push_stored(&mut self, a: Admitted, ins: u16) {
+        self.push_copy(&a, true, Some(ins));
+    }
+
+    fn push_copy(&mut self, a: &Admitted, body: bool, stored: Option<u16>) {
         let Some(level) = level_value(a.level()) else {
             return;
         };
-        let e = a.event();
-        if !matches!(seen, Seen::Known { .. }) && self.body_ids.insert(e.id.0) {
-            let (sig, tags, content) = match a.level() {
-                Level::Full => (e.sig, e.tags.clone(), e.content.clone()),
-                Level::Lean => (e.sig, e.tags.clone(), String::new()),
-                Level::Meta | Level::Skip => ([0; 64], Vec::new(), String::new()),
-            };
-            let tag_bytes: usize = tags.iter().flatten().map(String::len).sum();
-            self.body_bytes += 200 + content.len() + tag_bytes;
-            self.bodies.push(EventRow {
-                kind: e.kind.0,
-                pubkey: e.pubkey.0,
-                created_at: e.created_at,
-                id: e.id.0,
-                sig,
-                tags,
-                content,
-                content_len: u32::try_from(e.content.len()).unwrap_or(u32::MAX),
-                level,
-                ins: self.ins,
-            });
+        if body {
+            self.body(a, level, stored);
         }
-        let method = sighting_method(a.method());
-        let row = SightingRow {
+        let e = a.event();
+        self.sighting(SightingRow {
             created_at: e.created_at,
             id: e.id.0,
             relay: a.relay().0,
-            method,
+            method: sighting_method(a.method()),
             src: 0,
             first_seen: a.recv_ms(),
             ins: self.ins,
             kind: e.kind.0,
+        });
+    }
+
+    /// The body row of `a`, stripped to `level`. A second body of the same id in this epoch keeps one row: the
+    /// richer level, with the earliest stored `ins` of the two.
+    fn body(&mut self, a: &Admitted, level: i8, stored: Option<u16>) {
+        let e = a.event();
+        let (sig, tags, content) = match a.level() {
+            Level::Full => (e.sig, e.tags.clone(), e.content.clone()),
+            Level::Lean => (e.sig, e.tags.clone(), String::new()),
+            Level::Meta | Level::Skip => ([0; 64], Vec::new(), String::new()),
         };
+        let row = EventRow {
+            kind: e.kind.0,
+            pubkey: e.pubkey.0,
+            created_at: e.created_at,
+            id: e.id.0,
+            sig,
+            tags,
+            content,
+            content_len: u32::try_from(e.content.len()).unwrap_or(u32::MAX),
+            level,
+            ins: stored.unwrap_or(self.ins),
+        };
+        let Some(&at) = self.body_at.get(&e.id.0) else {
+            self.body_bytes += row_bytes(&row);
+            self.body_at.insert(e.id.0, self.bodies.len());
+            self.bodies.push(Body { row, stored });
+            return;
+        };
+        let b = &mut self.bodies[at];
+        if row.level > b.row.level {
+            self.body_bytes = self.body_bytes - row_bytes(&b.row) + row_bytes(&row);
+            b.row = row;
+        }
+        b.stored = match (b.stored, stored) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
+        };
+        b.row.ins = b.stored.unwrap_or(self.ins);
+    }
+
+    fn sighting(&mut self, row: SightingRow) {
         self.sightings
-            .entry((e.id.0, a.relay().0, method))
+            .entry((row.id, row.relay, row.method))
             .and_modify(|s| s.first_seen = s.first_seen.min(row.first_seen))
             .or_insert(row);
     }
 
-    /// The open row or the final row of a session.
+    /// A `neg` sighting: `relay` announced `id` in a NIP-77 set at `recv_ms`, with the access of its session
+    /// (`neg_auth` after AUTH). No body: only the dedupe map builds a `KnownId`, for an id whose body is stored or
+    /// in an open epoch, so the sighting never comes before its body (docs/spec/code.md#interfaces).
+    pub fn push_announced(&mut self, id: KnownId, relay: RelayId, access: Access, recv_ms: i64) {
+        self.sighting(SightingRow {
+            created_at: id.created_at(),
+            id: id.id().0,
+            relay: relay.0,
+            method: match access {
+                Access::Anon => NEG,
+                Access::Auth => NEG_AUTH,
+            },
+            src: 0,
+            first_seen: recv_ms,
+            ins: self.ins,
+            kind: id.kind().0,
+        });
+    }
+
+    /// The open row or the final row of a session. A final row that covers nothing gets `t_from = t_to`
+    /// (docs/spec/data.md#sessions).
     pub fn push_session(&mut self, s: SessionRow) {
         self.sessions.push(SessionRecord::from(s));
     }
 
-    /// A cursor position; a later move of the same cursor in this epoch replaces it.
+    /// A cursor move. Moves of one cursor in this epoch merge: the later `pos` and the later `pinned` change win,
+    /// a `Pinned::Keep` changes nothing, and the `wanted` ids add up.
     pub fn push_cursor(&mut self, c: CursorMove) {
-        self.cursors.insert((c.relay, c.stream), c.pos);
+        let m = self.cursors.entry((c.relay, c.stream)).or_default();
+        if c.pos.is_some() {
+            m.pos = c.pos;
+        }
+        if c.pinned != Pinned::Keep {
+            m.pinned = c.pinned;
+        }
+        m.wanted.extend(c.wanted);
     }
 
     /// The epoch must be sealed: 128 MB of `events` rows, or 1,000,000 rows in one buffer.
@@ -126,12 +207,13 @@ impl Epoch {
     }
 
     /// Sets the `ins` of every row, the UTC day of the seal time `at_ms` whenever the commit runs, and W. W is not the
-    /// seal time: a row received before the seal can still be on its way to the epoch.
+    /// seal time: a row received before the seal can still be on its way to the epoch. A body of a stored id keeps
+    /// the stored `ins`.
     pub(crate) fn seal(&mut self, at_ms: i64, w_ms: i64) {
         self.w_ms = w_ms;
         self.ins = day(at_ms);
         for b in &mut self.bodies {
-            b.ins = self.ins;
+            b.row.ins = b.stored.unwrap_or(self.ins);
         }
         for s in self.sightings.values_mut() {
             s.ins = self.ins;
@@ -156,8 +238,8 @@ impl Epoch {
             .collect()
     }
 
-    pub(crate) fn cursors(&self) -> impl Iterator<Item = (RelayId, Stream, i64)> + '_ {
-        self.cursors.iter().map(|(&(r, s), &pos)| (r, s, pos))
+    pub(crate) fn cursors(&self) -> impl Iterator<Item = (RelayId, Stream, &Move)> + '_ {
+        self.cursors.iter().map(|(&(r, s), m)| (r, s, m))
     }
 }
 
@@ -213,13 +295,29 @@ impl Stream {
     }
 }
 
-/// A cursor position that moves in the transaction of the epoch: `created_at` reached (history) or receive time
-/// (live).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A move of one cursor in the transaction of the epoch (docs/spec/flow.md#epoch, step 5): its position (`created_at`
+/// reached for history, receive time for live), its `pinned` time, and the `wanted` rows of its relay whose bodies
+/// arrived. A field that does not move keeps the stored value.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CursorMove {
     pub relay: RelayId,
     pub stream: Stream,
-    pub pos: i64,
+    /// The new position; `None` keeps it.
+    pub pos: Option<i64>,
+    pub pinned: Pinned,
+    /// The ids of the `wanted` rows `(id, relay)` to delete.
+    pub wanted: Vec<EventId>,
+}
+
+/// A change of `pinned`, the receive time of the oldest unacknowledged row of a cold partition of the relay
+/// (docs/spec/data.md#postgresql).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pinned {
+    #[default]
+    Keep,
+    Set(i64),
+    /// The cold rows are written: `pinned` becomes NULL.
+    Clear,
 }
 
 /// An acknowledged epoch: every row of it is on disk and its `batch` row and cursors are committed.
@@ -242,12 +340,19 @@ pub struct Writer {
     copied: HashSet<u32>,
     /// The epoch whose ClickHouse steps are acknowledged and whose transaction is not: its retry runs only the
     /// transaction. An epoch number names one epoch.
-    written: Option<u64>,
+    written: Option<Written>,
     /// The epoch and the PostgreSQL transaction id of the last epoch transaction this writer sent. A retry asks
     /// PostgreSQL whether that transaction committed, so a lost answer is never taken for the `batch` row of another
     /// writer with the same epoch number.
     sent: Option<(u64, String)>,
     next_epoch: u64,
+    metrics: StoreMetrics,
+}
+
+/// The ClickHouse steps of an epoch are done: the rows each table took.
+struct Written {
+    epoch: u64,
+    rows: [(&'static str, u64); 6],
 }
 
 impl Writer {
@@ -270,6 +375,7 @@ impl Writer {
             written: None,
             sent: None,
             next_epoch: 1,
+            metrics: StoreMetrics::default(),
         };
         let last: i64 = connection(&mut w.pg, &w.pg_config)
             .await?
@@ -279,6 +385,13 @@ impl Writer {
             .get(0);
         w.next_epoch = u64::try_from(last).unwrap_or(0) + 1;
         Ok(w)
+    }
+
+    /// The writer with the handles of `bb_store_chain_seconds{step}` and `bb_store_epoch_rows_total{table}` of a
+    /// registry (`metrics::register`); without it they count on handles that no registry reads.
+    pub fn with_metrics(mut self, metrics: StoreMetrics) -> Writer {
+        self.metrics = metrics;
+        self
     }
 
     /// The number of the next epoch: one above the last `batch` row when the writer opened.
@@ -296,20 +409,29 @@ impl Writer {
 
     async fn commit_steps(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let start = Instant::now();
-        if self.written != Some(epoch.number) {
+        let m = self.metrics.clone();
+        if self.written.as_ref().map(|w| w.epoch) != Some(epoch.number) {
             self.written = None;
-            self.copy_relays(epoch).await?;
-            self.insert_events(epoch).await?;
+            let relays = timed(&m, "relays", self.copy_relays(epoch)).await?;
+            let events = timed(&m, "events", self.insert_events(epoch)).await?;
             let (sightings, id_index, tags) = tokio::join!(
-                self.insert_sightings(epoch),
-                self.insert_id_index(epoch),
-                self.insert_tags(epoch)
+                timed(&m, "sightings", self.insert_sightings(epoch)),
+                timed(&m, "id_index", self.insert_id_index(epoch)),
+                timed(&m, "tags", self.insert_tags(epoch))
             );
-            sightings?;
-            id_index?;
-            tags?;
-            self.insert_sessions(epoch).await?;
-            self.written = Some(epoch.number);
+            let (sightings, id_index, tags) = (sightings?, id_index?, tags?);
+            let sessions = timed(&m, "sessions", self.insert_sessions(epoch)).await?;
+            self.written = Some(Written {
+                epoch: epoch.number,
+                rows: [
+                    ("relays", relays),
+                    ("events", events),
+                    ("sightings", sightings),
+                    ("id_index", id_index),
+                    ("tags", tags),
+                    ("sessions", sessions),
+                ],
+            });
         }
         let chain_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
         let ack = Ack {
@@ -319,9 +441,13 @@ impl Writer {
             chain_ms,
         };
         let client = connection(&mut self.pg, &self.pg_config).await?;
-        let done = tokio::time::timeout(
-            PG_TIMEOUT,
-            pg::commit_epoch(client, &ack, epoch, &mut self.sent),
+        let done = timed(
+            &m,
+            "postgres",
+            tokio::time::timeout(
+                PG_TIMEOUT,
+                pg::commit_epoch(client, &ack, epoch, &mut self.sent),
+            ),
         )
         .await;
         match done {
@@ -330,7 +456,7 @@ impl Writer {
                 // A failed transaction or a lost backend: the retry opens a new connection, and the close of this
                 // one ends a transaction that is still open.
                 self.pg = None;
-                return Err(pg_error("epoch transaction")(e));
+                return Err(e);
             }
             Err(_) => {
                 self.pg = None;
@@ -339,7 +465,16 @@ impl Writer {
                 });
             }
         }
-        self.written = None;
+        // Counted once per acknowledged epoch: a retry of the transaction alone wrote no ClickHouse row again.
+        if let Some(w) = self.written.take() {
+            for (table, n) in w.rows {
+                m.epoch_rows_total
+                    .get_or_create(&TableLabel {
+                        table: table.to_owned(),
+                    })
+                    .inc_by(n);
+            }
+        }
         // After the transaction: a line names only an epoch with its `batch` row (docs/spec/code.md#logs).
         tracing::debug!(
             rows = ack.rows,
@@ -383,11 +518,12 @@ impl Writer {
         Ok(open)
     }
 
-    /// Step 1: the copy of each relay that the epoch cites and that has none yet, from the registry.
-    async fn copy_relays(&mut self, epoch: &Epoch) -> Result<(), Error> {
+    /// Step 1: the copy of each relay that the epoch cites and that has none yet, from the registry. Each step
+    /// returns the rows it inserted.
+    async fn copy_relays(&mut self, epoch: &Epoch) -> Result<u64, Error> {
         let mut missing: Vec<u32> = epoch.relays().difference(&self.copied).copied().collect();
         if missing.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         missing.sort_unstable();
         let ids: Vec<i32> = missing
@@ -430,14 +566,17 @@ impl Writer {
         }
         insert.end().await.map_err(ch_error("insert relays"))?;
         self.copied.extend(missing);
-        Ok(())
+        Ok(count(copies.len()))
     }
 
     /// Step 2: the bodies, one INSERT per month partition, so each insert makes one part.
-    async fn insert_events(&self, epoch: &Epoch) -> Result<(), Error> {
+    async fn insert_events(&self, epoch: &Epoch) -> Result<u64, Error> {
         let mut months: BTreeMap<u32, Vec<&EventRow>> = BTreeMap::new();
         for b in &epoch.bodies {
-            months.entry(partition(b.created_at)).or_default().push(b);
+            months
+                .entry(partition(b.row.created_at))
+                .or_default()
+                .push(&b.row);
         }
         for (month, rows) in months {
             let at = format!("insert events of partition {month}");
@@ -451,18 +590,19 @@ impl Writer {
             }
             insert.end().await.map_err(ch_error(at))?;
         }
-        Ok(())
+        Ok(count(epoch.bodies.len()))
     }
 
-    async fn insert_sightings(&self, epoch: &Epoch) -> Result<(), Error> {
+    async fn insert_sightings(&self, epoch: &Epoch) -> Result<u64, Error> {
         insert_all(&self.ch, "sightings", epoch.sightings.values()).await
     }
 
     /// The locator of each body row (docs/spec/data.md#locators): every level.
-    async fn insert_id_index(&self, epoch: &Epoch) -> Result<(), Error> {
+    async fn insert_id_index(&self, epoch: &Epoch) -> Result<u64, Error> {
         let rows: Vec<IdIndexRow> = epoch
             .bodies
             .iter()
+            .map(|b| &b.row)
             .map(|b| IdIndexRow {
                 id8: prefix(&b.id),
                 created_at: b.created_at,
@@ -474,10 +614,11 @@ impl Writer {
     }
 
     /// The single-letter tags with a value of each body row; a `meta` row has no tags.
-    async fn insert_tags(&self, epoch: &Epoch) -> Result<(), Error> {
+    async fn insert_tags(&self, epoch: &Epoch) -> Result<u64, Error> {
         let rows: Vec<TagRow> = epoch
             .bodies
             .iter()
+            .map(|b| &b.row)
             .flat_map(|b| {
                 b.tags.iter().filter_map(move |t| match t.as_slice() {
                     [name, value, ..] if is_single_letter(name) => Some(TagRow {
@@ -496,7 +637,7 @@ impl Writer {
         insert_all(&self.ch, "tags", rows.iter()).await
     }
 
-    async fn insert_sessions(&self, epoch: &Epoch) -> Result<(), Error> {
+    async fn insert_sessions(&self, epoch: &Epoch) -> Result<u64, Error> {
         insert_all(&self.ch, "sessions", epoch.sessions.iter()).await
     }
 }
@@ -525,22 +666,41 @@ async fn connection<'a>(
     Ok(slot.insert(client))
 }
 
-/// One INSERT of all `rows` into `table`; none when there is no row.
+/// One INSERT of all `rows` into `table`; none when there is no row. Returns the rows inserted.
 async fn insert_all<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
     ch: &clickhouse::Client,
     table: &str,
     rows: impl Iterator<Item = &'a T>,
-) -> Result<(), Error> {
+) -> Result<u64, Error> {
     let mut rows = rows.peekable();
     if rows.peek().is_none() {
-        return Ok(());
+        return Ok(0);
     }
     let at = format!("insert {table}");
     let mut insert = ch.insert::<T>(table).await.map_err(ch_error(at.clone()))?;
+    let mut n = 0;
     for r in rows {
         insert.write(r).await.map_err(ch_error(at.clone()))?;
+        n += 1;
     }
-    insert.end().await.map_err(ch_error(at))
+    insert.end().await.map_err(ch_error(at))?;
+    Ok(n)
+}
+
+fn count(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Runs one step of the chain and observes its time in `bb_store_chain_seconds{step}`, also when it fails.
+async fn timed<F: Future>(m: &StoreMetrics, step: &str, f: F) -> F::Output {
+    let start = Instant::now();
+    let out = f.await;
+    m.chain_seconds
+        .get_or_create(&StepLabel {
+            step: step.to_owned(),
+        })
+        .observe(start.elapsed().as_secs_f64());
+    out
 }
 
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
@@ -595,6 +755,11 @@ struct SessionRecord {
 
 impl From<SessionRow> for SessionRecord {
     fn from(s: SessionRow) -> SessionRecord {
+        // The written window is what the session covers: nothing for a refusal, a violation, an inconsistency, and
+        // for a `neg` session that is not complete with `missing` 0, which is all or nothing.
+        let nothing = s.status != Status::Open
+            && (s.status.covers_nothing()
+                || (s.method == SessionMethod::Neg && (s.status != Status::Ok || s.missing > 0)));
         SessionRecord {
             id: s.id.0,
             relay: s.relay.0,
@@ -608,7 +773,7 @@ impl From<SessionRow> for SessionRecord {
                 SessionMethod::Neg => 3,
             },
             filter: s.filter,
-            t_from: s.t_from,
+            t_from: if nothing { s.t_to } else { s.t_from },
             t_to: s.t_to,
             started: s.started_ms,
             ended: s.ended_ms,
@@ -689,14 +854,23 @@ fn level_value(level: Level) -> Option<i8> {
     }
 }
 
-/// The `method` of a sighting. Access `auth` (the `*_auth` values) comes with AUTH (v0.5).
+/// The `method` of a sighting. Access `auth` of a copy (`live_auth`, `req_auth`) comes with AUTH (v0.5).
 fn sighting_method(m: Method) -> i8 {
     match m {
         Method::Live => 1,
         Method::Req => 2,
-        Method::Neg => 3,
+        Method::Neg => NEG,
         Method::Import => 4,
     }
+}
+
+/// The `method` values of an announced id, by the access of its session (docs/spec/data.md#sightings).
+const NEG: i8 = 3;
+const NEG_AUTH: i8 = 7;
+
+/// The bytes of a body row that the epoch bound counts: the fixed columns, the content and the tag values.
+fn row_bytes(r: &EventRow) -> usize {
+    200 + r.content.len() + r.tags.iter().flatten().map(String::len).sum::<usize>()
 }
 
 fn network_value(network: &str) -> i8 {

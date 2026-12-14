@@ -7,10 +7,11 @@ use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::verify::Admitted;
+use bigbrotr_core::{Access, RelayId};
 use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::dedupe::Seen;
+use crate::dedupe::{KnownId, Seen};
 use crate::writer::{Ack, CursorMove, Epoch, SessionRow, Writer};
 
 /// The epoch length; only the governor makes it longer (v0.2).
@@ -23,6 +24,13 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub enum Item {
     Copy(Admitted, Seen),
+    /// A `neg` sighting: the relay announced the id, whose body is stored or in an open epoch (`Epoch::push_announced`).
+    Announced {
+        id: KnownId,
+        relay: RelayId,
+        access: Access,
+        recv_ms: i64,
+    },
     Session(SessionRow),
     Cursor(CursorMove),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
@@ -73,6 +81,7 @@ pub async fn run(
         tokio::select! {
             item = items.recv(), if !closed && !due && !open.full() => match item {
                 Some(Item::Copy(a, seen)) => open.push(a, seen),
+                Some(Item::Announced { id, relay, access, recv_ms }) => open.push_announced(id, relay, access, recv_ms),
                 Some(Item::Session(s)) => open.push_session(s),
                 Some(Item::Cursor(c)) => open.push_cursor(c),
                 Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
