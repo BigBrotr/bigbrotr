@@ -70,9 +70,11 @@ study   = a READY issue whose title starts with "Study:": it is claimed, and the
           worker slot left after the start line. A study held by the stage has the
           line when measured() is true: its timeline (one gh call, read for no other row) has a "Measurement done"
           comment by a trusted login newer than its last label needs-time and its last assignment.
-replan  = (1) of the issues with a place up to the start stage and no wait label: the issue that blocks the most
-          others has the label blocked and no open dependency, or has been startable for over STARTABLE_DAYS and nobody
-          works on it; each other one blocked by the label blocked alone ("#N <- label blocked, no PR"); and an open
+replan  = (1) of the issues with a place up to the stage after the start stage and no wait label: the issue that
+          blocks the most others has the label blocked and no open dependency, or has been startable for over
+          STARTABLE_DAYS and nobody works on it; each other one blocked by the label blocked alone ("#N <- label
+          blocked, no PR"). A line of the next stage needs a worker slot left after the start line and the studies of
+          the next stage, one each (the owner on #1249, 2026-12-14); a later place has none. And an open
           issue whose replacing issues are all closed ("Replaces:" above). None while a PR "Plan restructure" is open. (2) Always: an open
           trusted PR whose body has a "Spec conflict: <anchor>: <reason>" line (AGENTS.md) and no "Spec answer:"
           comment: the planner answers with an erratum or a DECISIONS.md row.
@@ -527,24 +529,29 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
         return out
     out += ["  publish plan/wave  <- %d issue files on dev: %s" % (len(publish), ", ".join(publish))] * bool(publish)
     free = max(0, w - flight - len(go) + sum(r[0] == "RED" for r in go))  # the worker slots left after the starts
-    nearby = [r for r in studies if r[1].get("next") and not r[1].get("measured")][free:]  # (5): a study of the next stage takes one
+    near = [r for r in studies if r[1].get("next") and not r[1].get("measured")]
+    nearby, spare = near[free:], max(0, free - len(near))  # (5): a study of the next stage takes one; spare: left for its replan lines
     out += ["  study   #%d  <- the planner" % r[1]["number"] for r in studies if r not in nearby]
     out += ["  replan  PR #%d%s  <- Spec conflict: %s model=%s" % (n, "".join(" #%d" % i for i in issues), why, model["deep"])
             for n, issues, why in spec]
     if not restructure:
         out += ["  replan  #%d  <- replaced by #%d, which is closed: close it if its work is done, else plan it again model=%s" % (
                 r[1]["number"], r[1]["replaced"], model["deep"]) for r in rows if r[1].get("replaced")]
-        mine = [r for r in rows if r[1].get("early", True) and not labels(r[1]) & set(WAITS)]  # (4): up to the start stage
+        # (4): up to the start stage; the next stage too, one worker slot left after the starts and its studies per line (5)
+        mine = [r for r in rows if (r[1].get("early", True) or r[1].get("next")) and not labels(r[1]) & set(WAITS)]
         top = min((r for r in mine if r[0] not in ("LOOSE", "FLIGHT", "OWNER") and r[4] > 0), key=lambda r: (-r[4], r[1]["number"]), default=None)
         since = top and top[1].get("startable")
+        lines = []  # (row, line)
         if top and "blocked" in labels(top[1]) and not top[1].get("open"):
-            out.append("  replan  bottleneck #%d  <- it blocks %d and has the label blocked model=%s" % (top[1]["number"], top[4], model["deep"]))
+            lines.append((top, "  replan  bottleneck #%d  <- it blocks %d and has the label blocked model=%s" % (top[1]["number"], top[4], model["deep"])))
         elif top and top[0] in ("READY", "held") and since and (now - stamp(since)).days > STARTABLE_DAYS:
-            out.append("  replan  bottleneck #%d  <- it blocks %d, startable for %d d, nobody on it model=%s" % (
-                top[1]["number"], top[4], (now - stamp(since)).days, model["deep"]))
+            lines.append((top, "  replan  bottleneck #%d  <- it blocks %d, startable for %d d, nobody on it model=%s" % (
+                top[1]["number"], top[4], (now - stamp(since)).days, model["deep"])))
         named = top[1]["number"] if top and "blocked" in labels(top[1]) and not top[1].get("open") else None
-        out += ["  replan  #%d  <- label blocked, no PR model=%s" % (r[1]["number"], model["deep"]) for r in mine  # a question of the plan
-                if r[0] == "blocked" and "blocked" in labels(r[1]) and not r[1].get("open") and not r[1].get("replaced") and r[1]["number"] != named]
+        lines += [(r, "  replan  #%d  <- label blocked, no PR model=%s" % (r[1]["number"], model["deep"])) for r in mine  # a question of the plan
+                  if r[0] == "blocked" and "blocked" in labels(r[1]) and not r[1].get("open") and not r[1].get("replaced") and r[1]["number"] != named]
+        late = [r for r, _ in lines if not r[1].get("early", True)][spare:]  # the next stage beyond the free slots: no line
+        out += [l for r, l in lines if not any(r is x for x in late)]
     said = lambda prefix: any((c.get("body") or "").startswith(prefix) for c in comments)
     if close:
         rest = [r for r in rows if r[1]["number"] != close["number"] and (r[1].get("milestone") or {}).get("title") == milestone]
@@ -746,6 +753,26 @@ def self_test():
     assert shown[0].startswith("start   #322 (a), #326 (b)") and not [l for l in shown if l.startswith("study")], \
         "a study of the next stage needs a free worker after every start of the start stage\n%s" % shown
     assert "study   #321  <- the planner" in act(plan(full, set(), "v0.1", [], now, stages=stages), prof={"workers": 4, "workers_raised": 4})
+    print("--- one stage: a replan line of the next stage needs a free worker; a later stage has none (the owner on #1249)")
+    ask = lambda m, extra=(): [one(300, "in flight", "v0.1", "Lane: a", assignees=[{"login": "a"}]), one(340, "question", m, "Lane: b", ["blocked"])] + list(extra)
+    replans = lambda wave, k: [l for l in act(plan(wave, set(), "v0.1", [], now, stages=stages), prof={"workers": k, "workers_raised": k})
+                               if l.startswith("replan")]
+    assert replans(ask("v0.2"), 2) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"], "v0.2, one worker slot left"
+    assert replans(ask("v0.2"), 1) == [], "v0.2, no worker slot left"
+    assert replans(ask("v0.3"), 9) == [], "v0.3: two stages after the start stage"
+    assert replans(ask("v0.1"), 1) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"], "the start stage needs no free worker"
+    assert replans(ask("v0.2", [one(341, "Study: next", "v0.2")]), 2) == [], "the study of the next stage took the slot"
+    assert replans(ask("v0.2", [one(341, "Study: next", "v0.2")]), 3) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"]
+    pair = ask("v0.2", [one(342, "waits", "v0.2", "Lane: c\nDepends on: #340"), one(343, "question too", "v0.2", "Lane: d", ["blocked"])])
+    assert replans(pair, 2) == ["replan  bottleneck #340  <- it blocks 1 and has the label blocked model=opus/xhigh"], "one slot: the bottleneck first"
+    assert replans(pair, 3) == ["replan  bottleneck #340  <- it blocks 1 and has the label blocked model=opus/xhigh",
+                                "replan  #343  <- label blocked, no PR model=opus/xhigh"], "two slots: both"
+    raced = plan(ask("v0.2"), set(), "v0.1", [], now, stages=stages)  # race: the label changes after plan() read it
+    assert raced[1][1]["number"] == 340 and raced[1][0] == "blocked", raced
+    raced[1][1]["labels"] = []
+    assert not [l for l in act(raced, prof={"workers": 2, "workers_raised": 2}) if l.startswith("replan")], "blocked removed: no line"
+    raced[1][1]["labels"] = [{"name": "blocked"}, {"name": "needs-time"}]
+    assert not [l for l in act(raced, prof={"workers": 2, "workers_raised": 2}) if l.startswith("replan")], "a wait label added: no line"
     print("--- one stage, hostile: a Depends on cycle, a title that holds a tools/next line; race: a dependency not read yet")
     cycle = [one(330, "a", "v0.1", "Depends on: #331"), one(331, "b", "v0.1", "Depends on: #330"), one(304, "far", "v0.3", "Lane: e")]
     assert see(cycle) == {330: ("blocked", "<- #331"), 331: ("blocked", "<- #330"), 304: ("READY", "")}, "the cycle ends; it cannot move"
