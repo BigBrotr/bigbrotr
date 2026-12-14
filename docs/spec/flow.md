@@ -248,7 +248,7 @@ Tests: `chain::by_arrival_never_skipped` (the other locators have more than 300 
 
 Release: v0.1 (chain, epoch), v0.2 (hot and cold months, quotas, derived deadline), v0.3 (the repair of the derived tables after an unclean stop of the engine or the host; collect's `checks` rows in step 3; `samples` in step 4), v0.4 (`by_arrival` in step 2). The fsync policy is settled with the physical layout at the v0.3 close; frozen at v1.0.
 
-Open: the chain with 4 hot months, cold parts, `tags`, `sessions` and the PostgreSQL step, and the p95 at the need (1.03 s against 1.0 s), wait for the load test with real sockets (v0.2) and for the disk class run of v1.0.
+Open: the chain with 4 hot months, cold parts, `tags`, `sessions` and the PostgreSQL step, and the p95 at the need (1.03 s against 1.0 s), wait for the load test with real sockets (v0.2), for the write path study before the fsync policy is settled (a `Study:` issue of v0.3, [../../ROADMAP.md#studies](../../ROADMAP.md#studies)), and for the disk class run of v1.0.
 
 <a id="governor"></a>
 ## The governor
