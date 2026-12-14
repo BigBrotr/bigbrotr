@@ -1677,64 +1677,54 @@ fn served_log_names_the_path() {
 /// The loopback address of `spawn_on_*`: not 127.0.0.1, where the engines of the gate are.
 const OTHER_LOOPBACK: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 0, 2);
 
-/// Asserts that no relay of `handle` listens on port `addr.port()` of 127.0.0.1. The port is free there, or a
-/// listener of another test holds it: the gate runs tests in parallel and they bind ephemeral ports of 127.0.0.1.
-/// So an accepted connection gets a GET at `path` with a header of its own, read to its end. A relay records each
-/// request in `Counters::http` before it answers, and answers every GET; so, once the answer is read, the header
-/// is in the counters of a relay exactly when that relay took the connection. A stranger that does not answer ends
-/// the read at `READ_LIMIT`, or with an error; it is not the relay either.
-fn not_on_localhost(handle: &Handle, relays: usize, addr: std::net::SocketAddr, path: &str) {
-    use std::io::{Read, Write};
-    let localhost = std::net::SocketAddr::from(([127, 0, 0, 1], addr.port()));
-    let mut tcp = match TcpStream::connect(localhost) {
-        Ok(tcp) => tcp,
+/// Fresh networks a `spawn_on_*` test tries before it fails.
+const ATTEMPTS: usize = 5;
+
+/// Whether port `port` of 127.0.0.1 is free: a bind there fails while anything listens on 127.0.0.1 or 0.0.0.0 at
+/// that port, so a relay of ours there is seen. A false is ambiguous: other tests run in parallel and hold ephemeral
+/// ports of 127.0.0.1. The check sends no byte, so it never changes the counters of a relay of another test.
+fn free_on_localhost(port: u16) -> bool {
+    match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        Ok(_) => true,
         Err(e) => {
-            assert_eq!(
-                e.kind(),
-                std::io::ErrorKind::ConnectionRefused,
-                "{localhost}"
-            );
-            return;
+            assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse, "127.0.0.1:{port}");
+            false
         }
-    };
-    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
-    let probe = format!("{}-{}", addr, tcp.local_addr().unwrap().port());
-    let head = format!("GET {path} HTTP/1.1\r\nHost: {localhost}\r\nX-Probe: {probe}\r\n\r\n");
-    // A stranger can close or reset at once; then the write or the read fails, and the relay was not there.
-    if tcp.write_all(head.as_bytes()).is_ok() {
-        let _ = tcp.read_to_end(&mut Vec::new());
-    }
-    for relay in 0..relays {
-        let probed = handle
-            .counters(relay)
-            .http
-            .iter()
-            .any(|r| r.header("x-probe") == Some(probe.as_str()));
-        assert!(!probed, "relay {relay} listens on {localhost}{path}");
     }
 }
 
+/// Runs `attempt` until it returns true, at most `ATTEMPTS` times, and returns the number of runs. Each run spawns a
+/// fresh network, so its ports are new: a port of 127.0.0.1 that a stranger holds by chance does not come back on
+/// each run, but a relay of ours that listens on 127.0.0.1 or 0.0.0.0 makes every run return false.
+fn on_free_ports(mut attempt: impl FnMut() -> bool) -> usize {
+    (1..=ATTEMPTS)
+        .find(|_| attempt())
+        .unwrap_or_else(|| panic!("a port of 127.0.0.1 was in use in each of {ATTEMPTS} networks"))
+}
+
 /// Property: relays started on 127.0.0.2 answer a WebSocket upgrade there; no relay listens on their port of
-/// 127.0.0.1; `Handle::addr` and `Handle::urls` name 127.0.0.2; an address that is not loopback is refused. Source
-/// of truth: the address given to `spawn_on`, the corpus, and the requests each relay counts.
+/// 127.0.0.1 or 0.0.0.0; `Handle::addr` and `Handle::urls` name 127.0.0.2; an address that is not loopback is
+/// refused. Source of truth: the address given to `spawn_on`, the corpus, and a bind on 127.0.0.1.
 #[test]
 fn spawn_on_binds_the_address() {
     let rt = runtime();
     let corpus = fixtures::synthetic(6);
-    let handle = rt
-        .block_on(Server::spawn_on(
-            OTHER_LOOPBACK,
-            config(corpus.clone(), 2, Rate::off()),
-        ))
-        .unwrap();
-    for relay in 0..2 {
-        let addr = handle.addr(relay);
-        assert_eq!(addr.ip(), OTHER_LOOPBACK);
-        assert_eq!(handle.urls()[relay], format!("ws://{addr}"));
-        let mut ws = connect(&handle, relay);
-        assert_eq!(req(&mut ws, "all", &[json!({})]).len(), corpus.len());
-        not_on_localhost(&handle, 2, addr, "/");
-    }
+    on_free_ports(|| {
+        let handle = rt
+            .block_on(Server::spawn_on(
+                OTHER_LOOPBACK,
+                config(corpus.clone(), 2, Rate::off()),
+            ))
+            .unwrap();
+        (0..2).all(|relay| {
+            let addr = handle.addr(relay);
+            assert_eq!(addr.ip(), OTHER_LOOPBACK);
+            assert_eq!(handle.urls()[relay], format!("ws://{addr}"));
+            let mut ws = connect(&handle, relay);
+            assert_eq!(req(&mut ws, "all", &[json!({})]).len(), corpus.len());
+            free_on_localhost(addr.port())
+        })
+    });
 
     for ip in [
         std::net::Ipv4Addr::UNSPECIFIED,
@@ -1750,18 +1740,12 @@ fn spawn_on_binds_the_address() {
 
 /// Property: on 127.0.0.2 every listener of the network is there: the shared port of a `Paths` network, both
 /// listeners of `TwoPorts`, and each relay after `Handle::restart` and `restore_all`; each serves the corpus, and no
-/// relay listens on its port of 127.0.0.1. Source of truth: the address given to `spawn_with_paths_on`, the corpus,
-/// and the requests each relay counts.
+/// relay listens on its port of 127.0.0.1 or 0.0.0.0. Source of truth: the address given to `spawn_with_paths_on`,
+/// the corpus, and a bind on 127.0.0.1.
 #[test]
 fn spawn_on_every_listener() {
     let rt = runtime();
     let corpus = fixtures::synthetic(6);
-    let mut cfg = config(corpus.clone(), 2, Rate::off());
-    cfg.hostile = vec![Hostile::TwoPorts(Pair::Same)];
-    let ports = vec![vec![(At::Exact("/a".to_owned()), 0)]];
-    let handle = rt
-        .block_on(Server::spawn_with_paths_on(OTHER_LOOPBACK, cfg, ports))
-        .unwrap();
     let check = |handle: &Handle| {
         assert_eq!(handle.url(0), format!("ws://{}/a", handle.addr(0)));
         let listeners = [
@@ -1770,52 +1754,70 @@ fn spawn_on_every_listener() {
             (handle.addr(2), "/"),
             (handle.second_addr(2).unwrap(), "/"),
         ];
-        for (addr, path) in listeners {
+        listeners.into_iter().all(|(addr, path)| {
             assert_eq!(addr.ip(), OTHER_LOOPBACK, "{addr}{path}");
             let mut ws = connect_at(addr, path);
             assert_eq!(req(&mut ws, "all", &[json!({})]).len(), corpus.len());
-            not_on_localhost(handle, 3, addr, path);
+            free_on_localhost(addr.port())
+        })
+    };
+    // A port freed by `kill` or `cut_all` can be taken by another test before the rebind: the same chance case.
+    let rebound = |bound: std::io::Result<()>| match bound {
+        Ok(()) => true,
+        Err(e) => {
+            assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse);
+            false
         }
     };
-    check(&handle);
-
-    let before = handle.addr(1);
-    rt.block_on(handle.kill(1));
-    rt.block_on(handle.restart(1)).unwrap();
-    assert_eq!(handle.addr(1), before);
-    check(&handle);
-
-    rt.block_on(handle.cut_all());
-    rt.block_on(handle.restore_all()).unwrap();
-    check(&handle);
+    on_free_ports(|| {
+        let mut cfg = config(corpus.clone(), 2, Rate::off());
+        cfg.hostile = vec![Hostile::TwoPorts(Pair::Same)];
+        let ports = vec![vec![(At::Exact("/a".to_owned()), 0)]];
+        let handle = rt
+            .block_on(Server::spawn_with_paths_on(OTHER_LOOPBACK, cfg, ports))
+            .unwrap();
+        if !check(&handle) {
+            return false;
+        }
+        let before = handle.addr(1);
+        rt.block_on(handle.kill(1));
+        if !rebound(rt.block_on(handle.restart(1))) {
+            return false;
+        }
+        assert_eq!(handle.addr(1), before);
+        if !check(&handle) {
+            return false;
+        }
+        rt.block_on(handle.cut_all());
+        rebound(rt.block_on(handle.restore_all())) && check(&handle)
+    });
 }
 
-/// Property: `not_on_localhost` passes when a listener that is not the relay holds the port on 127.0.0.1, as a test
-/// running beside it can (the red full gate of #1235). Source of truth: the stranger is a std listener of this test.
+/// Property: `free_on_localhost` is false while a listener holds the port on 127.0.0.1 or on 0.0.0.0, and
+/// `on_free_ports` passes when such a stranger is there only in the first run, as a test beside it can be (the red
+/// full gates of #1235). Source of truth: the listeners of this test and the count of runs.
 #[test]
-fn not_on_localhost_passes_a_stranger() {
-    use std::io::{Read, Write};
-    let rt = runtime();
-    let handle = rt
-        .block_on(Server::spawn_on(
-            OTHER_LOOPBACK,
-            config(fixtures::synthetic(2), 1, Rate::off()),
-        ))
-        .unwrap();
-    let addr = handle.addr(0);
-    // AddrInUse: a stranger of another test holds the port already, the same case.
-    let stranger = std::net::TcpListener::bind(("127.0.0.1", addr.port())).ok();
-    let answer = stranger.map(|stranger| {
-        std::thread::spawn(move || {
-            let (mut tcp, _) = stranger.accept().unwrap();
-            let _ = tcp.read(&mut [0; 512]);
-            let _ = tcp.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-        })
-    });
-    not_on_localhost(&handle, 1, addr, "/");
-    if let Some(answer) = answer {
-        answer.join().unwrap();
+fn on_free_ports_retries_a_stranger() {
+    for ip in [
+        std::net::Ipv4Addr::LOCALHOST,
+        std::net::Ipv4Addr::UNSPECIFIED,
+    ] {
+        let stranger = std::net::TcpListener::bind((ip, 0)).unwrap();
+        assert!(
+            !free_on_localhost(stranger.local_addr().unwrap().port()),
+            "{ip}"
+        );
     }
+    let mut runs = 0;
+    let used = on_free_ports(|| {
+        runs += 1;
+        if runs > 1 {
+            return true;
+        }
+        let stranger = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        free_on_localhost(stranger.local_addr().unwrap().port())
+    });
+    assert_eq!(used, 2);
 }
 
 /// Sends a ping and returns the text messages before its pong. The relay answers in the order it reads, so the pong
