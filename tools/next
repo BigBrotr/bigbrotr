@@ -26,8 +26,8 @@ OWNER   = ready, with the label needs-owner: only the owner does it, and it goes
 READY   = dependencies closed, lanes free, locks free, and a place up to the stage after the start stage (DECISIONS.md,
           "Plan ahead, start one stage at a time"). The place: the earliest stage of the issue and of the open issues
           that wait for it, through any chain. The start stage: the earliest place of an issue that can move: no wait
-          label (needs-time, needs-owner) and READY, held, FLIGHT, blocked by a question of the plan (the label blocked,
-          a closed replacement, a "#N?"), or waiting for an issue that can move; a Close issue moves only through what
+          label (needs-time, needs-owner) and READY, held, FLIGHT, blocked by a question of the plan (the label blocked
+          with no open dependency, a closed replacement, a "#N?"), or waiting for an issue that can move; a Close issue moves only through what
           it waits for. A worker can start every READY line at the same time. Order: the label correctness first, then
           the earlier place, then the label critical, then "blocks N" (open issues that wait for it), then number. A
           correctness issue with no milestone is in the wave.
@@ -321,9 +321,10 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         rows.append([kind, i, tail, -shown, b])
     # The order of starts (DECISIONS.md, "Plan ahead, start one stage at a time"). The place of an issue: the earliest
     # stage of it and of the open issues that wait for it, through any chain. It can move with no wait label when it is
-    # READY, held or FLIGHT, or blocked by a question of the plan (the label blocked, a closed replacement, a "#N?"), or
-    # when it waits for an issue that can move. A Close issue moves only through what it waits for: alone, it waits for
-    # the owner. The start stage: the earliest place of an issue that can move.
+    # READY, held or FLIGHT, or blocked by a question of the plan (the label blocked with no open dependency, a closed
+    # replacement, a "#N?"). A Close issue moves only through what it waits for: alone, it waits for the owner. The start
+    # stage: the earliest place of an issue that can move. An issue that waits for one that moves needs no term: the
+    # place of a dependency is never later than the place of the issue that waits for it.
     home = {i["number"]: (stage(i["milestone"].get("title")), i["milestone"].get("title")) for i in issues
             if i.get("milestone") and "later" not in labels(i)}
     def place(n):
@@ -336,15 +337,8 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     for r in rows:
         r[1]["place"] = place(r[1]["number"])
     moves = lambda r: not labels(r[1]) & set(WAITS) and not (r[1].get("title") or "").startswith("Close ") and (
-        r[0] != "blocked" or "blocked" in labels(r[1]) or r[1].get("replaced") or any(d not in known for d in needs(r[1])))
-    movable, grew = set(), True
-    while grew:  # a fixed point: an issue moves when it waits for one that moves
-        grew = False
-        for r in rows:
-            n = r[1]["number"]
-            if n not in movable and not labels(r[1]) & set(WAITS) and (moves(r) or movable & set(r[1]["open"])):
-                movable.add(n); grew = True
-    start = min((r[1]["place"] for r in rows if r[1]["number"] in movable and r[1]["place"]), default=None)
+        r[0] != "blocked" or "blocked" in labels(r[1]) and not r[1]["open"] or r[1].get("replaced") or any(d not in known for d in needs(r[1])))
+    start = min((r[1]["place"] for r in rows if moves(r) and r[1]["place"]), default=None)
     after = min((s for s in [(stage(t), t) for t in stages] + list(home.values()) if start and s[0] > start[0]), default=None)
     for kind, i, *_ in rows:
         i["early"] = not (start and i["place"] and i["place"][0] > start[0])
@@ -739,6 +733,18 @@ def self_test():
     shown = act(plan(asks, set(), "v0.1", [], now, stages=stages))
     assert [l for l in shown if l.startswith("replan")] == ["replan  #316  <- label blocked, no PR model=opus/xhigh"], shown
     assert not [l for l in act(plan(asks, set(), "v0.1", [], now, stages=stages), restructure=True) if l.startswith("replan")], "a Plan restructure is open"
+    timed = [one(1040, "nights", "v0.1", lab=["needs-time"]), one(500, "asks after the nights", "v0.1", "Depends on: #1040", ["blocked"]),
+             one(600, "next", "v0.2", "Lane: a"), one(700, "far", "v0.3", "Lane: e")]  # the input of the review of PR #1282
+    shown = act(plan(timed, set(), "v0.1", [], now, stages=stages))
+    assert see(timed)[700] == ("READY", "") and shown[0].startswith("start   #600 (a), #700 (e)") and not [l for l in shown if l.startswith("replan")], \
+        "blocked with an open dependency that waits for time: a wait, not a question; the v0.3 issue starts\n%s" % shown
+    queued = [one(317, "asks a study", "v0.1", "Depends on: #318", ["blocked"]), one(318, "Study: queued", "v0.1", lab=["needs-time"]),
+              one(304, "far", "v0.3", "Lane: e")]
+    assert see(queued)[304] == ("READY", ""), "blocked on a queued Study: a wait for time"
+    assert see([one(345, "Close v0.1", "v0.1"), one(304, "far", "v0.3", "Lane: e")])[304] == ("READY", ""), "a Close issue alone waits for the owner"
+    chain = [one(300, "in flight", "v0.1", "Lane: a", assignees=[{"login": "a"}]), one(346, "early", "v0.1", "Lane: b\nDepends on: #347"),
+             one(347, "middle", "v0.3", "Lane: c\nDepends on: #348"), one(348, "far, needed through a chain", "v0.3", "Lane: d")]
+    assert see(chain)[348] == ("READY", "[blocks 2]"), "#346 of v0.1 waits for #348 through #347: its place is v0.1"
     studied = [one(317, "asks a study", "v0.1", "Depends on: #318", ["blocked"]), one(318, "Study: the answer", "v0.1"),
                one(319, "far question", "v0.3", lab=["blocked"]), one(320, "with a PR", "v0.1", lab=["blocked"])]
     shown = act(plan(studied, set(), "v0.1", [{"number": 400, "closingIssuesReferences": [{"number": 320}]}], now, stages=stages))
@@ -761,6 +767,8 @@ def self_test():
     assert replans(ask("v0.2"), 1) == [], "v0.2, no worker slot left"
     assert replans(ask("v0.3"), 9) == [], "v0.3: two stages after the start stage"
     assert replans(ask("v0.1"), 1) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"], "the start stage needs no free worker"
+    assert replans(ask("v0.2", [one(308, "ci/x failed", None, author=BOT)]), 2) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"], \
+        "a RED start takes no worker slot"
     assert replans(ask("v0.2", [one(341, "Study: next", "v0.2")]), 2) == [], "the study of the next stage took the slot"
     assert replans(ask("v0.2", [one(341, "Study: next", "v0.2")]), 3) == ["replan  #340  <- label blocked, no PR model=opus/xhigh"]
     pair = ask("v0.2", [one(342, "waits", "v0.2", "Lane: c\nDepends on: #340"), one(343, "question too", "v0.2", "Lane: d", ["blocked"])])
@@ -784,7 +792,9 @@ def self_test():
     calls = []
     def result(n, ok=True):
         calls.append(n); return ok
-    late = base + [one(323, "Study: late", "v1.0"), one(324, "Study: here", "v0.1"), one(325, "Study: queued", "v1.0", lab=["needs-time"])]
+    late = base + [one(323, "Study: late", "v1.0"), one(324, "Study: here", "v0.1"), one(325, "Study: queued", "v1.0", lab=["needs-time"]),
+                   one(328, "busy", "v0.1", "Locks: deps", assignees=[{"login": "a"}]),
+                   one(329, "Study: its lock is taken", "v1.0", "Locks: deps")]  # #328 holds lock deps: held, not READY
     plain = act(plan(late, set(), "v0.1", [], now, stages=stages, measured=lambda n: result(n, False)))
     assert calls == [309, 323] and not [l for l in plain if l.startswith("study") and "#324" not in l], (calls, plain)
     calls.clear()

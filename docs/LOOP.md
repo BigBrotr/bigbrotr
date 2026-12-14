@@ -28,7 +28,7 @@ open PR never holds back a start.
 6. `start`: READY issues of the start stage, then of the next one, in the
    printed order (`critical`, `blocks N`), up to the workers; a wait is a
    label, `needs-owner` or `needs-time`.
-7. `study`, `replan` (also each `blocked` issue with no PR), the `close` pass
+7. `study`, `replan` (also each `blocked` issue with no PR and no open dependency), the `close` pass
    (beside later work).
 8. `plan` for a dry lane; then a due `sweep` or `soak`.
 
