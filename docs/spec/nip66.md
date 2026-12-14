@@ -1,6 +1,6 @@
 # NIP-66: what is stored, what is published
 
-BigBrotr measures relays ([census.md](census.md)) and stores every measurement first. Publication is a second, optional step: when the user turns it on, the census publishes NIP-66 events signed by the installation's identity key. By default an event carries today's NIP-66 tags unchanged, plus two small additions that are proposed upstream: an `expiration` and one `c` outcome tag per check. The other facts (TLS, DNS, network, HTTP, write retention) stay in storage, SQL and the API; publishing them as extra tags is an opt-in setting, declared by one tag in the monitor's own 10166. No monitor has to adopt BigBrotr's format, and no reader breaks.
+BigBrotr measures relays ([census.md](census.md)) and stores every measurement first. Publication is a second, optional step: when the user turns it on, the census publishes NIP-66 events signed by the installation's identity key. By default an event carries today's NIP-66 tags unchanged, plus one small addition that is proposed upstream: one `c` outcome tag per check. The other facts (TLS, DNS, network, HTTP, write retention) stay in storage, SQL and the API; publishing them as extra tags is an opt-in setting, declared by one tag in the monitor's own 10166. No monitor has to adopt BigBrotr's format, and no reader breaks.
 
 Numbers marked (measured) name their source: the test corpus (2026-03-15 to 2026-06-15), or live public relays read on 2026-12-10.
 
@@ -51,7 +51,7 @@ Release: none (reference).
 | W16 | no version or extension marker | nostr.watch writes `["l","draft7","nip66.draft"]` (measured, live) |
 | W17 | no vantage, data source or probe definition | text |
 
-The weakness is not the number of tags. A reader cannot tell what an absent value means. BigBrotr answers W1, W4, W5 and W6 with the two additions of layer 2 and the liveness rule of [readers](#readers); W7, W8 and W10 with its own writing rules in layer 1; W16 with the `extension` tag of the 10166 ([extended tags](#extended)). The rest stays as upstream defines it.
+The weakness is not the number of tags. A reader cannot tell what an absent value means. BigBrotr answers W1, W4, W5 and W6 with the `c` tag of layer 2, the rule of [expiration](#expiration) and the liveness rule of [readers](#readers); W7, W8 and W10 with its own writing rules in layer 1; W16 with the `extension` tag of the 10166 ([extended tags](#extended)). The rest stays as upstream defines it.
 
 Release: none (reference).
 
@@ -91,7 +91,7 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]   # where 30166, 10166, 10002
 - **The key.** Events are signed by `identity_key` (`BIGBROTR_IDENTITY_KEY_FILE`), the installation's one name on the network, or by the file of `key_file` for a user who already runs a public monitor key ([census.md#keys](census.md#keys)). A missing key file is an error (exit 2) that prints the command that makes it. The probe key never signs NIP-66.
 - **The setting.** Nothing is published without `enabled = true` (P12), so a key file alone never starts publishing. Before v0.9 `enabled = true` without `relays` is an error (exit 2). From v0.9 `relays` may be empty when `"relay"` is in `[serve] surfaces`: the events are then only served by the relay interface ([own events](#own-events)); with neither it is an error.
 - **The kind 0** comes from the `[identity]` table: only when `[identity] name` is set ([monitor identity](#monitor-identity)).
-- **`OK true` is not proof.** A relay can answer `OK true` and not keep an event, and the deliverer reads nothing back ([own events](#own-events)). `relaypag.es` and `relay.nostr.watch`, two of the three default NIP-66 relays of nostr.watch, did not keep the events of two new keys ([size bounds](#size)). A user who lists such a relay reads the events back there with a `REQ` by the signing key.
+- **`OK true` is not proof.** A relay can answer `OK true` and not keep an event, and the deliverer reads nothing back ([own events](#own-events)). `relaypag.es` and `relay.nostr.watch`, two of the three default NIP-66 relays of nostr.watch, answered `OK true` to the 10166 and the 30166 of three new keys and dropped each one that carried an `expiration` tag ([expiration](#expiration)); they kept the same events without the tag, the form that BigBrotr publishes. A user who doubts a relay reads the events back there with a `REQ` by the signing key.
 - Events are pushed only to `[census.publish] relays`, through the dial guard, and never over a connection with an unverified certificate; from v0.9 they are also served to a `REQ` by the signing key ([own events](#own-events)).
 - `config check` shows what will go out:
 
@@ -108,7 +108,6 @@ $ bigbrotr config check
   kind 0   none ([identity] name is not set)
   g tag    most precise 4 (from geo_database and its accuracy radius); none for CDN addresses
   vantage  u0 in the 10166 (auto: egress address in geo_database) · set [census.publish] vantage to change or drop it
-  warn     wss://nos.lol does not declare NIP-40: expiration tags may be ignored there
   ok       key file mode 0600, owner bigbrotr
 ```
 
@@ -120,7 +119,7 @@ Release: v0.5.
 | Part | What | Defined by | Published | Upstream |
 |---|---|---|---|---|
 | Layer 1: base | today's tags, unchanged in name and form: `d n rtt-open rtt-read rtt-write N R t g l L`, NIP-11 in `content` | today's NIP-66 | always | already there |
-| Layer 2: outcome | one tag per check: `["c", <check>, ok\|fail, <time>?, <reason>?, <detail>?]`, plus the NIP-40 `expiration` | a short addition to NIP-66 | always | the one small PR of [upstream](#upstream) |
+| Layer 2: outcome | one tag per check: `["c", <check>, ok\|fail, <time>?, <reason>?, <detail>?]` | a short addition to NIP-66 | always | the one small PR of [upstream](#upstream) |
 | Extended tags | TLS, DNS, network, HTTP and write-retention facts, in BigBrotr's format `bigbrotr-1` | BigBrotr; declared by one `extension` tag in its 10166 | only with `[census.publish] extended = true` | not proposed |
 
 A reader that knows only layer 1 keeps working, because layer 2 and the extended tags only add tags.
@@ -220,12 +219,15 @@ Release: v0.5.
 <a id="expiration"></a>
 ## Expiration
 
-Each 30166 carries `["expiration", <created_at + 3 × frequency>]` (NIP-40); with `frequency = 14400` that is `created_at + 43200`.
+A 30166 expires 3 × `frequency` after its `created_at`; with `frequency = 14400` that is `created_at + 43200`. Nothing in the event says so: it carries no `expiration` tag (NIP-40). A reader takes the time from `created_at` and the `frequency` of the monitor's 10166.
 
-- The event of a relay that is no longer up disappears from relays that support NIP-40, and readers can ignore it after that time. This fixes W6 with an existing NIP.
-- With the liveness rule of [readers](#readers), it lets a reader tell "relay not reached" (its event expired while the monitor publishes for other relays) from "monitor dead" (no fresh 30166 at all).
-- The tag is on every 30166, also on the copy sent to a publish relay that does not declare NIP-40. This is a conscious deviation from NIP-40, which says clients SHOULD NOT send expiration events to such relays. Why: on a relay without NIP-40 the event stays valid and is only kept longer, and readers apply the liveness rule of [readers](#readers) and ignore an expired event themselves. A copy without the tag would be a second signed event, with another id, for the same relay and time ([own events](#own-events)). The write probe, which publishes nothing for readers, follows NIP-40 ([census.md#write-probe](census.md#write-probe)). `config check` still warns when a publish relay does not declare NIP-40; the user chooses the relays.
-- An alias or blocked relay gets no new event; its old one expires. No NIP-09 deletion is sent.
+- **What it gives.** With the liveness rule of [readers](#readers), a reader can tell "relay not reached" (its event expired while the monitor publishes for other relays) from "monitor dead" (no fresh 30166 at all). This answers W6 for a reader that applies the rule, with no new tag. One reader already counts this way: applesauce keeps a report for 3 × `frequency`, and for at most 1 h unless the application sets more ([readers](#readers)).
+- **Why no tag.** `relaypag.es` and `relay.nostr.watch`, two of the three relays that nostr.watch reads by default, drop an event that carries the tag and keep the same event without it. Three new keys sent a 10166 and, 1 minute later, one 30166 to both relays at the same time: one key with an `expiration` 3 h ahead on every event, one with 12 h (the life of a census 30166), one with none. Each relay answered `OK true` to all six events. At each of six reads, from 1 minute to 2 h after the 30166, each relay served both events without the tag and none of the four with it; 9 h after the send `relaypag.es` still served the two without it (measured 2026-12-14, the `tools/longrun` job `nip66-keep`, study #1112). So the cause is the tag: not the key, not the size ([size bounds](#size)), and not the time left. Both relays declare NIP-40 and have one operator; what in them removes the events is not known. A tag that takes the event from the relays where readers look answers nothing, and no other monitor writes it: 0 of 25,428 kind 30166 events on the two relays, 0 of 333,560 in the test corpus (measured).
+- **On a publish relay** the last 30166 of a relay that is no longer up stays until a newer one replaces it, as for every monitor of the feed: at most one event per relay.
+- **In the installation** the census removes each expired own 30166 from `own_events` at its next round ([own events](#own-events)). From v0.9 the relay interface serves what the table holds and has no rule for the age ([api.md#archive-relay](api.md#archive-relay)): it serves the `own_events` row of an expired 30166 for at most one census round (30 minutes, start value) while the census runs, and for as long as the census is stopped.
+- **In the archive** a copy of an own 30166 that collect fetched from a relay is an event of the network ([own events](#own-events)), and the bound above is not for it. Without the tag it has no NIP-40 mark, so the relay interface serves it as any archived event, with no age rule, while it is the current version of its address. So the last 30166 of a relay that is no longer up stays served there after its `own_events` row is gone: at most one event per relay, as on a publish relay. The reader's rule is the same on each of these ways.
+- The write probe's event is no 30166 and has its own rule ([census.md#write-probe](census.md#write-probe)).
+- An alias or blocked relay gets no new event; its old one expires. No NIP-09 deletion is sent, for these or for a relay that is no longer up: a kind 5 for each outage is one more event on the relay each time.
 
 Release: v0.5.
 
@@ -285,14 +287,14 @@ Release: v0.5.
 <a id="size"></a>
 ## Size bounds
 
-Measured on example 1 below: 38 tags, about 1.6 KB signed with a 0.5 KB NIP-11 document (estimate from the example). Example 2 adds 15 extended tags: 53 tags, about 2 KB.
+Measured on example 1 below: 37 tags, about 1.6 KB signed with a 0.5 KB NIP-11 document (estimate from the example). Example 2 adds 15 extended tags: 52 tags, about 2 KB.
 
-Relays do not refuse this size. One 30166 of 38 tags and 1,988 bytes, with layer 2 and an `expiration`, signed by a key with no other event, went to 22 relays: the two of [enable](#enable) and the 20 that served the most 30166 events in 24 h. 20 accepted it and 18 served it back by id (measured 2026-12-13, `gates/nip66-readers/run`). No relay named the size: `relay.cloistr.xyz` asked for AUTH, `relay.nostr.watch` sent no `OK`, `relaypag.es` answered `OK true` and did not serve the event, and `relay.damus.io` answered `OK true` and then HTTP 503 to the read-back connections. `relaypag.es` and `relay.nostr.watch` serve larger events of other keys: 143 and 148 of their newest 500 have at least 38 tags and 1,988 bytes (measured). A 10166 does not change this. A second new key published its 10166 first, then one 30166 after 1 minute and one after 1 h, each with an `expiration`: each of the two relays served the first 30166 within 20 s and not 59 minutes later, and never the 10166 or the second 30166; `relaypag.es` answered `OK true` to all three, `relay.nostr.watch` to one (measured 2026-12-13, the `tools/longrun` job `nip66-feed`). Both relays serve the single 30166 of keys with no 10166 for longer than 1 h. Why they dropped these events is an [open point](#open).
+Relays do not refuse this size. One 30166 of 38 tags and 1,988 bytes, with layer 2 and an `expiration`, signed by a key with no other event, went to 22 relays: the two of [enable](#enable) and the 20 that served the most 30166 events in 24 h. 20 accepted it and 18 served it back by id (measured 2026-12-13, `gates/nip66-readers/run`). No relay named the size: `relay.cloistr.xyz` asked for AUTH, `relay.nostr.watch` sent no `OK`, `relaypag.es` answered `OK true` and did not serve the event, and `relay.damus.io` answered `OK true` and then HTTP 503 to the read-back connections. `relaypag.es` and `relay.nostr.watch` serve larger events of other keys: 143 and 148 of their newest 500 have at least 38 tags and 1,988 bytes (measured). A 10166 does not change this. A second new key published its 10166 first, then one 30166 after 1 minute and one after 1 h, each with an `expiration`: each of the two relays served the first 30166 within 20 s and not 59 minutes later, and never the 10166 or the second 30166; `relaypag.es` answered `OK true` to all three, `relay.nostr.watch` to one (measured 2026-12-13, the `tools/longrun` job `nip66-feed`). Both relays serve the single 30166 of keys with no 10166 for longer than 1 h. They dropped these events for the `expiration` tag: the same 30166 without it (37 tags, 1,960 bytes), from a third new key, stayed on both ([expiration](#expiration)).
 
 | Part | Tags (clearnet relay, all checks) |
 |---|---|
 | layer 1 | `d n` + 3 `rtt` + `N` (p50 10, p90 15 per relay, measured) + 4 `R` + `t` + up to 4 `g` + one `L`/`l` pair ≈ 26 |
-| layer 2 | up to 11 `c` + `expiration` = 12 |
+| layer 2 | up to 11 `c` |
 | extended (opt-in) | about 15 |
 
 Relays with low limits exist: 200 hosts of the test corpus state `max_event_tags`, 33 of them 100 or less, a few 10 or 14 (measured); strfry's default is 2,000.
@@ -311,7 +313,7 @@ Release: v0.5.
 <a id="cadence"></a>
 ## When a 30166 is published
 
-- Every 14,400 s per relay (the cadence of the crawler of the test corpus), and at once when the tag set changes, at most once per hour per relay. A change is any tag change other than the `rtt-*` values, `c` times, `write-age` and `expiration`. About 10,800 events per day at 1,800 relays (estimate: 1,800 × 6, plus changes).
+- Every 14,400 s per relay (the cadence of the crawler of the test corpus), and at once when the tag set changes, at most once per hour per relay. A change is any tag change other than the `rtt-*` values, `c` times and `write-age`. About 10,800 events per day at 1,800 relays (estimate: 1,800 × 6, plus changes).
 - Only for relays that are up by rule G1 ([rules](#rules)).
 - Never for `flaky`, `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for a relay whose latest round was refused, never for candidates, never from an unknown round. Such a relay gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
 - Never re-dated: a value older than 28,800 s is left out, not refreshed.
@@ -341,8 +343,8 @@ flowchart LR
 ```
 
 - The census holds the identity key (or the file of `[census.publish] key_file`) and signs NIP-66; maintain derives the service key and signs NIP-85.
-- **One event per address.** The table keeps the newest event per signing key and address: `kind:d` of a replaceable or addressable event (`d` = `''` for 10166, 10002 and kind 0). A kind 5 of NIP-85 takes the address that it deletes. A newer event of an address replaces the older one and drops its undelivered sends, because a relay keeps only the newest version. An event leaves the table only when a newer event or a deletion replaces it, or when its `expiration` has passed (the census removes those every round); never because it was delivered or because a delivery gave up.
-- **Delivery** to each listed relay has its own row in `own_event_send`: `sent_at`, the last answer, the attempts. Exact bytes, so a retry delivers the same event (same id), never a re-dated one. A send is done at `OK true`; the deliverer reads no event back (`DECISIONS.md`, NIP-66 feed relays). Retries at 1, 5 and 30 minutes, then every 30 minutes. A send of a NIP-66 event gives up after 28,800 s (its values are then too old); a send of a NIP-85 event does not give up while the event is in the table. At most 10 events per second go to one relay (start value). A relay that answers `rate-limited:` or `auth-required:` gets the next try by the retry steps. Through the dial guard, never over a connection with an unverified certificate.
+- **One event per address.** The table keeps the newest event per signing key and address: `kind:d` of a replaceable or addressable event (`d` = `''` for 10166, 10002 and kind 0). A kind 5 of NIP-85 takes the address that it deletes. A newer event of an address replaces the older one and drops its undelivered sends, because a relay keeps only the newest version. An event leaves the table only when a newer event or a deletion replaces it, or when it expires: only a 30166 does, and at each round the census removes each one whose `created_at` is more than 3 × `frequency` ago ([expiration](#expiration); the table has no column for it); never because it was delivered or because a delivery gave up.
+- **Delivery** to each listed relay has its own row in `own_event_send`: `sent_at`, the last answer, the attempts. Exact bytes, so a retry delivers the same event (same id), never a re-dated one. A send is done at `OK true`; the deliverer reads no event back (`DECISIONS.md`, NIP-66 feed relays). Retries at 1, 5 and 30 minutes, then every 30 minutes. A send of a NIP-66 event gives up after 28,800 s (its values are then too old); a send of a NIP-85 event does not give up while the event is in the table. At most 10 events per second go to one relay (start value). A relay that answers `rate-limited:` or `auth-required:` gets the next try by the retry steps. A relay can also refuse an event for its age: `relaypag.es` answered `invalid: created_at too early` to three kind 5 events signed about 2 h before their send (measured 2026-12-14); such a send goes on by the retry steps: a NIP-66 send up to its limit, a NIP-85 send with no end. Through the dial guard, never over a connection with an unverified certificate.
 - **Served** events are read from `own_events`, never from `events`: own events are not rows of `events` or `sightings`. A copy that the collector later fetches from a relay is stored as any event of the network.
 - The write probe's test events are not own events: they are probes, signed by the probe key, sent to the probed relay only and never served, under the rules of [census.md#write-probe](census.md#write-probe). The probe key's kind 0 belongs to the write probe too.
 
@@ -361,7 +363,7 @@ Release: v0.5 (pushed: the table, delivery, NIP-66); v0.9 (served); v0.10 (NIP-8
 | `g` | geohash of the vantage, 2 characters (start value: a cell of about 1,250 × 625 km) | when known and not turned off | `[census.publish] vantage`: `"auto"` (default) takes the census's own egress address and looks it up in `geo_database`; a 2-character geohash sets it by hand; `""` leaves it out | `["g","u0"]` |
 | `content` | empty | | | |
 
-The vantage `g` is the tag NIP-66 gives so that a reader can read the RTT values: every latency, and every relay this monitor does not reach, is a fact of one place. With `vantage = "auto"` the census reads its egress address from the source address of its own connections (the address the system picks for a connection to a canary relay); an address in a private or shared block (behind NAT) gives no place, and `config check` then says "vantage unknown: set [census.publish] vantage". The address is never stored or published; only the 2-character cell is, and the same cell goes into each `rounds` row ([census.md#canary](census.md#canary)). `config check` and the start line of the census print the vantage that the 10166 carries when publication is turned on. The 10166 is published when publishing starts and at once when its tags change. It has no expiration and is not a liveness signal.
+The vantage `g` is the tag NIP-66 gives so that a reader can read the RTT values: every latency, and every relay this monitor does not reach, is a fact of one place. With `vantage = "auto"` the census reads its egress address from the source address of its own connections (the address the system picks for a connection to a canary relay); an address in a private or shared block (behind NAT) gives no place, and `config check` then says "vantage unknown: set [census.publish] vantage". The address is never stored or published; only the 2-character cell is, and the same cell goes into each `rounds` row ([census.md#canary](census.md#canary)). `config check` and the start line of the census print the vantage that the 10166 carries when publication is turned on. The 10166 is published when publishing starts and at once when its tags change. It does not expire and is not a liveness signal.
 
 Release: v0.5.
 
@@ -377,14 +379,14 @@ Release: v0.5.
 <a id="readers"></a>
 ## How readers behave
 
-- **Old reader** (knows only today's NIP-66): unchanged. It reads `d`, `n`, `rtt-*` (medians over 24 h, measured from the place of the 10166 `g`), `N`, `R`, `g` (the first `g` is the location; absent for a relay behind a CDN), `t`, `l`, and the NIP-11 content. It ignores `c`, `expiration` and any extended tag. NIP-40 relays drop expired events, which only removes stale data. The root slash in `d` is the form most monitors already write.
+- **Old reader** (knows only today's NIP-66): unchanged. It reads `d`, `n`, `rtt-*` (medians over 24 h, measured from the place of the 10166 `g`), `N`, `R`, `g` (the first `g` is the location; absent for a relay behind a CDN), `t`, `l`, and the NIP-11 content. It ignores `c` and any extended tag. The root slash in `d` is the form most monitors already write.
 - **The three main readers** (code read on 2026-12-13: nostr.watch at commit `66bb28e`, applesauce-common 7.1.2 with applesauce-extra 7.5.0, Amethyst 1.22.2 with quartz 2.35.1; measured):
   - `rtt-read`: all three read a number of ms. nostr.watch and Amethyst, as monitors, stop the read clock at `EOSE`; BigBrotr stops it at the first `EVENT` or `EOSE`. With `limit:1` the two differ by at most 1 ms on 23 relays (measured), so the values compare.
   - `timeout`: nostr.watch and Amethyst read the check first, as BigBrotr writes it. The `rstate` service of nostr.watch (`apps/rstate/src/services/normalization.ts`) and Amethyst (`TimeoutTag.kt`) read only this order: they drop a tag with the ms first. The nostr.watch kit (`packages/napplets/kit/nip66.ts`) reads both orders: the element of digits is the ms. applesauce reads only the ms first: BigBrotr's tag gives it no number, and nothing in applesauce uses the value.
   - Liveness: applesauce takes a fresh 30166 with an `rtt-read` as "the relay answers reads"; Amethyst takes one with an `rtt-open` as "reachable" and one without as "dead". Rule G1 and the layer 1 table give both tags this meaning.
   - Freshness: applesauce keeps a report for 3 × `frequency`, and for at most 1 h unless the application sets more. The nostr.watch page shows a relay as online while its newest report is younger than the median `frequency` of the monitors the user enabled, times 1 to 2. With `frequency = 14400` a relay that only BigBrotr reports is fresh there for a part of each cycle. Of 46 monitor announcements, 17 state 14,400 s or more and 28 state 3,600 s or less (measured); the cadence of [cadence](#cadence) stays.
 - **New reader, monitor liveness:** a monitor is alive when its newest 30166, for any relay, is younger than 2 × the `frequency` of its 10166. Why the margin: a monitor that publishes its relays in one batch, or whose delivery retries (1, 5 and 30 min, [own events](#own-events)) delay a batch, would otherwise read as dead for minutes in each cycle. The data that proves it already exists; nothing new is published for it.
-- **New reader, relay liveness:** for a monitor that is alive, a 30166 that has not expired means the relay was up at `created_at`; an expired 30166 means this monitor has not reached the relay since then; a missing one is no claim. For a monitor that is not alive, no claim about any relay: a dead monitor never turns every relay into "down".
+- **New reader, relay liveness:** for a monitor that is alive, a 30166 that has not expired (its `created_at` is less than 3 × the `frequency` of the monitor's 10166 ago, [expiration](#expiration)) means the relay was up at `created_at`; an expired 30166 means this monitor has not reached the relay since then; a missing one is no claim. For a monitor that is not alive, no claim about any relay: a dead monitor never turns every relay into "down".
 - **New reader, detail:** read the `c` tags first, then the value tags of the checks with `ok`.
 - **Reader of the extended tags:** the four rules of [extended tags](#extended).
 - **Filters that work on relays:** `#n`, `#N`, `#R`, `#g` (prefix ladder), `#l` with `#L` (language; with the extension also country and ASN), `#c` (events that report a check), `#s` (with the extension).
@@ -396,7 +398,7 @@ Release: v0.5.
 <a id="examples"></a>
 ## Examples
 
-**1. A healthy clearnet relay, all checks, write probe on, default publication** (38 tags):
+**1. A healthy clearnet relay, all checks, write probe on, default publication** (37 tags):
 
 ```json
 {
@@ -417,15 +419,14 @@ Release: v0.5.
     ["c", "retained", "ok", "1796824994"],
     ["c", "nip11", "ok", "1796824803"], ["c", "http", "ok", "1796817641"],
     ["c", "ssl", "ok", "1796817641"], ["c", "dns", "ok", "1796817641"],
-    ["c", "net", "ok", "1796817641"], ["c", "geo", "ok", "1796817641"],
-    ["expiration", "1796868312"]
+    ["c", "net", "ok", "1796817641"], ["c", "geo", "ok", "1796817641"]
   ]
 }
 ```
 
-An old reader sees today's fields. A new reader also knows that every check ran and passed, when each one ran, that the probe event was accepted, stored, and still there 1 h after its write, and that the event expires 12 h after the `open`.
+An old reader sees today's fields. A new reader also knows that every check ran and passed, when each one ran, that the probe event was accepted, stored, and still there 1 h after its write. With the `frequency` of the 10166, 14,400 s, the event expires 12 h after the `open`.
 
-**2. The same relay with `extended = true`** (53 tags): example 1, plus these tags after `expiration`:
+**2. The same relay with `extended = true`** (52 tags): example 1, plus these tags after the `c` tags:
 
 ```json
     ["s", "git+https://github.com/hoytech/strfry.git"],
@@ -453,8 +454,7 @@ An old reader sees today's fields. A new reader also knows that every check ran 
     ["c", "write", "ok", "1796824990", "after-auth"], ["c", "stored", "ok", "1796824990"],
     ["c", "nip11", "fail", "1796824700", "http", "404"],
     ["c", "ssl", "fail", "1796818000", "expired"],
-    ["c", "http", "ok", "1796818000"],
-    ["expiration", "1796868600"]
+    ["c", "http", "ok", "1796818000"]
   ]
 }
 ```
@@ -473,8 +473,7 @@ Today this relay looks like "no NIP-11, no read or write data". Here the reader 
     ["rtt-open", "2140"], ["rtt-read", "1310"],
     ["N", "1"], ["N", "11"], ["N", "40"],
     ["c", "open", "ok"], ["c", "read", "ok"], ["c", "nip11", "ok", "1796825100"],
-    ["c", "http", "ok", "1796822000"],
-    ["expiration", "1796869200"]
+    ["c", "http", "ok", "1796822000"]
   ]
 }
 ```
@@ -513,7 +512,7 @@ One small pull request to `nostr-protocol/nips`, opened by the owner after v0.5 
 The PR proposes three things, each with BigBrotr as an implementation:
 
 1. **`timeout` order.** The text follows its own example and the majority: `["timeout", <check>, <ms>]` (44 of 60 live monitors write the check first, measured); readers accept both orders. One reader already does: the nostr.watch kit (`packages/napplets/kit/nip66.ts`) takes the element of digits as the ms. The `rstate` service of nostr.watch and Amethyst read only the check first, and applesauce only the ms first ([readers](#readers)).
-2. **`expiration` RECOMMENDED** on 30166 (NIP-40), for example at `created_at + 3 × frequency`.
+2. **When a 30166 expires.** A reader ignores a 30166 older than 3 × the `frequency` of its monitor's 10166 ([expiration](#expiration)). No tag: the two feed relays drop an event that carries a NIP-40 `expiration` (measured), and applesauce already counts a report's life as 3 × `frequency`.
 3. **The `c` outcome tag** in 30166: the form of [layer 2](#layer-2), the check names of the 10166 `c` values, and reasons from the NIP-01 prefixes and the connection reasons.
 
 Not proposed: G1 and the `p` tag (upstream removed both in #1986), the `d` root slash, the `g` precision rule and the CDN rule, the 24 h median and the clock of `rtt-open`, `R pow <bits>`, the 28,800 s age, `source`, the extended tags and the `extension` tag, the size rule. They stay BigBrotr behaviour, documented on this page.
@@ -535,6 +534,6 @@ Release: v0.5.
 <a id="open"></a>
 ## Open points
 
-- Open: why `relaypag.es` and `relay.nostr.watch` did not keep the events of a new key: for the key, or for the `expiration` that every event of the study carried and no other 30166 on them does. With it: whether the 30166 keeps its [expiration](#expiration), and whether the deliverer reads an own event back some time after its `OK true` ([size bounds](#size); the study "do the NIP-66 feed relays drop a 30166 for its `expiration` or for its key").
+- None in this document. Whether the event of the write probe keeps its `expiration` is an open point of [census.md](census.md#open).
 
 Release: v0.5

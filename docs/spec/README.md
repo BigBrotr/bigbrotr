@@ -14,7 +14,7 @@ This folder is the specification of BigBrotr: the decided design, one version on
 | [data.md](data.md) | every table and view: DDL, keys, codecs, partitions, compaction, exact counts, sizes (measured), queries |
 | [statistics.md](statistics.md) | the derived statistics tables, the job per insert day, replay rules, releases |
 | [census.md](census.md) | discovery, the seed list, URL rules, aliases, validation, life cycle, checks and their rhythm, write probe, networks, geolocation |
-| [nip66.md](nip66.md) | what is stored and what is published: layer 1 (base tags), layer 2 (outcome tags and `expiration`), the opt-in extended tags, the monitor's own events, examples, the upstream proposal |
+| [nip66.md](nip66.md) | what is stored and what is published: layer 1 (base tags), layer 2 (outcome tags), the opt-in extended tags, the monitor's own events, examples, the upstream proposal |
 | [nip85.md](nip85.md) | the NIP-85 assertions of the ranking: the derived service key, the tags and their counts, the floor set, signing on change, served and pushed as own events |
 | [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, provenance, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |

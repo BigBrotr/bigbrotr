@@ -1616,6 +1616,7 @@ Conformance rules:
 - The whole floor set of a NIP-85 view is read by one filter with no `#d`: `{"kinds":[30382],"authors":[S]}` gives every stored assertion of the service key S in one answer, or the first `limit` ([nip85.md#serve](nip85.md#serve)); a filter with `#d` gives the assertions of the named keys.
 - Own events have no live tail in v0.9: a new own event is found by a new `REQ`.
 - A served own event is never older than the last pushed one: both read the same row. Its bytes are the stored bytes.
+- No rule holds an own event back for its age, and none carries an `expiration` tag: the relay serves each row that the table holds. The census removes an expired 30166 at its next round, so its row is served for at most one census round after it expires while the census runs, and for as long as the census is stopped ([nip66.md#expiration](nip66.md#expiration)). This bound is for the `own_events` row only. A stored network copy of the same event comes from the core path of the rule above and is served as any archived event: it has no NIP-40 mark and no age rule, so it is still served after its row is gone, while it is the current version of its address.
 - The NIP-11 `supported_nips` lists 66 and 85 while own events of that publication are stored.
 
 ```text
