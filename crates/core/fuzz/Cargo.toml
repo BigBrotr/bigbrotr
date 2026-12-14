@@ -36,3 +36,10 @@ path = "fuzz_targets/url_canonical.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "nip19"
+path = "fuzz_targets/nip19.rs"
+test = false
+doc = false
+bench = false
