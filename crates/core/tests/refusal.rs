@@ -46,10 +46,15 @@ fn class_table() {
 
 /// `wait_s` without spread, and `until_ms` inside ±20% of it, for the lowest, middle and highest spread. The spread
 /// is in thousandths of the wait: its ends move the pause end by exactly -20% and +20%, half of it by ±10%, and a
-/// value outside is clamped to the nearer end.
+/// value outside is clamped to the nearer end. The pause never ends before the relay's own value (up to 24 h; a
+/// `NOTICE` has none): a spread below it ends the pause at it.
 fn check(refusal: Refusal, own: Option<u32>, prev: u32, expected_s: u32) {
     let now = 1_765_000_000_000_i64;
     let wait_ms = i64::from(expected_s) * 1000;
+    let obeyed_ms = match refusal {
+        Refusal::Notice => 0,
+        _ => i64::from(own.unwrap_or(0).min(86_400)) * 1000,
+    };
     for (spread, tenths) in [
         (-SPREAD_PERMILLE, 8),
         (-SPREAD_PERMILLE / 2, 9),
@@ -66,7 +71,7 @@ fn check(refusal: Refusal, own: Option<u32>, prev: u32, expected_s: u32) {
         );
         assert_eq!(
             pause.until_ms - now,
-            wait_ms * tenths / 10,
+            (wait_ms * tenths / 10).max(obeyed_ms),
             "{refusal:?} own {own:?} prev {prev} spread {spread}"
         );
     }
@@ -98,4 +103,15 @@ fn pause_ladder() {
     check(http, Some(86_400), 86_400, 86_400);
     // An own value above the doubled wait wins.
     check(http, Some(3_600), 600, 3_600);
+    // The relay says 120 s: the lowest spread still waits all of it, the highest 144 s.
+    let now = 1_765_000_000_000_i64;
+    let low = Pause::next(http, Some(120), 0, now, -SPREAD_PERMILLE);
+    let high = Pause::next(http, Some(120), 0, now, SPREAD_PERMILLE);
+    assert_eq!(
+        (low.until_ms - now, high.until_ms - now),
+        (120_000, 144_000)
+    );
+    // A ladder wait above the own value keeps its whole spread: 240 s at -20% is 192 s, above the 120 s asked.
+    let low = Pause::next(http, Some(120), 120, now, -SPREAD_PERMILLE);
+    assert_eq!((low.wait_s, low.until_ms - now), (240, 192_000));
 }
