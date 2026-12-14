@@ -1,9 +1,14 @@
 //! `scrub` (docs/spec/cli.md#short-commands): the id and the signature of each stored event, checked again.
 
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bigbrotr_core::Event;
 use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Item, run};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::scrub::{self, ScrubDoc};
@@ -304,6 +309,131 @@ async fn reads_past_a_page() {
         .query(
             "SELECT lower(hex(id)) FROM events FINAL WHERE level = 'full' \
              ORDER BY kind, pubkey, created_at, id LIMIT 100",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(doc.bad_ids, first);
+}
+
+/// The text that only the body read of scrub sends: the key read and the other reads name `events FINAL`.
+const BODY_READ: &[u8] = b"FROM events WHERE";
+
+/// A TCP relay to ClickHouse that runs `OPTIMIZE TABLE events FINAL` in `database`, as the admin user, before it
+/// passes on the first body read of scrub: a merge that ends between the key read and the body read of a page. It
+/// returns its port and the count of body reads that passed.
+fn merge_before_first_body_read(engine: &str, database: &str) -> (u16, Arc<AtomicUsize>) {
+    let (credentials, address) = engine.trim_end_matches('/').rsplit_once('@').unwrap();
+    let (user, password) = credentials
+        .trim_start_matches("http://")
+        .split_once(':')
+        .unwrap();
+    let target: SocketAddr = address.parse().unwrap();
+    let optimize = format!(
+        "POST /?database={database} HTTP/1.1\r\nHost: {address}\r\nX-ClickHouse-User: {user}\r\n\
+         X-ClickHouse-Key: {password}\r\nContent-Length: 27\r\nConnection: close\r\n\r\nOPTIMIZE TABLE events FINAL"
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let bodies = Arc::new(AtomicUsize::new(0));
+    let seen = bodies.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let client = client.unwrap();
+            let engine = TcpStream::connect(target).unwrap();
+            let (mut from, mut to) = (client.try_clone().unwrap(), engine.try_clone().unwrap());
+            let (seen, optimize) = (seen.clone(), optimize.clone());
+            std::thread::spawn(move || {
+                // The end of the last chunk: a marker cut between two chunks is found once.
+                let mut tail: Vec<u8> = Vec::new();
+                let mut buf = [0u8; 16_384];
+                while let Ok(n) = from.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut window = std::mem::take(&mut tail);
+                    window.extend_from_slice(&buf[..n]);
+                    for _ in window.windows(BODY_READ.len()).filter(|w| *w == BODY_READ) {
+                        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                            let mut admin = TcpStream::connect(target).unwrap();
+                            admin.write_all(optimize.as_bytes()).unwrap();
+                            let mut answer = String::new();
+                            admin.read_to_string(&mut answer).unwrap();
+                            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+                        }
+                    }
+                    tail = window[window.len().saturating_sub(BODY_READ.len() - 1)..].to_vec();
+                    if to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = to.shutdown(Shutdown::Both);
+            });
+            let (mut from, mut to) = (engine, client);
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut to);
+                let _ = to.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    (port, bodies)
+}
+
+/// The active parts of `events` in `db`.
+async fn active_parts(db: &TempDb) -> BTreeSet<String> {
+    db.clickhouse()
+        .query("SELECT name FROM system.parts WHERE active AND database = currentDatabase() AND table = 'events'")
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+// Property: a merge that ends between the key read and the body read of a page replaces the parts that the keys
+// name; scrub reads the page again and checks each row that `FINAL` keeps once. It runs as the SQL user `collect`
+// (the user of scrub at v0.1, compose.yaml), with its own grants: the list of partitions reads `system.parts`. Source
+// of truth: the rows the test wrote in 2 parts that share 5 keys, `events FINAL` in key order, the parts that
+// `system.parts` shows before and after, and the reads that reached ClickHouse.
+#[tokio::test]
+async fn reads_a_page_again_after_a_merge() {
+    let db = TempDb::new().await;
+    insert(&db, 0, 10, 10, "'full'").await;
+    insert(&db, 5, 10, 10, "'full'").await;
+    let before = active_parts(&db).await;
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
+    let (port, bodies) = merge_before_first_body_read(&ch, db.name());
+    let collect = Store::connect(
+        &format!(
+            "http://collect:{}@127.0.0.1:{port}/{}",
+            db.clickhouse_password(),
+            db.name()
+        ),
+        &format!("{}/{}", pg.rsplit_once('/').unwrap().0, db.name()),
+    )
+    .await
+    .unwrap();
+
+    let OpsReport::Scrub(doc) = OpsCmd::Scrub { sample: None }.run(&collect).await.unwrap() else {
+        panic!("not a scrub document");
+    };
+    assert_eq!(
+        bodies.load(Ordering::SeqCst),
+        2,
+        "one body read, and one after the merge"
+    );
+    let after = active_parts(&db).await;
+    assert!(before.is_disjoint(&after), "{before:?} {after:?}");
+    assert_eq!(full_rows(&db).await, 15);
+    assert_eq!((doc.checked, doc.bad_id), (15, 15));
+    let first: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT lower(hex(id)) FROM events FINAL WHERE level = 'full' \
+             ORDER BY kind, pubkey, created_at, id",
         )
         .fetch_all()
         .await
