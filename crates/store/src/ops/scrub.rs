@@ -1,7 +1,8 @@
 //! `bigbrotr scrub [--sample N]`: computes the id and checks the signature of each stored event again, and writes
 //! nothing (docs/spec/cli.md#short-commands).
 
-use std::fmt::Write;
+use std::fmt::Write as _;
+use std::io::Write;
 use std::sync::OnceLock;
 
 use bigbrotr_core::verify::{Reject, admit};
@@ -11,6 +12,7 @@ use bigbrotr_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::progress::{self, Bar};
 use super::{PER_PARTITION, thousands};
 use crate::{Error, Store, ch_error};
 
@@ -59,10 +61,42 @@ struct StoredRow {
     content_text: String,
 }
 
+/// The command: on a terminal with one progress bar on stderr (docs/spec/cli.md#short-commands).
+pub(crate) async fn run(store: &Store, sample: Option<u64>) -> Result<ScrubDoc, Error> {
+    if progress::shown() {
+        let total = total(store, sample).await?;
+        check(store, sample, Some(bar(std::io::stderr(), total))).await
+    } else {
+        check(store, sample, None::<Bar<std::io::Stderr>>).await
+    }
+}
+
+/// The bar of scrub: the rows checked of `total`.
+pub fn bar<W: Write>(out: W, total: u64) -> Bar<W> {
+    Bar::new(out, "events", "events", total)
+}
+
+/// The rows a scrub checks: those of `events FINAL` at level `full`, or `sample` of them. Read only for the bar.
+pub async fn total(store: &Store, sample: Option<u64>) -> Result<u64, Error> {
+    let rows = store
+        .clickhouse()
+        .query(&format!(
+            "SELECT count() FROM events FINAL WHERE level = 'full' {PER_PARTITION}"
+        ))
+        .fetch_one::<u64>()
+        .await
+        .map_err(ch_error("count the events"))?;
+    Ok(sample.map_or(rows, |n| n.min(rows)))
+}
+
 /// Only `full` rows: a `meta` row has no signature, and a `lean` row has no content, so its signature can be
 /// checked only on the stored id, which core does not offer yet (#1141). At v0.1 every kind is `full`: the level
 /// keys start at v0.3 (docs/spec/config.md#collect).
-pub(crate) async fn run(store: &Store, sample: Option<u64>) -> Result<ScrubDoc, Error> {
+pub async fn check<W: Write>(
+    store: &Store,
+    sample: Option<u64>,
+    mut bar: Option<Bar<W>>,
+) -> Result<ScrubDoc, Error> {
     let mut doc = ScrubDoc {
         format: ScrubFormat::V1,
         ok: true,
@@ -90,6 +124,12 @@ pub(crate) async fn run(store: &Store, sample: Option<u64>) -> Result<ScrubDoc, 
         .map_err(ch_error("read the events"))?;
     while let Some(row) = rows.next().await.map_err(ch_error("read the events"))? {
         doc.add(&row);
+        if let Some(bar) = bar.as_mut() {
+            bar.add(1);
+        }
+    }
+    if let Some(bar) = bar {
+        bar.finish();
     }
     doc.ok = doc.bad == 0;
     Ok(doc)
@@ -105,7 +145,7 @@ enum Verdict {
 impl ScrubDoc {
     fn add(&mut self, row: &StoredRow) {
         self.checked += 1;
-        let verdict = check(row);
+        let verdict = verify(row);
         match verdict {
             Verdict::Good => return,
             Verdict::BadId => self.bad_id += 1,
@@ -135,7 +175,7 @@ impl ScrubDoc {
 
 /// The verification of admission (docs/spec/collect.md#verification) on the stored fields: the id computed again,
 /// then the full Schnorr check. `admit` is the one check that core offers; the copy it returns is dropped.
-fn check(row: &StoredRow) -> Verdict {
+fn verify(row: &StoredRow) -> Verdict {
     static POLICY: OnceLock<KindPolicy> = OnceLock::new();
     let mut sig = [0u8; 64];
     if row.utf8 == 0 || hex::decode_to_slice(&row.sig_hex, &mut sig).is_err() {
