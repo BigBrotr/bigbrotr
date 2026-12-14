@@ -2,6 +2,7 @@
 //! nothing (docs/spec/cli.md#short-commands).
 
 use std::fmt::Write as _;
+use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
 use std::sync::OnceLock;
 
@@ -41,6 +42,12 @@ pub enum ScrubFormat {
 }
 
 const BAD_IDS: usize = 100;
+
+/// The settings of a partition read. The merge of `FINAL` cuts its blocks by rows, not bytes, and the key puts the
+/// events of one kind side by side: 65,409 rows of a kind of 12 KB events made a block of 780 MB, and the read ran
+/// out of the ClickHouse share of `memory = "7GB"` (#1226). 16 rows of at most `max_event_size` are 8 MiB per block
+/// of each part. One thread: each thread holds blocks and read buffers of its own.
+const BOUNDED: &str = "max_threads = 1, max_block_size = 16";
 
 /// The columns of a stored `full` row, named as the fields of `StoredRow`. Text that is not UTF-8 cannot be the text
 /// of an event, so it is read as `''` with `utf8 = 0` and the row is a bad id, not a decode error.
@@ -107,25 +114,60 @@ pub async fn check<W: Write>(
         bad_ids: Vec::new(),
     };
     let ch = store.clickhouse();
-    // One read, taken row by row as the engine sends its blocks: memory holds one block. A whole read is in key
-    // order, so the first 100 bad ids are the same on each run over the same record.
-    let query = match sample {
-        Some(n) => ch
-            .query(&format!(
-                "SELECT {COLUMNS} ORDER BY rand() LIMIT ? {PER_PARTITION}"
-            ))
-            .bind(n),
-        None => ch.query(&format!(
-            "SELECT {COLUMNS} ORDER BY kind, pubkey, created_at, id {PER_PARTITION}"
-        )),
+    // A sample is the `n` rows with the smallest hash of their id under a seed of this run, so each partition read
+    // below takes its share of one fixed set.
+    let cut = match sample {
+        Some(n) => {
+            let seed = RandomState::new().hash_one(n);
+            let max = ch
+                .query(&format!(
+                    "SELECT max(h) FROM (SELECT cityHash64(id, ?) AS h FROM events FINAL WHERE level = 'full' \
+                     ORDER BY h LIMIT ?) {PER_PARTITION}"
+                ))
+                .bind(seed)
+                .bind(n)
+                .fetch_one::<u64>()
+                .await
+                .map_err(ch_error("sample the events"))?;
+            Some((seed, max))
+        }
+        None => None,
     };
-    let mut rows = query
-        .fetch::<StoredRow>()
-        .map_err(ch_error("read the events"))?;
-    while let Some(row) = rows.next().await.map_err(ch_error("read the events"))? {
-        doc.add(&row);
-        if let Some(bar) = bar.as_mut() {
-            bar.add(1);
+    let filter = if cut.is_some() {
+        "AND cityHash64(id, ?) <= ?"
+    } else {
+        ""
+    };
+    // One read per partition, in key order, taken row by row as the engine sends its blocks. A read of the whole
+    // record in key order merges every partition at once, and holds a block and the read buffers of each. The order
+    // is the same on each run over the same record, so are the first 100 bad ids.
+    let partitions = ch
+        .query("SELECT DISTINCT _partition_id FROM events ORDER BY _partition_id")
+        .fetch_all::<String>()
+        .await
+        .map_err(ch_error("list the partitions"))?;
+    'read: for partition in partitions {
+        let mut query = ch
+            .query(&format!(
+                "SELECT {COLUMNS} AND _partition_id = ? {filter} ORDER BY kind, pubkey, created_at, id \
+                 {PER_PARTITION}, {BOUNDED}"
+            ))
+            .bind(partition);
+        if let Some((seed, max)) = cut {
+            query = query.bind(seed).bind(max);
+        }
+        let mut rows = query
+            .fetch::<StoredRow>()
+            .map_err(ch_error("read the events"))?;
+        while let Some(row) = rows.next().await.map_err(ch_error("read the events"))? {
+            // Two ids of one hash at the cut would add a row to the sample.
+            if sample.is_some_and(|n| doc.checked >= n) {
+                break 'read;
+            }
+            doc.add(&row);
+            if let Some(bar) = bar.as_mut() {
+                bar.add(1);
+            }
         }
     }
     if let Some(bar) = bar {
