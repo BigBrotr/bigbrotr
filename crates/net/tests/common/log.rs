@@ -1,13 +1,24 @@
-//! A subscriber that keeps the `warn` and `error` events of the thread that installs it, each with its fields as
-//! text. The actor tests run on one thread, so every line of their actor is there, and no line of a parallel test.
+//! The one subscriber of a test binary: it keeps the `warn` and `error` events of each thread apart, each with its
+//! fields as text. An actor test runs on one thread, so the lines of its thread are every line of its actor, and no
+//! line of a parallel test.
+//!
+//! Why not a subscriber per test (`tracing::subscriber::set_default`): tracing-core 0.1.36 keeps one interest per
+//! callsite for the whole process, and with one subscriber alive it asks only the thread that is first at the
+//! callsite. A parallel test with no subscriber was first at the `warn!` of the actor in 3 of 640 runs under
+//! load, and the test that read the lines then got none. The global default answers for every thread, and
+//! `common::actor` installs it before it spawns an actor, so no thread reaches a callsite of the actor before it.
 
+// Test code: clippy.toml allows this in #[test] functions only.
+#![allow(clippy::expect_used)]
+
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::marker::PhantomData;
+use std::sync::Once;
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
-use tracing::subscriber::DefaultGuard;
 use tracing::{Event, Level, Metadata, Subscriber};
 
 /// One event: its level, its message and its other fields.
@@ -18,22 +29,37 @@ pub(crate) struct Line {
     pub(crate) fields: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct Lines(Arc<Mutex<Vec<Line>>>);
+thread_local! {
+    static LINES: RefCell<Vec<Line>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Makes `Capture` the subscriber of the process; the first call does it, and a call at the same time waits for it.
+pub(crate) fn install() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        tracing::subscriber::set_global_default(Capture)
+            .expect("no other subscriber in a test binary");
+    });
+}
+
+/// The lines of the thread that made it, from then on. It stays on that thread: it is not `Send`.
+pub(crate) struct Lines(PhantomData<*const ()>);
 
 impl Lines {
-    /// Keeps the lines of this thread until the guard drops.
-    pub(crate) fn install(&self) -> DefaultGuard {
-        tracing::subscriber::set_default(Capture(self.clone()))
+    /// Drops the lines that this thread kept so far: libtest can run a test on the thread of an earlier one.
+    pub(crate) fn start() -> Self {
+        install();
+        LINES.take();
+        Self(PhantomData)
     }
 
     /// The lines kept since the last call.
     pub(crate) fn take(&self) -> Vec<Line> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        LINES.take()
     }
 }
 
-struct Capture(Lines);
+struct Capture;
 
 impl Subscriber for Capture {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
@@ -58,7 +84,7 @@ impl Subscriber for Capture {
             message: fields.message,
             fields: fields.rest,
         };
-        self.0.0.lock().unwrap().push(line);
+        LINES.with_borrow_mut(|lines| lines.push(line));
     }
 
     fn enter(&self, _: &Id) {}

@@ -1,0 +1,483 @@
+//! The message limit under the WebSocket layer (docs/spec/config.md#event-size, docs/spec/flow.md#path, step 2):
+//! a data message above the limit is read and dropped as its bytes arrive, and the socket stays open. tungstenite
+//! refuses such a frame at its header and leaves the payload on the stream, so a socket that met one could only
+//! close, and each new connection took one of the hourly connections of the relay (`addr::CONNECTIONS_PER_RELAY`).
+//!
+//! `Limit` reads the bytes of the relay before tungstenite does, above TLS on a `wss` socket (`dial::upgrade`).
+//!
+//! The HTTP answer to the upgrade passes as it is, and tungstenite alone decides where it ends. `Limit` cuts one read
+//! of the answer at the byte where httparse ends it (`Line`), and tungstenite parses after each read, so it reads no
+//! byte after the answer; `client` turns the frame rules on only after tungstenite accepted the `101`. A parser of
+//! HTTP of our own that decided the end could disagree with tungstenite (httparse takes bare `\n` line ends) and read
+//! frames where tungstenite still reads the answer, or the reverse; a cut at a byte where the answer does not end
+//! costs tungstenite only one more read.
+//!
+//! After the upgrade a text frame passes as it is; a text message in fragments is held up to the limit and joined
+//! into one frame, so tungstenite never holds a part of a message that the limit drops later. A binary message is no
+//! NIP-01 message: it is dropped at any size, so every binary message that tungstenite reads is a mark of `Limit`.
+//! A dropped text message gives two marks, each an empty binary frame at its place in the stream: one when its first
+//! `HEAD` bytes are read, one at its end. What a mark says is in a `Mark`, which the actor takes from `Limit` when it
+//! reads the frame (`Limit::mark`). No relay byte becomes a mark, and a mark holds no secret that a pong could echo.
+
+use std::collections::VecDeque;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, protocol::WebSocketConfig};
+
+/// The bytes of a dropped message that its first mark keeps: `["EVENT","` and a subscription id of 64 characters,
+/// with room for whitespace.
+pub(crate) const HEAD: usize = 128;
+/// The bytes read from the socket at once.
+const CHUNK: usize = 8 * 1024;
+/// The longest frame header of RFC 6455: 2 bytes, a 64-bit length and a mask key.
+const HEADER_MAX: usize = 14;
+/// The frame of a mark: FIN, the binary opcode, no payload.
+const MARK_FRAME: [u8; 2] = [0x82, 0];
+
+/// The upgrade of `io` to a WebSocket, with the frames above `max` bytes dropped. Any answer other than `101` is
+/// tungstenite's error, with its headers.
+pub(crate) async fn client<S, R>(
+    request: R,
+    io: S,
+    max: usize,
+    config: WebSocketConfig,
+) -> Result<WebSocketStream<Limit<S>>, tungstenite::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    R: IntoClientRequest + Unpin,
+{
+    let (mut ws, _) =
+        tokio_tungstenite::client_async_with_config(request, Limit::new(io, max), Some(config))
+            .await?;
+    ws.get_mut().frames.start_frames();
+    Ok(ws)
+}
+
+/// What a mark says, in the order of the marks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// A text message above the limit: its first `HEAD` bytes (all of them when it is shorter), which name its
+    /// subscription, and the bytes of its payload read up to this mark.
+    Head { head: Vec<u8>, bytes: u64 },
+    /// Its end: the bytes of its payload after its `Head`.
+    Tail { bytes: u64 },
+}
+
+/// A socket under the WebSocket layer, with the message limit of its frames.
+#[derive(Debug)]
+pub struct Limit<S> {
+    io: S,
+    frames: Box<Frames>,
+}
+
+impl<S> Limit<S> {
+    fn new(io: S, max: usize) -> Self {
+        Self {
+            io,
+            frames: Box::new(Frames::new(max)),
+        }
+    }
+
+    /// The socket under the limit: plain TCP, or TLS for `wss`.
+    pub fn get_ref(&self) -> &S {
+        &self.io
+    }
+
+    /// What the mark that tungstenite gave last says; each mark gives one.
+    pub(crate) fn mark(&mut self) -> Option<Mark> {
+        self.frames.marks.pop_front()
+    }
+
+    /// The payload bytes of dropped messages that no mark taken so far counts: at the end of the socket, the bytes
+    /// of a message whose end never came.
+    pub(crate) fn unmarked(&self) -> u64 {
+        let marked = self.frames.marks.iter().map(|m| match m {
+            Mark::Head { bytes, .. } | Mark::Tail { bytes } => *bytes,
+        });
+        let running = match &self.frames.message {
+            Message::Dropped { bytes, .. } | Message::Marked { bytes } => *bytes,
+            Message::None | Message::Held { .. } | Message::Binary => 0,
+        };
+        marked.fold(running, u64::saturating_add)
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Limit<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let frames = &mut this.frames;
+        loop {
+            if frames.give(buf) {
+                return Poll::Ready(Ok(()));
+            }
+            // A broken frame order fails the stream only after every byte before it went to tungstenite.
+            if let Some(error) = frames.failed {
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, error)));
+            }
+            let mut chunk = ReadBuf::new(&mut frames.chunk);
+            ready!(Pin::new(&mut this.io).poll_read(cx, &mut chunk))?;
+            let n = chunk.filled().len();
+            if n == 0 {
+                // The end of the stream: tungstenite sees it, also inside a frame.
+                return Poll::Ready(Ok(()));
+            }
+            frames.feed(n);
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Limit<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+}
+
+/// Where the next byte of the stream belongs.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    /// The HTTP answer, given as it is: the bytes of its current line given so far (`Line`).
+    Http(Line),
+    /// A frame header, collected in `Frames::header`.
+    Header,
+    /// Payload bytes left of a frame that passes, joins the held message, or is dropped.
+    Pass(u64),
+    Hold(u64),
+    Drop(u64),
+}
+
+/// The line of the HTTP answer that the last given byte is in. httparse 1.10 skips empty lines before the status line
+/// (`skip_empty_lines`), and the answer ends at the `\n` of the first empty line after it, `\n` or `\r\n`
+/// (`parse_headers_iter_uninit`): the one read of tungstenite that `Limit` cuts ends there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    /// No byte but `\r` and `\n` yet.
+    Start,
+    Empty,
+    /// The line holds only `\r`.
+    Cr,
+    Other,
+}
+
+/// The data message that runs.
+#[derive(Debug)]
+enum Message {
+    None,
+    /// A text message in fragments of at most `max` bytes so far: its payload.
+    Held {
+        bytes: Vec<u8>,
+    },
+    /// A text message above `max`: its first bytes while they are fewer than `HEAD`, and its payload bytes read.
+    Dropped {
+        head: Vec<u8>,
+        bytes: u64,
+    },
+    /// Its `Head` mark is out: the payload bytes read since.
+    Marked {
+        bytes: u64,
+    },
+    /// A binary message, dropped whole.
+    Binary,
+}
+
+#[derive(Debug)]
+struct Frames {
+    max: u64,
+    at: At,
+    message: Message,
+    header: [u8; HEADER_MAX],
+    header_len: usize,
+    /// The FIN bit of the frame whose payload runs.
+    fin: bool,
+    chunk: Box<[u8]>,
+    /// Bytes for tungstenite, and how many of them it has read.
+    out: Vec<u8>,
+    given: usize,
+    /// The marks in `out` or in tungstenite that the actor has not taken.
+    marks: VecDeque<Mark>,
+    /// Frames out of order (RFC 6455, section 5.4): the stream fails when `out` is empty.
+    failed: Option<&'static str>,
+}
+
+impl Frames {
+    fn new(max: usize) -> Self {
+        Self {
+            max: u64::try_from(max).unwrap_or(u64::MAX),
+            at: At::Http(Line::Start),
+            message: Message::None,
+            header: [0; HEADER_MAX],
+            header_len: 0,
+            fin: false,
+            chunk: vec![0; CHUNK].into_boxed_slice(),
+            out: Vec::new(),
+            given: 0,
+            marks: VecDeque::new(),
+            failed: None,
+        }
+    }
+
+    /// tungstenite accepted the answer: it read no byte after it, so the bytes not given yet are the first frames.
+    fn start_frames(&mut self) {
+        let rest = self.out.split_off(self.given);
+        self.out.clear();
+        self.given = 0;
+        self.at = At::Header;
+        self.parse(&rest);
+    }
+
+    /// Copies waiting bytes into `buf`; false when none wait. A read of the HTTP answer ends where the answer can end.
+    fn give(&mut self, buf: &mut ReadBuf<'_>) -> bool {
+        let waiting = self.out.get(self.given..).unwrap_or_default();
+        if waiting.is_empty() {
+            return false;
+        }
+        let mut n = waiting.len().min(buf.remaining());
+        if let At::Http(mut line) = self.at {
+            for (i, &b) in waiting.iter().take(n).enumerate() {
+                line = match (b, line) {
+                    (b'\n', Line::Empty | Line::Cr) => {
+                        n = i + 1;
+                        Line::Empty
+                    }
+                    (b'\n', Line::Other) => Line::Empty,
+                    (b'\r', Line::Empty) => Line::Cr,
+                    (b'\r' | b'\n', Line::Start) => Line::Start,
+                    _ => Line::Other,
+                };
+                if n == i + 1 {
+                    break;
+                }
+            }
+            self.at = At::Http(line);
+        }
+        buf.put_slice(waiting.get(..n).unwrap_or_default());
+        self.given += n;
+        if self.given == self.out.len() {
+            self.out.clear();
+            self.given = 0;
+        }
+        true
+    }
+
+    /// The first `n` bytes of `chunk`.
+    fn feed(&mut self, n: usize) {
+        let chunk = std::mem::take(&mut self.chunk);
+        let bytes = chunk.get(..n).unwrap_or_default();
+        if matches!(self.at, At::Http(_)) {
+            self.out.extend_from_slice(bytes);
+        } else {
+            self.parse(bytes);
+        }
+        self.chunk = chunk;
+    }
+
+    /// Bytes after the answer, through the frame rules; nothing after a broken frame order.
+    fn parse(&mut self, mut bytes: &[u8]) {
+        while self.failed.is_none()
+            && let Some((&first, rest)) = bytes.split_first()
+        {
+            match self.at {
+                At::Http(_) => return,
+                At::Header => {
+                    if let Some(slot) = self.header.get_mut(self.header_len) {
+                        *slot = first;
+                    }
+                    self.header_len += 1;
+                    bytes = rest;
+                    if let Some((len, header_len)) = frame_len(&self.header[..self.header_len])
+                        && header_len == self.header_len
+                    {
+                        self.header_len = 0;
+                        self.frame(len, header_len);
+                    }
+                }
+                At::Pass(left) | At::Hold(left) | At::Drop(left) => {
+                    let take = usize::try_from(left).unwrap_or(usize::MAX).min(bytes.len());
+                    let (payload, rest) = bytes.split_at(take);
+                    bytes = rest;
+                    self.payload(payload);
+                    let left = left - u64::try_from(take).unwrap_or(left);
+                    self.at = match self.at {
+                        At::Pass(_) => At::Pass(left),
+                        At::Hold(_) => At::Hold(left),
+                        _ => At::Drop(left),
+                    };
+                    if left == 0 {
+                        self.frame_end();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A frame header of `header_len` bytes is complete in `header`; `len` is its payload length.
+    fn frame(&mut self, len: u64, header_len: usize) {
+        let [b0, b1, ..] = self.header;
+        let opcode = b0 & 0x0f;
+        self.fin = b0 & 0x80 != 0;
+        let plain_data = b0 & 0x70 == 0 && b1 & 0x80 == 0 && opcode <= 2;
+        self.at = if !plain_data {
+            // A control frame, or a frame that tungstenite refuses (reserved bits or opcode, a mask): as it is.
+            self.out.extend_from_slice(&self.header[..header_len]);
+            At::Pass(len)
+        } else {
+            match (opcode, &mut self.message) {
+                (1, Message::None) if len > self.max => {
+                    self.message = Message::Dropped {
+                        head: Vec::with_capacity(HEAD),
+                        bytes: 0,
+                    };
+                    At::Drop(len)
+                }
+                (1, Message::None) if self.fin => {
+                    self.out.extend_from_slice(&self.header[..header_len]);
+                    At::Pass(len)
+                }
+                (1, Message::None) => {
+                    self.message = Message::Held { bytes: Vec::new() };
+                    At::Hold(len)
+                }
+                (2, Message::None) => {
+                    self.message = Message::Binary;
+                    At::Drop(len)
+                }
+                (0, Message::Held { bytes }) => {
+                    let held = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                    if held.saturating_add(len) > self.max {
+                        bytes.truncate(HEAD);
+                        let head = std::mem::take(bytes);
+                        self.message = Message::Dropped { head, bytes: held };
+                        self.mark_when_full();
+                        At::Drop(len)
+                    } else {
+                        At::Hold(len)
+                    }
+                }
+                (0, Message::Dropped { .. } | Message::Marked { .. } | Message::Binary) => {
+                    At::Drop(len)
+                }
+                // A continuation with no message, or a new message inside one.
+                _ => {
+                    self.failed = Some("websocket fragments out of order");
+                    return;
+                }
+            }
+        };
+        if len == 0 {
+            self.frame_end();
+        }
+    }
+
+    fn payload(&mut self, payload: &[u8]) {
+        let len = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+        match (self.at, &mut self.message) {
+            (At::Pass(_), _) => self.out.extend_from_slice(payload),
+            (At::Hold(_), Message::Held { bytes }) => bytes.extend_from_slice(payload),
+            (At::Drop(_), Message::Dropped { head, bytes }) => {
+                // The `Head` mark counts the bytes up to its place, whatever the reads of the socket were.
+                let room = HEAD.saturating_sub(head.len()).min(payload.len());
+                let (first, rest) = payload.split_at(room);
+                head.extend_from_slice(first);
+                *bytes = bytes.saturating_add(u64::try_from(room).unwrap_or(u64::MAX));
+                self.mark_when_full();
+                if !rest.is_empty() {
+                    self.payload(rest);
+                }
+            }
+            (At::Drop(_), Message::Marked { bytes }) => *bytes = bytes.saturating_add(len),
+            _ => {}
+        }
+    }
+
+    /// The payload of the frame ended. A passed frame never ends the message in fragments: it is a control frame
+    /// between two of its fragments, or no message runs.
+    fn frame_end(&mut self) {
+        let passed = matches!(self.at, At::Pass(_));
+        self.at = At::Header;
+        if passed || !self.fin {
+            return;
+        }
+        match std::mem::replace(&mut self.message, Message::None) {
+            // FIN and the text opcode.
+            Message::Held { bytes } => self.write_frame(0x81, &bytes),
+            // Shorter than `HEAD`: only under a limit below `HEAD`.
+            Message::Dropped { head, bytes } => {
+                self.write_mark(Mark::Head { head, bytes });
+                self.write_mark(Mark::Tail { bytes: 0 });
+            }
+            Message::Marked { bytes } => self.write_mark(Mark::Tail { bytes }),
+            Message::None | Message::Binary => {}
+        }
+    }
+
+    /// The `Head` mark goes out as soon as the head is full, or at the end of a shorter message (`frame_end`).
+    fn mark_when_full(&mut self) {
+        if matches!(&self.message, Message::Dropped { head, .. } if head.len() >= HEAD)
+            && let Message::Dropped { head, bytes } =
+                std::mem::replace(&mut self.message, Message::Marked { bytes: 0 })
+        {
+            self.write_mark(Mark::Head { head, bytes });
+        }
+    }
+
+    fn write_mark(&mut self, mark: Mark) {
+        self.out.extend_from_slice(&MARK_FRAME);
+        self.marks.push_back(mark);
+    }
+
+    /// One unmasked frame of a server (RFC 6455, section 5.2).
+    fn write_frame(&mut self, b0: u8, payload: &[u8]) {
+        self.out.push(b0);
+        let len = payload.len();
+        if len < 126 {
+            self.out.push(u8::try_from(len).unwrap_or(0));
+        } else if let Ok(len) = u16::try_from(len) {
+            self.out.push(126);
+            self.out.extend_from_slice(&len.to_be_bytes());
+        } else {
+            self.out.push(127);
+            self.out
+                .extend_from_slice(&u64::try_from(len).unwrap_or(u64::MAX).to_be_bytes());
+        }
+        self.out.extend_from_slice(payload);
+    }
+}
+
+/// The payload length and the header length of a frame whose header starts `header`; `None` while too few bytes.
+fn frame_len(header: &[u8]) -> Option<(u64, usize)> {
+    let [_, b1, rest @ ..] = header else {
+        return None;
+    };
+    let mask = if b1 & 0x80 == 0 { 0 } else { 4 };
+    let (len, ext) = match b1 & 0x7f {
+        126 => (
+            u64::from(u16::from_be_bytes(rest.get(..2)?.try_into().ok()?)),
+            2,
+        ),
+        127 => (u64::from_be_bytes(rest.get(..8)?.try_into().ok()?), 8),
+        n => (u64::from(n), 0),
+    };
+    Some((len, 2 + ext + mask))
+}
+
+#[cfg(test)]
+mod tests;

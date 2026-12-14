@@ -25,14 +25,17 @@ mod actor {
 
     use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{Access, Class, Event, EventId, Method, RelayId, SessionId, Window};
+    use bigbrotr_core::{
+        Access, Class, Event, EventId, Kind, Method, PubKey, RelayId, SessionId, Window,
+    };
     use bigbrotr_net::actor::{Limits, Report, SessionEnd, Stop};
     use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits, unix_s,
+        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits, spawn_wss, unix_s,
     };
+    use crate::common::tls::{self, Front};
 
     fn live_filter() -> Filter {
         Filter {
@@ -1229,9 +1232,12 @@ mod actor {
         );
     }
 
-    /// A message of `max_event_size` + 1 KiB + 1 byte closes the request with a message-limit gap in the session,
-    /// counts no `too_large`, and the actor connects again. At the limit itself the message is read, and its event,
-    /// above `max_event_size`, is a `too_large` copy.
+    /// A message of `max_event_size` + 1 KiB + 1 byte is a message-limit gap of its session, counts no `too_large`,
+    /// and costs no new connection. `Huge` sends one before the answer to each `REQ`, so it is an early event: the
+    /// early `req` session holds the gap, and the live session starts at the `EOSE` of the subscription with `since`,
+    /// on the same socket. The early session counts each dropped message once and each of its bytes, beside its two
+    /// `EOSE`s (docs/spec/collect.md#sessions: the cost of the session). At the limit itself the message is read, and
+    /// its event, above `max_event_size`, is a `too_large` copy.
     #[tokio::test(start_paused = true)]
     async fn message_over_limit_is_a_gap() {
         let limit = limits().message_max;
@@ -1242,18 +1248,28 @@ mod actor {
         ))
         .await;
         let mut run = spawn(Some((&net, 0)), None);
-        let open = run.open().await;
-        assert_eq!(open.method, Method::Live);
+        let early = run.open().await;
+        assert_eq!(early.method, Method::Req);
         let end = run.end().await;
-        assert_eq!(end.session, open.session);
+        assert_eq!(end.session, early.session);
         assert_eq!(end.status, Status::Interrupted);
         assert_eq!(end.filter, r#"{"limit":0,"gap":"message_limit"}"#);
-        // The request ended before its live session started: the row covers nothing.
-        assert_eq!(end.started_ms, end.ended_ms);
         assert!(end.rejected.is_empty(), "{:?}", end.rejected);
-        let again = run.open().await;
-        assert_eq!(again.method, Method::Live);
-        assert_eq!(net.counters(0).upgrades.len(), 2);
+        let eose = br#"["EOSE","live"]"#.len();
+        assert_eq!(
+            (end.found, end.messages, end.bytes),
+            (0, 4, u64::try_from(2 * (limit + 1) + 2 * eose).unwrap())
+        );
+        let live = run.open().await;
+        assert_eq!(live.method, Method::Live);
+        assert!(
+            live.filter.ends_with(r#","limit":0,"start":"since"}"#),
+            "{}",
+            live.filter
+        );
+        let counters = net.counters(0);
+        assert_eq!(counters.upgrades.len(), 1);
+        assert_eq!(counters.reqs.len(), 2);
 
         let net = replay(config(Vec::new(), 0, vec![Hostile::Huge { bytes: limit }])).await;
         let mut run = spawn(Some((&net, 0)), None);
@@ -1264,6 +1280,167 @@ mod actor {
         assert_eq!(end.session, early.session);
         assert_eq!(end.rejected.get("too_large:1"), Some(&2));
         assert!(!end.filter.contains("gap"));
+    }
+
+    /// An event of 612,000 B of content, above the message limit of the start values: the size that
+    /// wss://relay.ditto.pub sent live (#1230). Its id and signature are never read.
+    fn huge_event(created_at: u64) -> Event {
+        Event {
+            id: EventId([0xee; 32]),
+            pubkey: PubKey([1; 32]),
+            created_at,
+            kind: Kind(1059),
+            tags: Vec::new(),
+            content: "x".repeat(612_000),
+            sig: [0; 64],
+        }
+    }
+
+    /// Property: a live message above the message limit ends the live session with the message-limit gap, at the
+    /// message, and costs no new connection: the next live session starts at the same instant on the same
+    /// subscription, with no new `REQ`, and gets the events after the message. On `ws` and on `wss`, where the frames
+    /// are read above TLS. Source of truth: the replay relay, which counts each upgrade and each `REQ`, and the events
+    /// it pushes, in order; the TLS front of the tests, a TLS stack apart from the dial's.
+    #[tokio::test(start_paused = true)]
+    async fn live_message_over_limit_keeps_the_socket() {
+        for wss in [false, true] {
+            keeps_the_socket(wss).await;
+        }
+    }
+
+    async fn keeps_the_socket(wss: bool) {
+        let corpus = fixtures::synthetic(4);
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let front = if wss {
+            Some(Front::spawn(tls::LEAF, net.addr(0)).await.unwrap())
+        } else {
+            None
+        };
+        let mut run = match &front {
+            Some(front) => spawn_wss(front.addr, limits()),
+            None => spawn(Some((&net, 0)), None),
+        };
+        assert_eq!(run.url.as_str().starts_with("wss://"), wss);
+        let first = run.open().await;
+        assert_eq!(first.filter, r#"{"limit":0,"start":"eose"}"#);
+        net.publish(0, corpus[0].clone());
+        net.publish(0, corpus[1].clone());
+        net.publish(0, huge_event(fixtures::SYNTHETIC_BASE));
+        net.publish(0, corpus[2].clone());
+        net.publish(0, corpus[3].clone());
+
+        let (before, end) = run.until_end().await;
+        let live = |events: &[Event], session: SessionId| -> Vec<(EventId, Method, u64)> {
+            events
+                .iter()
+                .map(|e| (e.id, Method::Live, session.0))
+                .collect()
+        };
+        assert_eq!(copies(&before), live(&corpus[..2], first.session));
+        assert_eq!(
+            (end.session, end.status),
+            (first.session, Status::Interrupted)
+        );
+        assert_eq!(
+            end.filter,
+            r#"{"limit":0,"start":"eose","gap":"message_limit"}"#
+        );
+        assert_eq!(end.found, 2);
+        let pushed = net.pushed();
+        assert!(end.ended_ms >= run.clock.unix_ms_at(pushed[2].at));
+
+        let next = run.open().await;
+        assert_eq!(next.method, Method::Live);
+        assert_eq!(next.filter, r#"{"limit":0,"start":"resume"}"#);
+        assert_eq!(next.started_ms, end.ended_ms);
+        let mut after = Vec::new();
+        for _ in 2..4 {
+            after.push(run.next().await);
+        }
+        assert_eq!(copies(&after), live(&corpus[2..], next.session));
+
+        let counters = net.counters(0);
+        assert_eq!(counters.upgrades.len(), 1);
+        assert_eq!(counters.reqs.len(), 1);
+        assert_eq!(run.metrics.connections_opened.get(), 1);
+        let rest = run.stop(Stop::Clean).await;
+        let [Report::SessionEnd(last)] = rest.as_slice() else {
+            panic!("want one session end: {rest:?}");
+        };
+        assert_eq!((last.session, last.status), (next.session, Status::Ok));
+        assert!(!last.filter.contains("gap"));
+    }
+
+    /// Property: a message above the limit in the answer to the recovery `REQ` is a gap of the recovery session,
+    /// which reads on to its `EOSE`; the live session holds no gap, and the socket stays. Source of truth: the
+    /// stored events of the replay relay, in the window of the recovery, and its upgrade count.
+    #[tokio::test(start_paused = true)]
+    async fn recovery_message_over_limit_is_a_gap() {
+        let mut corpus = fixtures::synthetic(3);
+        corpus.push(huge_event(fixtures::SYNTHETIC_BASE + 1));
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let mut run = spawn(
+            Some((&net, 0)),
+            Some(crate::common::actor::BASE_MS - 3_600_000),
+        );
+        let gap = run.open().await;
+        assert_eq!(gap.method, Method::Req);
+        let mut reports = Vec::new();
+        let end = loop {
+            match run.next().await {
+                Report::SessionEnd(e) => break e,
+                other => reports.push(other),
+            }
+        };
+        assert_eq!(end.session, gap.session);
+        assert!(
+            end.filter.ends_with(r#","gap":"message_limit"}"#),
+            "{}",
+            end.filter
+        );
+        let mut got: Vec<EventId> = copies(&reports).iter().map(|c| c.0).collect();
+        got.sort_unstable();
+        let mut want: Vec<EventId> = corpus[..3].iter().map(|e| e.id).collect();
+        want.sort_unstable();
+        assert_eq!(got, want);
+        let opens: Vec<_> = reports
+            .iter()
+            .filter_map(|r| match r {
+                Report::SessionOpen(o) => Some(o),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opens.len(), 1);
+        assert_eq!(opens[0].filter, r#"{"limit":0,"start":"eose"}"#);
+        assert_eq!(net.counters(0).upgrades.len(), 1);
+    }
+
+    /// Property: a message above the limit in the answer to a history `REQ` ends the walk with the message-limit gap,
+    /// and the walk claims no window. Source of truth: the stored event of the replay relay, in the window asked.
+    #[tokio::test(start_paused = true)]
+    async fn history_message_over_limit_is_a_gap() {
+        let at = fixtures::SYNTHETIC_BASE;
+        let net = replay(config(vec![huge_event(at)], 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let w = Window {
+            t_from: at,
+            t_to: at + 1,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101));
+        let open = run.open().await;
+        assert_eq!(open.session, SessionId(101));
+        let end = run.end().await;
+        assert_eq!(
+            (end.session, end.status),
+            (open.session, Status::Interrupted)
+        );
+        assert!(
+            end.filter.ends_with(r#","gap":"message_limit"}"#),
+            "{}",
+            end.filter
+        );
+        assert_eq!(end.window.t_from, end.window.t_to);
     }
 
     /// How a live session ends, one case per status of the issue.
