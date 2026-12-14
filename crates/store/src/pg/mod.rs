@@ -82,6 +82,25 @@ impl Store {
             .map_err(pg_error("read a cursor"))?;
         Ok(row.and_then(|r| r.get::<_, Option<i64>>(0)))
     }
+
+    /// W, in Unix milliseconds: the receive time up to which every live row of every relay is in a confirmed epoch
+    /// (docs/spec/collect.md, W). `None` before the first epoch of collect.
+    pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
+        w_ms(self.postgres()).await.map_err(pg_error("read W"))
+    }
+}
+
+/// The highest `w` of the `batch` rows of collect, not the `w` of its newest row: the first epoch after a restart
+/// is sealed with W 0 when the producer has sent no watermark yet (`chain::run`).
+pub(crate) async fn w_ms(
+    pg: &tokio_postgres::Client,
+) -> Result<Option<i64>, tokio_postgres::Error> {
+    pg.query_one(
+        "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'collect'",
+        &[],
+    )
+    .await
+    .map(|r| r.get(0))
 }
 
 /// The session ids of one process: blocks of 1,000 from the sequence `session_id`. The value `n` of the sequence

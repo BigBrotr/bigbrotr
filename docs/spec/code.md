@@ -349,7 +349,8 @@ impl Writer {
     pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // per relay and in total (flow.md#cold-quota)
 }
 pub mod dedupe {
-    pub enum Seen { New, Known { sig8: [u8; 8] }, Unsure }   // Unsure: goes to the batched fallback read
+    pub enum Seen { New, Known { sig8: Option<[u8; 8]> }, Unsure }  // Unsure: goes to the batched fallback read;
+                                                              // sig8 None: loaded from the record, full check first
     pub struct KnownId(/* private */);                        // only the map builds it: the body is stored or in this epoch
 }
 ```

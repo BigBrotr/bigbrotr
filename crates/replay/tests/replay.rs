@@ -1673,3 +1673,152 @@ fn served_log_names_the_path() {
     assert_eq!(urls, HashSet::from([handle.url(0), below.clone()]));
     assert_eq!(lines.iter().filter(|l| l.0 == below).count(), corpus.len());
 }
+
+/// Sends a ping and returns the text messages before its pong. The relay answers in the order it reads, so the pong
+/// comes after every frame that a message sent before the ping caused, and after the served-log lines of each one.
+fn until_pong(ws: &mut Ws, payload: u8) -> Vec<Value> {
+    ws.send(Message::Ping(vec![payload].into())).unwrap();
+    let mut got = Vec::new();
+    loop {
+        match ws.read().unwrap() {
+            Message::Text(text) => got.push(serde_json::from_str(text.as_str()).unwrap()),
+            Message::Pong(p) if p.as_ref() == [payload] => return got,
+            _ => {}
+        }
+    }
+}
+
+/// The subscription and the id of each message, each one an `EVENT`.
+fn copies(msgs: &[Value]) -> Vec<(String, EventId)> {
+    msgs.iter()
+        .map(|m| {
+            let (sub, e) = event_of(m).unwrap_or_else(|| panic!("not EVENT: {m}"));
+            (sub, e.id)
+        })
+        .collect()
+}
+
+/// A `NoEose` relay that holds `stored`, after no normal relay.
+fn no_eose(rt: &tokio::runtime::Runtime, stored: &[Event], log: Option<ServedLog>) -> Handle {
+    let mut cfg = config(stored.to_vec(), 0, Rate::off());
+    cfg.hostile = vec![Hostile::NoEose];
+    cfg.served_log = log;
+    rt.block_on(Server::spawn(cfg)).unwrap()
+}
+
+/// The ids of the `n` newest events, in NIP-01 order: newest first, the lowest id first within one second.
+fn newest(events: &[Event], n: usize) -> Vec<EventId> {
+    let mut all: Vec<&Event> = events.iter().collect();
+    all.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
+    all.iter().take(n).map(|e| e.id).collect()
+}
+
+/// Property: a `NoEose` relay answers a `REQ` with `limit` 2 with the 2 newest of its 3 stored events and no
+/// `EOSE`, and the subscription then gets each published event once, in the order published. Source of truth: the
+/// NIP-01 order of the stored events, computed here, the events published here, and the pong after each step: a
+/// pong comes after every frame that the earlier messages caused, so an `EOSE` or a second copy would come before it.
+#[test]
+fn no_eose_sends_stored_then_live() {
+    let all = fixtures::synthetic(6);
+    let (stored, later) = all.split_at(3);
+    let rt = runtime();
+    let handle = no_eose(&rt, stored, None);
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "n", {"limit": 2}]));
+    let first = until_pong(&mut ws, 1);
+    let n = |ids: Vec<EventId>| {
+        ids.into_iter()
+            .map(|id| ("n".to_owned(), id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(copies(&first), n(newest(stored, 2)));
+
+    for e in later {
+        handle.publish(0, e.clone());
+    }
+    let live = until_pong(&mut ws, 2);
+    assert_eq!(copies(&live), n(later.iter().map(|e| e.id).collect()));
+
+    let counters = handle.counters(0);
+    assert_eq!(counters.eoses, 0);
+    assert_eq!(counters.reqs.len(), 1);
+    assert_eq!(counters.reqs[0].sub, "n");
+    assert_eq!(counters.reqs[0].filters[0].limit, Some(2));
+}
+
+/// Property: on a relay set to `NoEose` at run time, a `REQ` with `limit` 0 gets no stored event and each published
+/// event; after its `CLOSE` a published event no longer goes to it, while a second subscription of the socket gets
+/// it. Source of truth: the events published here and the pong after each step.
+#[test]
+fn no_eose_limit_zero_gets_live_only() {
+    let all = fixtures::synthetic(6);
+    let (stored, later) = all.split_at(3);
+    let rt = runtime();
+    let handle = rt
+        .block_on(Server::spawn(config(stored.to_vec(), 1, Rate::off())))
+        .unwrap();
+    handle.set_hostile(0, Some(Hostile::NoEose)).unwrap();
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "z", {"limit": 0}]));
+    assert!(until_pong(&mut ws, 1).is_empty());
+    handle.publish(0, later[0].clone());
+    handle.publish(0, later[1].clone());
+    let live = until_pong(&mut ws, 2);
+    assert_eq!(
+        copies(&live),
+        [("z".to_owned(), later[0].id), ("z".to_owned(), later[1].id)]
+    );
+
+    send(&mut ws, &json!(["CLOSE", "z"]));
+    send(
+        &mut ws,
+        &json!(["REQ", "other", {"ids": [hex(&later[2].id.0)], "limit": 0}]),
+    );
+    assert!(until_pong(&mut ws, 3).is_empty());
+    handle.publish(0, later[2].clone());
+    assert_eq!(
+        copies(&until_pong(&mut ws, 4)),
+        [("other".to_owned(), later[2].id)]
+    );
+    let counters = handle.counters(0);
+    assert_eq!((counters.eoses, counters.closes), (0, 1));
+}
+
+/// Property: the served log of a `NoEose` relay has one line per copy sent: the stored answer with method `req`, the
+/// published events with method `live`, and no other line. Source of truth: the copies the client read, each
+/// classified by whether the test published it, and the pong after them, which comes after their log lines.
+#[test]
+fn no_eose_in_the_served_log() {
+    let all = fixtures::synthetic(6);
+    let (stored, later) = all.split_at(3);
+    let path = log_path("replay-no-eose.log");
+    let rt = runtime();
+    let handle = no_eose(&rt, stored, Some(ServedLog::create(&path).unwrap()));
+    let url = handle.url(0);
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "n", {"limit": 2}]));
+    let mut got = copies(&until_pong(&mut ws, 1));
+    for e in later {
+        handle.publish(0, e.clone());
+    }
+    got.extend(copies(&until_pong(&mut ws, 2)));
+    assert_eq!(got.len(), 5);
+
+    let published: HashSet<EventId> = later.iter().map(|e| e.id).collect();
+    let mut want: Vec<Line> = got
+        .into_iter()
+        .map(|(_, id)| {
+            let method = if published.contains(&id) {
+                "live"
+            } else {
+                "req"
+            };
+            (url.clone(), id, method.to_owned())
+        })
+        .collect();
+    let mut lines = served_lines(&path);
+    lines.sort();
+    want.sort();
+    assert_eq!(lines, want);
+    assert_eq!(handle.counters(0).served_log_failures, 0);
+}
