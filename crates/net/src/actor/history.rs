@@ -1,5 +1,5 @@
 //! The history queue of one actor (docs/spec/collect.md#req-walk, rule 5): one history socket per relay, one
-//! subscription on it, the windows and body fetches in turn, at most one request in flight. Every request waits for
+//! subscription at a time on it, the windows and body fetches in turn, at most one request in flight. Every request waits for
 //! room under the ceiling of its host (rule 6), and every message read holds a history permit (docs/spec/flow.md#permits).
 
 use std::time::Duration;
@@ -17,8 +17,6 @@ use crate::addr::Kind;
 use crate::dial::{self, Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 
-/// The subscription id of every history request: one subscription at a time, so one id.
-const HISTORY: &str = "history";
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
 /// A body fetch asks at most this many ids in one filter (docs/spec/collect.md#nip77).
@@ -41,6 +39,10 @@ pub(super) struct History<R> {
     queue: mpsc::UnboundedReceiver<Work>,
     stopped: watch::Receiver<bool>,
     socket: Option<Socket>,
+    /// The number of the last subscription id. Each request has its own id: a relay can still send an `EVENT` of a
+    /// subscription after its `EOSE`, or a `CLOSED` in answer to its `CLOSE`, and such a frame must not count for the
+    /// next request.
+    subs: u64,
 }
 
 /// How a request ended other than at its `EOSE`: the status of its session, and the instant.
@@ -60,6 +62,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             queue,
             stopped,
             socket: None,
+            subs: 0,
         }
     }
 
@@ -106,11 +109,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .ctx
             .open(session, Method::Req, filter, None, at, nothing)
             .await;
-        let req = ClientMsg::Req {
-            sub: HISTORY.to_owned(),
-            filter,
-        };
-        let end = match self.request(req, &mut s).await {
+        let end = match self
+            .request(|sub| ClientMsg::Req { sub, filter }, &mut s)
+            .await
+        {
             Ok(at) => End {
                 status: Status::Interrupted,
                 at,
@@ -129,8 +131,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .ctx
             .running(session, Method::Req, Filter::default(), None, at, empty);
         for chunk in ids.chunks(IDS_PER_FILTER) {
-            let req = ClientMsg::ReqIds {
-                sub: HISTORY.to_owned(),
+            let req = |sub| ClientMsg::ReqIds {
+                sub,
                 ids: chunk.to_vec(),
             };
             if self.request(req, &mut s).await.is_err() {
@@ -139,10 +141,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// One request on the history subscription, read to its `EOSE`, after which the subscription is closed: `Ok`
-    /// with the instant of the `EOSE`. On any other end the socket goes, but after a `CLOSED`, which ends only the
-    /// subscription.
-    async fn request(&mut self, req: ClientMsg, s: &mut Running) -> Result<i64, End> {
+    /// One request on a new history subscription, `req` of its id, read to its `EOSE`, after which the subscription
+    /// is closed: `Ok` with the instant of the `EOSE`. On any other end the socket goes, but after a `CLOSED`, which
+    /// ends only the subscription.
+    async fn request(
+        &mut self,
+        req: impl FnOnce(String) -> ClientMsg,
+        s: &mut Running,
+    ) -> Result<i64, End> {
         let clock = self.ctx.shared.clock.clone();
         let interrupted = |at| End {
             status: Status::Interrupted,
@@ -160,7 +166,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             () = stop_signal(&mut self.stopped) => return Err(interrupted(clock.unix_ms())),
             _slot = self.ctx.shared.table.request(&self.ctx.url) => {}
         }
-        if send(&mut socket, req.encode()).await.is_err() {
+        self.subs += 1;
+        let id = format!("h{}", self.subs);
+        if send(&mut socket, req(id.clone()).encode()).await.is_err() {
             return Err(interrupted(clock.unix_ms()));
         }
         let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
@@ -201,7 +209,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             s.frame(text.len());
             match RelayMsg::parse(&text) {
-                Ok(RelayMsg::Event { sub, event }) if sub == HISTORY => {
+                Ok(RelayMsg::Event { sub, event }) if sub == id => {
                     let r = Received {
                         relay: self.ctx.relay,
                         session: s.id,
@@ -220,24 +228,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         }
                     }
                 }
-                Ok(RelayMsg::Eose { sub }) if sub == HISTORY => {
+                Ok(RelayMsg::Eose { sub }) if sub == id => {
                     s.pages += 1;
-                    let close = ClientMsg::Close {
-                        sub: HISTORY.to_owned(),
-                    };
+                    let close = ClientMsg::Close { sub: id };
                     if send(&mut socket, close.encode()).await.is_ok() {
                         self.socket = Some(socket);
                     }
                     return Ok(at);
                 }
-                Ok(RelayMsg::Closed { sub, message }) if sub == HISTORY => {
+                Ok(RelayMsg::Closed { sub, message }) if sub == id => {
                     self.socket = Some(socket);
                     return Err(End {
                         status: closed_status(&message),
                         at,
                     });
                 }
-                // A `NOTICE`, a frame of no request of ours, or no NIP-01 message: counted, then dropped.
+                // A `NOTICE`, a frame of an earlier request or of no request of ours, or no NIP-01 message: counted, then
+                // dropped.
                 _ => {}
             }
         }

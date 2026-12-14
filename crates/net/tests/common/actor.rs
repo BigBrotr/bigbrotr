@@ -134,6 +134,15 @@ pub(crate) fn spawn(
 
 /// The actor of the relay at `at`; `None` dials a name with no address.
 pub(crate) fn spawn_at(at: Option<SocketAddr>, gap_from_ms: Option<i64>) -> Run {
+    spawn_limits(at, gap_from_ms, limits())
+}
+
+/// The actor of the relay at `at` with `limits`.
+pub(crate) fn spawn_limits(
+    at: Option<SocketAddr>,
+    gap_from_ms: Option<i64>,
+    limits: Limits,
+) -> Run {
     let clock = Arc::new(Paused::new());
     let (tx, lookups) = mpsc::unbounded_channel();
     let (port, ip) = at.map_or((7777, None), |at| (at.port(), Some(at.ip())));
@@ -143,7 +152,7 @@ pub(crate) fn spawn_at(at: Option<SocketAddr>, gap_from_ms: Option<i64>) -> Run 
         table: Table::new(clock.clone(), &NetMetrics::default()),
         clock: clock.clone(),
         ids: Arc::new(Counter::default()),
-        limits: limits(),
+        limits,
     };
     let url = canonical(&format!("ws://replay.test:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);

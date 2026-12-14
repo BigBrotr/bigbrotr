@@ -20,7 +20,7 @@ mod actor {
     use bigbrotr_net::actor::{Limits, Report, SessionEnd};
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
-    use crate::common::actor::{config, limits, replay, spawn, unix_s};
+    use crate::common::actor::{config, limits, replay, spawn, spawn_limits, unix_s};
 
     fn live_filter() -> Filter {
         Filter {
@@ -461,8 +461,9 @@ mod actor {
     }
 
     /// Three windows and one fetch given at once reach the relay one after the other. The relay writes 1 byte a
-    /// second, so the `EOSE` of a request takes 19 s to leave; each next history `REQ` reaches the relay only after
-    /// that, and each subscription is closed: the relay never has two history subscriptions of the actor at once.
+    /// second, so the n bytes of the `EOSE` of a request take n − 1 s to leave; each next history `REQ` reaches the
+    /// relay only after that, and each subscription is closed: the relay never has two history subscriptions of the
+    /// actor at once.
     #[tokio::test(start_paused = true)]
     async fn history_queue_one_at_a_time() {
         let net = replay(config(
@@ -529,9 +530,12 @@ mod actor {
                 range(windows[2])
             ]
         );
-        // The 20 bytes of `["EOSE","history"]` in one frame leave over 19 s.
-        let eose = Duration::from_secs(19);
+        let subs: HashSet<&str> = history.iter().map(|&i| c.reqs[i].sub.as_str()).collect();
+        assert_eq!(subs.len(), 4, "each request has its own subscription id");
         for pair in history.windows(2) {
+            // The n bytes of `["EOSE","<sub>"]` in one frame leave over n − 1 seconds.
+            let bytes = format!(r#"["EOSE","{}"]"#, c.reqs[pair[0]].sub).len();
+            let eose = Duration::from_secs(u64::try_from(bytes).unwrap() - 1);
             let (before, next) = (c.requests[pair[0]], c.requests[pair[1]]);
             assert!(next - before >= eose, "{:?}", next - before);
         }
@@ -543,6 +547,74 @@ mod actor {
             tokio::task::yield_now().await;
         }
         assert_eq!(net.counters(0).closes, 4);
+    }
+
+    /// NIP-01 keeps a subscription open after its `EOSE`: a relay sends a new matching event to it until it reads the
+    /// `CLOSE`. The relay writes 1 byte a second, and the test publishes an event of window A while the `EOSE` of A
+    /// is still on its way. The actor then asks window B, and the event of A arrives during B. It is no copy of B
+    /// (nor of A, which has ended): B has its own subscription id, so the frame is counted and dropped.
+    #[tokio::test(start_paused = true)]
+    async fn history_late_event_is_no_copy_of_the_next() {
+        let net = replay(config(
+            Vec::new(),
+            0,
+            vec![Hostile::Slow { bytes_per_s: 1 }],
+        ))
+        .await;
+        // At 1 byte a second an event takes minutes to leave: the requests wait for it, not for their silence limit.
+        let patient = Limits {
+            silent_s: 3_600,
+            ..limits()
+        };
+        let mut run = spawn_limits(Some(net.addr(0)), None, patient);
+        assert_eq!(run.open().await.method, Method::Live);
+
+        let late = fixtures::synthetic(1).remove(0);
+        let a = Window {
+            t_from: late.created_at,
+            t_to: late.created_at + 1,
+        };
+        let b = Window {
+            t_from: 1_000,
+            t_to: 2_000,
+        };
+        run.actor.history(a, Class::Paged, SessionId(101));
+        run.actor.history(b, Class::Paged, SessionId(102));
+        // The clock is held while the test yields, so the `EOSE` of A, 13 bytes, is not out yet when the `REQ` of A
+        // is counted, and the event is pushed to the open subscription of A.
+        for _ in 0..1_000 {
+            if net.counters(0).reqs.len() == 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let c = net.counters(0);
+        assert_eq!(c.reqs.len(), 2);
+        assert_eq!(c.eoses, 2);
+        net.publish(0, late);
+
+        let mut reports = Vec::new();
+        let mut ends = Vec::new();
+        while ends.len() < 2 {
+            match run.next().await {
+                // The actor numbers its own sessions 1, 2, …; the history sessions are 101 and 102.
+                Report::SessionEnd(e) if e.session.0 > 100 => ends.push(e),
+                other => reports.push(other),
+            }
+        }
+        assert_eq!(
+            ends.iter().map(|e| e.session).collect::<Vec<_>>(),
+            [SessionId(101), SessionId(102)]
+        );
+        assert_eq!((ends[0].found, ends[0].messages), (0, 1));
+        // The late event of A and the `EOSE` of B, both read during B: counted, and no copy.
+        assert_eq!((ends[1].found, ends[1].messages, ends[1].pages), (0, 2, 1));
+        assert!(
+            copies(&reports).iter().all(|(_, m, _)| *m == Method::Live),
+            "{reports:?}"
+        );
+        let c = net.counters(0);
+        assert_ne!(c.reqs[1].sub, c.reqs[2].sub);
     }
 
     /// The start values of docs/spec/collect.md#live, docs/spec/config.md#event-size, docs/spec/flow.md#path and
