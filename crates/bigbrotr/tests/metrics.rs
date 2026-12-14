@@ -56,10 +56,10 @@ async fn listening(c: &Collect) -> SocketAddr {
 }
 
 // Property: during a collect run against two replay relays, as the SQL users of the role, the endpoints answer from
-// the start: `/metrics` lists `bb_bigbrotr_admitted_total`, `/healthz` answers 200, `/readyz` 503 while no epoch can
-// commit, 200 once an epoch is acknowledged, then 503 with the age when the `batch` row is set 31 s old and no newer
-// one can commit, and 200 again when it can. The port is bound on 127.0.0.1 only, and a scrape or a probe during the
-// clean stop gets a whole answer or none.
+// the start: `/metrics` lists the `bb_bigbrotr_*` series of the app (the admission names come with #1329), `/healthz`
+// answers 200, `/readyz` 503 while no epoch can commit, 200 once an epoch is acknowledged, then 503 with the age when
+// the `batch` row is set 31 s old and no newer one can commit, and 200 again when it can. The port is bound on
+// 127.0.0.1 only, and a scrape or a probe during the clean stop gets a whole answer or none.
 // Source of truth: docs/spec/deploy.md#monitoring (the endpoint table); docs/spec/collect.md#start-stop-crash ("Ready":
 // an epoch acknowledged in the last 30 s); the `batch` rows set by this SQL with the clock of PostgreSQL, the clock of
 // this host; Linux refuses a connect to an address where nothing listens.
@@ -77,7 +77,7 @@ async fn endpoints() {
     let (status, body) = get(addr, "/metrics").await.unwrap();
     assert_eq!(status, 200);
     assert!(
-        body.contains("bb_bigbrotr_admitted_total{result=\"new\"}"),
+        body.contains("bb_bigbrotr_spot_checks_total{kind=\"need\",result=\"passed\"} 0\n"),
         "{body}"
     );
     assert_eq!(get(addr, "/healthz").await, Some((200, "alive\n".into())));
@@ -142,7 +142,7 @@ async fn endpoints() {
 }
 
 // Property: `bigbrotr schema metrics` exits 0 and prints a Markdown table with one row per metric, each name once,
-// with every `bb_bigbrotr_*` name of the admission, politeness, spot check, machine and lag rows.
+// with every `bb_bigbrotr_*` name of the politeness, spot check, machine and lag rows (admission: #1329).
 // Source of truth: docs/spec/flow.md#metrics, the names copied here by hand.
 #[test]
 fn schema_metrics() {
@@ -165,9 +165,6 @@ fn schema_metrics() {
     }
     for name in [
         "bb_bigbrotr_live_lag_seconds",
-        "bb_bigbrotr_admitted_total",
-        "bb_bigbrotr_dedupe_hit_ratio",
-        "bb_bigbrotr_fallback_queue",
         "bb_bigbrotr_spot_checks_total",
         "bb_bigbrotr_relays_without_live",
         "bb_bigbrotr_clock_offset_seconds",

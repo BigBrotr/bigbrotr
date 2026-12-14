@@ -78,7 +78,7 @@ pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce() -> u8) -> u8 {
         tracing::info!(addr = %local, "metrics endpoints listen");
     }
     let state = State {
-        registry: super::registry(),
+        registry: super::registry().0,
         ready: Readiness::from_env(),
     };
     let (stop, stopped) = oneshot::channel();
@@ -378,7 +378,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let state = State {
-            registry: super::super::registry(),
+            registry: super::super::registry().0,
             ready,
         };
         let (stop, stopped) = oneshot::channel();
@@ -430,9 +430,10 @@ mod tests {
         )
     }
 
-    // Property: `/metrics` gives the OpenMetrics text of the registry with every `bb_bigbrotr_admitted_total` series,
-    // `/healthz` 200, `/readyz` 503 with the reason, any other path 404 and any other method 405, a query string is
-    // no part of the path, and a line that is not HTTP/1 gets 400; each body has exactly `Content-Length` bytes.
+    // Property: `/metrics` gives the OpenMetrics text of the registry with every `bb_bigbrotr_spot_checks_total`
+    // series, `/healthz` 200, `/readyz` 503 with the reason, any other path 404 and any other method 405, a query
+    // string is no part of the path, and a line that is not HTTP/1 gets 400; each body has exactly `Content-Length`
+    // bytes.
     // Source of truth: docs/spec/deploy.md#monitoring (the endpoint table); RFC 9112 (request line, Content-Length);
     // the OpenMetrics text format (ends with `# EOF`).
     #[tokio::test]
@@ -440,13 +441,15 @@ mod tests {
         let (addr, _stop, _task) = server(unset()).await;
         let (status, body) = get(addr, "/metrics?x=1").await;
         assert_eq!(status, 200);
-        for result in ["new", "known", "rejected", "skipped"] {
-            assert!(
-                body.contains(&format!(
-                    "bb_bigbrotr_admitted_total{{result=\"{result}\"}} 0\n"
-                )),
-                "{body}"
-            );
+        for kind in ["need", "have", "walk", "elsewhere", "probe"] {
+            for result in ["passed", "failed", "not_checkable"] {
+                assert!(
+                    body.contains(&format!(
+                        "bb_bigbrotr_spot_checks_total{{kind=\"{kind}\",result=\"{result}\"}} 0\n"
+                    )),
+                    "{body}"
+                );
+            }
         }
         assert!(body.ends_with("# EOF\n"), "{body}");
         assert_eq!(get(addr, "/healthz").await, (200, "alive\n".into()));
