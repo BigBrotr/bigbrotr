@@ -150,6 +150,7 @@ dependencies = [
  "hex",
  "idna",
  "nostr",
+ "prometheus-client",
  "proptest",
  "schemars",
  "secp256k1 0.33.1",

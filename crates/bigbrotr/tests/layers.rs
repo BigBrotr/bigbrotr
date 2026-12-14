@@ -1,7 +1,7 @@
 //! The machine checks of docs/spec/code.md#dependency-rules.
 //! Rules 1, 2, 4, 6: every crate has a row in ALLOWED and every edge between workspace crates is in it.
-//! Rule 3: `core` has no I/O or async dependency and its source names no I/O or async item; each public parser of
-//! `core` has a fuzz target that calls it.
+//! Rule 3: `core` has no I/O or async dependency, at any depth, and its source names no I/O or async item; each
+//! public parser of `core` has a fuzz target that calls it.
 //! Rule 5: only the writer of `store` holds an INSERT into `events` or `sightings`.
 //! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md).
 //! Dependency policy (docs/spec/code.md#dependencies): every version requirement is exact, `=x.y.z`.
@@ -201,6 +201,8 @@ const DEV: Option<&str> = Some("dev");
 /// none of those issues changes Cargo.lock (lock `deps`). `crate/feature` also needs that feature on the line.
 /// Source of truth: the text of the issues, read by hand; not the manifests this table checks.
 const MEMBER_CRATES: &[(&str, Option<&str>, &[&str])] = &[
+    // prometheus-client: the permit gauges bb_core_permits_* (#1030, #1283).
+    ("bigbrotr-core", NORMAL, &["prometheus-client"]),
     (
         "bigbrotr-store",
         NORMAL,
@@ -303,6 +305,14 @@ fn members_name_their_crates() {
         let deps = pkg["dependencies"].as_array_mut().unwrap();
         match name.as_str() {
             "bigbrotr-store" => deps.retain(|d| d["name"] != "sha2"),
+            // A dev line does not give the normal line: metrics.rs is normal code.
+            "bigbrotr-core" => {
+                for d in deps.iter_mut() {
+                    if d["name"] == "prometheus-client" {
+                        d["kind"] = serde_json::json!("dev");
+                    }
+                }
+            }
             "bigbrotr" => {
                 for d in deps.iter_mut() {
                     if d["name"] == "bigbrotr-net" && d["kind"] == "dev" {
@@ -316,6 +326,7 @@ fn members_name_their_crates() {
     assert_eq!(
         missing_member_lines(&planted, MEMBER_CRATES),
         vec![
+            "bigbrotr-core -> prometheus-client (normal)".to_owned(),
             "bigbrotr-store -> sha2 (normal)".to_owned(),
             "bigbrotr -> bigbrotr-net/test-dial (dev)".to_owned(),
         ]
@@ -353,6 +364,115 @@ const IO_TOKENS: &[&str] = &[
     "UdpSocket",
     "File::",
 ];
+
+/// The whole tree as Cargo.lock resolves it; `--locked` fails when a manifest names a crate that the lock lacks.
+fn resolved() -> serde_json::Value {
+    let out = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--offline", "--locked"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// The crates of IO_CRATES that `member` reaches through normal edges of the resolve graph, at any depth.
+fn io_crates_under(meta: &serde_json::Value, member: &str) -> Vec<String> {
+    let name_of = |id: &serde_json::Value| -> String {
+        let pkgs = meta["packages"].as_array().unwrap();
+        let pkg = pkgs.iter().find(|p| p["id"] == *id).unwrap();
+        pkg["name"].as_str().unwrap().to_owned()
+    };
+    let nodes = meta["resolve"]["nodes"].as_array().unwrap();
+    let root = meta["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == member)
+        .unwrap()["id"]
+        .clone();
+    let mut seen = vec![root.clone()];
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        let node = nodes.iter().find(|n| n["id"] == id).unwrap();
+        for dep in node["deps"].as_array().unwrap() {
+            let normal = dep["dep_kinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k["kind"].is_null());
+            if normal && !seen.contains(&dep["pkg"]) {
+                seen.push(dep["pkg"].clone());
+                stack.push(dep["pkg"].clone());
+            }
+        }
+    }
+    let mut found: Vec<String> = seen
+        .iter()
+        .map(name_of)
+        .filter(|n| IO_CRATES.contains(&n.as_str()))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Rule 3 at every depth: no crate under `core`, as Cargo.lock resolves it, is an I/O crate; `prometheus-client`
+/// (#1283) brings dtoa, itoa, parking_lot and a derive macro. A planted edge from parking_lot, two levels under core,
+/// to tokio shows that the walk goes past the direct dependencies.
+#[test]
+fn core_reaches_no_io_crate() {
+    let meta = resolved();
+    assert_eq!(
+        io_crates_under(&meta, "bigbrotr-core"),
+        Vec::<String>::new()
+    );
+
+    let id_of = |name: &str| {
+        let pkgs = meta["packages"].as_array().unwrap();
+        pkgs.iter().find(|p| p["name"] == name).unwrap()["id"].clone()
+    };
+    let (under, tokio) = (id_of("parking_lot"), id_of("tokio"));
+    let mut planted = meta.clone();
+    for node in planted["resolve"]["nodes"].as_array_mut().unwrap() {
+        if node["id"] == under {
+            node["deps"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "name": "tokio", "pkg": tokio, "dep_kinds": [{"kind": null, "target": null}]
+                }));
+        }
+    }
+    // tokio brings mio and socket2 with it.
+    assert_eq!(
+        io_crates_under(&planted, "bigbrotr-core"),
+        vec!["mio".to_owned(), "socket2".to_owned(), "tokio".to_owned()]
+    );
+}
+
+/// One `prometheus-client` in the tree: each crate registers on the one `Registry` that the app passes it
+/// (docs/spec/code.md#metrics), which a second version in Cargo.lock would make a second, foreign type. Branches
+/// that name the crate at the same time (#1283 in core, the metrics of net and the app) must all resolve to it.
+#[test]
+fn one_prometheus_client_in_the_tree() {
+    let meta = resolved();
+    let versions: Vec<&str> = meta["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["name"] == "prometheus-client")
+        .map(|p| p["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        versions.len(),
+        1,
+        "prometheus-client versions: {versions:?}"
+    );
+}
+
 /// Rule 3, "fuzzed": each public parser of `core` (a `pub fn` of outside bytes, `&str` or `&[u8]`, that answers a
 /// `Result` or an `Option`) and the target under `crates/core/fuzz/fuzz_targets/` that calls it
 /// (docs/spec/code.md#fuzz).

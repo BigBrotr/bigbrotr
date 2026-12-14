@@ -14,6 +14,9 @@ pub mod verify;
 
 pub use event::{Parsed, parse};
 pub use policy::KindPolicy;
+// The permit gauges of #1030 register in core's own metrics.rs (docs/spec/code.md#metrics); until they do, this keeps
+// the lint `unused_dependencies` of Cargo.toml quiet (#1283). The line goes when metrics.rs uses the crate.
+use prometheus_client as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
