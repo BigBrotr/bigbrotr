@@ -818,7 +818,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     answered: !c.waits(),
                 };
                 if self.ctx.refused(&answer).await {
-                    // It answers every request that waits on the socket: each gives one refusal at most.
+                    // It answers every request that waits on the socket: each gives one refused `NOTICE` at most; its
+                    // `CLOSED rate-limited:` still counts (docs/spec/collect.md#backoff, rule 4).
                     c.live.refused = true;
                     c.gap_refused = true;
                 }

@@ -637,3 +637,18 @@ async fn send(socket: &mut Socket, text: String) -> Result<(), ()> {
         Ok(Err(_)) | Err(_) => Err(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Answer;
+
+    /// A request that a pause kept from going out is no answer of the relay: the subscription stays as it was, so
+    /// a walk whose last page left it open still sends its `CLOSE`. Source of truth: the meaning of each answer, by
+    /// hand.
+    #[test]
+    fn paused_leaves_the_subscription() {
+        assert_eq!(Answer::Paused.open(), None);
+        assert_eq!(Answer::Refused { open: true }.open(), Some(true));
+        assert_eq!(Answer::Refused { open: false }.open(), Some(false));
+    }
+}
