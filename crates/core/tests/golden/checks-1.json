@@ -1,0 +1,25 @@
+{
+  "format": "bigbrotr.checks/1",
+  "relay": "wss://relay.primal.net",
+  "items": [
+    {
+      "type": "open",
+      "round": 1748,
+      "status": "ok",
+      "ms": 71,
+      "at_ms": 1796812803000
+    },
+    {
+      "type": "open",
+      "round": 1746,
+      "status": "fail",
+      "reason": "timeout",
+      "reason_text": "no TCP connect in 10 s",
+      "ms": null,
+      "at_ms": 1796809203000
+    }
+  ],
+  "next": "eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0",
+  "plan": "checks",
+  "as_of_ms": 1796812937104
+}

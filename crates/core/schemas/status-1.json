@@ -15,9 +15,16 @@
       "type": "integer",
       "format": "int64"
     },
+    "backup": {
+      "$ref": "#/$defs/BackupStatus"
+    },
     "bigbrotr": {
       "description": "The version of the binary that built the document.",
       "type": "string"
+    },
+    "config_applied": {
+      "description": "The running roles use the configuration of `config_hash`.",
+      "type": "boolean"
     },
     "config_hash": {
       "type": "string"
@@ -28,17 +35,37 @@
     "format": {
       "$ref": "#/$defs/StatusFormat"
     },
+    "generated_current": {
+      "description": "No input of `config env` changed after its last run.",
+      "type": "boolean"
+    },
+    "heartbeat": {
+      "$ref": "#/$defs/Delivery"
+    },
     "lag": {
       "$ref": "#/$defs/Lag"
     },
     "memory": {
       "$ref": "#/$defs/Memory"
     },
+    "notify": {
+      "$ref": "#/$defs/Delivery"
+    },
     "roles": {
       "$ref": "#/$defs/Roles"
     },
     "schema": {
       "$ref": "#/$defs/SchemaVersions"
+    },
+    "setup": {
+      "description": "The parts of the installation that are not set up; they never set the verdict.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SetupGap"
+      }
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict"
     },
     "warnings": {
       "description": "The firing warnings, with the fields of an alert; they wake nobody.",
@@ -52,16 +79,31 @@
     "format",
     "bigbrotr",
     "as_of_ms",
+    "verdict",
+    "setup",
     "config_hash",
+    "config_applied",
+    "generated_current",
     "schema",
     "roles",
     "lag",
     "disk",
     "memory",
+    "backup",
+    "notify",
+    "heartbeat",
     "alerts",
     "warnings"
   ],
   "$defs": {
+    "AccessMode": {
+      "description": "docs/spec/api.md#access.",
+      "type": "string",
+      "enum": [
+        "private",
+        "public"
+      ]
+    },
     "Alert": {
       "description": "One firing alert or warning of docs/spec/flow.md#alerts.",
       "type": "object",
@@ -93,6 +135,118 @@
         "value",
         "fix",
         "doc"
+      ]
+    },
+    "BackupStatus": {
+      "description": "The backup target, the last good backup and the `backup verify` cycle (docs/spec/deploy.md#backup-verify).",
+      "type": "object",
+      "properties": {
+        "last_ok_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "target": {
+          "description": "The target kind (`s3`, a folder); null when no target is set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verify": {
+          "$ref": "#/$defs/VerifyCycle"
+        }
+      },
+      "required": [
+        "verify"
+      ]
+    },
+    "CensusRelays": {
+      "description": "The active relays by health, the refusing ones, and the distinct addresses of all of them.",
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "addresses_cdn": {
+          "description": "The addresses in the CDN ranges, counted apart.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "down": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "flaky": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "refusing": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "up": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "up",
+        "flaky",
+        "down",
+        "unknown",
+        "refusing",
+        "addresses",
+        "addresses_cdn"
+      ]
+    },
+    "CensusStatus": {
+      "description": "The status row of the census: its last check and the health of the active relays.",
+      "type": "object",
+      "properties": {
+        "heartbeat_age_s": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "last_check_ms": {
+          "description": "Null before the first check.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "relays": {
+          "$ref": "#/$defs/CensusRelays"
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "state": {
+          "$ref": "#/$defs/RoleState"
+        }
+      },
+      "required": [
+        "state",
+        "since_ms",
+        "heartbeat_age_s",
+        "relays"
       ]
     },
     "CollectRelays": {
@@ -159,6 +313,10 @@
       "description": "The `governor` row of collect (docs/spec/flow.md#governor).",
       "type": "object",
       "properties": {
+        "bottleneck": {
+          "description": "The stage that limits now: a name of the `STAGE` column of `status --stages`, `bandwidth` for the history\nbandwidth, or `none` (docs/spec/flow.md#status).",
+          "type": "string"
+        },
         "governor": {
           "$ref": "#/$defs/Governor"
         },
@@ -187,7 +345,33 @@
         "heartbeat_age_s",
         "relays",
         "ingest",
-        "governor"
+        "governor",
+        "bottleneck"
+      ]
+    },
+    "Delivery": {
+      "description": "One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL\nis never printed (docs/spec/deploy.md#monitoring).",
+      "type": "object",
+      "properties": {
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_sent_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "on"
       ]
     },
     "Disk": {
@@ -332,11 +516,92 @@
         "live_p95_s"
       ]
     },
-    "Memory": {
-      "description": "The cgroup reading and the limit per service; the engines come with the other roles (v0.3).",
+    "LargestPart": {
       "type": "object",
       "properties": {
+        "partition": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "text_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "partition",
+        "rows",
+        "text_bytes"
+      ]
+    },
+    "MaintainStatus": {
+      "description": "The status row of maintain: its next jobs.",
+      "type": "object",
+      "properties": {
+        "heartbeat_age_s": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "next": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NextJob"
+          }
+        },
+        "rank": {
+          "description": "Null with no seeds, and before v0.10.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RankRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "state": {
+          "$ref": "#/$defs/RoleState"
+        },
+        "text_index": {
+          "description": "Null while search is `disabled` with no stop recorded, and before v0.9.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextIndex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "since_ms",
+        "heartbeat_age_s",
+        "next"
+      ]
+    },
+    "Memory": {
+      "description": "The cgroup reading and the limit per service.",
+      "type": "object",
+      "properties": {
+        "clickhouse": {
+          "$ref": "#/$defs/MemoryUse"
+        },
         "collect": {
+          "$ref": "#/$defs/MemoryUse"
+        },
+        "postgres": {
           "$ref": "#/$defs/MemoryUse"
         }
       },
@@ -363,6 +628,65 @@
         "limit_bytes"
       ]
     },
+    "NextJob": {
+      "type": "object",
+      "properties": {
+        "at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "job": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "job",
+        "at_ms"
+      ]
+    },
+    "RankRun": {
+      "description": "The last run of `rank_runs` (docs/spec/statistics.md#rank).",
+      "type": "object",
+      "properties": {
+        "as_of": {
+          "description": "A day, `YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "converged": {
+          "type": "boolean"
+        },
+        "in_force": {
+          "description": "The newest converged run; null when there is none.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "passes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "run": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "description": "The word of `surfaces.rank` of `bigbrotr.meta/1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "as_of",
+        "passes",
+        "converged",
+        "state"
+      ]
+    },
     "RoleState": {
       "description": "`stale`: the heartbeat is older than 3 ticks.",
       "type": "string",
@@ -377,8 +701,17 @@
       "description": "Keyed by role name; a role that does not run is absent.",
       "type": "object",
       "properties": {
+        "census": {
+          "$ref": "#/$defs/CensusStatus"
+        },
         "collect": {
           "$ref": "#/$defs/CollectStatus"
+        },
+        "maintain": {
+          "$ref": "#/$defs/MaintainStatus"
+        },
+        "serve": {
+          "$ref": "#/$defs/ServeStatus"
         }
       }
     },
@@ -402,11 +735,216 @@
         "postgres"
       ]
     },
+    "ServeStatus": {
+      "description": "The status row of serve.",
+      "type": "object",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/AccessMode"
+        },
+        "heartbeat_age_s": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "listen": {
+          "type": "string"
+        },
+        "requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "state": {
+          "$ref": "#/$defs/RoleState"
+        }
+      },
+      "required": [
+        "state",
+        "since_ms",
+        "heartbeat_age_s",
+        "listen",
+        "access",
+        "requests"
+      ]
+    },
+    "SetupGap": {
+      "description": "One part of the installation that is not set up, with the steps that close it.",
+      "type": "object",
+      "properties": {
+        "fix": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "$ref": "#/$defs/SetupId"
+        },
+        "state": {
+          "$ref": "#/$defs/SetupState"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "fix"
+      ]
+    },
+    "SetupId": {
+      "oneOf": [
+        {
+          "description": "No backup target.",
+          "type": "string",
+          "const": "backup"
+        },
+        {
+          "description": "No `notify_url`.",
+          "type": "string",
+          "const": "notify"
+        },
+        {
+          "description": "No `heartbeat_url`.",
+          "type": "string",
+          "const": "heartbeat"
+        }
+      ]
+    },
+    "SetupState": {
+      "type": "string",
+      "enum": [
+        "none",
+        "off"
+      ]
+    },
     "StatusFormat": {
       "description": "The value of `format`: no other string reads as this document.",
       "type": "string",
       "enum": [
         "bigbrotr.status/1"
+      ]
+    },
+    "TextIndex": {
+      "description": "The build of the text index (docs/spec/config.md#search-guard).",
+      "type": "object",
+      "properties": {
+        "progress": {
+          "description": "The share built, 0 to 100.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "state": {
+          "description": "The word of `surfaces.search` of `bigbrotr.meta/1`.",
+          "type": "string"
+        },
+        "stop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextIndexStop"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "progress"
+      ]
+    },
+    "TextIndexStop": {
+      "description": "The build stopped for memory.",
+      "type": "object",
+      "properties": {
+        "at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "clickhouse_share_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "largest_part": {
+          "$ref": "#/$defs/LargestPart"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "at_ms",
+        "clickhouse_share_bytes",
+        "largest_part"
+      ]
+    },
+    "Verdict": {
+      "description": "The ten-second answer, by the rule of docs/spec/flow.md#alerts.",
+      "type": "object",
+      "properties": {
+        "fix": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role); null when the verdict is `ok`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/VerdictState"
+        }
+      },
+      "required": [
+        "state",
+        "fix"
+      ]
+    },
+    "VerdictState": {
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.",
+      "type": "string",
+      "enum": [
+        "ok",
+        "warn",
+        "fail"
+      ]
+    },
+    "VerifyCycle": {
+      "type": "object",
+      "properties": {
+        "cycle_done": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "cycle_total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "last_failure_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "cycle_done",
+        "cycle_total"
       ]
     }
   }

@@ -1,0 +1,33 @@
+{
+  "format": "bigbrotr.sessions/1",
+  "relay": "wss://relay.primal.net",
+  "items": [
+    {
+      "id": 81402215,
+      "method": "neg",
+      "access": "anon",
+      "t_from": 1795824000,
+      "t_to": 1795910400,
+      "started_ms": 1796302790118,
+      "ended_ms": 1796302818004,
+      "found": 1204,
+      "missing": 0,
+      "status": "ok"
+    },
+    {
+      "id": 81266077,
+      "method": "req",
+      "access": "anon",
+      "t_from": 1793491200,
+      "t_to": 1795824000,
+      "started_ms": 1795885500016,
+      "ended_ms": 1795885711940,
+      "found": 41022,
+      "missing": 0,
+      "status": "ok"
+    }
+  ],
+  "next": "eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0",
+  "plan": "sessions",
+  "as_of_ms": 1796812937104
+}
