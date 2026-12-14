@@ -183,11 +183,11 @@ Release: v0.1 (0 to 3), v0.3 (4)
 
 | Situation | stdout | stderr | Colors and symbols |
 |---|---|---|---|
-| Terminal | text for people: aligned tables, thousands separators, units | compact text logs, warnings and errors only (`-v` for info) | yes, unless `NO_COLOR` or `--color never` |
+| Terminal | text for people: aligned tables, thousands separators, units | compact text logs: a command from `warn` (`-v` for info), a role from `info` (`-v` for debug) | yes, unless `NO_COLOR` or `--color never` |
 | Pipe or file, without `--json` | plain text: tab-separated, no header, bare numbers | JSON log lines | no; symbols become words (`ok`, `error:`, `warning:`) |
 | `--json` | one JSON document; a list is one page document (`--all`: one page per line) | as above | never |
 | `-q` | only the result (`relay list`: the URLs; `status`: the verdict line; `doctor`: the last line and the problems) | errors only | as the base case |
-| Roles | nothing | JSON log lines | no |
+| Roles | nothing | JSON log lines; on a terminal, compact text as above | no |
 
 By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. `-q` prints the result only; `-v` and `-vv` add detail and engine queries.
 

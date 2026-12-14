@@ -5,6 +5,7 @@ mod collect;
 mod config;
 mod date;
 mod doc;
+mod logs;
 mod render;
 
 use std::process::ExitCode;
@@ -24,7 +25,7 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(e) => return ExitCode::from(usage(&e)),
     };
-    cli::logs(&cli.global);
+    logs::init(&cli.global, cli.command.is_role());
     let out = Out::new(&cli.global);
     ExitCode::from(run(cli.command, &cli.global, &out))
 }
