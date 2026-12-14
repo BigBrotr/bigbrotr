@@ -13,6 +13,7 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{CursorMove, Epoch, SessionMethod, SessionRow, Stream};
+use sha2::{Digest, Sha256};
 
 /// 2026-12-09 23:59:59.900 UTC, the last 100 ms of day 20796: every commit of these tests runs on a later day.
 const SEAL_MS: i64 = 1_796_860_799_900;
@@ -58,14 +59,40 @@ async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
     out
 }
 
+/// The copy of `e` that `relay` served, admitted as a known id whose signature fingerprint matches: `admit` checks
+/// the id and not the signature (docs/spec/collect.md#verification-chain, step 8), so `e` may carry the signature of
+/// other content. The store tests have no signer, and the writer stores what `admit` passed.
+fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let r = Received {
+        relay,
+        session: SessionId(1_000),
+        method: Method::Req,
+        raw: e.to_json().into(),
+        recv_ms,
+    };
+    let digest: [u8; 32] = Sha256::digest(e.sig).into();
+    admit(&r, policy(), 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
+}
+
 /// One epoch of a REQ walk: every event served by every relay, each relay's final `ok` session over the window,
 /// and its history cursor at the oldest `created_at` of the window.
 fn walk(number: u64, events: &[Event], relays: &[RelayId], first_session: u64) -> Epoch {
+    walk_of(number, events, relays, first_session, copy)
+}
+
+/// `walk` with the copies made by `admitted`.
+fn walk_of(
+    number: u64,
+    events: &[Event],
+    relays: &[RelayId],
+    first_session: u64,
+    admitted: fn(&Event, RelayId, i64) -> Admitted,
+) -> Epoch {
     let mut epoch = testkit::epoch(number);
     for (i, e) in events.iter().enumerate() {
         for (k, &r) in relays.iter().enumerate() {
             let recv = 1_796_860_000_000 + i64::try_from(i * 10 + k).unwrap();
-            epoch.push(copy(e, r, recv), Seen::New);
+            epoch.push(admitted(e, r, recv), Seen::New);
         }
     }
     let t_from = events.iter().map(|e| e.created_at).min().unwrap_or(0);
@@ -265,16 +292,26 @@ async fn chain_stops_between_inserts() {
     }
 }
 
-// Property: the inserts of one commit run in the order of the chain: relays, then every events insert (one per
-// month partition), then sightings, id_index and tags, then sessions; each starts after the one before finished.
-// Source of truth: the query log of ClickHouse (start and end of every INSERT of the user collect in this database).
+// Property: the inserts of one commit run in the order of the chain: relays, then one events insert per month
+// partition, each with the rows of its partition only, then sightings, id_index and tags, then sessions; each
+// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every
+// INSERT of the user collect in this database) and its part log (the partition and rows of the parts of each
+// INSERT, as the DDL partitions them).
 #[tokio::test]
 async fn chain_order_events_first() {
     let db = TempDb::new().await;
     let relays = relays(&db, 3).await;
+    // synthetic is in 2023-11 (from 1_700_000_000, 2023-11-14); every third event goes to 2023-12 (from
+    // 1_702_000_000, 2023-12-08) with the id of its new content. The months interleave, so a writer that splits
+    // the bodies by arrival and not by month fails.
+    let mut events = synthetic(120);
+    for (e, at) in events.iter_mut().step_by(3).zip(1_702_000_000..) {
+        e.created_at = at;
+        e.id = e.computed_id();
+    }
     db.writer()
         .await
-        .commit(&walk(1, &synthetic(100), &relays, 1_000))
+        .commit(&walk_of(1, &events, &relays, 1_000, known_copy))
         .await
         .unwrap();
     db.clickhouse()
@@ -282,11 +319,11 @@ async fn chain_order_events_first() {
         .execute()
         .await
         .unwrap();
-    let log: Vec<(String, i64, i64)> = db
+    let log: Vec<(String, i64, i64, String)> = db
         .clickhouse()
         .query(
             "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
-             toUnixTimestamp64Micro(event_time_microseconds) FROM system.query_log \
+             toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
              WHERE current_database = ? AND user = 'collect' AND query_kind = 'Insert' AND type = 'QueryFinish'",
         )
         .bind(db.name())
@@ -296,7 +333,7 @@ async fn chain_order_events_first() {
     let of = |t: &str| -> Vec<(i64, i64)> {
         log.iter()
             .filter(|(table, ..)| table == t)
-            .map(|(_, s, e)| (*s, *e))
+            .map(|(_, s, e, _)| (*s, *e))
             .collect()
     };
     let span = |tables: &[&str]| -> (i64, i64) {
@@ -307,8 +344,33 @@ async fn chain_order_events_first() {
             all.iter().map(|x| x.1).max().unwrap(),
         )
     };
-    // The 100 events of synthetic(100) are in one month: one INSERT.
-    assert_eq!(of("events").len(), 1, "{log:?}");
+    assert_eq!(of("events").len(), 2, "{log:?}");
+    let mut parts: Vec<(Vec<String>, u64)> = db
+        .clickhouse()
+        .query(
+            "SELECT groupUniqArray(partition_id), sum(rows) FROM system.part_log \
+             WHERE database = ? AND table = 'events' AND event_type = 'NewPart' AND query_id IN ? \
+             GROUP BY query_id",
+        )
+        .bind(db.name())
+        .bind(
+            log.iter()
+                .filter(|(table, ..)| table == "events")
+                .map(|(.., q)| q.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    parts.sort();
+    assert_eq!(
+        parts,
+        vec![
+            (vec!["202311".to_owned()], 80),
+            (vec!["202312".to_owned()], 40)
+        ],
+        "{log:?}"
+    );
     let relays_step = span(&["relays"]);
     let events_step = span(&["events"]);
     let parallel = span(&["sightings", "id_index", "tags"]);
@@ -316,7 +378,7 @@ async fn chain_order_events_first() {
     assert!(relays_step.1 <= events_step.0, "{log:?}");
     assert!(events_step.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= sessions_step.0, "{log:?}");
-    assert_eq!(log.len(), 6, "one insert per table: {log:?}");
+    assert_eq!(log.len(), 7, "one insert per table, two of events: {log:?}");
 }
 
 // Property: the same epoch committed twice leaves the record of one commit: equal FINAL counts and rows, and no
