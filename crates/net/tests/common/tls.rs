@@ -70,6 +70,9 @@ impl Front {
             while let Ok((client, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
+                    // No Nagle delay, as the replay relay: a delayed segment waits on a kernel timer of the wall
+                    // clock, which a paused clock does not see, so the open timeout would fire with the bytes held.
+                    let _ = client.set_nodelay(true);
                     // A refused handshake ends the connection: the dial reads the alert.
                     let Ok(mut tls) = acceptor.accept(client).await else {
                         return;
@@ -77,6 +80,7 @@ impl Front {
                     let Ok(mut upstream) = TcpStream::connect(relay).await else {
                         return;
                     };
+                    let _ = upstream.set_nodelay(true);
                     let _ = tokio::io::copy_bidirectional(&mut tls, &mut upstream).await;
                 });
             }

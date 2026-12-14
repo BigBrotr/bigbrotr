@@ -104,6 +104,8 @@ pub(crate) struct Run {
     pub(crate) reports: mpsc::Receiver<Report>,
     pub(crate) lookups: mpsc::UnboundedReceiver<Instant>,
     pub(crate) clock: Arc<Paused>,
+    /// The counters of the actor's table: the connections and the requests the host budget let through.
+    pub(crate) metrics: NetMetrics,
 }
 
 /// A replay server of `config` on the paused clock.
@@ -146,19 +148,44 @@ pub(crate) fn spawn_limits(
     gap_from_ms: Option<i64>,
     limits: Limits,
 ) -> Run {
+    spawn_url(
+        at,
+        gap_from_ms,
+        limits,
+        "ws://replay.test",
+        Guard::default(),
+    )
+}
+
+/// The actor of a `wss` relay behind the TLS front at `front` (`common::tls`): its URL names `relay.test`, the name
+/// of the front's certificate, and its guard trusts the test CA.
+pub(crate) fn spawn_wss(front: SocketAddr) -> Run {
+    let guard = Guard::default().with_roots(crate::common::tls::roots());
+    spawn_url(Some(front), None, limits(), "wss://relay.test", guard)
+}
+
+/// The actor of `origin` (scheme and host), on the port of `at`.
+fn spawn_url(
+    at: Option<SocketAddr>,
+    gap_from_ms: Option<i64>,
+    limits: Limits,
+    origin: &str,
+    guard: Guard,
+) -> Run {
     let clock = Arc::new(Paused::new());
     let (tx, lookups) = mpsc::unbounded_channel();
     let (port, ip) = at.map_or((7777, None), |at| (at.port(), Some(at.ip())));
-    let table = Table::new(clock.clone(), &NetMetrics::default());
+    let metrics = NetMetrics::default();
+    let table = Table::new(clock.clone(), &metrics);
     let shared = Shared {
-        guard: Guard::default(),
+        guard,
         resolver: Arc::new(Answer { ip, lookups: tx }),
         table: table.clone(),
         clock: clock.clone(),
         ids: Arc::new(Counter::default()),
         limits,
     };
-    let url = canonical(&format!("ws://replay.test:{port}")).unwrap();
+    let url = canonical(&format!("{origin}:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
     let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
     pool.credit().set(POOL_BYTES);
@@ -178,6 +205,7 @@ pub(crate) fn spawn_limits(
         reports,
         lookups,
         clock,
+        metrics,
     }
 }
 

@@ -26,7 +26,8 @@ mod actor {
     use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
-    use crate::common::actor::{config, limits, replay, spawn, spawn_limits, unix_s};
+    use crate::common::actor::{config, limits, replay, spawn, spawn_limits, spawn_wss, unix_s};
+    use crate::common::tls::{self, Front};
 
     fn live_filter() -> Filter {
         Filter {
@@ -384,13 +385,29 @@ mod actor {
 
     /// Property: a live message above the message limit ends the live session with the message-limit gap, at the
     /// message, and costs no new connection: the next live session starts at the same instant on the same
-    /// subscription, with no new `REQ`, and gets the events after the message. Source of truth: the replay relay, which
-    /// counts each upgrade and each `REQ`, and the events it pushes, in order.
+    /// subscription, with no new `REQ`, and gets the events after the message. On `ws` and on `wss`, where the frames
+    /// are read above TLS. Source of truth: the replay relay, which counts each upgrade and each `REQ`, and the events
+    /// it pushes, in order; the TLS front of the tests, a TLS stack apart from the dial's.
     #[tokio::test(start_paused = true)]
     async fn live_message_over_limit_keeps_the_socket() {
+        for wss in [false, true] {
+            keeps_the_socket(wss).await;
+        }
+    }
+
+    async fn keeps_the_socket(wss: bool) {
         let corpus = fixtures::synthetic(4);
         let net = replay(config(Vec::new(), 1, Vec::new())).await;
-        let mut run = spawn(Some((&net, 0)), None);
+        let front = if wss {
+            Some(Front::spawn(tls::LEAF, net.addr(0)).await.unwrap())
+        } else {
+            None
+        };
+        let mut run = match &front {
+            Some(front) => spawn_wss(front.addr),
+            None => spawn(Some((&net, 0)), None),
+        };
+        assert_eq!(run.url.as_str().starts_with("wss://"), wss);
         let first = run.open().await;
         assert_eq!(first.filter, r#"{"limit":0,"start":"eose"}"#);
         net.publish(0, corpus[0].clone());
@@ -432,6 +449,7 @@ mod actor {
         let counters = net.counters(0);
         assert_eq!(counters.upgrades.len(), 1);
         assert_eq!(counters.reqs.len(), 1);
+        assert_eq!(run.metrics.connections_opened.get(), 1);
         let rest = run.stop(Stop::Clean).await;
         let [Report::SessionEnd(last)] = rest.as_slice() else {
             panic!("want one session end: {rest:?}");

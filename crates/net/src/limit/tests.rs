@@ -258,3 +258,103 @@ fn short_message_marked_at_its_end() {
         [Message::binary(mark)]
     );
 }
+
+/// A relay that sends `count` text messages of `len` bytes each, one frame each, made as they are read: the test
+/// holds none of them either.
+struct Flood {
+    http: &'static [u8],
+    count: usize,
+    len: u64,
+    /// Bytes of the current frame given so far, its header included.
+    at: u64,
+    reads: usize,
+}
+
+impl AsyncRead for Flood {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.reads += 1;
+        if !self.http.is_empty() {
+            let http = std::mem::take(&mut self.http);
+            buf.put_slice(http);
+        } else if self.count > 0 {
+            let mut f = frame(true, 1, b"");
+            f.truncate(1);
+            f.push(127);
+            f.extend_from_slice(&self.len.to_be_bytes());
+            let header = u64::try_from(f.len()).unwrap();
+            let end = header + self.len;
+            while buf.remaining() > 0 && self.at < end {
+                if self.at < header {
+                    buf.put_slice(&[f[usize::try_from(self.at).unwrap()]]);
+                    self.at += 1;
+                } else {
+                    let n = buf.remaining().min(usize::try_from(end - self.at).unwrap());
+                    buf.initialize_unfilled_to(n).fill(b'x');
+                    buf.advance(n);
+                    self.at += u64::try_from(n).unwrap();
+                }
+            }
+            if self.at == end {
+                self.at = 0;
+                self.count -= 1;
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Property: a flood of messages above the limit gives one mark each and holds none of their bytes: what `Limit`
+/// keeps for tungstenite stays under the size of one read, and it reads the socket in chunks, not byte by byte.
+/// Source of truth: the bytes the relay sent, counted by `Flood`, and the size of the reads.
+#[test]
+fn flood_holds_no_dropped_byte() {
+    const COUNT: usize = 40;
+    const LEN: u64 = 600_000;
+    let max = 525_312;
+    let flood = Flood {
+        http: HTTP,
+        count: COUNT,
+        len: LEN,
+        at: 0,
+        reads: 0,
+    };
+    let mut limit = Limit::new(flood, max, NONCE_OF_TEST);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut out = Vec::new();
+    let mut most_kept = 0;
+    loop {
+        let mut space = [0; 1000];
+        let mut buf = ReadBuf::new(&mut space);
+        match Pin::new(&mut limit).poll_read(&mut cx, &mut buf) {
+            Poll::Ready(Ok(())) if buf.filled().is_empty() => break,
+            Poll::Ready(Ok(())) => out.extend_from_slice(buf.filled()),
+            other => panic!("{other:?}"),
+        }
+        let frames = &limit.frames;
+        let held = match &frames.message {
+            super::Message::Held { bytes, .. } => bytes.capacity(),
+            super::Message::Dropped { head } => head.capacity(),
+            super::Message::None | super::Message::Marked => 0,
+        };
+        most_kept = most_kept.max(frames.out.capacity() + held);
+    }
+    let mut mark = NONCE_OF_TEST.to_vec();
+    mark.extend_from_slice(&[b'x'; HEAD]);
+    assert_eq!(&out[..HTTP.len()], HTTP);
+    assert_eq!(
+        messages(out[HTTP.len()..].to_vec(), max),
+        vec![Message::binary(mark); COUNT]
+    );
+    assert!(most_kept <= 2 * super::CHUNK, "{most_kept} B kept");
+    let sent = u64::try_from(COUNT).unwrap() * (LEN + 10);
+    let chunks = usize::try_from(sent / u64::try_from(super::CHUNK).unwrap()).unwrap();
+    assert!(
+        limit.io.reads <= chunks + 2 * COUNT + 2,
+        "{} reads",
+        limit.io.reads
+    );
+}
