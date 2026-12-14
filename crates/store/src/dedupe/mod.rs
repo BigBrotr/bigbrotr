@@ -100,11 +100,14 @@ impl Map {
 
     /// A copy that passed the signature check, in `epoch`. A known id gives `Known`, and an id that a window loaded
     /// takes the fingerprint of this copy, whose signature passed the full check. Any other id gives `New` and enters
-    /// with `epoch` for 48 h from the receive time of the copy. An id that `lookup` called `Unsure` comes here only
-    /// after the fallback read found no body, or as a live copy when the fallback queue is full.
+    /// with `epoch`. Either way the id holds for 48 h from the receive time of the copy (fill rule 1). An id that
+    /// `lookup` called `Unsure` comes here only after the fallback read found no body, or as a live copy when the
+    /// fallback queue is full.
     pub fn enter(&mut self, a: &Admitted, epoch: u64) -> Seen {
         let id = a.event().id;
+        let until_s = second(a.recv_ms()).saturating_add(ARRIVAL_S);
         if let Some(e) = self.entries.get_mut(&id) {
+            e.until_s = e.until_s.max(until_s);
             let sig8 = *e.sig8.get_or_insert(a.fingerprint());
             return Seen::Known { sig8: Some(sig8) };
         }
@@ -113,7 +116,7 @@ impl Map {
             Entry {
                 created_at: a.event().created_at,
                 sig8: Some(a.fingerprint()),
-                until_s: second(a.recv_ms()).saturating_add(ARRIVAL_S),
+                until_s,
                 kind: a.event().kind.0,
             },
         );

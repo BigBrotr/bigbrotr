@@ -541,8 +541,9 @@ async fn w_next(db: &TempDb) -> u64 {
 }
 
 // Property: the ids of a window leave the map when the window is closed and no other rule holds them; an id of the
-// last 48 h of arrival and an id of another open window stay; the arrival rule ends after 48 h and a stray after 1 h.
-// Source of truth: the sightings of each window range, read with SQL written here.
+// last 48 h of arrival (a new id, or a loaded id that a copy reached) and an id of another open window stay; the
+// arrival rule ends after 48 h and a stray after 1 h. Source of truth: the sightings of each window range, read with
+// SQL written here.
 #[tokio::test]
 async fn map_evicts_after_window() {
     let db = TempDb::new().await;
@@ -611,23 +612,34 @@ async fn map_evicts_after_window() {
     let stray_event = events.iter().find(|e| e.id == stray_id).unwrap();
     let stray = admit_by(&Map::new(), stray_event, relays[1], NOW_MS).unwrap();
     map.stray(&stray, NOW_MS);
+    // A copy of another loaded id arrives 1 h later: the id is known, and the arrival rule holds it from now on.
+    assert!(low_ids.len() >= 3);
+    let copied_id = low_ids[1];
+    let copied_event = events.iter().find(|e| e.id == copied_id).unwrap();
+    let copied = admit_by(&map, copied_event, relays[0], NOW_MS + HOUR_MS).unwrap();
+    assert!(matches!(map.enter(&copied, 10), Seen::Known { .. }));
+    map.confirm(10);
     for id in low_ids.iter().chain(&high_ids) {
         assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
     }
 
     map.close_window(a);
     map.expire(NOW_MS);
-    for id in &low_ids[1..] {
+    for id in &low_ids[2..] {
         assert_eq!(map.lookup(id), Seen::Unsure, "{id:?}");
     }
-    for id in high_ids.iter().chain([&fresh.id, &stray_id]) {
+    for id in high_ids.iter().chain([&fresh.id, &stray_id, &copied_id]) {
         assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
     }
     map.expire(NOW_MS + HOUR_MS + 1_000);
     assert_eq!(map.lookup(&stray_id), Seen::Unsure);
     assert!(matches!(map.lookup(&fresh.id), Seen::Known { .. }));
+    assert!(matches!(map.lookup(&copied_id), Seen::Known { .. }));
     map.expire(NOW_MS + 48 * HOUR_MS + 1_000);
     assert_eq!(map.lookup(&fresh.id), Seen::Unsure);
+    assert!(matches!(map.lookup(&copied_id), Seen::Known { .. }));
+    map.expire(NOW_MS + 49 * HOUR_MS + 1_000);
+    assert_eq!(map.lookup(&copied_id), Seen::Unsure);
     for id in &high_ids {
         assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
     }
