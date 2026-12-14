@@ -1,6 +1,7 @@
 //! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
 mod cli;
+mod collect;
 mod config;
 mod date;
 mod doc;
@@ -14,9 +15,6 @@ use clap::error::ErrorKind;
 
 use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, SchemaCmd};
 use doc::{ConfigCheckDoc, ProblemDoc};
-
-// The edges of the layer table (tests/layers.rs) until code uses them.
-use bigbrotr_net as _;
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use prometheus_client as _;
@@ -74,6 +72,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         }
         Command::Schema(SchemaCmd::Json { command }) => schema_json(&command, out),
         Command::Store(cmd) => store(cmd, out),
+        Command::Collect => collect::role(&global.config, out),
         // The parsed arguments go to their owners: status to the status module (#555), the relay commands to the
         // collect scheduler (#584). Until each is built, the command says so and does nothing.
         Command::Status(_) => unbuilt("status", out),
@@ -132,48 +131,9 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables).
 fn store(cmd: StoreCmd, out: &Out) -> u8 {
-    let urls = ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"]
-        .map(|name| (name, std::env::var(name)));
-    let (ch, pg) = match urls {
-        [(_, Ok(ch)), (_, Ok(pg))] => (ch, pg),
-        _ => {
-            let missing: Vec<&str> = urls
-                .iter()
-                .filter(|(_, v)| v.is_err())
-                .map(|(n, _)| *n)
-                .collect();
-            return out.problem(
-                &ProblemDoc::new(
-                    "engine-url",
-                    format!("{} not set", missing.join(" and ")),
-                    400,
-                    "the engine addresses come from the environment, never from bigbrotr.toml".into(),
-                    vec![
-                        "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
-                            .into(),
-                    ],
-                ),
-                2,
-            );
-        }
-    };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            return out.problem(
-                &ProblemDoc::new(
-                    "internal",
-                    "the async runtime does not start".into(),
-                    500,
-                    e.to_string(),
-                    Vec::new(),
-                ),
-                1,
-            );
-        }
+    let ((ch, pg), runtime) = match engines(out).and_then(|urls| Ok((urls, runtime(out)?))) {
+        Ok(ready) => ready,
+        Err(code) => return code,
     };
     let report = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
@@ -187,6 +147,54 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
         },
         Err(e) => out.problem(&store_problem(&e), e.exit_code()),
     }
+}
+
+/// The engine URLs from the environment; `Err` is the exit code after the problem is printed.
+fn engines(out: &Out) -> Result<(String, String), u8> {
+    let urls = ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"]
+        .map(|name| (name, std::env::var(name)));
+    match urls {
+        [(_, Ok(ch)), (_, Ok(pg))] => Ok((ch, pg)),
+        _ => {
+            let missing: Vec<&str> = urls
+                .iter()
+                .filter(|(_, v)| v.is_err())
+                .map(|(n, _)| *n)
+                .collect();
+            Err(out.problem(
+                &ProblemDoc::new(
+                    "engine-url",
+                    format!("{} not set", missing.join(" and ")),
+                    400,
+                    "the engine addresses come from the environment, never from bigbrotr.toml".into(),
+                    vec![
+                        "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
+                            .into(),
+                    ],
+                ),
+                2,
+            ))
+        }
+    }
+}
+
+/// The async runtime of a command that talks to the engines or the relays.
+fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| {
+            out.problem(
+                &ProblemDoc::new(
+                    "internal",
+                    "the async runtime does not start".into(),
+                    500,
+                    e.to_string(),
+                    Vec::new(),
+                ),
+                1,
+            )
+        })
 }
 
 fn store_problem(e: &Error) -> ProblemDoc {
