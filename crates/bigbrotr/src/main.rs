@@ -218,11 +218,23 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "docker compose ps clickhouse",
         ),
-        Error::Postgres { .. } => (
+        Error::Postgres { .. } | Error::Timeout { .. } => (
             "store-unavailable",
             "PostgreSQL does not answer",
             503,
             "docker compose ps postgres",
+        ),
+        Error::CollectLocked => (
+            "collect-locked",
+            "another collect holds this database",
+            503,
+            "docker compose ps collect",
+        ),
+        Error::NoRelay { .. } => (
+            "internal",
+            "an epoch cites a relay that the registry does not hold",
+            500,
+            "bigbrotr doctor",
         ),
         Error::Changed { .. } | Error::Newer { .. } => (
             "schema-mismatch",

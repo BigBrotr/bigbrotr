@@ -323,7 +323,8 @@ impl Epoch {
 impl Writer {
     /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
-    pub async fn commit(&mut self, epoch: Epoch) -> Result<Ack, Error>;
+    /// The epoch is borrowed, so a retry sends the same rows without a copy of them.
+    pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error>;
     pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // per relay and in total (flow.md#cold-quota)
 }
 pub mod dedupe {
