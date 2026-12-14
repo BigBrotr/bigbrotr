@@ -1,6 +1,7 @@
 //! Property: a live session that ends `interrupted` writes one log line at `warn` with its relay and the cause; a
 //! live session that ends with another status writes none. The relay is its id, never its URL
 //! (docs/spec/code.md#logs).
+//! The test reads the lines of its own actor, also when the actor of another thread wrote the line first.
 //! Source of truth: the way each case ends the session, made here with the replay server: it kills the relay, sends
 //! a `CLOSED`, answers no ping, pushes a message above the message limit, or the test stops the actor.
 
@@ -76,12 +77,33 @@ mod live {
         (end, got)
     }
 
+    /// An actor on a thread of its own, which reads no lines, ends its live session `interrupted`: that thread is the
+    /// first of the process at the `warn!` of the actor, as a parallel test can be. With a subscriber per thread,
+    /// tracing then kept the line off for every thread (`common::log`).
+    fn another_thread_logs_first() {
+        let other = async {
+            let net = replay(config(Vec::new(), 1, Vec::new())).await;
+            let mut run = spawn(Some((&net, 0)), None);
+            let open = run.open().await;
+            net.kill(0).await;
+            assert_eq!(run.end().await.session, open.session);
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        std::thread::spawn(move || runtime.block_on(other))
+            .join()
+            .unwrap();
+    }
+
     /// Each socket end that interrupts the live session gives one line with the relay id, the session and the cause;
     /// a `CLOSED` with a refusal prefix and a clean stop give none.
     #[tokio::test(start_paused = true)]
     async fn interrupted_live_session_logs_cause() {
-        let lines = Lines::default();
-        let _guard = lines.install();
+        let lines = Lines::start();
+        another_thread_logs_first();
         for (ending, cause) in [
             (Ending::Kill, Some("read_error")),
             (Ending::Closed("error: shutting down"), Some("closed:error")),

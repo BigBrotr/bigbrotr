@@ -5,11 +5,13 @@
 //! never fills, a cut inside the payload, a stop of the actor while it skips the payload, an upgrade answer with bare
 //! `\n` line ends. The message counts once and each of its bytes once: up to its first 128 B in the session it ends,
 //! the rest in the session that runs when they arrive (docs/spec/collect.md#sessions, the cost of the session). From
-//! the third such message within 1 h the running live session holds the gap and reads on: the socket stays. No relay
-//! byte becomes a mark of `Limit`. A socket that stops delivering ends by the keepalive, two missed pongs
-//! (docs/spec/collect.md, "Keepalive"), so a lie in a frame header costs bounded time. Source of truth: the bytes the test writes behind the TLS front of the tests (a TLS stack
-//! apart from the dial's), framed here by RFC 6455, section 5.2; what the relay reads back on the same socket (the
-//! pong, the close frame); the connections it accepts.
+//! the third such message within 1 h, to the millisecond, the running live session holds the gap and reads on: the
+//! socket stays. A recovery `req` or an early answer that holds the gap keeps it when the socket ends. No relay byte
+//! becomes a mark of `Limit`. A socket that stops delivering ends by the keepalive, two missed pongs
+//! (docs/spec/collect.md, "Keepalive"), so a lie in a frame header costs bounded time.
+//! Source of truth: the bytes the test writes behind the TLS front of the tests (a TLS stack apart from the dial's),
+//! framed here by RFC 6455, section 5.2; what the relay reads back on the same socket (the pong, the close frame);
+//! the connections it accepts; the paused clock of the test.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -21,7 +23,7 @@ mod limit {
 
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Class, EventId, Method, SessionId, Window};
-    use bigbrotr_net::actor::{Report, SessionEnd, SessionOpen, Stop};
+    use bigbrotr_net::actor::{Limits, Report, SessionEnd, SessionOpen, Stop};
     use bigbrotr_replay::fixtures;
     use tokio::io::AsyncWriteExt;
     use tokio::time::Instant;
@@ -58,14 +60,14 @@ mod limit {
     }
 
     async fn start() -> Wss {
-        start_on(false).await
+        start_on(false, limits()).await
     }
 
-    /// `bare_lf`: the relay answers the upgrade with bare `\n` line ends.
-    async fn start_on(bare_lf: bool) -> Wss {
+    /// `bare_lf`: the relay answers the upgrade with bare `\n` line ends. `limits`: the limits of the actor.
+    async fn start_on(bare_lf: bool, limits: Limits) -> Wss {
         let raw = Raw::bind().await;
         let front = Front::spawn(tls::LEAF, raw.addr).await.unwrap();
-        let mut run = spawn_wss(front.addr);
+        let mut run = spawn_wss(front.addr, limits);
         let mut conn = if bare_lf {
             raw.accept_bare_lf().await
         } else {
@@ -170,8 +172,7 @@ mod limit {
     /// and the first 128 B of the dropped one; the next one the rest of its bytes and the event.
     #[tokio::test(start_paused = true)]
     async fn edges_of_the_limit() {
-        let lines = Lines::default();
-        let _guard = lines.install();
+        let lines = Lines::start();
         let Wss {
             raw: _raw,
             mut run,
@@ -302,8 +303,7 @@ mod limit {
     #[tokio::test(start_paused = true)]
     async fn flood_of_messages_over_the_limit() {
         const FLOOD: usize = 8;
-        let lines = Lines::default();
-        let _guard = lines.install();
+        let lines = Lines::start();
         let Wss {
             raw: _raw,
             mut run,
@@ -357,6 +357,131 @@ mod limit {
         assert_eq!(lines.take(), want);
     }
 
+    /// The limits of the smallest `max_event_size` (docs/spec/config.md): a message above the limit is one small
+    /// write, which the actor reads in a few turns of the runtime.
+    fn smallest() -> Limits {
+        Limits::start(1024)
+    }
+
+    /// The next two reports with the clock held: the end of `live` with the gap, and the live session that resumes.
+    async fn resumed_held(run: &mut Run, live: &SessionOpen) -> SessionOpen {
+        let Report::SessionEnd(end) = run.held().await else {
+            panic!("want the end of the live session");
+        };
+        assert_eq!(
+            (end.session, end.status),
+            (live.session, Status::Interrupted)
+        );
+        assert!(
+            end.filter.ends_with(r#","gap":"message_limit"}"#),
+            "{}",
+            end.filter
+        );
+        let Report::SessionOpen(next) = run.held().await else {
+            panic!("want the live session that resumes");
+        };
+        assert_eq!(next.filter, r#"{"limit":0,"start":"resume"}"#);
+        next
+    }
+
+    /// "In the last hour" of the bound, to the millisecond. Two messages above the limit end their live sessions at
+    /// the instant `t`. One at `t` + 1 h - 1 ms is the third within the hour: the running live session holds the gap
+    /// and reads the event after it. One at `t` + 1 h is the first of the next hour: it ends the live session. The
+    /// clock is held while the actor reads (`Run::held`), so the actor reads each message at the instant the test
+    /// wrote it.
+    #[tokio::test(start_paused = true)]
+    async fn bound_counts_the_hour_to_the_millisecond() {
+        const HOUR: Duration = Duration::from_secs(3_600);
+        const MS: Duration = Duration::from_millis(1);
+        let Wss {
+            raw: _raw,
+            mut run,
+            mut conn,
+            open,
+            _front,
+        } = start_on(false, smallest()).await;
+        let events = fixtures::synthetic(3);
+        let over = frame(
+            true,
+            1,
+            &event_message(events[0].clone(), smallest().message_max + 1),
+        );
+        let t = Instant::now();
+        conn.send(&over).await;
+        let first = resumed_held(&mut run, &open).await;
+        conn.send(&over).await;
+        let second = resumed_held(&mut run, &first).await;
+        assert_eq!(Instant::now(), t);
+
+        tokio::time::advance(HOUR - MS).await;
+        conn.send(&over).await;
+        conn.send(&frame(true, 1, &live_event(&events[1]))).await;
+        assert_eq!(
+            copy_of(&run.held().await),
+            (events[1].id, Method::Live, second.session.0)
+        );
+        assert_eq!(Instant::now() - t, HOUR - MS);
+
+        tokio::time::advance(MS).await;
+        conn.send(&over).await;
+        conn.send(&frame(true, 1, &live_event(&events[2]))).await;
+        let third = resumed_held(&mut run, &second).await;
+        assert_eq!(
+            copy_of(&run.held().await),
+            (events[2].id, Method::Live, third.session.0)
+        );
+        assert_eq!(Instant::now() - t, HOUR);
+        one_connection(&run);
+    }
+
+    /// The recovery `req` and the early answer to the live `REQ` hold the gap of a message above the limit and read
+    /// on. When the relay then cuts the socket, each ends `interrupted` and still names the gap: the cut names no
+    /// gap, and it takes none away.
+    #[tokio::test(start_paused = true)]
+    async fn held_gap_survives_a_cut() {
+        let Wss {
+            raw,
+            mut run,
+            conn,
+            open,
+            _front,
+        } = start_on(false, smallest()).await;
+        drop(conn);
+        assert_eq!(run.end().await.session, open.session);
+
+        // The next socket: the live `REQ` gets no `EOSE`, so a message of `live` belongs to the early answer.
+        let mut conn = raw.accept().await;
+        for sub in ["live", "gap"] {
+            let Some(Message::Text(req)) = conn.next().await else {
+                panic!("want the REQ of {sub}");
+            };
+            assert!(req.starts_with(&format!(r#"["REQ","{sub}","#)), "{req}");
+        }
+        let gap = run.open().await;
+        assert_eq!(gap.method, Method::Req);
+        for sub in ["gap", "live"] {
+            let mut over = format!(r#"["EVENT","{sub}",{{"content":""#).into_bytes();
+            over.resize(smallest().message_max + 1, b'x');
+            conn.send(&frame(true, 1, &over)).await;
+        }
+        let early = run.open().await;
+        assert_eq!(early.method, Method::Req);
+        drop(conn);
+        for held in [early, gap] {
+            let end = run.end().await;
+            assert_eq!(
+                (end.session, end.status),
+                (held.session, Status::Interrupted)
+            );
+            assert!(
+                end.filter.ends_with(r#","gap":"message_limit"}"#),
+                "{}",
+                end.filter
+            );
+            assert_eq!(end.messages, 1);
+        }
+    }
+
     /// The relay of #1230, faster: for an hour and a minute, a message above the limit every 10 s, each followed by an
     /// event, and a pong for each ping. In any hour at most 2 live sessions end at such a message, so the session rows
     /// stay bounded; the socket stays, every event is a copy of the live session that runs when it comes, and the live
@@ -365,8 +490,7 @@ mod limit {
     async fn message_over_the_limit_every_ten_seconds() {
         const EVERY: Duration = Duration::from_secs(10);
         const HOUR_MS: i64 = 3_600_000;
-        let lines = Lines::default();
-        let _guard = lines.install();
+        let lines = Lines::start();
         let Wss {
             raw: _raw,
             mut run,
@@ -459,11 +583,10 @@ mod limit {
     /// the hour.
     #[tokio::test(start_paused = true)]
     async fn message_over_the_limit_after_the_eose_wait() {
-        let lines = Lines::default();
-        let _guard = lines.install();
+        let lines = Lines::start();
         let raw = Raw::bind().await;
         let _front = Front::spawn(tls::LEAF, raw.addr).await.unwrap();
-        let mut run = spawn_wss(_front.addr);
+        let mut run = spawn_wss(_front.addr, limits());
         let mut conn = raw.accept().await;
         let Some(Message::Text(req)) = conn.next().await else {
             panic!("want the live REQ");
@@ -563,8 +686,7 @@ mod limit {
     #[tokio::test(start_paused = true)]
     async fn length_never_filled_ends_by_the_keepalive() {
         for sent in [200, 10] {
-            let lines = Lines::default();
-            let _guard = lines.install();
+            let lines = Lines::start();
             let Wss {
                 raw: _raw,
                 mut run,
@@ -703,7 +825,7 @@ mod limit {
             mut conn,
             open,
             _front,
-        } = start_on(true).await;
+        } = start_on(true, limits()).await;
         let events = fixtures::synthetic(2);
         conn.send(&frame(true, 1, &event_message(events[0].clone(), HUGE)))
             .await;
@@ -728,7 +850,7 @@ mod limit {
             mut conn,
             open,
             _front,
-        } = start_on(true).await;
+        } = start_on(true, limits()).await;
         let mut payload = b"\r\n\r\n".to_vec();
         payload.extend(header(true, 1, len(max() + 1)));
         payload.resize(125, b'x');

@@ -1027,12 +1027,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     /// The socket ends by `cause`: every session on it ends `interrupted` at `at`; at a message limit, each holds the
-    /// gap, and the live request gets a row even when its session had not started.
+    /// gap, and the live request gets a row even when its session had not started. A session that held the gap of a
+    /// dropped message keeps it at any cause.
     async fn close(&mut self, c: &mut Conn, at: i64, cause: Cause) -> After {
         settle(c);
         let message_limit = cause == Cause::MessageLimit;
         for mut s in [c.live.early.take(), c.gap.take()].into_iter().flatten() {
-            s.message_limit = message_limit;
+            s.message_limit |= message_limit;
             self.ctx.end(s, Status::Interrupted, at).await;
         }
         let live = c.live.session.take();

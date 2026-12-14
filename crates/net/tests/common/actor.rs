@@ -161,11 +161,11 @@ pub(crate) fn spawn_limits(
     )
 }
 
-/// The actor of a `wss` relay behind the TLS front at `front` (`common::tls`): its URL names `relay.test`, the name
-/// of the front's certificate, and its guard trusts the test CA.
-pub(crate) fn spawn_wss(front: SocketAddr) -> Run {
+/// The actor of a `wss` relay behind the TLS front at `front` (`common::tls`), with `limits`: its URL names
+/// `relay.test`, the name of the front's certificate, and its guard trusts the test CA.
+pub(crate) fn spawn_wss(front: SocketAddr, limits: Limits) -> Run {
     let guard = Guard::default().with_roots(crate::common::tls::roots());
-    spawn_url(Some(front), None, limits(), "wss://relay.test", guard)
+    spawn_url(Some(front), None, limits, "wss://relay.test", guard)
 }
 
 /// The actor of `origin` (scheme and host), on the port of `at`.
@@ -176,6 +176,9 @@ fn spawn_url(
     origin: &str,
     guard: Guard,
 ) -> Run {
+    // Before the actor exists: a thread that is at a callsite of the actor while another thread installs the
+    // subscriber can keep that callsite off for the whole process (`common::log`).
+    crate::common::log::install();
     let clock = Arc::new(Paused::new());
     let (tx, lookups) = mpsc::unbounded_channel();
     let (port, ip) = at.map_or((7777, None), |at| (at.port(), Some(at.ip())));

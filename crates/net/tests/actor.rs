@@ -1317,7 +1317,7 @@ mod actor {
             None
         };
         let mut run = match &front {
-            Some(front) => spawn_wss(front.addr),
+            Some(front) => spawn_wss(front.addr, limits()),
             None => spawn(Some((&net, 0)), None),
         };
         assert_eq!(run.url.as_str().starts_with("wss://"), wss);
