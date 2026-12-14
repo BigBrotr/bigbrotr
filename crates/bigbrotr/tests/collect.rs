@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::net::TcpListener;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::Rate;
@@ -16,8 +17,8 @@ use bigbrotr_store::testkit::TempDb;
 mod common;
 
 use common::role::{
-    Collect, clickhouse_admin_url, clickhouse_url, count, env, epochs, live_open, postgres_url,
-    replay, urls, wait_until,
+    Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, env, epochs, live_open,
+    postgres_url, replay, urls, wait_until,
 };
 
 /// W: the `w` of the `batch` row of collect with the highest epoch, in Unix milliseconds; 0 before any.
@@ -310,13 +311,52 @@ async fn sigterm_is_clean() {
     assert_doctor_zero(&db);
 }
 
+/// Waits until no connection of another process is open on the test pair and ClickHouse runs no query of another
+/// user in it. A process killed by SIGKILL leaves the requests it had sent: an engine still runs them, so a `batch`
+/// row or an `events` part can land after the process has ended.
+async fn engines_quiet(db: &TempDb) {
+    let first = Instant::now();
+    loop {
+        let pg: i64 = db
+            .postgres()
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let ch: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM system.processes WHERE current_database = ? AND user != currentUser()")
+            .bind(db.name())
+            .fetch_one()
+            .await
+            .unwrap();
+        if pg == 0 && ch == 0 {
+            return;
+        }
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the engines still serve the killed process: {pg} PostgreSQL connections, {ch} ClickHouse queries"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 // Property: after SIGKILL, the next start closes every session that was open as `interrupted` at W of the last
-// acknowledged epoch (at its start, if it started after W), and the invariants stay 0.
-// Source of truth: docs/spec/collect.md#start-stop-crash (start step 3.1); the `batch` rows before the restart.
+// acknowledged epoch (at its start, if it started after W), and once the relays have pushed every event again the
+// invariants are 0. Until #1219, a restart asks no gap, so an event whose body the killed process wrote without
+// its sightings (docs/spec/data.md, "a crash between the two steps can leave a few") gets its sighting only from a
+// later copy.
+// Source of truth: docs/spec/collect.md#start-stop-crash (start step 3.1); the `batch` rows after the killed
+// process's last request ended; the push list of the replay server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_9_then_restart() {
+    const CORPUS: usize = 500;
     let db = TempDb::new().await;
-    let net = replay(4, synthetic(2_000), Rate::live(100.0)).await;
+    // Each relay pushes the whole corpus once in 5 s.
+    let net = replay(4, synthetic(CORPUS), Rate::live(100.0)).await;
     let first = Collect::start(&db, &urls(&net));
     live_open(&db, &first, 4).await;
     wait_until("live copies are in the record", &first, || async {
@@ -324,6 +364,7 @@ async fn kill_9_then_restart() {
     })
     .await;
     first.kill();
+    engines_quiet(&db).await;
 
     let w = w_ms(&db).await;
     let open: Vec<(u64, i64)> = db
@@ -337,10 +378,45 @@ async fn kill_9_then_restart() {
     assert!(open.len() >= 4, "{open:?}");
 
     let second = Collect::start(&db, &urls(&net));
-    let before = epochs(&db).await;
-    wait_until("the second collect commits an epoch", &second, || async {
-        epochs(&db).await > before
+    // The sessions of the killed process stay `open` until the repair: only a session of the second process counts.
+    let killed: Vec<u64> = open.iter().map(|(id, _)| *id).collect();
+    wait_until("every relay has a live session of the second collect open", &second, || async {
+        db.clickhouse()
+            .query("SELECT count() FROM sessions FINAL WHERE method = 'live' AND status = 'open' AND id NOT IN ?")
+            .bind(&killed)
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            == 4
     })
+    .await;
+    // Every push from now reaches an open live session: its row is in the record, so its EOSE came before.
+    let since = tokio::time::Instant::now();
+    let after = || {
+        net.pushed()
+            .into_iter()
+            .filter(|p| p.at >= since)
+            .collect::<Vec<_>>()
+    };
+    wait_until("the relays push every event again", &second, || async {
+        after()
+            .iter()
+            .map(|p| p.id.0)
+            .collect::<BTreeSet<_>>()
+            .len()
+            == CORPUS
+    })
+    .await;
+    let ids = relay_ids(&db, &net).await;
+    let again: BTreeSet<(String, u32)> = after()
+        .iter()
+        .map(|p| (hex::encode(p.id.0), ids[p.relay]))
+        .collect();
+    wait_until(
+        "the copies pushed again are in the record",
+        &second,
+        || async { live_pairs(&db).await.is_superset(&again) },
+    )
     .await;
     let (status, log) = second.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");

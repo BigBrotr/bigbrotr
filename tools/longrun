@@ -9,10 +9,17 @@ usage: tools/longrun start        queue each job that is due, then start the run
 
 tools/merge-train runs "start" after tools/promote; no agent waits on a run. A job is due when its cadence has passed
 since its last result and origin/dev moved since then, its REQUIRES path exists in origin/dev, and one of its PATHS
-changed since its last result. Memory: a job needs MEM_KB for its own processes plus STACK_KB[job] for the containers
-it starts (their compose limits). It starts only when the host has that much available (MemAvailable of /proc/meminfo);
-else it stays queued, the runner stops, and the next "start" tries again ("late" reports a job that waits over twice
-its cadence). While it runs, .git/longrun/hold holds "<job> <KB> <pid of the runner>": tools/profile lowers the workers
+changed since its last result. Memory: a job declares the memory it needs: MEM_KB for its own processes plus
+STACK_KB[job], the compose limits of the containers it starts. A job with no containers has no entry; a job of PAUSE
+starts containers, so it has one; an entry is a whole number of KB above 0. A wrong declaration stops every command
+with a line that names it. The limits of a job's own check (its check SQL, the engines of a study) may rise when that
+check needs them, with STACK_KB in step; the product limits of a path that the job measures never do
+(docs/spec/config.md#shares): a check that runs out of memory at its product share found a product defect
+(DECISIONS.md, host budget). The largest declaration fits beside one full gate, the engines and STAGING_KB
+(tools/profile --check). A job starts only when the host has its memory available (MemAvailable of /proc/meminfo);
+else it stays queued, the runner stops, "status" says the KB it waits for, and the next "start" tries again ("late"
+reports a job that waits over twice its cadence). One runner at a time (the directory .git/longrun/lock) runs one job
+at a time, so two queued jobs never take their memory together. While it runs, .git/longrun/hold holds "<job> <KB> <pid of the runner>": tools/profile lowers the workers
 by the full-gate slots that the job takes, and "start" does not queue that job again while that pid is alive (a job
 with no result line is due, and its result line comes only at its end). The runner takes the oldest queued job, runs it in a clean checkout of origin/dev
 under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
@@ -104,8 +111,12 @@ STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multi
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
                        # (docs/spec/flow.md), the same bound for density, crash and multimonth; scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
-                       # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml)
-STAGING_KB = 6000000   # the memory limits of the staging stack in /work/staging sum to at most this (start value)
+                       # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml).
+                       # A value rises with the limits of the job's own check (its check SQL, the engines of a study);
+                       # the product limits of a path that the job measures never rise (docs/spec/config.md#shares).
+STAGING_KB = 9437184   # the staging reserve of the host-budget row of DECISIONS.md: the largest staging that the rule
+                       # (need_bytes of config check x 1.25, rounded up to a whole GB) gives up to the v0.2 close, "9GB"
+                       # as tools/profile reads memory (9 x 1024^2 KB); #1257 sets it again for v0.3
 TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
            "nip77-share": 3 * 3600,  # its own limit is 2 h; the build and the last sessions come on top
            "nip66-feed": 3 * 3600,   # its last step starts 1.5 h after the first; its events expire after 3 h
@@ -210,6 +221,21 @@ def available():
 def need(job):
     return MEM_KB + STACK_KB.get(job, 0)
 
+def declared(jobs, mem, stacks, pause):
+    """One line for each wrong memory declaration, [] when all are right."""
+    whole = lambda v: type(v) is int  # not a bool, a float or a text such as "8GB"
+    bad = [] if whole(mem) and mem >= 0 else ["MEM_KB = %r: not a whole number of KB, 0 or above (0: no bound)" % (mem,)]
+    bad += ["STACK_KB[%r]: no job of that name" % j for j in stacks if j not in jobs]
+    bad += ["STACK_KB[%r] = %r: not a whole number of KB above 0" % (j, v) for j, v in stacks.items() if not whole(v) or v <= 0]
+    return bad + ["STACK_KB has no entry for %r: a job of PAUSE starts containers" % j for j in sorted(pause) if j in jobs and j not in stacks]
+
+def waits(job):
+    """The line of a queued job whose memory is not free now, else ""."""
+    free = available()
+    if free is None or free >= need(job):
+        return ""
+    return "waits for memory: needs %d KB, %d KB available" % (need(job), free)
+
 def gate_running():
     """True while a full gate holds a slot: a FLOCK of /proc/locks on the inode of a $CACHE/gate-slot-<i>.lock. It
     reads the locks and takes none, so a gate never finds its slot taken by this check. False where /proc/locks does
@@ -278,8 +304,7 @@ def watch(job, p, limit):
 def run_one(job, jobs, gh="gh"):
     """Run one job and write its result line; "waiting" (no line, still queued) when its memory is not free."""
     command, pattern, _ = jobs[job]
-    free = available()
-    if free is not None and free < need(job):
+    if waits(job):
         return "waiting"
     hold = os.path.join(home(), "hold")
     with open(hold, "w") as f:
@@ -362,6 +387,7 @@ def runner(jobs, gh="gh"):
 
 def self_test():
     global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, available
+    real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
         # A fake docker: the file "containers" holds "<id> <compose project> running|paused"; each call goes to "docker.calls".
@@ -425,9 +451,55 @@ def self_test():
         assert run_one("big", big, fake) == "waiting" and [l.split()[1] for l in lines("queue")] == ["big"], lines("queue")
         runner(big, fake)
         assert "big" not in [l.split()[1] for l in lines("results")], "a waiting job writes no result"
+        assert not os.path.exists(hold) and len(git("worktree", "list").splitlines()) == 1, "a waiting job never started: no hold, no checkout"
+        assert waits("big") == "waits for memory: needs %d KB, %d KB available" % (MEM_KB + 50, MEM_KB + 49), waits("big")
         available = lambda: MEM_KB + 50
+        assert waits("big") == "", "its memory is free: no wait line"
         assert run_one("big", big, fake) == "ok" and lines("queue") == [], "it runs once its memory is free"
         assert lines("results")[-1].split()[3] == "count=%d" % (MEM_KB + 50) and not os.path.exists(os.path.join(home(), "hold")), lines("results")
+        print("--- two jobs queued at once, each fits and both together do not: one runner, one job at a time")
+        STACK_KB, order = {"a": 50, "b": 50}, os.path.join(ROOT, "order")
+        available = lambda: MEM_KB + 60  # one job: MEM_KB + 50; both: 2 x MEM_KB + 100
+        mark, tried, second = os.path.join(ROOT, "mark"), os.path.join(ROOT, "tried"), []
+        step = lambda j: "echo start-%s >> %s; cut -d' ' -f1 %s >> %s; touch %s; %secho end-%s >> %s; echo rows 1" % (
+            j, order, hold, order, mark, "" if j == "b" else  # job a ends only after the second runner tried
+            "n=0; until [ -e %s ]; do n=$((n+1)); [ $n -lt 200 ] || exit 1; sleep 0.05; done; " % tried, j, order)
+        pair = {"a": (step("a"), r"rows (\d+)", 24), "b": (step("b"), r"rows (\d+)", 24)}
+        queue_add("a")
+        queue_add("b")
+
+        def other():  # a second runner while job a runs: the lock stops it before it reads the queue
+            for _ in range(200):
+                if os.path.exists(mark):
+                    second.append((runner(pair, fake), len(lines("results"))))
+                    return open(tried, "w").close()
+                time.sleep(0.05)
+        results, t = len(lines("results")), threading.Thread(target=other)
+        t.start()
+        runner(pair, fake)
+        t.join()
+        assert second == [(None, results)], "the second runner ran nothing: %s" % second
+        got = open(order).read().splitlines()
+        assert got == ["start-a", "a", "end-a", "start-b", "b", "end-b"], "b starts after a ends, and the hold names one job: %s" % got
+        assert [l.split()[1:3] for l in lines("results")[-2:]] == [["a", "ok"], ["b", "ok"]] and lines("queue") == []
+        os.remove(mark)
+        print("--- a wrong memory declaration: missing, zero, negative, not a number, of no job; the real tables are right")
+        assert real == [], real
+        cases = [(8, {"d": 5}, {"d"}, []), (0, {}, set(), []), (8, {}, {"d"}, ["STACK_KB has no entry for 'd': a job of PAUSE starts containers"]),
+                 (8, {"d": 0}, set(), ["STACK_KB['d'] = 0: not a whole number of KB above 0"]),
+                 (8, {"d": -1}, set(), ["STACK_KB['d'] = -1: not a whole number of KB above 0"]),
+                 (8, {"d": "8GB"}, set(), ["STACK_KB['d'] = '8GB': not a whole number of KB above 0"]),
+                 (8, {"d": 1.5}, set(), ["STACK_KB['d'] = 1.5: not a whole number of KB above 0"]),
+                 (8, {"d": True}, set(), ["STACK_KB['d'] = True: not a whole number of KB above 0"]),
+                 (8, {"ghost": 5}, set(), ["STACK_KB['ghost']: no job of that name"]),
+                 (-1, {}, set(), ["MEM_KB = -1: not a whole number of KB, 0 or above (0: no bound)"]),
+                 (None, {}, set(), ["MEM_KB = None: not a whole number of KB, 0 or above (0: no bound)"])]
+        for mem, stacks, pause, want in cases:
+            assert declared({"d": None}, mem, stacks, pause) == want, (mem, stacks, pause, declared({"d": None}, mem, stacks, pause))
+        r = subprocess.run([sys.executable, "-c", "import runpy, sys; sys.argv = ['longrun', 'status']; g = runpy.run_path(%r, run_name='m'); "
+                            "g['STACK_KB']['density'] = -5; g['main']()" % os.path.abspath(__file__)], capture_output=True, text=True, cwd=ROOT)
+        assert r.returncode == 1 and r.stderr.strip() == "tools/longrun: wrong memory declaration: STACK_KB['density'] = -5: not a whole number of KB above 0" \
+            and not r.stdout, (r.returncode, r.stdout, r.stderr)
         available, STACK_KB = saved_available, {}
         TIMEOUT = {"slow": 1}
         queue_add("slow")
@@ -558,7 +630,8 @@ def self_test():
         for other in ("bigbrotr-dev", "bigbrotr-staging"):  # the projects of the shared engines and of staging
             assert write_path(other) == (2, []), "COMPOSE_PROJECT_NAME=%s: the run went on" % other
         assert write_path("bigbrotr-write-path")[1] == ["cargo"], "the project of the job: the run stops before the build"
-    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study, "
+    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
+          "memory declarations, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study, "
           "pause while a full gate runs, the project of write-path")
 
 def main():
@@ -569,6 +642,9 @@ def main():
     opt = ap.parse_args()
     if opt.self_test:
         return self_test()
+    bad = declared(JOBS, MEM_KB, STACK_KB, PAUSE)
+    if bad:
+        sys.exit("tools/longrun: wrong memory declaration: " + "; ".join(bad))
     if opt.what == "start":
         git("fetch", "--quiet", "origin", "dev")
         for job in due(JOBS, git("rev-parse", "--verify", "--quiet", "origin/dev"), now()):
@@ -585,7 +661,7 @@ def main():
     elif opt.what == "status":
         done = last(JOBS)
         print("\n".join(["%s %s" % (j, " ".join(done[j][2:]) + " at " + done[j][0] if j in done else "no result yet") for j in JOBS]
-                        + ["queued %s since %s" % (j, t) for t, j in (l.split() for l in lines("queue"))]))
+                        + [("queued %s since %s " % (j, t) + waits(j)).strip() for t, j in (l.split() for l in lines("queue"))]))
     elif opt.what == "late":
         print("\n".join(late(JOBS, now())))
     else:

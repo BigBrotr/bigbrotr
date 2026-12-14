@@ -176,6 +176,7 @@ dependencies = [
  "rustls",
  "socket2",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
  "webpki-roots",
