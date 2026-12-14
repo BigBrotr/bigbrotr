@@ -3,20 +3,20 @@ Type: Task
 Milestone: v1.0
 Depends on: #1112
 
-**Goal.** One `DECISIONS.md` row says whether the event of the write probe carries `expiration`.
+**Goal.** One `DECISIONS.md` row says whether the write probe event carries `expiration`.
 
 **Context.** `docs/spec/census.md#write-probe`: the event carries the tag where the relay declares NIP-40, and `retained` reads slot `h` after 1 h. The `DECISIONS.md` row "NIP-66 feed relays and expiration": two such relays dropped each tagged 10166 and 30166 and kept the untagged ones; there `retained` would say `missing` for the probe's own tag. Not measured: kind 30078; other relays; the age limit of `relaypag.es`, which refused kind 5 events 7,200 s old, while a retried 30166 is up to 28,800 s old.
 
 Options:
 - A: no change.
-- B: no `expiration` on any relay; 2 events per relay then stay until replaced.
+- B: no `expiration` on any relay; 2 events per relay stay until replaced.
 
 **Design.** A step `probe` of `gates/nip66-readers/run` (lane `gates`, its own PR) and its `tools/longrun` job `probe-keep` with a new DIR, under the row "A probe of live relays".
 
 1. Relays: `relaypag.es`, `relay.nostr.watch`, and up to 300 relays of the NIP-66 feed whose NIP-11 declares NIP-40, one per host.
 2. One new key sends each relay two kind 30078 events of the probe's form: `d` `nip66-probe:e` with `expiration` 3 h ahead, `nip66-probe:p` with none. A send waits 60 s for its `OK`.
 3. One `REQ` per relay for both ids, on a new connection, 1 minute and 1 h after the send; one more try after no `EOSE`.
-4. Age, `relaypag.es` only: two more untagged events, with a `created_at` 1,800 s and 3,600 s before their send.
+4. Age, `relaypag.es` only: two more untagged events, each with a new `d`, `created_at` 1,800 s and 3,600 s before their send.
 5. At the end, also after a failure: one kind 5 for all events, signed at its send, up to 3 times until `OK true`; then a `REQ` by author. DIR holds a kind 5 signed before the first send, for a killed run.
 
 Output per relay: `accepted`, `served` per read, state, `left`; the count per state; the two `OK` answers of step 4.
