@@ -26,7 +26,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## How the work is ordered
 
-- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Issues start only in the earliest stage with work that waits for neither time nor the owner, `critical` first (`DECISIONS.md`, "Plan ahead").
+- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Issues start in the earliest stage with work that waits for neither time nor the owner, `critical` first; a worker left free after its READY issues takes a READY issue of the next stage, never a later one (`DECISIONS.md`, "Plan ahead").
 - The planner writes the issues of each decided stage; the coordinator publishes them.
 - A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
