@@ -599,7 +599,7 @@ mod tests {
                         Some(host),
                         "{authority:?}"
                     );
-                    let ch = super::url::ClickHouseUrl::parse(&url).unwrap();
+                    let (ch, _) = super::parse_urls(&url, pg).unwrap();
                     let dialed = client_host(&super::clickhouse_client(&ch));
                     assert!(
                         dialed.as_deref().is_some_and(|d| same_host(d, host)),
@@ -665,16 +665,17 @@ mod tests {
             true => format!("[{host}]{port}"),
             false => format!("{host}{port}"),
         });
+        let pg = "postgresql://u@postgres/db";
         let mut runner = proptest::test_runner::TestRunner::deterministic();
         let mut accepted = 0;
         for _ in 0..50_000 {
             let authority = any.new_tree(&mut runner).unwrap().current();
             let url = format!("http://u:s3cret@{authority}/db");
-            let Ok(hosts) = super::engine_hosts(&url, "postgresql://u@postgres/db") else {
+            let Ok(hosts) = super::engine_hosts(&url, pg) else {
                 continue;
             };
             accepted += 1;
-            let ch = super::url::ClickHouseUrl::parse(&url).unwrap();
+            let (ch, _) = super::parse_urls(&url, pg).unwrap();
             let dialed = client_host(&super::clickhouse_client(&ch));
             assert!(
                 dialed.as_deref().is_some_and(|d| same_host(d, &hosts[0])),
