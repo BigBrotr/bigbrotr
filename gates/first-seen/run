@@ -18,11 +18,14 @@
 #   ms_delta   DateTime64(3) CODEC(Delta, ZSTD(3))
 #   ms_dd      DateTime64(3) CODEC(DoubleDelta, ZSTD(3))
 #   s_zstd     DateTime CODEC(ZSTD(3))                    seconds: toDateTime, the floor of the time
-# The source rows stream into ms_zstd (Native format), then INSERT ... SELECT into the other three, then
-# OPTIMIZE ... FINAL of each, so each partition is one part, as a merged month is.
+# Each table has min_bytes_for_wide_part = 0: system.columns counts the bytes of Wide parts only, and a small month
+# would stay a Compact part with rows but no bytes. The source rows stream into ms_zstd (Native format), then
+# INSERT ... SELECT into the other three, then OPTIMIZE ... FINAL of each (optimize_throw_if_noop = 1, so a merge
+# that gives up is an error), so each partition is one part, as a merged month is.
 #
-# It prints the source, "rows N" (the rows of each table after the merge; the four must agree, else exit 1), and
-# "bytes_per_row <table> <B>": system.columns.data_compressed_bytes of first_seen over N. Measured values only: the
+# It prints the source, "rows N sightings_per_event E" (after the merge), and "bytes_per_row <table> <B>":
+# system.columns.data_compressed_bytes of first_seen over N. It exits 1 and prints no figure when the four row counts
+# differ, a part is not Wide, a partition has more than one part, or a figure is 0. Measured values only: the
 # thresholds are those of the study issue, read by the planner.
 set -euo pipefail
 
@@ -62,9 +65,11 @@ fi
 if [ -n "$RELAYS" ]; then
   where="$where AND relay IN (SELECT DISTINCT relay FROM bigbrotr.sightings ORDER BY cityHash64(relay) LIMIT $RELAYS)"
 fi
-read -r span relays per_event <<< "$(src "SELECT round(dateDiff('second', min(first_seen), max(first_seen)) / 3600, 2),
-  uniqExact(relay), round(count() / uniqExact(id), 3) FROM bigbrotr.sightings WHERE $where FORMAT TSV")"
-echo "source $SOURCE span_hours $span relays $relays sightings_per_event $per_event"
+# A separate assignment: a failed query in "read <<< $(...)" would not stop the script under set -e.
+stats=$(src "SELECT round(dateDiff('second', min(first_seen), max(first_seen)) / 3600, 2), uniqExact(relay)
+  FROM bigbrotr.sightings WHERE $where FORMAT TSV")
+read -r span relays <<< "$stats"
+echo "source $SOURCE span_hours $span relays $relays"
 
 ch "CREATE DATABASE $DB" > /dev/null
 [ "$KEEP" = 0 ] || echo "database $DB"
@@ -79,6 +84,7 @@ for t in $TABLES; do
   # Line 1 names the table; the first_seen line is the only one that differs between the four.
   ch "$(sed -e "1s/^CREATE TABLE [^ ]*/CREATE TABLE $DB.$t/" \
             -e "s/^\( *\)\`first_seen\` .*/\1\`first_seen\` $col,/" <<< "$ddl")" > /dev/null
+  ch "ALTER TABLE $DB.$t MODIFY SETTING min_bytes_for_wide_part = 0" > /dev/null
 done
 
 src "SELECT * FROM bigbrotr.sightings WHERE $where FORMAT Native" \
@@ -86,14 +92,24 @@ src "SELECT * FROM bigbrotr.sightings WHERE $where FORMAT Native" \
 ch "INSERT INTO $DB.ms_delta SELECT * FROM $DB.ms_zstd" > /dev/null
 ch "INSERT INTO $DB.ms_dd SELECT * FROM $DB.ms_zstd" > /dev/null
 ch "INSERT INTO $DB.s_zstd SELECT * REPLACE (toDateTime(first_seen) AS first_seen) FROM $DB.ms_zstd" > /dev/null
-for t in $TABLES; do ch "OPTIMIZE TABLE $DB.$t FINAL" > /dev/null; done
+for t in $TABLES; do ch "OPTIMIZE TABLE $DB.$t FINAL SETTINGS optimize_throw_if_noop = 1" > /dev/null; done
+
+fail() { echo "first-seen: $1" >&2; shift; printf '%s\n' "$@" >&2; exit 1; }
+bad=$(ch "SELECT table, partition, count(), groupUniqArray(part_type) FROM system.parts
+  WHERE database = '$DB' AND active GROUP BY table, partition
+  HAVING count() > 1 OR has(groupUniqArray(part_type), 'Compact') ORDER BY table, partition FORMAT TSV")
+[ -z "$bad" ] || fail "a partition is not one Wide part (table, partition, parts, types):" "$bad"
 
 counts=$(ch "SELECT table, sum(rows) FROM system.parts WHERE database = '$DB' AND active GROUP BY table FORMAT TSV")
 rows=$(awk '{ print $2 }' <<< "$counts" | sort -u)
 if [ "$(wc -l <<< "$counts")" != 4 ] || [ "$(wc -l <<< "$rows")" != 1 ]; then
-  echo "first-seen: the four tables do not hold the same rows:" >&2; echo "$counts" >&2; exit 1
+  fail "the four tables do not hold the same rows:" "$counts"
 fi
-echo "rows $rows"
-ch "SELECT table, round(data_compressed_bytes / $rows, 4) FROM system.columns
-    WHERE database = '$DB' AND name = 'first_seen' FORMAT TSV" \
-  | sort -k2,2n | while read -r t b; do echo "bytes_per_row $t $b"; done
+per_event=$(ch "SELECT round(count() / uniqExact(id), 3) FROM $DB.ms_zstd")
+figures=$(ch "SELECT table, round(data_compressed_bytes / $rows, 4) FROM system.columns
+    WHERE database = '$DB' AND name = 'first_seen' ORDER BY data_compressed_bytes FORMAT TSV")
+if [ "$(wc -l <<< "$figures")" != 4 ] || awk '$2 == 0 { z = 1 } END { exit !z }' <<< "$figures"; then
+  fail "a figure is missing or 0:" "$figures"
+fi
+echo "rows $rows sightings_per_event $per_event"
+while read -r t b; do echo "bytes_per_row $t $b"; done <<< "$figures"
