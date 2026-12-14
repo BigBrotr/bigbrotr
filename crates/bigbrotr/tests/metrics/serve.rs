@@ -1,0 +1,331 @@
+//! The unit tests of the endpoint server, the module `tests` of `crates/bigbrotr/src/metrics/serve.rs`. They are a
+//! file of `tests/` because their clients open sockets, and under `src` only `net::dial` opens one
+//! (docs/spec/census.md#dial-guard, `dial::only_dial_opens_sockets`).
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bigbrotr_store::testkit::TempDb;
+use tokio::task::JoinHandle;
+
+use super::*;
+
+/// A server on a port of its own on 127.0.0.1, with the registry of the binary and `ready`.
+async fn server(ready: Readiness) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = State {
+        registry: super::super::registry().0,
+        ready,
+    };
+    let (stop, stopped) = oneshot::channel();
+    (addr, stop, tokio::spawn(serve(listener, state, stopped)))
+}
+
+fn unset() -> Readiness {
+    Readiness::new(Err("BIGBROTR_POSTGRES_URL not set".into()))
+}
+
+/// Sends `request` whole and reads until the server closes.
+async fn send(addr: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(request).await.unwrap();
+    read_all(&mut s).await
+}
+
+/// Everything until the end of the stream; a reset counts as the end.
+async fn read_all(s: &mut TcpStream) -> Vec<u8> {
+    let mut got = Vec::new();
+    let _ = s.read_to_end(&mut got).await;
+    got
+}
+
+/// The status and the body of an answer, after the check that the body has exactly `Content-Length` bytes.
+fn answer(raw: &[u8]) -> (u16, String) {
+    let text = String::from_utf8(raw.to_vec()).unwrap();
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("{text}"));
+    let status = head[9..12].parse().unwrap();
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(body.len(), length, "{text}");
+    (status, body.to_owned())
+}
+
+async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
+    answer(
+        &send(
+            addr,
+            format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+        )
+        .await,
+    )
+}
+
+// Property: `/metrics` gives the OpenMetrics text of the registry with every `bb_bigbrotr_spot_checks_total`
+// series, `/healthz` 200, `/readyz` 503 with the reason, any other path 404 and any other method 405, a query
+// string is no part of the path, and a line that is not HTTP/1 gets 400; each body has exactly `Content-Length`
+// bytes.
+// Source of truth: docs/spec/deploy.md#monitoring (the endpoint table); RFC 9112 (request line, Content-Length);
+// the OpenMetrics text format (ends with `# EOF`).
+#[tokio::test]
+async fn endpoints_answer() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let (status, body) = get(addr, "/metrics?x=1").await;
+    assert_eq!(status, 200);
+    for kind in ["need", "have", "walk", "elsewhere", "probe"] {
+        for result in ["passed", "failed", "not_checkable"] {
+            assert!(
+                body.contains(&format!(
+                    "bb_bigbrotr_spot_checks_total{{kind=\"{kind}\",result=\"{result}\"}} 0\n"
+                )),
+                "{body}"
+            );
+        }
+    }
+    assert!(body.ends_with("# EOF\n"), "{body}");
+    assert_eq!(get(addr, "/healthz").await, (200, "alive\n".into()));
+    assert_eq!(
+        get(addr, "/readyz").await,
+        (503, "BIGBROTR_POSTGRES_URL not set\n".into())
+    );
+    assert_eq!(get(addr, "/metricsx").await.0, 404);
+    let post = send(addr, b"POST /metrics HTTP/1.1\r\n\r\n").await;
+    assert_eq!(answer(&post).0, 405);
+    assert_eq!(answer(&send(addr, b"hello\r\n\r\n").await).0, 400);
+    assert_eq!(answer(&send(addr, b"GET / HTTP/2\r\n\r\n").await).0, 400);
+}
+
+// Property: a request head over 8 KiB, by a long path or by many header lines, gets 431 and never an echo of a
+// byte it sent; the server serves the next request.
+// Source of truth: RFC 6585 section 5 (431); `HEAD_MAX`; the marker bytes written here.
+#[tokio::test]
+async fn huge_head_gets_431() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let path = format!("GET /{} HTTP/1.1\r\n\r\n", "relay".repeat(4_000));
+    let headers = format!(
+        "GET /metrics HTTP/1.1\r\n{}",
+        "X-Relay: relay\r\n".repeat(1_000)
+    );
+    for request in [path, headers] {
+        let raw = send(addr, request.as_bytes()).await;
+        let (status, body) = answer(&raw);
+        assert_eq!(status, 431);
+        assert!(!String::from_utf8(raw).unwrap().contains("relay"), "{body}");
+    }
+    assert_eq!(get(addr, "/healthz").await.0, 200);
+}
+
+// Property: a client that never ends its head loses its connection after `CLIENT_WAIT` with no answer, and a
+// scrape meanwhile is answered.
+// Source of truth: `CLIENT_WAIT`; the paused tokio clock, which moves only when every task waits.
+#[tokio::test(start_paused = true)]
+async fn slow_client_is_dropped() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    slow.write_all(b"GET /metr").await.unwrap();
+    assert_eq!(get(addr, "/healthz").await.0, 200);
+    let first = tokio::time::Instant::now();
+    assert!(read_all(&mut slow).await.is_empty());
+    assert!(first.elapsed() >= CLIENT_WAIT);
+}
+
+// Property: with `CONNECTIONS` clients that send nothing, one more connection is closed unanswered at once; once
+// they go, a scrape is answered.
+// Source of truth: `CONNECTIONS`; accept order is the order of the connects (the listen queue is first in, first
+// out).
+#[tokio::test]
+async fn many_connections_are_capped() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let mut idle = Vec::new();
+    for _ in 0..CONNECTIONS {
+        idle.push(TcpStream::connect(addr).await.unwrap());
+    }
+    let mut over = TcpStream::connect(addr).await.unwrap();
+    assert!(read_all(&mut over).await.is_empty());
+    drop(idle);
+    // Each idle task ends at the end of its stream; a scrape before that is closed unanswered, as above.
+    let mut answered = None;
+    for _ in 0..10_000 {
+        let raw = send(addr, b"GET /healthz HTTP/1.1\r\n\r\n").await;
+        if !raw.is_empty() {
+            answered = Some(answer(&raw));
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(answered, Some((200, "alive\n".into())));
+}
+
+// Property: a client that announces a large body and sends it slowly gets its whole answer, never an echo of
+// its body, and holds its slot no longer than `CLIENT_WAIT` after the answer: `CONNECTIONS` such clients fill
+// the cap, and once that time is past a scrape is answered.
+// Source of truth: `CLIENT_WAIT`, `CONNECTIONS`; RFC 9112 (Content-Length); the paused tokio clock, which moves
+// only when every task waits; the marker bytes written here.
+#[tokio::test(start_paused = true)]
+async fn slow_body_is_bounded() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let mut slow = Vec::new();
+    for _ in 0..CONNECTIONS {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /healthz HTTP/1.1\r\nContent-Length: 1000000\r\n\r\nrelay")
+            .await
+            .unwrap();
+        let raw = read_all(&mut s).await;
+        assert!(!String::from_utf8(raw.clone()).unwrap().contains("relay"));
+        assert_eq!(answer(&raw), (200, "alive\n".into()));
+        // The body goes on, slowly: the server reads it and drops it.
+        s.write_all(b"relay").await.unwrap();
+        slow.push(s);
+    }
+    let mut over = TcpStream::connect(addr).await.unwrap();
+    assert!(read_all(&mut over).await.is_empty());
+    tokio::time::sleep(CLIENT_WAIT + Duration::from_millis(1)).await;
+    assert_eq!(get(addr, "/healthz").await, (200, "alive\n".into()));
+    drop(slow);
+}
+
+// Property: a stop during a request lets that request end with a whole answer, then the port is closed.
+// Source of truth: `STOP_WAIT`; the kernel answers a connect to a closed port with a refusal.
+#[tokio::test]
+async fn scrape_during_stop_ends_whole() {
+    let (addr, stop, task) = server(unset()).await;
+    let mut during = TcpStream::connect(addr).await.unwrap();
+    during
+        .write_all(b"GET /metrics HTTP/1.1\r\n")
+        .await
+        .unwrap();
+    // Accepted in connect order: once this one is answered, `during` is accepted too.
+    assert_eq!(get(addr, "/healthz").await.0, 200);
+    stop.send(()).unwrap();
+    during.write_all(b"\r\n").await.unwrap();
+    let (status, body) = answer(&read_all(&mut during).await);
+    assert_eq!(status, 200);
+    assert!(body.ends_with("# EOF\n"));
+    drop(during);
+    task.await.unwrap();
+    assert!(TcpStream::connect(addr).await.is_err());
+}
+
+// Property: the default address is every address of the container on the port of the role, a port that needs no
+// capability; `BIGBROTR_METRICS_LISTEN` sets another, and text that is no address is refused.
+// Source of truth: docs/spec/deploy.md (collect: metrics 9464); Linux binds a port below 1024 only with
+// CAP_NET_BIND_SERVICE, which every role drops (`cap_drop: [ALL]`).
+#[test]
+fn listen_address() {
+    assert_eq!(
+        listen_addr(None, COLLECT_PORT),
+        Some(SocketAddr::from(([0, 0, 0, 0], 9464)))
+    );
+    assert_eq!(
+        listen_addr(Some("127.0.0.1:19464"), COLLECT_PORT),
+        Some(SocketAddr::from(([127, 0, 0, 1], 19464)))
+    );
+    assert_eq!(listen_addr(Some("collect:9464"), COLLECT_PORT), None);
+    const { assert!(COLLECT_PORT > 1023) };
+}
+
+// Property: W 30,000 ms before the clock value is ready, 30,001 ms is not, and the line gives the age; no W is
+// not ready.
+// Source of truth: docs/spec/collect.md#start-stop-crash ("acknowledged in the last 30 s").
+#[test]
+fn old_w_is_not_ready() {
+    let now = 1_800_000_000_000;
+    assert_eq!(ready(Some(now - 30_000), now), Ok(()));
+    assert_eq!(
+        ready(Some(now - 30_001), now),
+        Err("W is 30,001 ms old, over 30,000 ms".into())
+    );
+    assert!(ready(None, now).is_err());
+}
+
+/// A TCP proxy to PostgreSQL that the test turns off (every connection cut, every new one closed) and on.
+struct Proxy {
+    addr: SocketAddr,
+    up: Arc<AtomicBool>,
+    links: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Proxy {
+    async fn to(target: String) -> Proxy {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let up = Arc::new(AtomicBool::new(true));
+        let links = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (on, all) = (Arc::clone(&up), Arc::clone(&links));
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                if !on.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let target = target.clone();
+                all.lock().unwrap().push(tokio::spawn(async move {
+                    if let Ok(mut server) = TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                }));
+            }
+        });
+        Proxy { addr, up, links }
+    }
+
+    fn set(&self, up: bool) {
+        self.up.store(up, Ordering::SeqCst);
+        if !up {
+            for link in self.links.lock().unwrap().drain(..) {
+                link.abort();
+            }
+        }
+    }
+}
+
+// Property: `/readyz` follows the engine: ready with a W of now; not ready, naming PostgreSQL, while PostgreSQL
+// does not answer; ready again when it is back; not ready with the age when the `batch` row is 31 s old.
+// Source of truth: docs/spec/deploy.md#monitoring (`/readyz`: engines reachable and an epoch acknowledged in the
+// last 30 s; else 503 with the reason); `batch` rows written by this SQL with the clock of PostgreSQL, the clock
+// of this host.
+#[tokio::test]
+async fn readyz_follows_the_engine() {
+    let db = TempDb::new().await;
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
+    let pg = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".into());
+    let (login, rest) = pg.split_once('@').unwrap();
+    let target = rest.split_once('/').unwrap().0.to_owned();
+    let proxy = Proxy::to(target).await;
+    let ready = Readiness::new(Ok((
+        format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        format!("{login}@{}/{}", proxy.addr, db.name()),
+    )));
+    let (addr, _stop, _task) = server(ready).await;
+    db.postgres()
+        .execute(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now(), 0, 0, 0)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
+
+    proxy.set(false);
+    let (status, body) = get(addr, "/readyz").await;
+    assert_eq!(status, 503);
+    assert!(body.contains("PostgreSQL"), "{body}");
+    assert!(!body.contains("bigbrotr:bigbrotr"), "{body}");
+    proxy.set(true);
+    assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
+
+    db.postgres()
+        .execute("UPDATE batch SET w = now() - interval '31 s'", &[])
+        .await
+        .unwrap();
+    let (status, body) = get(addr, "/readyz").await;
+    assert_eq!(status, 503);
+    assert!(body.starts_with("collect is not ready: W is 31,"), "{body}");
+}
