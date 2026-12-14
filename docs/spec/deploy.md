@@ -915,15 +915,17 @@ The project runs a staging instance on the development VM, under `/work/staging`
 - at v1.0, the long runs of [../EXIT.md#v1.0](../EXIT.md#v1.0) (72 h, 7 days, 72 h at the smallest memory, multi-month). Each long-run script takes the run start: its `start` mode writes `RUN_START` when the run starts, and its check counts only what was written since then, through its own SQL, so the volumes of an earlier run count for nothing ([../EXIT.md](../EXIT.md), "Runs"). The engine tests on the target disks are the owner's step at v1.0;
 - the source of the static demo snapshot ([product.md#smaller-outputs](product.md#smaller-outputs)).
 
-**Size per stage.** Staging runs the widest configuration of its stage, so its memory grows with the stage:
+**Size per stage.** Staging runs the widest relay set of its stage, so its memory grows with the stage. No stage has a fixed size: the staging `memory` is the need that `bigbrotr config check` computes for that relay set (`need_bytes`) × 1.25, rounded up to a whole GB (the host-budget row of [DECISIONS.md](../../DECISIONS.md#code-and-process)).
 
-| Stage | Staging `memory` | Why |
-|---|---|---|
-| v0.1 | `"7GB"` | the 20 tracer relays, live only: they need 6.34 GB, so `config check` refuses them at `"6GB"` (at most 4 relays, [config.md#shares](config.md#shares)) |
-| v0.2 | `"8GB"` | 200 relays with history |
-| v0.3 and later | the computed need of the staging `bigbrotr.toml` (about `"11GB"` at 3 M events a day, `"15GB"` at 10 M; [Sizing](#sizing)) | every relay of the registry: the default installation, not a smaller one |
+| Stage | Relay set | Computed need | Staging `memory` |
+|---|---|---|---|
+| v0.1 | the 20 tracer relays, live only | 6.34 GB (measured: `config check --json`; each listed relay counts at the upper bound of [config.md#shares](config.md#shares)) | `"8GB"` |
+| v0.2 | 200 relays with history | 7.10 GB on the v0.1 binary (measured the same way); computed again when its staging starts | about `"9GB"` |
+| v0.3 and later | every relay of the registry: the default installation, not a smaller one | about 10.9 GB at 3 M events a day, 14.1 GB at 10 M ([Sizing](#sizing)) | about `"14GB"` to `"18GB"` |
 
-These are start values. The project's host budget reads the size from the staging `bigbrotr.toml` (`memory`) in `/work/staging/current`: `tools/profile --check` takes it as the staging share and lowers the number of parallel gate slots (`host_slots`) so that the gates, the engines of the gates and staging fit in the host together (for example 2 gate slots while staging holds 16 GB).
+The margin covers the part of the need that moves while the soak runs: the dedupe map follows the events per day of the last 7 days, and at `"8GB"` the 20 tracer relays keep every socket up to 6.6 M events a day, 2.2 times the bound that `config check` uses. It is test room, not a product limit: it is never raised after a failure, and a check that runs out of memory on staging at its share is a product defect ([config.md#shares](config.md#shares)). The tight case has its own rows: the smallest supported memory, `"6GB"`, in the small-memory load test of v0.3 and the 72 h run of v1.0.
+
+The project's host budget reads the size from the staging `bigbrotr.toml` (`memory`) in `/work/staging/current`: `tools/profile --check` takes it as the staging share and lowers the number of parallel gate slots (`host_slots`) so that the gates, the engines of the gates and staging fit in the host together (for example 2 gate slots while staging holds 16 GB).
 
 **Disk.** Staging shares the development pool `/work` (6 TB, no redundancy). The multi-month run of v1.0 needs about 1.8 TB, up to 2.3 TB at its peak (estimate from the full-density month, #523: 287 GB per merged month with every kind `full`); a 7-day run at the planning rate needs about 35 GB. So the multi-month run runs alone among the large data sets on `/work`: before it starts, its script checks that `/work` has 2.5 TB free (start value) and refuses to start otherwise.
 
