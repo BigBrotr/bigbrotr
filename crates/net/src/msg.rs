@@ -1,0 +1,296 @@
+//! The NIP-01 message codec of a relay socket (docs/spec/collect.md#live): the relay messages that the actor reads
+//! and the client messages that it sends. Strict JSON for the frame; the event object is only delimited here, and
+//! `core::verify::admit` reads it strictly. Every allocation holds bytes of the input, so the WebSocket message
+//! limit bounds it (docs/spec/code.md#fuzz, `relay_msg`).
+
+use std::fmt::Write as _;
+
+/// A frame that is not a JSON array of a message type and its elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Malformed;
+
+/// A message from a relay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayMsg<'a> {
+    /// `["EVENT", sub, event]`: `event` is the bytes of the third element as received, for `admit`.
+    Event { sub: String, event: &'a [u8] },
+    /// `["EOSE", sub]`.
+    Eose { sub: String },
+    /// `["CLOSED", sub, message]`. The message is relay text: read for its prefix, never logged.
+    Closed { sub: String, message: String },
+    /// `["NOTICE", message]`. Relay text: never logged.
+    Notice { message: String },
+    /// A frame of another type (`OK`, `AUTH`, `COUNT`, `NEG-*`, an unknown one): the actor counts it and drops
+    /// it. Its elements are not read.
+    Other,
+}
+
+impl<'a> RelayMsg<'a> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self, Malformed> {
+        let mut r = Reader { raw, at: 0 };
+        r.token(b'[')?;
+        let kind = r.string()?;
+        let msg = match kind.as_str() {
+            "EVENT" => {
+                r.token(b',')?;
+                let sub = r.string()?;
+                r.token(b',')?;
+                let event = r.value()?;
+                RelayMsg::Event { sub, event }
+            }
+            "EOSE" => {
+                r.token(b',')?;
+                RelayMsg::Eose { sub: r.string()? }
+            }
+            "CLOSED" => {
+                r.token(b',')?;
+                let sub = r.string()?;
+                r.token(b',')?;
+                RelayMsg::Closed {
+                    sub,
+                    message: r.string()?,
+                }
+            }
+            "NOTICE" => {
+                r.token(b',')?;
+                RelayMsg::Notice {
+                    message: r.string()?,
+                }
+            }
+            _ => return Ok(RelayMsg::Other),
+        };
+        r.token(b']')?;
+        if r.next_is_end() {
+            Ok(msg)
+        } else {
+            Err(Malformed)
+        }
+    }
+}
+
+/// One NIP-01 filter of the live subscription and its recovery: every kind, no tag. `since` and `until` are both
+/// included.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+    pub limit: Option<u32>,
+}
+
+impl Filter {
+    /// The members of the JSON object, with no braces: `REQ` sends them, and a session row writes them with its
+    /// notes (docs/spec/collect.md#sessions).
+    pub fn members(&self) -> String {
+        let mut f = String::new();
+        for (key, value) in [
+            ("since", self.since),
+            ("until", self.until),
+            ("limit", self.limit.map(u64::from)),
+        ] {
+            if let Some(v) = value {
+                let sep = if f.is_empty() { "" } else { "," };
+                // Writing to a String does not fail.
+                let _ = write!(f, r#"{sep}"{key}":{v}"#);
+            }
+        }
+        f
+    }
+}
+
+/// A message to a relay. The subscription ids are the actor's own: digits, letters and `-` only, so `encode`
+/// writes them with no JSON escape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientMsg {
+    Req { sub: String, filter: Filter },
+    Close { sub: String },
+}
+
+impl ClientMsg {
+    /// The JSON text of the message.
+    pub fn encode(&self) -> String {
+        match self {
+            ClientMsg::Req { sub, filter } => {
+                format!(r#"["REQ","{sub}",{{{}}}]"#, filter.members())
+            }
+            ClientMsg::Close { sub } => format!(r#"["CLOSE","{sub}"]"#),
+        }
+    }
+}
+
+/// A cursor over one frame: strict JSON for the strings and integers of a frame; a value it only delimits.
+pub(crate) struct Reader<'a> {
+    pub(crate) raw: &'a [u8],
+    pub(crate) at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn skip_space(&mut self) {
+        while matches!(self.raw.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    pub(crate) fn next_is(&mut self, c: u8) -> bool {
+        self.skip_space();
+        self.raw.get(self.at) == Some(&c)
+    }
+
+    pub(crate) fn next_is_end(&mut self) -> bool {
+        self.skip_space();
+        self.at == self.raw.len()
+    }
+
+    pub(crate) fn token(&mut self, c: u8) -> Result<(), Malformed> {
+        if self.next_is(c) {
+            self.at += 1;
+            Ok(())
+        } else {
+            Err(Malformed)
+        }
+    }
+
+    fn byte(&mut self) -> Result<u8, Malformed> {
+        let c = *self.raw.get(self.at).ok_or(Malformed)?;
+        self.at += 1;
+        Ok(c)
+    }
+
+    pub(crate) fn string(&mut self) -> Result<String, Malformed> {
+        self.token(b'"')?;
+        let mut out = Vec::new();
+        loop {
+            match self.byte()? {
+                b'"' => break,
+                b'\\' => {
+                    let c = match self.byte()? {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => self.code_point()?,
+                        _ => return Err(Malformed),
+                    };
+                    out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                c if c < 0x20 => return Err(Malformed),
+                c => out.push(c),
+            }
+        }
+        String::from_utf8(out).map_err(|_| Malformed)
+    }
+
+    /// The character of a `\u` escape whose `\u` is read; a surrogate only as a high and low pair.
+    fn code_point(&mut self) -> Result<char, Malformed> {
+        let first = self.hex4()?;
+        let code = match first {
+            0xD800..=0xDBFF => {
+                if self.byte()? != b'\\' || self.byte()? != b'u' {
+                    return Err(Malformed);
+                }
+                let low = self.hex4()?;
+                if !(0xDC00..=0xDFFF).contains(&low) {
+                    return Err(Malformed);
+                }
+                0x10000 + ((first - 0xD800) << 10) + (low - 0xDC00)
+            }
+            _ => first,
+        };
+        char::from_u32(code).ok_or(Malformed)
+    }
+
+    fn hex4(&mut self) -> Result<u32, Malformed> {
+        let mut n = 0;
+        for _ in 0..4 {
+            n = (n << 4) | u32::from(nibble(self.byte()?).ok_or(Malformed)?);
+        }
+        Ok(n)
+    }
+
+    /// A JSON integer ≥ 0 that fits a u64: no sign, fraction or exponent, no leading zero.
+    pub(crate) fn uint(&mut self) -> Result<u64, Malformed> {
+        self.skip_space();
+        let start = self.at;
+        let mut n: u64 = 0;
+        while let Some(c) = self.raw.get(self.at).filter(|c| c.is_ascii_digit()) {
+            n = n
+                .checked_mul(10)
+                .and_then(|n| n.checked_add(u64::from(c - b'0')))
+                .ok_or(Malformed)?;
+            self.at += 1;
+        }
+        let digits = self.at - start;
+        if digits == 0 || (digits > 1 && self.raw[start] == b'0') {
+            return Err(Malformed);
+        }
+        Ok(n)
+    }
+
+    /// The bytes of the next value, not read: a string to its closing quote, an object or array to the bracket that
+    /// closes it (with no recursion, so no depth reaches the stack), anything else to the next `,`, `]`, `}` or
+    /// space. Whether the value is valid JSON is the reader's question: `admit` for an event.
+    fn value(&mut self) -> Result<&'a [u8], Malformed> {
+        self.skip_space();
+        let start = self.at;
+        match self.raw.get(self.at) {
+            None => return Err(Malformed),
+            Some(b'"') => {
+                self.at += 1;
+                self.skip_string()?;
+            }
+            Some(b'{' | b'[') => {
+                let mut depth: usize = 0;
+                loop {
+                    match self.byte()? {
+                        b'"' => self.skip_string()?,
+                        b'{' | b'[' => depth += 1,
+                        b'}' | b']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(_) => {
+                while !matches!(
+                    self.raw.get(self.at),
+                    None | Some(b',' | b']' | b'}' | b' ' | b'\t' | b'\n' | b'\r')
+                ) {
+                    self.at += 1;
+                }
+                if self.at == start {
+                    return Err(Malformed);
+                }
+            }
+        }
+        Ok(&self.raw[start..self.at])
+    }
+
+    /// The rest of a string whose opening quote is read, through its closing quote.
+    fn skip_string(&mut self) -> Result<(), Malformed> {
+        loop {
+            match self.byte()? {
+                b'"' => return Ok(()),
+                b'\\' => {
+                    self.byte()?;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(crate) fn nibble(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
