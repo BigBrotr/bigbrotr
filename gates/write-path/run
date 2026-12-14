@@ -36,7 +36,10 @@ flock -n 9 || { echo "write-path: another run holds the engines of $project" >&2
 trap 'compose down --volumes > /dev/null 2>&1 || true' EXIT
 trap 'exit 143' TERM INT
 compose down --volumes > /dev/null 2>&1 || true   # a run that was killed left its engines and their data
-compose up -d --wait clickhouse postgres >&2
+# Not "up --wait": a full gate can pause the engines while they start, and Docker marks a paused container unhealthy.
+compose up -d clickhouse postgres >&2
+# shellcheck disable=SC2046 # one argument per container id
+"$root/gates/wait-healthy" $(compose ps -q --all clickhouse postgres)
 
 # The file that says "frozen 1" while the container is paused (cgroup v2); none where it does not exist.
 pid=$(docker inspect -f '{{.State.Pid}}' "$(compose ps -q clickhouse)")

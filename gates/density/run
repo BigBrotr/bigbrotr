@@ -218,7 +218,10 @@ insert_sightings() {  # K LO HI [LAST TRIM]
 
 step_migrate() {
   log "engine and migrate"
-  compose up -d --wait clickhouse > /dev/null 2>> "$OUT/run.log"
+  # Not "up --wait": a full gate can pause the engine while it starts (gates/wait-healthy).
+  compose up -d clickhouse > /dev/null 2>> "$OUT/run.log"
+  # shellcheck disable=SC2046 # one argument per container id
+  "$ROOT/gates/wait-healthy" $(compose ps -q --all clickhouse) 2>> "$OUT/run.log"
   q "CREATE DATABASE $DB" > /dev/null
   local f
   for f in "$ROOT"/migrations/clickhouse/[0-9]*.sql; do
