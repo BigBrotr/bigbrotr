@@ -4,7 +4,8 @@
 //! (docs/spec/flow.md#permits); the history queue asks one request at a time (docs/spec/collect.md#req-walk, rule 5),
 //! and a body fetch asks at most 500 ids per filter, each under the host ceiling (docs/spec/collect.md#limits).
 //! Source of truth: the replay server, its own code and not the actor's: the requests and pings it counts, the time
-//! of each, the events it pushes; and the rules of the spec, written here by hand.
+//! of each, the events it pushes; for an order of frames that the replay server cannot send, the frames of a relay
+//! scripted in the test, in the NIP-01 form written here by hand; and the rules of the spec, written here by hand.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -13,9 +14,14 @@ mod common;
 // The tests sit in `mod actor` so that their names are `actor::<name>`, the names of the issue.
 mod actor {
     use std::collections::HashSet;
+    use std::future::Future;
     use std::time::Duration;
 
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::time::Instant;
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::Message;
 
     use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::session::Status;
@@ -26,7 +32,9 @@ mod actor {
     use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
-    use crate::common::actor::{config, limits, replay, spawn, spawn_limits, spawn_wss, unix_s};
+    use crate::common::actor::{
+        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits, spawn_wss, unix_s,
+    };
     use crate::common::tls::{self, Front};
 
     fn live_filter() -> Filter {
@@ -46,11 +54,27 @@ mod actor {
             .collect()
     }
 
-    /// Row "`EOSE` arrives": the live session starts at the reception of `EOSE`, which on the paused clock is the
-    /// instant the relay got the `REQ`. Row "a `NOTICE` of the refused class": v0.1 has no host pause, so the session
-    /// stays open and is read. `stop`: the session ends `interrupted` at the stop, the last instant read.
+    /// Where the live session starts, one case per row of the table of docs/spec/collect.md#live that decides it:
+    /// "`EOSE` arrives", and "No `EOSE` within 30 s, but events arrive" against a `NoEose` relay with its hostile
+    /// orders of frames at the 30 s limit.
     #[tokio::test(start_paused = true)]
     async fn session_starts_at_eose() {
+        eose_arrives().await;
+        no_eose_events_first().await;
+        no_eose_quiet().await;
+        no_eose_at_the_limit().await;
+        no_eose_flood().await;
+        eose_just_after_the_limit().await;
+        stray_eoses().await;
+        closed_at_the_limit().await;
+        cut_at_the_limit().await;
+        stop_at_the_limit().await;
+    }
+
+    /// Row "`EOSE` arrives": the live session starts at the reception of `EOSE`, which on the paused clock is the
+    /// instant the relay got the `REQ`. Row "a `NOTICE` of the refused class": v0.1 has no host pause, so the session
+    /// stays open and is read. A clean stop ends the session `ok` at the stop, the last instant read.
+    async fn eose_arrives() {
         let corpus = fixtures::synthetic(8);
         let net = replay(config(corpus[..3].to_vec(), 1, Vec::new())).await;
         let mut run = spawn(Some((&net, 0)), None);
@@ -106,6 +130,632 @@ mod actor {
         // Five events and the NOTICE.
         assert_eq!(end.messages, 6);
         assert!(end.rejected.is_empty());
+    }
+
+    /// The live `REQ` waits this long for its `EOSE` (docs/spec/collect.md#live, row "No `EOSE` within 30 s").
+    const EOSE_WAIT_MS: i64 = 30_000;
+    /// Turns of the runtime, with the clock held, in which a loopback frame reaches the other side.
+    const TURNS: usize = 1_000;
+    const FIRST_EVENT: &str = r#"{"limit":0,"start":"first_event"}"#;
+
+    /// A report of the actor in the form that both sides of a case write: no permit, the session as its number,
+    /// each time in Unix milliseconds.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Seen {
+        Open {
+            session: u64,
+            method: Method,
+            filter: String,
+            at: i64,
+        },
+        Copy {
+            id: EventId,
+            method: Method,
+            session: u64,
+            at: i64,
+        },
+        End {
+            session: u64,
+            method: Method,
+            status: Status,
+            started: i64,
+            ended: i64,
+            found: u64,
+            messages: u64,
+        },
+    }
+
+    fn seen(r: &Report) -> Seen {
+        match r {
+            Report::SessionOpen(o) => Seen::Open {
+                session: o.session.0,
+                method: o.method,
+                filter: o.filter.clone(),
+                at: o.started_ms,
+            },
+            Report::Copy { copy, .. } => Seen::Copy {
+                id: copy.event().id,
+                method: copy.method(),
+                session: copy.session().0,
+                at: copy.recv_ms(),
+            },
+            Report::SessionEnd(e) => Seen::End {
+                session: e.session.0,
+                method: e.method,
+                status: e.status,
+                started: e.started_ms,
+                ended: e.ended_ms,
+                found: e.found,
+                messages: e.messages,
+            },
+            other => panic!("a live socket reports no {other:?}"),
+        }
+    }
+
+    /// The row "No `EOSE` within 30 s, but events arrive", written from the table for a relay that sends no `EOSE`:
+    /// an event less than 30 s after the `REQ` is a `req` copy of a session of its own, which opens at the first
+    /// such event; the first event from 30 s on opens the live session at its reception, with
+    /// `"start":"first_event"`, and ends the `req` session there; every later event is a `live` copy. A clean stop
+    /// ends the live session `ok` and a `req` session still open `interrupted`. `pushes`: each event and the instant
+    /// the relay sent it; `asked`: the instant the relay read the `REQ`. Sessions are numbered 1, 2, … as they open.
+    fn no_eose_rule(pushes: &[(EventId, i64)], asked: i64, stopped: i64) -> Vec<Seen> {
+        let mut want = Vec::new();
+        let mut opened = 0;
+        // The number, the start and the copies of each session.
+        let mut early: Option<(u64, i64, u64)> = None;
+        let mut live: Option<(u64, i64, u64)> = None;
+        for &(id, at) in pushes {
+            if live.is_none() && at - asked >= EOSE_WAIT_MS {
+                if let Some((session, started, found)) = early.take() {
+                    want.push(Seen::End {
+                        session,
+                        method: Method::Req,
+                        status: Status::Interrupted,
+                        started,
+                        ended: at,
+                        found,
+                        messages: found,
+                    });
+                }
+                opened += 1;
+                want.push(Seen::Open {
+                    session: opened,
+                    method: Method::Live,
+                    filter: FIRST_EVENT.to_owned(),
+                    at,
+                });
+                live = Some((opened, at, 0));
+            } else if live.is_none() && early.is_none() {
+                opened += 1;
+                want.push(Seen::Open {
+                    session: opened,
+                    method: Method::Req,
+                    filter: r#"{"limit":0}"#.to_owned(),
+                    at,
+                });
+                early = Some((opened, at, 0));
+            }
+            let (method, current) = match live.as_mut() {
+                Some(l) => (Method::Live, l),
+                None => (Method::Req, early.as_mut().unwrap()),
+            };
+            current.2 += 1;
+            want.push(Seen::Copy {
+                id,
+                method,
+                session: current.0,
+                at,
+            });
+        }
+        for (s, method, status) in [
+            (early, Method::Req, Status::Interrupted),
+            (live, Method::Live, Status::Ok),
+        ] {
+            if let Some((session, started, found)) = s {
+                want.push(Seen::End {
+                    session,
+                    method,
+                    status,
+                    started,
+                    ended: stopped,
+                    found,
+                    messages: found,
+                });
+            }
+        }
+        want
+    }
+
+    /// Moves the paused clock to `offset` after `from`: the timers of the actor up to there fire on the way.
+    async fn advance_to(from: Instant, offset: Duration) {
+        let to = from + offset;
+        assert!(Instant::now() <= to, "the case is past {offset:?}");
+        tokio::time::advance(to - Instant::now()).await;
+    }
+
+    /// The instant relay 0 of `net` read its first request, with the clock held while the actor dials and asks.
+    async fn first_request(net: &bigbrotr_replay::Handle) -> Instant {
+        for _ in 0..TURNS {
+            if let Some(&at) = net.counters(0).requests.first() {
+                return at;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no REQ while the clock was held");
+    }
+
+    /// A `NoEose` relay that holds two events and pushes `batches` of new ones, each at its offset from the instant
+    /// it read the live `REQ`; a clean stop at `stop`. Returns what the actor reported, and `no_eose_rule` applied to
+    /// the push list of the relay. On every case the relay read one `REQ`, the live one, and sent no `EOSE`.
+    async fn no_eose_case(batches: &[(Duration, usize)], stop: Duration) -> (Vec<Seen>, Vec<Seen>) {
+        let total: usize = batches.iter().map(|&(_, n)| n).sum();
+        let mut corpus = fixtures::synthetic(total + 2).into_iter();
+        // `limit:0` asks for none of the stored events.
+        let stored: Vec<Event> = corpus.by_ref().take(2).collect();
+        let net = replay(config(stored, 0, vec![Hostile::NoEose])).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        let asked = first_request(&net).await;
+        let mut got = Vec::new();
+        for &(offset, n) in batches {
+            advance_to(asked, offset).await;
+            for e in corpus.by_ref().take(n) {
+                net.publish(0, e);
+            }
+            let mut copies = 0;
+            while copies < n {
+                let r = seen(&run.held().await);
+                copies += usize::from(matches!(r, Seen::Copy { .. }));
+                got.push(r);
+            }
+        }
+        advance_to(asked, stop).await;
+        let clock = run.clock.clone();
+        let stopped = clock.unix_ms_at(Instant::now());
+        got.extend(run.stop(Stop::Clean).await.iter().map(seen));
+
+        let c = net.counters(0);
+        assert_eq!(c.eoses, 0);
+        assert_eq!(c.reqs.len(), 1, "the 30 s rule replaces no subscription");
+        assert_eq!(c.reqs[0].filters, [live_filter()]);
+        let pushes: Vec<(EventId, i64)> = net
+            .pushed()
+            .iter()
+            .map(|p| (p.id, clock.unix_ms_at(p.at)))
+            .collect();
+        assert_eq!(pushes.len(), total);
+        (got, no_eose_rule(&pushes, clock.unix_ms_at(asked), stopped))
+    }
+
+    const fn millis(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    /// The Unix milliseconds that the actor of `run` writes for an instant `offset` ms after `asked`.
+    fn ms_after(run: &Run, asked: Instant) -> impl Fn(u64) -> i64 + use<> {
+        let clock = run.clock.clone();
+        move |offset| clock.unix_ms_at(asked + millis(offset))
+    }
+
+    /// Events at 10 s and 29.9 s are `req` copies of their own session; the event at 31 s, the first from 30 s on,
+    /// ends it and starts the live session at its reception; a clean stop ends that session `ok`.
+    async fn no_eose_events_first() {
+        let (got, want) = no_eose_case(
+            &[
+                (millis(10_000), 1),
+                (millis(29_900), 1),
+                (millis(31_000), 1),
+                (millis(40_000), 1),
+            ],
+            millis(50_000),
+        )
+        .await;
+        assert_eq!(got, want);
+        let opens: Vec<(Method, &str)> = want
+            .iter()
+            .filter_map(|w| match w {
+                Seen::Open { method, filter, .. } => Some((*method, filter.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            opens,
+            [(Method::Req, r#"{"limit":0}"#), (Method::Live, FIRST_EVENT)]
+        );
+        let Some(Seen::End {
+            method: Method::Live,
+            status: Status::Ok,
+            started,
+            found: 2,
+            ..
+        }) = want.last()
+        else {
+            panic!("want the live session ok: {want:?}");
+        };
+        assert_eq!(*started, BASE_MS + 31_000);
+    }
+
+    /// The quiet case: no event in the first 30 s opens no session; the first, 45 s after the `REQ`, starts the live
+    /// session at its reception and is a `live` copy of it; no `req` session exists.
+    async fn no_eose_quiet() {
+        let (got, want) = no_eose_case(&[(millis(45_000), 1)], millis(50_000)).await;
+        assert_eq!(got, want);
+        let [
+            Seen::Open {
+                method: Method::Live,
+                at,
+                ..
+            },
+            Seen::Copy {
+                method: Method::Live,
+                ..
+            },
+            Seen::End {
+                status: Status::Ok,
+                started,
+                ..
+            },
+        ] = want.as_slice()
+        else {
+            panic!("want one live session: {want:?}");
+        };
+        assert_eq!((*at, *started), (BASE_MS + 45_000, BASE_MS + 45_000));
+    }
+
+    /// At the limit: an event at exactly 30 s starts the live session (30 s with no `EOSE` have passed), and one at
+    /// 29.999 s does not; events only before the limit leave a `req` session that the stop ends, and no live row.
+    async fn no_eose_at_the_limit() {
+        for (batches, stop) in [
+            (vec![(millis(30_000), 1)], millis(40_000)),
+            (
+                vec![(millis(29_999), 1), (millis(30_000), 1)],
+                millis(40_000),
+            ),
+            (vec![(millis(29_999), 1)], millis(40_000)),
+        ] {
+            let (got, want) = no_eose_case(&batches, stop).await;
+            assert_eq!(got, want, "{batches:?}");
+        }
+    }
+
+    /// A flood before the limit: 300 events at 5 s and 300 at 29.9 s are all `req` copies of one session; the next
+    /// event, at 30 s, starts the live session, and 200 more in the same instant are its copies.
+    async fn no_eose_flood() {
+        let (got, want) = no_eose_case(
+            &[
+                (millis(5_000), 300),
+                (millis(29_900), 300),
+                (millis(30_000), 1),
+                (millis(30_000), 200),
+            ],
+            millis(31_000),
+        )
+        .await;
+        assert_eq!(got, want);
+    }
+
+    /// A wait of the scripted relay ends by itself on the paused clock: the frame it waits for is on loopback at
+    /// once, so 30 s of the clock without it means that the actor never sent it.
+    async fn bounded<T>(what: &str, wait: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(30), wait)
+            .await
+            .unwrap_or_else(|_| panic!("no {what}"))
+    }
+
+    /// The next text frame from the actor.
+    async fn read(relay: &mut WebSocketStream<TcpStream>) -> String {
+        bounded("text frame from the actor", async {
+            loop {
+                match relay.next().await.unwrap().unwrap() {
+                    Message::Text(t) => return t.as_str().to_owned(),
+                    Message::Ping(_) => {}
+                    other => panic!("want a text frame, got {other:?}"),
+                }
+            }
+        })
+        .await
+    }
+
+    async fn write(relay: &mut WebSocketStream<TcpStream>, text: &str) {
+        relay.send(Message::text(text)).await.unwrap();
+    }
+
+    fn event_msg(e: &Event) -> String {
+        format!(
+            r#"["EVENT","live",{}]"#,
+            String::from_utf8(e.to_json()).unwrap()
+        )
+    }
+
+    /// A relay scripted here, for orders of frames that the replay server cannot send (it sends `EOSE` only right
+    /// after its stored answer): the actor of it, the relay's side of the socket, and the instant the relay read the
+    /// live `REQ`. The listener closes, so the actor's next dial fails and reports nothing.
+    async fn scripted() -> (Run, WebSocketStream<TcpStream>, Instant) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let (tcp, _) = bounded("dial", listener.accept()).await.unwrap();
+        // Each frame leaves at once, as the replay server sends it.
+        tcp.set_nodelay(true).unwrap();
+        let mut relay = bounded("upgrade", tokio_tungstenite::accept_async(tcp))
+            .await
+            .unwrap();
+        assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+        (run, relay, Instant::now())
+    }
+
+    /// An `EOSE` 1 ms after the limit, after an event in the first 30 s and none after: the relay answered, late, so
+    /// the row "events arrive before `EOSE`" holds and not the 30 s rule. The `req` session takes the `EOSE` as its
+    /// page, the subscription is replaced with `since` = now, and the live session starts at the `EOSE` of the
+    /// replacement.
+    async fn eose_just_after_the_limit() {
+        let (mut run, mut relay, asked) = scripted().await;
+        let ms = ms_after(&run, asked);
+        let events = fixtures::synthetic(2);
+        advance_to(asked, millis(10_000)).await;
+        write(&mut relay, &event_msg(&events[0])).await;
+        let mut got = vec![seen(&run.held().await), seen(&run.held().await)];
+        advance_to(asked, millis(30_001)).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let since = unix_s(ms(30_001));
+        assert_eq!(
+            read(&mut relay).await,
+            format!(r#"["REQ","live",{{"since":{since},"limit":0}}]"#)
+        );
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        got.push(seen(&run.held().await));
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(31_000)).await;
+        write(&mut relay, &event_msg(&events[1])).await;
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(40_000)).await;
+        got.extend(run.stop(Stop::Clean).await.iter().map(seen));
+        let started = ms(30_001);
+        assert_eq!(
+            got,
+            [
+                Seen::Open {
+                    session: 1,
+                    method: Method::Req,
+                    filter: r#"{"limit":0}"#.to_owned(),
+                    at: ms(10_000),
+                },
+                Seen::Copy {
+                    id: events[0].id,
+                    method: Method::Req,
+                    session: 1,
+                    at: ms(10_000),
+                },
+                // The event and the two `EOSE`s: each ends a stored answer, a page of this session.
+                Seen::End {
+                    session: 1,
+                    method: Method::Req,
+                    status: Status::Interrupted,
+                    started: ms(10_000),
+                    ended: started,
+                    found: 1,
+                    messages: 3,
+                },
+                Seen::Open {
+                    session: 2,
+                    method: Method::Live,
+                    filter: format!(r#"{{"since":{since},"limit":0,"start":"since"}}"#),
+                    at: started,
+                },
+                Seen::Copy {
+                    id: events[1].id,
+                    method: Method::Live,
+                    session: 2,
+                    at: ms(31_000),
+                },
+                Seen::End {
+                    session: 2,
+                    method: Method::Live,
+                    status: Status::Ok,
+                    started,
+                    ended: ms(40_000),
+                    found: 1,
+                    messages: 1,
+                },
+            ]
+        );
+    }
+
+    /// `EOSE`s that do not answer the waiting live `REQ`: one of another subscription and one of `gap` before the
+    /// limit start no session; the first event after the limit starts the live session; the late `EOSE` of the live
+    /// `REQ`, sent twice, and one more of another subscription change nothing: the session stays the one that the
+    /// event started, and the actor asks nothing more of the relay up to its `CLOSE` at the stop.
+    async fn stray_eoses() {
+        let (mut run, mut relay, asked) = scripted().await;
+        let ms = ms_after(&run, asked);
+        let events = fixtures::synthetic(2);
+        advance_to(asked, millis(5_000)).await;
+        write(&mut relay, r#"["EOSE","other"]"#).await;
+        write(&mut relay, r#"["EOSE","gap"]"#).await;
+        advance_to(asked, millis(31_000)).await;
+        write(&mut relay, &event_msg(&events[0])).await;
+        let mut got = vec![seen(&run.held().await), seen(&run.held().await)];
+        advance_to(asked, millis(31_001)).await;
+        for eose in [
+            r#"["EOSE","live"]"#,
+            r#"["EOSE","live"]"#,
+            r#"["EOSE","other"]"#,
+        ] {
+            write(&mut relay, eose).await;
+        }
+        advance_to(asked, millis(32_000)).await;
+        write(&mut relay, &event_msg(&events[1])).await;
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(40_000)).await;
+        got.extend(run.stop(Stop::Clean).await.iter().map(seen));
+        assert_eq!(
+            got,
+            [
+                Seen::Open {
+                    session: 1,
+                    method: Method::Live,
+                    filter: FIRST_EVENT.to_owned(),
+                    at: ms(31_000),
+                },
+                Seen::Copy {
+                    id: events[0].id,
+                    method: Method::Live,
+                    session: 1,
+                    at: ms(31_000),
+                },
+                Seen::Copy {
+                    id: events[1].id,
+                    method: Method::Live,
+                    session: 1,
+                    at: ms(32_000),
+                },
+                // Two events and the `EOSE` of the live `REQ`; a second `EOSE` of it answers nothing.
+                Seen::End {
+                    session: 1,
+                    method: Method::Live,
+                    status: Status::Ok,
+                    started: ms(31_000),
+                    ended: ms(40_000),
+                    found: 2,
+                    messages: 3,
+                },
+            ]
+        );
+        assert_eq!(read(&mut relay).await, r#"["CLOSE","live"]"#);
+    }
+
+    /// The start of a case at the limit: a scripted relay that sent one event at 10 s, a `req` copy of its own
+    /// session, with the clock at exactly 30 s after the `REQ`.
+    async fn early_then_limit() -> (Run, WebSocketStream<TcpStream>, Instant, Event) {
+        let (mut run, mut relay, asked) = scripted().await;
+        let mut events = fixtures::synthetic(2);
+        advance_to(asked, millis(10_000)).await;
+        write(&mut relay, &event_msg(&events[0])).await;
+        assert!(matches!(
+            seen(&run.held().await),
+            Seen::Open {
+                method: Method::Req,
+                ..
+            }
+        ));
+        assert!(matches!(
+            seen(&run.held().await),
+            Seen::Copy {
+                method: Method::Req,
+                ..
+            }
+        ));
+        advance_to(asked, millis(30_000)).await;
+        (run, relay, asked, events.remove(1))
+    }
+
+    /// The `req` session of the event at 10 s, ended at 30 s.
+    fn early_end(at: impl Fn(u64) -> i64, status: Status, messages: u64) -> Seen {
+        Seen::End {
+            session: 1,
+            method: Method::Req,
+            status,
+            started: at(10_000),
+            ended: at(30_000),
+            found: 1,
+            messages,
+        }
+    }
+
+    /// Row "Other `CLOSED`" at exactly 30 s, before any event from the limit on: the `req` session ends there
+    /// `interrupted`, and the live request gets a row that covers nothing, `[30 s, 30 s)`; the socket ends.
+    async fn closed_at_the_limit() {
+        let (mut run, mut relay, asked, _) = early_then_limit().await;
+        let ms = ms_after(&run, asked);
+        write(&mut relay, r#"["CLOSED","live","error: shutting down"]"#).await;
+        let got: Vec<Seen> = [run.held().await, run.held().await, run.held().await]
+            .iter()
+            .map(seen)
+            .collect();
+        assert_eq!(
+            got,
+            [
+                // The event and the `CLOSED`.
+                early_end(&ms, Status::Interrupted, 2),
+                Seen::Open {
+                    session: 2,
+                    method: Method::Live,
+                    filter: r#"{"limit":0}"#.to_owned(),
+                    at: ms(30_000),
+                },
+                Seen::End {
+                    session: 2,
+                    method: Method::Live,
+                    status: Status::Interrupted,
+                    started: ms(30_000),
+                    ended: ms(30_000),
+                    found: 0,
+                    messages: 0,
+                },
+            ]
+        );
+        assert!(run.stop(Stop::Clean).await.is_empty());
+    }
+
+    /// Row "socket closed" at exactly 30 s: the relay drops the TCP connection with no close frame. The `req`
+    /// session ends there `interrupted`; no live session started, so none ends.
+    async fn cut_at_the_limit() {
+        let (mut run, relay, asked, _) = early_then_limit().await;
+        let ms = ms_after(&run, asked);
+        drop(relay);
+        assert_eq!(
+            seen(&run.held().await),
+            early_end(&ms, Status::Interrupted, 1)
+        );
+        assert!(run.stop(Stop::Clean).await.is_empty());
+    }
+
+    /// Row "Clean stop" at exactly 30 s, with an event of the same instant. When the actor reads the event first, it
+    /// starts a live session at 30 s that the stop ends `ok` at once, `[30 s, 30 s)` with its one copy. When the stop
+    /// and the frame wait at once, the actor may take either first (`select!`); taken by the stop, the frame is never
+    /// read and no live session starts. Either way the `req` session ends `interrupted` at 30 s, and no order gives a
+    /// live row with any other start or end.
+    async fn stop_at_the_limit() {
+        for frame_read in [true, false] {
+            let (mut run, mut relay, asked, late) = early_then_limit().await;
+            let ms = ms_after(&run, asked);
+            let stop_first = vec![early_end(&ms, Status::Interrupted, 1)];
+            let mut frame_first = stop_first.clone();
+            frame_first.extend([
+                Seen::Open {
+                    session: 2,
+                    method: Method::Live,
+                    filter: FIRST_EVENT.to_owned(),
+                    at: ms(30_000),
+                },
+                Seen::Copy {
+                    id: late.id,
+                    method: Method::Live,
+                    session: 2,
+                    at: ms(30_000),
+                },
+                Seen::End {
+                    session: 2,
+                    method: Method::Live,
+                    status: Status::Ok,
+                    started: ms(30_000),
+                    ended: ms(30_000),
+                    found: 1,
+                    messages: 1,
+                },
+            ]);
+            write(&mut relay, &event_msg(&late)).await;
+            let mut got = Vec::new();
+            if frame_read {
+                for _ in 0..3 {
+                    got.push(seen(&run.held().await));
+                }
+            }
+            got.extend(run.stop(Stop::Clean).await.iter().map(seen));
+            if frame_read {
+                assert_eq!(got, frame_first);
+            } else {
+                assert!(got == stop_first || got == frame_first, "{got:?}");
+            }
+        }
     }
 
     /// Row "events arrive before `EOSE`": a relay that ignores `limit:0` (`Huge` answers each `REQ` with one valid
