@@ -607,6 +607,87 @@ async fn run_takes_w_from_the_producer() {
     assert_eq!(ended, [("interrupted".to_owned(), START + 200)]);
 }
 
+// Property: live copies that the admission stage still holds when an epoch is sealed never fall under its W, even
+// though the actors received them before the seal: the sealed epoch's W is at most the oldest receive time still
+// queued. After a crash that loses them, `close_open_sessions` closes the live session at that W, so no live window
+// covers a copy without its sighting. Source of truth: the receive times the test sends, and docs/spec/collect.md
+// (W: "the receive time up to which every live row of every relay is in a confirmed epoch"; Crash: "open sessions
+// close at W").
+#[tokio::test]
+async fn w_never_ahead_of_queued_rows() {
+    use bigbrotr_store::chain::{Item, run};
+    const START: i64 = 1_796_860_000_000;
+    let db = TempDb::new().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(3);
+    let live = |e: &Event, recv_ms| {
+        let r = Received {
+            relay,
+            session: SessionId(1),
+            method: Method::Live,
+            raw: e.to_json().into(),
+            recv_ms,
+        };
+        admit(&r, policy(), 1 << 20, |_| None).unwrap()
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    let (acks, mut ack) = tokio::sync::watch::channel(None);
+    let chain = tokio::spawn(run(rx, db.writer().await, acks));
+    tx.send(Item::Session(SessionRow {
+        method: SessionMethod::Live,
+        started_ms: START,
+        ..session(1, relay, 0, 0, Status::Open)
+    }))
+    .await
+    .unwrap();
+    tx.send(Item::Copy(live(&events[0], START + 100), Seen::New))
+        .await
+        .unwrap();
+    tx.send(Item::Watermark(START + 150)).await.unwrap();
+    // Received before the seal, which is the wall clock, long after START; held in the queue until the epoch is
+    // acknowledged.
+    let queued = [START + 200, START + 300];
+    ack.changed().await.unwrap();
+    let sealed_w = ack.borrow().unwrap().w_ms;
+    assert_eq!(sealed_w, START + 150);
+    assert!(queued.iter().all(|&recv| sealed_w <= recv));
+    for (e, &recv) in events[1..].iter().zip(&queued) {
+        tx.send(Item::Copy(live(e, recv), Seen::New)).await.unwrap();
+    }
+    // The crash: the open epoch with the queued copies is lost.
+    chain.abort();
+    let _ = chain.await;
+    drop(tx);
+
+    assert_eq!(db.writer().await.close_open_sessions().await.unwrap(), 1);
+    let (started, ended): (i64, i64) = db
+        .clickhouse()
+        .query(
+            "SELECT toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(ended) FROM sessions FINAL \
+             WHERE method = 'live'",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!((started, ended), (START, sealed_w));
+    let seen: HashSet<i64> = db
+        .clickhouse()
+        .query("SELECT toUnixTimestamp64Milli(first_seen) FROM sightings WHERE method = 'live'")
+        .fetch_all::<i64>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    for recv in [START + 100].iter().chain(&queued) {
+        let covered = (started..ended).contains(recv);
+        assert!(
+            !covered || seen.contains(recv),
+            "copy at {recv} in [{started}, {ended}) has no sighting"
+        );
+    }
+    assert!(seen.contains(&(START + 100)));
+}
+
 // Property: a row that cites a relay with no registry row is refused before any insert. Source of truth: the
 // empty tables.
 #[tokio::test]
