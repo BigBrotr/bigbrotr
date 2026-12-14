@@ -6,11 +6,30 @@
 # .env and secrets/ch_admin, starts the stack (docker compose up -d --wait) and points $STAGING/current at the folder.
 # The same SHA again changes nothing. A build whose migrations/ differ from the running one drops the volumes first
 # (the data of v0.1 to v0.10 is disposable, docs/ARCHITECTURE.md); the folder of the old build goes after the switch.
+# A run holds the stack (docs/EXIT.md, "Runs": the run's build replaces the soak for the time of the run): install
+# refuses while $RUN_LOG/RUN_START is under 65 minutes old or unreadable, and a new build removes RUN_START, so the
+# check of a run never counts the rows of two builds. One install at a time ($STAGING/.install.lock).
 #   STAGING  the staging folder (default /work/staging)
+#   RUN_LOG  the run folder of tests/acceptance/v0.1-collect.sh (default $STAGING/run65m)
 set -eu
 STAGING=${STAGING:-/work/staging}
+RUN_LOG=${RUN_LOG:-$STAGING/run65m}
+# The container user (uid 65532) reads the mounted bigbrotr.toml and config/: the umask of the caller must not hide them.
+umask 022
 cd "$(dirname "$0")/../.."
 fail() { echo "deploy/staging/install: $*" >&2; exit 1; }
+
+mkdir -p "$STAGING"
+exec 9> "$STAGING/.install.lock"
+flock -n 9 || fail "another install holds $STAGING/.install.lock"
+if [ -e "$RUN_LOG/RUN_START" ]; then
+  start=$(cat "$RUN_LOG/RUN_START")
+  case $start in
+    '' | 0* | *[!0-9]* | ????????????????*) fail "$RUN_LOG/RUN_START is not a Unix time in ms; remove it when no run uses the stack" ;;
+  esac
+  age=$(($(date +%s) - start / 1000))
+  [ "$age" -ge 3900 ] || fail "a run started $age s ago ($RUN_LOG/RUN_START); its build holds the stack for 3,900 s"
+fi
 
 if [ $# -ge 1 ]; then
   sha=$1
@@ -53,5 +72,9 @@ if [ -n "$old" ] && [ "$old" != "$sha" ] && [ -d "$STAGING/$old" ]; then
 fi
 (cd "$dir" && docker compose up -d --wait) || fail "docker compose up -d --wait in $dir failed"
 ln -sfn "$sha" "$STAGING/current"
-if [ -n "$old" ] && [ "$old" != "$sha" ]; then rm -rf "${STAGING:?}/$old"; fi
+if [ -n "$old" ] && [ "$old" != "$sha" ]; then
+  # The rows since RUN_START are no longer of one build: the check of that run must fail, not pass on a mix.
+  if rm "$RUN_LOG/RUN_START" 2> /dev/null; then echo "deploy/staging/install: a new build; removed $RUN_LOG/RUN_START"; fi
+  rm -rf "${STAGING:?}/$old"
+fi
 echo "deploy/staging/install: $sha runs in $dir ($STAGING/current)"

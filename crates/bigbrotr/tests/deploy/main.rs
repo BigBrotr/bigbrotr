@@ -9,6 +9,8 @@ use std::process::Command;
 
 use bigbrotr_core::url::canonical;
 
+mod install;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
