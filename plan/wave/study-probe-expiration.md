@@ -5,24 +5,25 @@ Depends on: #1112
 
 **Goal.** One `DECISIONS.md` row says whether the event of the write probe carries `expiration`.
 
-**Context.** `docs/spec/census.md#write-probe`, `#open`: the event carries the tag where the relay declares NIP-40, and `retained` reads slot `h` 1 h after the write. The `DECISIONS.md` row "NIP-66 feed relays and expiration": two such relays dropped every tagged event within 1 minute and kept the same events untagged; there `retained` would say `missing` for the probe's own tag. Not measured: kind 30078, other relays.
+**Context.** `docs/spec/census.md#write-probe`: the event carries the tag where the relay declares NIP-40, and `retained` reads slot `h` after 1 h. The `DECISIONS.md` row "NIP-66 feed relays and expiration": two such relays dropped each tagged 10166 and 30166 and kept the untagged ones; there `retained` would say `missing` for the probe's own tag. Not measured: kind 30078; other relays; the age limit of `relaypag.es`, which refused kind 5 events 7,200 s old, while a retried 30166 is up to 28,800 s old.
 
 Options:
-- A: the event stays as it is.
-- B: the event carries no `expiration` on any relay. Up to 2 events per relay and probe key then stay until replaced, as without NIP-40.
+- A: no change.
+- B: no `expiration` on any relay; 2 events per relay then stay until replaced.
 
-**Design.** A step `probe` of `gates/nip66-readers/run` (lane `gates`, its own PR) and its `tools/longrun` job `probe-keep` with a new DIR, as PR #1122 did. It keeps the row "A probe of live relays" of that day.
+**Design.** A step `probe` of `gates/nip66-readers/run` (lane `gates`, its own PR) and its `tools/longrun` job `probe-keep` with a new DIR, under the row "A probe of live relays".
 
 1. Relays: `relaypag.es`, `relay.nostr.watch`, and up to 300 relays of the NIP-66 feed whose NIP-11 declares NIP-40, one per host.
-2. One new key sends each relay two kind 30078 events of the probe's form at once: `d` `nip66-probe:e` with `expiration` 3 h ahead, `d` `nip66-probe:p` with none. A send waits 60 s for its `OK`. No AUTH.
-3. One `REQ` per relay for both ids, on a new connection, 1 minute and 1 h after the send, with its end; one more try after no `EOSE`.
-4. At the end, also after a failure: one kind 5 for both events, signed at its send (`relaypag.es` refused one signed 2 h before: `created_at too early`), up to 3 times until `OK true`; then a `REQ` by author. A kind 5 signed before the first send is in DIR, for a killed run.
+2. One new key sends each relay two kind 30078 events of the probe's form: `d` `nip66-probe:e` with `expiration` 3 h ahead, `nip66-probe:p` with none. A send waits 60 s for its `OK`.
+3. One `REQ` per relay for both ids, on a new connection, 1 minute and 1 h after the send; one more try after no `EOSE`.
+4. Age, `relaypag.es` only: two more untagged events, with a `created_at` 1,800 s and 3,600 s before their send.
+5. At the end, also after a failure: one kind 5 for all events, signed at its send, up to 3 times until `OK true`; then a `REQ` by author. DIR holds a kind 5 signed before the first send, for a killed run.
 
-Output per relay: `accepted`, `served` per read, `left`. Depth: `scale` medium; no literature.
+Output per relay: `accepted`, `served` per read, state, `left`; the count per state; the two `OK` answers of step 4.
 
-Threshold. A relay counts when it answered `OK true` to both events and its read at 1 h ended with `EOSE` and served the untagged event. B: one or more relays that count do not serve the tagged event at 1 h. A: none, of 50 or more that count. Else no result.
+Threshold. A relay counts with `OK true` to both events of step 2 and `EOSE` at 1 h. States: `both`, `neither`, `drop` (only the untagged event served), `reverse` (only the tagged one: noise). B: more `drop` than `reverse`. A: no `drop`, 50 or more `both`. Else no result. `OK false` at 1,800 s is left open in the comment.
 
-Out of scope: AUTH, the `d` slot at 24 h, the cause inside a relay.
+Out of scope: AUTH, the `d` slot, the cause inside a relay.
 
 **Acceptance**
-- [ ] A comment of at most one page (options table, measured numbers) and a draft PR "Plan decision: write probe expiration" with the `DECISIONS.md` row
+- [ ] A comment of at most one page and a draft PR "Plan decision: write probe expiration" with the `DECISIONS.md` row
