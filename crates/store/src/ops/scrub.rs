@@ -5,12 +5,9 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
-use std::sync::OnceLock;
 
-use bigbrotr_core::verify::{Reject, admit};
-use bigbrotr_core::{
-    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
-};
+use bigbrotr_core::verify::{self, Reject};
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -61,10 +58,14 @@ const KEYS: &str = "max_threads = 1, max_block_size = 1024";
 /// 22 MiB per part, and cut its blocks by rows: 65,409 rows of a kind of 12 KB events made a block of 780 MB (#1226).
 const BODIES: &str = "max_threads = 1, max_block_size = 16";
 
-/// The columns of a stored `full` row, named as the fields of `StoredRow`. Text that is not UTF-8 cannot be the text
-/// of an event, so it is read as `''` with `utf8 = 0` and the row is a bad id, not a decode error.
-const COLUMNS: &str = "kind, pubkey, created_at, id, lower(hex(sig)) AS sig_hex, \
-     isValidUTF8(content) AND arrayAll(t -> arrayAll(s -> isValidUTF8(s), t), tags) AS utf8, \
+/// The levels whose rows carry a signature: a `meta` row has none (docs/spec/config.md#levels).
+const SIGNED: &str = "level IN ('full', 'lean')";
+
+/// The columns of a stored `full` or `lean` row, named as the fields of `StoredRow`. The text of a `full` row that is
+/// not UTF-8 cannot be the text of an event, so it is read as `''` with `utf8 = 0` and the row is a bad id, not a
+/// decode error. A `lean` row is checked on its stored id alone, so its text is never sent.
+const COLUMNS: &str = "kind, pubkey, created_at, id, lower(hex(sig)) AS sig_hex, level = 'full' AS full, \
+     full AND isValidUTF8(content) AND arrayAll(t -> arrayAll(s -> isValidUTF8(s), t), tags) AS utf8, \
      if(utf8, tags, []) AS tags_text, if(utf8, content, '') AS content_text, _part AS part, _part_offset AS offset";
 
 /// A row that `FINAL` keeps, and where it is stored.
@@ -85,6 +86,7 @@ struct StoredRow {
     created_at: u64,
     id: [u8; 32],
     sig_hex: String,
+    full: u8,
     utf8: u8,
     tags_text: Vec<Vec<String>>,
     content_text: String,
@@ -99,8 +101,9 @@ struct Cut {
     max: u64,
 }
 
-/// The `full` rows of one partition between two keys, and in the sample: the condition of both reads of a page. The
-/// key bounds compare column by column, so the primary index skips the granules outside them; a tuple does not.
+/// The `full` and `lean` rows of one partition between two keys, and in the sample: the condition of both reads of a
+/// page. The key bounds compare column by column, so the primary index skips the granules outside them; a tuple does
+/// not.
 struct Rows<'a> {
     partition: &'a str,
     /// Rows after this key.
@@ -112,7 +115,7 @@ struct Rows<'a> {
 
 impl Rows<'_> {
     fn filter(&self) -> String {
-        let mut sql = String::from("_partition_id = ? AND level = 'full'");
+        let mut sql = format!("_partition_id = ? AND {SIGNED}");
         if self.cut.is_some() {
             sql.push_str(" AND cityHash64(id, ?) <= ?");
         }
@@ -166,12 +169,13 @@ pub fn bar<W: Write>(out: W, total: u64) -> Bar<W> {
     Bar::new(out, "events", "events", total)
 }
 
-/// The rows a scrub checks: those of `events FINAL` at level `full`, or `sample` of them. Read only for the bar.
+/// The rows a scrub checks: those of `events FINAL` at level `full` or `lean`, or `sample` of them. Read only for the
+/// bar.
 pub async fn total(store: &Store, sample: Option<u64>) -> Result<u64, Error> {
     let rows = store
         .clickhouse()
         .query(&format!(
-            "SELECT count() FROM events FINAL WHERE level = 'full' {PER_PARTITION}, {KEYS}"
+            "SELECT count() FROM events FINAL WHERE {SIGNED} {PER_PARTITION}, {KEYS}"
         ))
         .fetch_one::<u64>()
         .await
@@ -179,9 +183,8 @@ pub async fn total(store: &Store, sample: Option<u64>) -> Result<u64, Error> {
     Ok(sample.map_or(rows, |n| n.min(rows)))
 }
 
-/// Only `full` rows: a `meta` row has no signature, and a `lean` row has no content, so its signature can be
-/// checked only on the stored id, which core does not offer yet (#1141). At v0.1 every kind is `full`: the level
-/// keys start at v0.3 (docs/spec/config.md#collect).
+/// The `full` and `lean` rows: a `meta` row has no signature, and a `lean` row has no content, so only its signature
+/// on the stored id is checked (docs/spec/cli.md#short-commands).
 ///
 /// Each partition is read in pages of keys, in key order: `FINAL` on the key columns alone chooses the rows, and a
 /// second read takes their bodies part by part. So the order is the same on each run over the same record, and so
@@ -208,7 +211,7 @@ pub async fn check<W: Write>(
             let seed = RandomState::new().hash_one(n);
             let max = ch
                 .query(&format!(
-                    "SELECT max(h) FROM (SELECT cityHash64(id, ?) AS h FROM events FINAL WHERE level = 'full' \
+                    "SELECT max(h) FROM (SELECT cityHash64(id, ?) AS h FROM events FINAL WHERE {SIGNED} \
                      ORDER BY h LIMIT ?) {PER_PARTITION}, {KEYS}"
                 ))
                 .bind(seed)
@@ -261,7 +264,8 @@ pub async fn check<W: Write>(
     Ok(doc)
 }
 
-/// The next `PAGE` rows of `partition` that `FINAL` keeps at level `full`, in key order, after the key of `after`.
+/// The next `PAGE` rows of `partition` that `FINAL` keeps at level `full` or `lean`, in key order, after the key of
+/// `after`.
 async fn keys(
     ch: &clickhouse::Client,
     partition: &str,
@@ -320,7 +324,7 @@ async fn bodies(
     while let Some(row) = read.next().await.map_err(ch_error("read the events"))? {
         // A row that `FINAL` does not keep: another copy of a key of the page, or a row written after the key read.
         if let Some(&i) = at.get(&(row.part.as_str(), row.offset)) {
-            verdicts[i] = Some(verify(&row));
+            verdicts[i] = Some(verify(row));
         }
     }
     Ok(verdicts.into_iter().collect())
@@ -363,35 +367,36 @@ impl ScrubDoc {
     }
 }
 
-/// The verification of admission (docs/spec/collect.md#verification) on the stored fields: the id computed again,
-/// then the full Schnorr check. `admit` is the one check that core offers; the copy it returns is dropped.
-fn verify(row: &StoredRow) -> Verdict {
-    static POLICY: OnceLock<KindPolicy> = OnceLock::new();
+/// The checks of admission (docs/spec/collect.md#verification) on the stored fields. A `full` row: the id computed
+/// again, then the full Schnorr check. A `lean` row: the Schnorr check on the stored id, so it can only be a bad
+/// signature.
+fn verify(row: StoredRow) -> Verdict {
     let mut sig = [0u8; 64];
-    if row.utf8 == 0 || hex::decode_to_slice(&row.sig_hex, &mut sig).is_err() {
-        return Verdict::BadId;
+    // The hex of a `FixedString(64)` always has 128 digits.
+    if hex::decode_to_slice(&row.sig_hex, &mut sig).is_err() {
+        return Verdict::BadSig;
     }
-    let event = Event {
-        id: EventId(row.id),
-        pubkey: PubKey(row.pubkey),
-        created_at: row.created_at,
-        kind: Kind(row.kind),
-        tags: row.tags_text.clone(),
-        content: row.content_text.clone(),
-        sig,
+    let (id, pubkey) = (EventId(row.id), PubKey(row.pubkey));
+    let checked = if row.full == 0 {
+        verify::signature(&id, &pubkey, &sig)
+    } else {
+        if row.utf8 == 0 {
+            return Verdict::BadId;
+        }
+        verify::stored(&Event {
+            id,
+            pubkey,
+            created_at: row.created_at,
+            kind: Kind(row.kind),
+            tags: row.tags_text,
+            content: row.content_text,
+            sig,
+        })
     };
-    let copy = Received {
-        relay: RelayId(0),
-        session: SessionId(0),
-        method: Method::Req,
-        raw: event.to_json().into(),
-        recv_ms: 0,
-    };
-    let policy = POLICY.get_or_init(|| KindPolicy::all(Level::Full));
-    match admit(&copy, policy, u32::MAX, |_| None) {
-        Ok(_) => Verdict::Good,
+    match checked {
+        Ok(()) => Verdict::Good,
         Err(Reject::BadSig) => Verdict::BadSig,
-        // The serialization of stored fields always parses; any other reject is a row that is no event of its id.
+        // `stored` gives no other reject: a row that is no event of its id.
         Err(_) => Verdict::BadId,
     }
 }

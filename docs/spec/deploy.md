@@ -168,7 +168,7 @@ services:
     mem_limit: ${BIGBROTR_MEM_COLLECT:?run bigbrotr config env}
     secrets: [ch_collect, pg_bigbrotr]
     ulimits: {nofile: {soft: 65536, hard: 65536}}
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s}
+    healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s, timeout: 10s}   # health waits on an engine that hangs; the timeout ends the try
   census:                           # v0.3
     <<: *bb
     command: census

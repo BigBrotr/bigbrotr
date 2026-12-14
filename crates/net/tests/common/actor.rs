@@ -9,8 +9,8 @@
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bigbrotr_core::SessionId;
@@ -81,16 +81,18 @@ impl Ids for Counter {
     }
 }
 
-/// Answers each lookup with one address, and sends the time of each lookup: one per connection attempt.
+/// Answers each lookup with the address of the moment, if any, and sends the time of each lookup: one per connection
+/// attempt.
 pub(crate) struct Answer {
-    ip: Option<IpAddr>,
+    ip: Arc<Mutex<Option<IpAddr>>>,
     lookups: mpsc::UnboundedSender<Instant>,
 }
 
 impl Resolve for Answer {
     async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
         let _ = self.lookups.send(Instant::now());
-        self.ip.map(|ip| vec![ip]).ok_or(Dns::NoName)
+        let ip = *self.ip.lock().unwrap();
+        ip.map(|ip| vec![ip]).ok_or(Dns::NoName)
     }
 }
 
@@ -104,6 +106,8 @@ pub(crate) struct Run {
     pub(crate) reports: mpsc::Receiver<Report>,
     pub(crate) lookups: mpsc::UnboundedReceiver<Instant>,
     pub(crate) clock: Arc<Paused>,
+    /// The address that the name of the relay has: `None` makes each next dial fail at its lookup.
+    pub(crate) address: Arc<Mutex<Option<IpAddr>>>,
 }
 
 /// A replay server of `config` on the paused clock.
@@ -149,10 +153,14 @@ pub(crate) fn spawn_limits(
     let clock = Arc::new(Paused::new());
     let (tx, lookups) = mpsc::unbounded_channel();
     let (port, ip) = at.map_or((7777, None), |at| (at.port(), Some(at.ip())));
+    let address = Arc::new(Mutex::new(ip));
     let table = Table::new(clock.clone(), &NetMetrics::default());
     let shared = Shared {
         guard: Guard::default(),
-        resolver: Arc::new(Answer { ip, lookups: tx }),
+        resolver: Arc::new(Answer {
+            ip: address.clone(),
+            lookups: tx,
+        }),
         table: table.clone(),
         clock: clock.clone(),
         ids: Arc::new(Counter::default()),
@@ -178,6 +186,7 @@ pub(crate) fn spawn_limits(
         reports,
         lookups,
         clock,
+        address,
     }
 }
 

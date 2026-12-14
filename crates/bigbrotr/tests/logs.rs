@@ -171,11 +171,76 @@ fn json_lines(log: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The message of the line of an acknowledged epoch.
+const ACKNOWLEDGED: &str = "epoch acknowledged";
+
+/// The epoch numbers of the `batch` rows of writer `collect`.
+async fn collect_epochs(db: &TempDb) -> Vec<u64> {
+    db.postgres()
+        .query(
+            "SELECT epoch FROM batch WHERE writer = 'collect' ORDER BY epoch",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| u64::try_from(r.get::<_, i64>(0)).unwrap())
+        .collect()
+}
+
+/// The check of the epoch lines of a run of collect at debug level whose `batch` rows of writer `collect` are
+/// `epochs`: at least one line has `epoch.id`; each `epoch.id` is a number and the epoch of one of those rows; each
+/// row has one line of its acknowledgement, whose other fields are numbers. `Err` names what fails.
+fn check_epoch_lines(lines: &[Value], epochs: &[u64]) -> Result<(), String> {
+    let in_epoch: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l.get("epoch.id").is_some())
+        .collect();
+    if in_epoch.is_empty() {
+        return Err("no line has epoch.id".to_owned());
+    }
+    let mut acked = Vec::new();
+    for l in in_epoch {
+        let Some(id) = l["epoch.id"].as_u64() else {
+            return Err(format!("epoch.id is not a number: {l}"));
+        };
+        if !epochs.contains(&id) {
+            return Err(format!(
+                "epoch.id {id} is no batch row of collect: {epochs:?}"
+            ));
+        }
+        if l["msg"] == ACKNOWLEDGED {
+            let fields: Vec<&String> = l.as_object().unwrap().keys().collect();
+            if fields
+                != [
+                    "chain_ms", "epoch.id", "level", "msg", "rows", "target", "ts",
+                ]
+                || !l["rows"].is_u64()
+                || !l["chain_ms"].is_u64()
+            {
+                return Err(format!(
+                    "epoch.id {id}: an acknowledged line with other fields: {l}"
+                ));
+            }
+            acked.push(id);
+        }
+    }
+    acked.sort_unstable();
+    if acked != epochs {
+        return Err(format!(
+            "epoch.id of the acknowledged lines {acked:?}, batch rows of collect {epochs:?}"
+        ));
+    }
+    Ok(())
+}
+
 // Property: off a terminal every stderr line of collect is a JSON object with `ts`, `level` and `msg`; a line in a
-// session span carries `session.id` and `session.relay` as numbers and `session.method` as text; a line in an epoch
-// span carries `epoch.id` as a number; nothing goes to stdout.
+// session span carries `session.id` and `session.relay` as numbers and `session.method` as text; at least one line is
+// in an epoch span, each `epoch.id` is a number and the epoch of a `batch` row of collect, and each such row has one
+// line of its acknowledgement; nothing goes to stdout. The epoch check, given the same lines without those in an
+// epoch span, fails and names `epoch.id`.
 // Source of truth: docs/spec/code.md#logs (the spans), docs/spec/cli.md#output (roles: nothing on stdout, JSON log
-// lines on stderr); the session ids and relay ids of the record.
+// lines on stderr); the session ids and relay ids of the record and the `batch` rows of writer `collect`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn roles_write_json_lines() {
     let db = TempDb::new().await;
@@ -212,9 +277,122 @@ async fn roles_write_json_lines() {
         assert_eq!(l["session.relay"].as_u64(), Some(relay), "{l}");
         assert_eq!(l["session.method"], "live", "{l}");
     }
-    for l in lines.iter().filter(|l| l.get("epoch.id").is_some()) {
-        assert!(l["epoch.id"].is_u64(), "{l}");
+    let epochs = collect_epochs(&db).await;
+    if let Err(e) = check_epoch_lines(&lines, &epochs) {
+        panic!("{e}; log:\n{log}");
     }
+    let planted: Vec<Value> = lines
+        .into_iter()
+        .filter(|l| l.get("epoch.id").is_none())
+        .collect();
+    let e = check_epoch_lines(&planted, &epochs).unwrap_err();
+    assert!(e.contains("epoch.id"), "{e}");
+}
+
+// Property: at the start level of a role, with no `-v`, collect acknowledges epochs and writes no line with
+// `epoch.id`: the line of an acknowledged epoch is at debug level.
+// Source of truth: docs/spec/code.md#logs (an epoch line at debug level, issue #1223); the `batch` rows of collect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn epoch_line_is_debug() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let c = Collect::start(&db, &urls(&net));
+    live_open(&db, &c, 1).await;
+    for e in synthetic(20) {
+        net.publish(0, e);
+    }
+    wait_until("the copies are in the record", &c, || async {
+        live_copies(&db).await >= 20
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert!(!collect_epochs(&db).await.is_empty(), "no epoch: {log}");
+    let lines = json_lines(&log);
+    assert!(
+        lines.iter().any(|l| l["msg"] == "collect starts"),
+        "the run logs at info level: {log}"
+    );
+    assert!(lines.iter().all(|l| l.get("epoch.id").is_none()), "{log}");
+}
+
+// Property: across a SIGKILL and a restart of collect, each line of an acknowledged epoch of either run names a
+// `batch` row of collect, and no epoch has two: an epoch whose transaction ended before the kill is never
+// acknowledged again by the next process, whether its line was written or not.
+// Source of truth: the `batch` rows of writer `collect`, read by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn epoch_line_once_across_a_kill() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let first = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::null());
+    live_open(&db, &first, 1).await;
+    for e in synthetic(50) {
+        net.publish(0, e);
+    }
+    wait_until(
+        "the first collect acknowledges an epoch",
+        &first,
+        || async { first.count(ACKNOWLEDGED) >= 1 },
+    )
+    .await;
+    // The lines read before the kill: a line written after this read is missing, never doubled.
+    let before = first.log();
+    first.kill();
+    // The next writer numbers its epochs after the last `batch` row: it starts once no transaction of the killed
+    // process can still commit one.
+    let killed = Instant::now();
+    while pg_others(&db).await > 0 {
+        assert!(
+            killed.elapsed() < common::role::DEADLINE,
+            "the killed process's connections stay"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let second = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::null());
+    wait_until(
+        "the second collect acknowledges an epoch",
+        &second,
+        || async { second.count(ACKNOWLEDGED) >= 1 },
+    )
+    .await;
+    let (status, after) = second.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{after}");
+
+    let epochs = collect_epochs(&db).await;
+    let acked = |text: &str| -> Vec<u64> {
+        json_lines(text)
+            .iter()
+            .filter(|l| l["msg"] == ACKNOWLEDGED)
+            .map(|l| l["epoch.id"].as_u64().unwrap())
+            .collect()
+    };
+    let (one, two) = (acked(&before), acked(&after));
+    assert!(!one.is_empty() && !two.is_empty(), "{one:?} {two:?}");
+    let mut all = [one, two].concat();
+    let lines = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(
+        all.len(),
+        lines,
+        "an epoch acknowledged twice: {before}\n{after}"
+    );
+    assert!(
+        all.iter().all(|id| epochs.contains(id)),
+        "{all:?} {epochs:?}"
+    );
+}
+
+/// The PostgreSQL connections to the database of `db` but the test's own.
+async fn pg_others(db: &TempDb) -> i64 {
+    db.postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
 }
 
 fn stdout_file(db: &TempDb) -> std::path::PathBuf {

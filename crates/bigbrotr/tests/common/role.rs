@@ -1,8 +1,11 @@
 //! `bigbrotr collect` as a process against replay relays on loopback and the engines of compose.yaml, for the tests
-//! of the role and of its logs. Every wait is on an event: a row in an engine, a line of the role's log, the exit of
-//! the process. A wait that never ends fails the test at its deadline.
+//! of the role and of its logs. The relays listen on `RELAYS_AT`, not on 127.0.0.1: the dial guard of collect refuses
+//! every address of the engines (docs/spec/collect.md#dial-guard), and the engines of the gate are on 127.0.0.1.
+//! Every wait is on an event: a row in an engine, a line of the role's log, the exit of the process. A wait that never
+//! ends fails the test at its deadline.
 
 use std::io::{BufRead, BufReader};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +19,8 @@ use bigbrotr_store::testkit::TempDb;
 
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
+/// The address of the replay relays: a loopback address that is no engine address of the gate.
+pub(crate) const RELAYS_AT: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 /// The deadline of a wait: far above what each wait takes, so only a lost event reaches it.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 /// A clean stop ends within 30 s (docs/spec/collect.md#start-stop-crash).
@@ -42,10 +47,15 @@ impl Collect {
         args: &[&str],
         stdout: Stdio,
     ) -> Collect {
+        Self::spawn(&env(db, urls), args, stdout)
+    }
+
+    /// Starts collect with the environment `env`, the global options `args` and its stdout to `stdout`.
+    pub(crate) fn spawn(env: &[(&str, String)], args: &[&str], stdout: Stdio) -> Collect {
         let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
             .args(args)
             .arg("collect")
-            .envs(env(db, urls))
+            .envs(env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(Stdio::piped())
@@ -165,11 +175,11 @@ pub(crate) fn urls(net: &bigbrotr_replay::Handle) -> Vec<String> {
         .collect()
 }
 
-/// `BB_TEST_HOSTS` for `urls`: each name at 127.0.0.1, where the replay server listens.
-fn hosts(urls: &[String]) -> String {
+/// `BB_TEST_HOSTS` for `urls`: each name at `RELAYS_AT`, where the replay server listens.
+pub(crate) fn hosts(urls: &[String]) -> String {
     let names: Vec<String> = urls
         .iter()
-        .map(|u| format!("{}=127.0.0.1", canonical(u).unwrap().host()))
+        .map(|u| format!("{}={RELAYS_AT}", canonical(u).unwrap().host()))
         .collect();
     names.join(",")
 }
@@ -224,14 +234,15 @@ pub(crate) async fn replay(
     replay_at(relays, corpus, rate, Vec::new()).await
 }
 
-/// `replay` with the listeners of `Server::spawn_with_paths`.
+/// `replay` with the listeners of `Server::spawn_with_paths_on`, on `RELAYS_AT`.
 pub(crate) async fn replay_at(
     relays: usize,
     corpus: Vec<Event>,
     rate: Rate,
     ports: Vec<Paths>,
 ) -> bigbrotr_replay::Handle {
-    bigbrotr_replay::Server::spawn_with_paths(
+    bigbrotr_replay::Server::spawn_with_paths_on(
+        RELAYS_AT,
         Config {
             corpus,
             relays,
