@@ -6,7 +6,8 @@
 //! for aligned ones. The census and the CLI share the connection counts through `relay_status` from v0.3; before
 //! that the table is the whole budget.
 
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -14,12 +15,12 @@ use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::refusal::Pause;
+use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::url::RelayUrl;
 use tokio::sync::Notify;
 
 use crate::dial::reached;
-use crate::metrics::NetMetrics;
+use crate::metrics::{AnswerLabel, NetMetrics};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
@@ -183,7 +184,10 @@ struct Host {
     requests: Window,
     connections: Window,
     ceiling: Ceiling,
+    /// The last pause; its `wait_s` is the wait of the run of refusals, 0 after a success.
     pause: Option<Pause>,
+    /// The host counts in `bb_net_hosts_paused`.
+    counted: bool,
     /// Live connections that wait for room on this host: the host keeps that many places from other connections.
     live_waiting: usize,
 }
@@ -198,12 +202,21 @@ impl Default for Host {
                 since: Duration::ZERO,
             },
             pause: None,
+            counted: false,
             live_waiting: 0,
         }
     }
 }
 
 impl Host {
+    /// The request rate halves, down to `REQUESTS_FLOOR`.
+    fn halve(&mut self, now: Duration) {
+        self.ceiling = Ceiling {
+            rate: (self.ceiling.at(now) / 2).max(REQUESTS_FLOOR),
+            since: now,
+        };
+    }
+
     /// The rest of the refusal pause at `unix_ms`, if any.
     fn paused_for(&self, unix_ms: i64) -> Option<Duration> {
         let left = self.pause?.until_ms.checked_sub(unix_ms)?;
@@ -220,6 +233,63 @@ struct State {
     sockets: HashMap<(IpAddr, Kind), usize>,
     relays: HashMap<String, Window>,
     hosts: HashMap<String, Host>,
+    /// The pause ends of the hosts that count in `bb_net_hosts_paused`, the first on top; an end that a longer
+    /// pause replaced stays until it is due.
+    ends: BinaryHeap<Reverse<(i64, String)>>,
+}
+
+impl State {
+    /// The host of `relay`, after `sweep`.
+    fn host(&mut self, relay: &RelayUrl, unix_ms: i64, metrics: &NetMetrics) -> &mut Host {
+        self.sweep(unix_ms, metrics);
+        self.hosts.entry(relay.host().to_owned()).or_default()
+    }
+
+    /// The pauses due at `unix_ms` leave `bb_net_hosts_paused`. Every call on a host runs it first, so the gauge
+    /// is right at each call of the table.
+    fn sweep(&mut self, unix_ms: i64, metrics: &NetMetrics) {
+        while let Some(Reverse((end, _))) = self.ends.peek()
+            && *end <= unix_ms
+        {
+            let Some(Reverse((end, name))) = self.ends.pop() else {
+                break;
+            };
+            if let Some(h) = self.hosts.get_mut(&name)
+                && h.counted
+                && h.pause.is_some_and(|p| p.until_ms == end)
+            {
+                h.counted = false;
+                metrics.hosts_paused.dec();
+            }
+        }
+    }
+
+    /// Sets the pause of the host of `relay`. An end goes onto `ends` only when the host does not count yet or its
+    /// end changes: a counted host has its end there already, so refusals that leave the end as it was, a flood of
+    /// them too, add nothing.
+    fn set_pause(&mut self, relay: &RelayUrl, pause: Pause, unix_ms: i64, metrics: &NetMetrics) {
+        let host = self.host(relay, unix_ms, metrics);
+        let moved = !host.counted || host.pause.is_none_or(|p| p.until_ms != pause.until_ms);
+        host.pause = Some(pause);
+        if !host.counted {
+            host.counted = true;
+            metrics.hosts_paused.inc();
+        }
+        if moved {
+            self.ends
+                .push(Reverse((pause.until_ms, relay.host().to_owned())));
+        }
+        // A pause that is already over leaves the gauge at once.
+        self.sweep(unix_ms, metrics);
+    }
+}
+
+/// Why `take_request` gave no request.
+enum NoRequest {
+    /// The refusal pause of the host runs, for this long still.
+    Paused(Pause, Duration),
+    /// The ceiling of the host is full for this long.
+    Full(Duration),
 }
 
 struct Inner {
@@ -352,6 +422,7 @@ impl Table {
             is_cdn(ip) || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < kind.cap()
         };
         let no_place = !addrs.iter().any(|a| room(a.ip()));
+        state.sweep(unix_ms, &self.inner.metrics);
         let host = state.hosts.entry(relay.host().to_owned()).or_default();
         if kind == Kind::Live && no_place {
             waiter.keep(host, false, &self.inner.room);
@@ -398,24 +469,39 @@ impl Table {
 
     /// One request to `relay` now, or the wait: the refusal pause of its host, then the ceiling of its host.
     pub fn try_request(&self, relay: &RelayUrl) -> Result<RequestSlot, Duration> {
-        let now = self.inner.clock.now();
-        let unix_ms = self.inner.clock.unix_ms();
-        let mut state = self.inner.state();
-        let host = state.hosts.entry(relay.host().to_owned()).or_default();
-        if let Some(wait) = host.paused_for(unix_ms) {
-            return Err(wait);
-        }
-        let cap = usize::try_from(host.ceiling.at(now)).unwrap_or(usize::MAX);
-        host.requests.room(now, MINUTE, cap)?;
-        host.requests.take(now);
-        self.inner.metrics.requests.inc();
-        Ok(RequestSlot { _given: () })
+        self.take_request(relay).map_err(|no| match no {
+            NoRequest::Paused(_, wait) | NoRequest::Full(wait) => wait,
+        })
     }
 
     /// Waits for room under the ceiling of the host of `relay`. Waiting for room is not silence
     /// (docs/spec/collect.md#req-walk, rule 6): the silence clock of the caller starts when the request goes out.
-    pub async fn request(&self, relay: &RelayUrl) -> RequestSlot {
-        self.wait(|| self.try_request(relay).map_err(Some)).await
+    /// `Err`: the pause of the host, when it runs at the call or begins during the wait: the request cannot go out
+    /// (docs/spec/collect.md#backoff, rule 3).
+    pub async fn request(&self, relay: &RelayUrl) -> Result<RequestSlot, Pause> {
+        self.wait(|| match self.take_request(relay) {
+            Ok(slot) => Ok(Ok(slot)),
+            Err(NoRequest::Paused(pause, _)) => Ok(Err(pause)),
+            Err(NoRequest::Full(wait)) => Err(Some(wait)),
+        })
+        .await
+    }
+
+    fn take_request(&self, relay: &RelayUrl) -> Result<RequestSlot, NoRequest> {
+        let now = self.inner.clock.now();
+        let unix_ms = self.inner.clock.unix_ms();
+        let mut state = self.inner.state();
+        let host = state.host(relay, unix_ms, &self.inner.metrics);
+        if let (Some(wait), Some(pause)) = (host.paused_for(unix_ms), host.pause) {
+            return Err(NoRequest::Paused(pause, wait));
+        }
+        let cap = usize::try_from(host.ceiling.at(now)).unwrap_or(usize::MAX);
+        host.requests
+            .room(now, MINUTE, cap)
+            .map_err(NoRequest::Full)?;
+        host.requests.take(now);
+        self.inner.metrics.requests.inc();
+        Ok(RequestSlot { _given: () })
     }
 
     /// The request rate of the host of `relay` now, per minute.
@@ -431,30 +517,79 @@ impl Table {
     /// `relay` refused a request or a connection: the request rate of its host halves, down to `REQUESTS_FLOOR`.
     pub fn on_refused(&self, relay: &RelayUrl) {
         let now = self.inner.clock.now();
+        let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
-        let host = state.hosts.entry(relay.host().to_owned()).or_default();
-        host.ceiling = Ceiling {
-            rate: (host.ceiling.at(now) / 2).max(REQUESTS_FLOOR),
-            since: now,
+        state.host(relay, unix_ms, &self.inner.metrics).halve(now);
+    }
+
+    /// `relay` answered `refusal` now, with its own wait `own_s` (docs/spec/collect.md#backoff): the pause of its
+    /// host starts, or doubles in a run of refusals (`Pause::next`, `spread` as there), and the request rate of the
+    /// host halves (`on_refused`). A refusal that comes while the pause of its host runs answers a request sent
+    /// before the pause: it lengthens the pause to its own value at most, and neither doubles the pause nor halves
+    /// the rate again, so the sessions of a host refused in one instant make one refusal. Every refusal counts in
+    /// `bb_net_refused_total`. Returns the pause in force.
+    pub fn refused(
+        &self,
+        relay: &RelayUrl,
+        refusal: Refusal,
+        own_s: Option<u32>,
+        spread: i32,
+    ) -> Pause {
+        let now = self.inner.clock.now();
+        let unix_ms = self.inner.clock.unix_ms();
+        let metrics = &self.inner.metrics;
+        metrics
+            .refused
+            .get_or_create(&AnswerLabel::of(refusal))
+            .inc();
+        let mut state = self.inner.state();
+        let host = state.host(relay, unix_ms, metrics);
+        let pause = match (host.paused_for(unix_ms), host.pause) {
+            (Some(_), Some(running)) => {
+                let own_ms = i64::from(refusal.obeyed_s(own_s)) * 1000;
+                Pause {
+                    until_ms: running.until_ms.max(unix_ms.saturating_add(own_ms)),
+                    wait_s: running.wait_s,
+                }
+            }
+            _ => {
+                let prev = host.pause.map_or(0, |p| p.wait_s);
+                host.halve(now);
+                Pause::next(refusal, own_s, prev, unix_ms, spread)
+            }
         };
+        state.set_pause(relay, pause, unix_ms, metrics);
+        pause
+    }
+
+    /// A successful request to `relay` (docs/spec/collect.md#backoff): the next refusal of its host starts a new run
+    /// at the first wait. A pause that runs stays.
+    pub fn on_success(&self, relay: &RelayUrl) {
+        let unix_ms = self.inner.clock.unix_ms();
+        let mut state = self.inner.state();
+        if let Some(p) = state
+            .host(relay, unix_ms, &self.inner.metrics)
+            .pause
+            .as_mut()
+        {
+            p.wait_s = 0;
+        }
     }
 
     /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,
     /// whatever budget is left.
     pub fn pause(&self, relay: &RelayUrl, pause: Pause) {
+        let unix_ms = self.inner.clock.unix_ms();
         self.inner
             .state()
-            .hosts
-            .entry(relay.host().to_owned())
-            .or_default()
-            .pause = Some(pause);
+            .set_pause(relay, pause, unix_ms, &self.inner.metrics);
     }
 
     /// The refusal pause of the host of `relay`, while it runs.
     pub fn paused(&self, relay: &RelayUrl) -> Option<Pause> {
         let unix_ms = self.inner.clock.unix_ms();
-        let state = self.inner.state();
-        let host = state.hosts.get(relay.host())?;
+        let mut state = self.inner.state();
+        let host = state.host(relay, unix_ms, &self.inner.metrics);
         host.paused_for(unix_ms).and(host.pause)
     }
 
@@ -525,4 +660,82 @@ impl Drop for LiveWaiting<'_> {
 /// `config/cdn-ranges.txt` comes with v0.3 (docs/spec/collect.md#limits); until then every address is capped.
 fn is_cdn(_ip: IpAddr) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    // clippy.toml allows unwrap in #[test] functions only; the clock below is test code too.
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A clock that moves only when the test moves it.
+    #[derive(Default)]
+    struct Hand(Mutex<Duration>);
+
+    impl Clock for Hand {
+        fn now(&self) -> Duration {
+            *self.0.lock().unwrap()
+        }
+
+        fn unix_ms(&self) -> i64 {
+            1_796_083_200_000 + i64::try_from(self.now().as_millis()).unwrap()
+        }
+
+        fn sleep(&self, _wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl Hand {
+        fn advance(&self, by: Duration) {
+            *self.0.lock().unwrap() += by;
+        }
+    }
+
+    /// A flood of refusals within one pause holds one pause end: memory grows with the ends the pause had, not
+    /// with the refusals a relay sends (the review of #1296 measured 78 B for each 19-byte `NOTICE` before). A
+    /// refusal that lengthens the pause adds its end once; the ends go at the pause end, with the gauge. Source of
+    /// truth: the count of refusals sent, by hand.
+    #[test]
+    fn refusal_flood_holds_one_end() {
+        let clock = Arc::new(Hand::default());
+        let metrics = NetMetrics::default();
+        let table = Table::new(clock.clone(), &metrics);
+        let ends = || table.inner.state().ends.len();
+        let (r, other) = (
+            bigbrotr_core::url::canonical("wss://a.example.com/1").unwrap(),
+            bigbrotr_core::url::canonical("wss://a.example.com/2").unwrap(),
+        );
+        let first = table.refused(&r, Refusal::Http(429), None, 0);
+        for n in 0..100_000 {
+            let refusal = [Refusal::Notice, Refusal::ClosedRateLimited][n % 2];
+            // Values made to look like another class: an own value shorter than the rest of the pause.
+            let own = (n % 3 == 0).then_some(30);
+            assert_eq!(table.refused(&other, refusal, own, 0), first);
+        }
+        assert_eq!(ends(), 1);
+        assert_eq!(metrics.hosts_paused.get(), 1);
+        // A longer own value moves the end once; the same value in the same instant moves nothing.
+        let longer = table.refused(&r, Refusal::Http(503), Some(120), 0);
+        for _ in 0..1_000 {
+            assert_eq!(table.refused(&r, Refusal::Http(503), Some(120), 0), longer);
+        }
+        assert_eq!(ends(), 2);
+        // The first end leaves at its time; the host counts until the second.
+        clock.advance(Duration::from_secs(60));
+        assert!(table.paused(&r).is_some());
+        assert_eq!((ends(), metrics.hosts_paused.get()), (1, 1));
+        clock.advance(Duration::from_secs(60));
+        assert!(table.paused(&r).is_none());
+        assert_eq!((ends(), metrics.hosts_paused.get()), (0, 0));
+        // At the end the next refusal starts a doubled pause with one end; the same pause set again, by hand, adds
+        // none; a pause that is over, set again, counts no host and holds no end.
+        let doubled = table.refused(&r, Refusal::Notice, None, 0);
+        table.pause(&other, doubled);
+        assert_eq!((ends(), metrics.hosts_paused.get()), (1, 1));
+        clock.advance(Duration::from_secs(240));
+        table.pause(&r, doubled);
+        assert_eq!((ends(), metrics.hosts_paused.get()), (0, 0));
+    }
 }

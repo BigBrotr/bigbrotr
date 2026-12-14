@@ -1,11 +1,12 @@
 //! The collect role (docs/spec/collect.md#role): the start path, one actor per listed relay, the admission stage, the
 //! chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
 //!
-//! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). The dedupe map, the
-//! scheduler, the governor and the metrics come with v0.2.
+//! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map and
+//! the admission metrics in the stage; the scheduler and the governor come with their issues.
 
 mod admit;
 mod health;
+mod metrics;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,10 +23,12 @@ use bigbrotr_net::actor::{self, Handle, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::writer::Writer;
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
+use prometheus_client::registry::Registry;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -148,11 +151,13 @@ pub(crate) fn role(path: &Path, out: &Out) -> u8 {
     }
 }
 
-/// What the start path leaves for the run: the store that holds the lock, the writer, and the relays with their ids.
+/// What the start path leaves for the run: the store that holds the lock, the writer, the relays with their ids, and
+/// the start of the live gap that every relay asks first.
 struct Started {
     store: Store,
     writer: Writer,
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
+    gap_from_ms: Option<i64>,
 }
 
 async fn run(
@@ -178,6 +183,7 @@ async fn run(
         store,
         writer,
         relays,
+        gap_from_ms,
     } = started;
     let store = Arc::new(store);
     let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
@@ -195,19 +201,41 @@ async fn run(
 
     let (reports, reports_rx) = mpsc::channel(QUEUE);
     let (items, items_rx) = mpsc::channel(QUEUE);
-    // Nothing in the role waits on an acknowledgement at v0.1: readiness reads the `batch` row that each one leaves.
-    let (acks, _) = watch::channel(None);
+    // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
+    let (acks, acks_rx) = watch::channel(None);
     let chain = tokio::spawn(chain::run(items_rx, writer, acks));
+    // `/metrics` serves this registry from its issue on (docs/spec/code.md#metrics).
+    let mut registry = Registry::default();
+    let admission = admit::Admission {
+        read: admit::read_of(Arc::clone(&store)),
+        metrics: metrics::register(&mut registry),
+        queue_max: fallback::BATCH,
+    };
     let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
     tracing::info!(relays = relays.len(), "collect starts");
-    // The first live subscription asks no gap: the recovery from W − 120 s after a restart needs W from the store
-    // (docs/spec/collect.md#live, "Recovery after a gap").
     let actors: Vec<Handle> = relays
         .into_iter()
-        .map(|(id, url)| actor::spawn(id, url, None, shared.clone(), pool.clone(), reports.clone()))
+        .map(|(id, url)| {
+            actor::spawn(
+                id,
+                url,
+                gap_from_ms,
+                shared.clone(),
+                pool.clone(),
+                reports.clone(),
+            )
+        })
         .collect();
     let (stopping, stopping_rx) = oneshot::channel();
-    let stage = tokio::spawn(admit::stage(reports_rx, reports, tls, items, stopping_rx));
+    let stage = tokio::spawn(admit::stage(
+        reports_rx,
+        reports,
+        tls,
+        items,
+        acks_rx,
+        admission,
+        stopping_rx,
+    ));
 
     let how = signals.next().await;
     // The clean stop (docs/spec/collect.md#start-stop-crash): stop reading, close every session, write the last epoch.
@@ -228,7 +256,7 @@ async fn run(
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash, as v0.1 has them: the configuration is checked
 /// before (step 1); step 2 checks the versions of both engines and takes no schema lock; step 3 closes the open
 /// sessions (no history cursor and no `marked_day` exist before v0.2); no dedupe map (step 4); the actors dial at
-/// 4 opens per second per address in `net::addr` (step 5).
+/// 4 opens per second per address in `net::addr` (step 5); step 6 reads W, from which each actor asks its gap.
 async fn start(ch: &str, pg: &str, urls: Vec<RelayUrl>) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
     store.collect_lock().await?;
@@ -242,6 +270,10 @@ async fn start(ch: &str, pg: &str, urls: Vec<RelayUrl>) -> Result<Started, Error
             "start repair: open sessions closed as interrupted at W"
         );
     }
+    // After the repair, which closes the open sessions at this W. No `batch` row of collect, or a W of 0, is a first
+    // start: an epoch sealed before the admission stage sent a W has `w` 0 (`chain::run`), so no live row was ever
+    // confirmed, and a gap from 0 would ask every relay for its whole history.
+    let gap_from_ms = store.w_ms().await?.filter(|&w| w > 0);
     let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
@@ -251,6 +283,7 @@ async fn start(ch: &str, pg: &str, urls: Vec<RelayUrl>) -> Result<Started, Error
         store,
         writer,
         relays,
+        gap_from_ms,
     })
 }
 

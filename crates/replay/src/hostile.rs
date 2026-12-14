@@ -1,6 +1,7 @@
 //! The hostile relay modes (docs/spec/code.md#replay): what each one holds, sends and shows to a connection,
 //! built from `core` types and test keys. `lib.rs` applies them to the relay that plays the mode.
 
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -39,6 +40,14 @@ pub enum Hostile {
     },
     /// Sends each event of a `REQ` answer twice: valid, then with another, invalid signature.
     ForgedCopy,
+    /// Answers each `REQ` first with one validly signed event of `kind` and `created_at` whose canonical size is
+    /// one byte over the start value of `max_event_size` (512 KiB), twice: compact, as `Event::to_json` writes it,
+    /// then with `\uXXXX` escapes in `content`, so the two messages differ in length and both fit the message limit
+    /// (`max_event_size` + 1 KiB, docs/spec/collect.md#verification, step 5).
+    OversizedTwoForms {
+        kind: Kind,
+        created_at: u64,
+    },
     /// Writes its frames at `bytes_per_s` bytes a second of the tokio clock.
     Slow {
         bytes_per_s: usize,
@@ -583,6 +592,56 @@ pub(crate) fn huge(bytes: usize, sub: &str) -> Event {
         Vec::new(),
         "x".repeat(pad),
     )
+}
+
+/// The start of the content of `OversizedTwoForms`: the characters with a short JSON escape that NIP-01 names,
+/// one that needs no escape, one of two UTF-8 bytes and one above U+FFFF, which UTF-16 writes as a surrogate pair.
+const TWO_FORMS_HEAD: &str = "\"\\\n\t\u{8}\u{c}\r/ \u{e9}\u{1f600}";
+
+/// The event of `OversizedTwoForms`: `TWO_FORMS_HEAD`, then `x` up to a canonical size of `MAX_EVENT_SIZE + 1`.
+pub(crate) fn oversized(kind: Kind, created_at: u64) -> Event {
+    let keys = fixtures::keys();
+    let content = TWO_FORMS_HEAD.to_owned();
+    let base = fixtures::signed(&keys[0], created_at, kind, Vec::new(), content.clone());
+    let pad = (MAX_EVENT_SIZE + 1).saturating_sub(base.canonical_size());
+    fixtures::signed(
+        &keys[0],
+        created_at,
+        kind,
+        Vec::new(),
+        content + &"x".repeat(pad),
+    )
+}
+
+/// The `EVENT` message of `e` for `sub` with each character of `content` that is not an ASCII letter or digit
+/// written as `\uXXXX` in upper-case hex, a character above U+FFFF as its surrogate pair; the rest is the compact
+/// form.
+pub(crate) fn escaped_msg(sub: &str, e: &Event) -> Vec<u8> {
+    let mut content = String::with_capacity(e.content.len() + 64);
+    for c in e.content.chars() {
+        if c.is_ascii_alphanumeric() {
+            content.push(c);
+            continue;
+        }
+        for unit in c.encode_utf16(&mut [0u16; 2]) {
+            let _ = write!(content, "\\u{unit:04X}");
+        }
+    }
+    let tags = serde_json::to_string(&e.tags).unwrap_or_default();
+    let event = format!(
+        "{{\"id\":\"{}\",\"pubkey\":\"{}\",\"created_at\":{},\"kind\":{},\"tags\":{tags},\"content\":\"{content}\",\"sig\":\"{}\"}}",
+        wire::hex(&e.id.0),
+        wire::hex(&e.pubkey.0),
+        e.created_at,
+        e.kind.0,
+        wire::hex(&e.sig),
+    );
+    let mut out = b"[\"EVENT\",".to_vec();
+    out.extend_from_slice(&serde_json::to_vec(sub).unwrap_or_default());
+    out.push(b',');
+    out.extend_from_slice(event.as_bytes());
+    out.push(b']');
+    out
 }
 
 /// The copy of `ForgedCopy`: the same event with the first signature byte changed.

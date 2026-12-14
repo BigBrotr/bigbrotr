@@ -1,8 +1,30 @@
 //! The metrics of `net` (docs/spec/code.md#metrics, docs/spec/flow.md#metrics): one `register` into the registry of
 //! the process, with the prefix `bb_net`. No metric has a relay label.
 
+use bigbrotr_core::refusal::Refusal;
+use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
+use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
+
+/// The label of `bb_net_refused_total`: the refused answer, by the names of the refusal measure
+/// (docs/spec/collect.md#limits): `429`, `403`, `503`, `rate-limited`, `notice`.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct AnswerLabel {
+    pub answer: String,
+}
+
+impl AnswerLabel {
+    pub fn of(refusal: Refusal) -> Self {
+        let answer = match refusal {
+            Refusal::Http(status) => status.to_string(),
+            Refusal::ClosedRateLimited => "rate-limited".to_owned(),
+            Refusal::Notice => "notice".to_owned(),
+        };
+        Self { answer }
+    }
+}
 
 /// The counters of the politeness row of docs/spec/flow.md#metrics. A clone counts into the same series.
 #[derive(Clone, Debug, Default)]
@@ -11,6 +33,10 @@ pub struct NetMetrics {
     pub requests: Counter,
     /// `bb_net_connections_opened_total`: every new connection that the host budget let through.
     pub connections_opened: Counter,
+    /// `bb_net_refused_total{answer}`: every refused answer.
+    pub refused: Family<AnswerLabel, Counter>,
+    /// `bb_net_hosts_paused`: the hosts whose refusal pause runs.
+    pub hosts_paused: Gauge,
 }
 
 pub fn register(registry: &mut Registry) -> NetMetrics {
@@ -26,6 +52,16 @@ pub fn register(registry: &mut Registry) -> NetMetrics {
         "connections_opened",
         "New connections to relays that the host budget let through",
         metrics.connections_opened.clone(),
+    );
+    r.register(
+        "refused",
+        "Answers of the refused class, by answer: 429, 403, 503, rate-limited, notice",
+        metrics.refused.clone(),
+    );
+    r.register(
+        "hosts_paused",
+        "Hosts whose refusal pause runs now",
+        metrics.hosts_paused.clone(),
     );
     metrics
 }

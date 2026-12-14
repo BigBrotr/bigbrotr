@@ -208,6 +208,9 @@ mod live {
             (refused.session, refused.status),
             (live.session, Status::Refused)
         );
+        let Report::Refused { .. } = run.held().await else {
+            panic!("want the refusal");
+        };
         let t3 = unix_s(refused.ended_ms);
         assert!(
             t3 > until,

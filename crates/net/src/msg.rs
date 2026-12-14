@@ -18,8 +18,14 @@ pub enum RelayMsg<'a> {
     Event { sub: String, event: &'a [u8] },
     /// `["EOSE", sub]`.
     Eose { sub: String },
-    /// `["CLOSED", sub, message]`. The message is relay text: read for its prefix, never logged.
-    Closed { sub: String, message: String },
+    /// `["CLOSED", sub, message]` or `["CLOSED", sub, message, params]`. The message is relay text: read for its
+    /// prefix, never logged. `params` is the fourth element of NIP-01 when it is a string (the milliseconds of
+    /// `rate-limited:`); a fourth element of another type is read past and gives `None`.
+    Closed {
+        sub: String,
+        message: String,
+        params: Option<String>,
+    },
     /// `["NOTICE", message]`. Relay text: never logged.
     Notice { message: String },
     /// A frame of another type (`OK`, `AUTH`, `COUNT`, `NEG-*`, an unknown one): the actor counts it and drops
@@ -48,9 +54,22 @@ impl<'a> RelayMsg<'a> {
                 r.token(b',')?;
                 let sub = r.string()?;
                 r.token(b',')?;
+                let message = r.string()?;
+                let params = if r.next_is(b',') {
+                    r.token(b',')?;
+                    if r.next_is(b'"') {
+                        Some(r.string()?)
+                    } else {
+                        r.value()?;
+                        None
+                    }
+                } else {
+                    None
+                };
                 RelayMsg::Closed {
                     sub,
-                    message: r.string()?,
+                    message,
+                    params,
                 }
             }
             "NOTICE" => {
@@ -67,6 +86,18 @@ impl<'a> RelayMsg<'a> {
         } else {
             Err(Malformed)
         }
+    }
+
+    /// The subscription of an `EVENT` message whose first bytes are `head`; `None` for any other message, or when
+    /// `head` ends before the subscription id does.
+    pub fn event_sub(head: &[u8]) -> Option<String> {
+        let mut r = Reader { raw: head, at: 0 };
+        r.token(b'[').ok()?;
+        if r.string().ok()? != "EVENT" {
+            return None;
+        }
+        r.token(b',').ok()?;
+        r.string().ok()
     }
 }
 

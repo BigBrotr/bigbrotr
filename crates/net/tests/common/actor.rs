@@ -106,6 +106,8 @@ pub(crate) struct Run {
     pub(crate) reports: mpsc::Receiver<Report>,
     pub(crate) lookups: mpsc::UnboundedReceiver<Instant>,
     pub(crate) clock: Arc<Paused>,
+    /// The counters of the actor's table: the connections and the requests the host budget let through.
+    pub(crate) metrics: NetMetrics,
     /// The address that the name of the relay has: `None` makes each next dial fail at its lookup.
     pub(crate) address: Arc<Mutex<Option<IpAddr>>>,
 }
@@ -150,13 +152,41 @@ pub(crate) fn spawn_limits(
     gap_from_ms: Option<i64>,
     limits: Limits,
 ) -> Run {
+    spawn_url(
+        at,
+        gap_from_ms,
+        limits,
+        "ws://replay.test",
+        Guard::default(),
+    )
+}
+
+/// The actor of a `wss` relay behind the TLS front at `front` (`common::tls`), with `limits`: its URL names
+/// `relay.test`, the name of the front's certificate, and its guard trusts the test CA.
+pub(crate) fn spawn_wss(front: SocketAddr, limits: Limits) -> Run {
+    let guard = Guard::default().with_roots(crate::common::tls::roots());
+    spawn_url(Some(front), None, limits, "wss://relay.test", guard)
+}
+
+/// The actor of `origin` (scheme and host), on the port of `at`.
+fn spawn_url(
+    at: Option<SocketAddr>,
+    gap_from_ms: Option<i64>,
+    limits: Limits,
+    origin: &str,
+    guard: Guard,
+) -> Run {
+    // Before the actor exists: a thread that is at a callsite of the actor while another thread installs the
+    // subscriber can keep that callsite off for the whole process (`common::log`).
+    crate::common::log::install();
     let clock = Arc::new(Paused::new());
     let (tx, lookups) = mpsc::unbounded_channel();
     let (port, ip) = at.map_or((7777, None), |at| (at.port(), Some(at.ip())));
     let address = Arc::new(Mutex::new(ip));
-    let table = Table::new(clock.clone(), &NetMetrics::default());
+    let metrics = NetMetrics::default();
+    let table = Table::new(clock.clone(), &metrics);
     let shared = Shared {
-        guard: Guard::default(),
+        guard,
         resolver: Arc::new(Answer {
             ip: address.clone(),
             lookups: tx,
@@ -166,7 +196,7 @@ pub(crate) fn spawn_limits(
         ids: Arc::new(Counter::default()),
         limits,
     };
-    let url = canonical(&format!("ws://replay.test:{port}")).unwrap();
+    let url = canonical(&format!("{origin}:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
     let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
     pool.credit().set(POOL_BYTES);
@@ -186,6 +216,7 @@ pub(crate) fn spawn_limits(
         reports,
         lookups,
         clock,
+        metrics,
         address,
     }
 }
@@ -252,4 +283,40 @@ impl Run {
 /// Unix seconds of Unix milliseconds, rounded down: the times of a NIP-01 filter.
 pub(crate) fn unix_s(ms: i64) -> u64 {
     u64::try_from(ms.div_euclid(1000)).unwrap()
+}
+
+impl Run {
+    /// A second actor beside this one, as in one collect process: the relay `relay` at `at`, under the same host
+    /// name (`replay.test`), on the same per-address table and clock; its own resolver, session ids, pool and reports.
+    pub(crate) fn beside(&self, at: SocketAddr, relay: bigbrotr_core::RelayId) -> Run {
+        let (tx, lookups) = mpsc::unbounded_channel();
+        let address = Arc::new(Mutex::new(Some(at.ip())));
+        let shared = Shared {
+            guard: Guard::default(),
+            resolver: Arc::new(Answer {
+                ip: address.clone(),
+                lookups: tx,
+            }),
+            table: self.table.clone(),
+            clock: self.clock.clone(),
+            ids: Arc::new(Counter::default()),
+            limits: limits(),
+        };
+        let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
+        let (sink, reports) = mpsc::channel(64);
+        let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+        pool.credit().set(POOL_BYTES);
+        let actor = actor::spawn(relay, url.clone(), None, shared, pool.clone(), sink);
+        Run {
+            actor,
+            url,
+            table: self.table.clone(),
+            pool,
+            reports,
+            lookups,
+            clock: self.clock.clone(),
+            metrics: self.metrics.clone(),
+            address,
+        }
+    }
 }

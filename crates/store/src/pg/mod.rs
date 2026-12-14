@@ -7,8 +7,9 @@ pub mod rows;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{RelayId, SessionId};
 
-use crate::writer::{Ack, Epoch, Stream};
+use crate::writer::{Ack, Epoch, Pinned, Stream};
 use crate::{Error, Store, pg_error};
+use rows::wanted;
 
 /// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
 const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
@@ -129,29 +130,33 @@ impl SessionIds {
     }
 }
 
-/// The transaction of an epoch: its `batch` row with W, then the cursors that moved. `sent` is the epoch and the
-/// transaction id of the last transaction sent before this one. When that transaction is of this epoch and
-/// committed, its answer was lost (or the epoch is sent again after its ack): nothing is written again. Any other
-/// `batch` row of this epoch number, of another writer, makes the INSERT fail: it never confirms this epoch.
+/// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, then
+/// the `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5). `sent` is the epoch and the transaction
+/// id of the last transaction sent before this one. When that transaction is of this epoch and committed, its answer
+/// was lost (or the epoch is sent again after its ack): nothing is written again. Any other `batch` row of this epoch
+/// number, of another writer, makes the INSERT fail: it never confirms this epoch.
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
     ack: &Ack,
     epoch: &Epoch,
     sent: &mut Option<(u64, String)>,
-) -> Result<(), tokio_postgres::Error> {
+) -> Result<(), Error> {
+    let at = "epoch transaction";
     if let Some((number, xid)) = sent.as_ref()
         && *number == ack.epoch
     {
         let status: Option<String> = pg
             .query_one("SELECT pg_xact_status($1::text::xid8)", &[xid])
-            .await?
+            .await
+            .map_err(pg_error(at))?
             .get(0);
         if status.as_deref() == Some("committed") {
             return Ok(());
         }
     }
     pg.batch_execute("BEGIN; SET LOCAL statement_timeout = 5000")
-        .await?;
+        .await
+        .map_err(pg_error(at))?;
     let number = i64::try_from(ack.epoch).unwrap_or(i64::MAX);
     let ins = i32::from(epoch.ins());
     let rows = i64::try_from(ack.rows).unwrap_or(i64::MAX);
@@ -163,20 +168,63 @@ pub(crate) async fn commit_epoch(
              RETURNING pg_current_xact_id()::text",
             &[&number, &ack.w_ms, &ins, &rows, &chain_ms],
         )
-        .await?
+        .await
+        .map_err(pg_error(at))?
         .get(0);
     // Kept before COMMIT is sent: an answer lost after it must still find this transaction.
     *sent = Some((ack.epoch, xid));
-    for (relay, stream, pos) in epoch.cursors() {
-        let relay = i32::try_from(relay.0).unwrap_or(i32::MAX);
-        pg.execute(
-            "INSERT INTO cursor (relay, stream, pos) VALUES ($1, $2, $3) \
-             ON CONFLICT (relay, stream) DO UPDATE SET pos = EXCLUDED.pos",
-            &[&relay, &stream.as_str(), &pos],
-        )
-        .await?;
+    // One statement per column: a move writes only what it changes, and a cursor with no row gets one.
+    let (mut pos, mut pinned, mut wanted) = (Moves::default(), Moves::default(), Vec::new());
+    for (relay, stream, m) in epoch.cursors() {
+        let key = relay_key(relay)?;
+        if let Some(p) = m.pos {
+            pos.push(key, stream, Some(p));
+        }
+        match m.pinned {
+            Pinned::Keep => {}
+            Pinned::Set(t) => pinned.push(key, stream, Some(t)),
+            Pinned::Clear => pinned.push(key, stream, None),
+        }
+        wanted.extend(m.wanted.iter().map(|id| wanted::Key {
+            id: id.0,
+            relay: key,
+        }));
     }
-    pg.batch_execute("COMMIT").await
+    for (column, moves) in [("pos", pos), ("pinned", pinned)] {
+        if moves.relay.is_empty() {
+            continue;
+        }
+        pg.execute(
+            &format!(
+                "INSERT INTO cursor (relay, stream, {column}) \
+                 SELECT * FROM unnest($1::integer[], $2::text[], $3::bigint[]) \
+                 ON CONFLICT (relay, stream) DO UPDATE SET {column} = EXCLUDED.{column}"
+            ),
+            &[&moves.relay, &moves.stream, &moves.value],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    }
+    if !wanted.is_empty() {
+        wanted::delete_in(pg, &wanted).await?;
+    }
+    pg.batch_execute("COMMIT").await.map_err(pg_error(at))
+}
+
+/// The cursor changes of one column, as the arrays of one `unnest`.
+#[derive(Default)]
+struct Moves {
+    relay: Vec<i32>,
+    stream: Vec<&'static str>,
+    value: Vec<Option<i64>>,
+}
+
+impl Moves {
+    fn push(&mut self, relay: i32, stream: Stream, value: Option<i64>) {
+        self.relay.push(relay);
+        self.stream.push(stream.as_str());
+        self.value.push(value);
+    }
 }
 
 fn relay_key(relay: RelayId) -> Result<i32, Error> {

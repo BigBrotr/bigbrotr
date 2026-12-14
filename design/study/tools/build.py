@@ -739,6 +739,9 @@ def main(check_only):
     size = len(files[SYSTEM / "bigbrotr.css"].encode())
     print(f"study: product stylesheet {size:,} bytes; {len(pages)} pages checked")
     print("study: " + note.split("\n")[0])
+    for line in note.split("\n"):
+        if line.startswith("quarantine #"):     # a quarantined error passes, but it is shown
+            print(line)
     skips = sum(len(re.findall(r"data-check-skip=", p.read_text())) for p in pages)
     print(f"study: {skips} elements leave a rendered check (data-check-skip)")
     if failures:

@@ -102,7 +102,9 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
         epoch.push_cursor(CursorMove {
             relay: r,
             stream: Stream::History,
-            pos: i64::try_from(t_from).unwrap(),
+            pos: Some(i64::try_from(t_from).unwrap()),
+            pinned: bigbrotr_store::writer::Pinned::Keep,
+            wanted: Vec::new(),
         });
     }
     testkit::seal(&mut epoch, SEAL_MS, W_MS);

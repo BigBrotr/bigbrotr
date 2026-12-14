@@ -1203,7 +1203,7 @@ mod dial {
         let mut socket = got.unwrap().socket;
         assert_eq!(socket.peer, front.addr);
         assert!(
-            matches!(socket.ws.get_ref(), MaybeTlsStream::Rustls(_)),
+            matches!(socket.ws.get_ref().get_ref(), MaybeTlsStream::Rustls(_)),
             "not a TLS socket"
         );
         socket

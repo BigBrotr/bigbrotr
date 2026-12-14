@@ -1,0 +1,56 @@
+# The staging stack (docs/spec/deploy.md#staging): deploy/staging/install puts this file next to the compose.yaml of
+# the build, where Compose reads it on every command. Project bigbrotr-staging (the .env of the install folder), so its
+# containers and named volumes are its own, beside the development stack. Ports bind to 127.0.0.1 only; every service
+# runs on the cores of staging, 24-27. The memory limits are the shares of memory = "8GB" in bytes
+# (bigbrotr config check --json bigbrotr.toml: memory.*_bytes; deploy::staging_limits_are_its_shares). The values of
+# .env: BIGBROTR_STAGING_SHA, the build, and BIGBROTR_STAGING_ADMIN_SHA256, the hash of secrets/ch_admin.
+name: bigbrotr-staging
+
+x-staging-image: &staging-image
+  image: bigbrotr-staging/bigbrotr:${BIGBROTR_STAGING_SHA:?run deploy/staging/install}
+  cpuset: "24-27"
+
+services:
+  clickhouse:
+    ports: !override ["127.0.0.1:28123:8123"]
+    configs:
+      - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
+      - {source: clickhouse-admin, target: /etc/clickhouse-server/users.d/admin.xml}
+    cpuset: "24-27"
+    mem_limit: 3628560138
+
+  postgres:
+    ports: !override ["127.0.0.1:25432:5432"]
+    # The PostgreSQL share is 0.15 GB: the default shared_buffers of 128 MB would leave no room for the backends.
+    command: !override ["postgres", "-c", "shared_buffers=32MB"]
+    cpuset: "24-27"
+    mem_limit: 175575490
+
+  migrate:
+    <<: *staging-image
+    # migrate exits before collect starts; it takes the collect share. With it the limits sum to 7.08 GB, under
+    # STAGING_KB of tools/longrun.
+    mem_limit: 1638704578
+
+  collect:
+    <<: *staging-image
+    volumes:
+      - ./bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro
+    mem_limit: 1638704578
+
+# The user admin of the acceptance scripts and the oracle (tests/acceptance/lib.sh, oracle.py): they read the record
+# with the password of secrets/ch_admin, as an operator does. From the container only.
+configs:
+  clickhouse-admin:
+    content: |
+      <clickhouse>
+        <users>
+          <admin>
+            <password_sha256_hex>${BIGBROTR_STAGING_ADMIN_SHA256:?run deploy/staging/install}</password_sha256_hex>
+            <networks><ip>::1</ip><ip>127.0.0.1</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>1</access_management>
+          </admin>
+        </users>
+      </clickhouse>

@@ -518,7 +518,7 @@ async fn measure(
                 moved.dedup();
                 for r in moved {
                     let pos = i64::try_from(history_min[&r]).unwrap_or(i64::MAX);
-                    open.push_cursor(CursorMove { relay: RelayId(r), stream: Stream::History, pos });
+                    open.push_cursor(CursorMove { relay: RelayId(r), stream: Stream::History, pos: Some(pos), pinned: bigbrotr_store::writer::Pinned::Keep, wanted: Vec::new() });
                 }
                 if j % TICKS_PER_S == 0 && j > 0 {
                     for k in 0..SESSIONS_ENDED_PER_S {
@@ -999,7 +999,8 @@ fn gen_tick(plan: &Plan, j: u64) -> GenTick {
             let Ok(a) = admit(&r, &plan.policy, MAX_EVENT_SIZE, |_| Some(sig8)) else {
                 panic!("tick {j}: a copy of a generated event is not admitted");
             };
-            (a, Seen::Known { sig8 })
+            // What `Map::enter` gives a copy after its first copy entered: the fingerprint of that copy.
+            (a, Seen::Known { sig8: Some(sig8) })
         };
         for k in 1..first_n {
             tick.now.push(copy(k, recv_ms));
@@ -1178,6 +1179,8 @@ fn utc_stamp(ms: i64) -> String {
 mod tests {
     use std::collections::HashSet;
 
+    use bigbrotr_store::dedupe::Map;
+
     use super::*;
 
     // Property: the month bounds are the first seconds of UTC months, across a year end and a leap February.
@@ -1338,6 +1341,34 @@ mod tests {
             again.now[0].0.event().id,
             gen_tick(&plan, 3).now[0].0.event().id
         );
+    }
+
+    // Property: each copy of a tick carries the answer that the dedupe map of the product gives it, so the writer
+    // gets the epochs that collect would give it: `New` for the first copy, `Known` with the fingerprint of the first
+    // copy for the rest, now and a few ticks later; and a stray (an id the map did not know, found in `events`) gets
+    // the same `Known`. Source of truth: `dedupe::Map` of the store, fed the copies in their order.
+    #[test]
+    fn ticks_carry_the_answers_of_the_dedupe_map() {
+        let relays: Vec<RelayId> = (1..=u32::try_from(RELAYS).unwrap()).map(RelayId).collect();
+        let plan = Plan::new(1_797_253_199_000, relays);
+        let mut map = Map::new();
+        let mut later = Vec::new();
+        for j in 0..3 {
+            let tick = gen_tick(&plan, j);
+            for (a, seen) in &tick.now {
+                assert_eq!(map.enter(a, j), *seen);
+                let mut fresh = Map::new();
+                if *seen != Seen::New {
+                    assert_eq!(fresh.stray(a, a.recv_ms()), *seen);
+                }
+            }
+            later.extend(tick.later);
+        }
+        assert!(!later.is_empty());
+        for (a, seen) in &later {
+            assert!(matches!(seen, Seen::Known { sig8: Some(_) }));
+            assert_eq!(map.enter(a, 3), *seen);
+        }
     }
 
     // Property: the checks that run once per id part count each id once over all parts. Source of truth: the rows

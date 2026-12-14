@@ -14,7 +14,7 @@
   "project": 0,
   "owner": "VincenzoImp",
   "models": {
-    "coordinator": "fable/high",
+    "coordinator": "opus/high",
     "deep": "opus/high",
     "review": "opus/high",
     "workers": "opus/medium",
