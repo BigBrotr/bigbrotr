@@ -234,8 +234,9 @@ fn parse_urls(
 
 /// The hosts of the two engine URLs, for the dial guard, which refuses an engine address on every port
 /// (docs/spec/collect.md#dial-guard): the ClickHouse host, then each TCP host and each `hostaddr` of the PostgreSQL
-/// URL, in order, each once, an IPv6 literal without brackets. A Unix socket folder is no host. No connection and no
-/// lookup: the caller resolves a name. Why here: the store is the one reader of these URLs, and only
+/// URL, in order, each once, an IPv6 literal without brackets. A Unix socket folder is no host. The ClickHouse host is
+/// the one that the client dials: a host that its URL parser could read in another way is refused (`url::checked_host`).
+/// No connection and no lookup: the caller resolves a name. Why here: the store is the one reader of these URLs, and only
 /// `tokio-postgres` knows every form of a libpq URL (docs/spec/code.md#dependency-rules).
 pub fn engine_hosts(clickhouse_url: &str, postgres_url: &str) -> Result<Vec<String>, Error> {
     let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
@@ -490,6 +491,199 @@ mod tests {
             let text = super::Error::Url { engine, reason: r1 }.to_string();
             assert!(!text.contains("s3cret"), "case {engine}");
         }
+    }
+
+    /// The host that a `clickhouse` client dials, or `None` when the client cannot read its URL and makes no request.
+    /// Source of truth: the client itself. Its `Debug` prints the origin of its URL as `url::Url::parse` reads it
+    /// (clickhouse 0.15.3, lib.rs), the parse that each request makes (query.rs); no parser of this crate is used.
+    fn client_host(client: &clickhouse::Client) -> Option<String> {
+        let debug = format!("{client:?}");
+        let origin = debug
+            .split_once("url: \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .expect("the Debug of clickhouse::Client prints its url")
+            .0;
+        if origin == "<invalid url>" {
+            return None;
+        }
+        let authority = origin.strip_prefix("http://").expect("an http origin");
+        let host = match authority.strip_prefix('[') {
+            Some(literal) => literal.split_once(']').expect("an IPv6 literal").0,
+            None => authority
+                .split_once(':')
+                .map_or(authority, |(host, _)| host),
+        };
+        Some(host.to_owned())
+    }
+
+    /// One host: the same address when both are IP literals (`::ffff:7f00:1` is `::ffff:127.0.0.1`), else the same name.
+    fn same_host(a: &str, b: &str) -> bool {
+        match (a.parse::<std::net::IpAddr>(), b.parse::<std::net::IpAddr>()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => a == b,
+        }
+    }
+
+    // Property: the ClickHouse entry of engine_hosts is the host that the client of Store::connect dials, or both
+    // engine_hosts and Store::connect refuse the URL with the same Error::Url. A refused row also says what the client
+    // would dial for the raw text (`None`: no request), which is why the text is refused. Source of truth: the client
+    // (`client_host`). The messages name the host part only, never the user info.
+    #[tokio::test]
+    async fn engine_hosts_names_the_host_the_client_dials() {
+        let pg = "postgresql://u@postgres:5432/db";
+        // (host and port, Ok(host of engine_hosts) or Err(what the client reads from the raw text))
+        let cases: &[(&str, Result<&str, Option<&str>>)] = &[
+            // The five forms of the review of #1260.
+            ("%31%32%37.0.0.1:18123", Err(Some("127.0.0.1"))),
+            ("0x7f.1:18123", Err(Some("127.0.0.1"))),
+            ("2130706433:18123", Err(Some("127.0.0.1"))),
+            ("127.0.0.1?:18123", Err(Some("127.0.0.1"))),
+            ("127.0.0.1\\x:18123", Err(Some("127.0.0.1"))),
+            // More forms that the WHATWG parse reads in another way.
+            ("127.0.0.1#:18123", Err(Some("127.0.0.1"))),
+            ("0127.0.0.1:18123", Err(Some("87.0.0.1"))),
+            ("127.1:18123", Err(Some("127.0.0.1"))),
+            ("0X7F000001:18123", Err(Some("127.0.0.1"))),
+            ("127.0.0.1.:18123", Err(Some("127.0.0.1"))),
+            ("a.0x:18123", Err(None)),
+            ("256.0.0.1:18123", Err(None)),
+            ("12\t7.0.0.1:18123", Err(Some("127.0.0.1"))),
+            ("127.0.0.1\n:18123", Err(Some("127.0.0.1"))),
+            (
+                "127\u{ff0e}0\u{ff0e}0\u{ff0e}1:18123",
+                Err(Some("127.0.0.1")),
+            ),
+            (
+                "127\u{3002}0\u{3002}0\u{3002}1:18123",
+                Err(Some("127.0.0.1")),
+            ),
+            ("\u{ff43}lickhouse:8123", Err(Some("clickhouse"))),
+            ("click\u{ad}house:8123", Err(Some("clickhouse"))),
+            ("clickhouse :8123", Err(None)),
+            ("xn--a:8123", Err(None)),
+            ("[fe80::1%25eth0]:8123", Err(None)),
+            ("[fe80::1%eth0]:8123", Err(None)),
+            ("clickhouse:65536", Err(None)),
+            ("clickhouse:+80", Err(None)),
+            ("clickhouse:", Err(Some("clickhouse"))),
+            // Accepted: the client dials exactly this host.
+            ("127.0.0.1:18123", Ok("127.0.0.1")),
+            ("255.255.255.255:65535", Ok("255.255.255.255")),
+            ("CLICKHOUSE:8123", Ok("clickhouse")),
+            ("ClickHouse.Example.:8123", Ok("clickhouse.example.")),
+            ("ch_1-a.internal:8123", Ok("ch_1-a.internal")),
+            ("1.2.3.a:8123", Ok("1.2.3.a")),
+            ("clickhouse", Ok("clickhouse")),
+            ("[::FFFF:127.0.0.1]:8123", Ok("::ffff:127.0.0.1")),
+            ("[0:0:0:0:0:0:0:1]:8123", Ok("::1")),
+            ("[2001:DB8::7]", Ok("2001:db8::7")),
+        ];
+        // User info that holds `@`, `:`, `?`, `#` and `\`: the host is after the last `@`.
+        let hostile_users = [
+            (
+                "bigbrotr:p@ss@evil.example:1",
+                "127.0.0.1:18123",
+                Ok("127.0.0.1"),
+            ),
+            ("u%40x:p%3A?#\\", "clickhouse:8123", Ok("clickhouse")),
+        ];
+        let rows = cases
+            .iter()
+            .map(|(authority, want)| ("bigbrotr:s3cret", *authority, *want));
+        for (userinfo, authority, want) in rows.chain(hostile_users) {
+            let url = format!("http://{userinfo}@{authority}/db");
+            match (super::engine_hosts(&url, pg), want) {
+                (Ok(hosts), Ok(host)) => {
+                    assert_eq!(
+                        hosts.first().map(String::as_str),
+                        Some(host),
+                        "{authority:?}"
+                    );
+                    let ch = super::url::ClickHouseUrl::parse(&url).unwrap();
+                    let dialed = client_host(&super::clickhouse_client(&ch));
+                    assert!(
+                        dialed.as_deref().is_some_and(|d| same_host(d, host)),
+                        "{authority:?}: the client dials {dialed:?}"
+                    );
+                }
+                (Err(e1), Err(reads)) => {
+                    let Err(e2) = super::Store::connect(&url, pg).await else {
+                        panic!("{authority:?}: connect accepts it");
+                    };
+                    let (
+                        super::Error::Url {
+                            engine: g1,
+                            reason: r1,
+                        },
+                        super::Error::Url {
+                            engine: g2,
+                            reason: r2,
+                        },
+                    ) = (&e1, &e2)
+                    else {
+                        panic!("{authority:?}: want Error::Url from both");
+                    };
+                    assert_eq!((g1, r1), (&super::Engine::ClickHouse, r2), "{authority:?}");
+                    assert_eq!(g2, &super::Engine::ClickHouse);
+                    let raw = clickhouse::Client::default().with_url(format!("http://{authority}"));
+                    assert_eq!(client_host(&raw).as_deref(), reads, "{authority:?}");
+                }
+                (got, _) => panic!(
+                    "{authority:?}: engine_hosts gives {:?}",
+                    got.map_err(|e| e.to_string())
+                ),
+            }
+        }
+    }
+
+    // Property: for any host text built from the pieces of the hostile forms, engine_hosts either names the host that
+    // the client dials, or refuses the URL. Source of truth: the client (`client_host`).
+    #[test]
+    fn engine_hosts_agrees_with_the_client_on_any_host() {
+        use proptest::prelude::*;
+        use proptest::strategy::ValueTree;
+        // Pieces near an accepted host.
+        let near: Vec<&str> =
+            "a Z 0 1 9 f 0x 0X . - _ xn-- 255 256 08 1.2.3.4 :: 1:2 ffff ::ffff:1.2.3.4"
+                .split(' ')
+                .collect();
+        // Pieces of the hostile forms: escapes, the ends of a WHATWG host, white space, Unicode dots and letters.
+        let mut hostile: Vec<&str> = "% %31 %2e %25 ? # \\ / @ : [ ] + x 7 0x7f 4294967295 xn--a"
+            .split(' ')
+            .collect();
+        hostile.extend([
+            "\t", "\n", " ", "\u{0}", "\u{ad}", "\u{ff0e}", "\u{3002}", "\u{ff41}", "\u{e9}",
+        ]);
+        hostile.extend(&near);
+        let host = prop_oneof![
+            proptest::collection::vec(proptest::sample::select(near), 1..6),
+            proptest::collection::vec(proptest::sample::select(hostile), 0..7),
+        ]
+        .prop_map(|v| v.concat());
+        let port = proptest::sample::select(&["", ":18123", ":", ":65536", ":0x50", ":1:2"][..]);
+        let any = (host, any::<bool>(), port).prop_map(|(host, bracket, port)| match bracket {
+            true => format!("[{host}]{port}"),
+            false => format!("{host}{port}"),
+        });
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let mut accepted = 0;
+        for _ in 0..50_000 {
+            let authority = any.new_tree(&mut runner).unwrap().current();
+            let url = format!("http://u:s3cret@{authority}/db");
+            let Ok(hosts) = super::engine_hosts(&url, "postgresql://u@postgres/db") else {
+                continue;
+            };
+            accepted += 1;
+            let ch = super::url::ClickHouseUrl::parse(&url).unwrap();
+            let dialed = client_host(&super::clickhouse_client(&ch));
+            assert!(
+                dialed.as_deref().is_some_and(|d| same_host(d, &hosts[0])),
+                "{authority:?}: engine_hosts {:?}, the client dials {dialed:?}",
+                hosts[0]
+            );
+        }
+        // The pieces build accepted hosts too, so the agreement is tested, not only the refusal.
+        assert!(accepted > 1_000, "{accepted}");
     }
 
     // Property: OpsCmd is flattened into StoreCmd, so the tree is `migrate`, then each command of OpsCmd in its

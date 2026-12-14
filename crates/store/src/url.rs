@@ -1,6 +1,8 @@
 //! The ClickHouse URL of `BIGBROTR_CLICKHOUSE_URL` and `BB_TEST_CLICKHOUSE`: `http://[user[:password]@]host[:port][/database]`.
 //! The `clickhouse` crate takes the user, the password and the database apart from the address, so they are split here.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 /// The parts of a ClickHouse URL. `Debug` is not derived: the password must never reach a log.
 #[derive(Clone)]
 pub(crate) struct ClickHouseUrl {
@@ -29,16 +31,8 @@ impl ClickHouseUrl {
             Some((u, h)) => (Some(u), h),
             None => (None, authority),
         };
-        let name = match host.strip_prefix('[') {
-            Some(literal) => match literal.split_once(']') {
-                Some((ip6, after)) if after.is_empty() || after.starts_with(':') => ip6,
-                _ => return Err("a bad IPv6 literal"),
-            },
-            None => host.split_once(':').map_or(host, |(name, _port)| name),
-        };
-        if name.is_empty() {
-            return Err("no host");
-        }
+        let host_text = host;
+        let host = checked_host(host)?;
         let (user, password) = match userinfo {
             Some(u) => {
                 let (user, password) = u.split_once(':').unwrap_or((u, ""));
@@ -55,13 +49,84 @@ impl ClickHouseUrl {
             return Err("the path is more than a database name");
         }
         Ok(Self {
-            origin: format!("http://{host}"),
-            host: name.to_owned(),
+            origin: format!("http://{host_text}"),
+            host,
             user,
             password,
             database: (!path.is_empty()).then(|| path.to_owned()),
         })
     }
+}
+
+/// The host of `host[:port]` or `[ipv6][:port]`, as the client reads it. The `clickhouse` client reads the origin with
+/// the WHATWG URL parser of the `url` crate, which decodes percent escapes, drops tabs and newlines, maps Unicode dots
+/// and letters, ends the host at `?`, `#` and `\`, and reads a host that ends in a number as an IPv4 address in
+/// decimal, hex or octal parts. The dial guard gets `host` and resolves it as a name (docs/spec/collect.md#dial-guard),
+/// so each host that the WHATWG parse could read in another way is refused: a name is ASCII letters, digits, `-`, `_`
+/// and `.`, with no punycode label; a name that ends in a number is a dotted quad; an IPv6 literal is in brackets,
+/// written back in its short form.
+fn checked_host(authority: &str) -> Result<String, &'static str> {
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(literal) => {
+            let Some((ip6, after)) = literal.split_once(']') else {
+                return Err("a bad IPv6 literal");
+            };
+            let port = match after {
+                "" => None,
+                _ => Some(after.strip_prefix(':').ok_or("a bad IPv6 literal")?),
+            };
+            let ip6 = ip6.parse::<Ipv6Addr>().map_err(|_| "a bad IPv6 literal")?;
+            (ip6.to_string(), port)
+        }
+        None => {
+            let (name, port) = match authority.split_once(':') {
+                Some((name, port)) => (name, Some(port)),
+                None => (authority, None),
+            };
+            (checked_name(name)?, port)
+        }
+    };
+    // The WHATWG parse refuses a port that is not a decimal number up to 65535.
+    if port.is_some_and(|p| !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err()) {
+        return Err("a bad port");
+    }
+    Ok(host)
+}
+
+/// A host name or a dotted quad, in lower case, as the WHATWG parse reads it; else the reason to refuse it.
+fn checked_name(name: &str) -> Result<String, &'static str> {
+    if name.is_empty() {
+        return Err("no host");
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("a host with a character that is not a letter, a digit, -, _ or a dot");
+    }
+    let name = name.to_ascii_lowercase();
+    // The WHATWG "ends in a number" check: the last label, after one trailing dot, is digits or `0x` and hex digits.
+    let last = name
+        .strip_suffix('.')
+        .unwrap_or(&name)
+        .rsplit('.')
+        .next()
+        .unwrap_or("");
+    let number = (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()))
+        || last
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    if number {
+        return match name.parse::<Ipv4Addr>() {
+            Ok(ip4) => Ok(ip4.to_string()),
+            Err(_) => Err("a host that ends in a number but is no dotted quad"),
+        };
+    }
+    if name.split('.').any(|label| label.starts_with("xn--")) {
+        // The WHATWG parse decodes and checks a punycode label and refuses a bad one; this parser does not decode.
+        return Err("a punycode label in the host");
+    }
+    Ok(name)
 }
 
 /// Percent-decoding of the user and the password (RFC 3986, 2.1).
