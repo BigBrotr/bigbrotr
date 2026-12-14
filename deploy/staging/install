@@ -1,0 +1,57 @@
+#!/bin/sh
+# deploy/staging/install [SHA]: put the build of SHA on the staging stack (docs/spec/deploy.md#staging), project
+# bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It copies the files of that
+# commit that the stack needs (compose.yaml, the Dockerfile and its inputs, config/) with git archive into
+# $STAGING/<SHA>/, adds deploy/staging/compose.override.yaml and deploy/staging/bigbrotr.toml of the same commit, a
+# .env and secrets/ch_admin, starts the stack (docker compose up -d --wait) and points $STAGING/current at the folder.
+# The same SHA again changes nothing. A build whose migrations/ differ from the running one drops the volumes first
+# (the data of v0.1 to v0.10 is disposable, docs/ARCHITECTURE.md); the folder of the old build goes after the switch.
+#   STAGING  the staging folder (default /work/staging)
+set -eu
+STAGING=${STAGING:-/work/staging}
+cd "$(dirname "$0")/../.."
+fail() { echo "deploy/staging/install: $*" >&2; exit 1; }
+
+if [ $# -ge 1 ]; then
+  sha=$1
+else
+  sha=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha -q '.[0].headSha') \
+    || fail "gh run list failed"
+  [ -n "$sha" ] || fail "no green push run of ci.yml on dev"
+fi
+git cat-file -e "$sha^{commit}" 2> /dev/null || git fetch -q origin dev
+sha=$(git rev-parse --verify --quiet "$sha^{commit}") || fail "commit $sha not found"
+dir=$STAGING/$sha
+
+if [ ! -e "$dir/.done" ]; then
+  rm -rf "$dir"
+  mkdir -p "$dir/secrets"
+  # The inputs of the image: the sources of the COPY lines of the Dockerfile (the last word is the target).
+  inputs=$(git show "$sha:Dockerfile" | awk '$1 == "COPY" && $2 !~ /^--/ { for (i = 2; i < NF; i++) print $i }')
+  # shellcheck disable=SC2086 # the paths are words
+  git archive "$sha" compose.yaml Dockerfile config $inputs deploy/staging | tar -x -C "$dir"
+  mv "$dir/deploy/staging/compose.override.yaml" "$dir/deploy/staging/bigbrotr.toml" "$dir/"
+  rm -rf "$dir/deploy"
+  # The admin password of the oracle and the acceptance scripts; ClickHouse holds only its hash.
+  (umask 077 && od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$dir/secrets/ch_admin")
+  {
+    echo "COMPOSE_PROJECT_NAME=bigbrotr-staging"
+    echo "BIGBROTR_STAGING_SHA=$sha"
+    echo "BIGBROTR_STAGING_ADMIN_SHA256=$(tr -d '\n' < "$dir/secrets/ch_admin" | sha256sum | cut -c1-64)"
+  } > "$dir/.env"
+  : > "$dir/.done"
+fi
+
+old=$(readlink "$STAGING/current" 2> /dev/null || true)
+if [ -n "$old" ] && [ "$old" != "$sha" ] && [ -d "$STAGING/$old" ]; then
+  if git cat-file -e "$old^{commit}" 2> /dev/null && git diff --quiet "$old" "$sha" -- migrations; then
+    drop=""
+  else
+    drop="-v"
+  fi
+  (cd "$STAGING/$old" && docker compose down $drop --remove-orphans) || fail "docker compose down $drop in $STAGING/$old failed"
+fi
+(cd "$dir" && docker compose up -d --wait) || fail "docker compose up -d --wait in $dir failed"
+ln -sfn "$sha" "$STAGING/current"
+if [ -n "$old" ] && [ "$old" != "$sha" ]; then rm -rf "${STAGING:?}/$old"; fi
+echo "deploy/staging/install: $sha runs in $dir ($STAGING/current)"

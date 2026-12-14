@@ -1,6 +1,6 @@
-//! The files of the dev Compose stack and the v0.1 tracer (docs/spec/deploy.md#services, docs/EXIT.md#v0.1): the
-//! two relay lists agree, the configuration is valid, the memory limit of collect is its share, the image toolchain is
-//! the pinned one. Each file is read as text here; the sources of truth are the spec rules each test names.
+//! The files of the dev Compose stack, the v0.1 tracer and the staging stack (docs/spec/deploy.md#services,
+//! #staging, docs/EXIT.md#v0.1): the relay lists agree, the configurations are valid, the memory limits are the shares,
+//! staging binds 127.0.0.1 on its own cores, the image toolchain is the pinned one. Each file is read as text here; the sources of truth are the spec rules each test names.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -76,7 +76,7 @@ fn tracer_files_agree() {
 
 // Property: config check accepts config/tracer.toml with the seed list that the stack gives it, and the mem_limit of
 // collect in compose.yaml is the collect share of its memory. Source of truth: docs/spec/config.md#shares, the
-// formula (memory − fixed) × 0.28 with fixed = census 1 GiB + maintain 1 GiB, computed here.
+// formula computed here (shares).
 #[test]
 fn collect_limit_is_its_share() {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
@@ -89,9 +89,7 @@ fn collect_limit_is_its_share() {
     assert!(out.status.success(), "config check: {doc}");
 
     let table: toml::Table = read("config/tracer.toml").parse().unwrap();
-    let memory = table["resources"]["memory"].as_str().unwrap();
-    let gb: u64 = memory.strip_suffix("GB").unwrap().parse().unwrap();
-    let share = (gb * 1_000_000_000 - 2 * (1 << 30)) * 28 / 100;
+    let (_, share, _) = shares(table["resources"]["memory"].as_str().unwrap());
 
     let compose = read("compose.yaml");
     let collect = compose
@@ -122,5 +120,126 @@ fn image_toolchain_is_pinned() {
     assert!(
         from.starts_with(&format!("FROM rust:{channel}-alpine@sha256:")),
         "{from}: not rust:{channel}-alpine pinned by digest"
+    );
+}
+
+/// The shares of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config check), in
+/// bytes: (ClickHouse, collect, PostgreSQL). fixed = census 1 GiB + maintain 1 GiB; each share rounds down.
+fn shares(memory: &str) -> (u64, u64, u64) {
+    let gb: u64 = memory.strip_suffix("GB").unwrap().parse().unwrap();
+    let rest = gb * 1_000_000_000 - 2 * (1 << 30);
+    (rest * 62 / 100, rest * 28 / 100, rest * 3 / 100)
+}
+
+// Property: the staging configuration collects the 20 relays of config/tracer-relays.txt, and config check accepts
+// it with the seed list that its collect reads. Source of truth: docs/spec/deploy.md#staging (v0.1: the tracer
+// relays) and the list file that the acceptance scripts count.
+#[test]
+fn staging_files_agree() {
+    let table: toml::Table = read("deploy/staging/bigbrotr.toml").parse().unwrap();
+    let relays: Vec<&str> = table["collect"]["relays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        relays,
+        tracer_lines(),
+        "the staging relays are the tracer relays"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["config", "check", "--json"])
+        .arg(root().join("deploy/staging/bigbrotr.toml"))
+        .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "config check: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+// Property: the staging stack as Compose merges it (compose.yaml, then deploy/staging/compose.override.yaml) is the
+// project bigbrotr-staging with its own volumes, publishes only on 127.0.0.1 (ClickHouse 28123, PostgreSQL 25432),
+// pins every service to the cores 24-27, gives each service the share of the staging memory, and its limits sum to at
+// most STAGING_KB of tools/longrun. Sources of truth: docs/spec/deploy.md#staging, the formula of
+// docs/spec/config.md#shares computed here (shares), and the STAGING_KB line that tools/profile reads.
+#[test]
+fn staging_limits_are_its_shares() {
+    let out = Command::new("docker")
+        .args([
+            "compose",
+            "-f",
+            "compose.yaml",
+            "-f",
+            "deploy/staging/compose.override.yaml",
+        ])
+        .args(["config", "--format", "json"])
+        .current_dir(root())
+        .env("BIGBROTR_STAGING_SHA", "0".repeat(40))
+        .env("BIGBROTR_STAGING_ADMIN_SHA256", "0".repeat(64))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "docker compose config: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["name"], "bigbrotr-staging");
+    for (name, volume) in doc["volumes"].as_object().unwrap() {
+        assert_eq!(volume["name"], format!("bigbrotr-staging_{name}"));
+    }
+
+    let table: toml::Table = read("deploy/staging/bigbrotr.toml").parse().unwrap();
+    let (clickhouse, collect, postgres) = shares(table["resources"]["memory"].as_str().unwrap());
+    let want: HashMap<&str, (u64, Option<&str>)> = HashMap::from([
+        ("clickhouse", (clickhouse, Some("28123"))),
+        ("postgres", (postgres, Some("25432"))),
+        ("migrate", (collect, None)),
+        ("collect", (collect, None)),
+    ]);
+    let services = doc["services"].as_object().unwrap();
+    let names: BTreeSet<&str> = services.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        want.keys().copied().collect(),
+        "the services of staging"
+    );
+    let mut sum = 0;
+    for (name, service) in services {
+        let (limit, port) = want[name.as_str()];
+        assert_eq!(service["cpuset"], "24-27", "{name}: the staging cores");
+        let got: u64 = service["mem_limit"].as_str().unwrap().parse().unwrap();
+        assert_eq!(got, limit, "{name}: mem_limit is its share");
+        sum += got;
+        let ports: Vec<(&str, &str)> = service["ports"]
+            .as_array()
+            .map(|p| {
+                p.iter()
+                    .map(|p| {
+                        (
+                            p["host_ip"].as_str().unwrap_or(""),
+                            p["published"].as_str().unwrap(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let want_ports: Vec<(&str, &str)> = port.map(|p| ("127.0.0.1", p)).into_iter().collect();
+        assert_eq!(ports, want_ports, "{name}: published ports");
+    }
+    let staging_kb: u64 = read("tools/longrun")
+        .lines()
+        .find_map(|l| l.strip_prefix("STAGING_KB = "))
+        .and_then(|l| l.split_whitespace().next())
+        .expect("tools/longrun has STAGING_KB")
+        .parse()
+        .unwrap();
+    assert!(
+        sum <= staging_kb * 1024,
+        "the limits sum to {sum} bytes, over STAGING_KB {staging_kb}"
     );
 }

@@ -919,7 +919,7 @@ The project runs a staging instance on the development VM, under `/work/staging`
 
 | Stage | Staging `memory` | Why |
 |---|---|---|
-| v0.1 | `"6GB"` | the 20 tracer relays, live only |
+| v0.1 | `"7GB"` | the 20 tracer relays, live only: they need 6.34 GB, so `config check` refuses them at `"6GB"` (at most 4 relays, [config.md#shares](config.md#shares)) |
 | v0.2 | `"8GB"` | 200 relays with history |
 | v0.3 and later | the computed need of the staging `bigbrotr.toml` (about `"11GB"` at 3 M events a day, `"15GB"` at 10 M; [Sizing](#sizing)) | every relay of the registry: the default installation, not a smaller one |
 
