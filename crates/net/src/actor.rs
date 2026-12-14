@@ -341,7 +341,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             () = stop_signal(&mut self.stopped) => return After::Stopped,
         };
         match dialled {
-            Ok(socket) => self.read(socket).await,
+            // The family, the phases and the outcomes of the dial are for the `open` row of `checks`, which collect
+            // writes from v0.3 (docs/spec/census.md#checks).
+            Ok(open) => self.read(open.socket).await,
             Err(e) => {
                 // A `revisit` (no live place on the address) is no failure for health, which v0.1 does not write; the
                 // ladder only paces the next attempt.
