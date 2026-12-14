@@ -4,11 +4,11 @@
 //! could only close, and each new connection took one of the hourly connections of the relay
 //! (`addr::CONNECTIONS_PER_RELAY`).
 //!
-//! `Limit` reads the frames of the relay before tungstenite does. A frame of the relay passes as it is; a message in
-//! fragments is joined into one frame, so tungstenite never holds a part of a message that the limit drops later. In
-//! place of a dropped message tungstenite reads one binary message, the mark: the random nonce of the socket, then
-//! the first `HEAD` bytes of the dropped message, which name its subscription (`Socket::dropped`). A relay cannot
-//! write a mark: it does not know the nonce.
+//! `Limit` reads the frames of the relay before tungstenite does, above TLS on a `wss` socket (`dial::upgrade`). A
+//! frame of the relay passes as it is; a message in fragments is joined into one frame, so tungstenite never holds a
+//! part of a message that the limit drops later. In place of a dropped message tungstenite reads one binary message,
+//! the mark: the random nonce of the socket, then the first `HEAD` bytes of the dropped message, which name its
+//! subscription (`Socket::dropped`). A relay cannot write a mark: it does not know the nonce.
 
 use std::io;
 use std::pin::Pin;
@@ -32,8 +32,7 @@ const HTTP_END: &[u8; 4] = b"\r\n\r\n";
 #[derive(Debug)]
 pub struct Limit<S> {
     io: S,
-    /// `None`: every byte passes as it is.
-    frames: Option<Box<Frames>>,
+    frames: Box<Frames>,
 }
 
 impl<S> Limit<S> {
@@ -41,14 +40,13 @@ impl<S> Limit<S> {
     pub(crate) fn new(io: S, max: usize, nonce: [u8; NONCE]) -> Self {
         Self {
             io,
-            frames: Some(Box::new(Frames::new(max, nonce))),
+            frames: Box::new(Frames::new(max, nonce)),
         }
     }
 
-    /// Every byte passes as it is: the socket under TLS, whose bytes are records and not frames.
-    // The `wss` path moves above TLS once the dial does its own TLS handshake (docs/spec/code.md#dependencies).
-    pub(crate) fn raw(io: S) -> Self {
-        Self { io, frames: None }
+    /// The socket under the limit: plain TCP, or TLS for `wss`.
+    pub fn get_ref(&self) -> &S {
+        &self.io
     }
 }
 
@@ -59,9 +57,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Limit<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let Some(frames) = this.frames.as_mut() else {
-            return Pin::new(&mut this.io).poll_read(cx, buf);
-        };
+        let frames = &mut this.frames;
         loop {
             if frames.give(buf) {
                 return Poll::Ready(Ok(()));

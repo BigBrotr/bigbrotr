@@ -5,7 +5,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
-use std::process::Command;
+use std::net::TcpListener;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::Rate;
@@ -15,8 +17,8 @@ use bigbrotr_store::testkit::TempDb;
 mod common;
 
 use common::role::{
-    Collect, clickhouse_admin_url, count, env, epochs, live_open, postgres_url, replay, urls,
-    wait_until,
+    Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, env, epochs, live_open,
+    postgres_url, replay, urls, wait_until,
 };
 
 /// W: the `w` of the `batch` row of collect with the highest epoch, in Unix milliseconds; 0 before any.
@@ -309,13 +311,52 @@ async fn sigterm_is_clean() {
     assert_doctor_zero(&db);
 }
 
+/// Waits until no connection of another process is open on the test pair and ClickHouse runs no query of another
+/// user in it. A process killed by SIGKILL leaves the requests it had sent: an engine still runs them, so a `batch`
+/// row or an `events` part can land after the process has ended.
+async fn engines_quiet(db: &TempDb) {
+    let first = Instant::now();
+    loop {
+        let pg: i64 = db
+            .postgres()
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let ch: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM system.processes WHERE current_database = ? AND user != currentUser()")
+            .bind(db.name())
+            .fetch_one()
+            .await
+            .unwrap();
+        if pg == 0 && ch == 0 {
+            return;
+        }
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the engines still serve the killed process: {pg} PostgreSQL connections, {ch} ClickHouse queries"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 // Property: after SIGKILL, the next start closes every session that was open as `interrupted` at W of the last
-// acknowledged epoch (at its start, if it started after W), and the invariants stay 0.
-// Source of truth: docs/spec/collect.md#start-stop-crash (start step 3.1); the `batch` rows before the restart.
+// acknowledged epoch (at its start, if it started after W), and once the relays have pushed every event again the
+// invariants are 0. Until #1219, a restart asks no gap, so an event whose body the killed process wrote without
+// its sightings (docs/spec/data.md, "a crash between the two steps can leave a few") gets its sighting only from a
+// later copy.
+// Source of truth: docs/spec/collect.md#start-stop-crash (start step 3.1); the `batch` rows after the killed
+// process's last request ended; the push list of the replay server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_9_then_restart() {
+    const CORPUS: usize = 500;
     let db = TempDb::new().await;
-    let net = replay(4, synthetic(2_000), Rate::live(100.0)).await;
+    // Each relay pushes the whole corpus once in 5 s.
+    let net = replay(4, synthetic(CORPUS), Rate::live(100.0)).await;
     let first = Collect::start(&db, &urls(&net));
     live_open(&db, &first, 4).await;
     wait_until("live copies are in the record", &first, || async {
@@ -323,6 +364,7 @@ async fn kill_9_then_restart() {
     })
     .await;
     first.kill();
+    engines_quiet(&db).await;
 
     let w = w_ms(&db).await;
     let open: Vec<(u64, i64)> = db
@@ -336,10 +378,45 @@ async fn kill_9_then_restart() {
     assert!(open.len() >= 4, "{open:?}");
 
     let second = Collect::start(&db, &urls(&net));
-    let before = epochs(&db).await;
-    wait_until("the second collect commits an epoch", &second, || async {
-        epochs(&db).await > before
+    // The sessions of the killed process stay `open` until the repair: only a session of the second process counts.
+    let killed: Vec<u64> = open.iter().map(|(id, _)| *id).collect();
+    wait_until("every relay has a live session of the second collect open", &second, || async {
+        db.clickhouse()
+            .query("SELECT count() FROM sessions FINAL WHERE method = 'live' AND status = 'open' AND id NOT IN ?")
+            .bind(&killed)
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            == 4
     })
+    .await;
+    // Every push from now reaches an open live session: its row is in the record, so its EOSE came before.
+    let since = tokio::time::Instant::now();
+    let after = || {
+        net.pushed()
+            .into_iter()
+            .filter(|p| p.at >= since)
+            .collect::<Vec<_>>()
+    };
+    wait_until("the relays push every event again", &second, || async {
+        after()
+            .iter()
+            .map(|p| p.id.0)
+            .collect::<BTreeSet<_>>()
+            .len()
+            == CORPUS
+    })
+    .await;
+    let ids = relay_ids(&db, &net).await;
+    let again: BTreeSet<(String, u32)> = after()
+        .iter()
+        .map(|p| (hex::encode(p.id.0), ids[p.relay]))
+        .collect();
+    wait_until(
+        "the copies pushed again are in the record",
+        &second,
+        || async { live_pairs(&db).await.is_superset(&again) },
+    )
     .await;
     let (status, log) = second.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -428,4 +505,110 @@ async fn full_channel_stops_reads() {
     assert_eq!(live_pairs(&db).await, pushed);
     assert_invariants_zero(&invariants(&db).await, &log);
     assert_doctor_zero(&db);
+}
+
+/// `bigbrotr health collect` with the environment `env`.
+fn health(env: &[(&str, String)]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["health", "collect"])
+        .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+        .output()
+        .unwrap()
+}
+
+/// The exit code and the stderr lines of a `health` run that printed nothing on stdout.
+fn not_ready(out: &Output) -> (Option<i32>, Vec<String>) {
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr.clone()).unwrap();
+    (
+        out.status.code(),
+        stderr.lines().map(str::to_owned).collect(),
+    )
+}
+
+// Property: before collect starts, `health collect` exits 1; beside a running collect it exits 0, with nothing on
+// stdout and stderr, once an epoch has W.
+// Source of truth: docs/spec/cli.md#short-commands (`health <role>`: nothing when ready, one line when not; 0 ready,
+// 1 not ready); the `batch` rows that collect writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_ready_once_an_epoch_has_w() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let env = env(&db, &urls(&net));
+    let (code, lines) = not_ready(&health(&env));
+    assert_eq!(code, Some(1), "{lines:?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+
+    let c = Collect::start(&db, &urls(&net));
+    let mut last = None;
+    wait_until("health collect exits 0", &c, || {
+        let out = health(&env);
+        let ok = out.status.code() == Some(0);
+        last = Some(out);
+        async move { ok }
+    })
+    .await;
+    let out = last.unwrap();
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    assert!(epochs(&db).await > 0);
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+}
+
+// Property: with no collect, no `batch` row gives exit 1 and one line at once; a `batch` row whose `w` is 31 s old
+// gives exit 1 and one line with its age in ms, at least 31,000.
+// Source of truth: docs/spec/collect.md#start-stop-crash (ready: the last epoch acknowledged in the last 30 s); the
+// `batch` row written by this SQL with the clock of PostgreSQL, which is the clock of this host.
+#[tokio::test]
+async fn health_old_w_is_not_ready() {
+    let db = TempDb::new().await;
+    let env = env(&db, &[]);
+    let (code, lines) = not_ready(&health(&env));
+    assert_eq!(code, Some(1), "{lines:?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+
+    db.postgres()
+        .execute(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+             VALUES (1, 'collect', now() - interval '31 s', 0, 0, 0)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (code, lines) = not_ready(&health(&env));
+    assert_eq!(code, Some(1), "{lines:?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let age: u64 = lines[0]
+        .split_once("W is ")
+        .and_then(|(_, rest)| rest.split_once(" ms old"))
+        .map(|(ms, _)| ms.replace(',', "").parse().unwrap())
+        .unwrap_or_else(|| panic!("no age: {lines:?}"));
+    assert!(age >= 31_000, "{lines:?}");
+}
+
+// Property: a PostgreSQL URL on a closed port gives exit 1 and one stderr line that names the engine: one try, since
+// a retry would log one more line (the warning of collect's start path).
+// Source of truth: docs/spec/cli.md#short-commands (`health`: 1 not reachable, one line with the reason); a port of
+// this host where nothing listens.
+#[tokio::test]
+async fn health_engine_down_is_not_ready() {
+    let db = TempDb::new().await;
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let env = vec![
+        ("BIGBROTR_CLICKHOUSE_URL", clickhouse_url(&db, "collect")),
+        (
+            "BIGBROTR_POSTGRES_URL",
+            format!("postgres://bigbrotr:bigbrotr@127.0.0.1:{closed}/postgres"),
+        ),
+    ];
+    let (code, lines) = not_ready(&health(&env));
+    assert_eq!(code, Some(1), "{lines:?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("PostgreSQL"), "{lines:?}");
+    // The line never holds an engine URL: it can hold a password.
+    assert!(!lines[0].contains("bigbrotr:bigbrotr"), "{lines:?}");
 }

@@ -183,6 +183,13 @@ fn exit_codes() {
     );
     assert_eq!(bigbrotr(&["--no-such-flag"], &[]).status.code(), Some(2));
     assert_eq!(bigbrotr(&["nosuch"], &[]).status.code(), Some(2));
+    let out = bigbrotr(&["health", "nosuch"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("invalid value 'nosuch'") && stderr.contains("[possible values: collect]"),
+        "{stderr}"
+    );
     assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
     assert_eq!(bigbrotr(&["--help"], &[]).status.code(), Some(0));
 
