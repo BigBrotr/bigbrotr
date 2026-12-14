@@ -3,8 +3,15 @@
 
 use std::path::PathBuf;
 
+use bigbrotr_store::Store;
+use bigbrotr_store::disk;
 use bigbrotr_store::migrations::users::{USERS, set_users};
+use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::testkit::TempDb;
+
+/// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`.
+const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
+const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
 /// One row for each table of the tests: a few columns; the others take the default of their type.
 const ROWS: [(&str, &str); 10] = [
@@ -164,4 +171,48 @@ async fn user_step_sets_passwords() {
         "{old:?}"
     );
     assert_eq!(new, None);
+}
+
+/// A store of the test pair as `user`, with the password of the engine URL, as a role connects with its own URL.
+async fn store_as(db: &TempDb, user: &str) -> Store {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
+    let (scheme, rest) = ch.split_once("://").unwrap();
+    let host = rest.split_once('@').unwrap().1.trim_end_matches('/');
+    let password = db.clickhouse_password();
+    let pg_base = pg.rsplit_once('/').unwrap().0;
+    Store::connect(
+        &format!("{scheme}://{user}:{password}@{host}/{}", db.name()),
+        &format!("{pg_base}/{}", db.name()),
+    )
+    .await
+    .unwrap()
+}
+
+// Property: doctor as the user collect, which runs it in the collect container, reads the disk volume and exits 0
+// on a migrated database. Source of truth: system.disks as the admin user gives the size of the disk of the record
+// and derived policies, which does not change while the test runs; before the grants of 0004_disk_reads.sql the
+// engine refused the read with ACCESS_DENIED (issue #1180).
+#[tokio::test]
+async fn collect_runs_doctor() {
+    let db = TempDb::new().await;
+    let collect = store_as(&db, "collect").await;
+
+    let report = OpsCmd::Doctor.run(&collect).await.unwrap();
+    assert_eq!(report.exit_code(), 0);
+    let OpsReport::Doctor(doc) = report else {
+        panic!("not a doctor document")
+    };
+    assert!(doc.disk.free_bytes > 0);
+
+    let total: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT argMin(total_space, free_space) FROM system.disks WHERE name IN \
+             (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name IN ('record', 'derived'))",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(disk::volume(&collect).await.unwrap().total, total);
 }
