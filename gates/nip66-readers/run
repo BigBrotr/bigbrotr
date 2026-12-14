@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""The probe of the studies of issues #951 and #1063 (docs/spec/nip66.md#open): do the relays where NIP-66 monitors
-publish accept and serve a kind 30166 of the form that the census will publish, from a key they never saw (steps 1
-to 4), and do the two feed relays serve it once the key has published its kind 10166 (step 5).
+"""The probe of the studies of issues #951, #1063 and #1112 (docs/spec/nip66.md#open): do the relays where NIP-66
+monitors publish accept and serve a kind 30166 of the form that the census will publish, from a key they never saw
+(steps 1 to 4), do the two feed relays serve it once the key has published its kind 10166 (step 5), and do they
+drop it for its `expiration` or for its key (step 6).
 
 usage: gates/nip66-readers/run --out DIR --dry    steps 1 to 3: the relay list and a preview of the event; nothing is sent
        gates/nip66-readers/run --out DIR          steps 3 and 4 on the relay list of DIR (steps 1 and 2 first when DIR
                                                   has none)
        gates/nip66-readers/run monitor --out DIR  step 5, about 1.5 h: the tools/longrun job nip66-feed
+       gates/nip66-readers/run keep --out DIR     step 6, about 2.1 h: the tools/longrun job nip66-keep
        gates/nip66-readers/run self-test          offline: the builder against the oracle's id and signature check,
-                                                  the dial, and steps 4 and 5 against fake relays on 127.0.0.1
+                                                  the dial, and steps 4 to 6 against fake relays on 127.0.0.1
 
 It publishes to public relays: steps 1 to 4 one event, to each relay once; step 5 at most 4 events to each FEED
-relay. Run each once per study: a run refuses a DIR that holds an event of an earlier run (event.json, events.jsonl).
-The key is made in memory and never written. It prints counts, ids and relay URLs of a plain form only; what relays
-and monitors sent stays in DIR. Python standard library only, with the WebSocket frames, the NIP-01 id and the
+relay; step 6 three events of each of its keys to each FEED relay. Run each once per study: a run refuses a DIR
+that holds an event of an earlier run (event.json, events.jsonl); step 6 on its own spent DIR sends only its kind 5
+events again. A key is made in memory and never written. It prints counts, ids and relay URLs of a plain form only;
+what relays and monitors sent stays in DIR. Python standard library only, with the WebSocket frames, the NIP-01 id and the
 BIP-340 signer of the oracle (tests/acceptance/oracle/).
 
 The dial keeps the row "A probe of live relays" of DECISIONS.md, in every step: the IPv6 address of a relay first;
@@ -64,6 +67,30 @@ Steps:
    have one operator (one `pubkey` in both NIP-11 documents of the test corpus): one independent answer, not two.
    The job names one DIR, and its first run spends it: a second run of the study is a new DIR in the JOBS line of
    tools/longrun, by a PR that says why, never another DIR in silence.
+6. Keep. One fresh key per row of KEYS behaves as a monitor on the FEED relays, all at once and on no other relay.
+   The keys differ only in the `expiration` of their events: key E, LIFE after the start; key P, none; key L, 12 h
+   after the start, the life of a 30166 of the census (docs/spec/nip66.md#expiration: 3 x `frequency`). Key L is
+   not in the Design of #1112. Why it is here: in the records of the run of #1063 every read state of an event with
+   7,200 s or less to its `expiration` is `no` (10 of 10) and both with more are `yes`, so "the tag" and "an
+   `expiration` that is near" are two causes, and keys E and P alone do not tell them apart.
+   - Each key signs three events before the first send, and DIR/events.jsonl holds them all, so no later send needs
+     a key: the 10166 of step 5; the 30166 of step 5 (the check of the first ABOUT relay that gives the size of
+     example 1; that of key P is the same event with one tag less), created MINUTE later, when it goes; one kind 5
+     for both. A send waits OK_S for its `OK`.
+   - READS minutes after the 30166: one REQ per relay for the ids of every 10166 and 30166, on a new connection,
+     with how it ended; after no EOSE, one second try RETRY_S later. An event is served yes, no (an EOSE came
+     without it) or `-` (no EOSE: not known).
+   - At the end, also after a failure: the kind 5 of each key, up to KILLS times until `OK true`; then one REQ by
+     author: `left` counts the 10166 and 30166 that the relay still serves, per key. Events of a key without
+     `expiration` that a relay keeps after the kind 5 stay there. A run on a DIR that step 6 has spent sends only
+     the kind 5 events of its events.jsonl, prints `left`, and exits 1: it is no second measurement.
+   The threshold of #1112, per relay, on the two 30166 of keys E and P at the last read. A relay counts (it is
+   "measured" in the words of the issue) when it answered `OK true` to both and that read ended with EOSE; else
+   unknown. C: a relay that counts serves that of key P and not that of key E, and none the reverse. B: a relay
+   that counts serves neither; T is twice the minutes of its first read from which it serves neither. Both can
+   hold. Else A. No relay counts: no result. Key L is outside the threshold: its lines say whether a C is about
+   the tag (key L is not served either) or about a near `expiration` (key L is served). DIR/result.tsv holds each
+   answer with the relay's text, and each read with its real second after the 30166.
 
 Relay URLs are kept in one form (canon()): lower case host without a trailing dot, no default port, no trailing
 slash. So one relay is one candidate and gets the event once.
@@ -93,7 +120,12 @@ ABOUT = ("wss://nostr-check.me", "wss://nostrcheck.me", "wss://relay.nostrcheck.
                             # 30166 can report; the first gave the event of the size of example 1 in the run of #951
 FREQUENCY = 3600            # step 5: the `frequency` of the 10166, the real time between its two 30166
 WAITS = (60, 3600, 5400)    # step 5, seconds after the 10166: the first 30166, the second, the end
-LIFE = 3 * 3600             # step 5: every event expires this long after the start
+LIFE = 3 * 3600             # steps 5 and 6 (key E): every event expires this long after the start
+KEYS = (("E", LIFE), ("P", 0), ("L", 12 * 3600))  # step 6: each key and the life of its events; 0: no `expiration`
+READS = (1, 5, 15, 30, 60, 120)  # step 6: the reads, in minutes after the 30166
+MINUTE = 60                 # seconds
+OK_S = 60                   # step 6: a send waits this long for its OK (step 5 waited TIMEOUT: an OK after it was not seen)
+KILLS = 3                   # step 6: the sends of one kind 5 to one relay, until `OK true`
 PLAIN = re.compile(r"wss://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/?")  # a relay URL that is safe to print and dial
 PREFIXES = ("duplicate", "pow", "blocked", "rate-limited", "invalid", "restricted", "mute", "error", "auth-required",
             "payment-required", "unsupported")
@@ -234,18 +266,22 @@ async def req(sock, flt, seconds=TIMEOUT):
     sock.send(json.dumps(["CLOSE", "p"]))
     return got, end
 
-async def fetch(url, flt):
-    """The valid events of one REQ on a new connection; None when the REQ got no answer (no connection, no upgrade,
-    no event, no EOSE and no CLOSED): that is not an empty answer."""
+async def ask(url, flt):
+    """req() on a new connection: (the events, how it ended); ([], None) with no connection or no upgrade."""
     sock = None
     try:
         sock = await Conn().open(url)
-        got, end = await req(sock, flt)
-        return [e for e in got if valid(e)] if end or got else None
+        return await req(sock, flt)
     except FAULTS:
-        return None
+        return [], None
     finally:
         sock and sock.close()
+
+async def fetch(url, flt):
+    """The valid events of one REQ on a new connection; None when the REQ got no answer (no connection, no upgrade,
+    no event, no EOSE and no CLOSED): that is not an empty answer."""
+    got, end = await ask(url, flt)
+    return [e for e in got if valid(e)] if end or got else None
 
 # --- 1. monitors ---------------------------------------------------------------------------------------------------
 def timeout_order(tags):
@@ -405,8 +441,8 @@ async def check(url):
 
 def build(c, sk, at=None, expires=None):
     """The 30166 of one check, in the tag order of example 1 (docs/spec/nip66.md#examples), signed by sk; created at
-    `at` (default: the check time) and expires at `expires` (default: 1 h later). The `c` tags keep the time of the
-    check."""
+    `at` (default: the check time) and expires at `expires` (default: 1 h later; 0: no `expiration` tag). The `c`
+    tags keep the time of the check."""
     at = c["at"] if at is None else at
     u = urllib.parse.urlsplit(c["url"])
     tags = [["d", "%s://%s%s" % (u.scheme, u.netloc.lower(), u.path.rstrip("/") or "/")], ["n", "clearnet"], ["rtt-open", str(c["open_ms"])]]
@@ -433,7 +469,8 @@ def build(c, sk, at=None, expires=None):
     if c["nip11"]:
         tags.append(["c", "nip11", "ok", str(c["nip11_at"])])
     tags += [["c", "http", "ok", str(c["at"])]] + ([["c", "ssl", "ok", str(c["at"])]] if u.scheme == "wss" else []) + [["c", "dns", "ok", str(c["at"])]]
-    tags.append(["expiration", str(at + 3600 if expires is None else expires)])
+    if expires != 0:
+        tags.append(["expiration", str(at + 3600 if expires is None else expires)])
     return event(sk, 30166, raw, tags, at)
 
 def wire(e):
@@ -461,10 +498,10 @@ def answer(ok, why):
     """How a line shows the answer to an EVENT: yes, yes (duplicate), no (blocked), no (no-ok)."""
     return ("yes" if ok else "no") + ("" if ok and why == "none" else " (%s)" % why)
 
-async def send(url, e):
+async def send(url, e, wait=None):
     """(accepted, reason, the relay's text): the answer to one EVENT. reason: a NIP-01 prefix, none, other, connect
     (the relay does not open), path (the path of the host failed: not measured) or no-ok (no OK for the id in
-    TIMEOUT s)."""
+    `wait` s; default TIMEOUT)."""
     sock = None
     try:
         sock = await Conn().open(url)
@@ -474,7 +511,7 @@ async def send(url, e):
         return False, "connect", ""
     try:
         sock.send(wire(["EVENT", e]))
-        async for m in messages(sock, TIMEOUT):
+        async for m in messages(sock, TIMEOUT if wait is None else wait):
             if m[0] == "OK" and len(m) >= 3 and m[1] == e["id"]:
                 text = m[3] if len(m) > 3 else ""
                 return m[2] is True, prefix(text), text
@@ -555,10 +592,15 @@ async def run(out, dry):
 
 # --- 5. monitor ----------------------------------------------------------------------------------------------------
 def announce(sk, at, expires):
-    """The 10166 of docs/spec/nip66.md#announcement for what check() runs, in the tag order of its example; no `g`."""
+    """The 10166 of docs/spec/nip66.md#announcement for what check() runs, in the tag order of its example; no `g`,
+    and no `expiration` when `expires` is 0."""
     checks = ("open", "read", "nip11", "http", "ssl", "dns")
     return event(sk, 10166, "", [["frequency", str(FREQUENCY)]] + [["c", c] for c in checks] +
-                 [["timeout", c, str(TIMEOUT * 1000)] for c in ("open", "read", "nip11", "dns")] + [["expiration", str(expires)]], at)
+                 [["timeout", c, str(TIMEOUT * 1000)] for c in ("open", "read", "nip11", "dns")] + expiry(expires), at)
+
+def expiry(expires):
+    """The `expiration` tag of an event of steps 5 and 6, as a list of tags: none when `expires` is 0."""
+    return [["expiration", str(expires)]] if expires else []
 
 def state(first, late):
     """How a relay served one 30166, from the read back of step 4 and the last read before the event goes: yes,
@@ -636,6 +678,144 @@ async def monitor(out, c, sk):
     print("relays %d decided %d: B %d, A %d, unknown %d" % (
         len(feed), len(feed) - verdicts.count("unknown"), verdicts.count("B"), verdicts.count("A"), verdicts.count("unknown")))
 
+# --- 6. keep -------------------------------------------------------------------------------------------------------
+def trio(c, sk, t0, life):
+    """The three events of one key of step 6: its 10166, its 30166 of the check `c` (created MINUTE later, when it
+    goes) and the kind 5 for both. All expire at t0 + life; none does when life is 0."""
+    expires = t0 + life if life else 0
+    first, e = announce(sk, t0, expires), build(c, sk, t0 + MINUTE, expires)
+    gone = [["e", first["id"]], ["e", e["id"]], ["a", "10166:%s:" % e["pubkey"]], ["a", "30166:%s:%s" % (e["pubkey"], e["tags"][0][1])]]
+    return first, e, event(sk, 5, "", gone + [["k", "10166"], ["k", "30166"]] + expiry(expires), t0 + MINUTE + 1)
+
+async def look(url, events):
+    """One read of step 6: (the ids of `events` that the relay serves, how the REQ ended), from one REQ by id on a
+    new connection and, when that had no EOSE, from a second one RETRY_S later. The end is that of the last REQ. An
+    event is served when the relay gives every field of it as it was sent, whatever fields the relay adds."""
+    sent, ids, end = {e["id"]: e for e in events}, set(), None
+    for again in (False, True):
+        if again:
+            await asyncio.sleep(RETRY_S)
+        got, end = await ask(url, {"ids": list(sent)})
+        ids |= {x["id"] for x in got if x["id"] in sent and all(x.get(f) == v for f, v in sent[x["id"]].items())}
+        if end == "EOSE":
+            break
+    return ids, end
+
+def shown(e, read):
+    """How one read of look() saw one event: yes, no (an EOSE came without it) or `-` (no EOSE: not known)."""
+    return "yes" if e["id"] in read[0] else "no" if read[1] == "EOSE" else "-"
+
+async def clean(feed, kills):
+    """The end of step 6. The kind 5 of each key (name -> event) goes to each relay, up to KILLS times until
+    `OK true`; then one REQ by author per relay. Returns ((url, name) -> send(), url -> name -> the 10166 and 30166
+    events that the relay still serves, or "fault" when that REQ had no EOSE)."""
+    took, todo = {}, [(u, k) for u in feed for k in kills]
+    for n in range(KILLS):
+        if n:
+            await asyncio.sleep(RETRY_S)
+        took.update(zip(todo, await asyncio.gather(*(send(u, kills[k], OK_S) for u, k in todo))))
+        todo = [x for x in todo if not took[x][0]]
+        if not todo:
+            break
+    names = {e["pubkey"]: k for k, e in kills.items()}
+    still = await asyncio.gather(*(ask(u, {"authors": list(names), "kinds": [10166, 30166]}) for u in feed))
+    count = lambda got: {k: sum(e.get("pubkey") == pk for e in got) for pk, k in names.items()}
+    return took, {u: count(got) if end == "EOSE" else "fault" for u, (got, end) in zip(feed, still)}
+
+def remains(left):
+    return left if left == "fault" else " ".join("%s %d" % kv for kv in left.items())
+
+def stand(oks, reads):
+    """How one relay stands by the threshold of #1112: (state, T). oks: its `OK true` to the 30166 of keys E and P;
+    reads: per read of READS (minutes, the end, key E served, key P served). The state is unknown unless both got
+    `OK true` and the last read ended with EOSE; else what that read served: both, P, E or neither. T, for neither:
+    twice the minutes of the first read with an EOSE after the last read that served one of the two."""
+    if not all(oks) or reads[-1][1] != "EOSE":
+        return "unknown", None
+    e, p = reads[-1][2:]
+    if e or p:
+        return ("both" if e and p else "E" if e else "P"), None
+    last = max((i for i, r in enumerate(reads) if r[2] or r[3]), default=-1)
+    return "neither", 2 * next(r[0] for r in reads[last + 1:] if r[1] == "EOSE")
+
+def outcome(stands):
+    """The result of step 6 from the stand() of each relay: C, B with the largest T, both, A, or none."""
+    states = [s for s, _ in stands if s != "unknown"]
+    late = [t for s, t in stands if s == "neither"]
+    c = ["C"] if "P" in states and "E" not in states else []
+    return "none" if not states else " and ".join(c + (["B T %d min" % max(late)] if late else [])) or "A"
+
+async def kept(out, c, sks):
+    """Step 6 on the FEED relays, with the check `c` and one key per row of KEYS. It prints each event, each relay's
+    answers and its stand(), and the outcome(); it writes DIR/events.jsonl and DIR/result.tsv."""
+    feed, start, t0 = FEED, time.monotonic(), int(time.time())
+    sets = {name: trio(c, sk, t0, life) for (name, life), sk in zip(KEYS, sks)}
+    with open(os.path.join(out, "events.jsonl"), "w") as f:
+        f.writelines(wire(e) + "\n" for three in sets.values() for e in three)
+    for name, three in sets.items():
+        for e in three:
+            print("event %s key %s kind %d tags %d bytes %d" % (e["id"], name, e["kind"], len(e["tags"]), len(wire(e).encode())))
+    took, seen = {}, {u: [] for u in feed}  # took: (url, key, kind) -> send(); seen: url -> (minutes, seconds, look()) per read
+    async def publish(i):
+        """Event i of each key to each FEED relay, all at once."""
+        to = [(u, k) for u in feed for k in sets]
+        took.update(zip(((u, k, sets[k][i]["kind"]) for u, k in to), await asyncio.gather(*(send(u, sets[k][i], OK_S) for u, k in to))))
+    try:
+        await publish(0)
+        await asyncio.sleep(start + MINUTE - time.monotonic())
+        gone = time.monotonic()
+        await publish(1)
+        asked = [e for three in sets.values() for e in three[:2]]
+        for m in READS:
+            await asyncio.sleep(gone + m * MINUTE - time.monotonic())
+            at = int(time.monotonic() - gone)
+            for u, read in zip(feed, await asyncio.gather(*(look(u, asked) for u in feed))):
+                seen[u].append((m, at, read))
+    finally:
+        killed, left = await clean(feed, {k: three[2] for k, three in sets.items()})
+        took.update(((u, k, 5), a) for (u, k), a in killed.items())
+        with open(os.path.join(out, "result.tsv"), "w") as f:
+            for (u, k, kind), (ok, why, text) in took.items():
+                e = sets[k][(10166, 30166, 5).index(kind)]
+                f.write("%s\t%s\t%d\t%s\t%s\t%s\t%s\n" % (u, k, kind, ok, why, json.dumps(text),
+                                                         "" if kind == 5 else ",".join(shown(e, read) for _, _, read in seen[u])))
+            f.writelines("%s\tread\t%d\t%d\t%s\n" % (u, m, at, read[1]) for u in feed for m, at, read in seen[u])
+            f.writelines("%s\tleft\t%s\n" % (u, remains(left[u])) for u in feed)
+    print("reads at minutes %s" % " ".join(map(str, READS)))
+    stands = []
+    for u in feed:
+        for k, three in sets.items():
+            for e in three[:2]:
+                print("relay %s key %s %d accepted %s served %s" % (u, k, e["kind"], answer(*took[u, k, e["kind"]][:2]),
+                                                                    " ".join(shown(e, read) for _, _, read in seen[u])))
+        print("relay %s ends %s" % (u, " ".join(read[1] or "-" for _, _, read in seen[u])))
+        stands.append(stand([took[u, k, 30166][0] for k in ("E", "P")],
+                            [(m, read[1]) + tuple(sets[k][1]["id"] in read[0] for k in ("E", "P")) for m, _, read in seen[u]]))
+        print("relay %s kind 5 accepted %s left %s stand %s%s" % (
+            u, " ".join("%s %s" % (k, answer(*took[u, k, 5][:2])) for k in sets), remains(left[u]), stands[-1][0],
+            "" if stands[-1][1] is None else " T %d min" % stands[-1][1]))
+    states = [s for s, _ in stands]
+    print("relays %d decided %d: %s" % (len(feed), len(feed) - states.count("unknown"),
+                                        ", ".join("%s %d" % (s, states.count(s)) for s in ("both", "P", "E", "neither", "unknown"))))
+    print("result %s" % outcome(stands))
+
+def deletions(out):
+    """The kind 5 events of DIR/events.jsonl, one per key of step 6 in the order of KEYS, as name -> event; empty
+    when DIR has no such file or the file is not of step 6 (three events per key, one of them a kind 5)."""
+    try:
+        with open(os.path.join(out, "events.jsonl")) as f:
+            events = [json.loads(l) for l in f]
+    except (OSError, ValueError):
+        return {}
+    last = [e for e in events if isinstance(e, dict) and e.get("kind") == 5]
+    return dict(zip((k for k, _ in KEYS), last)) if len(events) == 3 * len(KEYS) == 3 * len(last) else {}
+
+async def swept(feed, again):
+    """Step 6 on its own spent DIR: only the kind 5 events `again` (deletions()) go out, and `left` is printed."""
+    took, left = await clean(feed, again)
+    for u in feed:
+        print("relay %s kind 5 accepted %s left %s" % (u, " ".join("%s %s" % (k, answer(*took[u, k][:2])) for k in again), remains(left[u])))
+
 def self_test():
     def doc(text):
         return text, json.loads(text)
@@ -656,7 +836,8 @@ def self_test():
         ["d", "ws://relay.example.com/inbox"], ["n", "clearnet"], ["rtt-open", "187"], ["c", "open", "ok"],
         ["c", "http", "ok", "1796825112"], ["c", "dns", "ok", "1796825112"], ["expiration", "1796828712"]], bare["tags"]
     assert pick([bare, e]) is e and not formed(e)
-    big = build(dict(c, nip11=doc(json.dumps({"supported_nips": list(range(30)), "description": "x" * 900}))), newkey())
+    big_check = dict(c, nip11=doc(json.dumps({"supported_nips": list(range(30)), "description": "x" * 900})))
+    big = build(big_check, newkey())
     assert formed(big) and pick([e, big, bare]) is big
     assert [timeout_order(t) for t in ([["timeout", "open", "5000"]], [["timeout", "5000", "open"]], [["timeout", "5000"]],
                                        [["timeout", "open", "5000"], ["timeout", "5000", "read"]], [["c", "open"]], [["timeout", "a", "b"]])] == \
@@ -758,9 +939,79 @@ def self_test():
     # by the 30166 alone it would be B, but it never got the 10166, and the run lost one of its sends to the path.
     assert said("lapse", third) == ["10166 accepted no (path) served no no"] + both("yes", "no") + ["left 0 verdict unknown"], third
     assert third[-2:] == ["relays 1 decided 0: B 0, A 0, unknown 1", "not measured 1 of 1"] and last.startswith("NOT VALID"), (third[-2:], last)
+    # Step 6. The events of one key, the stand of a relay and the outcome first, then the whole step.
+    sk, t0 = newkey(), int(time.time())
+    e3, p3, l3 = (trio(big_check, sk, t0, life) for _, life in KEYS)
+    assert all(valid(e) for e in e3 + p3 + l3) and [e["kind"] for e in e3] == [10166, 30166, 5] and formed(e3[1])
+    assert all(e["tags"][-1] == ["expiration", str(t0 + LIFE)] for e in e3) and all(e["tags"][-1] == ["expiration", str(t0 + 43200)] for e in l3)
+    assert not [t for e in p3 for t in e["tags"] if t[0] == "expiration"], "key P: no event with the tag"
+    assert [e["tags"] for e in p3[:2]] == [e["tags"][:-1] for e in e3[:2]] and p3[1]["content"] == e3[1]["content"], "the same events, one tag less"
+    assert [e["created_at"] - t0 for e in e3] == [0, MINUTE, MINUTE + 1], "the kind 5 is newer than what it deletes"
+    for (first, e, kill), tail in ((e3, 1), (p3, 0)):
+        assert kill["tags"][:len(kill["tags"]) - tail] == [["e", first["id"]], ["e", e["id"]], ["a", "10166:%s:" % e["pubkey"]],
+                                                          ["a", "30166:%s:%s" % (e["pubkey"], e["tags"][0][1])], ["k", "10166"], ["k", "30166"]], kill["tags"]
+    both, none, e_only, p_only = (True, True), (False, False), (True, False), (False, True)
+    reads = lambda *served, end="EOSE": [(m, end) + s for m, s in zip(READS, served)]
+    assert [stand((True, True), reads(*[none] * 5, last)) for last in (both, p_only, e_only)] == [("both", None), ("P", None), ("E", None)]
+    assert stand((True, True), reads(*[none] * 6)) == ("neither", 2 * READS[0]), "never served: from the first read"
+    assert stand((True, True), reads(*[both] * 4, none, none)) == ("neither", 2 * READS[4])
+    assert stand((True, True), reads(none, p_only, none, none, none, none)) == ("neither", 2 * READS[2]), "after the last read that served one"
+    unread = reads(*[both] * 3) + [(READS[3], None, False, False)] + reads(*[none] * 6)[4:]
+    assert stand((True, True), unread) == ("neither", 2 * READS[4]), "a read with no EOSE does not say neither"
+    assert [stand(oks, reads(*[both] * 6)) for oks in ((True, False), (False, True))] == [("unknown", None)] * 2, "OK true to both"
+    assert [stand((True, True), reads(*[both] * 5) + [(READS[5], end, True, True)]) for end in ("CLOSED", None)] == [("unknown", None)] * 2
+    got = [outcome(s) for s in ([("P", None), ("both", None)], [("P", None), ("E", None)], [("P", None), ("neither", 2), ("neither", 60)],
+                                [("neither", 30), ("unknown", None)], [("both", None)], [("E", None)], [("unknown", None)] * 2)]
+    assert got == ["C", "A", "C and B T 60 min", "B T 30 min", "A", "A", "none"], got
+    with tempfile.TemporaryDirectory() as tmp:
+        assert deletions(tmp) == {}, "no events.jsonl: not a DIR of step 6"
+        lines, events, rows, url, got, again, added, failed, waits = asyncio.run(keeps(tmp))
+        assert deletions(os.path.join(tmp, "first")) == dict(zip("EPL", events[2::3])) and [e["kind"] for e in events] == [10166, 30166, 5] * 3
+        with open(os.path.join(tmp, "events.jsonl"), "w") as f:
+            f.writelines(wire(e) + "\n" for e in events[:4])
+        assert deletions(tmp) == {}, "the events.jsonl of another step: nothing goes again"
+    assert all(valid(e) for e in events) and len({e["pubkey"] for e in events}) == 3 and len({e["tags"][0][1] for e in events[1::3]}) == 1
+    assert lines[:9] == ["event %s key %s kind %d tags %d bytes %d" % (e["id"], k, e["kind"], len(e["tags"]), len(wire(e).encode()))
+                         for k, e in zip("EEEPPPLLL", events)], lines[:9]
+    assert lines[9] == "reads at minutes 1 5 15 30 60 120", lines[9]
+    said = lambda mode, out=lines: [l.split(" ", 2)[2] for l in out if l.startswith("relay %s " % url[mode])]
+    def want(accepted, served, ends, killed, left, state):
+        """The lines of one relay. `served`: one string for all keys, or one per key; one state for all reads, or one per read."""
+        per = dict(zip("EPL", served if isinstance(served, tuple) else (served,) * 3))
+        return ["key %s %d accepted %s served %s" % (k, kind, accepted, per[k] if " " in per[k] else " ".join([per[k]] * 6)) for k in "EPL" for kind in (10166, 30166)] + \
+            ["ends " + " ".join([ends] * 6), "kind 5 accepted %s left %s stand %s" % (" ".join("%s %s" % (k, killed) for k in "EPL"), left, state)]
+    zero = "E 0 P 0 L 0"
+    assert said("keep") == want("yes", "yes", "EOSE", "yes", zero, "both"), said("keep")
+    assert said("plain") == want("yes", ("no", "yes", "no"), "EOSE", "yes", zero, "P"), said("plain")
+    assert said("tagged") == want("yes", ("yes", "no", "yes"), "EOSE", "yes", zero, "E"), said("tagged")
+    assert said("long") == want("yes", ("no", "yes", "yes"), "EOSE", "yes", zero, "P"), "a relay that drops only a near expiration: key L says so"
+    assert said("fade") == want("yes", "yes yes yes no no no", "EOSE", "yes", zero, "neither T 60 min"), said("fade")
+    assert said("drop") == want("yes", "no", "EOSE", "yes", zero, "neither T 2 min"), said("drop")
+    assert said("mute") == want("no (no-ok)", "no", "EOSE", "no (no-ok)", zero, "unknown"), said("mute")
+    assert said("closed") == want("yes", "-", "CLOSED", "yes", "fault", "unknown"), "no EOSE at the last read: not known, never `no`"
+    assert said("slow") == want("yes", "yes", "EOSE", "yes", "fault", "both"), "the second try of a read that had no EOSE"
+    assert said("deaf") == want("yes", "yes", "EOSE", "yes", zero, "both"), "the kind 5 goes until `OK true`"
+    assert said("forge") == want("yes", "no", "EOSE", "yes", zero, "neither T 2 min"), "another event under the id of one that was sent is not served"
+    assert said("dead") == want("no (connect)", "-", "-", "no (connect)", "fault", "unknown"), said("dead")
+    assert lines[-3:] == ["relays 12 decided 9: both 3, P 2, E 1, neither 3, unknown 3", "result B T 60 min", "not measured 0 of 12"], lines[-3:]
+    assert waits == {0.3}, "every send of step 6 waits OK_S for its OK"
+    assert got["keep"] == got["plain"] == got["drop"] == [5] * 3 + [10166] * 3 + [30166] * 3, "each event once to each relay"
+    assert got["deaf"].count(5) == 3 * KILLS and got["mute"].count(5) == 3 * KILLS and got["deaf"][-6:] == [10166] * 3 + [30166] * 3, got["deaf"]
+    assert [url["plain"], "E", "30166", "True", "none", '""', ",".join(["no"] * 6)] in rows and [url["closed"], "P", "10166", "True", "none", '""', ",".join("-" * 6)] in rows
+    assert [url["deaf"], "L", "5", "True", "none", '""', ""] in rows and [url["mute"], "E", "5", "False", "no-ok", '""', ""] in rows, rows
+    timed = [r for r in rows if r[1] == "read"]
+    assert [r[::2] for r in timed if r[0] == url["slow"]] == [[url["slow"], str(m), "EOSE"] for m in READS] and all(r[3].isdigit() for r in timed), timed
+    assert [r[4] for r in timed if r[0] == url["dead"]] == ["None"] * 6 and [url["slow"], "left", "fault"] in rows, rows
+    assert [url["keep"], "left", zero] in rows, rows
+    # A run on the DIR that step 6 spent sends only the kind 5 events again; a run that fails still sends them.
+    assert all(set(kinds) <= {5} for kinds in added.values()) and added["keep"] == [5] * 3, added
+    assert said("keep", again) == ["kind 5 accepted E yes P yes L yes left " + zero] and len(again) == 12, again
+    assert failed == ([5] * 3 + [10166] * 3 + [30166] * 3, True), failed
     print("self-test ok: the builder (full, bare, the size of example 1, signed at send time), the timeout orders, the write relays, "
           "the feed notes, the ranking, the one form of a URL, the prefixes, the spent DIR, the dial (IPv6 first, the slots, the control "
-          "connection, not measured), the NIP-11 fetch, the read-back states, step 5 (the events, the states, the verdicts, NOT VALID)")
+          "connection, not measured), the NIP-11 fetch, the read-back states, step 5 (the events, the states, the verdicts, NOT VALID), "
+          "step 6 (the events of a key, the stand of a relay, the outcome, the reads and their second try, the kind 5 until OK true, "
+          "the spent DIR, a run that fails)")
 
 def frame(m):
     """A server frame: final, text, not masked."""
@@ -829,14 +1080,23 @@ async def dials():
         (resolve, CONTROL), Conn.slot = real, slot
         v4.close(), v6.close()
 
-def fake_relay(mode, doc=None):
-    """A relay on 127.0.0.1 for the self-test, with its NIP-11 document `doc`. keep: it stores every event, serves,
-    replaces by address and obeys a kind 5; late: the same, but it serves an event from the third REQ that asks for
-    it and obeys no kind 5; drop: `OK true`, nothing stored; mute: no OK, nothing stored; refuse: `OK false`;
-    flaky: HTTP 503 to its first WebSocket, then drop."""
-    events, asked, opens = {}, {}, []
+def fake_relay(mode, doc=None, log=None):
+    """A relay on 127.0.0.1 for the self-test, with its NIP-11 document `doc`; `log` gets the kind of each EVENT that
+    arrives. keep: it stores every event, serves, replaces by address and obeys a kind 5; late: the same, but it
+    serves an event from the third REQ that asks for it and obeys no kind 5; drop: `OK true`, nothing stored; mute:
+    no OK, nothing stored; refuse: `OK false`; flaky: HTTP 503 to its first WebSocket, then drop. The others are keep
+    with one difference. plain: it stores only an event with no `expiration`; tagged: only one with it; long: only
+    one with none or with one over 6 h after its `created_at`; fade: an event is gone at the fourth REQ that asks for
+    it; closed: CLOSED and no event to every REQ; slow: the same to every odd REQ; deaf: `OK false` to the first two
+    sends of a kind 5; forge: it serves each event with another `content`. Every mode serves an event with one field
+    more than it got."""
+    events, asked, opens, reqs, sends = {}, {}, [], [], {}
     def address(e):
         return e["kind"], e["pubkey"], next((t[1] for t in e["tags"] if t[0] == "d"), "")
+    def stores(e):
+        life = next((int(t[1]) - e["created_at"] for t in e["tags"] if t[0] == "expiration"), None)
+        return {"plain": life is None, "tagged": life is not None, "long": life is None or life > 6 * 3600}.get(
+            mode, mode in ("keep", "late", "fade", "closed", "slow", "deaf", "forge"))
     async def serve(r, w):
         try:
             head = await r.readuntil(b"\r\n\r\n")
@@ -855,19 +1115,30 @@ def fake_relay(mode, doc=None):
                 m = json.loads(await sock.recv())
                 if m[0] == "EVENT":
                     e = m[1]
-                    if mode in ("keep", "late"):
-                        gone = [t[1] for t in e["tags"]] if e["kind"] == 5 and mode == "keep" else []
+                    if log is not None:
+                        log.append(e["kind"])
+                    sends[e["id"]] = sends.get(e["id"], 0) + 1
+                    busy = mode == "deaf" and e["kind"] == 5 and sends[e["id"]] < 3
+                    if stores(e) and not busy:
+                        gone = [t[1] for t in e["tags"]] if e["kind"] == 5 and mode != "late" else []
                         for old in [i for i, x in events.items() if i in gone or address(x) == address(e)]:
                             del events[old]
                         events[e["id"]] = e
                     if mode != "mute":
-                        w.write(frame(["OK", e["id"], mode != "refuse", "blocked: not a monitor" if mode == "refuse" else ""]))
+                        w.write(frame(["OK", e["id"], mode != "refuse" and not busy, "blocked: not a monitor" if mode == "refuse" else "error: busy" if busy else ""]))
                 elif m[0] == "REQ":
+                    reqs.append(1)
+                    if mode == "closed" or mode == "slow" and len(reqs) % 2:
+                        w.write(frame(["CLOSED", m[1], "error: busy"]))
+                        await w.drain()
+                        continue
                     for e in list(events.values()):
                         if all(e[field] in m[2].get(key, [e[field]]) for key, field in (("ids", "id"), ("authors", "pubkey"), ("kinds", "kind"))):
                             asked[e["id"]] = asked.get(e["id"], 0) + 1
-                            if mode != "late" or asked[e["id"]] > 2:
-                                w.write(frame(["EVENT", m[1], e]))
+                            if mode == "fade" and asked[e["id"]] > 3:
+                                del events[e["id"]]
+                            elif mode != "late" or asked[e["id"]] > 2:
+                                w.write(frame(["EVENT", m[1], dict(e, seen=1, **({"content": "x"} if mode == "forge" else {}))]))
                     w.write(frame(["EOSE", m[1]]))
                 await w.drain()
         except FAULTS:
@@ -926,6 +1197,61 @@ async def monitored(tmp):
         return lines.getvalue().splitlines(), events, rows, url, again.getvalue().splitlines(), end, spent(second), out.getvalue().splitlines(), last
     finally:
         FEED, ABOUT, WAITS, CONTROL, resolve = real
+        for s in servers:
+            s.close()
+
+async def keeps(tmp):
+    """Step 6 from keeping(), with no waits, against fake relays on 127.0.0.1: the ABOUT relay gives the check; the
+    FEED relays are one of each fake_relay() mode of step 6 and a port that refuses. Then swept() on the DIR that the
+    run spent. Then a run against the keep relay whose first read fails. Every send of the three is checked: its
+    event is in the events.jsonl of a DIR before it goes. Returns (the lines of the first run, its events, its result
+    rows, the URL of each mode, the kinds each relay got, the lines of swept() and the kinds it added, the kinds of
+    the run that failed and whether it wrote its result, the waits for an OK that the sends had)."""
+    global FEED, ABOUT, MINUTE, OK_S, CONTROL, GAP_S, look, send
+    modes = ("keep", "plain", "tagged", "long", "fade", "drop", "mute", "closed", "slow", "deaf", "forge")
+    doc, logs = {"supported_nips": list(range(30)), "description": "x" * 900}, {m: [] for m in modes}
+    servers = [await asyncio.start_server(fake_relay(m, doc, logs.get(m)), "127.0.0.1", 0) for m in modes + ("about",)]
+    url = dict(zip(modes + ("about",), ("ws://127.0.0.1:%d" % s.sockets[0].getsockname()[1] for s in servers)))
+    url["dead"] = "ws://127.0.0.1:%d" % dead_port()
+    real = FEED, ABOUT, MINUTE, OK_S, CONTROL, GAP_S, look, send
+    FEED, ABOUT, MINUTE, OK_S = tuple(url[m] for m in modes + ("dead",)), (url["about"],), 0, 0.3
+    first, third, waits = os.path.join(tmp, "first"), os.path.join(tmp, "third"), set()
+    async def spy(url, e, wait=None):
+        written = "".join(open(os.path.join(d, "events.jsonl")).read() for d in (first, third) if os.path.exists(os.path.join(d, "events.jsonl")))
+        assert wire(e) + "\n" in written, "an event went before DIR held it"
+        waits.add(wait)
+        return await real[-1](url, e, wait)
+    send = spy
+    CONTROL, GAP_S = ("127.0.0.1", servers[0].sockets[0].getsockname()[1]), dict.fromkeys(GAP_S, 0.002)  # the pace has its own test
+    def drain():
+        got = {m: sorted(log) for m, log in logs.items()}
+        for log in logs.values():
+            log.clear()
+        return got
+    try:
+        os.mkdir(first), os.mkdir(third)
+        with contextlib.redirect_stdout(io.StringIO()) as lines:
+            await keeping(first)
+        with open(os.path.join(first, "events.jsonl")) as f:
+            events = [json.loads(l) for l in f]
+        with open(os.path.join(first, "result.tsv")) as f:
+            rows = [l.rstrip("\n").split("\t") for l in f]
+        got = drain()
+        with contextlib.redirect_stdout(io.StringIO()) as again:
+            await swept(FEED, deletions(first))
+        added = drain()
+        async def broken(url, events):
+            raise RuntimeError("the read failed")
+        FEED, look = (url["keep"],), broken
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                await keeping(third)
+            raise AssertionError("a run whose read fails ended well")
+        except RuntimeError:
+            failed = drain()["keep"], os.path.exists(os.path.join(third, "result.tsv"))
+        return lines.getvalue().splitlines(), events, rows, url, got, again.getvalue().splitlines(), added, failed, waits
+    finally:
+        FEED, ABOUT, MINUTE, OK_S, CONTROL, GAP_S, look, send = real
         for s in servers:
             s.close()
 
@@ -1006,20 +1332,31 @@ async def announced(out):
     await monitor(out, await sized(sk), sk)
     measured(FEED)
 
+async def keeping(out):
+    """Step 6 from its start: one fresh key per row of KEYS, the check that the 30166 reports, kept(), and the count
+    of the relays that were not measured."""
+    sks = [newkey() for _ in KEYS]
+    await kept(out, await sized(sks[0]), sks)
+    measured(FEED)
+
 def main():
-    ap = argparse.ArgumentParser(usage="%(prog)s --out DIR [--dry] | monitor --out DIR | self-test")
-    ap.add_argument("cmd", nargs="?", choices=["monitor", "self-test"])
+    ap = argparse.ArgumentParser(usage="%(prog)s --out DIR [--dry] | monitor --out DIR | keep --out DIR | self-test")
+    ap.add_argument("cmd", nargs="?", choices=["monitor", "keep", "self-test"])
     ap.add_argument("--out")
     ap.add_argument("--dry", action="store_true")
     opt = ap.parse_args()
     if opt.cmd == "self-test":
         return self_test()
     if not opt.out or opt.cmd and opt.dry:
-        ap.error("--out DIR is required; monitor has no --dry")
+        ap.error("--out DIR is required; monitor and keep have no --dry")
     os.makedirs(opt.out, exist_ok=True)
     if spent(opt.out):
-        sys.exit("%s holds an event of an earlier run: an event goes to each relay once, and a second run is a new DIR, said in the study" % opt.out)
-    asyncio.run(announced(opt.out) if opt.cmd else run(opt.out, opt.dry))
+        again = deletions(opt.out) if opt.cmd == "keep" else {}
+        if again:
+            asyncio.run(swept(FEED, again))
+        sys.exit("%s holds an event of an earlier run: an event goes to each relay once, and a second run is a new DIR, said in the study%s"
+                 % (opt.out, "; only the kind 5 events went again" if again else ""))
+    asyncio.run({"monitor": announced, "keep": keeping}[opt.cmd](opt.out) if opt.cmd else run(opt.out, opt.dry))
 
 if __name__ == "__main__":
     main()
