@@ -53,6 +53,9 @@ self_test() {
   self=$0 pre=bbwh_$(date +%s)_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
   run() { n=$1; shift; docker run -d --name "$pre$n" -e POSTGRES_PASSWORD=self-test "$@" > /dev/null; }
   trap 'docker rm -f -v "${pre}_ok" "${pre}_bad" "${pre}_exit" "${pre}_slow" >/dev/null 2>&1 || true' EXIT
+  # dash runs no EXIT trap when a signal kills it: the paused _ok and the waits on it would stay. With the containers
+  # removed, each wait ends at its next docker inspect.
+  trap 'exit 143' TERM INT HUP
   fail() { echo "wait-healthy self-test: $1" >&2; exit 1; }
   # 1. Paused before its first check, as a gate that starts at "up -d": unhealthy at once, yet it waits; healthy
   #    after unpause. The same call to "up --wait" ends with "is unhealthy". Two waits on the same container: one
