@@ -756,7 +756,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             LIVE if c.live.unanswered > 0 => {
                 let late = self.ctx.shared.clock.now().saturating_sub(c.live.asked_at) >= EOSE_WAIT;
                 if late {
-                    // No `EOSE` within 30 s: the live session starts at this event.
+                    // No `EOSE` within 30 s: the live session starts at this event, and the relay answered, as with
+                    // an `EOSE` (docs/spec/collect.md#backoff). Events before the limit reset nothing: they can be
+                    // the stored answer of a relay that ignores `limit:0` and then drops.
+                    self.success();
                     self.start_live(c, "first_event", at).await;
                     c.live.session.as_mut()
                 } else {
