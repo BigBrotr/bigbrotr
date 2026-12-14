@@ -25,7 +25,7 @@ Tested: --self-test, with a stub agent; and by hand, a real session with the fla
 a command that the hook forbids was blocked by the hook, and nothing waited for a person. What did wait: the trust
 dialog of Claude Code in a folder it does not trust yet; --start warns when the repository is not trusted.
 """
-import argparse, datetime, json, os, shlex, shutil, signal, subprocess, sys, tempfile, time
+import argparse, datetime, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 
 # PERMISSION: the owner's choice. Every action runs with no prompt and no classifier; the subagents inherit the mode.
 # What still stops an action: the deny rules of .claude/settings.json and the hook, in every mode. What would still
@@ -214,9 +214,12 @@ def self_test():
             return open(g("loop.log")).read()
         text = until("exec sleep 300", lambda t: "session end: no beat" in t and t.count("session start") >= 2)
         assert "session end: no beat" in text and text.index("session end: no beat") < text.rindex("session start"), "8. no beat for BEAT: a fresh session: %s" % text
-        text = until("while :; do touch %s; n=$((n+1)); [ $n -eq 2000 ] && echo >> %s; done" % (g("loop.beat"), g("beats")),
+        # The stub beats until it is older than 2 BEAT by its own clock, then writes the mark: a lower bound on age can
+        # only make the case slower on a loaded host, never red; the end line proves the age.
+        text = until("s=$(date +%%s); while :; do touch %s; [ $(($(date +%%s) - s)) -ge 3 ] && echo >> %s; done" % (g("loop.beat"), g("beats")),
                      lambda t: os.path.exists(g("beats")))
-        assert "no beat" not in text and "session end: stop" in text, "8. a session that beats goes on: %s" % text
+        age = re.search(r"session end: stop, exit -?\d+, (\d+) s", text)
+        assert "no beat" not in text and age and int(age.group(1)) >= 2, "8. a session that beats goes on past BEAT: %s" % text
     print("self-test ok: 8 cases")
 
 def main():
