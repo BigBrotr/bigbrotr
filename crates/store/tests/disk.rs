@@ -428,10 +428,10 @@ async fn engine_settings(ch: &clickhouse::Client) -> Vec<(String, String)> {
 }
 
 /// Every record table shows `bytes` and `ratio` in its settings.
-async fn shows(ch: &clickhouse::Client, tables: &[&str], bytes: u64, ratio: &str) {
+async fn shows(ch: &clickhouse::Client, tables: &[String], bytes: u64, ratio: &str) {
     let got = engine_settings(ch).await;
-    let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, tables);
+    let names: Vec<&String> = got.iter().map(|(n, _)| n).collect();
+    assert_eq!(names, tables.iter().collect::<Vec<_>>());
     for (name, engine) in &got {
         let settings: Vec<&str> = engine
             .rsplit_once(" SETTINGS ")
@@ -451,22 +451,26 @@ async fn shows(ch: &clickhouse::Client, tables: &[&str], bytes: u64, ratio: &str
 // Property: `apply_engine_setting` writes the engine refusal of `disk_free_min` into every record table: `"auto"` its
 // value, a size that grows the new size, a percent the ratio with the bytes at 0; a second call with the same value
 // changes no table; the engine refuses an insert below the size written and takes it again after `"auto"`.
-// Source of truth: the record tables of migrations/clickhouse/0001_record.sql (`storage_policy = 'record'`) and the
-// test's own record table; the largest record partition of a new test database is far below 10 GB / 1.2, so `"auto"`
-// is the 10 GB floor; the free space of the disk `default` from `system.disks`; the engine's own refusal.
+// Source of truth: the tables of the `record` policy in `system.tables`, read before the first call (the migrations
+// make them, so a new record table changes no line here), and the test's own record table; the largest record
+// partition of a new test database is far below 10 GB / 1.2, so `"auto"` is the 10 GB floor; the free space of the
+// disk `default` from `system.disks`; the engine's own refusal.
 #[tokio::test]
 async fn engine_setting_follows_auto() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
     stopped_table(ch, "grow", "x % 2", "record").await;
-    let tables = [
-        "config_log",
-        "events",
-        "grow",
-        "relays",
-        "sessions",
-        "sightings",
-    ];
+    let tables: Vec<String> = ch
+        .query(
+            "SELECT name FROM system.tables WHERE database = currentDatabase() \
+             AND storage_policy = 'record' ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    // The migrations make record tables beside `grow`: an empty read cannot pass.
+    assert!(tables.len() > 1, "{tables:?}");
+    assert!(tables.iter().any(|t| t == "grow"), "{tables:?}");
     let largest: u64 = ch
         .query(
             "SELECT max(b) FROM (SELECT sum(bytes_on_disk) AS b FROM system.parts \
