@@ -6,7 +6,7 @@ Depends on: #1249
 
 **Goal.** `tools/next` applies two rules of the order of starts (`DECISIONS.md`, "Plan ahead", (3) and (5)) that #1249 does not build: a Hardening issue starts only at the end of its stage, and a next-stage planner run holds its worker.
 
-**Context.** On 2026-12-14 (#607), 7 of the 8 open Hardening issues of v0.2 miss 19 open issues of their lanes on `Depends on:`. In PR #1282 (#1249) `docs/LOOP.md` has 1,294 of 1,300 words.
+**Context.** On 2026-12-14 (#607), 7 of the 8 open Hardening issues of v0.2 miss 19 open issues of their lanes on `Depends on:`. In PR #1282 (#1249, head ab3f0d7) `docs/LOOP.md` has 1,298 of 1,300 words.
 
 **Design.** In `tools/next`:
 - A Hardening issue waits for each other open issue of its lane with its milestone, or with that milestone as place: `blocked  <- end of stage: #N`; it moves only through them. Alone, with its place in the next stage: `held  <- stage <start stage>`.
