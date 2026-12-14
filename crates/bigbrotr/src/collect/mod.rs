@@ -15,10 +15,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::SessionId;
+use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_net::actor::{self, Handle, Ids, Shared};
+use bigbrotr_net::actor::{self, Handle, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
-use bigbrotr_net::dial::{Dns, Guard, HostResolver, Limits, Resolve};
+use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::pg::SessionIds;
@@ -68,7 +69,7 @@ impl From<Error> for Failure {
 /// valid for it; 1 when the database has another collect or an engine stays unreachable (docs/spec/cli.md#short-commands).
 pub(crate) fn role(path: &Path, out: &Out) -> u8 {
     let checked = config::check(path, Date::today(), Seeds::load());
-    let Some((config, _)) = checked.valid else {
+    let Some((config, derived)) = checked.valid else {
         let detail: Vec<String> = checked.errors.iter().map(|f| f.message.clone()).collect();
         return out.problem(
             &ProblemDoc::new(
@@ -100,16 +101,19 @@ pub(crate) fn role(path: &Path, out: &Out) -> u8 {
             );
         }
     };
-    let limits = Limits {
-        // `config check` keeps it at 512 KiB at most.
-        max_event_size: u32::try_from(config.max_event_size).unwrap_or(u32::MAX),
-    };
+    // `config check` keeps it at 512 KiB at most.
+    let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
+    let pool = Pool::new(
+        derived.collect.live_bytes,
+        derived.collect.history_cap,
+        config::MESSAGE_POOL,
+    );
     let ((ch, pg), runtime) = match crate::engines(out).and_then(|e| Ok((e, crate::runtime(out)?)))
     {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    match runtime.block_on(run(&ch, &pg, urls, limits)) {
+    match runtime.block_on(run(&ch, &pg, urls, limits, pool)) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Failure::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -133,7 +137,13 @@ struct Started {
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
 }
 
-async fn run(ch: &str, pg: &str, urls: Vec<RelayUrl>, limits: Limits) -> Result<Stopped, Failure> {
+async fn run(
+    ch: &str,
+    pg: &str,
+    urls: Vec<RelayUrl>,
+    limits: Limits,
+    pool: Pool,
+) -> Result<Stopped, Failure> {
     // Before any step: a SIGTERM during the start ends the role with nothing written.
     let mut signals = Signals::new()?;
     let started = tokio::select! {
@@ -173,7 +183,7 @@ async fn run(ch: &str, pg: &str, urls: Vec<RelayUrl>, limits: Limits) -> Result<
     // (docs/spec/collect.md#live, "Recovery after a gap").
     let actors: Vec<Handle> = relays
         .into_iter()
-        .map(|(id, url)| actor::spawn(id, url, None, shared.clone(), reports.clone()))
+        .map(|(id, url)| actor::spawn(id, url, None, shared.clone(), pool.clone(), reports.clone()))
         .collect();
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(admit::stage(reports_rx, reports, tls, items, stopping_rx));
@@ -183,7 +193,7 @@ async fn run(ch: &str, pg: &str, urls: Vec<RelayUrl>, limits: Limits) -> Result<
     // The stage ends when the last actor has sent its last row; the chain ends after it commits the last epoch.
     let _ = stopping.send(());
     for a in &actors {
-        a.stop();
+        a.stop(actor::Stop::Clean);
     }
     for a in actors {
         a.join().await;

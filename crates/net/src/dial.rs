@@ -33,8 +33,6 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 pub const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 /// `SO_RCVBUF` of a relay socket (docs/spec/flow.md#path, step 1).
 pub const RECEIVE_BUFFER: usize = 128 * 1024;
-/// A WebSocket message may hold one event of `max_event_size` and its frame (docs/spec/flow.md#path, step 2).
-pub const MESSAGE_SLACK: usize = 1024;
 /// The most bytes the WebSocket layer holds unsent (docs/spec/flow.md#path, step 2). A relay that pings and reads
 /// nothing gets one pong held and the rest dropped, and a send over it fails, which ends the socket.
 const SEND_BUFFER: usize = 1 << 20;
@@ -250,21 +248,6 @@ impl fmt::Display for DialError {
 }
 
 impl core::error::Error for DialError {}
-
-/// The limits of the sockets of one installation (docs/spec/flow.md#path).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits {
-    pub max_event_size: u32,
-}
-
-impl Limits {
-    /// The largest WebSocket message and frame: `max_event_size` + 1 KiB.
-    pub fn message(self) -> usize {
-        usize::try_from(self.max_event_size)
-            .unwrap_or(usize::MAX)
-            .saturating_add(MESSAGE_SLACK)
-    }
-}
 
 /// An upgraded relay socket and the checked address it connected to.
 #[derive(Debug)]
@@ -508,13 +491,14 @@ impl core::error::Error for Failed {}
 /// waits for room are not part of the open timeout.
 ///
 /// TCP fails only when every family it tried failed; then TLS and the upgrade run on the attempt that won.
+/// `message_max`: the largest WebSocket message and frame of the socket (docs/spec/flow.md#path, step 2).
 pub async fn dial(
     url: &RelayUrl,
     guard: &Guard,
     resolver: &impl Resolve,
     table: &Table,
     kind: Kind,
-    limits: Limits,
+    message_max: usize,
 ) -> Result<Dialed, Box<Failed>> {
     let start = Instant::now();
     let resolved = tokio::time::timeout(OPEN_TIMEOUT, guard.resolve(url, resolver))
@@ -554,7 +538,7 @@ pub async fn dial(
             return Err(failed);
         }
     };
-    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, won.stream, limits))
+    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, won.stream, message_max))
         .await
         .unwrap_or_else(|_| Err(Failed::new(DialError::Timeout, Phases::default())));
     let phases = Phases::after_tcp(dns.dns_ms, won.started, won.connected, Instant::now());
@@ -672,7 +656,7 @@ async fn tcp(addr: SocketAddr) -> io::Result<TcpStream> {
 async fn upgrade(
     url: &RelayUrl,
     tcp: TcpStream,
-    limits: Limits,
+    message_max: usize,
 ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<Failed>> {
     let fail = |reason| Failed::new(reason, Phases::default());
     let request = url
@@ -685,8 +669,8 @@ async fn upgrade(
         Connector::Plain
     };
     let config = WebSocketConfig::default()
-        .max_message_size(Some(limits.message()))
-        .max_frame_size(Some(limits.message()))
+        .max_message_size(Some(message_max))
+        .max_frame_size(Some(message_max))
         .max_write_buffer_size(SEND_BUFFER);
     // `client_async_tls_with_config` takes the domain for SNI and the `Host` header from the URL and returns any
     // status other than 101 as an error: it follows no redirect.

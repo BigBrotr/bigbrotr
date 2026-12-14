@@ -279,8 +279,9 @@ pub mod doc { pub struct EventDoc { /* … */ } pub struct StatusDoc { /* … */
 // crates/net/src/actor.rs: net knows sockets and Nostr messages, never a database
 /// What an actor sends to collect: copies, the NIP-77 lists, refusals, and the open and end of each session.
 pub enum Report {
-    Copy(Admitted),               // the actor admits each copy (core::verify::admit): the 1% rule needs the verdict
-                                  // (collect.md#verification); a copy that fails leaves only its count in the session
+    Copy { copy: Admitted, permit: permit::Permit },   // the actor admits each copy (core::verify::admit): the 1% rule
+                                  // needs the verdict (collect.md#verification); a copy that fails leaves only its count
+                                  // in the session; `admit` borrows the `Received`, so its permit travels beside the copy
     Need { session: SessionId, ids: Vec<EventId> },          // NIP-77: the relay has them, we did not see them there;
                                                              // NIP-77 sends ids only, so no created_at comes with them
     Have { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: we saw them there, the relay no longer has them
@@ -290,9 +291,11 @@ pub enum Report {
     SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions)
 }
 pub type Sink = tokio::sync::mpsc::Sender<Report>;
-/// v0.2; at v0.1 `dial::Limits { max_event_size }` and the constants of the actor.
-pub struct Limits { pub live_per_s: u32, pub burst: u32, pub message_max: usize, pub neg_message_max: usize,
-                    pub silent_s: u32, pub invalid_max: f32 }
+/// v0.2; at v0.1 `dial::Limits { max_event_size }` and the constants of the actor. `max_event_size` is what `admit`
+/// takes; `dial` takes `message_max`. `invalid_permille`: an integer, so the boundary needs no float rounding
+/// (0.01 as f32 is 0.0099999998, and an f32 count is not exact above 16,777,216 copies). `Limits::start(max_event_size)` gives the start values.
+pub struct Limits { pub max_event_size: u32, pub live_per_s: u32, pub burst: u32, pub message_max: usize,
+                    pub neg_message_max: usize, pub silent_s: u32, pub invalid_permille: u32 }
 /// Where an actor takes each new session id: collect takes them from the sequence `session_id`, in blocks.
 pub trait Ids: Send + Sync { fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>>; }
 /// What the actors of a process share: what `dial` needs, the clock of the table, the session ids.

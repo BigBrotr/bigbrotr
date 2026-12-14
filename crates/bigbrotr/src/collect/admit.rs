@@ -87,7 +87,17 @@ struct Stage {
 impl Stage {
     async fn report(&mut self, r: Report) -> Result<(), Closed> {
         match r {
-            Report::Copy(a) => self.send(Item::Copy(a, Seen::New)).await,
+            // The permit returns its bytes once the chain has the copy.
+            Report::Copy { copy, permit } => {
+                let sent = self.send(Item::Copy(copy, Seen::New)).await;
+                drop(permit);
+                sent
+            }
+            // No actor sends these before history exists.
+            Report::Need { .. }
+            | Report::Have { .. }
+            | Report::Refused { .. }
+            | Report::Checkpoint { .. } => Ok(()),
             Report::SessionOpen(o) => match self.open_row(o) {
                 Some(row) => self.send(Item::Session(row)).await,
                 None => Ok(()),
@@ -214,6 +224,7 @@ mod tests {
         Report::SessionOpen(SessionOpen {
             session: SessionId(id),
             relay: RelayId(1),
+            access: Access::Anon,
             method: Method::Live,
             filter: "{}".into(),
             started_ms: at,
@@ -224,15 +235,20 @@ mod tests {
         Report::SessionEnd(SessionEnd {
             session: SessionId(id),
             relay: RelayId(1),
+            access: Access::Anon,
             method: Method::Live,
             filter: "{}".into(),
             window: Window { t_from: 0, t_to: 0 },
             started_ms: started,
             ended_ms: ended,
             found: 0,
+            missing: 0,
+            remote_ids: 0,
             bytes: 0,
             messages: 0,
+            pages: 0,
             rejected: BTreeMap::new(),
+            unserved: Vec::new(),
             status: Status::Ok,
         })
     }

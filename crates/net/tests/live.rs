@@ -1,7 +1,8 @@
 //! Property: keepalive and recovery of a live subscription (docs/spec/collect.md#live). A socket whose relay misses
 //! two pongs closes, and its session covers only the time a frame proved the relay there; a live subscription that
 //! comes back asks its gap with one `REQ` from the end of the previous live session − 120 s to the request time. A
-//! send that a relay does not take within 10 s ends the socket the same way; one that does not fit the 1 MiB send
+//! send that a relay does not take within 10 s ends the socket the same way, on the history socket too; one that does
+//! not fit the 1 MiB send
 //! buffer ends it at once, and a relay that pings and reads nothing gets no more pongs than the kernel and that buffer
 //! hold.
 //! Source of truth: the replay server's counts of pings, upgrades and requests, with the time of each; for an order
@@ -17,7 +18,7 @@ mod live {
     use std::time::Duration;
 
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{Method, Window};
+    use bigbrotr_core::{Class, Method, SessionId, Window};
     use bigbrotr_net::actor::Report;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
@@ -106,7 +107,7 @@ mod live {
         let mut got = Vec::new();
         let gap_end = loop {
             match run.next().await {
-                Report::Copy(a) if a.session() == gap.session => {
+                Report::Copy { copy: a, .. } if a.session() == gap.session => {
                     assert_eq!(a.method(), Method::Req);
                     got.push(a.event().id);
                 }
@@ -506,7 +507,7 @@ mod live {
         write(&mut relay, &frame).await;
         let early = run.open().await;
         assert_eq!(early.method, Method::Req);
-        assert!(matches!(run.next().await, Report::Copy(_)));
+        assert!(matches!(run.next().await, Report::Copy { .. }));
         fill_kernel(&mut relay).await;
         write(&mut relay, r#"["EOSE","live"]"#).await;
         let asked = Instant::now();
@@ -517,5 +518,46 @@ mod live {
             (early.session, Status::Interrupted)
         );
         dropped(&listener, relay).await;
+    }
+
+    /// The history socket has the same send limit. A relay that stops reading during a history request: the `CLOSE`
+    /// after its `EOSE` waits at most 10 s, then the session ends, the socket drops with no close frame, and the next
+    /// request dials again. Without the limit the history queue waits on that `CLOSE` forever and asks nothing more.
+    #[tokio::test(start_paused = true)]
+    async fn history_close_to_relay_that_stops_reading() {
+        let (listener, mut run, mut live) = deaf_relay(None).await;
+        write(&mut live, r#"["EOSE","live"]"#).await;
+        assert_eq!(run.open().await.method, Method::Live);
+        let to = unix_s(BASE_MS);
+        let w = Window {
+            t_from: to - 3_600,
+            t_to: to,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101));
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let open = run.open().await;
+        assert_eq!(open.session, SessionId(101));
+        assert!(read(&mut relay).await.starts_with(r#"["REQ","h1","#));
+        fill_kernel(&mut relay).await;
+        write(&mut relay, r#"["EOSE","h1"]"#).await;
+        let asked = Instant::now();
+        let end = run.end().await;
+        assert_eq!(Instant::now() - asked, SEND_WAIT);
+        assert_eq!(end.session, open.session);
+        loop {
+            match relay.next().await {
+                Some(Ok(Message::Close(f))) => {
+                    panic!("a broken socket sends no close frame: {f:?}")
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => break,
+            }
+        }
+
+        run.actor.history(w, Class::Paged, SessionId(102));
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        assert!(read(&mut relay).await.starts_with(r#"["REQ","h2","#));
     }
 }

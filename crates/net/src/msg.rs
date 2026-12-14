@@ -5,6 +5,8 @@
 
 use std::fmt::Write as _;
 
+use bigbrotr_core::EventId;
+
 /// A frame that is not a JSON array of a message type and its elements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Malformed;
@@ -101,8 +103,18 @@ impl Filter {
 /// writes them with no JSON escape.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMsg {
-    Req { sub: String, filter: Filter },
-    Close { sub: String },
+    Req {
+        sub: String,
+        filter: Filter,
+    },
+    /// A `REQ` by ids: the body fetch (docs/spec/collect.md#nip77).
+    ReqIds {
+        sub: String,
+        ids: Vec<EventId>,
+    },
+    Close {
+        sub: String,
+    },
 }
 
 impl ClientMsg {
@@ -111,6 +123,13 @@ impl ClientMsg {
         match self {
             ClientMsg::Req { sub, filter } => {
                 format!(r#"["REQ","{sub}",{{{}}}]"#, filter.members())
+            }
+            ClientMsg::ReqIds { sub, ids } => {
+                let ids: Vec<String> = ids
+                    .iter()
+                    .map(|id| format!(r#""{}""#, hex::encode(id.0)))
+                    .collect();
+                format!(r#"["REQ","{sub}",{{"ids":[{}]}}]"#, ids.join(","))
             }
             ClientMsg::Close { sub } => format!(r#"["CLOSE","{sub}"]"#),
         }
