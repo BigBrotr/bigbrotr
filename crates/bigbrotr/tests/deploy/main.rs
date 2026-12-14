@@ -1,6 +1,8 @@
 //! The files of the dev Compose stack, the v0.1 tracer and the staging stack (docs/spec/deploy.md#services,
-//! #staging, docs/EXIT.md#v0.1): the relay lists agree, the configurations are valid, the memory limits are the shares,
-//! staging binds 127.0.0.1 on its own cores, the image toolchain is the pinned one. Each file is read as text here; the sources of truth are the spec rules each test names.
+//! #staging, docs/EXIT.md#v0.1): the relay lists agree, the configurations are valid, the memory limits are the
+//! shares, the healthcheck of collect is the release form, staging binds 127.0.0.1 on its own cores and its install
+//! leaves a run alone, the image toolchain is the pinned one. Each file is read as text here; the sources of truth are
+//! the spec rules each test names.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -106,6 +108,67 @@ fn collect_limit_is_its_share() {
         .parse()
         .unwrap();
     assert_eq!(limit, share);
+}
+
+/// The `healthcheck:` line of the service `name` in a Compose text whose services are indented by two spaces.
+fn healthcheck<'a>(text: &'a str, name: &str) -> &'a str {
+    let service = text
+        .split(&format!("\n  {name}:"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no service {name}"));
+    // The lines of the service: up to the next line indented by less than four spaces.
+    let line = service
+        .lines()
+        .skip(1)
+        .take_while(|l| l.is_empty() || l.starts_with("    "))
+        .map(str::trim)
+        .find(|l| l.starts_with("healthcheck: {"))
+        .unwrap_or_else(|| panic!("{name} has no one-line healthcheck"));
+    &line[..=line.rfind('}').unwrap()]
+}
+
+// Property: the collect service of the dev compose.yaml has the healthcheck of the release form, and its command is
+// one of this binary: run with engines that do not answer, it exits 1 (not ready) with one line, not 2 (a usage
+// error), so a typo in the line cannot reach Compose. Its timeout is below the interval, so a check that hangs ends
+// before the next one starts. Source of truth: the collect healthcheck of docs/spec/deploy.md#compose-yaml and the
+// exit codes of docs/spec/cli.md#short-commands (`health <role>`: 0 ready; 1 not ready or not reachable).
+#[test]
+fn collect_healthcheck_is_the_release_form() {
+    let compose = read("compose.yaml");
+    let dev = healthcheck(&compose, "collect");
+    let spec = read("docs/spec/deploy.md");
+    let release = healthcheck(
+        spec.split("<a id=\"compose-yaml\"></a>").nth(1).unwrap(),
+        "collect",
+    );
+    assert_eq!(dev, release);
+
+    let field = |key: &str| -> u64 {
+        let value = dev.split(&format!("{key}: ")).nth(1).unwrap();
+        let value = value.split([',', '}']).next().unwrap();
+        value.strip_suffix('s').unwrap().parse().unwrap()
+    };
+    assert!(field("timeout") < field("interval"), "{dev}");
+
+    let test = dev.split('[').nth(1).unwrap().split(']').next().unwrap();
+    let args: Vec<&str> = test.split(", ").map(|a| a.trim_matches('"')).collect();
+    assert_eq!(args[..2], ["CMD", "bigbrotr"], "{dev}");
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(&args[2..])
+        .env(
+            "BIGBROTR_CLICKHOUSE_URL",
+            "http://collect:x@127.0.0.1:1/bigbrotr",
+        )
+        .env(
+            "BIGBROTR_POSTGRES_URL",
+            "postgres://bigbrotr:x@127.0.0.1:1/bigbrotr",
+        )
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(out.stdout.is_empty());
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
 }
 
 // Property: config/ci-loopback.toml passes config check with the seed list that ci.yml gives it, and its one relay

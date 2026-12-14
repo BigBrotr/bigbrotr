@@ -755,6 +755,264 @@ mod actor {
         }
     }
 
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    /// The failure ladder of docs/spec/collect.md#backoff, written here by hand: the wait after failure number `n` of
+    /// a run, `since` after the first failure of the run.
+    fn ladder_step(n: u32, since: Duration) -> Duration {
+        if since < HOUR {
+            Duration::from_secs((2u64 << (n - 1).min(20)).min(900))
+        } else if since < 24 * HOUR {
+            HOUR
+        } else {
+            6 * HOUR
+        }
+    }
+
+    /// The ladder applied by hand to each failure: a socket on which a live session started is a successful request,
+    /// so the failure that ends it is the first of a new run.
+    #[derive(Default)]
+    struct Ladder {
+        failures: u32,
+        first: Option<Instant>,
+    }
+
+    impl Ladder {
+        fn fail(&mut self, at: Instant, answered: bool) -> Duration {
+            if answered {
+                *self = Self::default();
+            }
+            let first = *self.first.get_or_insert(at);
+            self.failures += 1;
+            ladder_step(self.failures, at - first)
+        }
+    }
+
+    /// `waited` is `want` ± 20%, the spread of docs/spec/collect.md#backoff.
+    fn assert_wait(waited: Duration, want: Duration, what: &str) {
+        assert!(
+            want * 4 / 5 <= waited && waited <= want * 6 / 5,
+            "{what}: waited {waited:?}, want {want:?} ± 20%"
+        );
+    }
+
+    /// Turns of the runtime with the clock held: a frame or a close on loopback reaches the other side.
+    async fn settle() {
+        for _ in 0..TURNS {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// What a socket of the `NoEose` relay sends after the live `REQ`, up to its drop.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Sends {
+        /// Nothing: the drop comes 40 s after the `REQ`, past the 30 s limit.
+        Nothing,
+        /// One event at 10 s, before the limit, and the drop at 40 s.
+        EarlyEvent,
+        /// One event at 31 s, which starts the live session, and the drop in the same instant.
+        FirstEvent,
+    }
+
+    /// Hostile case of docs/spec/collect.md#backoff: a `NoEose` relay drops its socket again and again, each time
+    /// after `Sends`. The wait before each next dial is the ladder applied by hand to the drop times: a live session
+    /// that started at its first event resets it, as an `EOSE` does; a socket with no event, or with events only
+    /// before the 30 s limit, does not. Two drops more than 24 h apart, each after a live session, are both followed
+    /// by the first step, 2 s, and not by the 6 h of a relay that does not answer. A relay that starts its session
+    /// and drops at once gets 2 s each time, as one that drops right after its `EOSE`; each time its socket lasted
+    /// the 30 s of the limit. Race case: an event at exactly 30 s and the drop in the same instant.
+    #[tokio::test(start_paused = true)]
+    async fn no_eose_relay_resets_the_ladder() {
+        no_eose_drops().await;
+        event_and_drop_at_the_limit().await;
+    }
+
+    async fn no_eose_drops() {
+        let net = replay(config(Vec::new(), 0, vec![Hostile::NoEose])).await;
+        // Events of a time after every recovery window of the test, so each one is a copy of the live request only.
+        let mut events = fixtures::synthetic_at(8, unix_s(BASE_MS) + 30 * 86_400).into_iter();
+        let mut run = spawn(Some((&net, 0)), None);
+        let mut ladder = Ladder::default();
+        let mut dialled = run.lookups.recv().await.unwrap();
+        let plan = [
+            Sends::FirstEvent,
+            Sends::Nothing,
+            Sends::Nothing,
+            Sends::EarlyEvent,
+            Sends::FirstEvent,
+            Sends::FirstEvent,
+            Sends::FirstEvent,
+        ];
+        let mut away_from = None;
+        for (k, sends) in plan.into_iter().enumerate() {
+            let asked = live_request(&net, k + 1).await;
+            assert!(asked >= dialled);
+            let mut got = Vec::new();
+            let at = match sends {
+                Sends::Nothing => None,
+                Sends::EarlyEvent => Some(millis(10_000)),
+                Sends::FirstEvent => Some(millis(31_000)),
+            };
+            if let Some(at) = at {
+                advance_to(asked, at).await;
+                net.publish(0, events.next().unwrap());
+                loop {
+                    let r = seen(&run.held().await);
+                    let copy = matches!(r, Seen::Copy { .. });
+                    got.push(r);
+                    if copy {
+                        break;
+                    }
+                }
+            }
+            if sends != Sends::FirstEvent {
+                advance_to(asked, millis(40_000)).await;
+            }
+            let dropped = Instant::now();
+            net.kill(0).await;
+            settle().await;
+            while let Ok(r) = run.reports.try_recv() {
+                got.push(seen(&r));
+            }
+            let opened = got
+                .iter()
+                .filter(|r| matches!(r, Seen::Open { .. }))
+                .count();
+            let ended = got.iter().filter(|r| matches!(r, Seen::End { .. })).count();
+            assert_eq!(
+                opened, ended,
+                "socket {k}: the drop ends every session: {got:?}"
+            );
+            let live = got.iter().any(|r| {
+                matches!(r, Seen::Open { method: Method::Live, filter, .. } if filter == FIRST_EVENT)
+            });
+            assert_eq!(live, sends == Sends::FirstEvent, "socket {k}: {got:?}");
+            let mut want = ladder.fail(dropped, live);
+            if k == 5 {
+                // The relay stays away past 24 h: its name has no address, so each dial fails at its lookup,
+                // before the hourly connection count of the relay (docs/spec/collect.md#limits), and the dials
+                // climb the ladder from this drop.
+                away_from = Some(dropped);
+                let address = run.address.lock().unwrap().take();
+                net.restart(0).await.unwrap();
+                let mut failed = dropped;
+                loop {
+                    let next = run.lookups.recv().await.unwrap();
+                    assert_wait(next - failed, want, "a failed dial");
+                    want = ladder.fail(next, false);
+                    failed = next;
+                    if next - dropped >= 24 * HOUR {
+                        break;
+                    }
+                }
+                assert_eq!(want, 6 * HOUR);
+                assert_eq!(net.counters(0).upgrades.len(), k + 1, "the relay was away");
+                // The actor answered its lookup at `failed` in the same turn: the next dial gets the address.
+                *run.address.lock().unwrap() = address;
+                dialled = run.lookups.recv().await.unwrap();
+                assert_wait(dialled - failed, want, "the last failed dial");
+                continue;
+            }
+            net.restart(0).await.unwrap();
+            dialled = run.lookups.recv().await.unwrap();
+            assert_wait(dialled - dropped, want, &format!("socket {k}, {sends:?}"));
+            if live {
+                assert_eq!(want, Duration::from_secs(2), "socket {k}");
+            }
+            if k == 6 {
+                assert!(dropped - away_from.unwrap() > 24 * HOUR);
+            }
+        }
+        assert_eq!(net.counters(0).eoses, 0);
+        run.stop(Stop::Clean).await;
+    }
+
+    /// The instant relay 0 of `net` read its live `REQ` number `n` (from 1), with the clock held while the actor dials
+    /// and asks.
+    async fn live_request(net: &bigbrotr_replay::Handle, n: usize) -> Instant {
+        for _ in 0..TURNS {
+            let c = net.counters(0);
+            let live = (0..c.reqs.len())
+                .filter(|&i| c.reqs[i].sub == "live")
+                .nth(n - 1);
+            if let Some(i) = live {
+                return c.requests[i];
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no live REQ {n} while the clock was held");
+    }
+
+    /// Race case: a scripted relay drops twice with no event, then sends an event at exactly 30 s after the `REQ` and
+    /// drops in the same instant. The actor reads the frames in order: the event starts the live session and resets
+    /// the ladder before the drop, so the wait is 2 s and not the third step, 8 s.
+    async fn event_and_drop_at_the_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let mut ladder = Ladder::default();
+        let event = fixtures::synthetic(1).remove(0);
+        let mut dialled = run.lookups.recv().await.unwrap();
+        for k in 0..3 {
+            let (tcp, _) = bounded("dial", listener.accept()).await.unwrap();
+            tcp.set_nodelay(true).unwrap();
+            let mut relay = bounded("upgrade", tokio_tungstenite::accept_async(tcp))
+                .await
+                .unwrap();
+            assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+            let asked = Instant::now();
+            assert!(asked >= dialled);
+            let answered = k == 2;
+            if answered {
+                advance_to(asked, millis(30_000)).await;
+                write(&mut relay, &event_msg(&event)).await;
+            }
+            drop(relay);
+            let dropped = Instant::now();
+            settle().await;
+            let mut got = Vec::new();
+            while let Ok(r) = run.reports.try_recv() {
+                got.push(seen(&r));
+            }
+            if answered {
+                let ms = ms_after(&run, asked);
+                assert_eq!(
+                    got,
+                    [
+                        Seen::Open {
+                            session: 1,
+                            method: Method::Live,
+                            filter: FIRST_EVENT.to_owned(),
+                            at: ms(30_000),
+                        },
+                        Seen::Copy {
+                            id: event.id,
+                            method: Method::Live,
+                            session: 1,
+                            at: ms(30_000),
+                        },
+                        Seen::End {
+                            session: 1,
+                            method: Method::Live,
+                            status: Status::Interrupted,
+                            started: ms(30_000),
+                            ended: ms(30_000),
+                            found: 1,
+                            messages: 1,
+                        },
+                    ]
+                );
+            } else {
+                assert!(got.is_empty(), "{got:?}");
+            }
+            let want = ladder.fail(dropped, answered);
+            dialled = run.lookups.recv().await.unwrap();
+            assert_wait(dialled - dropped, want, &format!("socket {k}"));
+        }
+        assert_eq!(ladder.failures, 1);
+        drop(listener);
+        run.stop(Stop::Clean).await;
+    }
+
     /// Row "events arrive before `EOSE`": a relay that ignores `limit:0` (`Huge` answers each `REQ` with one valid
     /// event first). Those copies are `req` copies of their own session; the subscription is replaced with
     /// `since` = now, and the live session starts at the `EOSE` of the replacement.
