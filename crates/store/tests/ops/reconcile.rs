@@ -85,7 +85,9 @@ fn history(relay: RelayId, pos: i64) -> CursorMove {
     CursorMove {
         relay,
         stream: Stream::History,
-        pos,
+        pos: Some(pos),
+        pinned: bigbrotr_store::writer::Pinned::Keep,
+        wanted: Vec::new(),
     }
 }
 

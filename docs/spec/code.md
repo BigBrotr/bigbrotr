@@ -335,12 +335,19 @@ impl Handle {
 // crates/store/src/writer.rs: the only code that writes events and sightings
 pub struct Epoch { /* rows built only through the methods below; constructors private to store */ }
 impl Epoch {
-    pub fn push(&mut self, a: Admitted, seen: Seen);                         // a body (when new) and its sighting
-    pub fn push_announced(&mut self, id: dedupe::KnownId, relay: RelayId, session: SessionId);  // a `neg` sighting
+    pub fn push(&mut self, a: Admitted, seen: Seen);                         // a body (when new) at the level of its kind, and its sighting
+    pub fn push_stored(&mut self, a: Admitted, ins: u16);                    // a richer body of a stored id with the stored `ins`
+                                                                              // (fallback read; refetch, import), and its sighting
+    pub fn push_announced(&mut self, id: dedupe::KnownId, relay: RelayId, access: Access, recv_ms: i64);  // a `neg` sighting,
+                                                                              // `neg_auth` after AUTH; `recv_ms` is its `first_seen`
     pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back`, from an `ok` audit session (v0.5)
-    pub fn push_session(&mut self, s: SessionRow);                            // the open row or the final row
+    pub fn push_session(&mut self, s: SessionRow);                            // the open row or the final row; a final row that
+                                                                              // covers nothing gets `t_from = t_to`
     pub fn push_cursor(&mut self, c: CursorMove);                             // history position, `pinned`, wanted rows deleted
 }
+pub struct CursorMove { pub relay: RelayId, pub stream: Stream, pub pos: Option<i64>, pub pinned: Pinned,
+                        pub wanted: Vec<EventId> }   // None and Pinned::Keep keep the stored value
+pub enum Pinned { Keep, Set(i64), Clear }
 impl Writer {
     /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
@@ -355,7 +362,7 @@ pub mod dedupe {
 }
 ```
 
-`push_announced` takes a `KnownId`, which only the dedupe map builds for an id whose body is stored or in an open epoch. So a `neg` sighting without a verified body cannot be written: "no sighting before its body" holds by type, like `Admitted`.
+`push_announced` takes a `KnownId`, which only the dedupe map builds for an id whose body is stored or in an open epoch. So a `neg` sighting without a verified body cannot be written: "no sighting before its body" holds by type, like `Admitted`. It takes the access of the session and the receive time of the announcement, not the session id: the sighting row holds its method (`neg` or `neg_auth`) and its `first_seen`, no session, and the writer keeps no session state that would give them.
 
 ```rust
 // crates/bigbrotr/src/collect/mod.rs: the only point where net and store meet
