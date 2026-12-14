@@ -186,7 +186,8 @@ async fn bar_ends_at_checked() {
     }
 }
 
-/// The largest memory that ClickHouse counted for a scrub read of the rows in `db`.
+/// The largest memory that ClickHouse counted for a read of scrub in `db`: the cut of a sample, a read of keys or
+/// of bodies.
 async fn read_peak(db: &TempDb) -> u64 {
     db.clickhouse()
         .query("SYSTEM FLUSH LOGS")
@@ -197,7 +198,8 @@ async fn read_peak(db: &TempDb) -> u64 {
         .clickhouse()
         .query(
             "SELECT count(), max(memory_usage) FROM system.query_log WHERE current_database = ? \
-             AND type = 'QueryFinish' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, lower(hex(sig))')",
+             AND type = 'QueryFinish' \
+             AND (startsWith(query, 'SELECT kind, pubkey, created_at, id, ') OR startsWith(query, 'SELECT max(h)'))",
         )
         .bind(db.name())
         .fetch_one()
@@ -207,34 +209,104 @@ async fn read_peak(db: &TempDb) -> u64 {
     peak
 }
 
-// Property: the memory of a scrub read does not grow with the rows of one kind: 1,000 rows of 256 KiB (250 MiB),
-// side by side in one kind and one partition of 2 parts, are read whole and by `--sample`, and the engine's peak memory
-// of each read stays under 192 MiB (#1226: a read held a block of 65,409 rows). The first 100 bad ids are the same on
-// a second run. Source of truth: the rows the test wrote, and the memory that ClickHouse counted
-// (`system.query_log`).
+/// The events of `kind` 30023 with the ids `SHA256(toString(n))`, `n` in `from..from + count`, in one part each call:
+/// not signed, so each row is a bad id and a row checked all the same. `level` is a ClickHouse expression of `number`.
+async fn insert(db: &TempDb, from: u64, count: u64, content: u64, level: &str) {
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 30023, SHA256(toString(number % 8)), 1796000000 + number, SHA256(toString(number)), \
+             toFixedString(repeat('\\0', 64), 64), [], repeat('x', ?), ?, {level}, 0 \
+             FROM numbers(?, ?) SETTINGS max_block_size = 16"
+        ))
+        .bind(content)
+        .bind(content)
+        .bind(from)
+        .bind(count)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The rows that `FINAL` keeps at level `full`: the rows a whole scrub checks.
+async fn full_rows(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM events FINAL WHERE level = 'full'")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: the memory of a scrub read does not grow with the active parts of a partition, nor with the rows of one
+// kind. One partition of 150 parts (merges stopped, the first threshold of the governor), each of 10 rows of 256 KiB
+// in one kind; the last 2 rows of a part are also in the next part, some as `lean`. The whole read checks each row
+// that `FINAL` keeps once, twice with the same bad ids, and `--sample` checks 150; the engine's peak memory of each
+// read stays under 64 MiB (#1226: a read of each part's bodies side by side held 22 MiB per part). Source of truth:
+// the rows the test wrote, `events FINAL`, and the memory that ClickHouse counted (`system.query_log`).
 #[tokio::test]
 async fn reads_in_bounded_memory() {
     let db = TempDb::new().await;
-    for part in 0..2 {
-        // Not signed: each row is a bad id, and a row checked all the same.
-        db.clickhouse()
-            .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                 SELECT 30023, SHA256(toString(number % 8)), 1796000000 + number, SHA256(toString(number)), \
-                 toFixedString(repeat('\\0', 64), 64), [], repeat('x', 262144), 262144, 'full', 0 \
-                 FROM numbers(?, 500) SETTINGS max_block_size = 16",
-            )
-            .bind(part * 500)
-            .execute()
-            .await
-            .unwrap();
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES events")
+        .execute()
+        .await
+        .unwrap();
+    for part in 0..150 {
+        let level = format!("if((number + {part}) % 7 = 0, 'lean', 'full')");
+        insert(&db, part * 8, 10, 262_144, &level).await;
     }
+    let parts: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM system.parts WHERE active AND database = currentDatabase() AND table = 'events'")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(parts, 150);
+    let full = full_rows(&db).await;
+    assert!(full > 1_000, "{full}");
     let (_, doc) = scrub(&db, None).await;
-    assert_eq!((doc.checked, doc.bad_id), (1_000, 1_000));
+    assert_eq!((doc.checked, doc.bad_id), (full, full));
     let (_, again) = scrub(&db, None).await;
     assert_eq!(again.bad_ids, doc.bad_ids);
     let (_, doc) = scrub(&db, Some(150)).await;
     assert_eq!((doc.checked, doc.bad_id), (150, 150));
     let peak = read_peak(&db).await;
-    assert!(peak < 192 << 20, "a scrub read used {peak} B");
+    assert!(peak < 64 << 20, "a scrub read used {peak} B");
+}
+
+// Property: a scrub of more rows than one page of keys (65,536) checks each row that `FINAL` keeps once, across 3
+// parts that share keys, and names the first 100 bad ids in key order. Source of truth: `events FINAL`, ordered by
+// the sort key of the events DDL.
+#[tokio::test]
+async fn reads_past_a_page() {
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES events")
+        .execute()
+        .await
+        .unwrap();
+    insert(&db, 0, 40_000, 10, "'full'").await;
+    insert(
+        &db,
+        30_000,
+        40_000,
+        10,
+        "if(number % 3 = 0, 'lean', 'full')",
+    )
+    .await;
+    insert(&db, 60_000, 20_000, 10, "'full'").await;
+    let full = full_rows(&db).await;
+    assert!(full > 65_536, "{full}");
+    let (_, doc) = scrub(&db, None).await;
+    assert_eq!((doc.checked, doc.bad_id), (full, full));
+    let first: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT lower(hex(id)) FROM events FINAL WHERE level = 'full' \
+             ORDER BY kind, pubkey, created_at, id LIMIT 100",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(doc.bad_ids, first);
 }
