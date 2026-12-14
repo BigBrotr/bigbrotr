@@ -1,0 +1,104 @@
+# The stack of the load test (docs/spec/flow.md#load-test): ClickHouse 26.8 and PostgreSQL 18 of its own, and the
+# test-dial build of collect (tests/load/Dockerfile). The harness (bigbrotr-replay loadtest) brings it up with its own
+# project name, writes the files of BB_LOAD_DIR and sets the memory limits to the shares of `memory` that
+# `bigbrotr config check` computes; it removes the stack and its volumes at the end. Its ports are free ports of
+# 127.0.0.1 that the harness takes at each run (BB_LOAD_CH_PORT, BB_LOAD_PG_PORT), never fixed ones.
+#
+# BB_LOAD_CPUS: the cores of every container (tests/load/run sets the cores of measurements, 16-23, on the
+# development host, as tools/longrun sets them for the harness); empty: every core.
+#
+# collect runs on the network of the host: it dials the replay relays of the harness on 127.0.0.2 and reaches the
+# engines on their ports of 127.0.0.1, which its dial guard keeps off the relay addresses.
+
+x-bigbrotr: &bigbrotr
+  build: {context: ../.., dockerfile: tests/load/Dockerfile}
+  image: bigbrotr-loadtest/bigbrotr:test-dial
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  network_mode: host
+  cpuset: ${BB_LOAD_CPUS:-}
+  # BIGBROTR_POSTGRES_URL, BIGBROTR_SEEDS, BIGBROTR_METRICS_LISTEN and BB_TEST_HOSTS (the 2,000 relay names), which
+  # the harness writes for each run.
+  env_file: [{path: "${BB_LOAD_DIR:-.}/collect.env", required: false}]
+  volumes:
+    - ${BB_LOAD_DIR:-.}/bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro
+    - ${BB_LOAD_DIR:-.}/seeds.txt:/etc/bigbrotr/seeds.txt:ro
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8
+    cpuset: ${BB_LOAD_CPUS:-}
+    ports: ["127.0.0.1:${BB_LOAD_CH_PORT:?}:8123"]
+    environment:
+      CLICKHOUSE_USER: bigbrotr
+      CLICKHOUSE_PASSWORD: bigbrotr   # a test value of a stack that lives for one run
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_DB: bigbrotr
+    volumes: ["clickhouse:/var/lib/clickhouse"]
+    configs: [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
+    ulimits: {nofile: {soft: 262144, hard: 262144}}
+    mem_limit: ${BB_LOAD_CH_MEM:-8g}
+    healthcheck:
+      # On the address of the container: during its first start the image runs a server on 127.0.0.1 only, to create
+      # CLICKHOUSE_DB, then stops it; a check on that server would let migrate in while it stops.
+      test: ["CMD-SHELL", "clickhouse-client --host \"$$(hostname -i)\" --user bigbrotr --password bigbrotr -q 'SELECT 1'"]
+      interval: 2s
+      retries: 60
+
+  postgres:
+    image: postgres:18
+    cpuset: ${BB_LOAD_CPUS:-}
+    ports: ["127.0.0.1:${BB_LOAD_PG_PORT:?}:5432"]
+    environment:
+      POSTGRES_USER: bigbrotr
+      POSTGRES_PASSWORD: bigbrotr     # a test value of a stack that lives for one run
+      POSTGRES_DB: bigbrotr
+    volumes: ["postgres:/var/lib/postgresql"]
+    mem_limit: ${BB_LOAD_PG_MEM:-2g}
+    healthcheck:
+      # Over TCP: during its first start the image runs a server on the socket only, which pg_isready would take.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bigbrotr", "-d", "bigbrotr"]
+      interval: 2s
+      retries: 60
+
+  migrate:
+    <<: *bigbrotr
+    command: migrate
+    environment:
+      BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@127.0.0.1:${BB_LOAD_CH_PORT:?}/bigbrotr
+    restart: "no"
+    depends_on:
+      clickhouse: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+
+  collect:
+    <<: *bigbrotr
+    command: collect
+    environment:
+      # The writer user that migrate creates, with the password of the URL of migrate.
+      BIGBROTR_CLICKHOUSE_URL: http://collect:bigbrotr@127.0.0.1:${BB_LOAD_CH_PORT:?}/bigbrotr
+    mem_limit: ${BB_LOAD_COLLECT_MEM:-6g}
+    ulimits: {nofile: {soft: 65536, hard: 65536}}
+    stop_grace_period: 35s
+    # Healthy while the last epoch was acknowledged in the last 30 s (docs/spec/collect.md#start-stop-crash).
+    healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 5s, timeout: 10s, retries: 60}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+volumes:
+  clickhouse:
+  postgres:
+
+# The storage policies of docs/spec/data.md#conventions, as in the compose.yaml of the development engines.
+configs:
+  clickhouse-storage:
+    content: |
+      <clickhouse>
+        <storage_configuration>
+          <policies>
+            <record><volumes><main><disk>default</disk></main></volumes></record>
+            <derived><volumes><main><disk>default</disk></main></volumes></derived>
+          </policies>
+        </storage_configuration>
+      </clickhouse>

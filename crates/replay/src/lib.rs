@@ -27,12 +27,10 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::handshake::server::Request;
 
-// The dependency set of v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
-use clap as _;
-
 pub mod fixtures;
 mod hostile;
 mod http;
+pub mod loadtest;
 mod neg;
 mod served;
 mod wire;
@@ -388,6 +386,13 @@ impl Handle {
             id: event.id,
             at: Instant::now(),
         });
+    }
+
+    /// Sends the event to every open subscription of the relay that matches, and keeps nothing: no stored copy and
+    /// no line of `pushed`. The load test feeds millions of copies this way, so neither grows with the run; its
+    /// relays answer a `REQ` for the past with nothing (docs/spec/code.md#load-test).
+    pub fn feed(&self, relay: usize, event: &Event) {
+        lock(&self.shared.relays[relay]).push_live(event, true);
     }
 
     /// Every live push so far, in order.

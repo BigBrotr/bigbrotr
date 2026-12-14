@@ -37,6 +37,18 @@ impl ServedLog {
         })
     }
 
+    /// Opens the file to append, creating it: several servers can log to one file, since each frame's lines are one
+    /// write at the end of the file (`O_APPEND`).
+    pub fn append_to(path: &Path) -> io::Result<Self> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        Ok(Self {
+            file: Mutex::new(file),
+        })
+    }
+
     /// One write per frame: the lines of a frame are never split by another connection's lines. The write blocks
     /// the connection's task; a test server takes that for a line that is on disk when the next frame leaves.
     pub(crate) fn append(&self, relay: &str, method: Method, ids: &[EventId]) -> io::Result<()> {
