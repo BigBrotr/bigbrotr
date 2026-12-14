@@ -75,6 +75,12 @@ as_conversions = "deny"     # u64 session ids, u32 relay ids, u64 times: TryFrom
 await_holding_lock = "deny"
 large_futures = "warn"
 
+# Tests and debug builds: the dependencies optimized, the workspace crates not; debug assertions and overflow
+# checks stay on. The slowest tests spend their time in dependencies (the negentropy reconciliation, the proptest
+# generators, secp256k1), which run many times slower unoptimized; a dependency build runs once per Cargo.lock.
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
