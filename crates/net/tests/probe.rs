@@ -7,19 +7,22 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, Event, EventId, Method, SessionId, Window};
 use bigbrotr_net::actor::{Report, Stop};
 use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
-use bigbrotr_net::probe::{Answers, Live, PAGE_START, Probe};
+use bigbrotr_net::probe::{Answers, History, Live, PAGE_START, Probe};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Refusal as Mode};
-use common::actor::{BASE_MS, Run, config, replay, spawn, spawn_at};
+use common::actor::{
+    BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_at, spawn_with,
+};
 use common::tap::{Frame, Play, Tap, Up};
 
 /// A test that waits longer than this on the paused clock for the probe has lost its actor.
@@ -47,9 +50,9 @@ async fn probe(run: &Run, ids: Vec<EventId>) -> Option<Probe> {
     got.ok()
 }
 
-/// Step 5 (docs/spec/collect.md#class): step 2 passes → `nip77`; else step 3 passes → `paged`; else `live`; step 4
-/// serves an id → the flag. The frame limit is the largest frame of step 2 between 4,096 and 500,000 B; step 1 sets
-/// `auth_required` only. Source of truth: that table, by hand, one row per case.
+/// Step 5 (docs/spec/collect.md#class): step 2 passes → `nip77`; else step 3 passes → `paged`; else `live`; step 4,
+/// sent only after an empty step 3, serves an id → the flag. The frame limit is the largest frame of step 2 between
+/// 4,096 and 500,000 B; step 1 sets `auth_required` only. Source of truth: that table, by hand, one row per case.
 #[test]
 fn classify() {
     let probe = |class, auth_required, page, frame_limit, broad_filters_refused| Probe {
@@ -62,65 +65,69 @@ fn classify() {
     let cases = [
         // Every step passes: nip77 with the measured frame; step 4 was not sent.
         (
-            (Live::Eose, Some(125_184), true, None, 500),
+            (Live::Eose, Some(125_184), History::Passed, 500),
             probe(Class::Nip77, false, 500, 125_184, false),
         ),
         // A small frame of an empty set, no frame, a frame above strfry's: held in the bounds.
         (
-            (Live::Eose, Some(100), true, None, 500),
+            (Live::Eose, Some(100), History::Passed, 500),
             probe(Class::Nip77, false, 500, 4_096, false),
         ),
         (
-            (Live::Eose, Some(0), false, Some(false), 500),
+            (Live::Eose, Some(0), History::Empty(Some(false)), 500),
             probe(Class::Nip77, false, 500, 4_096, false),
         ),
         (
-            (Live::Eose, Some(600_000), true, None, 500),
+            (Live::Eose, Some(600_000), History::Passed, 500),
             probe(Class::Nip77, false, 500, 500_000, false),
         ),
         // Step 2 fails, step 3 passes: paged. The page is the one known so far.
         (
-            (Live::Eose, None, true, None, 300),
+            (Live::Eose, None, History::Passed, 300),
             probe(Class::Paged, false, 300, 4_096, false),
         ),
-        // Steps 2 and 3 fail: live, with no step 4, with an id not served, with an id served.
+        // Steps 2 and 3 fail: live. A failed step 3 (silence, `CLOSED`, an event above `until`) has no step 4 and
+        // no flag; an empty one has none with no id to ask, none with an id not served, the flag with an id served.
         (
-            (Live::Eose, None, false, None, 500),
+            (Live::Eose, None, History::Failed, 500),
             probe(Class::Live, false, 500, 4_096, false),
         ),
         (
-            (Live::Eose, None, false, Some(false), 500),
+            (Live::Eose, None, History::Empty(None), 500),
             probe(Class::Live, false, 500, 4_096, false),
         ),
         (
-            (Live::Eose, None, false, Some(true), 500),
+            (Live::Eose, None, History::Empty(Some(false)), 500),
+            probe(Class::Live, false, 500, 4_096, false),
+        ),
+        (
+            (Live::Eose, None, History::Empty(Some(true)), 500),
             probe(Class::Live, false, 500, 4_096, true),
         ),
         // A flagged relay keeps NIP-77 when step 2 passed.
         (
-            (Live::Eose, Some(8_000), false, Some(true), 500),
+            (Live::Eose, Some(8_000), History::Empty(Some(true)), 500),
             probe(Class::Nip77, false, 500, 8_000, true),
         ),
         // Step 1 decides no class: a failed step 1 with NIP-77, and AUTH, which sets the flag of access only.
         (
-            (Live::Failed, Some(8_000), false, Some(false), 500),
+            (Live::Failed, Some(8_000), History::Failed, 500),
             probe(Class::Nip77, false, 500, 8_000, false),
         ),
         (
-            (Live::AuthRequired, None, false, Some(false), 500),
+            (Live::AuthRequired, None, History::Empty(Some(false)), 500),
             probe(Class::Live, true, 500, 4_096, false),
         ),
         (
-            (Live::AuthRequired, None, true, None, 500),
+            (Live::AuthRequired, None, History::Passed, 500),
             probe(Class::Paged, true, 500, 4_096, false),
         ),
     ];
-    for ((live, nip77, history, ids_served, page), want) in cases {
+    for ((live, nip77, history, page), want) in cases {
         let answers = Answers {
             live,
             nip77,
             history,
-            ids_served,
         };
         assert_eq!(
             bigbrotr_net::probe::classify(&answers, page),
@@ -131,11 +138,13 @@ fn classify() {
 }
 
 /// A replay relay that returns its newest event for any `until` fails step 3 and is not class `paged`, while a relay
-/// with the same events that obeys `until` is. Both answer `NEG-OPEN` with `NEG-ERR`. Source of truth: the replay
-/// corpus: an event two hours old, and newer ones above `until`.
+/// with the same events that obeys `until` is. Both answer `NEG-OPEN` with `NEG-ERR`. Both serve the known id, and
+/// neither gets step 4 or the flag: the relay that ignores `until` answered a broad filter with events. Source of
+/// truth: the replay corpus (an event two hours old, newer ones above `until`) and the replay's log of requests.
 #[tokio::test(start_paused = true)]
 async fn until_ignored_is_not_paged() {
     let mut corpus = old_events(5);
+    let known = corpus[0].id;
     corpus.extend(fixtures::synthetic(5));
     let mut cfg = config(corpus, 1, vec![Hostile::IgnoreUntil]);
     cfg.classes = vec![ReplayClass::Paged, ReplayClass::Paged];
@@ -144,14 +153,20 @@ async fn until_ignored_is_not_paged() {
     for (relay, class) in [(0, Class::Paged), (1, Class::Live)] {
         let mut run = spawn(Some((&net, relay)), None);
         assert_eq!(run.open().await.method, Method::Live);
-        let got = probe(&run, Vec::new()).await.unwrap();
+        let got = probe(&run, vec![known]).await.unwrap();
         assert_eq!(
             (got.class, got.broad_filters_refused),
             (class, false),
             "relay {relay}"
         );
-        // Step 3 asked `until` = now − 1 h and `limit` 1.
+        // Step 3 asked `until` = now − 1 h and `limit` 1; no step 4 asked an id.
         let asked = net.counters(relay).reqs;
+        assert!(
+            asked
+                .iter()
+                .all(|r| r.filters.iter().all(|f| f.ids.is_none())),
+            "relay {relay}: step 4 after a step 3 with events"
+        );
         let step3 = asked
             .iter()
             .find(|r| r.sub != "live" && r.filters.iter().any(|f| f.until.is_some()))
@@ -250,7 +265,8 @@ fn steps_sent(tap: &Tap) -> Vec<usize> {
 enum A {
     /// The replay relay answers: `EOSE`, a completed reconciliation, an event two hours old, the id served.
     Pass,
-    /// A wrong answer in place of the relay: `CLOSED error:`, `NEG-ERR error:`, an empty `EOSE`.
+    /// A wrong answer in place of the relay: `CLOSED error:` (step 1), `NEG-ERR error:` (step 2), an empty `EOSE`
+    /// (steps 3 and 4).
     Fail,
     /// No answer.
     Silent,
@@ -285,8 +301,9 @@ fn play(case: [A; 4]) -> Play {
 }
 
 /// Every order of answers: each of the four steps passes, fails, stays silent or refuses (256 cases). The probe sends
-/// at most four requests, each with a slot of the host ceiling; step 4 only after a failed step 3; nothing after a
-/// refusal, which gives no result and pauses the host; else the class of step 5. Source of truth: the tap log, the
+/// at most four requests, each with a slot of the host ceiling; step 4 only after an empty step 3 (`Fail`), so a
+/// silent or refused step 3 has none; nothing after a refusal, which gives no result and pauses the host; else the
+/// class and the flag of step 5. Source of truth: the tap log, the
 /// table counters, and step 5 applied by hand to the case.
 #[tokio::test(start_paused = true)]
 async fn four_requests_at_most() {
@@ -305,7 +322,7 @@ async fn four_requests_at_most() {
         let mut want_steps = Vec::new();
         let mut refused = false;
         for step in 1..=4 {
-            if step == 4 && case[2] == A::Pass {
+            if step == 4 && case[2] != A::Fail {
                 break;
             }
             want_steps.push(step);
@@ -339,7 +356,7 @@ async fn four_requests_at_most() {
         assert_eq!(got.class, class, "{case:?}");
         assert_eq!(
             got.broad_filters_refused,
-            case[2] != A::Pass && case[3] == A::Pass,
+            case[2] == A::Fail && case[3] == A::Pass,
             "{case:?}"
         );
         assert!(!got.auth_required);
@@ -473,9 +490,9 @@ async fn auth_required_at_step_one() {
 }
 
 /// Bad and oversized answers fail their step and the probe goes on, on a new socket where the old one is gone: an
-/// `EVENT` above the message limit at step 1, a `NEG-MSG` that is no hex at step 2, an event at step 3 whose signature
-/// is wrong, and at step 4 an id that was not asked. The class is `live`, with no flag. Source of truth: the tap's
-/// answers.
+/// `EVENT` above the message limit at step 1, a `NEG-MSG` that is no hex at step 2, then at step 3 either an event
+/// whose signature is wrong (no pass, and no empty answer: no step 4), or an empty `EOSE` followed at step 4 by an id
+/// that was not asked. The class is `live`, with no flag. Source of truth: the tap's answers.
 #[tokio::test(start_paused = true)]
 async fn bad_answers_fail_their_step() {
     let corpus = old_events(3);
@@ -484,39 +501,44 @@ async fn bad_answers_fail_their_step() {
     let forged_text = String::from_utf8(forged.to_json()).unwrap();
     let other = String::from_utf8(corpus[2].to_json()).unwrap();
     let net = replay(config(corpus, 1, Vec::new())).await;
-    let mut play = Play::pass();
-    play.up = Box::new(move |text| {
-        let sub = sub_of(text);
-        match step_of(text) {
-            Some(1) => Up::Answer(format!(
-                r#"["EVENT","{sub}",{{"content":"{}"}}]"#,
-                "x".repeat(600 << 10)
-            )),
-            Some(2) => Up::Answer(format!(r#"["NEG-MSG","{sub}","zz"]"#)),
-            Some(3) => Up::Later(vec![
-                (
-                    Duration::ZERO,
-                    format!(r#"["EVENT","{sub}",{forged_text}]"#),
-                ),
-                (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
-            ]),
-            Some(4) => Up::Later(vec![
-                (Duration::ZERO, format!(r#"["EVENT","{sub}",{other}]"#)),
-                (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
-            ]),
-            _ => Up::Pass(text.to_owned()),
-        }
-    });
-    let tap = Tap::play(net.addr(0), play).await;
-    let mut run = spawn_at(Some(tap.addr), None);
-    assert_eq!(run.open().await.method, Method::Live);
-    let known = EventId([0xee; 32]);
-    let got = probe(&run, vec![known]).await.unwrap();
-    assert_eq!(
-        (got.class, got.auth_required, got.broad_filters_refused),
-        (Class::Live, false, false)
-    );
-    assert_eq!(steps_sent(&tap), [1, 2, 3, 4]);
+    for (forged_at_three, want) in [(true, vec![1, 2, 3]), (false, vec![1, 2, 3, 4])] {
+        let (forged_text, other) = (forged_text.clone(), other.clone());
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| {
+            let sub = sub_of(text);
+            match step_of(text) {
+                Some(1) => Up::Answer(format!(
+                    r#"["EVENT","{sub}",{{"content":"{}"}}]"#,
+                    "x".repeat(600 << 10)
+                )),
+                Some(2) => Up::Answer(format!(r#"["NEG-MSG","{sub}","zz"]"#)),
+                Some(3) if forged_at_three => Up::Later(vec![
+                    (
+                        Duration::ZERO,
+                        format!(r#"["EVENT","{sub}",{forged_text}]"#),
+                    ),
+                    (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
+                ]),
+                Some(3) => Up::Answer(format!(r#"["EOSE","{sub}"]"#)),
+                Some(4) => Up::Later(vec![
+                    (Duration::ZERO, format!(r#"["EVENT","{sub}",{other}]"#)),
+                    (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
+                ]),
+                _ => Up::Pass(text.to_owned()),
+            }
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let known = EventId([0xee; 32]);
+        let got = probe(&run, vec![known]).await.unwrap();
+        assert_eq!(
+            (got.class, got.auth_required, got.broad_filters_refused),
+            (Class::Live, false, false),
+            "forged at step 3: {forged_at_three}"
+        );
+        assert_eq!(steps_sent(&tap), want);
+    }
 }
 
 /// A relay that lists NIP-77 in its NIP-11 document and answers `NEG-OPEN` with `NEG-ERR` is class `paged`: the
@@ -543,8 +565,9 @@ async fn nip11_claim_is_not_read() {
     );
 }
 
-/// A relay that never answers: each step ends at its silence limit and fails; silence is never `EOSE`. Four requests
-/// 30 s apart, class `live`, no flag. Source of truth: the tap log and the paused clock.
+/// A relay that never answers: each step ends at its silence limit and fails; silence is never `EOSE`, so a silent
+/// step 3 gets no step 4 although an id is given. Three requests 30 s apart, class `live`, no flag. Source of truth:
+/// the tap log and the paused clock.
 #[tokio::test(start_paused = true)]
 async fn silence_fails_each_step() {
     let net = replay(config(old_events(3), 1, Vec::new())).await;
@@ -562,17 +585,17 @@ async fn silence_fails_each_step() {
         (got.class, got.auth_required, got.broad_filters_refused),
         (Class::Live, false, false)
     );
-    assert_eq!(steps_sent(&tap), [1, 2, 3, 4]);
-    assert!(tokio::time::Instant::now() - start >= SILENT * 4);
+    assert_eq!(steps_sent(&tap), [1, 2, 3]);
+    assert!(tokio::time::Instant::now() - start >= SILENT * 3);
 }
 
-/// A tap that holds every `NEG-OPEN` unanswered and counts the probe steps it sees.
-async fn hold_step_two(net: &bigbrotr_replay::Handle) -> (Tap, Arc<AtomicUsize>) {
+/// A tap that holds every request of probe step `held` unanswered and counts the probe steps it sees.
+async fn hold_step(net: &bigbrotr_replay::Handle, held: usize) -> (Tap, Arc<AtomicUsize>) {
     let seen = Arc::new(AtomicUsize::new(0));
     let count = seen.clone();
     let mut play = Play::pass();
     play.up = Box::new(move |text| match step_of(text) {
-        Some(2) => {
+        Some(step) if step == held => {
             count.fetch_add(1, Ordering::SeqCst);
             Up::Later(Vec::new())
         }
@@ -600,7 +623,7 @@ async fn until_seen(seen: &AtomicUsize, n: usize) {
 #[tokio::test(start_paused = true)]
 async fn stop_during_the_probe() {
     let net = replay(config(old_events(3), 1, Vec::new())).await;
-    let (tap, seen) = hold_step_two(&net).await;
+    let (tap, seen) = hold_step(&net, 2).await;
     let mut run = spawn_at(Some(tap.addr), None);
     assert_eq!(run.open().await.method, Method::Live);
     let result = run.actor.probe(Vec::new());
@@ -615,7 +638,7 @@ async fn stop_during_the_probe() {
 #[tokio::test(start_paused = true)]
 async fn host_pause_during_the_probe() {
     let net = replay(config(old_events(3), 1, Vec::new())).await;
-    let (tap, seen) = hold_step_two(&net).await;
+    let (tap, seen) = hold_step(&net, 2).await;
     let mut run = spawn_at(Some(tap.addr), None);
     assert_eq!(run.open().await.method, Method::Live);
     let result = run.actor.probe(Vec::new());
@@ -697,4 +720,252 @@ async fn nip77_frames_follow_the_probe() {
     assert_eq!(end.status, Status::Ok);
     let after = largest_neg_frame(&tap.log()[probe_frames..]);
     assert!(after <= 8_192 + 100, "{after}");
+}
+
+/// The ids of step 4: the known id first, then `n` − 1 ids that no relay holds.
+fn ids_with(known: EventId, n: u8) -> Vec<EventId> {
+    let mut ids = vec![known];
+    ids.extend((1..n).map(|b| EventId([b; 32])));
+    ids
+}
+
+/// The pools of `POOL_BYTES` with the whole history pool as the credit.
+fn roomy_pool() -> Pool {
+    let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+    pool.credit().set(POOL_BYTES);
+    pool
+}
+
+/// Step 4 goes out only after a step 3 that ended with `EOSE` and no `EVENT` (docs/spec/collect.md#class): a relay
+/// that serves the known id by `ids` is flagged after an empty step 3, and neither asked nor flagged after a step 3
+/// that got `CLOSED error:` or silence. Source of truth: the tap log, and the replay relay, which holds the known id.
+#[tokio::test(start_paused = true)]
+async fn only_an_empty_history_step_is_checked() {
+    let corpus = old_events(3);
+    let known = corpus[0].id;
+    let net = replay(config(corpus, 1, Vec::new())).await;
+    for (answer, flagged) in [("EOSE", true), ("CLOSED", false), ("silence", false)] {
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| match step_of(text) {
+            Some(3) => match answer {
+                "EOSE" => Up::Answer(format!(r#"["EOSE","{}"]"#, sub_of(text))),
+                "CLOSED" => Up::Answer(format!(
+                    r#"["CLOSED","{}","error: try later"]"#,
+                    sub_of(text)
+                )),
+                _ => Up::Later(Vec::new()),
+            },
+            _ => Up::Pass(text.to_owned()),
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let got = probe(&run, vec![known]).await.unwrap();
+        assert_eq!(
+            (got.class, got.broad_filters_refused),
+            (Class::Nip77, flagged),
+            "{answer}"
+        );
+        let want: &[usize] = if flagged { &[1, 2, 3, 4] } else { &[1, 2, 3] };
+        assert_eq!(steps_sent(&tap), want, "{answer}");
+    }
+}
+
+/// With no history credit (the state after every start, docs/spec/flow.md#permits) no step goes out: no dial, no
+/// request, no slot of the host ceiling, and the probe gives no result at once, with the paused clock where it was.
+/// Source of truth: the replay counters and the table counters.
+#[tokio::test(start_paused = true)]
+async fn no_credit_no_request() {
+    let corpus = old_events(3);
+    let known = corpus[0].id;
+    let net = replay(config(corpus, 1, Vec::new())).await;
+    let mut run = spawn(Some((&net, 0)), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    run.pool.credit().set(0);
+    let c = net.counters(0);
+    let (upgrades, requests) = (c.upgrades.len(), c.requests.len());
+    let slots = run.metrics.requests.get();
+    let start = tokio::time::Instant::now();
+    assert_eq!(probe(&run, vec![known]).await, None);
+    assert_eq!(tokio::time::Instant::now(), start, "the probe waited");
+    let c = net.counters(0);
+    assert_eq!((c.upgrades.len(), c.requests.len()), (upgrades, requests));
+    assert_eq!(run.metrics.requests.get(), slots);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Each `REQ` step holds the permit for its worst case when it is on the wire: `limit` 0 → 0 B, `limit` 1 → 2,500 B,
+/// 20 ids → 50,000 B (2,500 B per event, docs/spec/flow.md#permits, item 3). A relay that sends more than that (five
+/// events for `limit` 0) is read with top-ups, and every byte is back in the pool after the probe. Source of truth: the
+/// pool's count of the bytes in use, read by the tap when each step arrives, and the p95 start value, by hand.
+#[tokio::test(start_paused = true)]
+async fn steps_reserve_their_worst_case() {
+    let corpus = old_events(5);
+    let known = corpus[0].id;
+    let five: Vec<String> = corpus
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+    let net = replay(config(corpus, 1, Vec::new())).await;
+    let pool = roomy_pool();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let (seen, log) = (pool.clone(), held.clone());
+    let mut play = Play::pass();
+    play.up = Box::new(move |text| {
+        let Some(step) = step_of(text) else {
+            return Up::Pass(text.to_owned());
+        };
+        let sub = sub_of(text);
+        log.lock()
+            .unwrap()
+            .push((step, seen.in_use(PoolKind::History)));
+        match step {
+            1 => {
+                let mut answer: Vec<(Duration, String)> = five
+                    .iter()
+                    .map(|e| (Duration::ZERO, format!(r#"["EVENT","{sub}",{e}]"#)))
+                    .collect();
+                answer.push((Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)));
+                Up::Later(answer)
+            }
+            3 => Up::Answer(format!(r#"["EOSE","{sub}"]"#)),
+            _ => Up::Pass(text.to_owned()),
+        }
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_with(tap.addr, pool, Arc::new(Counter::default()));
+    assert_eq!(run.open().await.method, Method::Live);
+    let got = probe(&run, ids_with(known, 20)).await.unwrap();
+    assert_eq!(
+        (got.class, got.auth_required, got.broad_filters_refused),
+        (Class::Nip77, false, true)
+    );
+    let held: Vec<(usize, u64)> = held
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .filter(|(step, _)| *step != 2)
+        .collect();
+    assert_eq!(held, [(1, 0), (3, 2_500), (4, 50_000)]);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// What happens while step 4 waits for room: the credit dropped, at step 3, below the 50,000 B of its 20 ids. Nothing
+/// goes out and nothing is held for an hour; then more credit sends step 4 and flags the relay; `stop` ends the probe
+/// with no result; a pause of the host that began during the wait ends it with no result when the room comes, and the
+/// permit goes back. Source of truth: the tap log, the pool's count of bytes in use, and the replay relay, which holds
+/// the known id.
+#[tokio::test(start_paused = true)]
+async fn credit_too_small_waits_for_room() {
+    let corpus = old_events(3);
+    let known = corpus[0].id;
+    let net = replay(config(corpus, 1, Vec::new())).await;
+    for then in ["room", "stop", "pause"] {
+        let pool = roomy_pool();
+        let lowered = pool.clone();
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| match step_of(text) {
+            Some(3) => {
+                lowered.credit().set(25_000);
+                Up::Answer(format!(r#"["EOSE","{}"]"#, sub_of(text)))
+            }
+            _ => Up::Pass(text.to_owned()),
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_with(tap.addr, pool.clone(), Arc::new(Counter::default()));
+        assert_eq!(run.open().await.method, Method::Live);
+        let mut result = run.actor.probe(ids_with(known, 20));
+        let waited = tokio::time::timeout(Duration::from_secs(HOUR), &mut result).await;
+        assert!(waited.is_err(), "{then}: the probe did not wait for room");
+        assert_eq!(steps_sent(&tap), [1, 2, 3], "{then}");
+        assert_eq!(pool.in_use(PoolKind::History), 0, "{then}");
+        match then {
+            "room" => {
+                pool.credit().set(POOL_BYTES);
+            }
+            "stop" => {
+                run.stop(Stop::Clean).await;
+            }
+            _ => {
+                let now_ms = run.clock.unix_ms_at(tokio::time::Instant::now());
+                run.table.pause(
+                    &run.url,
+                    Pause {
+                        until_ms: now_ms + 600_000,
+                        wait_s: 600,
+                    },
+                );
+                pool.credit().set(POOL_BYTES);
+            }
+        }
+        let got = tokio::time::timeout(LOST, result).await.unwrap().ok();
+        if then == "room" {
+            let got = got.unwrap();
+            assert!(got.broad_filters_refused);
+            assert_eq!(steps_sent(&tap), [1, 2, 3, 4]);
+        } else {
+            assert_eq!(got, None, "{then}: a result");
+            assert_eq!(steps_sent(&tap), [1, 2, 3], "{then}");
+        }
+        assert_eq!(pool.in_use(PoolKind::History), 0, "{then}");
+    }
+}
+
+/// The credit drops to 0 while a step waits for its answer (held silent by the tap): the step ends at its silence,
+/// and the next step does not go out, NIP-77 after step 1, `REQ` after step 2. No result, no pause of the host, and the
+/// reservation of the silent step is back in the pool. Source of truth: the tap log and the pool's count.
+#[tokio::test(start_paused = true)]
+async fn credit_gone_between_steps() {
+    let net = replay(config(old_events(3), 1, Vec::new())).await;
+    for held in [1, 2] {
+        let (tap, seen) = hold_step(&net, held).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let result = run.actor.probe(vec![EventId([0xee; 32])]);
+        until_seen(&seen, held).await;
+        run.pool.credit().set(0);
+        assert!(
+            tokio::time::timeout(LOST, result).await.unwrap().is_err(),
+            "step {held}: a result with no credit"
+        );
+        assert_eq!(steps_sent(&tap), (1..=held).collect::<Vec<_>>());
+        assert!(run.table.paused(&run.url).is_none());
+        assert_eq!(run.pool.in_use(PoolKind::History), 0, "step {held}");
+    }
+}
+
+/// `stop`, or a pause of the host, while step 3 waits for its answer with its reservation of 2,500 B held: the probe
+/// gives no result, sends no step after it, and the reservation goes back. A pause that begins during the step makes
+/// its answer no measurement, also when it is the last step. Source of truth: the pool's count and the tap log.
+#[tokio::test(start_paused = true)]
+async fn reservation_returned_on_stop_and_pause() {
+    let net = replay(config(old_events(3), 1, Vec::new())).await;
+    for stop in [true, false] {
+        let (tap, seen) = hold_step(&net, 3).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let pool = run.pool.clone();
+        let result = run.actor.probe(vec![EventId([0xee; 32])]);
+        until_seen(&seen, 3).await;
+        assert_eq!(pool.in_use(PoolKind::History), 2_500);
+        if stop {
+            drop(run.stop(Stop::Clean).await);
+        } else {
+            let now_ms = run.clock.unix_ms_at(tokio::time::Instant::now());
+            run.table.pause(
+                &run.url,
+                Pause {
+                    until_ms: now_ms + 600_000,
+                    wait_s: 600,
+                },
+            );
+        }
+        assert!(
+            tokio::time::timeout(LOST, result).await.unwrap().is_err(),
+            "stop {stop}: a result"
+        );
+        assert_eq!(steps_sent(&tap), [1, 2, 3]);
+        assert_eq!(pool.in_use(PoolKind::History), 0, "stop {stop}");
+    }
 }

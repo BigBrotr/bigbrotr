@@ -1,10 +1,11 @@
 //! The class probe on the history socket (docs/spec/collect.md#class): steps 1 to 4, each one request under the host
-//! ceiling, so at most four, then `crate::probe::classify`. A refusal of any step goes the refusal path of every
-//! request (`Ctx::refused`: the host pause, `Report::Refused`) and ends the probe with no result, so a refusal is
-//! never read as a class; so does anything that keeps a step from going out or from being read: a pause of the host,
-//! no history credit for step 2, a dial that fails, `stop`. A step that went out and got silence, a closed socket (a
-//! send that failed too), a message above the limit or a wrong answer did not pass. The answers are a measurement: no
-//! copy goes to collect and no session row is written.
+//! ceiling, so at most four, then `crate::probe::classify`. Like every history request, each step goes out only with
+//! the permit for the worst case of its answer (docs/spec/flow.md#permits, item 3). A refusal of any step goes the
+//! refusal path of every request (`Ctx::refused`: the host pause, `Report::Refused`) and ends the probe with no
+//! result, so a refusal is never read as a class; so does anything that keeps a step from going out or from being
+//! read: a pause of the host, no history credit, a dial that fails, `stop`. A step that went out and got silence, a
+//! closed socket (a send that failed too), a message above the limit or a wrong answer did not pass. The answers are
+//! a measurement: no copy goes to collect and no session row is written.
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
@@ -12,7 +13,7 @@ use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
-use super::{Answer, History, IDS_PER_FILTER, prefix};
+use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER, prefix};
 use crate::actor::Running;
 use crate::dial::Resolve;
 use crate::msg::{ClientMsg, Filter};
@@ -47,7 +48,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             ..Filter::default()
         };
         let live = match self
-            .step(|sub| ClientMsg::Req { sub, filter }, |_| {})
+            .step(|sub| ClientMsg::Req { sub, filter }, 0, |_| {})
             .await?
         {
             Answer::Eose => Live::Eose,
@@ -65,24 +66,32 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             until: Some(until),
             limit: Some(1),
         };
-        // An event above `until` shows a relay that ignores `until`: the step does not pass, whatever else came.
-        let (mut below, mut above) = (false, false);
-        self.step(
-            |sub| ClientMsg::Req { sub, filter },
-            |copy| {
-                if copy.event().created_at <= until {
-                    below = true;
-                } else {
-                    above = true;
-                }
-            },
-        )
-        .await?;
-        let history = below && !above;
+        // An event above `until` shows a relay that ignores `until`: the step does not pass, whatever else came. An
+        // event that failed admission is no pass, and no empty answer either.
+        let (mut events, mut below, mut above) = (false, false, false);
+        let answer = self
+            .step(
+                |sub| ClientMsg::Req { sub, filter },
+                1,
+                |copy| {
+                    events = true;
+                    match copy {
+                        Some(copy) if copy.event().created_at <= until => below = true,
+                        Some(_) => above = true,
+                        None => {}
+                    }
+                },
+            )
+            .await?;
+        let empty = matches!(answer, Answer::Eose) && !events;
 
         let ids = &ids[..ids.len().min(IDS_PER_FILTER)];
-        let ids_served = if history || ids.is_empty() {
-            None
+        let history = if below && !above {
+            probe::History::Passed
+        } else if !empty {
+            probe::History::Failed
+        } else if ids.is_empty() {
+            probe::History::Empty(None)
         } else {
             let mut served = false;
             self.step(
@@ -90,39 +99,47 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     sub,
                     ids: ids.to_vec(),
                 },
-                |copy| served |= ids.contains(&copy.event().id),
+                ids.len(),
+                |copy| served |= copy.is_some_and(|copy| ids.contains(&copy.event().id)),
             )
             .await?;
-            Some(served)
+            probe::History::Empty(Some(served))
         };
 
         Ok(Answers {
             live,
             nip77,
             history,
-            ids_served,
         })
     }
 
-    /// One `REQ` step on a new subscription, read to its end; `seen` gets each copy of it that passed admission. Its
-    /// subscription is closed after it when the relay left it open.
+    /// One `REQ` step on a new subscription, read to its end; `seen` gets each `EVENT` of it: the copy that passed
+    /// admission, or `None`. The step reserves the worst case of `events` events before it goes out and holds it to
+    /// its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
     async fn step(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
-        mut seen: impl FnMut(&Admitted),
+        events: usize,
+        mut seen: impl FnMut(Option<&Admitted>),
     ) -> Result<Answer, NoResult> {
+        // The credit is checked before the wait for room: with none the wait never ends (the walk ends `budget`).
+        self.may_go()?;
+        let Some(permit) = self.reserve(events.saturating_mul(EVENT_BYTES_START)).await else {
+            return Err(NoResult);
+        };
+        let mut reserve = Some(permit);
+        // The wait for room can outlast the credit, a pause, or `stop`.
         self.ready().await?;
         let sub = self.sub();
         let mut s = self.measure(Method::Req);
         let answer = self
-            .ask(msg(sub.clone()), &sub, &mut s, &mut None, |copy| {
-                if let Some(copy) = copy {
-                    seen(copy);
-                }
+            .ask(msg(sub.clone()), &sub, &mut s, &mut reserve, |copy| {
+                seen(copy);
                 // Nothing goes to collect, and nothing is counted as out of the filter.
                 Fate::Seen
             })
             .await;
+        drop(reserve);
         // After `stop` the socket closes with no `CLOSE`.
         if self.stopping() {
             return Err(NoResult);
@@ -132,6 +149,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         match answer {
             Answer::Refused { .. } | Answer::Paused => Err(NoResult),
+            // A pause that began while the step waited: another socket of the host was refused, so this answer, or
+            // its silence, is no measurement of the relay (as `Status::Refused` of step 2).
+            _ if self.paused() => Err(NoResult),
             answer => Ok(answer),
         }
     }
@@ -155,12 +175,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// A step may go out: the history socket is open, dialled when there is none, and no pause of the host runs. A
-    /// refused dial has gone the refusal path.
-    async fn ready(&mut self) -> Result<(), NoResult> {
-        if self.stopping() || self.paused() {
+    /// A step may go out: no `stop`, no pause of the host, and history credit.
+    fn may_go(&self) -> Result<(), NoResult> {
+        if self.stopping() || self.paused() || self.ctx.pool.credit().get() == 0 {
             return Err(NoResult);
         }
+        Ok(())
+    }
+
+    /// A step may go out, and the history socket is open, dialled when there is none. A refused dial has gone the
+    /// refusal path.
+    async fn ready(&mut self) -> Result<(), NoResult> {
+        self.may_go()?;
         if self.socket.is_none() {
             self.socket = Some(self.dial().await.map_err(|_| NoResult)?);
         }
