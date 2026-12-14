@@ -56,9 +56,10 @@ const GOODBYE_WAIT: Duration = Duration::from_secs(1);
 /// socket buffers, and a send without a limit would then hold the actor, its timers and its stop forever. The actor
 /// reads nothing while a send waits, so the start value is the live pause limit (docs/spec/collect.md#live).
 const SEND_WAIT: Duration = Duration::from_secs(10);
-/// The live sessions that messages above the message limit may end in `LIVE_DROPS_SPAN` while the socket stays: the
-/// one after them ends the socket (docs/spec/config.md#event-size). The count and the span of the no-thrash rule
-/// (docs/spec/collect.md#live, rule 3), start values.
+/// The live sessions that messages above the message limit may end in `LIVE_DROPS_SPAN`: past them the running live
+/// session holds the gap and reads on, so a relay cannot make session rows faster than this
+/// (docs/spec/config.md#event-size). The count and the span of the no-thrash rule (docs/spec/collect.md#live, rule 3),
+/// start values.
 const LIVE_DROPS: usize = 2;
 const LIVE_DROPS_SPAN: Duration = Duration::from_secs(3_600);
 
@@ -828,7 +829,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// (docs/spec/config.md#event-size). At its `Head` the session of its subscription counts the message and its bytes
     /// so far and holds the message-limit gap, and the socket stays. A live session ends at the message, and the next
     /// one starts at once on the same subscription: the live coverage misses this message only, which the gap names,
-    /// so no recovery asks for it again; past `LIVE_DROPS` in `LIVE_DROPS_SPAN` the socket ends instead. A message that
+    /// so no recovery asks for it again; past `LIVE_DROPS` in `LIVE_DROPS_SPAN` the running live session holds the gap
+    /// and reads on, as the recovery `req` does, so the socket stays and the session rows stay bounded. A message that
     /// is no `EVENT` (a `CLOSED`, an `EOSE`) cannot be read, so the socket ends, every session with the gap. At its
     /// `Tail` the rest of its bytes count in the session of its subscription that runs then.
     async fn dropped(&mut self, c: &mut Conn, mark: Mark, at: i64) -> Option<After> {
@@ -867,7 +869,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.live_drops.pop_front();
         }
         if self.live_drops.len() >= LIVE_DROPS {
-            return Some(self.close(c, at, Cause::MessageLimit).await);
+            return None;
         }
         self.live_drops.push_back(now);
         let live = c.live.session.take()?;

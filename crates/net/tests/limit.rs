@@ -4,10 +4,10 @@
 //! the limit is read whole, fragments pass the limit only together, a flood of such messages, a length the payload
 //! never fills, a cut inside the payload, a stop of the actor while it skips the payload, an upgrade answer with bare
 //! `\n` line ends. The message counts once and each of its bytes once: up to its first 128 B in the session it ends,
-//! the rest in the session that runs when they arrive (docs/spec/collect.md#sessions, the cost of the session). The
-//! third such live session within 1 h ends the socket. No relay byte becomes a mark of `Limit`. A socket that stops
-//! delivering ends by the keepalive, two missed pongs (docs/spec/collect.md, "Keepalive"), so a lie in a frame header
-//! costs bounded time. Source of truth: the bytes the test writes behind the TLS front of the tests (a TLS stack
+//! the rest in the session that runs when they arrive (docs/spec/collect.md#sessions, the cost of the session). From
+//! the third such message within 1 h the running live session holds the gap and reads on: the socket stays. No relay
+//! byte becomes a mark of `Limit`. A socket that stops delivering ends by the keepalive, two missed pongs
+//! (docs/spec/collect.md, "Keepalive"), so a lie in a frame header costs bounded time. Source of truth: the bytes the test writes behind the TLS front of the tests (a TLS stack
 //! apart from the dial's), framed here by RFC 6455, section 5.2; what the relay reads back on the same socket (the
 //! pong, the close frame); the connections it accepts.
 
@@ -20,7 +20,7 @@ mod limit {
     use std::time::Duration;
 
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{EventId, Method};
+    use bigbrotr_core::{Class, EventId, Method, SessionId, Window};
     use bigbrotr_net::actor::{Report, SessionEnd, SessionOpen, Stop};
     use bigbrotr_replay::fixtures;
     use tokio::io::AsyncWriteExt;
@@ -294,18 +294,18 @@ mod limit {
         );
     }
 
-    /// Messages above the limit back to back. The first two end their live sessions and the next ones start at once on
-    /// the same socket; the third within the hour ends the socket, and so does the next one within the hour, on the
-    /// next socket. An hour after the first two, one is kept again. Each ends a live session with the gap and writes
-    /// one warn line: a relay gets at most 2 such sessions an hour on one socket, and each more costs it a connection
-    /// of the connection budget.
+    /// Messages above the limit back to back, then an event. The first two end their live sessions and the next ones
+    /// start at once; from the third within the hour the running live session holds the gap and reads on, so the
+    /// event after the flood is its copy. An hour after the first two, one more ends the live session again. All on
+    /// one socket: a relay gets at most 2 such session ends an hour, and no such message costs a connection. The
+    /// session that held the flood counts each of its messages once and each of their bytes once.
     #[tokio::test(start_paused = true)]
     async fn flood_of_messages_over_the_limit() {
         const FLOOD: usize = 8;
         let lines = Lines::default();
         let _guard = lines.install();
         let Wss {
-            raw,
+            raw: _raw,
             mut run,
             mut conn,
             open,
@@ -316,20 +316,17 @@ mod limit {
             conn.send(&frame(true, 1, &event_message(e.clone(), HUGE)))
                 .await;
         }
-        conn.send(&frame(true, 1, &live_event(&events[FLOOD])))
-            .await;
+        let after = live_event(&events[FLOOD]);
+        conn.send(&frame(true, 1, &after)).await;
 
         let (_, first) = resumed(&mut run, &open, "eose").await;
         let (_, second) = resumed(&mut run, &first, "resume").await;
         let kept_at = Instant::now();
-        // The third: the socket ends; the rest of the flood and the event after it go with it.
-        ended_with_gap(&mut run, &second, "resume").await;
-        let (mut conn, third) = again(&raw, &mut run).await;
-        conn.send(&frame(true, 1, &event_message(events[0].clone(), HUGE)))
-            .await;
-        ended_with_gap(&mut run, &third, "eose").await;
-        let (mut conn, fourth) = again(&raw, &mut run).await;
-        assert_eq!(run.metrics.connections_opened.get(), 3);
+        // The third and the ones after it: the same session, which holds the gap, reads the event.
+        assert_eq!(
+            copy_of(&run.next().await),
+            (events[FLOOD].id, Method::Live, second.session.0)
+        );
 
         // The relay answers the keepalive for an hour of the paused clock.
         while Instant::now() < kept_at + Duration::from_secs(3_600) {
@@ -342,17 +339,206 @@ mod limit {
             .await;
         conn.send(&frame(true, 1, &live_event(&events[FLOOD + 1])))
             .await;
-        let (_, fifth) = resumed(&mut run, &fourth, "eose").await;
+        let (held, third) = resumed(&mut run, &second, "resume").await;
+        // The rest of the second message, the 6 after it whole, the event, and the first 128 B of the last one.
+        assert_eq!(
+            (held.messages, held.bytes),
+            (len(FLOOD), len((FLOOD - 1) * HUGE + after.len()))
+        );
         assert_eq!(
             copy_of(&run.next().await),
-            (events[FLOOD + 1].id, Method::Live, fifth.session.0)
+            (events[FLOOD + 1].id, Method::Live, third.session.0)
         );
-        assert_eq!(run.metrics.connections_opened.get(), 3);
-        let want: Vec<Line> = [open, first, second, third, fourth]
+        one_connection(&run);
+        let want: Vec<Line> = [open, first, second]
             .iter()
             .map(|s| interrupted(s.session.0, "message_limit"))
             .collect();
         assert_eq!(lines.take(), want);
+    }
+
+    /// The relay of #1230, faster: for an hour and a minute, a message above the limit every 10 s, each followed by an
+    /// event, and a pong for each ping. In any hour at most 2 live sessions end at such a message, so the session rows
+    /// stay bounded; the socket stays, every event is a copy of the live session that runs when it comes, and the live
+    /// sessions count each message once and each byte once. The source of truth is the bytes the relay sent.
+    #[tokio::test(start_paused = true)]
+    async fn message_over_the_limit_every_ten_seconds() {
+        const EVERY: Duration = Duration::from_secs(10);
+        const HOUR_MS: i64 = 3_600_000;
+        let lines = Lines::default();
+        let _guard = lines.install();
+        let Wss {
+            raw: _raw,
+            mut run,
+            mut conn,
+            open,
+            _front,
+        } = start().await;
+        // One each 10 s from 0 s to 3,660 s: past the hour after the first two.
+        let events = fixtures::synthetic(367);
+        let mut sent = 0;
+        let mut bytes = 0;
+        let mut seen = Vec::new();
+        let mut copies = 0;
+        let mut tick = tokio::time::interval(EVERY);
+        while copies < events.len() {
+            tokio::select! {
+                _ = tick.tick(), if sent < events.len() => {
+                    let event = live_event(&events[sent]);
+                    conn.send(&frame(true, 1, &event_message(events[sent].clone(), HUGE)))
+                        .await;
+                    conn.send(&frame(true, 1, &event)).await;
+                    bytes += HUGE + event.len();
+                    sent += 1;
+                }
+                m = conn.next() => {
+                    let Some(Message::Ping(p)) = m else {
+                        panic!("want a ping, got {m:?}");
+                    };
+                    conn.send(&frame(true, 0xA, &p)).await;
+                }
+                r = run.reports.recv() => {
+                    let r = r.expect("the actor ended");
+                    copies += usize::from(matches!(r, Report::Copy { .. }));
+                    seen.push(r);
+                }
+            }
+        }
+        one_connection(&run);
+        seen.extend(run.stop(Stop::Clean).await);
+
+        let mut live = open.session;
+        let mut got = Vec::new();
+        let mut gap_ends = Vec::new();
+        let mut warned = vec![interrupted(open.session.0, "message_limit")];
+        let (mut messages, mut counted) = (0, 0);
+        for r in &seen {
+            match r {
+                Report::Copy { copy, .. } => {
+                    assert_eq!((copy.method(), copy.session()), (Method::Live, live));
+                    got.push(copy.event().id);
+                }
+                Report::SessionOpen(o) => {
+                    assert_eq!(o.filter, r#"{"limit":0,"start":"resume"}"#);
+                    live = o.session;
+                    warned.push(interrupted(live.0, "message_limit"));
+                }
+                Report::SessionEnd(e) => {
+                    if e.status == Status::Interrupted {
+                        assert!(
+                            e.filter.ends_with(r#""gap":"message_limit"}"#),
+                            "{}",
+                            e.filter
+                        );
+                        gap_ends.push(e.ended_ms);
+                    } else {
+                        assert_eq!((e.session, e.status), (live, Status::Ok));
+                    }
+                    messages += e.messages;
+                    counted += e.bytes;
+                }
+                other => panic!("want sessions and copies, got {other:?}"),
+            }
+        }
+        assert_eq!(got, events.iter().map(|e| e.id).collect::<Vec<_>>());
+        // Two at the start and two an hour later; never a third within an hour of the first of two.
+        assert_eq!(gap_ends.len(), 4, "{gap_ends:?}");
+        assert!(
+            gap_ends.windows(3).all(|w| w[2] - w[0] >= HOUR_MS),
+            "{gap_ends:?}"
+        );
+        assert_eq!((messages, counted), (len(2 * events.len()), len(bytes)));
+        warned.pop();
+        assert_eq!(lines.take(), warned);
+    }
+
+    /// The live `REQ` gets no `EOSE`; 31 s later, past the 30 s wait (docs/spec/collect.md#live), a message above the
+    /// limit comes, then an event. The message starts the live session (`"first_event"`) and ends it at once with the
+    /// gap: a row `[t, t)` that claims no arrival time and holds the message, its first 128 B and the gap. The next
+    /// session starts at the same instant on the same socket and gets the event. This is one of the 2 such ends of
+    /// the hour.
+    #[tokio::test(start_paused = true)]
+    async fn message_over_the_limit_after_the_eose_wait() {
+        let lines = Lines::default();
+        let _guard = lines.install();
+        let raw = Raw::bind().await;
+        let _front = Front::spawn(tls::LEAF, raw.addr).await.unwrap();
+        let mut run = spawn_wss(_front.addr);
+        let mut conn = raw.accept().await;
+        let Some(Message::Text(req)) = conn.next().await else {
+            panic!("want the live REQ");
+        };
+        assert!(req.starts_with(r#"["REQ","live","#), "{req}");
+        tokio::time::advance(Duration::from_secs(31)).await;
+        let events = fixtures::synthetic(2);
+        conn.send(&frame(true, 1, &event_message(events[0].clone(), HUGE)))
+            .await;
+        let after = live_event(&events[1]);
+        conn.send(&frame(true, 1, &after)).await;
+
+        let open = run.open().await;
+        assert_eq!(open.filter, r#"{"limit":0,"start":"first_event"}"#);
+        let (end, next) = resumed(&mut run, &open, "first_event").await;
+        assert_eq!(
+            (end.started_ms, end.ended_ms),
+            (open.started_ms, open.started_ms)
+        );
+        assert_eq!((end.messages, end.bytes), (1, HEAD));
+        assert_eq!(
+            copy_of(&run.next().await),
+            (events[1].id, Method::Live, next.session.0)
+        );
+        one_connection(&run);
+        assert_eq!(lines.take(), [interrupted(open.session.0, "message_limit")]);
+        let last = stopped(run).await;
+        assert_eq!(
+            (last.messages, last.bytes),
+            (1, len(HUGE + after.len()) - HEAD)
+        );
+    }
+
+    /// A history request answered with a message above the limit: its header and 1,000 B of its payload in one
+    /// write. The request ends with the gap at the `Head` mark, and its session counts the bytes read of the
+    /// message: its first 128 B and the bytes after them that came in the same read, which no mark counts.
+    #[tokio::test(start_paused = true)]
+    async fn history_counts_the_bytes_after_the_head() {
+        let Wss {
+            raw,
+            mut run,
+            conn: _live,
+            open: _,
+            _front,
+        } = start().await;
+        let w = Window {
+            t_from: fixtures::SYNTHETIC_BASE,
+            t_to: fixtures::SYNTHETIC_BASE + 1,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101));
+        let mut conn = raw.accept().await;
+        let Some(Message::Text(req)) = conn.next().await else {
+            panic!("want the history REQ");
+        };
+        let sub = req.split('"').nth(3).expect("a subscription id");
+        let mut huge = format!(r#"["EVENT","{sub}",{{"content":""#).into_bytes();
+        huge.resize(HUGE, b'x');
+        let mut sent = header(true, 1, len(HUGE));
+        sent.extend_from_slice(&huge[..1_000]);
+        conn.send(&sent).await;
+
+        let open = run.open().await;
+        assert_eq!(open.session, SessionId(101));
+        let end = run.end().await;
+        assert_eq!(
+            (end.session, end.status),
+            (open.session, Status::Interrupted)
+        );
+        assert!(
+            end.filter.ends_with(r#","gap":"message_limit"}"#),
+            "{}",
+            end.filter
+        );
+        assert_eq!(end.messages, 1);
+        assert!((HEAD + 1..=1_000).contains(&end.bytes), "{}", end.bytes);
     }
 
     /// The end of a live session that the keepalive ends: interrupted with `missed_pongs`, at most two missed pongs
