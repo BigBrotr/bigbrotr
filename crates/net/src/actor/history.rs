@@ -413,6 +413,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let at = clock.unix_ms();
             let text = match frame {
                 Some(Some(Ok(Message::Text(text)))) => Bytes::from(text),
+                // The mark of a message above the limit, which `limit::Limit` dropped unread.
+                Some(Some(Ok(Message::Binary(mark)))) if socket.dropped(&mark).is_some() => {
+                    s.message_limit = true;
+                    return Answer::Lost;
+                }
                 // A ping gets its pong from the WebSocket layer; a binary frame is no NIP-01 message.
                 Some(Some(Ok(
                     Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_),

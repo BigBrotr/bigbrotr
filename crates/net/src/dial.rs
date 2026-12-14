@@ -26,6 +26,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, tungstenite};
 
 use crate::addr::{Kind, SocketSlot, Table};
+use crate::limit::{self, Limit};
 
 /// The open timeout on clearnet: lookup, TCP, TLS and the upgrade together.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -249,13 +250,25 @@ impl fmt::Display for DialError {
 
 impl core::error::Error for DialError {}
 
+/// The WebSocket of a relay socket.
+pub type Ws = WebSocketStream<MaybeTlsStream<Limit<TcpStream>>>;
+
 /// An upgraded relay socket and the checked address it connected to.
 #[derive(Debug)]
 pub struct Socket {
-    pub ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    pub ws: Ws,
     pub peer: SocketAddr,
+    /// The nonce of the marks of this socket (`Limit`).
+    nonce: [u8; limit::NONCE],
     /// The socket's place on `peer` in the per-address table: it returns when the socket drops.
     _slot: SocketSlot,
+}
+
+impl Socket {
+    /// The first bytes of a message above the message limit, when `msg` is the mark that `Limit` read in its place.
+    pub(crate) fn dropped<'a>(&self, msg: &'a [u8]) -> Option<&'a [u8]> {
+        msg.strip_prefix(&self.nonce)
+    }
 }
 
 /// An address family.
@@ -538,7 +551,8 @@ pub async fn dial(
             return Err(failed);
         }
     };
-    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, won.stream, message_max))
+    let nonce: [u8; limit::NONCE] = rand::random();
+    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, won.stream, message_max, nonce))
         .await
         .unwrap_or_else(|_| Err(Failed::new(DialError::Timeout, Phases::default())));
     let phases = Phases::after_tcp(dns.dns_ms, won.started, won.connected, Instant::now());
@@ -558,6 +572,7 @@ pub async fn dial(
         socket: Socket {
             ws,
             peer: won.peer,
+            nonce,
             _slot: slot,
         },
         family: Family::of(won.peer),
@@ -652,21 +667,25 @@ async fn tcp(addr: SocketAddr) -> io::Result<TcpStream> {
 }
 
 /// TLS with SNI the host name (`wss`), then the upgrade, which must answer `101`; an answer other than `101` gives
-/// its kept headers. `dial` adds the phases and the families to a failure.
+/// its kept headers. `dial` adds the phases and the families to a failure. `nonce`: the marks of the socket.
 async fn upgrade(
     url: &RelayUrl,
     tcp: TcpStream,
     message_max: usize,
-) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<Failed>> {
+    nonce: [u8; limit::NONCE],
+) -> Result<Ws, Box<Failed>> {
     let fail = |reason| Failed::new(reason, Phases::default());
     let request = url
         .as_str()
         .into_client_request()
         .map_err(|_| fail(DialError::Protocol))?;
-    let connector = if url.tls() {
-        Connector::Rustls(tls_config().map_err(fail)?)
+    let (connector, tcp) = if url.tls() {
+        (
+            Connector::Rustls(tls_config().map_err(fail)?),
+            Limit::raw(tcp),
+        )
     } else {
-        Connector::Plain
+        (Connector::Plain, Limit::new(tcp, message_max, nonce))
     };
     let config = WebSocketConfig::default()
         .max_message_size(Some(message_max))

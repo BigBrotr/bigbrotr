@@ -593,8 +593,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     continue;
                 }
                 Message::Close(_) => return self.close(&mut c, at, false).await,
-                // A ping gets its pong from the WebSocket layer; a binary frame is no NIP-01 message.
-                Message::Ping(_) | Message::Binary(_) | Message::Frame(_) => continue,
+                Message::Binary(mark) => {
+                    // A binary frame is no NIP-01 message, unless it is the mark of a message above the limit.
+                    if let Some(head) = c.socket.dropped(&mark) {
+                        let sub = RelayMsg::event_sub(head);
+                        if let Some(after) = self.dropped(&mut c, sub, at).await {
+                            return after;
+                        }
+                    }
+                    continue;
+                }
+                // A ping gets its pong from the WebSocket layer.
+                Message::Ping(_) | Message::Frame(_) => continue,
             };
             // The bytes of the message hold a live permit from here on; without room the socket is not read.
             let permit = tokio::select! {
@@ -710,7 +720,34 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         permit: Permit,
         at: i64,
     ) -> Option<After> {
-        let session = match sub {
+        let s = self.session(c, sub, at).await?;
+        s.frame(len);
+        let r = Received {
+            relay: self.ctx.relay,
+            session: s.id,
+            method: s.method,
+            raw,
+            recv_ms: at,
+        };
+        match s.admit(&r, &self.ctx.shared.limits) {
+            Ok(Some(copy)) => {
+                s.found += 1;
+                self.ctx.report(Report::Copy { copy, permit }).await;
+                None
+            }
+            Ok(None) => None,
+            Err(()) => Some(self.violation(c, sub, at).await),
+        }
+    }
+
+    /// The session of an `EVENT` of `sub` that arrived at `at`; `None` for a subscription that is closed, or not ours.
+    async fn session<'c>(
+        &mut self,
+        c: &'c mut Conn,
+        sub: &str,
+        at: i64,
+    ) -> Option<&'c mut Running> {
+        match sub {
             LIVE if c.live.session.is_some() => c.live.session.as_mut(),
             LIVE if c.live.unanswered > 0 => {
                 let late = self.ctx.shared.clock.now().saturating_sub(c.live.asked_at) >= EOSE_WAIT;
@@ -731,27 +768,32 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 }
             }
             GAP => c.gap.as_mut(),
-            // A subscription that is closed, or not ours.
             _ => None,
-        };
-        let s = session?;
-        s.frame(len);
-        let r = Received {
-            relay: self.ctx.relay,
-            session: s.id,
-            method: s.method,
-            raw,
-            recv_ms: at,
-        };
-        match s.admit(&r, &self.ctx.shared.limits) {
-            Ok(Some(copy)) => {
-                s.found += 1;
-                self.ctx.report(Report::Copy { copy, permit }).await;
-                None
-            }
-            Ok(None) => None,
-            Err(()) => Some(self.violation(c, sub, at).await),
         }
+    }
+
+    /// A message above the message limit, read and dropped unheld by `limit::Limit` (docs/spec/config.md#event-size);
+    /// `sub`: the subscription of an `EVENT`, from its first bytes. Its session holds the message-limit gap and the
+    /// socket stays. A live session ends at the message, and the next one starts at once on the same subscription: the
+    /// live coverage misses this message only, which the gap names, so no recovery asks for it again. A message that
+    /// is no `EVENT` (a `CLOSED`, an `EOSE`) cannot be read, so the socket ends, every session with the gap.
+    async fn dropped(&mut self, c: &mut Conn, sub: Option<String>, at: i64) -> Option<After> {
+        let Some(sub) = sub else {
+            return Some(self.close(c, at, true).await);
+        };
+        self.session(c, &sub, at).await?.message_limit = true;
+        if sub == LIVE
+            && let Some(live) = c.live.session.take()
+        {
+            self.violations = 0;
+            self.ctx.end(live, Status::Interrupted, at).await;
+            let window = Window { t_from: 0, t_to: 0 };
+            let next = self
+                .open(Method::Live, c.live.filter, Some("resume"), at, window)
+                .await;
+            c.live.session = Some(next);
+        }
+        None
     }
 
     /// An `EOSE`. `Some` when the request it makes fails, which ends the socket.
