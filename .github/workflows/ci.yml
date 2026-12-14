@@ -13,7 +13,7 @@
 # green commit.
 # A job's timeout-minutes: about 1.5 times its slowest run seen. A step that needs the network is
 # retried once. A flaky test goes into quarantine with an issue, never into a retry loop.
-# Not run yet. Action tags: checkout and upload-artifact from the playbook template (checked there on
+# Action tags: checkout and upload-artifact from the playbook template (checked there on
 # 2026-12-05); rust-cache v2 and install-action v2 (checked on GitHub on 2026-12-09).
 name: ci
 
@@ -40,7 +40,7 @@ env:
 jobs:
   changed:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 1
     outputs:
       run: ${{ steps.check.outputs.run }}
     steps:
@@ -74,7 +74,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v7
       - name: Build the real artefact, with no cache
@@ -99,7 +99,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 2
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2        # a prebuilt binary, not a build from source
@@ -111,7 +111,7 @@ jobs:
   fuzz-targets:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 1
     outputs:
       targets: ${{ steps.list.outputs.targets }}
     steps:
@@ -130,7 +130,7 @@ jobs:
     needs: fuzz-targets
     if: needs.fuzz-targets.outputs.targets != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 45                       # one target: 25 minutes of fuzzing, the nightly toolchain, cargo-fuzz, the build
+    timeout-minutes: 40                       # one target: 25 minutes of fuzzing, the nightly toolchain, cargo-fuzz, the build
     strategy:
       fail-fast: false
       matrix:
@@ -148,6 +148,7 @@ jobs:
     if: failure() && github.ref == 'refs/heads/dev'
     needs: [gate, release-build, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
+    timeout-minutes: 1
     steps:
       - name: One reporter issue per failed job
         env:
