@@ -60,7 +60,6 @@ mod retry {
     /// A successful request (an `EOSE`) ends the run of failures: after three failed attempts the relay serves again,
     /// and when it goes away again the first wait is 2 s ± 20%, not the fourth step of the old run.
     #[tokio::test(start_paused = true)]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn success_resets_ladder() {
         let net = replay(config(Vec::new(), 1, Vec::new())).await;
         let mut run = spawn(Some((&net, 0)), None);

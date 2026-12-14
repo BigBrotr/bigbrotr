@@ -50,7 +50,6 @@ mod live {
     /// pongs), the session ends `interrupted` at its last frame, and the actor connects again. A relay that answers
     /// keeps its session.
     #[tokio::test(start_paused = true)]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn keepalive() {
         let net = replay(config(Vec::new(), 0, vec![Hostile::NoPong])).await;
         let mut run = spawn(Some((&net, 0)), None);
@@ -85,7 +84,6 @@ mod live {
     /// their own session, which covers nothing at v0.1 (no spot check). After a restart of collect the gap starts
     /// at the `gap_from_ms` it gets (W).
     #[tokio::test(start_paused = true)]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn recovery_from_gap() {
         // Events of the gap: `created_at` in the minute before the session ends (`BASE_MS`).
         let corpus = fixtures::synthetic(4);
@@ -166,7 +164,6 @@ mod live {
     /// the clock is held while the actor reads each frame. Then the relay goes silent: the socket ends at its last
     /// frame, which can come before the new recovery started, and that session ends at its start, never before it.
     #[tokio::test(start_paused = true)]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn refused_live_during_recovery() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let w = BASE_MS - 3_600_000;
@@ -294,7 +291,6 @@ mod live {
     /// the relay, the socket drops at once, with no close frame, and the actor dials again. Without the limit the
     /// actor waits on that ping forever, and its keepalive never counts the missed pongs.
     #[tokio::test(start_paused = true)]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn send_to_relay_that_stops_reading() {
         let (listener, mut run, mut relay) = deaf_relay(None).await;
         write(&mut relay, r#"["EOSE","live"]"#).await;
@@ -318,7 +314,6 @@ mod live {
     /// `limit:0` the relay ignored. Each that the relay does not take within the send limit ends the socket at that
     /// limit; none waits for the next ping time.
     #[tokio::test(start_paused = true)]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn request_after_eose_to_relay_that_stops_reading() {
         // The `CLOSE` of the recovery.
         let (listener, mut run, mut relay) = deaf_relay(Some(BASE_MS - 3_600_000)).await;
