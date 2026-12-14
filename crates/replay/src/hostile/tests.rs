@@ -1365,3 +1365,154 @@ fn stop_backend_closes_a_fresh_upgrade() {
         assert_eq!(status, 503, "relay {relay}");
     }
 }
+
+/// Property: two relays on one listener differ by path, each with its own mode: `/a` refuses the upgrade with 429,
+/// `/b` gives 101 and the corpus; a path of no relay gets 404; each relay counts only its own upgrades; `kill` of
+/// one closes the listener, `restart` serves both paths again. Source of truth: the corpus given at spawn and the
+/// statuses of docs/spec/census.md#alias-test, step 1 (a 429 is no answer about the path, a 404 routes by path).
+#[test]
+fn paths_on_one_port() {
+    let rt = running();
+    let corpus = fixtures::synthetic(20);
+    let refuse = Refusal::Upgrade {
+        status: 429,
+        retry_after_s: None,
+        headers: Vec::new(),
+    };
+    let config = Config {
+        corpus: corpus.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::Refuse(refuse)],
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let paths = vec![vec![("/a".to_owned(), 1), ("/b".to_owned(), 0)]];
+    let handle = rt
+        .block_on(Server::spawn_with_paths(config, paths))
+        .unwrap();
+    let port = handle.addr(0).port();
+    assert_eq!(handle.addr(1), handle.addr(0));
+    assert_eq!(handle.url(1), format!("ws://127.0.0.1:{port}/a"));
+    assert_eq!(handle.url(0), format!("ws://127.0.0.1:{port}/b"));
+
+    let status_at = |path: &str| {
+        let url = format!("ws://127.0.0.1:{port}{path}");
+        let tcp = TcpStream::connect(handle.addr(0)).unwrap();
+        tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+        match tungstenite::client::client(url, tcp) {
+            Ok((_, answer)) => answer.status().as_u16(),
+            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(answer))) => {
+                answer.status().as_u16()
+            }
+            Err(e) => panic!("{path}: {e}"),
+        }
+    };
+    let serves_corpus = || {
+        let mut ws = connect(&handle, 0);
+        assert_eq!(ids_of(&req(&mut ws, "b", &json!({}))), ids_of(&corpus));
+    };
+    assert_eq!(refused_upgrade(&handle, 1).0, 429);
+    serves_corpus();
+    assert_eq!(status_at("/c"), 404);
+    assert_eq!(status_at("/a/b"), 404);
+    // `/a` with a query is `/a`.
+    assert_eq!(status_at("/a?x=1"), 429);
+    assert_eq!(handle.counters(1).upgrades.len(), 2);
+    assert_eq!(handle.counters(0).upgrades.len(), 1);
+
+    rt.block_on(handle.kill(1));
+    assert!(TcpStream::connect(handle.addr(0)).is_err());
+    // A second relay of the same listener: nothing more to stop, and its restart finds the listener closed.
+    rt.block_on(handle.kill(0));
+    rt.block_on(handle.restart(0)).unwrap();
+    rt.block_on(handle.restart(1)).unwrap();
+    assert_eq!(refused_upgrade(&handle, 1).0, 429);
+    serves_corpus();
+}
+
+/// The modes that answer on paths a shared listener routes to no relay: `CatchAll` on every path of its host,
+/// `Rebind(Chain)` on `/hop/<k>`.
+fn path_bound_modes() -> [Hostile; 3] {
+    [
+        Hostile::CatchAll {
+            nip11_root_only: true,
+            volatile_limit: false,
+        },
+        Hostile::CatchAll {
+            nip11_root_only: false,
+            volatile_limit: true,
+        },
+        Hostile::Rebind(Redirect::Chain(2)),
+    ]
+}
+
+/// Property: `spawn_with_paths` refuses each entry it cannot serve, by name: a bad path, a path twice, a relay on
+/// two paths or none, and a relay whose mode binds its own listeners or answers on other paths of its host.
+/// Source of truth: the doc of `Server::spawn_with_paths`; a probe at beca8b7 showed `CatchAll` at `/a` answer
+/// 404 to `/a` and `/a/x`, and `Rebind(Chain(2))` at `/a` redirect to `/hop/1`, which got 404.
+#[test]
+fn paths_refused() {
+    let rt = running();
+    let hostile = [
+        vec![Hostile::TwoPorts(Pair::Same), Hostile::BrokenAaaa],
+        path_bound_modes().to_vec(),
+    ]
+    .concat();
+    let config = || Config {
+        corpus: Vec::new(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: hostile.clone(),
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let mut cases = vec![
+        vec![vec![("a".to_owned(), 0)]],
+        vec![vec![("/a?x".to_owned(), 0)]],
+        vec![vec![("/a".to_owned(), 0), ("/a".to_owned(), 1)]],
+        vec![vec![("/a".to_owned(), 0)], vec![("/b".to_owned(), 0)]],
+        vec![vec![("/a".to_owned(), 9)]],
+    ];
+    for relay in 2..2 + hostile.len() {
+        cases.push(vec![vec![("/a".to_owned(), relay)]]);
+    }
+    for paths in cases {
+        let what = format!("{paths:?}");
+        let Err(e) = rt.block_on(Server::spawn_with_paths(config(), paths)) else {
+            panic!("{what} was served");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{what}");
+    }
+}
+
+/// Property: `set_hostile` refuses, on a relay with a path, each mode that answers on other paths of its host, and
+/// keeps the mode it had: the relay still refuses the upgrade with 429. A relay on its own listener takes the same
+/// modes. Source of truth: the doc of `Handle::set_hostile` and the 429 given at spawn.
+#[test]
+fn set_hostile_refuses_path_bound_modes() {
+    let rt = running();
+    let refuse = Refusal::Upgrade {
+        status: 429,
+        retry_after_s: None,
+        headers: Vec::new(),
+    };
+    let config = Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::Refuse(refuse)],
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let paths = vec![vec![("/a".to_owned(), 1)]];
+    let handle = rt
+        .block_on(Server::spawn_with_paths(config, paths))
+        .unwrap();
+    for mode in path_bound_modes() {
+        let e = handle.set_hostile(1, Some(mode.clone())).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{mode:?}");
+        handle.set_hostile(0, Some(mode.clone())).unwrap();
+    }
+    assert_eq!(refused_upgrade(&handle, 1).0, 429);
+}

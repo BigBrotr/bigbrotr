@@ -5,11 +5,12 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
-use bigbrotr_store::disk::{self, DiskFreeMin, Guards, Volume};
-use bigbrotr_store::governor::{self as gov, Bulk, Disk, Governor, Live, Signals, State};
+use bigbrotr_store::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
+use bigbrotr_store::governor::{self as gov, Bulk, Disk, Governor, Limits, Live, Signals, State};
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::transfer::Received;
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, watch};
 
@@ -51,7 +52,7 @@ fn thresholds_table() {
         ),
     ];
     for (min, volume, [refuse, collection, history, alert, c_back, h_back]) in cases {
-        let g = Guards::from(min, volume);
+        let g = disk::thresholds(min.value(volume, &[]));
         let want = Guards {
             refuse: refuse * GB,
             collection: collection * GB,
@@ -74,7 +75,7 @@ fn thresholds_table() {
         }
     }
     // The largest size saturates and does not overflow.
-    let g = Guards::from(DiskFreeMin::Bytes(u64::MAX), tb);
+    let g = disk::thresholds(u64::MAX);
     assert_eq!(
         (g.collection, g.history, g.alert),
         (u64::MAX, u64::MAX, u64::MAX)
@@ -91,7 +92,7 @@ fn status_values() {
         free: 400 * GB,
         total: TB,
     };
-    let d = Guards::from(DiskFreeMin::Bytes(180 * GB), v).status(v);
+    let d = disk::thresholds(180 * GB).status(v);
     assert_eq!(
         (
             d.used_bytes,
@@ -110,7 +111,7 @@ fn status_values() {
 // Source of truth: the resume margin of docs/spec/flow.md#disk (12 GB with 180 GB, more than the 10 GB swing).
 #[test]
 fn no_flip_at_the_edge() {
-    let g = Guards::from(DiskFreeMin::Bytes(180 * GB), Volume::default());
+    let g = disk::thresholds(180 * GB);
     // (the edge, GB; the state before; the guard after the first dip)
     let cases = [
         (300, State::START, Disk::History),
@@ -163,8 +164,12 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
     let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let mut g = Governor::new(
         pool.credit(),
-        GB,
-        min,
+        Limits {
+            max: GB,
+            disk_free_min: min,
+            transfer_per_month: 0,
+        },
+        Received::default(),
         ended_rx,
         running_rx,
         epoch_tx,
@@ -253,4 +258,270 @@ async fn guards_on_real_engine() {
         refused.is_err(),
         "an insert with less free space than the setting went in"
     );
+}
+
+fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
+    PartitionSize {
+        table: table.to_owned(),
+        partition: "202603".to_owned(),
+        parts: 1,
+        bytes,
+        record,
+    }
+}
+
+// Property: `"auto"` is max(10 GB, 1.2 × the largest partition of a record table); a derived table's partition does
+// not count; a partition that grows between two ticks moves the guards at the second.
+// Source of truth: docs/spec/flow.md#disk (the 150 GB column of its table: 180, 240, 300 GB), docs/spec/config.md
+// (a month of 25.7 GB gives about 31 GB, the history guard about 52 GB), the 10 GB floor (start value).
+#[test]
+fn auto_value() {
+    let mb = 1_000_000;
+    // (partitions, disk_free_min; bytes)
+    let cases = [
+        (vec![], 10 * GB),
+        (vec![partition("events", 5 * GB, true)], 10 * GB),
+        (vec![partition("events", 8_300 * mb, true)], 10 * GB),
+        (vec![partition("events", 9 * GB, true)], 10_800 * mb),
+        (
+            vec![
+                partition("sightings", 40 * GB, true),
+                partition("events", 150 * GB, true),
+            ],
+            180 * GB,
+        ),
+        (vec![partition("events", 25_700 * mb, true)], 30_840 * mb),
+        (
+            vec![
+                partition("events", 100 * GB, true),
+                partition("tags", 500 * GB, false),
+            ],
+            120 * GB,
+        ),
+    ];
+    for (parts, want) in cases {
+        assert_eq!(disk::auto_value(&parts), want, "{parts:?}");
+        let v = Volume::default();
+        assert_eq!(DiskFreeMin::Auto.value(v, &parts), want, "{parts:?}");
+    }
+    assert_eq!(disk::AUTO_FLOOR, 10 * GB);
+    let g = disk::thresholds(disk::auto_value(&[partition("events", 150 * GB, true)]));
+    assert_eq!(
+        (g.refuse, g.collection, g.history),
+        (180 * GB, 240 * GB, 300 * GB)
+    );
+    let month = disk::thresholds(disk::auto_value(&[partition("events", 25_700 * mb, true)]));
+    assert_eq!(month.history, 51_400 * mb);
+
+    // 250 GB free: with a 100 GB month the guards are 160 and 200 GB, nothing holds; the month grows to 160 GB before
+    // the next tick, the guards are 256 and 320 GB, and that tick closes collection.
+    let v = Volume {
+        free: 250 * GB,
+        total: TB,
+    };
+    let calm = Signals {
+        parts: 100,
+        merge_pool: 0.5,
+        chain_ratio: 0.1,
+        delayed_inserts: 0,
+        rejected_inserts: 0,
+        disk_free: v.free,
+        wanted: 0,
+    };
+    let mut now = State::START;
+    for (month, want) in [(100, Disk::None), (160, Disk::Collection)] {
+        let parts = [partition("events", month * GB, true)];
+        let g = disk::thresholds(DiskFreeMin::Auto.value(v, &parts));
+        now = gov::decide(&calm, &now, GB, &g);
+        assert_eq!(now.disk, want, "a {month} GB month");
+    }
+}
+
+/// A table of this database with merges stopped, so each insert block is one part.
+async fn stopped_table(ch: &clickhouse::Client, name: &str, partition: &str, policy: &str) {
+    ch.query(&format!(
+        "CREATE TABLE {name} (x UInt64, s String) ENGINE = MergeTree PARTITION BY {partition} ORDER BY x \
+         SETTINGS storage_policy = '{policy}'"
+    ))
+    .execute()
+    .await
+    .unwrap();
+    ch.query(&format!("SYSTEM STOP MERGES {name}"))
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property: the partitions that the governor reads at each tick give the parts and the bytes of each partition, and
+// mark the partitions of record tables (the `record` policy and a partition key); 1 MB of random bytes inserted grows the partition by at least 1 MB at the
+// next read. With `"auto"` a tick sets `bb_store_disk_free_min_bytes` to the value of those partitions: the 10 GB
+// floor on a test database.
+// Source of truth: the insert blocks (one part each, merges stopped), the size of the random strings (1,000 rows of
+// 1,000 random bytes do not compress), the storage policy and the partition key each table was made with.
+#[tokio::test]
+async fn partitions_on_real_engine() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    stopped_table(ch, "grow", "x % 2", "record").await;
+    stopped_table(ch, "side", "x % 2", "derived").await;
+    stopped_table(ch, "flat", "tuple()", "record").await;
+    for x in [0, 2, 4, 1] {
+        ch.query(&format!("INSERT INTO grow VALUES ({x}, 'a')"))
+            .execute()
+            .await
+            .unwrap();
+    }
+    for table in ["side", "flat"] {
+        ch.query(&format!("INSERT INTO {table} VALUES (0, 'a')"))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let find = |parts: &[PartitionSize], table: &str, partition: &str| {
+        parts
+            .iter()
+            .find(|p| p.table == table && p.partition == partition)
+            .cloned()
+            .unwrap()
+    };
+    let before = disk::partitions(db.store()).await.unwrap();
+    let even = find(&before, "grow", "0");
+    assert_eq!((even.parts, even.record), (3, true));
+    assert_eq!(find(&before, "grow", "1").parts, 1);
+    assert!(!find(&before, "side", "0").record);
+    assert!(!find(&before, "flat", "tuple()").record);
+
+    ch.query("INSERT INTO grow SELECT 0, randomString(1000) FROM numbers(1000)")
+        .execute()
+        .await
+        .unwrap();
+    let after = disk::partitions(db.store()).await.unwrap();
+    let grown = find(&after, "grow", "0");
+    assert_eq!(grown.parts, 4);
+    assert!(
+        grown.bytes >= even.bytes + 1_000_000,
+        "{} after {}",
+        grown.bytes,
+        even.bytes
+    );
+    assert_eq!(disk::auto_value(&after), disk::AUTO_FLOOR);
+
+    let text = guard_within_two_ticks(&db, DiskFreeMin::Auto, Disk::None, 3_000).await;
+    assert!(
+        text.contains(&format!(
+            "bb_store_disk_free_min_bytes {}\n",
+            disk::AUTO_FLOOR
+        )),
+        "{text}"
+    );
+}
+
+/// The `engine_full` of each table of the `record` policy.
+async fn engine_settings(ch: &clickhouse::Client) -> Vec<(String, String)> {
+    ch.query(
+        "SELECT name, engine_full FROM system.tables WHERE database = currentDatabase() \
+         AND storage_policy = 'record' ORDER BY name",
+    )
+    .fetch_all()
+    .await
+    .unwrap()
+}
+
+/// Every record table shows `bytes` and `ratio` in its settings.
+async fn shows(ch: &clickhouse::Client, tables: &[String], bytes: u64, ratio: &str) {
+    let got = engine_settings(ch).await;
+    let names: Vec<&String> = got.iter().map(|(n, _)| n).collect();
+    assert_eq!(names, tables.iter().collect::<Vec<_>>());
+    for (name, engine) in &got {
+        let settings: Vec<&str> = engine
+            .rsplit_once(" SETTINGS ")
+            .map_or(vec![], |(_, s)| s.split(", ").collect());
+        for want in [
+            format!("min_free_disk_bytes_to_perform_insert = {bytes}"),
+            format!("min_free_disk_ratio_to_perform_insert = {ratio}"),
+        ] {
+            assert!(
+                settings.contains(&want.as_str()),
+                "{name}: {want}: {engine}"
+            );
+        }
+    }
+}
+
+// Property: `apply_engine_setting` writes the engine refusal of `disk_free_min` into every record table: `"auto"` its
+// value, a size that grows the new size, a percent the ratio with the bytes at 0; a second call with the same value
+// changes no table; the engine refuses an insert below the size written and takes it again after `"auto"`.
+// Source of truth: the tables of the `record` policy in `system.tables`, read before the first call (the migrations
+// make them, so a new record table changes no line here), and the test's own record table; the largest record
+// partition of a new test database is far below 10 GB / 1.2, so `"auto"` is the 10 GB floor; the free space of the
+// disk `default` from `system.disks`; the engine's own refusal.
+#[tokio::test]
+async fn engine_setting_follows_auto() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    stopped_table(ch, "grow", "x % 2", "record").await;
+    let tables: Vec<String> = ch
+        .query(
+            "SELECT name FROM system.tables WHERE database = currentDatabase() \
+             AND storage_policy = 'record' ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    // The migrations make record tables beside `grow`: an empty read cannot pass.
+    assert!(tables.len() > 1, "{tables:?}");
+    assert!(tables.iter().any(|t| t == "grow"), "{tables:?}");
+    let largest: u64 = ch
+        .query(
+            "SELECT max(b) FROM (SELECT sum(bytes_on_disk) AS b FROM system.parts \
+             WHERE active AND database = currentDatabase() GROUP BY table, partition)",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(largest < GB, "{largest}");
+    let free: u64 = ch
+        .query("SELECT free_space FROM system.disks WHERE name = 'default'")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(free > 2 * disk::AUTO_FLOOR, "{free}");
+
+    let changed = disk::apply_engine_setting(db.store(), DiskFreeMin::Auto)
+        .await
+        .unwrap();
+    assert_eq!(changed, tables);
+    shows(ch, &tables, disk::AUTO_FLOOR, "0").await;
+    let changed = disk::apply_engine_setting(db.store(), DiskFreeMin::Auto)
+        .await
+        .unwrap();
+    assert!(changed.is_empty(), "{changed:?}");
+    ch.query("INSERT INTO grow VALUES (0, 'a')")
+        .execute()
+        .await
+        .unwrap();
+
+    // The value grows past the free space: every record table refuses.
+    let grown = free.saturating_mul(2);
+    let changed = disk::apply_engine_setting(db.store(), DiskFreeMin::Bytes(grown))
+        .await
+        .unwrap();
+    assert_eq!(changed, tables);
+    shows(ch, &tables, grown, "0").await;
+    let refused = ch.query("INSERT INTO grow VALUES (2, 'a')").execute().await;
+    assert!(refused.is_err(), "an insert below the setting went in");
+
+    disk::apply_engine_setting(db.store(), DiskFreeMin::Percent(20))
+        .await
+        .unwrap();
+    shows(ch, &tables, 0, "0.2").await;
+
+    disk::apply_engine_setting(db.store(), DiskFreeMin::Auto)
+        .await
+        .unwrap();
+    shows(ch, &tables, disk::AUTO_FLOOR, "0").await;
+    ch.query("INSERT INTO grow VALUES (4, 'a')")
+        .execute()
+        .await
+        .unwrap();
 }

@@ -323,7 +323,8 @@ impl Epoch {
 impl Writer {
     /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
-    pub async fn commit(&mut self, epoch: Epoch) -> Result<Ack, Error>;
+    /// The epoch is borrowed, so a retry sends the same rows without a copy of them.
+    pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error>;
     pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // per relay and in total (flow.md#cold-quota)
 }
 pub mod dedupe {
@@ -454,6 +455,7 @@ impl std::error::Error for Error { fn source(&self) -> Option<&(dyn std::error::
 
 - One enum per library crate, explicit variants, no macros, no `thiserror`, no `anyhow`, no `Other(String)`. A caller must tell "retry" from "stop".
 - `main` maps errors to exit codes: 0 ok, 1 runtime or engine error, 2 usage, configuration, schema or a request that can never succeed (a too-broad filter), 3 a check found a problem, 4 not found ([cli.md#exit-codes](cli.md#exit-codes)).
+- The exit code of an error is a method beside its enum (`store::Error::exit_code`). The problem document of a store error is made by `store_problem` in `crates/bigbrotr/src/main.rs` (lane `app`), a `match` with no wildcard arm: the PR that adds a variant to `store::Error` adds its arm there ([the compile rule](#compile-rule)).
 
 Release: v0.1.
 
@@ -786,6 +788,8 @@ Relay `relays + j` plays `hostile[j]`, after the normal relays. `Refuse` takes o
 | `NoReadChallenge` | lists 42 in the `supported_nips` of its NIP-11 document and sends no `AUTH` challenge on a connection that only reads; three forms: it takes an `EVENT` without AUTH and serves it; it takes an `EVENT` without AUTH and answers every read of it with an empty `EOSE`; it takes an `EVENT` only after AUTH, with the challenge sent only with the refused `EVENT`, and answers every read of it with an empty `EOSE` | the read-back of the write probe is anonymous and is judged by the write alone, at most 2 s after the relay's first answer: `ok`; `fail` `missing`; `skip` `not-applicable` (`probe::read_back_authenticated`, [census.md#write-probe](census.md#write-probe)) | v0.5 |
 | `Rebind` | a host name that resolves to a public, then a private address (answers from the fixed table resolver of the guard tests, [census.md#dial-guard](census.md#dial-guard)); a NIP-11 redirect to a private address (served by replay) | the guard connects only to the pinned public address; the redirect is refused ([security.md](security.md#dial-guard)) | v0.1 guard, v0.5 NIP-11 |
 
+<a id="replay-paths"></a>**Relays on one listener.** `Server::spawn_with_paths` puts relays on one listener of `127.0.0.1`, each at its own path; a path of no relay gets HTTP 404. From v0.5 an entry can also be a relay for its path and every path below it (`/relay` and `/relay/<anything>`), and one relay per listener can be the default, which takes every path of no other relay. The match order is the exact path, then the longest path with a relay below it, then the default. So one listener can be a host that is catch-all only below a parent path (`alias::parent_path`), or the haven form: `/inbox` is one relay with its own NIP-11 document, and every other path, `/inbox/x` included, reaches the default relay (`alias::document_rule_replay`).
+
 The gate and hosted CI run a small version (a few seconds) on generated, signed events (`fixtures::synthetic`), because hosted CI has no copy of the test corpus. Months of the test corpus (`fixtures::month`) are used only by the load test and the `tools/longrun` jobs on the development VM. The numbers are measured in load test row 5.
 
 <a id="replay-serve"></a>**A file of events as relays.** `bigbrotr-replay serve --events <file.jsonl> [--relays N] [--listen <addr:port>]` serves the signed NIP-01 events of a file (one event per line) as N relays (default 1) at `ws://<listen>/r0` to `/r<N-1>`, each with every event of the file, for paged `REQ`, NIP-77, `COUNT` and live, with the served log. A held-out script runs it as a container on the Compose network of the installation it feeds (`docker run --network <project>_default ghcr.io/bigbrotr/bigbrotr-replay:dev-<sha> serve …`), so it can give an installation events that the script made and signed itself ([EXIT v0.4](../EXIT.md#v0.4) row 3).
@@ -860,7 +864,7 @@ Tests next to the rows. A test with an exit row has its pass value there and onl
 
 Reference measurements on the development disk: at 300 k sightings/s and 20 k events/s the chain took 0.59 s at p50 and 1.03 s at p95 (measured); point reads kept the writer at full rate up to 128 clients (measured); one large burst of writes stalled the host disk for 8 minutes (measured).
 
-`tools/longrun` has one timeout per job (`density` 12 h, `multimonth` 96 h, `scale` 12 h, `loadtest` 12 h, `crash` 12 h, `alias` 12 h, `nip77-share` 3 h, `nip66-feed` 3 h; start values) and a stack size per job, so a multi-day run is not killed at the limit of a short one.
+`tools/longrun` has one timeout per job (`density` 12 h, `multimonth` 96 h, `scale` 12 h, `loadtest` 12 h, `crash` 12 h, `alias` 12 h, `alias-no-event` 4 h, `nip77-share` 3 h, `nip66-feed` 3 h; start values) and a stack size per job, so a multi-day run is not killed at the limit of a short one.
 
 Each release that changes the write path or adds a background job passes row 3 again with that job active. A red row does not block work in progress: it opens a `correctness` issue that goes ahead of the others, and it blocks the release tag.
 
@@ -1002,7 +1006,7 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 | T2 hosted CI | `ci.yml`: `tools/gate full --no-status` on a clean runner, the engines from `compose.yaml`, a cold build with a dependency cache keyed on `Cargo.lock`; the only release build (artefact `bigbrotr-linux-amd64`) and image `dev-<sha>`, with its `compose.yaml` (the image pinned by digest) and `SHA256SUMS` as artefacts, the candidate build of `upgrade --from` ([cli.md#upgrade](cli.md#upgrade)), names in [Artefacts](#artefacts); `cargo audit` | GitHub Actions, each push to `dev`; never on a pull request | < 10 min (v0.1 criterion, `tests/acceptance/v0.1-ci.sh`) | one issue `ci/<job> failed`; `main` does not advance |
 | T3 nightly | fuzz targets, one job per target with its own timeout; the T2 jobs again only when the head of `dev` has no green push run | GitHub Actions | 25 min per target | an issue with the minimized input |
 | T4 daily | `cargo mutants` on the changed critical crates (`tools/longrun` job `mutants`) | longrun | the diff only | the survivors as one comment on the Close issue ([Mutation tests](#mutants)) |
-| T5 longrun | load test L, crash drill, engine tests, measurements (`tools/longrun` jobs `loadtest`, `crash`, `density`, `multimonth`, `scale`, `alias`, `nip77-share`, `nip66-feed`, each with its own timeout, [Load test L](#load-test)) | development machine, the longrun cores of `tools/profile` | hours; `multimonth` up to 96 h | an issue `longrun/<job> failed`; a `correctness` issue; a fast row blocks the tag of its stage, a long row the v1.0 tag |
+| T5 longrun | load test L, crash drill, engine tests, measurements (`tools/longrun` jobs `loadtest`, `crash`, `density`, `multimonth`, `scale`, `alias`, `alias-no-event`, `nip77-share`, `nip66-feed`, each with its own timeout, [Load test L](#load-test)) | development machine, the longrun cores of `tools/profile` | hours; `multimonth` up to 96 h | an issue `longrun/<job> failed`; a `correctness` issue; a fast row blocks the tag of its stage, a long row the v1.0 tag |
 | T6 acceptance | `tests/acceptance/run vX.Y` (the scripts of that release only) | the release stack | minutes for a stage v0.1 to v0.10 (at most about two hours a row); days for v1.0 | no tag |
 | Release | the release workflow `release.yml` builds the images (amd64; arm64 from v0.6) and publishes the generated references (OpenAPI, JSON schemas, metrics reference) to the documentation site | GitHub Actions, on a tag | — | no release |
 
@@ -1040,7 +1044,7 @@ Release: v0.1; the committed schemas from the first settled document (`doctor/1`
 | No Nostr bytes in logs, issues, commits | log helpers take ids; the log test | the bytes come from strangers |
 | Exact dependency versions, one list | `[workspace.dependencies]` with `=x.y.z`; `cargo audit` | see [Dependency policy](#dependencies) |
 | Code size recorded | product and test lines per crate at each close against the estimate | see [Code size](#code-size) |
-| PR size | one complete mechanism in one lane per PR, no line limit; a fresh reviewer reads every PR ([DECISIONS.md](../../DECISIONS.md)) | a mechanism split over PRs is reviewed in pieces that each look right |
+| PR size | one complete mechanism in one lane per PR, no line limit ([the compile rule](#compile-rule) is the exception); a fresh reviewer reads every PR ([DECISIONS.md](../../DECISIONS.md)) | a mechanism split over PRs is reviewed in pieces that each look right |
 | No unreviewed commit | a commit after the last "Review:" comment of a PR gets a review of the diff since that comment before the merge train takes it; a plan PR with a commit after its last review gets the plan review again; the one escalation rule is written in `DECISIONS.md` and read by `tools/merge-train` | a fix for a red gate or a conflict is where logic changes under pressure |
 | A wrong specification has a path | an implementer PR may change the specification section that its issue cites, in the same PR, with a line `Spec change:` and the reason; the reviewer checks that line first. A wrong settled or frozen item ([ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or `DECISIONS.md` row: the implementer opens the PR as a draft with the line `Spec conflict: <anchor>: <reason>`, labels the issue `blocked` and ends; `tools/next` prints `replan #N` for it, so the planner drafts the decision at once | otherwise the review loop enforces a wrong text, or the implementer builds it |
 
@@ -1121,6 +1125,14 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most two
 | docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` | hand-written references and the user pages, outside the lanes; a lock path is a prefix, so `docs/` would also take `docs/spec/` |
 
 The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`, a file under `crates/store/src/ops/` is lane `store-ops` and a file under `crates/serve/src/web/` is lane `web`. A lane that carries more than about 80 agent hours in one phase is split by paths into sub-lanes. Each shared entry point of two sub-lanes is created by one contract issue before the sub-lane starts: `StoreCmd` with an empty `OpsCmd` (store, store-ops, store-schema), the clap tree with `config env` (app, deploy), `JobsCmd` with an empty `IoCmd` (data, data-io), the router with an empty web router (serve, web). A later issue that must change a shared file names both lanes on its `Lane:` line. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
+
+<a id="compile-rule"></a>
+**The compile rule.** A new variant of a public enum, or a changed public signature, can stop a file of another lane from compiling: a `match` with no wildcard arm (E0004), a call (E0061, E0308). Then no order of two PRs keeps `dev` green: the arm cannot be written before the variant exists, and the variant cannot merge without the arm. An issue that the plan writes with such a change in view names both lanes. For every other issue, the PR that makes the change also repairs the file of the other lane, inside these bounds:
+
+- It changes only the lines that the compiler error names: the arms of the new variants, the changed call. A new variant joins an existing arm (`A | New => ...`) only when every value of that arm is right for it: for an error, the same exit code and the same problem. Else its arm takes the values that the specification or a `Spec answer:` comment names; with neither, the repair is a spec conflict.
+- It adds no function, type, test or behaviour to the other lane. A repair that needs one is a spec conflict (`AGENTS.md`), and the planner answers it.
+- The PR body has one line per file, `Other lane: <path>: <error code>: <what>`. The Hardening issue of that lane, or the Close issue when the lane has none, gets one finding line: the test and the final wording of the arm belong to that lane.
+- While it is open, the PR holds one slot of the other lane: `tools/next` counts an open PR as a holder of each lane that its files touch, so a lane at its cap starts no issue until the PR merges. The PR itself never waits for that lane. The measured cost is in `DECISIONS.md`, "The compile rule". The PR that merges second resolves a text conflict in the file.
 
 No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
 

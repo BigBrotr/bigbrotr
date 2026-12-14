@@ -77,7 +77,7 @@ Release: v0.1
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
-| `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme and port of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
+| `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
 | `cursor`, `batch` | PostgreSQL | coordination | where one stream got to; one acknowledged epoch | — | — | v0.1 |
 | `wanted` | PostgreSQL | coordination | a NIP-77 id whose body is missing | transient | — | v0.2 |
 | `job`, `derived`, `marked_day`, `level_raise` | PostgreSQL | coordination | a job; a checkpoint of a derived table; an insert day to rebuild; a derived table to rebuild after a level raise ([statistics.md#level-raise](statistics.md#level-raise)) | — | — | v0.1, v0.3, v0.2, v0.3 |
@@ -719,7 +719,7 @@ CREATE TABLE bigbrotr.alias_tests (
   reference   UInt32 CODEC(LZ4),                 -- the relay it is compared with
   at          DateTime64(3) CODEC(LZ4),
   method      LowCardinality(String) CODEC(LZ4), -- 'live-v1'
-  step        Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3) CODEC(LZ4), -- 'none': a result with no connection (census.md#alias-retest)
+  step        Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3) CODEC(LZ4), -- 'none': a result with no connection (census.md#alias-retest); 'document': an alias verdict by the document rule (census.md#document-rule)
   catch_all   Nullable(UInt8) CODEC(LZ4),        -- step 1, made in this test or cached from an earlier one (30 days): the host answers on a path that cannot exist; NULL: no step 1 (a pair test), or no result at step 1 (step 'random-path', verdict 'inconclusive')
   doc_norm_relay Nullable(FixedString(32)) CODEC(LZ4), -- NIP-11 doc_norm of each side (step 2: recorded, never decisive)
   doc_norm_ref   Nullable(FixedString(32)) CODEC(LZ4),
@@ -745,7 +745,7 @@ Rules that the columns carry:
 - **The open clock.** `open.ms` starts at the TCP connect of the attempt that won and ends at the 101: `tcp_ms + tls_ms + upgrade_ms`. `dns_ms` is apart, so a cold or a cached resolution does not change a latency. `tcp_v4` and `tcp_v6` are written by the census only; collect writes `family` and leaves them `''`.
 - **Kept headers.** `retry_after`, `server`, `cf_mitigated` and `via` are kept only from an upgrade answer other than 101; they tell an nginx limit from an upstream that is gone, and a CDN bot challenge from an operator who refuses ([census.md#refusals](census.md#refusals)).
 - The key starts with `type`, the order of [census.md#check-result](census.md#check-result): the derived tables and publication read one check type over all relays of a round. The history of one relay reads one range per type.
-- An alias test row is written for each run; the registry keeps only the latest verdict (`alias_method`, `alias_at`) ([#postgresql](#postgresql)). Tests of candidates have `relay = 0` and the `url`. A pair test ([census.md#alias-test](census.md#alias-test)) has no step 1: `catch_all` is NULL, and `url` and the reference differ only in the scheme. A path test that ends at step 1 has `step = 'random-path'`, counts and overlap 0, and empty access answers: `catch_all = 0` and the verdict `separate` when the endpoint routes by path, `catch_all` NULL and the verdict `inconclusive` when step 1 has no result ([census.md#alias-row](census.md#alias-row)). A test that uses the cached step 1 of its endpoint makes no step 1 connection and writes the same row, with the cached `catch_all`. When step 3 made a second comparison, the counts, the overlap and the access answers are those of the second; so a row can be `inconclusive` with 10 or more events on both sides and an overlap below 0.5, when the first comparison did not say separate.
+- An alias test row is written for each run; the registry keeps only the latest verdict (`alias_method`, `alias_at`) ([#postgresql](#postgresql)). Tests of candidates have `relay = 0` and the `url`. A pair test ([census.md#alias-test](census.md#alias-test)) has no step 1: `catch_all` is NULL, and `url` and the reference differ only in the scheme. A path test that ends at step 1 has `step = 'random-path'`, counts and overlap 0, and empty access answers: `catch_all = 0` and the verdict `separate` when the endpoint routes by path, `catch_all` NULL and the verdict `inconclusive` when step 1 has no result ([census.md#alias-row](census.md#alias-row)). A test that uses the cached step 1 of its endpoint and parent path makes no step 1 connection and writes the same row, with the cached `catch_all`. A verdict by the document rule ([census.md#document-rule](census.md#document-rule)) has `step = 'document'`, the verdict `alias`, equal access answers, both `doc_norm` equal, and fewer than 10 events on a side; every other row of a test that compared events has `step = 'content'`. When step 3 made a second comparison, the counts, the overlap and the access answers are those of the second; so a row can be `inconclusive` with 10 or more events on both sides and an overlap below 0.5, when the first comparison did not say separate.
 
 Size: per round, 5 rows per relay (open, read, write, nip11, http) plus 2 per host (dns, ssl); `net` and `geo` rows point to `ip_info`. With the probe on, 2 more rows per probed relay. collect adds one or two rows per new connection, and one `live` row per collected relay and 5-min bucket (at most 288 a day). Not measured in this DDL.
 
@@ -892,13 +892,17 @@ CREATE TABLE host (                      -- one row per host name; v0.1, so rela
   network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki'))
 );
 
-CREATE TABLE endpoint (                  -- one row per (host, scheme, port): the scope of the path test (the pair test writes no row)
+CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
   host         integer REFERENCES host(id),
   scheme       text NOT NULL CHECK (scheme IN ('ws', 'wss')),
   port         integer NOT NULL,
+  parent       text NOT NULL DEFAULT '', -- the parent path of the tested URLs: '' at the root, '/relay' for /relay/x (census.md#alias-test)
   catch_all    boolean,                  -- alias test step 1; NULL = not tested, or no result yet
   catch_all_at timestamptz,              -- re-tested after 30 days
-  PRIMARY KEY (host, scheme, port)
+  random_access   text,                  -- what the random path of that step 1 answered, for the document rule (census.md#document-rule):
+  random_event    boolean,               --   its access answer ('', 'auth', or the CLOSED prefix), whether it returned an event,
+  random_doc_norm bytea,                 --   and the doc_norm of its NIP-11 document; all NULL when catch_all is not true, random_doc_norm also with no document
+  PRIMARY KEY (host, scheme, port, parent)
 );
 
 CREATE TABLE relay (
@@ -1288,12 +1292,13 @@ The month is the unit of compaction, of `prune` by date, of `keep` and of a move
 
 A block of random events touches many partitions: up to 135 for one 1 M-row block of the test corpus (measured). Bulk inserts set `max_partitions_per_insert_block = 0`. The limits on cold parts per epoch are in [flow.md#path](flow.md#path).
 
-**The largest partition.** A compaction or a prune rewrite of a partition needs about its size free (up to 1.34 × measured at full density, [#compaction](#compaction)), so the disk guard `disk_free_min = "auto"` is computed from the largest record partition ([flow.md#disk](flow.md#disk)). `maintain` reads it each day:
+**The largest partition.** A compaction or a prune rewrite of a partition needs about its size free (up to 1.34 × measured at full density, [#compaction](#compaction)), so the disk guard `disk_free_min = "auto"` is computed from the largest record partition ([flow.md#disk](flow.md#disk)). The governor reads it at each tick and `maintain` at its own; a record table is one of the storage policy `record`, and an unpartitioned one (`sessions`, `relays`: the one partition `all`) has no month to size:
 
 ```sql
 SELECT max(b) FROM (
   SELECT table, partition, sum(bytes_on_disk) AS b FROM system.parts
-  WHERE database = 'bigbrotr' AND active AND table IN ('events', 'sightings')
+  WHERE database = 'bigbrotr' AND active AND partition_id != 'all' AND table IN
+    (SELECT name FROM system.tables WHERE database = 'bigbrotr' AND storage_policy = 'record')
   GROUP BY table, partition);
 ```
 

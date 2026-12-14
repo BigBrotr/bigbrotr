@@ -1,0 +1,54 @@
+{
+  "format": "bigbrotr.sightings/1",
+  "at_ms": 1796812937104,
+  "items": [
+    {
+      "relay": "wss://relay.damus.io",
+      "presence": "served",
+      "method": "live",
+      "src": 0,
+      "first_seen_ms": 1795874591412,
+      "delay_ms": 412,
+      "session": 81204331,
+      "transitions": []
+    },
+    {
+      "relay": "wss://relay.nostr.bg",
+      "presence": "served",
+      "method": "req",
+      "src": 0,
+      "first_seen_ms": 1795885502118,
+      "delay_ms": null,
+      "session": 81266012,
+      "transitions": []
+    }
+  ],
+  "provenance": "all",
+  "presence": {
+    "relays": 1482,
+    "served": 24,
+    "announced": 2,
+    "absent": 1204,
+    "stopped": 1,
+    "unknown": 252,
+    "stopped_by_cause": {
+      "retention": 0,
+      "superseded": 0,
+      "deleted": 0,
+      "expired": 0,
+      "not_classifiable": 0,
+      "unexplained": 1
+    },
+    "unknown_by_reason": {
+      "not_asked": 230,
+      "refused": 14,
+      "not_provable": 8,
+      "restricted_kind": 0,
+      "removed": 0
+    }
+  },
+  "missing": {},
+  "next": "eyJrIjpbMTc5NTg3NDU5MTUxOSwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiYzhhMWYwZTI3YjkzZDRhNiJ9",
+  "plan": "id_index",
+  "as_of_ms": 1796812937104
+}

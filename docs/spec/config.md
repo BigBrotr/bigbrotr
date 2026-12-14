@@ -525,7 +525,7 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 
 `memory` is written in the file and never detected at start. `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB, never a share of the RAM. `config check`: `memory` below `"6GB"` is an error; a collect share that cannot hold the fixed parts and the history floor is an error that names the largest `seeds:N` that fits ([Shares](#shares)); above the available RAM of the machine (the container limit, if there is one) is a warning; below the computed need is a warning that names how many relays stay out of live.
 
-`disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (start values). The governor computes it again at each tick (every 10 s) from `system.parts`, which it reads anyway, so the guard follows a month that grows by tens of GB in hours during the first history backfill; the engine setting follows the value ([flow.md#disk](flow.md#disk)). `config check` prints the value and where it comes from. On a new installation the 10 GB floor applies; at 3 M events a day a month of `events` is about 25.7 GB, so the value grows to about 31 GB and the history guard to about 52 GB (estimate). The estimates of `init` and of `config check` use this steady value, never the floor of a new installation ([What init writes](#init-files)). A size or a percent written by the user overrides it. Why not a percent: compaction needs about the size of the partition it merges, not a share of the disk; 15% of 8 TB is 1.2 TB idle, and 15% of 250 GB is less than one busy month. What each threshold stops and when it resumes: [flow.md#disk](flow.md#disk); values on common disks: [deploy.md#disk-thresholds](deploy.md#disk-thresholds).
+`disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (start values). Before v0.3, which reads `"auto"`, a file without the key uses its floor, 10 GB. The governor computes it again at each tick (every 10 s) from `system.parts`, which it reads anyway, so the guard follows a month that grows by tens of GB in hours during the first history backfill; the engine setting follows the value ([flow.md#disk](flow.md#disk)). `config check` prints the value and where it comes from. On a new installation the 10 GB floor applies; at 3 M events a day a month of `events` is about 25.7 GB, so the value grows to about 31 GB and the history guard to about 52 GB (estimate). The estimates of `init` and of `config check` use this steady value, never the floor of a new installation ([What init writes](#init-files)). A size or a percent written by the user overrides it. Why not a percent: compaction needs about the size of the partition it merges, not a share of the disk; 15% of 8 TB is 1.2 TB idle, and 15% of 250 GB is less than one busy month. What each threshold stops and when it resumes: [flow.md#disk](flow.md#disk); values on common disks: [deploy.md#disk-thresholds](deploy.md#disk-thresholds).
 
 `bandwidth` limits only history and audit, so arrival times stay true. History sends no REQ page and no NIP-77 message without a byte permit for the expected reply, so the ceiling holds without dropping data.
 
@@ -803,7 +803,7 @@ collect.auth                   off                                              
 census.publish.enabled         false                                              default
 rank.seeds                     none: no ranking                                   default
 rank.publish.enabled           false                                              default
-resources.memory               11GB                                               bigbrotr.toml:43
+resources.memory               11GB                                               bigbrotr.toml:44
 resources.connections          2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
 resources.disk_free_min        10 GB                                              computed: auto, the 10 GB floor (no partition yet)
 resources.bandwidth            5MB/s                                              default
@@ -1026,7 +1026,7 @@ The smallest memory with the whole network (the error of [Shares](#shares)):
 
 ```
 $ bigbrotr config check
-error: bigbrotr.toml:43:10: memory = "6GB" gives collect 1.08 GB; with relays = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need 1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20, history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays live), memory >= "11GB" (every relay live), or relays = the first 20 URLs of config/seeds.txt (seeds:20, need 5.9 GB)
+error: bigbrotr.toml:44:10: memory = "6GB" gives collect 1.08 GB; with relays = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need 1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20, history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays live), memory >= "11GB" (every relay live), or relays = the first 20 URLs of config/seeds.txt (seeds:20, need 5.9 GB)
 1 error. Nothing was started.
 ```
 

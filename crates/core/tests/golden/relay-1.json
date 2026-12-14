@@ -1,0 +1,224 @@
+{
+  "format": "bigbrotr.relay/1",
+  "url": "wss://relay.example.com",
+  "network": "clearnet",
+  "state": "active",
+  "state_reason": "validated",
+  "health": "up",
+  "collected": true,
+  "class": "nip77",
+  "aliases": [
+    "wss://relay.example.com/inbox",
+    "wss://relay.example.com/nostr"
+  ],
+  "twin": "ws://relay.example.com",
+  "discovered": {
+    "at_ms": 1710144171000,
+    "source": "event"
+  },
+  "refused": {
+    "window": "7d",
+    "count": 0,
+    "last_ms": null,
+    "paused_until_ms": null,
+    "since_ms": null,
+    "words": null,
+    "answer": null
+  },
+  "pace": {
+    "interval_s": 1800,
+    "stretched": false
+  },
+  "live": {
+    "socket": "live",
+    "sockets": {
+      "live": 1,
+      "history": 1
+    },
+    "session": 4118022,
+    "since_ms": 1796790000000
+  },
+  "copies": {
+    "d1": 544918,
+    "total": 1733207,
+    "rejected": 0,
+    "announced": {
+      "d1": 0,
+      "total": 9104331
+    }
+  },
+  "alerts": [],
+  "latest": {
+    "open": {
+      "at_ms": 1796825112000,
+      "status": "ok",
+      "ms": 187,
+      "family": "v4",
+      "ip": "203.0.113.45",
+      "cdn": null,
+      "phases_ms": {
+        "dns": 18,
+        "tcp": 61,
+        "tls": 72,
+        "upgrade": 54
+      },
+      "tcp_v4": "ok",
+      "tcp_v6": null
+    },
+    "read": {
+      "at_ms": 1796825112000,
+      "status": "ok",
+      "ms": 243,
+      "events": 1
+    },
+    "write": null,
+    "nip11": {
+      "at_ms": 1796824803000,
+      "status": "ok",
+      "software": "strfry",
+      "version": "1.0.4",
+      "declared_nips": [
+        1,
+        2,
+        4,
+        9,
+        11,
+        22,
+        28,
+        40,
+        70,
+        77
+      ],
+      "limitation": {
+        "max_limit": 500,
+        "max_message_length": 131072,
+        "auth_required": false,
+        "payment_required": false,
+        "restricted_writes": false
+      },
+      "retention": [
+        {
+          "kinds": [
+            1,
+            7
+          ],
+          "time": 7776000
+        },
+        {
+          "time": 31536000
+        }
+      ],
+      "conformance_errors": [],
+      "rule_version": 1
+    },
+    "ssl": {
+      "at_ms": 1796817641000,
+      "status": "ok",
+      "verify": "ok",
+      "not_after_ms": 1801180799000,
+      "issuer": "Let's Encrypt"
+    },
+    "dns": {
+      "at_ms": 1796817641000,
+      "status": "ok",
+      "a": [
+        "203.0.113.45"
+      ],
+      "aaaa": []
+    },
+    "http": {
+      "at_ms": 1796817641000,
+      "status": "ok",
+      "http_status": 101,
+      "server": "nginx/1.26.2"
+    },
+    "net": null,
+    "geo": null
+  },
+  "tested_nips": [
+    11,
+    77
+  ],
+  "latency": {
+    "window": "24h",
+    "checks": 48,
+    "open_ms_p50": 188,
+    "read_ms_p50": 240,
+    "vantage": {
+      "families": [
+        "v4",
+        "v6"
+      ],
+      "geohash": "u0",
+      "asn": 24940
+    }
+  },
+  "health_days": [
+    {
+      "day": "2026-12-08",
+      "rounds": 288,
+      "answered": 283,
+      "limited": 2,
+      "failed": 0,
+      "refused": 0,
+      "unknown": 3,
+      "open_ms_p50": 186,
+      "read_ms_p50": 238
+    }
+  ],
+  "open_success": {
+    "window": "7d",
+    "attempted": 336,
+    "ok": 331,
+    "limited": 2,
+    "refused": 0,
+    "unknown": 3
+  },
+  "collection": {
+    "events_30d": 38204117,
+    "seen_only_here": {
+      "month": "2026-11",
+      "events": 152816,
+      "share": 0.004,
+      "declared": {
+        "yes": 98204,
+        "no": 50112,
+        "unknown": 4500
+      },
+      "relays_covered": 1294,
+      "relays_collected": 1482,
+      "weighted_ratio": 0.91,
+      "low_coverage": false
+    },
+    "removals": {
+      "month": "2026-11",
+      "retention": 0,
+      "superseded": 2611,
+      "deleted": 340,
+      "expired": 41,
+      "not_classifiable": 0,
+      "unexplained": 112,
+      "back": 12,
+      "audited": 1220400,
+      "unexplained_share": 9.2e-05
+    },
+    "history": {
+      "from": 1609459200,
+      "covered_ratio": 0.98,
+      "last_status": "ok"
+    },
+    "days": [
+      {
+        "day": "2026-11-12",
+        "events": 1302118
+      }
+    ]
+  },
+  "missing": {},
+  "links": {
+    "checks": "/v1/relays/wss/relay.example.com/-/checks",
+    "docs": "/v1/relays/wss/relay.example.com/-/docs",
+    "sessions": "/v1/relays/wss/relay.example.com/-/sessions"
+  },
+  "as_of_ms": 1796825190104
+}

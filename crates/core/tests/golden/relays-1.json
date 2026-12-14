@@ -1,0 +1,129 @@
+{
+  "format": "bigbrotr.relays/1",
+  "matching": 693,
+  "counts": {
+    "collected": 1482,
+    "known": 21604,
+    "paused": 9,
+    "refusing": 3,
+    "candidates": 1184,
+    "aliases": 27,
+    "addresses": {
+      "collected": 1103,
+      "collected_cdn": 58,
+      "known": 11870,
+      "known_cdn": 476
+    }
+  },
+  "items": [
+    {
+      "url": "ws://b4voatfe…ct52c63.onion",
+      "network": "tor",
+      "state": "active",
+      "state_reason": "validated",
+      "health": "up",
+      "collected": true,
+      "class": "nip77",
+      "software": "strfry",
+      "version": "1.0.4",
+      "declared_nips": [
+        1,
+        11,
+        40,
+        77
+      ],
+      "tested_nips": [
+        11,
+        77
+      ],
+      "open_ms_p50": 1904,
+      "last_check_ms": 1796812800000,
+      "last_check_reason": null,
+      "country": null,
+      "cdn": null,
+      "events_30d": 410204,
+      "seen_only_here": {
+        "month": "2026-11",
+        "events": 29534,
+        "share": 0.072,
+        "declared": {
+          "yes": 25012,
+          "no": 3990,
+          "unknown": 532
+        },
+        "relays_covered": 1294,
+        "relays_collected": 1482,
+        "weighted_ratio": 0.91,
+        "low_coverage": false
+      },
+      "removals": {
+        "month": "2026-11",
+        "retention": 0,
+        "superseded": 9,
+        "deleted": 2,
+        "expired": 0,
+        "not_classifiable": 0,
+        "unexplained": 1,
+        "back": 0,
+        "audited": 380112,
+        "unexplained_share": 2.6e-06
+      },
+      "history": {
+        "from": 1717200000,
+        "covered_ratio": 1.0,
+        "last_status": "ok"
+      },
+      "reach": {
+        "availability": 0.971,
+        "judged_s": 2505600,
+        "unknown_s": 86400
+      },
+      "missing": {},
+      "links": {
+        "self": "/v1/relays/ws/b4voatfe…ct52c63.onion"
+      }
+    },
+    {
+      "url": "ws://mlzqqphw…te63hyzr.onion",
+      "network": "tor",
+      "state": "dormant",
+      "state_reason": "down-7d",
+      "health": "unknown",
+      "collected": false,
+      "class": null,
+      "software": "nostr-rs-relay",
+      "version": "0.9.0",
+      "declared_nips": [
+        1,
+        11,
+        42,
+        77
+      ],
+      "tested_nips": [
+        11
+      ],
+      "open_ms_p50": null,
+      "last_check_ms": 1796812740000,
+      "last_check_reason": "timeout",
+      "country": null,
+      "cdn": null,
+      "events_30d": null,
+      "seen_only_here": null,
+      "removals": null,
+      "history": null,
+      "reach": null,
+      "missing": {
+        "events_30d": "not collected",
+        "seen_only_here": "not collected",
+        "removals": "not collected",
+        "history": "not collected"
+      },
+      "links": {
+        "self": "/v1/relays/ws/mlzqqphw…te63hyzr.onion"
+      }
+    }
+  ],
+  "next": "eyJrIjpbIndzOi8vbWx6cXFw…",
+  "plan": "relays",
+  "as_of_ms": 1796812937104
+}

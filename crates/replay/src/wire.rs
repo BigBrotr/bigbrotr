@@ -138,6 +138,8 @@ pub struct Filter {
     pub kinds: Option<Vec<Kind>>,
     pub since: Option<u64>,
     pub until: Option<u64>,
+    /// The `#<letter>` fields: an event matches each one by a tag of that name whose value is in its list.
+    pub tags: Vec<(String, Vec<String>)>,
     /// Caps the stored events of the answer; live events are not capped (NIP-01).
     pub limit: Option<usize>,
 }
@@ -149,6 +151,11 @@ impl Filter {
             && self.kinds.as_ref().is_none_or(|k| k.contains(&e.kind))
             && self.since.is_none_or(|t| e.created_at >= t)
             && self.until.is_none_or(|t| e.created_at <= t)
+            && self.tags.iter().all(|(name, values)| {
+                e.tags.iter().any(|t| {
+                    t.first() == Some(name) && t.get(1).is_some_and(|v| values.contains(v))
+                })
+            })
     }
 }
 
@@ -305,7 +312,14 @@ fn parse_filter(value: &Value) -> Result<Filter, String> {
                 let limit = v.as_u64().and_then(|n| usize::try_from(n).ok());
                 f.limit = Some(limit.ok_or_else(bad)?);
             }
-            // Tag filters and search are not served: a broader answer would pass a wrong client test.
+            tag if tag.len() == 2
+                && tag.starts_with('#')
+                && tag.as_bytes()[1].is_ascii_alphabetic() =>
+            {
+                let values = list(v, |s| Some(s.to_owned())).ok_or_else(bad)?;
+                f.tags.push((tag[1..].to_owned(), values));
+            }
+            // Search and other fields are not served: a broader answer would pass a wrong client test.
             _ => return Err(format!("unsupported: filter field {key}")),
         }
     }

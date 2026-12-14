@@ -98,8 +98,8 @@ pub enum Hostile {
     /// Its host name has an IPv6 address on which nothing listens and an IPv4 address that serves
     /// (`Handle::broken_aaaa`). Only at spawn: the IPv6 port is held from then on.
     BrokenAaaa,
-    /// Answers on every path of its host with the same events and NIP-77 set: replay never reads the path of an
-    /// upgrade. With `nip11_root_only` a NIP-11 GET gets the document only at `/` and 404 on any other path; with
+    /// Answers on every path of its host with the same events and NIP-77 set: a relay on its own listener never
+    /// reads the path of an upgrade. With `nip11_root_only` a NIP-11 GET gets the document only at `/` and 404 on any other path; with
     /// `volatile_limit` the document has a `limitation.created_at_lower_limit` that is new on each GET.
     CatchAll {
         nip11_root_only: bool,
@@ -118,6 +118,23 @@ pub enum Hostile {
     /// Takes an `EVENT` of kind 1 and answers any other kind with `blocked:`; the NIP-11 document has
     /// `limitation.restricted_writes: false`.
     KindAllowList,
+    /// Lists 42 in the `supported_nips` of its NIP-11 document and sends no `AUTH` challenge to a connection that
+    /// only reads. `write` says when an `EVENT` is taken. With `serve` every connection gets the stored events; without,
+    /// every read matches nothing: a `REQ` gets only `EOSE`.
+    NoReadChallenge {
+        write: WriteGate,
+        serve: bool,
+    },
+}
+
+/// When a `NoReadChallenge` relay takes an `EVENT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteGate {
+    /// Without AUTH and without a challenge.
+    Open,
+    /// Only on a connection that authenticated: before that, an `EVENT` gets `OK false` with `auth-required:`,
+    /// after the one challenge of the connection, sent with its first such `EVENT`.
+    AfterAuth,
 }
 
 /// The two listeners of `TwoPorts`.
@@ -365,6 +382,7 @@ impl View<'_> {
                 Some(Hostile::DepthLimit { .. }) => by_ids || e.created_at >= self.depth_from,
                 Some(Hostile::TwoPorts(Pair::Split)) => usize::from(e.id.0[0] % 2) == self.port,
                 Some(Hostile::WriteAuth { challenge }) => !challenge,
+                Some(Hostile::NoReadChallenge { serve, .. }) => *serve,
                 _ => true,
             }
     }
@@ -418,10 +436,31 @@ fn verified(raw: &[u8]) -> Option<Event> {
     Some(admitted.event().clone())
 }
 
-/// The event of an `EVENT` write that the relay playing `mode` takes, or the text of its `OK false`.
-pub(crate) fn admit_write(mode: Option<&Hostile>, raw: &[u8]) -> Result<Event, &'static str> {
+/// Whether the relay playing `mode` refuses an `EVENT` for want of AUTH on a connection that has `authed` or not,
+/// and so sends the connection its challenge with the first such `EVENT`.
+pub(crate) fn wants_auth_to_write(mode: Option<&Hostile>, authed: bool) -> bool {
+    let gated = matches!(
+        mode,
+        Some(Hostile::NoReadChallenge {
+            write: WriteGate::AfterAuth,
+            ..
+        })
+    );
+    gated && !authed
+}
+
+/// The event of an `EVENT` write that the relay playing `mode` takes on a connection that has `authed` or not, or
+/// the text of its `OK false`.
+pub(crate) fn admit_write(
+    mode: Option<&Hostile>,
+    authed: bool,
+    raw: &[u8],
+) -> Result<Event, &'static str> {
     if let Some(Hostile::WriteAuth { .. }) = mode {
         return Err("auth-required: this relay takes writes only after AUTH");
+    }
+    if wants_auth_to_write(mode, authed) {
+        return Err("auth-required: authenticate to write here");
     }
     let e = verified(raw).ok_or("invalid: the event does not verify")?;
     if mode == Some(&Hostile::KindAllowList) && e.kind != Kind(1) {
@@ -440,9 +479,24 @@ pub(crate) fn challenges(mode: Option<&Hostile>, port: usize) -> bool {
 }
 
 /// The NIP-11 document of the relay playing `mode`: `base`, the one of `Handle::set_nip11`, with the `limitation`
-/// fields of the mode; a mode with such fields serves a document also without `base`. `gets` counts the GETs that
+/// fields of the mode, or 42 in `supported_nips` for `NoReadChallenge`; a mode with such fields serves a document also without `base`. `gets` counts the GETs that
 /// got a document, this one included.
 pub(crate) fn document(mode: Option<&Hostile>, base: Option<&Value>, gets: u64) -> Option<Value> {
+    let empty = || Value::Object(Default::default());
+    if let Some(Hostile::NoReadChallenge { .. }) = mode {
+        let mut doc = base.cloned().unwrap_or_else(empty);
+        if let Some(d) = doc.as_object_mut() {
+            let nips = d
+                .entry("supported_nips")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            match nips {
+                Value::Array(list) if list.contains(&Value::from(42)) => {}
+                Value::Array(list) => list.push(Value::from(42)),
+                other => *other = Value::Array(vec![Value::from(42)]),
+            }
+        }
+        return Some(doc);
+    }
     let field = match mode {
         Some(Hostile::CatchAll {
             volatile_limit: true,
@@ -452,13 +506,11 @@ pub(crate) fn document(mode: Option<&Hostile>, base: Option<&Value>, gets: u64) 
         Some(Hostile::KindAllowList) => ("restricted_writes", Value::Bool(false)),
         _ => return base.cloned(),
     };
-    let mut doc = base
-        .cloned()
-        .unwrap_or_else(|| Value::Object(Default::default()));
-    if let Some(Value::Object(limitation)) = doc.as_object_mut().map(|d| {
-        d.entry("limitation")
-            .or_insert_with(|| Value::Object(Default::default()))
-    }) {
+    let mut doc = base.cloned().unwrap_or_else(empty);
+    if let Some(Value::Object(limitation)) = doc
+        .as_object_mut()
+        .map(|d| d.entry("limitation").or_insert_with(empty))
+    {
         limitation.insert(field.0.to_owned(), field.1);
     }
     Some(doc)

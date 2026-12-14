@@ -464,8 +464,8 @@ mod addr {
         for second in 1..=LIVE_SOCKETS / OPENS_PER_SECOND {
             while open.len() < second * OPENS_PER_SECOND || revisit.len() < RELAYS - LIVE_SOCKETS {
                 match dials.join_next().await.unwrap().unwrap() {
-                    (n, Ok(socket)) => open.push((n, socket)),
-                    (n, Err(DialError::Revisit)) => revisit.push(n),
+                    (n, Ok(dialed)) => open.push((n, dialed.socket)),
+                    (n, Err(failed)) if failed.reason == DialError::Revisit => revisit.push(n),
                     (n, Err(e)) => panic!("relay {n}: {e}"),
                 }
             }

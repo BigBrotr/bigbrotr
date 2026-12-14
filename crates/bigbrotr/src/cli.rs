@@ -8,6 +8,7 @@ use bigbrotr_store::StoreCmd;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
+use crate::date::Date;
 use crate::doc::ProblemDoc;
 use crate::render;
 
@@ -60,9 +61,103 @@ pub(crate) enum Command {
     /// check
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// The verdict and what each role is doing now
+    Status(StatusArgs),
+    /// probe | sync
+    #[command(subcommand)]
+    Relay(RelayCmd),
     /// json
     #[command(subcommand)]
     Schema(SchemaCmd),
+}
+
+/// `status` (docs/spec/cli.md#status).
+#[derive(clap::Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
+pub(crate) struct StatusArgs {
+    /// Redraw every 2 s
+    #[arg(long)]
+    pub(crate) watch: bool,
+    /// Each stage of the flow, and the bottleneck
+    #[arg(long)]
+    pub(crate) stages: bool,
+    /// Why the history credit is low, or the disk thresholds and growth
+    #[arg(long, value_enum)]
+    pub(crate) why: Option<Why>,
+    #[command(subcommand)]
+    pub(crate) relay: Option<StatusCmd>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Why {
+    Credit,
+    Disk,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum StatusCmd {
+    /// What collect does now with one relay
+    Relay {
+        /// The relay URL
+        url: String,
+    },
+}
+
+/// The relay commands of v0.2 (docs/spec/cli.md#relay).
+#[derive(Subcommand, Debug)]
+pub(crate) enum RelayCmd {
+    /// Find the relay class: nip77, paged or live (docs/spec/collect.md#class)
+    Probe {
+        /// The relay URL
+        url: String,
+    },
+    /// Queue one history window of one relay as a job that collect runs (docs/spec/collect.md#nip77)
+    Sync {
+        /// The relay URL
+        url: String,
+        /// A month YYYY-MM, a day YYYY-MM-DD, or a range from..to of days or months (UTC)
+        #[arg(long, value_parser = parse_window)]
+        window: Window,
+        /// Print the plan and write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+/// A history window of whole UTC days: `from` included, `until` excluded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub(crate) from: Date,
+    pub(crate) until: Date,
+}
+
+/// `--window` (docs/spec/cli.md#grammar): a day, a month, or `from..to` of days or months, `to` included.
+pub(crate) fn parse_window(text: &str) -> Result<Window, String> {
+    let one = |part: &str| -> Result<Window, String> {
+        if let Some(day) = Date::parse_day(part) {
+            return Ok(Window {
+                from: day,
+                until: day.next_day(),
+            });
+        }
+        Date::parse_month(part)
+            .map(|month| Window {
+                from: month,
+                until: month.next_month(),
+            })
+            .ok_or_else(|| format!("\"{part}\" is not a day YYYY-MM-DD or a month YYYY-MM"))
+    };
+    let window = match text.split_once("..") {
+        Some((from, to)) => Window {
+            from: one(from)?.from,
+            until: one(to)?.until,
+        },
+        None => one(text)?,
+    };
+    if window.from >= window.until {
+        return Err(format!("\"{text}\" ends before it starts"));
+    }
+    Ok(window)
 }
 
 #[derive(Subcommand, Debug)]
@@ -74,6 +169,9 @@ pub(crate) enum ConfigCmd {
         /// Treat warnings as errors (exit 3)
         #[arg(long)]
         strict: bool,
+        /// Explain the level of kind N and the rule that decides it (repeatable)
+        #[arg(long = "kind", value_name = "N")]
+        kind: Vec<u16>,
     },
 }
 
@@ -245,5 +343,32 @@ pub(crate) fn logs(global: &Global) {
             .init();
     } else {
         builder.json().init();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a day is one day, a month its whole month, a range runs from the start of `from` to the end of `to`.
+    // Source of truth: docs/spec/cli.md#grammar (a month means its first day for a start and its end for an end).
+    #[test]
+    fn window_bounds() {
+        let w = |from: &str, until: &str| {
+            Date::parse_day(from)
+                .zip(Date::parse_day(until))
+                .map(|(from, until)| Window { from, until })
+        };
+        assert_eq!(parse_window("2026-11").ok(), w("2026-11-01", "2026-12-01"));
+        assert_eq!(parse_window("2026-12").ok(), w("2026-12-01", "2027-01-01"));
+        assert_eq!(
+            parse_window("2026-11-03").ok(),
+            w("2026-11-03", "2026-11-04")
+        );
+        assert_eq!(
+            parse_window("2026-01-05..2026-02").ok(),
+            w("2026-01-05", "2026-03-01")
+        );
+        assert!(parse_window("2026-02..2026-01-31").is_err());
     }
 }

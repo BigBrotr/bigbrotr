@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Filter, Gap, Status, Step, Walk, Window};
-use common::{CASES, Ev, FakeRelay, Stop, asked, drive, kinds, page, relay_content, rng, window};
+use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
+use proptest::prelude::*;
 
 /// An id whose order among the events of one second is `n`.
 fn nth(n: u64) -> EventId {
@@ -41,12 +42,11 @@ fn page_of(events: &[Ev]) -> Vec<(EventId, u64, Kind)> {
         .collect()
 }
 
-#[test]
-fn boundary_second_not_lost() {
-    for seed in 0..CASES {
-        let mut r = rng(seed);
-        let events = relay_content(&mut r);
-        let (page, w, kinds) = (page(&mut r), window(&mut r), kinds(&mut r));
+proptest! {
+    #![proptest_config(config("proptest-regressions/walk.txt"))]
+
+    #[test]
+    fn boundary_second_not_lost(events in relay_content(), page in page(), w in window(), kinds in kinds()) {
         let kinds = kinds.as_deref();
         let relay = FakeRelay::new(&events, page);
         let run = drive(
@@ -58,9 +58,9 @@ fn boundary_second_not_lost() {
         );
         let gaps: Vec<u64> = run.outcome.saturated.iter().map(|g| g.second).collect();
         for e in events.iter().filter(|e| asked(e, w, kinds)) {
-            assert!(
+            prop_assert!(
                 run.ids.contains(&e.id) || gaps.contains(&e.created_at),
-                "seed {seed}: lost {e:?}"
+                "lost {:?}", e
             );
         }
         for s in &gaps {
@@ -68,9 +68,9 @@ fn boundary_second_not_lost() {
                 .iter()
                 .filter(|e| e.created_at == *s && asked(e, w, kinds))
                 .count();
-            assert!(
+            prop_assert!(
                 n >= page,
-                "seed {seed}: the gap {s} holds {n} events, under the page {page}"
+                "the gap {} holds {} events, under the page {}", s, n, page
             );
         }
         // Every known id that the walk did not return is in a gap, so every check passes and the walk covers all.
@@ -79,23 +79,18 @@ fn boundary_second_not_lost() {
         } else {
             Status::Saturated
         };
-        assert_eq!(
-            (run.outcome.status, run.outcome.window),
-            (status, w),
-            "seed {seed}"
-        );
+        prop_assert_eq!((run.outcome.status, run.outcome.window), (status, w));
     }
-}
 
-#[test]
-fn no_infinite_loop() {
-    for seed in 0..CASES {
-        let mut r = rng(seed);
-        let events = relay_content(&mut r);
-        let (page, w, kinds) = (page(&mut r), window(&mut r), kinds(&mut r));
+    #[test]
+    fn no_infinite_loop(
+        events in relay_content(),
+        (page, cut) in (page(), page()),
+        w in window(),
+        kinds in kinds(),
+    ) {
         // A relay that cuts below the page it is asked for.
-        let cut = common::page(&mut r).min(page);
-        let relay = FakeRelay::new(&events, cut);
+        let relay = FakeRelay::new(&events, cut.min(page));
         // drive panics past MAX_REQUESTS.
         let run = drive(
             Walk::new(w, kinds.clone(), page),
@@ -104,13 +99,12 @@ fn no_infinite_loop() {
             &events,
             None,
         );
-        assert!(
+        prop_assert!(
             matches!(
                 run.outcome.status,
                 Status::Ok | Status::Saturated | Status::Inconsistent
             ),
-            "seed {seed}: {:?}",
-            run.outcome
+            "{:?}", run.outcome
         );
     }
 }

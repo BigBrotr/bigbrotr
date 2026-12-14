@@ -1,7 +1,9 @@
 //! The dial guard (docs/spec/census.md#dial-guard, docs/spec/collect.md#dial-guard): the one function that opens a
 //! socket to a relay. It resolves the host once, refuses the connection when any answer is in the address table of
 //! `core::url::blocked` or is an engine endpoint, connects only to a checked address (both families by RFC 8305),
-//! and upgrades to a WebSocket that must answer `101`: a redirect is never followed.
+//! and upgrades to a WebSocket that must answer `101`: a redirect is never followed. It reports what the `open` rows
+//! of both roles store (docs/spec/census.md#check-result): the time of each phase, the TCP outcome of each family,
+//! and the kept headers of an answer other than `101`.
 
 use std::fmt;
 use std::future::Future;
@@ -16,9 +18,10 @@ use hickory_resolver::config::LookupIpStrategy;
 use rustls::{CertificateError, ClientConfig, RootCertStore};
 use socket2::{Domain, Protocol, Type};
 use tokio::net::{TcpSocket, TcpStream};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderMap;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, tungstenite};
 
@@ -206,6 +209,8 @@ pub enum DialError {
     /// TCP connection refused: nothing listens.
     PortClosed,
     Unreachable,
+    /// Every family tried had no route on this host (`ENETUNREACH`): a local fault, never relay evidence.
+    Monitor,
     Timeout,
     /// A certificate or handshake error; the cause is ours, never text of the relay.
     Tls(&'static str),
@@ -230,6 +235,7 @@ impl fmt::Display for DialError {
             DialError::Blocked { .. } => f.write_str("blocked-address"),
             DialError::PortClosed => f.write_str("port-closed"),
             DialError::Unreachable => f.write_str("unreachable"),
+            DialError::Monitor => f.write_str("monitor"),
             DialError::Timeout => f.write_str("timeout"),
             DialError::Tls(cause) => write!(f, "tls: {cause}"),
             DialError::Http(status) => write!(f, "http {status}"),
@@ -266,6 +272,230 @@ pub struct Socket {
     _slot: SocketSlot,
 }
 
+/// An address family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    V4,
+    V6,
+}
+
+impl Family {
+    pub fn of(addr: SocketAddr) -> Self {
+        if addr.is_ipv6() {
+            Family::V6
+        } else {
+            Family::V4
+        }
+    }
+}
+
+/// The TCP outcome of one family: `tcp_v4` and `tcp_v6` of docs/spec/census.md#check-result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tcp {
+    Ok,
+    /// The other family connected first.
+    NotTried,
+    Timeout,
+    PortClosed,
+    Unreachable,
+    /// No route for the family on this host (`ENETUNREACH`): a local fault (docs/spec/census.md#canary).
+    Monitor,
+}
+
+impl Tcp {
+    /// The outcome of a failed connect.
+    pub fn of(e: &io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::ConnectionRefused => Tcp::PortClosed,
+            io::ErrorKind::TimedOut => Tcp::Timeout,
+            io::ErrorKind::NetworkUnreachable => Tcp::Monitor,
+            _ => Tcp::Unreachable,
+        }
+    }
+}
+
+/// The TCP outcome of each family; `None` when the host has no address of that family.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outcomes {
+    pub v4: Option<Tcp>,
+    pub v6: Option<Tcp>,
+}
+
+impl Outcomes {
+    /// The reason of a dial whose every family failed: the strongest relay evidence of the two, so a family with no
+    /// route on this host never hides a relay fault of the other. `monitor` only when no family gave evidence.
+    pub fn reason(self) -> DialError {
+        let failed = [self.v6, self.v4];
+        [
+            (Tcp::PortClosed, DialError::PortClosed),
+            (Tcp::Unreachable, DialError::Unreachable),
+            (Tcp::Timeout, DialError::Timeout),
+            (Tcp::Monitor, DialError::Monitor),
+        ]
+        .into_iter()
+        .find(|(tcp, _)| failed.contains(&Some(*tcp)))
+        .map_or(DialError::Unreachable, |(_, reason)| reason)
+    }
+}
+
+/// The outcome of each family, final once the attempt that lost has ended: it runs on to the open timeout at most
+/// (docs/spec/census.md#health-evidence). The census awaits it; collect keeps only `Dialed::family`.
+#[derive(Debug, Default)]
+pub struct Families {
+    /// The outcomes when the dial returned; an attempt still running counts as `timeout`, which it becomes when it
+    /// never ends.
+    now: Outcomes,
+    /// The losing attempt that still runs, and the race that records its end.
+    rest: Option<JoinHandle<Outcomes>>,
+}
+
+impl Families {
+    pub async fn settled(self) -> Outcomes {
+        match self.rest {
+            Some(task) => task.await.unwrap_or(self.now),
+            None => self.now,
+        }
+    }
+
+    /// The losers of a won race run on in a task of their own until they end or `deadline`; a loser that connects is
+    /// closed there, before any TLS byte.
+    fn after(
+        mut race: Race,
+        mut attempts: JoinSet<Attempt>,
+        start: Instant,
+        deadline: Instant,
+    ) -> Self {
+        let now = race.outcomes();
+        if !race.running() {
+            return Families { now, rest: None };
+        }
+        let rest = tokio::spawn(async move {
+            while race.running() {
+                let event = tokio::select! {
+                    Some(joined) = attempts.join_next() => match joined {
+                        Ok((id, _, _, Ok(_late))) => Event::Connected(id),
+                        Ok((id, _, _, Err(e))) => Event::Failed(id, Tcp::of(&e)),
+                        Err(_) => Event::Deadline,
+                    },
+                    () = tokio::time::sleep_until(deadline) => Event::Deadline,
+                };
+                race.on(start.elapsed(), event);
+            }
+            race.outcomes()
+        });
+        Families {
+            now,
+            rest: Some(rest),
+        }
+    }
+}
+
+/// The time of each phase of the open, in whole milliseconds; a phase not reached or not used is `None`, never 0
+/// (docs/spec/census.md#check-result). `ms` runs from the start of the TCP attempt that won to the end of the
+/// upgrade, and equals `tcp_ms + tls_ms + upgrade_ms`: each phase is the difference of two times rounded once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Phases {
+    pub dns_ms: Option<u32>,
+    pub tcp_ms: Option<u32>,
+    pub tls_ms: Option<u32>,
+    pub upgrade_ms: Option<u32>,
+    pub ms: Option<u32>,
+}
+
+impl Phases {
+    /// After TCP: from the start of the attempt that won, through `connected`, to `end` of TLS and the upgrade.
+    // `tls_ms` waits for #1125: tokio-tungstenite does TLS and the upgrade in one call, so until the dial does
+    // its own TLS handshake the upgrade time of a `wss` dial holds the handshake too, and the sum stays exact.
+    fn after_tcp(dns_ms: Option<u32>, started: Instant, connected: Instant, end: Instant) -> Self {
+        let tcp = millis(connected - started);
+        let total = millis(end - started);
+        Phases {
+            dns_ms,
+            tcp_ms: Some(tcp),
+            tls_ms: None,
+            upgrade_ms: Some(total - tcp),
+            ms: Some(total),
+        }
+    }
+}
+
+fn millis(d: Duration) -> u32 {
+    u32::try_from(d.as_millis()).unwrap_or(u32::MAX)
+}
+
+/// The headers of an answer other than `101` that the `open` rows keep, each cut to `KEPT_CHARS` characters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub retry_after: Option<String>,
+    pub server: Option<String>,
+    pub cf_mitigated: Option<String>,
+    pub via: Option<String>,
+}
+
+/// docs/spec/census.md#check-result: "each at most 64 characters".
+pub const KEPT_CHARS: usize = 64;
+
+impl Kept {
+    fn of(headers: &HeaderMap) -> Self {
+        // A value is relay text: bytes that are not UTF-8 become U+FFFD, and it is only stored, never logged.
+        let value = |name: &str| {
+            headers.get(name).map(|v| {
+                String::from_utf8_lossy(v.as_bytes())
+                    .chars()
+                    .take(KEPT_CHARS)
+                    .collect()
+            })
+        };
+        Kept {
+            retry_after: value("retry-after"),
+            server: value("server"),
+            cf_mitigated: value("cf-mitigated"),
+            via: value("via"),
+        }
+    }
+}
+
+/// An open relay socket and what its `open` row stores.
+#[derive(Debug)]
+pub struct Dialed {
+    pub socket: Socket,
+    /// The family of `socket.peer`.
+    pub family: Family,
+    pub phases: Phases,
+    pub families: Families,
+}
+
+/// A dial that failed, and what its `open` row stores. Boxed: it is three times the size of a socket handle.
+#[derive(Debug)]
+pub struct Failed {
+    /// The reason of the row; `DialError::Http` holds `http_status`.
+    pub reason: DialError,
+    /// Empty but for an HTTP answer other than `101`.
+    pub kept: Kept,
+    pub phases: Phases,
+    /// Empty when the dial failed before TCP.
+    pub families: Families,
+}
+
+impl Failed {
+    fn new(reason: DialError, phases: Phases) -> Box<Self> {
+        Box::new(Failed {
+            reason,
+            kept: Kept::default(),
+            phases,
+            families: Families::default(),
+        })
+    }
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.reason.fmt(f)
+    }
+}
+
+impl core::error::Error for Failed {}
+
 /// Opens the WebSocket of `url`: the only way to a relay socket. The binary passes `Guard::default()` with the
 /// engine endpoints, a `HostResolver` and the one `Table` of the process.
 ///
@@ -273,6 +503,8 @@ pub struct Socket {
 /// hourly counts of the relay and the host with nothing held, then takes a socket place on the addresses of the race
 /// and counts the connection in one step (no live place: `DialError::Revisit`); then one open on each address. The
 /// waits for room are not part of the open timeout.
+///
+/// TCP fails only when every family it tried failed; then TLS and the upgrade run on the attempt that won.
 pub async fn dial(
     url: &RelayUrl,
     guard: &Guard,
@@ -280,15 +512,21 @@ pub async fn dial(
     table: &Table,
     kind: Kind,
     limits: Limits,
-) -> Result<Socket, DialError> {
+) -> Result<Dialed, Box<Failed>> {
     let start = Instant::now();
-    let addrs = tokio::time::timeout(OPEN_TIMEOUT, guard.resolve(url, resolver))
+    let resolved = tokio::time::timeout(OPEN_TIMEOUT, guard.resolve(url, resolver))
         .await
-        .unwrap_or(Err(DialError::Timeout))?;
+        .unwrap_or(Err(DialError::Timeout));
     let lookup = start.elapsed();
+    // `Guard::resolve` looks up a clearnet host name only: an IP literal is its own answer, an overlay name fails.
+    let dns = Phases {
+        dns_ms: (url.ip().is_none() && url.network() == Network::Clearnet).then(|| millis(lookup)),
+        ..Phases::default()
+    };
+    let addrs = resolved.map_err(|reason| Failed::new(reason, dns))?;
     let mut places = table.admit(url, &attempts(&addrs), kind).await;
     if places.is_empty() {
-        return Err(DialError::Revisit);
+        return Err(Failed::new(DialError::Revisit, dns));
     }
     // Both families open before the race, so no attempt waits inside the open timeout. A second family that the
     // race does not reach still counted one open: the safe side of the limit.
@@ -296,71 +534,119 @@ pub async fn dial(
         table.open(addr.ip()).await;
     }
     let checked: Vec<SocketAddr> = places.iter().map(|(addr, _)| *addr).collect();
-    let open = async {
-        let (tcp, peer) = connect(&checked).await?;
-        let ws = upgrade(url, tcp, limits).await?;
-        Ok((ws, peer))
+    let deadline = Instant::now() + OPEN_TIMEOUT.saturating_sub(lookup);
+    let won = match connect(&checked, deadline).await {
+        Ok(won) => won,
+        Err(lost) => {
+            let tcp_ms = Some(millis(lost.ended - lost.started));
+            let mut failed = Failed::new(
+                lost.outcomes.reason(),
+                Phases {
+                    tcp_ms,
+                    ms: tcp_ms,
+                    ..dns
+                },
+            );
+            failed.families.now = lost.outcomes;
+            return Err(failed);
+        }
     };
-    let (ws, peer) = tokio::time::timeout(OPEN_TIMEOUT.saturating_sub(lookup), open)
+    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, won.stream, limits))
         .await
-        .unwrap_or(Err(DialError::Timeout))?;
+        .unwrap_or_else(|_| Err(Failed::new(DialError::Timeout, Phases::default())));
+    let phases = Phases::after_tcp(dns.dns_ms, won.started, won.connected, Instant::now());
     // `connect` returns one of `checked`; the loser's place returns when `places` drops.
-    let at = places
-        .iter()
-        .position(|(addr, _)| *addr == peer)
-        .ok_or(DialError::Unreachable)?;
+    let at = places.iter().position(|(addr, _)| *addr == won.peer);
+    let (ws, at) = match (upgraded, at) {
+        (Ok(ws), Some(at)) => (ws, at),
+        (Ok(_), None) => return Err(Failed::new(DialError::Unreachable, phases)),
+        (Err(mut failed), _) => {
+            failed.phases = phases;
+            failed.families = won.families;
+            return Err(failed);
+        }
+    };
     let (_, slot) = places.swap_remove(at);
-    Ok(Socket {
-        ws,
-        peer,
-        _slot: slot,
+    Ok(Dialed {
+        socket: Socket {
+            ws,
+            peer: won.peer,
+            _slot: slot,
+        },
+        family: Family::of(won.peer),
+        phases,
+        families: won.families,
     })
 }
 
-/// Runs the `Race` on real sockets. Only checked addresses reach it; it never resolves.
-async fn connect(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr), DialError> {
+/// The TCP attempt that won the race.
+struct Won {
+    stream: TcpStream,
+    peer: SocketAddr,
+    /// When the winning attempt started and when it connected.
+    started: Instant,
+    connected: Instant,
+    families: Families,
+}
+
+/// A race that every attempt lost.
+struct Lost {
+    started: Instant,
+    ended: Instant,
+    outcomes: Outcomes,
+}
+
+/// One TCP attempt of the race: its id, its address, when it started, and its result.
+type Attempt = (usize, SocketAddr, Instant, io::Result<TcpStream>);
+
+/// Runs the `Race` on real sockets until `deadline`. Only checked addresses reach it; it never resolves.
+async fn connect(addrs: &[SocketAddr], deadline: Instant) -> Result<Won, Lost> {
     let start = Instant::now();
     let mut race = Race::new(addrs);
-    let mut attempts = JoinSet::new();
-    let mut last = DialError::Unreachable;
+    let mut attempts: JoinSet<Attempt> = JoinSet::new();
     let mut actions = race.on(Duration::ZERO, Event::Tick);
     loop {
         for action in actions {
             match action {
                 Action::Connect(id, addr) => {
-                    attempts.spawn(async move { (id, addr, tcp(addr).await) });
+                    attempts.spawn(async move { (id, addr, Instant::now(), tcp(addr).await) });
                 }
-                Action::Fail => return Err(last),
-                // A winner returns below, and dropping `attempts` then aborts every running loser.
+                Action::Fail => {
+                    return Err(Lost {
+                        started: start,
+                        ended: Instant::now(),
+                        outcomes: race.outcomes(),
+                    });
+                }
+                // A loser runs on for its outcome; `Families::after` closes it when it connects late.
                 Action::Use(_) | Action::Close(_) => {}
             }
         }
         let wake = race.wake().map(|at| start + at);
         actions = tokio::select! {
             Some(joined) = attempts.join_next() => match joined {
-                Ok((id, addr, Ok(stream))) => {
-                    let actions = race.on(start.elapsed(), Event::Connected(id));
+                Ok((id, peer, started, Ok(stream))) => {
+                    let connected = Instant::now();
+                    let actions = race.on(connected - start, Event::Connected(id));
                     if actions.contains(&Action::Use(id)) {
-                        return Ok((stream, addr));
+                        return Ok(Won {
+                            stream,
+                            peer,
+                            started,
+                            connected,
+                            families: Families::after(race, attempts, start, deadline),
+                        });
                     }
-                    // Close: a late loser's stream drops here, with no TLS handshake.
                     actions
                 }
-                Ok((id, _, Err(e))) => {
-                    last = match e.kind() {
-                        io::ErrorKind::ConnectionRefused => DialError::PortClosed,
-                        io::ErrorKind::TimedOut => DialError::Timeout,
-                        _ => DialError::Unreachable,
-                    };
-                    race.on(start.elapsed(), Event::Failed(id))
-                }
+                Ok((id, _, _, Err(e))) => race.on(start.elapsed(), Event::Failed(id, Tcp::of(&e))),
                 // An attempt is never aborted while the race runs, and a release build aborts on panic.
-                Err(_) => return Err(last),
+                Err(_) => race.on(start.elapsed(), Event::Deadline),
             },
             () = tokio::time::sleep_until(wake.unwrap_or(start)), if wake.is_some() => {
                 race.on(start.elapsed(), Event::Tick)
             }
-            else => return Err(last),
+            () = tokio::time::sleep_until(deadline) => race.on(start.elapsed(), Event::Deadline),
         };
     }
 }
@@ -376,18 +662,20 @@ async fn tcp(addr: SocketAddr) -> io::Result<TcpStream> {
         .await
 }
 
-/// TLS with SNI the host name (`wss`), then the upgrade, which must answer `101`.
+/// TLS with SNI the host name (`wss`), then the upgrade, which must answer `101`; an answer other than `101` gives
+/// its kept headers. `dial` adds the phases and the families to a failure.
 async fn upgrade(
     url: &RelayUrl,
     tcp: TcpStream,
     limits: Limits,
-) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, DialError> {
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<Failed>> {
+    let fail = |reason| Failed::new(reason, Phases::default());
     let request = url
         .as_str()
         .into_client_request()
-        .map_err(|_| DialError::Protocol)?;
+        .map_err(|_| fail(DialError::Protocol))?;
     let connector = if url.tls() {
-        Connector::Rustls(tls_config()?)
+        Connector::Rustls(tls_config().map_err(fail)?)
     } else {
         Connector::Plain
     };
@@ -405,21 +693,25 @@ async fn upgrade(
     .await
     {
         Ok((ws, _)) => Ok(ws),
-        Err(tungstenite::Error::Http(answer)) => Err(DialError::Http(answer.status().as_u16())),
+        Err(tungstenite::Error::Http(answer)) => {
+            let mut failed = fail(DialError::Http(answer.status().as_u16()));
+            failed.kept = Kept::of(answer.headers());
+            Err(failed)
+        }
         Err(tungstenite::Error::Io(e)) => {
             match e
                 .get_ref()
                 .and_then(|inner| inner.downcast_ref::<rustls::Error>())
             {
-                Some(tls) => Err(DialError::Tls(tls_cause(tls))),
-                None => Err(DialError::Closed),
+                Some(tls) => Err(fail(DialError::Tls(tls_cause(tls)))),
+                None => Err(fail(DialError::Closed)),
             }
         }
-        Err(tungstenite::Error::Tls(_)) => Err(DialError::Tls("server name")),
+        Err(tungstenite::Error::Tls(_)) => Err(fail(DialError::Tls("server name"))),
         Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
-            Err(DialError::Closed)
+            Err(fail(DialError::Closed))
         }
-        Err(_) => Err(DialError::Protocol),
+        Err(_) => Err(fail(DialError::Protocol)),
     }
 }
 
@@ -477,7 +769,9 @@ pub enum Event {
     /// The time of `Race::wake` came, or the race starts.
     Tick,
     Connected(usize),
-    Failed(usize),
+    Failed(usize, Tcp),
+    /// The open timeout: every attempt still running or waiting ends as `timeout`.
+    Deadline,
 }
 
 /// What the caller of the `Race` does.
@@ -487,20 +781,29 @@ pub enum Action {
     Connect(usize, SocketAddr),
     /// Attempt `id` won: TLS and the upgrade go on its socket.
     Use(usize),
-    /// Close attempt `id` with no TLS handshake: a loser, still running or connected late.
+    /// Attempt `id` lost: it never gets a TLS handshake. One still running runs on for its outcome and is closed
+    /// when it connects (a late loser), fails or meets the open timeout.
     Close(usize),
     /// Every attempt failed.
     Fail,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Waiting,
+    Running,
+    Done(Tcp),
+}
+
 /// The two-family dial of RFC 8305 (docs/spec/collect.md#dial-guard, step 5), a pure state machine on the clock of
 /// the caller (the time since the race started): the first IPv6 address first, the first IPv4 address
-/// `ATTEMPT_DELAY` later, or at once when the IPv6 attempt fails; the first that connects wins.
+/// `ATTEMPT_DELAY` later, or at once when the IPv6 attempt fails; the first that connects wins. It records the TCP
+/// outcome of each attempt (docs/spec/census.md#health-evidence).
 #[derive(Clone, Debug)]
 pub struct Race {
     /// The attempts in start order: the first IPv6 answer, then the first IPv4 answer.
     addrs: Vec<SocketAddr>,
-    running: Vec<bool>,
+    states: Vec<State>,
     started: usize,
     /// When the next attempt starts, unless one connects or fails first.
     next_at: Option<Duration>,
@@ -511,7 +814,7 @@ impl Race {
     pub fn new(addrs: &[SocketAddr]) -> Self {
         let addrs = attempts(addrs);
         Self {
-            running: vec![false; addrs.len()],
+            states: vec![State::Waiting; addrs.len()],
             addrs,
             started: 0,
             next_at: Some(Duration::ZERO),
@@ -533,33 +836,71 @@ impl Race {
                 }
             }
             Event::Connected(id) => {
-                if self.won || !self.stop(id) {
+                if !self.end(id, Tcp::Ok) || self.won {
                     out.push(Action::Close(id));
                 } else {
                     self.won = true;
                     self.next_at = None;
                     out.push(Action::Use(id));
-                    for loser in 0..self.running.len() {
-                        if self.stop(loser) {
-                            out.push(Action::Close(loser));
-                        }
-                    }
+                    out.extend(
+                        (0..self.states.len())
+                            .filter(|&loser| self.states[loser] == State::Running)
+                            .map(Action::Close),
+                    );
                 }
             }
-            Event::Failed(id) => {
-                if self.stop(id) && !self.won {
+            Event::Failed(id, tcp) => {
+                if self.end(id, tcp) && !self.won {
                     self.start_next(now, &mut out);
+                }
+            }
+            Event::Deadline => {
+                self.next_at = None;
+                let won = self.won;
+                for state in &mut self.states {
+                    if *state == State::Running || (*state == State::Waiting && !won) {
+                        *state = State::Done(Tcp::Timeout);
+                    }
+                }
+                if !won {
+                    out.push(Action::Fail);
                 }
             }
         }
         out
     }
 
-    /// Marks attempt `id` done; whether it was running.
-    fn stop(&mut self, id: usize) -> bool {
-        self.running
-            .get_mut(id)
-            .is_some_and(|running| std::mem::replace(running, false))
+    /// The TCP outcome of each family now: an attempt that never started is `not-tried`, one still running
+    /// `timeout`, which it becomes when it never ends.
+    pub fn outcomes(&self) -> Outcomes {
+        let mut out = Outcomes::default();
+        for (addr, state) in self.addrs.iter().zip(&self.states) {
+            let tcp = match *state {
+                State::Waiting => Tcp::NotTried,
+                State::Running => Tcp::Timeout,
+                State::Done(tcp) => tcp,
+            };
+            match Family::of(*addr) {
+                Family::V4 => out.v4 = Some(tcp),
+                Family::V6 => out.v6 = Some(tcp),
+            }
+        }
+        out
+    }
+
+    fn running(&self) -> bool {
+        self.states.contains(&State::Running)
+    }
+
+    /// Ends attempt `id` with `tcp`; whether it was running.
+    fn end(&mut self, id: usize, tcp: Tcp) -> bool {
+        match self.states.get_mut(id) {
+            Some(state) if *state == State::Running => {
+                *state = State::Done(tcp);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Starts the next attempt, or ends the race when none is left and none runs.
@@ -567,15 +908,15 @@ impl Race {
         match self.addrs.get(self.started) {
             Some(&addr) => {
                 out.push(Action::Connect(self.started, addr));
-                if let Some(running) = self.running.get_mut(self.started) {
-                    *running = true;
+                if let Some(state) = self.states.get_mut(self.started) {
+                    *state = State::Running;
                 }
                 self.started += 1;
                 self.next_at = (self.started < self.addrs.len()).then_some(now + ATTEMPT_DELAY);
             }
             None => {
                 self.next_at = None;
-                if !self.running.contains(&true) {
+                if !self.running() {
                     out.push(Action::Fail);
                 }
             }

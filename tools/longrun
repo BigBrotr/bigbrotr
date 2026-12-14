@@ -32,9 +32,19 @@ A job of a study (STUDY: job -> issue): once its result line is written, the lab
 and a comment gives the line; the study is READY again and its next planner run writes the result.
 tools/profile --check: the worker builds, the gate slots, the development engines and staging fit in 90% of RAM, and
 the largest job fits beside one full gate, the engines and staging; a running job takes worker builds (.git/longrun/hold).
-Tested: --self-test, with fake jobs and a fake gh. Not tested: systemd-run, and a real long job.
+Disk: /work is one disk, and a job of PAUSE (the jobs that load it) beside a full gate made that gate over 7 times slower
+(#1135). So every POLL seconds the runner reads the gate slots: while a full gate holds the flock of a
+$CACHE/gate-slot-<i>.lock (seen in /proc/locks, so the check takes no slot), it pauses the running containers of the
+job's compose project bigbrotr-<job> (the runner sets COMPOSE_PROJECT_NAME to it), and when no slot is held it runs
+them again. The job's own processes run on; a job outside PAUSE (the probes of live relays, mutants) is never paused.
+The job's time limit counts only the time it ran unpaused. When the job ends, times out, or the runner gets TERM, its
+containers run again before the runner stops: no container stays paused. A timeout or TERM kills the process group of
+the job. Where /proc/locks does not exist (macOS) nothing is paused.
+Tested: --self-test, with fake jobs, a fake gh, a fake docker and a slot lock it holds. Not tested: systemd-run, a real
+long job, a real full gate beside a job, a container that docker fails to pause, and a job that names its compose
+project other than bigbrotr-<job>.
 """
-import argparse, datetime, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile, time
+import argparse, datetime, glob, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
 JOBS = {  # name: (command, a regex whose first group counts what ran, hours between two runs). Fill in or delete.
     # BigBrotr: each line is live now; a job is due only once its REQUIRES path is in origin/dev (DECISIONS.md, longrun).
@@ -60,11 +70,16 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
     # DIR, and a second run of the study is a new DIR in this line, by a PR that says why. The count is the relays
     # with a verdict.
     "nip66-feed": ("gates/nip66-readers/run monitor --out /work/scratch/studies/nip66-feed-relays", r"relays \d+ decided (\d+)", 24 * 365),
+    # study (gates nothing): do the two NIP-66 feed relays drop a 30166 for its `expiration` or for its key. About
+    # 2.1 h, 40 to 70 connections. Three new keys publish 3 events each to each relay, once: the first run spends the
+    # DIR, a run on the spent DIR sends only the kind 5 events again and fails, and a second run of the study is a new
+    # DIR in this line, by a PR that says why. The count is the relays with a state at the last read.
+    "nip66-keep": ("gates/nip66-readers/run keep --out /work/scratch/studies/nip66-keep", r"relays \d+ decided (\d+)", 24 * 365),
 }
 REQUIRES = {"density": "gates/density/run", "mutants": "crates/core/src/lib.rs", "crash": "tests/load/crash-drill",
             "loadtest": "tests/load/run", "scale": "tests/load/run", "multimonth": "gates/multimonth/run",
             "alias": "gates/alias/run", "alias-no-event": "gates/alias/run", "nip77-share": "gates/nip77-share/run",
-            "nip66-feed": "gates/nip66-readers/run"}  # a job is due only when this path exists in origin/dev
+            "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run"}  # a job is due only when this path exists in origin/dev
 PATHS = {"mutants": ["crates/core", "crates/net", "crates/store"], "crash": ["crates", "migrations"],
          "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
@@ -77,10 +92,15 @@ STAGING_KB = 6000000   # the memory limits of the staging stack in /work/staging
 TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
            "nip77-share": 3 * 3600,  # its own limit is 2 h; the build and the last sessions come on top
            "nip66-feed": 3 * 3600,   # its last step starts 1.5 h after the first; its events expire after 3 h
+           "nip66-keep": 4 * 3600,   # its last read starts 2 h after the 30166; the second tries and the kind 5 come on top
            "alias-no-event": 4 * 3600}  # about 2 h; the second chances and the holds after a local fault come on top
 OK_EXIT = {"mutants": (0, 2)}        # cargo mutants exits 2 when a mutant survives: a result (its docs)
-STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099}  # the study issue that waits, with the label blocked, for the job's result
-DEFAULT_TIMEOUT = 12 * 3600           # (estimate); every other job: a full-density month, 10 G sightings at 300,000
+STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112}  # the study issue that waits, with the label blocked, for the job's result
+PAUSE = {"density", "crash", "loadtest", "scale", "multimonth"}  # the jobs that load the disk: paused while a full gate runs
+CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
+DOCKER = "docker"
+POLL = 5               # seconds between two reads of the gate slots, and the step of the time a job ran
+DEFAULT_TIMEOUT = 12 * 3600          # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -171,6 +191,71 @@ def available():
 def need(job):
     return MEM_KB + STACK_KB.get(job, 0)
 
+def gate_running():
+    """True while a full gate holds a slot: a FLOCK of /proc/locks on the inode of a $CACHE/gate-slot-<i>.lock. It
+    reads the locks and takes none, so a gate never finds its slot taken by this check. False where /proc/locks does
+    not exist (macOS)."""
+    slots = set()
+    for path in glob.glob(os.path.join(CACHE, "gate-slot-*.lock")):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        slots.add((os.major(st.st_dev), os.minor(st.st_dev), st.st_ino))
+    try:
+        locks = open("/proc/locks").read().splitlines()
+    except OSError:
+        return False
+    for l in locks:  # "1: FLOCK  ADVISORY  WRITE <pid> <major>:<minor>:<inode> 0 EOF", hex:hex:decimal; a waiter has "->"
+        f = l.split()
+        if len(f) >= 6 and f[1] == "FLOCK" and f[5].count(":") == 2:
+            major, minor, inode = f[5].split(":")
+            if (int(major, 16), int(minor, 16), int(inode)) in slots:
+                return True
+    return False
+
+def containers(job, state):
+    """The ids of the containers of the job's compose project bigbrotr-<job> in this state (running or paused)."""
+    if not shutil.which(DOCKER):
+        return []
+    return subprocess.run([DOCKER, "ps", "-q", "--filter", "label=com.docker.compose.project=bigbrotr-" + job,
+                           "--filter", "status=" + state], capture_output=True, text=True).stdout.split()
+
+def hold_containers(job, paused):
+    """Pause the running containers of the job, or run its paused ones again. Called each POLL: a container that the
+    job starts while a gate runs is paused at the next step, and a failed call is tried again."""
+    ids = containers(job, "running" if paused else "paused")
+    if ids:
+        subprocess.run([DOCKER, "pause" if paused else "unpause", *ids], capture_output=True)
+
+def stop_job(p):
+    """KILL the process group of the job (the shell, the job and what it started), not only the shell."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    p.wait()
+
+def watch(job, p, limit):
+    """Wait for the job; pause the containers of a job of PAUSE while a full gate runs. The limit counts the time the
+    job ran: a step in which its containers were paused does not count. The exit code, or "timeout"."""
+    paused, ran, last = False, 0.0, time.monotonic()
+    while True:
+        try:
+            return p.wait(timeout=POLL)
+        except subprocess.TimeoutExpired:
+            pass
+        t = time.monotonic()
+        if not paused:
+            ran += t - last
+        last = t
+        if ran >= limit:
+            stop_job(p)
+            return "timeout"
+        if job in PAUSE:
+            paused = gate_running()
+            hold_containers(job, paused)
+
 def run_one(job, jobs, gh="gh"):
     """Run one job and write its result line; "waiting" (no line, still queued) when its memory is not free."""
     command, pattern, _ = jobs[job]
@@ -187,17 +272,30 @@ def run_one(job, jobs, gh="gh"):
     prefix, kind = bound()
     cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
     env = dict(os.environ, LONGRUN_BASE=base(job, head))
+    if job in PAUSE:
+        env["COMPOSE_PROJECT_NAME"] = "bigbrotr-" + job  # the project whose containers a full gate pauses
+    limit = TIMEOUT.get(job, DEFAULT_TIMEOUT)
+
+    def term(*_):
+        sys.exit(128 + signal.SIGTERM)  # the finally below stops the job and runs its containers again
+    old_term = signal.signal(signal.SIGTERM, term)
+    p = None
     with tempfile.TemporaryDirectory() as tmp:
-        wt = os.path.join(tmp, "job")
+        wt, log = os.path.join(tmp, "job"), os.path.join(tmp, "out")
         git("worktree", "add", "--quiet", "--detach", wt, head)
         start = time.time()
         try:
             cmd = "%s%snice -n 19 sh -c %s" % (prefix, cpus, shlex.quote(command))
-            p = subprocess.run(cmd, shell=True, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT.get(job, DEFAULT_TIMEOUT))
-            code, out = p.returncode, p.stdout + p.stderr
-        except subprocess.TimeoutExpired as e:
-            code, out = "timeout", str(e)
+            with open(log, "w") as f:  # a file, not a pipe: the runner reads the slots while the job writes
+                p = subprocess.Popen(cmd, shell=True, cwd=wt, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+            code = watch(job, p, limit)
+            out = open(log, errors="replace").read() + ("\ntimeout: ran %d s, paused time not counted" % limit if code == "timeout" else "")
         finally:
+            signal.signal(signal.SIGTERM, old_term)
+            if job in PAUSE:
+                hold_containers(job, False)  # no container stays paused: the job ended, timed out or the runner got TERM
+            if p is not None and p.poll() is None:
+                stop_job(p)
             git("worktree", "remove", "--force", wt)
             os.path.exists(hold) and os.remove(hold)
     m = re.search(pattern, out)
@@ -244,9 +342,25 @@ def runner(jobs, gh="gh"):
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, available
+    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, available
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
+        # A fake docker: the file "containers" holds "<id> <compose project> running|paused"; each call goes to "docker.calls".
+        state, docker_calls = os.path.join(ROOT, "containers"), os.path.join(ROOT, "docker.calls")
+        DOCKER, CACHE, POLL, PAUSE = os.path.join(ROOT, "docker"), os.path.join(ROOT, "cache"), 0.05, {"heavy"}
+        os.makedirs(CACHE)
+        with open(DOCKER, "w") as f:
+            f.write("#!%s\nimport os, sys\nstate, a = %r, sys.argv[1:]\nopen(%r, 'a').write(' '.join(a) + '\\n')\n"
+                    "rows = [l.split() for l in open(state).read().splitlines()]\n"
+                    "if a[0] == 'ps':\n"
+                    "    project = [x.split('=', 2)[2] for x in a if x.startswith('label=')][0]\n"
+                    "    status = [x.split('=', 1)[1] for x in a if x.startswith('status=')][0]\n"
+                    "    print('\\n'.join(r[0] for r in rows if r[1] == project and r[2] == status))\n"
+                    "else:\n"
+                    "    to = 'paused' if a[0] == 'pause' else 'running'\n"
+                    "    open(state + '.new', 'w').write(''.join('%%s %%s %%s\\n' %% (r[0], r[1], to if r[0] in a[1:] else r[2]) for r in rows))\n"
+                    "    os.replace(state + '.new', state)\n" % (sys.executable, state, docker_calls))
+        os.chmod(DOCKER, 0o755)
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
         os.environ.update(env)
         subprocess.run(["git", "init", "-q", ROOT], check=True)
@@ -345,7 +459,70 @@ def self_test():
         STUDY = {"dens": 523}
         assert run_one("dens", {"dens": ("echo rows 9", r"rows (\d+)", 1)}, fake) == "ok"
         assert "issue edit 523 --remove-label blocked" in calls() and "issue comment 523 --body Measurement done" in calls(), calls()
-    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study")
+        print("--- a full gate pauses the containers of a job of PAUSE, and only while it holds a slot lock")
+        import fcntl
+        mark = os.path.join(ROOT, "mark")
+        until = lambda line: ("n=0; until grep -qx '%s' %s; do n=$((n+1)); [ $n -lt 200 ] || { echo 'never: %s'; exit 1; }; "
+                              "sleep 0.05; done; " % (line, state, line))  # the job waits up to 10 s for the state
+
+        def case():
+            """Two running containers, the slot lock taken as tools/gate takes it; returns its file (close frees it)."""
+            with open(state, "w") as f:
+                f.write("c1 bigbrotr-heavy running\nc2 bigbrotr-light running\n")
+            for path in (mark, docker_calls):
+                os.path.exists(path) and os.remove(path)
+            slot = open(os.path.join(CACHE, "gate-slot-1.lock"), "a")
+            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return slot
+
+        def on_mark(act):
+            """Run act once the job touches the file mark (a thread: run_one blocks until the job ends)."""
+            def wait():
+                for _ in range(600):
+                    if os.path.exists(mark):
+                        return act()
+                    time.sleep(0.05)
+            threading.Thread(target=wait, daemon=True).start()
+
+        assert not gate_running(), "no slot lock is held"
+        slot = case()
+        assert gate_running(), "a slot lock held with flock is seen in /proc/locks"
+        on_mark(slot.close)
+        heavy = {"heavy": (until("c1 bigbrotr-heavy paused") + "touch %s; " % mark + until("c1 bigbrotr-heavy running") + "echo rows 1",
+                           r"rows (\d+)", 24)}
+        assert run_one("heavy", heavy, fake) == "ok", open(docker_calls).read()  # paused while held, running after
+        assert not gate_running() and "pause c1" in open(docker_calls).read().splitlines(), "the slot was freed after the pause"
+        slot = case()
+        light = {"light": ("sleep 0.5; grep -qx 'c2 bigbrotr-light running' %s && echo rows 1" % state, r"rows (\d+)", 24)}
+        assert run_one("light", light, fake) == "ok", "a job outside PAUSE runs on while a gate holds a slot"
+        assert not os.path.exists(docker_calls), "no docker call for a job outside PAUSE"
+        print("--- no container stays paused: the job ends, or the runner gets TERM, while its containers are paused")
+        done = {"heavy": (until("c1 bigbrotr-heavy paused") + "echo rows 1", r"rows (\d+)", 24)}
+        assert run_one("heavy", done, fake) == "ok" and gate_running()
+        assert "c1 bigbrotr-heavy running" in open(state).read(), "the job ended while paused: its containers run again"
+        slot.close()
+        slot = case()
+        on_mark(lambda: os.kill(os.getpid(), signal.SIGTERM))
+        stuck = {"heavy": (until("c1 bigbrotr-heavy paused") + "touch %s; sleep 30" % mark, r"rows (\d+)", 24)}
+        results = len(lines("results"))
+        try:
+            run_one("heavy", stuck, fake)
+            raise AssertionError("the runner got TERM and went on")
+        except SystemExit as e:
+            assert e.code == 128 + signal.SIGTERM, e.code
+        assert "c1 bigbrotr-heavy running" in open(state).read(), "TERM while paused: its containers run again"
+        assert len(lines("results")) == results and not os.path.exists(os.path.join(home(), "hold")), "a runner that dies loses its job"
+        slot.close()
+        print("--- the time limit counts the time the job ran, not the time it was paused")
+        slot = case()
+        on_mark(slot.close)
+        TIMEOUT = {"heavy": 1}
+        paused_long = {"heavy": (until("c1 bigbrotr-heavy paused") + "sleep 1.5; touch %s; " % mark + until("c1 bigbrotr-heavy running")
+                                 + "echo rows 1", r"rows (\d+)", 24)}
+        assert run_one("heavy", paused_long, fake) == "ok", "paused 1.5 s with a limit of 1 s: not killed"
+        TIMEOUT = {}
+    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study, "
+          "pause while a full gate runs")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

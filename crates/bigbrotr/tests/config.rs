@@ -6,6 +6,22 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
+mod common;
+
+/// The binary with the seed list fixture at 3.0 M events a day and no setup variable of the host.
+fn bin() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+    cmd.env("BIGBROTR_SEEDS", common::seeds(3_000_000));
+    for name in [
+        "BIGBROTR_BACKUP_URL",
+        "BIGBROTR_NOTIFY_URL_FILE",
+        "BIGBROTR_HEARTBEAT_URL_FILE",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
 /// A file of its own under the target folder of the tests, never /tmp (AGENTS.md).
 fn file(name: &str, text: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config");
@@ -16,7 +32,7 @@ fn file(name: &str, text: &str) -> PathBuf {
 }
 
 fn check(path: &PathBuf, extra: &[&str]) -> (Output, Value) {
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+    let out = bin()
         .args(["config", "check", "--json"])
         .arg(path)
         .args(extra)
@@ -92,8 +108,9 @@ fn shares_match_spec() {
     }
 }
 
-/// Property: the shipped first file passes `config check` and `--strict`, and every v0.1 value has its origin: the
-/// line of the file for a written key, `default` for the others, a computation for `connections = "auto"`.
+/// Property: the shipped first file passes `config check` and `--strict`, and every v0.3 value has its origin: the
+/// line of the file for a written key, `default` for the others, a computation for `connections` and
+/// `disk_free_min` (docs/spec/config.md#config-check).
 /// Source of truth: config/example.toml, whose lines the test finds by their text.
 #[test]
 fn example_file_passes_with_origins() {
@@ -128,12 +145,24 @@ fn example_file_passes_with_origins() {
     let want = [
         ("collect.relays", line_of("relays =")),
         ("collect.networks", "default".to_owned()),
+        ("collect.since", "default".to_owned()),
+        ("collect.provenance", "default".to_owned()),
+        ("collect.default", "default".to_owned()),
+        ("collect.kinds.encrypted", "default".to_owned()),
+        ("ephemeral kinds", "default".to_owned()),
         ("collect.max_event_size", "default".to_owned()),
+        ("census.canary", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
             "resources.connections",
-            "computed: listed relays, memory".to_owned(),
+            "computed: listed relays, bandwidth".to_owned(),
         ),
+        (
+            "resources.disk_free_min",
+            "computed: auto, the 10 GB floor (no partition yet)".to_owned(),
+        ),
+        ("resources.bandwidth", "default".to_owned()),
+        ("resources.transfer_per_month", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -142,7 +171,10 @@ fn example_file_passes_with_origins() {
     assert_eq!(origins, want);
     assert_eq!(doc["collect"]["max_event_size_bytes"], 512 * 1024);
     assert_eq!(doc["collect"]["message_limit_bytes"], 513 * 1024);
-    assert_eq!(doc["collect"]["sockets"], 2);
+    // Two relays: one live socket each, and a history pool of one per relay.
+    assert_eq!(doc["collect"]["live"], 2);
+    assert_eq!(doc["collect"]["history_pool"], 2);
+    assert_eq!(doc["collect"]["sockets"], 4);
 }
 
 /// Property: each refusal of docs/spec/config.md#errors exits 2 and names its line and rule; a duplicate relay after
@@ -190,7 +222,7 @@ fn refusals_exit_2() {
         ),
         (
             "later-key",
-            format!("{head}since = \"all\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{head}keep = \"18 months\"\n[resources]\nmemory = \"6GB\"\n"),
             "later-release",
             3,
         ),
@@ -216,7 +248,7 @@ fn refusals_exit_2() {
         assert_eq!(errors[0]["rule"], *rule, "{name}");
         assert_eq!(errors[0]["line"], *line, "{name}");
         // The text for people says where: file, line and column.
-        let text_out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        let text_out = bin()
             .args(["config", "check"])
             .arg(file(name, text))
             .output()
@@ -275,7 +307,7 @@ fn file_from_option_and_environment() {
         "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"7GB\"\n",
     );
     let run = |args: &[&str], env: Option<&PathBuf>| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+        let mut cmd = bin();
         cmd.args(args).env_remove("BIGBROTR_CONFIG");
         if let Some(p) = env {
             cmd.env("BIGBROTR_CONFIG", p);
@@ -412,8 +444,8 @@ fn socket_room_holds_the_dedupe_map() {
                     assert!(k < relays, "{message}");
                     let doc = pass("list", k, memory, connections);
                     if connections.is_none() {
-                        // "auto": every listed relay gets a socket.
-                        assert_eq!(doc["collect"]["sockets"], k, "{message}");
+                        // "auto": every listed relay gets a live socket.
+                        assert_eq!(doc["collect"]["live"], k, "{message}");
                     } else {
                         let (out, _) =
                             check(&relays_file("list+1", k + 1, memory, connections), &[]);
@@ -427,4 +459,990 @@ fn socket_room_holds_the_dedupe_map() {
         }
     }
     assert!(refused >= 20, "the sweep refused only {refused} files");
+}
+
+/// A file of the one relay of `head` with `lines` added to `[collect]` and `[resources]`.
+fn with(name: &str, collect: &str, resources: &str) -> PathBuf {
+    file(
+        name,
+        &format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n{collect}[resources]\nmemory = \"6GB\"\n{resources}"
+        ),
+    )
+}
+
+fn value<'a>(doc: &'a Value, key: &str) -> &'a Value {
+    &doc["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["key"] == key)
+        .unwrap_or_else(|| panic!("no value {key}: {doc}"))["value"]
+}
+
+/// Property: `since` takes "all", "none", a past date and a duration in its long form, resolved to a date; a short
+/// form exits 2 and proposes the long form; a future date exits 2. Source of truth: the grammar of
+/// docs/spec/config.md#time-window and its table ("since in the future: error"); dates far from today, so the day the
+/// test runs does not change the verdict.
+#[test]
+fn time_window_grammar() {
+    for (written, want) in [
+        ("all", Some("all")),
+        ("none", Some("none")),
+        ("2025-01-01", Some("2025-01-01")),
+        ("180 days", None),
+        ("1 month", None),
+        ("2 years", None),
+    ] {
+        let (out, doc) = check(&with("since", &format!("since = \"{written}\"\n"), ""), &[]);
+        assert_eq!(out.status.code(), Some(0), "{written}: {doc}");
+        let got = value(&doc, "collect.since").as_str().unwrap();
+        match want {
+            Some(w) => assert_eq!(got, w),
+            // A duration resolves to a day before today.
+            None => assert!(
+                got.len() == 10 && got < "9999" && got > "2000",
+                "{written}: {got}"
+            ),
+        }
+    }
+    for (written, rule, proposal) in [
+        ("7d", "short-duration", "\"7 days\""),
+        ("12m", "short-duration", "\"12 months\""),
+        ("2 day", "time-window", "\"2 days\""),
+        ("2025-01", "time-window", "\"2025-01-01\""),
+        ("2999-01-01", "since-future", "today is"),
+        ("yesterday", "time-window", "\"180 days\""),
+    ] {
+        let (out, doc) = check(
+            &with("since-bad", &format!("since = \"{written}\"\n"), ""),
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(2), "{written}: {doc}");
+        assert_eq!(doc["errors"][0]["rule"], rule, "{written}");
+        assert_eq!(doc["errors"][0]["line"], 3, "{written}");
+        let message = doc["errors"][0]["message"].as_str().unwrap();
+        assert!(message.contains(proposal), "{written}: {message}");
+    }
+}
+
+/// Property: `disk_free_min` as a size or a percent gives the four thresholds × 1, × 4/3, × 5/3, × 2; `"auto"`, the
+/// default from v0.3, gives the 10 GB floor with a computed origin; a bare number and a percent outside 10 to 50 exit 2
+/// with a message. Source of truth: docs/spec/flow.md#disk (the factors, the "15%" column) and
+/// docs/spec/config.md#resources (the forms, the floor of "auto"); 200 GB computed by hand.
+#[test]
+fn disk_free_min_forms() {
+    let (out, doc) = check(&with("disk-size", "", "disk_free_min = \"200GB\"\n"), &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let d = &doc["disk"];
+    assert_eq!(d["refuse"]["bytes"], 200_000_000_000_u64);
+    assert_eq!(d["collection_stop"]["bytes"], 266_666_666_666_u64);
+    assert_eq!(d["history_stop"]["bytes"], 333_333_333_333_u64);
+    assert_eq!(d["alert"]["bytes"], 400_000_000_000_u64);
+    assert_eq!(value(&doc, "resources.disk_free_min"), 200_000_000_000_u64);
+
+    let (out, doc) = check(&with("disk-percent", "", "disk_free_min = \"15%\"\n"), &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let d = &doc["disk"];
+    for (key, percent) in [
+        ("refuse", 15.0),
+        ("collection_stop", 20.0),
+        ("history_stop", 25.0),
+        ("alert", 30.0),
+    ] {
+        assert_eq!(d[key]["percent"], percent, "{key}");
+    }
+
+    // Without the key and written: the 10 GB floor of "auto" on a new installation, computed.
+    for (name, line) in [
+        ("disk-default", ""),
+        ("disk-auto", "disk_free_min = \"auto\"\n"),
+    ] {
+        let (out, doc) = check(&with(name, "", line), &[]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {doc}");
+        assert_eq!(doc["disk"]["refuse"]["bytes"], 10_000_000_000_u64);
+        assert_eq!(doc["disk"]["history_stop"]["bytes"], 16_666_666_666_u64);
+        let origin = doc["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["key"] == "resources.disk_free_min")
+            .unwrap()["origin"]
+            .clone();
+        assert_eq!(origin, "computed: auto, the 10 GB floor (no partition yet)");
+    }
+
+    for (written, rule) in [
+        ("200", "unit"),
+        ("\"200\"", "unit"),
+        ("\"5%\"", "disk-free-min"),
+        ("\"51%\"", "disk-free-min"),
+        ("\"15.5%\"", "disk-free-min"),
+    ] {
+        let (out, doc) = check(
+            &with("disk-bad", "", &format!("disk_free_min = {written}\n")),
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(2), "{written}: {doc}");
+        assert_eq!(doc["errors"][0]["rule"], rule, "{written}");
+        assert_eq!(doc["errors"][0]["line"], 5, "{written}");
+        let message = doc["errors"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("\"15%\"") || message.contains("%\""),
+            "{written}: {message}"
+        );
+    }
+}
+
+/// Property: `bandwidth` and `transfer_per_month` take their unit or "0" for no limit; the history pool follows
+/// `bandwidth` at 80 sockets per MB/s; expected live traffic above `transfer_per_month` is a warning. Source of truth:
+/// docs/spec/config.md#resources and #constants ("History pool"), the 2.2 TB a month of live at 3 M a day.
+#[test]
+fn network_limits() {
+    let (out, doc) = check(
+        &relays_file_with(
+            "limits",
+            500,
+            "16GB",
+            "bandwidth = \"1MB/s\"\ntransfer_per_month = \"0\"\n",
+        ),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["collect"]["history_pool"], 80);
+    assert!(doc["traffic"]["transfer_per_month_bytes"].is_null());
+    let (out, doc) = check(
+        &relays_file_with("no-bandwidth", 500, "16GB", "bandwidth = \"0\"\n"),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["collect"]["history_pool"], 500);
+    assert!(doc["traffic"]["bandwidth_bytes_per_s"].is_null());
+
+    let (out, doc) = check(
+        &relays_file_with("transfer", 500, "16GB", "transfer_per_month = \"1TB\"\n"),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["warnings"][0]["rule"], "transfer");
+    let live = doc["traffic"]["live_month_bytes"].as_u64().unwrap();
+    assert!(
+        (2_150_000_000_000..2_250_000_000_000).contains(&live),
+        "{live}"
+    );
+
+    for (key, written, rule) in [
+        ("bandwidth", "5", "unit"),
+        ("bandwidth", "\"5MB\"", "unit"),
+        ("bandwidth", "\"5\"", "unit"),
+        ("transfer_per_month", "500", "unit"),
+        ("transfer_per_month", "true", "type"),
+    ] {
+        let (out, doc) = check(&with("limit-bad", "", &format!("{key} = {written}\n")), &[]);
+        assert_eq!(out.status.code(), Some(2), "{key} = {written}: {doc}");
+        assert_eq!(doc["errors"][0]["rule"], rule, "{key} = {written}");
+    }
+}
+
+/// Property: on the load test file `config check` prints 3,600 sockets as 2,000 live and a history pool of 1,600, and
+/// exits 0. Source of truth: docs/EXIT.md#v0.2 row 1 and the setup of docs/spec/flow.md#load-test (`memory = "24GB"`,
+/// 2,000 relays, `bandwidth = "20MB/s"`, `connections = "auto"`).
+#[test]
+fn load_test_file_gives_3600_sockets() {
+    let path = relays_file_with("loadtest", 2000, "24GB", "bandwidth = \"20MB/s\"\n");
+    let out = bin().args(["config", "check"]).arg(&path).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("3,600 → 2,000 live + 1,600 history"),
+        "{text}"
+    );
+}
+
+fn relays_file_with(name: &str, n: usize, memory: &str, resources: &str) -> PathBuf {
+    let path = relays_file(name, n, memory, None);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(resources);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// A file named `bigbrotr.toml` in its own folder, as an origin names it (`bigbrotr.toml:9`).
+fn named(case: &str, text: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("config-named")
+        .join(case);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bigbrotr.toml");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// The lines of the first fenced block after `anchor` whose fence opens with `fence`.
+fn block(text: &str, anchor: &str, fence: &str) -> String {
+    let part = text
+        .split(&format!("<a id=\"{anchor}\"></a>"))
+        .nth(1)
+        .unwrap();
+    let start = part.find(fence).unwrap() + fence.len();
+    let body = &part[start..];
+    let body = &body[body.find('\n').unwrap() + 1..];
+    body[..body.find("\n```").unwrap() + 1].to_owned()
+}
+
+/// Property: every row of the `--kind` example gets its level, its rule, its origin and its class, and the two filter
+/// lines are those of the example; partly overlapping ranges and `lean` for kind 20001 exit 2. Source of truth: the
+/// `--kind` example of docs/spec/config.md#filters, read from the spec text; the three rules sit on lines 14 to 16 of
+/// the file written here, the lines its origin column names.
+#[test]
+fn kind_precedence() {
+    let example = block(&spec("config.md"), "filters", "```");
+    let mut lines = example.lines();
+    let command = lines.next().unwrap();
+    let asked: Vec<&str> = command.split("--kind ").skip(1).map(|k| k.trim()).collect();
+    let header = lines.by_ref().find(|l| l.starts_with("kind ")).unwrap();
+    let at = |word: &str| header.find(word).unwrap();
+    let columns = [0, at("level"), at("rule"), at("origin"), at("NIP-01")];
+    let mut rows = Vec::new();
+    let mut filters = Vec::new();
+    for l in lines {
+        if let Some(rest) = l.strip_prefix("live filter") {
+            filters.push(rest.trim().to_owned());
+        } else if let Some(rest) = l.strip_prefix("history filter") {
+            filters.push(rest.trim().to_owned());
+        } else {
+            let cell = |i: usize| {
+                let end = columns.get(i + 1).copied().unwrap_or(l.len()).min(l.len());
+                l[columns[i]..end].trim().to_owned()
+            };
+            rows.push([cell(0), cell(1), cell(2), cell(3), cell(4)]);
+        }
+    }
+    assert_eq!(rows.len(), asked.len(), "{rows:?}");
+    let mut text = "[collect]\nrelays = [\"wss://relay.example.com\"]\n".to_owned();
+    while text.lines().count() < 12 {
+        text.push_str("# a line so the rules sit where the example says\n");
+    }
+    text.push_str(
+        "[collect.kinds]\n\"7\" = \"meta\"\naddressable = \"lean\"\n\"24133\" = \"full\"\n[resources]\nmemory = \"6GB\"\n",
+    );
+    let path = named("kind-precedence", &text);
+    let mut args = Vec::new();
+    for k in &asked {
+        args.extend(["--kind", k]);
+    }
+    let (out, doc) = check(&path, &args);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let got: Vec<[String; 5]> = doc["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            [
+                k["kind"].to_string(),
+                k["level"].as_str().unwrap().to_owned(),
+                k["rule"].as_str().unwrap().to_owned(),
+                k["origin"].as_str().unwrap().to_owned(),
+                k["class"].as_str().unwrap().to_owned(),
+            ]
+        })
+        .collect();
+    assert_eq!(got, rows);
+    assert_eq!(
+        [
+            doc["filters"]["live"].clone(),
+            doc["filters"]["history"].clone()
+        ],
+        [filters[0].as_str(), filters[1].as_str()]
+    );
+
+    for (name, rules, rule) in [
+        (
+            "overlap",
+            "\"1000-2000\" = \"lean\"\n\"1500-2500\" = \"meta\"\n",
+            "overlap",
+        ),
+        ("ephemeral-lean", "\"20001\" = \"lean\"\n", "ephemeral-lean"),
+    ] {
+        let path = named(
+            name,
+            &format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[collect.kinds]\n{rules}[resources]\nmemory = \"6GB\"\n"
+            ),
+        );
+        let (out, doc) = check(&path, &["--kind", "20001"]);
+        assert_eq!(out.status.code(), Some(2), "{name}: {doc}");
+        assert_eq!(doc["errors"][0]["rule"], rule, "{name}");
+        assert_eq!(doc["errors"][0]["line"], 4, "{name}");
+    }
+}
+
+/// The relays of a worked case, as a file writes them: `"discovered"`, the first N URLs of the seed list for
+/// `seeds:N`, or one URL that the list does not hold.
+fn relays_of(case: &str) -> String {
+    if let Some(n) = case.split("seeds:").nth(1).map(|r| {
+        r.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+    }) {
+        let urls: Vec<String> = (1..=n.parse::<usize>().unwrap())
+            .map(|i| format!("\"{}\"", common::seed_url(i)))
+            .collect();
+        format!("[{}]", urls.join(", "))
+    } else if case.contains("outside the seed list") {
+        "[\"wss://outside.example.org\"]".to_owned()
+    } else {
+        "\"discovered\"".to_owned()
+    }
+}
+
+/// Property: each worked case gives its socket room, its live and history sockets and its computed need, the one
+/// without room the error that names `seeds:20`. Source of truth: the worked-cases table of
+/// docs/spec/config.md#shares, read from the spec text, with the seed list fixture at the network rate of its row
+/// (3.0 M, and 10 M for the planning rate).
+#[test]
+fn shares_worked_cases() {
+    let text = spec("config.md");
+    let part = text.split("<a id=\"shares\"></a>").nth(1).unwrap();
+    let rows: Vec<Vec<String>> = part
+        .lines()
+        .filter(|l| l.starts_with("| ") && l.matches('|').count() == 7)
+        .map(|l| l.split('|').map(|c| c.trim().to_owned()).collect())
+        .filter(|r: &Vec<String>| r[2].starts_with("`\""))
+        .collect();
+    assert_eq!(rows.len(), 8, "the worked cases: {rows:?}");
+    let number = |cell: &str| -> f64 {
+        cell.chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+            .filter(|c| *c != ',')
+            .collect::<String>()
+            .trim_end_matches('.')
+            .parse()
+            .unwrap()
+    };
+    for r in &rows {
+        let (case, memory, load, room, split, need) = (&r[1], &r[2], &r[3], &r[4], &r[5], &r[6]);
+        let memory = memory.trim_matches(['`', '"']);
+        let rate = if load.contains(" 10 M") {
+            10_000_000
+        } else {
+            3_000_000
+        };
+        let path = file(
+            "worked",
+            &format!(
+                "[collect]\nrelays = {}\n[resources]\nmemory = \"{memory}\"\n",
+                relays_of(case)
+            ),
+        );
+        let out = bin()
+            .env("BIGBROTR_SEEDS", common::seeds(rate))
+            .args(["config", "check", "--json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if room.starts_with("none") {
+            assert_eq!(out.status.code(), Some(2), "{case}: {doc}");
+            assert_eq!(doc["errors"][0]["rule"], "collect-share", "{case}");
+            let named = need.split('`').nth(1).unwrap();
+            let message = doc["errors"][0]["message"].as_str().unwrap();
+            assert!(message.contains(&format!("({named},")), "{case}: {message}");
+            continue;
+        }
+        assert_eq!(out.status.code(), Some(0), "{case}: {doc}");
+        let c = &doc["collect"];
+        assert_eq!(c["socket_room"].as_f64().unwrap(), number(room), "{case}");
+        let sockets = format!("{} + {} = {}", c["live"], c["history_pool"], c["sockets"]);
+        let want = split.split(';').next().unwrap().replace(',', "");
+        assert_eq!(sockets, want, "{case}");
+        #[allow(clippy::as_conversions)]
+        let got = c["need_bytes"].as_u64().unwrap() as f64 / 1e9;
+        assert!(
+            (got - number(need)).abs() <= 0.05,
+            "{case}: need {got} GB, the table says {need}"
+        );
+        if let Some(written) = need.split("→ `\"").nth(1) {
+            let whole: u64 = written.split("GB").next().unwrap().parse().unwrap();
+            let need_bytes = c["need_bytes"].as_u64().unwrap();
+            assert_eq!(whole, need_bytes.div_ceil(1_000_000_000).max(6), "{case}");
+        }
+    }
+}
+
+/// Property: `config check` on `memory = "6GB"` with `relays = "discovered"` exits 2 and names `seeds:20`, in the
+/// text for people too: the `config check` half of `relays::live_first_under_memory`. Source of truth:
+/// docs/spec/config.md#shares (the test sentence) and the error example of docs/spec/config.md#errors.
+#[test]
+fn live_first_under_memory() {
+    let path = named(
+        "smallest-discovered",
+        "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"6GB\"\n",
+    );
+    let out = bin().args(["config", "check"]).arg(&path).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("bigbrotr.toml:4:10: memory = \"6GB\" gives collect 1.08 GB"),
+        "{text}"
+    );
+    for part in [
+        "1,812 active relays, 3.0 M events a day",
+        "its fixed parts need 1.16 GB",
+        "Write memory >= \"7GB\" (331 of 1,812 relays live), memory >= \"11GB\" (every relay live), or relays = \
+         the first 20 URLs of config/seeds.txt (seeds:20, need 5.9 GB)",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+/// Property: on the default file every value has the origin of the example, the `setup` line names only the open
+/// gaps and none when all are closed, `--strict` exits 0, and with `provenance = "off"` `--strict` exits 3. Source of
+/// truth: the default file of docs/spec/config.md#example-default and the output of the example of
+/// docs/spec/config.md#config-check, read from the spec text; keys of later releases in the example (`keep`, `auth`,
+/// `[census.publish]`, `[rank]`) are named here and must be the only ones missing.
+#[test]
+fn check_origins() {
+    let text = spec("config.md");
+    let file_text = block(&text, "example-default", "```toml");
+    let output = block(&text, "config-check", "```");
+    let mut rows = Vec::new();
+    let mut setup_line = None;
+    for l in output
+        .lines()
+        .skip_while(|l| !l.starts_with("key "))
+        .skip(1)
+    {
+        if l.starts_with("filters") {
+            break;
+        }
+        let cells: Vec<&str> = l
+            .split("  ")
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .collect();
+        rows.push((cells[0].to_owned(), (*cells.last().unwrap()).to_owned()));
+    }
+    for l in output.lines() {
+        if let Some(rest) = l.strip_prefix("setup") {
+            setup_line = Some(rest.trim().to_owned());
+        }
+    }
+    assert!(rows.len() >= 15, "{rows:?}");
+    let path = named("default", &file_text);
+    let (out, doc) = check(&path, &["--strict"]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let got: Vec<(String, String)> = doc["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["key"].as_str().unwrap().to_owned(),
+                v["origin"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let mut later = Vec::new();
+    for (key, origin) in &rows {
+        match got.iter().find(|(k, _)| k == key) {
+            Some((_, o)) => assert_eq!(o, origin, "{key}"),
+            None => later.push(key.as_str()),
+        }
+    }
+    assert_eq!(
+        later,
+        [
+            "collect.keep",
+            "collect.auth",
+            "census.publish.enabled",
+            "rank.seeds",
+            "rank.publish.enabled"
+        ]
+    );
+    // Every gap open: the line of the example.
+    assert_eq!(
+        doc["setup"],
+        serde_json::json!(["backup none", "notify off", "heartbeat off"])
+    );
+    let shown = String::from_utf8(
+        bin()
+            .args(["config", "check"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let setup_line = setup_line.unwrap();
+    assert!(shown.contains(&format!("setup\t{setup_line}")), "{shown}");
+
+    // A backup target and notify_url set: only the heartbeat is named; all three set: no setup line.
+    let secret = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config-named/notify_url");
+    std::fs::write(&secret, "https://hooks.example.com/secret-path\n").unwrap();
+    let run = |heartbeat: bool| {
+        let mut cmd = bin();
+        cmd.env("BIGBROTR_BACKUP_URL", "file:///backup")
+            .env("BIGBROTR_NOTIFY_URL_FILE", &secret);
+        if heartbeat {
+            cmd.env("BIGBROTR_HEARTBEAT_URL_FILE", &secret);
+        }
+        let json = cmd
+            .args(["config", "check", "--json", "--strict"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(json.status.code(), Some(0));
+        let mut cmd = bin();
+        cmd.env("BIGBROTR_BACKUP_URL", "file:///backup")
+            .env("BIGBROTR_NOTIFY_URL_FILE", &secret);
+        if heartbeat {
+            cmd.env("BIGBROTR_HEARTBEAT_URL_FILE", &secret);
+        }
+        let shown = String::from_utf8(
+            cmd.args(["config", "check"])
+                .arg(&path)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let doc: Value = serde_json::from_slice(&json.stdout).unwrap();
+        (doc["setup"].clone(), shown)
+    };
+    let (setup, shown) = run(false);
+    assert_eq!(setup, serde_json::json!(["heartbeat off"]));
+    let line = shown.lines().find(|l| l.starts_with("setup")).unwrap();
+    assert_eq!(
+        line,
+        "setup\theartbeat off (secret file heartbeat_url: deploy.md#monitoring)"
+    );
+    assert!(!shown.contains("secret-path"), "{shown}");
+    let (setup, shown) = run(true);
+    assert_eq!(setup, serde_json::json!([]));
+    assert!(!shown.lines().any(|l| l.starts_with("setup")), "{shown}");
+
+    // provenance = "off": a warning, so --strict exits 3.
+    let off = named(
+        "provenance-off",
+        &file_text.replace("# provenance = \"all\"", "provenance = \"off\""),
+    );
+    let (out, doc) = check(&off, &["--strict"]);
+    assert_eq!(out.status.code(), Some(3), "{doc}");
+    assert_eq!(doc["warnings"][0]["rule"], "provenance");
+    let (out, _) = check(&off, &[]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
+/// Property: each v0.3 error row of the error table exits 2 with the file, the line, the key and one fix, and an
+/// `[alerts]` table with a URL never prints the URL. Source of truth: the rows of docs/spec/config.md#errors that a
+/// v0.3 binary reads (the `.env` and bind source rows: #v03-deploy-config-env; later keys: one row each), one file
+/// per row written here, the line counted in its text.
+#[test]
+fn errors_v03() {
+    let relays = "relays = [\"wss://relay.example.com\"]\n";
+    let res = "[resources]\nmemory = \"6GB\"\n";
+    let kinds = |rules: &str| format!("[collect]\n{relays}[collect.kinds]\n{rules}{res}");
+    let collect = |line: &str| format!("[collect]\n{relays}{line}{res}");
+    let cases: Vec<(&str, String, &str, u32, &str)> = vec![
+        (
+            "unknown key",
+            collect("relay = [\"wss://a.example.com\"]\n"),
+            "unknown-key",
+            3,
+            "relay",
+        ),
+        (
+            "wrong type",
+            format!("[collect]\nrelays = 5\n{res}"),
+            "type",
+            2,
+            "collect.relays",
+        ),
+        (
+            "missing unit",
+            format!("[collect]\n{relays}[resources]\nmemory = 6\n"),
+            "unit",
+            4,
+            "resources.memory",
+        ),
+        (
+            "unknown unit",
+            format!("[collect]\n{relays}[resources]\nmemory = \"32G\"\n"),
+            "unit",
+            4,
+            "resources.memory",
+        ),
+        (
+            "empty relays",
+            format!("[collect]\nrelays = []\n{res}"),
+            "empty-relays",
+            2,
+            "collect.relays",
+        ),
+        (
+            "credentials",
+            format!("[collect]\nrelays = [\"wss://alice:pw@relay.example.com\"]\n{res}"),
+            "credentials",
+            2,
+            "collect.relays[0]",
+        ),
+        (
+            "url rules",
+            format!("[collect]\nrelays = [\"wss://10.0.0.1\"]\n{res}"),
+            "url-rules",
+            2,
+            "collect.relays[0]",
+        ),
+        (
+            "since future",
+            collect("since = \"2999-01-01\"\n"),
+            "since-future",
+            3,
+            "collect.since",
+        ),
+        (
+            "short duration",
+            collect("since = \"7d\"\n"),
+            "short-duration",
+            3,
+            "collect.since",
+        ),
+        (
+            "unknown level",
+            kinds("\"7\" = \"header\"\n"),
+            "level",
+            4,
+            "collect.kinds.\"7\"",
+        ),
+        (
+            "lean for ephemeral",
+            kinds("\"20001\" = \"lean\"\n"),
+            "ephemeral-lean",
+            4,
+            "collect.kinds.\"20001\"",
+        ),
+        (
+            "class rule for ephemeral",
+            kinds("ephemeral = \"full\"\n"),
+            "ephemeral-class",
+            4,
+            "collect.kinds.ephemeral",
+        ),
+        (
+            "kind out of range",
+            kinds("\"70000\" = \"full\"\n"),
+            "kind",
+            4,
+            "collect.kinds.\"70000\"",
+        ),
+        (
+            "partly overlapping",
+            kinds("\"1000-2000\" = \"lean\"\n\"1500-2500\" = \"meta\"\n"),
+            "overlap",
+            4,
+            "collect.kinds.\"1000-2000\"",
+        ),
+        (
+            "every kind skip",
+            format!(
+                "[collect]\n{relays}default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n{res}"
+            ),
+            "all-skip",
+            3,
+            "collect.default",
+        ),
+        (
+            "below the smallest memory",
+            format!("[collect]\n{relays}[resources]\nmemory = \"5GB\"\n"),
+            "smallest-memory",
+            4,
+            "resources.memory",
+        ),
+        (
+            "collect share",
+            "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"6GB\"\n".to_owned(),
+            "collect-share",
+            4,
+            "resources.memory",
+        ),
+        (
+            "connections",
+            format!("[collect]\n{relays}{res}connections = 600\n"),
+            "collect-share",
+            5,
+            "resources.connections",
+        ),
+        (
+            "alert target",
+            format!(
+                "[collect]\n{relays}{res}[alerts]\nnotify_url = \"https://hooks.example.com/secret-path\"\n"
+            ),
+            "alert-target",
+            5,
+            "alerts",
+        ),
+        (
+            "later network",
+            collect("networks = [\"clearnet\", \"tor\"]\n"),
+            "later-release",
+            3,
+            "collect.networks[1]",
+        ),
+        (
+            "later key",
+            collect("auth = \"on\"\n"),
+            "later-release",
+            3,
+            "auth in [collect]",
+        ),
+        (
+            "later table",
+            format!("[collect]\n{relays}{res}[identity]\nname = \"ops\"\n"),
+            "later-release",
+            5,
+            "[identity]",
+        ),
+        (
+            "later census key",
+            format!("[collect]\n{relays}{res}[census]\nwrite_probe = true\n"),
+            "later-release",
+            6,
+            "write_probe in [census]",
+        ),
+    ];
+    let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];
+    for (name, text, rule, line, key) in cases {
+        let path = named(&name.replace(' ', "-"), &text);
+        let (out, doc) = check(&path, &[]);
+        assert_eq!(out.status.code(), Some(2), "{name}: {doc}");
+        let e = &doc["errors"].as_array().unwrap()[..];
+        assert!(!e.is_empty(), "{name}");
+        let e = e
+            .iter()
+            .find(|e| e["rule"] == rule)
+            .unwrap_or_else(|| panic!("{name}: {doc}"));
+        assert_eq!(e["line"], line, "{name}: {e}");
+        assert_eq!(e["key"], key, "{name}: {e}");
+        let message = e["message"].as_str().unwrap().to_lowercase();
+        assert!(
+            fixes.iter().any(|f| message.contains(f)),
+            "{name}: no fix in {message}"
+        );
+        let shown = String::from_utf8(
+            bin()
+                .args(["config", "check"])
+                .arg(&path)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert!(
+            shown.contains(&format!("bigbrotr.toml:{line}:")),
+            "{name}: {shown}"
+        );
+        assert!(
+            !shown.contains("secret-path") && !doc.to_string().contains("secret-path"),
+            "{name}"
+        );
+    }
+}
+
+/// Property: a kind list keeps current state honest only with kinds 5 and 62 at `lean` or richer, a `skip` inside an
+/// open default warns and proposes `meta`, the filters list the kept kinds only with `default = "skip"` and at most
+/// 64 of them, and the note names encrypted content that is not stored. Source of truth: the bullets and the example
+/// warning of docs/spec/config.md#filters, and the note of #config-check.
+#[test]
+fn level_warnings_and_filters() {
+    let file = |name: &str, collect: &str, kinds: &str| {
+        named(
+            name,
+            &format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n{collect}[collect.kinds]\n{kinds}[resources]\nmemory = \"6GB\"\n"
+            ),
+        )
+    };
+    let list = file(
+        "kind-list",
+        "default = \"skip\"\n",
+        "encrypted = \"skip\"\n\"0\" = \"full\"\n\"3\" = \"full\"\n\"10002\" = \"full\"\n",
+    );
+    let (out, doc) = check(&list, &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let w = &doc["warnings"][0];
+    assert_eq!(w["rule"], "deletions");
+    assert_eq!(w["line"], 3);
+    let message = w["message"].as_str().unwrap();
+    assert!(
+        message
+            .starts_with("default = \"skip\" keeps replaceable or addressable kinds 0, 3, 10002"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("add \"5\" = \"lean\" and \"62\" = \"lean\""),
+        "{message}"
+    );
+    assert_eq!(
+        doc["filters"]["live_kinds"],
+        serde_json::json!([0, 3, 10002])
+    );
+    assert_eq!(
+        doc["filters"]["history_kinds"],
+        serde_json::json!([0, 3, 10002])
+    );
+    assert_eq!(doc["notes"].as_array().unwrap().len(), 1);
+    // The two lines that `init --kinds` writes end the warning.
+    let honest = file(
+        "kind-list-honest",
+        "default = \"skip\"\n",
+        "encrypted = \"skip\"\n\"0\" = \"full\"\n\"5\" = \"lean\"\n\"62\" = \"lean\"\n",
+    );
+    let (out, doc) = check(&honest, &["--strict"]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+
+    let open = file(
+        "open-skip",
+        "",
+        "encrypted = \"full\"\n\"30078\" = \"skip\"\n",
+    );
+    let (out, doc) = check(&open, &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let w = &doc["warnings"][0];
+    assert_eq!(w["rule"], "skip-refetch");
+    assert_eq!(w["line"], 5);
+    assert!(
+        w["message"].as_str().unwrap().contains("consider \"meta\""),
+        "{w}"
+    );
+    assert!(doc["filters"]["live_kinds"].is_null());
+    assert_eq!(doc["notes"], serde_json::json!([]));
+
+    // More than 64 kept kinds: the filter asks for all kinds.
+    let wide = file("wide", "default = \"skip\"\n", "\"1000-1064\" = \"meta\"\n");
+    let (out, doc) = check(&wide, &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert!(doc["filters"]["live_kinds"].is_null(), "{doc}");
+
+    // Only ephemeral kinds kept: relays do not keep them, so history sends no request, and the text never shows
+    // `kinds []`, which a relay can read as all kinds.
+    let ephemeral = file(
+        "only-ephemeral",
+        "default = \"skip\"\n",
+        "encrypted = \"skip\"\n\"20001\" = \"full\"\n",
+    );
+    let (out, doc) = check(&ephemeral, &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["filters"]["live_kinds"], serde_json::json!([20001]));
+    assert_eq!(doc["filters"]["history_kinds"], serde_json::json!([]));
+    let history = doc["filters"]["history"].as_str().unwrap();
+    assert!(history.starts_with("no request"), "{history}");
+    assert!(!history.contains("[]"), "{history}");
+}
+
+/// Property: the rates come from the seed list, so a list that cannot be read refuses the file and names the list;
+/// the rate of the header moves the dedupe map. Source of truth: docs/spec/census.md#seeds ("What reads it": no
+/// estimate uses a constant of the code) and the map of docs/spec/config.md#shares (2 days × events a day × 64 B).
+#[test]
+fn seed_list_is_read() {
+    let path = file(
+        "seeds-read",
+        "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"16GB\"\n",
+    );
+    let bad = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("seeds/bad.txt");
+    std::fs::write(&bad, "# date: 2027-01-20\nwss://a.example.com\n").unwrap();
+    for (list, part) in [
+        (PathBuf::from("/nonexistent/seeds.txt"), "cannot read"),
+        (bad, "line 2"),
+    ] {
+        let out = bin()
+            .env("BIGBROTR_SEEDS", &list)
+            .args(["config", "check", "--json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["errors"][0]["rule"], "seeds");
+        assert!(
+            doc["errors"][0]["message"].as_str().unwrap().contains(part),
+            "{doc}"
+        );
+    }
+    for rate in [3_000_000_u64, 10_000_000] {
+        let out = bin()
+            .env("BIGBROTR_SEEDS", common::seeds(rate))
+            .args(["config", "check", "--json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["collect"]["events_per_day"], rate, "{doc}");
+        assert_eq!(doc["collect"]["dedupe_map_bytes"], 2 * rate * 64);
+        assert_eq!(doc["collect"]["relays"], 1812);
+    }
+}
+
+/// Property: a key `notify_url` or `heartbeat_url` in any table, also a table inside an array, is an `alert-target`
+/// error, and no message of the run prints its value, in text or JSON, on stdout or stderr. Source of truth: the
+/// alert target row of docs/spec/config.md#errors ("in any table", "never prints the value"); the inputs are the
+/// failing cases of the review of #1130.
+#[test]
+fn alert_target_in_any_table_is_never_printed() {
+    let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
+    let cases = [
+        (
+            "inline-table",
+            format!(
+                "{relays}[resources]\nmemory = {{notify_url = \"https://hooks.example.com/SECRET1\"}}\n"
+            ),
+            "resources.memory.notify_url",
+        ),
+        (
+            "canary-array",
+            format!(
+                "{relays}[resources]\nmemory = \"6GB\"\n[census]\ncanary = [{{notify_url = \"https://hooks.example.com/SECRET1\"}}]\n"
+            ),
+            "census.canary[0].notify_url",
+        ),
+        (
+            "networks-array",
+            format!(
+                "{relays}networks = [{{heartbeat_url = \"https://hooks.example.com/SECRET1\"}}]\n[resources]\nmemory = \"6GB\"\n"
+            ),
+            "collect.networks[0].heartbeat_url",
+        ),
+        (
+            "nested-array",
+            format!(
+                "{relays}relays_extra = [[{{x = {{heartbeat_url = \"https://hooks.example.com/SECRET1\"}}}}]]\n[resources]\nmemory = \"6GB\"\n"
+            ),
+            "collect.relays_extra[0][0].x.heartbeat_url",
+        ),
+    ];
+    for (name, text, key) in cases {
+        let path = named(&format!("alert-{name}"), &text);
+        let (json, doc) = check(&path, &[]);
+        assert_eq!(json.status.code(), Some(2), "{name}: {doc}");
+        assert!(
+            doc["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["rule"] == "alert-target" && e["key"] == key),
+            "{name}: {doc}"
+        );
+        let text_run = bin().args(["config", "check"]).arg(&path).output().unwrap();
+        assert_eq!(text_run.status.code(), Some(2), "{name}");
+        for out in [&json, &text_run] {
+            for stream in [&out.stdout, &out.stderr] {
+                let s = String::from_utf8_lossy(stream);
+                assert!(
+                    !s.contains("SECRET1") && !s.contains("hooks.example.com"),
+                    "{name}: {s}"
+                );
+            }
+        }
+    }
 }

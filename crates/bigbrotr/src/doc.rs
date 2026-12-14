@@ -6,7 +6,7 @@ use bigbrotr_store::StoreCmd;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::config::{self, Checked, Finding, Setting};
+use crate::config::{self, Checked, Finding, Free, Relays, Setting, kinds};
 
 /// Every document type of the binary, by the name that `schema json` takes.
 pub(crate) fn documents() -> Vec<Document> {
@@ -46,8 +46,49 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) memory: Option<MemorySplit>,
     /// `null` when the file has an error.
     pub(crate) collect: Option<CollectPlan>,
+    /// `null` when the file has an error.
+    pub(crate) disk: Option<DiskPlan>,
+    /// `null` when the file has an error.
+    pub(crate) traffic: Option<TrafficPlan>,
+    /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
+    pub(crate) filters: Option<FilterPlan>,
+    /// The level of each kind of `--kind`, and the rule that decides it; empty without `--kind`.
+    pub(crate) kinds: Vec<KindLine>,
+    /// The `User-Agent` that relays see, and whether it names an operator contact.
+    pub(crate) relays_see: String,
+    /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
+    pub(crate) setup: Vec<String>,
     pub(crate) errors: Vec<Finding>,
     pub(crate) warnings: Vec<Finding>,
+    /// Facts that never change the exit code.
+    pub(crate) notes: Vec<String>,
+}
+
+/// One kind of `--kind` (docs/spec/config.md#filters).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct KindLine {
+    pub(crate) kind: u16,
+    /// `full`, `lean`, `meta` or `skip`.
+    pub(crate) level: String,
+    /// The rule that decides it, as the file writes it: `"7" = "meta"`, `ephemeral: skip unless named`.
+    pub(crate) rule: String,
+    /// `<file>:<line>` or `default`.
+    pub(crate) origin: String,
+    /// The NIP-01 class: `regular`, `replaceable`, `ephemeral`, `addressable` or `(none)`.
+    pub(crate) class: String,
+}
+
+/// The filters of docs/spec/config.md#filters.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct FilterPlan {
+    /// The kinds that live asks for; `null`: all kinds, the skipped ones dropped at admission.
+    pub(crate) live_kinds: Option<Vec<u16>>,
+    /// The kinds that history asks for; `null`: all kinds; `[]`: history sends no request.
+    pub(crate) history_kinds: Option<Vec<u16>>,
+    /// Ephemeral kinds stored from live only: history never asks for them.
+    pub(crate) live_only: Vec<u16>,
+    pub(crate) live: String,
+    pub(crate) history: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -68,56 +109,175 @@ pub(crate) struct MemorySplit {
     pub(crate) postgres_bytes: u64,
 }
 
-/// What the collect share holds.
+/// What the collect share holds (docs/spec/flow.md#permits).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct CollectPlan {
+    /// `relays = "discovered"`: the relays of the seed list (and from v0.5 of discovery).
+    pub(crate) discovered: bool,
     pub(crate) relays: u64,
+    /// The memory that gives every relay a live socket and the full history pool (docs/spec/config.md#shares).
+    pub(crate) need_bytes: u64,
+    /// The `# date:` of the seed list whose rates the estimates read.
+    pub(crate) seeds_date: String,
+    /// `live` + `history_pool`.
     pub(crate) sockets: u64,
+    pub(crate) live: u64,
+    pub(crate) history_pool: u64,
     /// The sockets the share holds after the message pool, the dedupe map, working memory and the pool floor.
     pub(crate) socket_room: u64,
+    pub(crate) history_floor: u64,
     pub(crate) socket_bytes: u64,
     pub(crate) message_pool_bytes: u64,
-    /// The events a day the dedupe map is sized for: an upper bound until the seed list ships (estimate).
+    /// The events a day the dedupe map is sized for, from the seed list (estimate).
     pub(crate) events_per_day: u64,
     pub(crate) dedupe_map_bytes: u64,
     pub(crate) working_memory_bytes: u64,
     pub(crate) pool_floor_bytes: u64,
+    /// The reserved byte permits of live: 1/64 of the rest, at least 16 MB.
+    pub(crate) live_pool_bytes: u64,
+    /// The cap of the history credit: 1/8 of the rest, at most 1 GB.
+    pub(crate) history_cap_bytes: u64,
+    /// The total cold buffer quota: 1/8 of the rest, at most 512 MB.
+    pub(crate) cold_total_bytes: u64,
+    pub(crate) cold_per_relay_bytes: u64,
     pub(crate) max_event_size_bytes: u64,
     /// The WebSocket message limit: `max_event_size` + 1 KiB.
     pub(crate) message_limit_bytes: u64,
 }
 
+/// The four free-space thresholds of `disk_free_min` (docs/spec/flow.md#disk).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct DiskPlan {
+    /// The engine refuses inserts: × 1.
+    pub(crate) refuse: Threshold,
+    /// Live reads stop: × 4/3.
+    pub(crate) collection_stop: Threshold,
+    /// History stops: × 5/3.
+    pub(crate) history_stop: Threshold,
+    /// The alert floor: × 2.
+    pub(crate) alert: Threshold,
+}
+
+/// Free space in bytes, or a percent of the ClickHouse volume.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Threshold {
+    Bytes(u64),
+    Percent(f64),
+}
+
+impl From<Free> for Threshold {
+    fn from(free: Free) -> Threshold {
+        match free {
+            Free::Bytes(b) => Threshold::Bytes(b),
+            #[allow(clippy::as_conversions)] // at most 10,000 basis points: exact in f64
+            Free::BasisPoints(bp) => Threshold::Percent(bp as f64 / 100.0),
+        }
+    }
+}
+
+/// The network limits and the expected live traffic (docs/spec/config.md#resources).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct TrafficPlan {
+    /// The history and audit ceiling; `null`: no limit.
+    pub(crate) bandwidth_bytes_per_s: Option<u64>,
+    /// `null`: no limit.
+    pub(crate) transfer_per_month_bytes: Option<u64>,
+    /// Expected live bytes of a month (estimate).
+    pub(crate) live_month_bytes: u64,
+}
+
 impl ConfigCheckDoc {
-    pub(crate) fn new(file: String, checked: Checked, strict: bool) -> ConfigCheckDoc {
-        let (memory, collect) = checked
+    /// `asked`: the kinds of `--kind`; `setup`: the open gaps (`config::setup_gaps`).
+    pub(crate) fn new(
+        file: String,
+        checked: Checked,
+        strict: bool,
+        asked: &[u16],
+        setup: Vec<String>,
+    ) -> ConfigCheckDoc {
+        let name = std::path::Path::new(&file)
+            .file_name()
+            .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
+        let kinds: Vec<KindLine> = checked
             .valid
             .as_ref()
-            .map(|(c, d)| {
-                (
-                    MemorySplit {
-                        memory_bytes: c.memory,
-                        fixed_bytes: d.fixed,
-                        clickhouse_bytes: d.clickhouse,
-                        collect_bytes: d.collect,
-                        serve_bytes: d.serve,
-                        postgres_bytes: d.postgres,
-                    },
-                    CollectPlan {
-                        relays: u64::try_from(c.relays.len()).unwrap_or(u64::MAX),
-                        sockets: d.sockets,
-                        socket_room: d.socket_room,
-                        socket_bytes: config::SOCKET,
-                        message_pool_bytes: config::MESSAGE_POOL,
-                        events_per_day: d.events_per_day,
-                        dedupe_map_bytes: d.dedupe_map,
-                        working_memory_bytes: config::WORKING_MEMORY,
-                        pool_floor_bytes: config::POOL_FLOOR,
-                        max_event_size_bytes: c.max_event_size,
-                        message_limit_bytes: d.message_limit,
-                    },
-                )
+            .map(|(c, _)| {
+                asked
+                    .iter()
+                    .map(|&k| {
+                        let d = c.kinds.decide(k);
+                        KindLine {
+                            kind: k,
+                            level: kinds::level_name(d.level).into(),
+                            rule: d.rule,
+                            origin: d
+                                .line
+                                .map_or_else(|| "default".into(), |l| format!("{name}:{l}")),
+                            class: kinds::class_name(bigbrotr_core::Kind(k).class()).into(),
+                        }
+                    })
+                    .collect()
             })
-            .unzip();
+            .unwrap_or_default();
+        let filters = checked.valid.as_ref().map(|(_, d)| FilterPlan {
+            live_kinds: d.filters.live.clone(),
+            history_kinds: d.filters.history.clone(),
+            live_only: d.filters.live_only.clone(),
+            live: d.filters.live_text(),
+            history: d.filters.history_text(),
+        });
+        let plans = checked.valid.as_ref().map(|(c, d)| {
+            let k = &d.collect;
+            (
+                MemorySplit {
+                    memory_bytes: c.memory,
+                    fixed_bytes: d.split.fixed,
+                    clickhouse_bytes: d.split.clickhouse,
+                    collect_bytes: d.split.collect,
+                    serve_bytes: d.split.serve,
+                    postgres_bytes: d.split.postgres,
+                },
+                CollectPlan {
+                    discovered: matches!(c.relays, Relays::Discovered),
+                    relays: d.load.relays,
+                    need_bytes: d.need,
+                    seeds_date: d.seeds_date.clone(),
+                    sockets: k.sockets(),
+                    live: k.live,
+                    history_pool: k.history_pool,
+                    socket_room: k.socket_room,
+                    history_floor: config::HISTORY_FLOOR,
+                    socket_bytes: config::SOCKET,
+                    message_pool_bytes: config::MESSAGE_POOL,
+                    events_per_day: k.events_per_day,
+                    dedupe_map_bytes: k.map_bytes,
+                    working_memory_bytes: config::WORKING_MEMORY,
+                    pool_floor_bytes: config::POOL_FLOOR,
+                    live_pool_bytes: k.live_bytes,
+                    history_cap_bytes: k.history_cap,
+                    cold_total_bytes: k.cold_total,
+                    cold_per_relay_bytes: config::COLD_PER_RELAY,
+                    max_event_size_bytes: c.max_event_size,
+                    message_limit_bytes: d.message_limit,
+                },
+                DiskPlan {
+                    refuse: d.disk.refuse.into(),
+                    collection_stop: d.disk.collection_stop.into(),
+                    history_stop: d.disk.history_stop.into(),
+                    alert: d.disk.alert.into(),
+                },
+                TrafficPlan {
+                    bandwidth_bytes_per_s: d.bandwidth,
+                    transfer_per_month_bytes: d.transfer_per_month,
+                    live_month_bytes: d.load.live_month(),
+                },
+            )
+        });
+        let (memory, collect, disk, traffic) = match plans {
+            Some((m, c, d, t)) => (Some(m), Some(c), Some(d), Some(t)),
+            None => (None, None, None, None),
+        };
         ConfigCheckDoc {
             format: ConfigCheckFormat::V1,
             ok: checked.errors.is_empty() && !(strict && !checked.warnings.is_empty()),
@@ -125,8 +285,15 @@ impl ConfigCheckDoc {
             values: checked.values,
             memory,
             collect,
+            disk,
+            traffic,
+            filters,
+            kinds,
+            relays_see: config::relays_see(),
+            setup,
             errors: checked.errors,
             warnings: checked.warnings,
+            notes: checked.notes,
         }
     }
 

@@ -1,6 +1,7 @@
 //! Fake relays on real sockets, with hostile modes, for tests and the load test. Never in the binary or the image.
 //!
-//! `Server::spawn` starts one listener per relay on `127.0.0.1`. Every relay holds every event of the corpus and
+//! `Server::spawn` starts one listener per relay on `127.0.0.1`; `Server::spawn_with_paths` also puts relays on one
+//! listener, each at its own path. Every relay holds every event of the corpus and
 //! answers `REQ` with the stored events that match (newest first, NIP-01), then `EOSE`, then live events. A relay of
 //! class `nip77` also answers `COUNT` (NIP-45) and `NEG-*` (NIP-77) like strfry. It speaks its own encoding
 //! (`wire`), so it shares no code with `net` (docs/spec/code.md#replay). The served log has a line per copy sent.
@@ -36,7 +37,7 @@ mod served;
 mod wire;
 
 use hostile::{Access, View};
-pub use hostile::{Header, Hostile, Over, Pair, Redirect, Refusal};
+pub use hostile::{Header, Hostile, Over, Pair, Redirect, Refusal, WriteGate};
 pub use http::HttpRequest;
 use served::Method;
 pub use served::ServedLog;
@@ -152,8 +153,20 @@ pub struct Counters {
 
 pub struct Server;
 
+/// Relays on one listener of `127.0.0.1`, each at its own path (`/a`): the listener reads the path of each request
+/// and gives it to the relay of that path; a path of no relay gets HTTP 404, an upgrade too.
+pub type Paths = Vec<(String, usize)>;
+
 impl Server {
     pub async fn spawn(config: Config) -> io::Result<Handle> {
+        Self::spawn_with_paths(config, Vec::new()).await
+    }
+
+    /// `spawn`, with the relays of each entry of `ports` on one listener, each at its path, and the others on their
+    /// own. Such a relay can play every mode but those `needs_own_listener` names: `BrokenAaaa` and `TwoPorts` bind
+    /// listeners of their own, and `CatchAll` and `Rebind(Redirect::Chain)` answer on paths that the shared listener
+    /// routes to no relay.
+    pub async fn spawn_with_paths(config: Config, ports: Vec<Paths>) -> io::Result<Handle> {
         let Config {
             corpus,
             relays: normal,
@@ -174,23 +187,45 @@ impl Server {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
             }
         }
+        let placed = placed(&ports, normal, &hostile)?;
+        let mut shared_ports = Vec::with_capacity(ports.len());
+        let mut port_listeners = Vec::with_capacity(ports.len());
+        for paths in ports {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            shared_ports.push(PathPort {
+                addr: listener.local_addr()?,
+                paths: Arc::new(paths),
+                task: Mutex::new(None),
+            });
+            port_listeners.push(listener);
+        }
         let mut stored = corpus.clone();
         stored.sort_by_key(newest_first);
         stored.dedup_by_key(|e| e.id);
         let mut relays = Vec::with_capacity(count);
         let mut listeners = Vec::with_capacity(count);
-        for i in 0..count {
+        for (i, path) in placed.into_iter().enumerate() {
             let mode = i.checked_sub(normal).map(|j| hostile[j].clone());
-            let (first, v6) = if mode == Some(Hostile::BrokenAaaa) {
-                let (listener, v6) = bind_v4_beside_closed_v6().await?;
-                (listener, Some(v6))
-            } else {
-                (TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?, None)
+            let mut ports = Vec::new();
+            let mut v6 = None;
+            let addr = match &path {
+                Some((p, _)) => shared_ports[*p].addr,
+                None => {
+                    let first = if mode == Some(Hostile::BrokenAaaa) {
+                        let (listener, closed) = bind_v4_beside_closed_v6().await?;
+                        v6 = Some(closed);
+                        listener
+                    } else {
+                        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?
+                    };
+                    let addr = first.local_addr()?;
+                    ports.push(first);
+                    if let Some(Hostile::TwoPorts(_)) = mode {
+                        ports.push(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?);
+                    }
+                    addr
+                }
             };
-            let mut ports = vec![first];
-            if let Some(Hostile::TwoPorts(_)) = mode {
-                ports.push(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?);
-            }
             let held = hostile::hold(mode.as_ref(), &stored);
             let streamed = match mode {
                 Some(Hostile::Flood { per_s, .. }) => Some((per_s, true)),
@@ -198,7 +233,8 @@ impl Server {
                 _ => None,
             };
             relays.push(Mutex::new(Relay {
-                addr: ports[0].local_addr()?,
+                addr,
+                path,
                 second: ports.get(1).map(TcpListener::local_addr).transpose()?,
                 nip11: None,
                 nip11_gets: 0,
@@ -230,9 +266,13 @@ impl Server {
             period: rate.period(),
             started: Instant::now(),
             served_log,
+            ports: shared_ports,
         });
         for (relay, ports) in listeners.into_iter().enumerate() {
             start(&shared, relay, ports);
+        }
+        for (p, listener) in port_listeners.into_iter().enumerate() {
+            start_port(&shared, p, listener);
         }
         Ok(Handle { shared })
     }
@@ -249,8 +289,9 @@ impl Handle {
         self.shared.started
     }
 
+    /// `ws://<addr>`, with the path of a relay on a shared listener (`Server::spawn_with_paths`).
     pub fn url(&self, relay: usize) -> String {
-        format!("ws://{}", self.addr(relay))
+        lock(&self.shared.relays[relay]).url()
     }
 
     pub fn urls(&self) -> Vec<String> {
@@ -316,25 +357,62 @@ impl Handle {
     }
 
     /// Stops the relay: its listener and its connections close, and its live pushes stop. Returns when the
-    /// listener is closed, so a dial after it fails.
+    /// listener is closed, so a dial after it fails. A relay on a shared listener stops with every relay of it.
     pub async fn kill(&self, relay: usize) {
-        let tasks = std::mem::take(&mut lock(&self.shared.relays[relay]).tasks);
+        let port = self.port_of(relay);
+        let mut tasks = Vec::new();
+        for r in self.group(relay) {
+            tasks.append(&mut lock(&self.shared.relays[r]).tasks);
+        }
+        if let Some(p) = port {
+            tasks.extend(lock(&self.shared.ports[p].task).take());
+        }
         for task in tasks {
             task.abort();
             // A cancelled task returns once its future is dropped, and with it the listener and the connections.
             let _ = task.await;
         }
-        lock(&self.shared.relays[relay]).conns.clear();
+        for r in self.group(relay) {
+            lock(&self.shared.relays[r]).conns.clear();
+        }
     }
 
-    /// Starts a killed relay again on the same addresses, with the same stored events.
+    /// Starts a killed relay again on the same addresses, with the same stored events. A relay on a shared listener
+    /// starts with every relay of it; when the listener serves already, nothing changes.
     pub async fn restart(&self, relay: usize) -> io::Result<()> {
+        if let Some(p) = self.port_of(relay) {
+            if lock(&self.shared.ports[p].task).is_some() {
+                return Ok(());
+            }
+            let listener = TcpListener::bind(self.shared.ports[p].addr).await?;
+            for r in self.group(relay) {
+                start(&self.shared, r, Vec::new());
+            }
+            start_port(&self.shared, p, listener);
+            return Ok(());
+        }
         let mut ports = vec![TcpListener::bind(self.addr(relay)).await?];
         if let Some(second) = self.second_addr(relay) {
             ports.push(TcpListener::bind(second).await?);
         }
         start(&self.shared, relay, ports);
         Ok(())
+    }
+
+    /// The shared listener of the relay, if it has a path.
+    fn port_of(&self, relay: usize) -> Option<usize> {
+        lock(&self.shared.relays[relay])
+            .path
+            .as_ref()
+            .map(|(p, _)| *p)
+    }
+
+    /// The relays that stop and start with the relay: every relay of its shared listener, or the relay alone.
+    fn group(&self, relay: usize) -> Vec<usize> {
+        match self.port_of(relay) {
+            Some(p) => self.shared.ports[p].paths.iter().map(|(_, r)| *r).collect(),
+            None => vec![relay],
+        }
     }
 
     /// The egress loss of an outage: every relay refuses TCP and its open sockets close (`kill` of each).
@@ -363,11 +441,15 @@ impl Handle {
     /// The mode a new connection of the relay plays from its upgrade on; `None` makes it normal. A connection
     /// opened before keeps the mode it opened with. The held events, the NIP-77 set and the streamed events of
     /// `Flood` and `BadSigs` stay those of the mode at spawn. `BrokenAaaa` is only a mode at spawn, and
-    /// `TwoPorts` only on a relay that had it at spawn: the listeners are bound there.
+    /// `TwoPorts` only on a relay that had it at spawn: the listeners are bound there. A relay with a path refuses
+    /// each mode that `needs_own_listener` names.
     pub fn set_hostile(&self, relay: usize, mode: Option<Hostile>) -> io::Result<()> {
         let mut r = lock(&self.shared.relays[relay]);
         let what = match &mode {
             Some(Hostile::BrokenAaaa) => Some("BrokenAaaa is only a mode at spawn".to_owned()),
+            Some(m) if r.path.is_some() && needs_own_listener(m).is_some() => {
+                needs_own_listener(m).map(|why| format!("relay {relay} has a path: {why}"))
+            }
             Some(Hostile::TwoPorts(_)) if r.second.is_none() => {
                 Some("TwoPorts needs the second listener of a TwoPorts relay at spawn".to_owned())
             }
@@ -389,6 +471,52 @@ impl Handle {
         for conn in r.conns.values() {
             let _ = conn.tx.send(Out::Close);
         }
+    }
+}
+
+/// The shared listener and the path of each relay, by relay; an error names the first entry of `ports` that cannot
+/// be served.
+fn placed(
+    ports: &[Paths],
+    normal: usize,
+    hostile: &[Hostile],
+) -> io::Result<Vec<Option<(usize, String)>>> {
+    let mut on_port = vec![None; normal + hostile.len()];
+    for (p, paths) in ports.iter().enumerate() {
+        for (path, relay) in paths {
+            let mode = relay.checked_sub(normal).and_then(|j| hostile.get(j));
+            let what = if !path.starts_with('/') || path.contains('?') {
+                Some(format!("path {path:?} is not a path without a query"))
+            } else if paths.iter().filter(|(other, _)| other == path).count() > 1 {
+                Some(format!("path {path} is twice on shared listener {p}"))
+            } else if let Some(why) = mode.and_then(needs_own_listener) {
+                Some(format!("relay {relay}: {why}"))
+            } else {
+                match on_port.get(*relay) {
+                    None => Some(format!("relay {relay} does not exist")),
+                    Some(Some(_)) => Some(format!("relay {relay} has two paths")),
+                    Some(None) => None,
+                }
+            };
+            if let Some(what) = what {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
+            }
+            on_port[*relay] = Some((p, path.clone()));
+        }
+    }
+    Ok(on_port)
+}
+
+/// Why a relay in `mode` cannot have a path on a shared listener; `None`: it can.
+fn needs_own_listener(mode: &Hostile) -> Option<&'static str> {
+    match mode {
+        Hostile::BrokenAaaa | Hostile::TwoPorts(_) => Some("its mode binds listeners of its own"),
+        // The shared listener gives a relay only the requests of its own path.
+        Hostile::CatchAll { .. } => Some("CatchAll answers on every path of its listener"),
+        Hostile::Rebind(Redirect::Chain(_)) => {
+            Some("Rebind(Chain) redirects to /hop/<k> of its listener")
+        }
+        _ => None,
     }
 }
 
@@ -415,6 +543,11 @@ impl Drop for Handle {
                 task.abort();
             }
         }
+        for port in &self.shared.ports {
+            if let Some(task) = lock(&port.task).take() {
+                task.abort();
+            }
+        }
     }
 }
 
@@ -425,10 +558,22 @@ struct Shared {
     period: Option<Duration>,
     started: Instant,
     served_log: Option<ServedLog>,
+    ports: Vec<PathPort>,
+}
+
+/// A listener that several relays share, each at its path (`Server::spawn_with_paths`).
+struct PathPort {
+    addr: SocketAddr,
+    paths: Arc<Paths>,
+    /// The accept loop, which owns the connection tasks; `None` after `Handle::kill`.
+    task: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct Relay {
+    /// The listener: its own, or the shared one of `path`.
     addr: SocketAddr,
+    /// The shared listener and the path of the relay on it; `None`: its own listener serves every path.
+    path: Option<(usize, String)>,
     /// The second listener of `Hostile::TwoPorts`.
     second: Option<SocketAddr>,
     nip11: Option<Value>,
@@ -470,8 +615,9 @@ struct Conn {
     queued: Arc<AtomicUsize>,
     subs: HashMap<String, Vec<Filter>>,
     negs: HashMap<String, neg::Session>,
-    /// The NIP-42 challenge the connection got, if any, and the keys that answered it.
-    challenge: Option<String>,
+    /// The NIP-42 challenge of the connection, whether it was sent, and the keys that answered it.
+    challenge: String,
+    challenged: bool,
     authed: Vec<PubKey>,
     /// The listener: 1 for the second one of `Hostile::TwoPorts`.
     port: usize,
@@ -528,6 +674,11 @@ fn replace_key(e: &Event) -> Option<(PubKey, Kind, &str)> {
 const DUPLICATE: &str = "duplicate: this relay holds this event or a newer version";
 
 impl Relay {
+    fn url(&self) -> String {
+        let path = self.path.as_ref().map_or("", |(_, p)| p.as_str());
+        format!("ws://{}{path}", self.addr)
+    }
+
     /// Sends the event to every subscription that matches; an invalid event is no copy, so it has no served-log
     /// line.
     fn push_live(&mut self, event: &Event, valid: bool) {
@@ -612,11 +763,12 @@ impl Relay {
     fn write(
         &mut self,
         mode: Option<&Hostile>,
+        authed: bool,
         tx: &mpsc::UnboundedSender<Out>,
         id: &str,
         raw: &[u8],
     ) {
-        let (fresh, text) = match hostile::admit_write(mode, raw) {
+        let (fresh, text) = match hostile::admit_write(mode, authed, raw) {
             Err(reason) => (None, Err(reason)),
             Ok(e) if e.kind.class() == Some(KindClass::Ephemeral) || self.store(&e) => {
                 (Some(e), Ok(""))
@@ -781,9 +933,10 @@ impl Relay {
                 }
             }
             Ok(wire::ClientMsg::Auth { id, event }) => {
-                let answer = match &c.challenge {
-                    Some(challenge) => hostile::authenticate(&event, challenge),
-                    None => Err("error: AUTH is not served"),
+                let answer = if c.challenged {
+                    hostile::authenticate(&event, &c.challenge)
+                } else {
+                    Err("error: AUTH is not served")
                 };
                 match answer {
                     Ok(key) => {
@@ -794,8 +947,13 @@ impl Relay {
                 }
             }
             Ok(wire::ClientMsg::Event { id, event }) => {
+                let authed = !c.authed.is_empty();
+                if hostile::wants_auth_to_write(mode.as_ref(), authed) && !c.challenged {
+                    c.challenged = true;
+                    c.send_text(&wire::auth_msg(&c.challenge));
+                }
                 let tx = c.tx.clone();
-                self.write(mode.as_ref(), &tx, &id, &event);
+                self.write(mode.as_ref(), authed, &tx, &id, &event);
             }
             Ok(wire::ClientMsg::NegMsg { sub, msg }) => {
                 let answer = match c.negs.get_mut(&sub) {
@@ -838,7 +996,7 @@ fn start(shared: &Arc<Shared>, relay: usize, listeners: Vec<TcpListener>) {
     let mut tasks: Vec<JoinHandle<()>> = listeners
         .into_iter()
         .enumerate()
-        .map(|(port, l)| tokio::spawn(accept(shared.clone(), relay, port, l)))
+        .map(|(port, l)| tokio::spawn(accept(shared.clone(), To::Relay(relay, port), l)))
         .collect();
     if let Some(period) = shared.period
         && !shared.corpus.is_empty()
@@ -860,12 +1018,28 @@ fn start(shared: &Arc<Shared>, relay: usize, listeners: Vec<TcpListener>) {
     r.tasks.extend(tasks);
 }
 
-async fn accept(shared: Arc<Shared>, relay: usize, port: usize, listener: TcpListener) {
+/// Starts the shared listener `p`; the live pushes of its relays start with each relay (`start`).
+fn start_port(shared: &Arc<Shared>, p: usize, listener: TcpListener) {
+    let paths = shared.ports[p].paths.clone();
+    let task = tokio::spawn(accept(shared.clone(), To::Paths(paths), listener));
+    *lock(&shared.ports[p].task) = Some(task);
+}
+
+/// Where a listener sends its connections.
+#[derive(Clone)]
+enum To {
+    /// A relay and the number of the listener: 1 for the second one of `Hostile::TwoPorts`, else 0.
+    Relay(usize, usize),
+    /// The relay of the path of the request.
+    Paths(Arc<Paths>),
+}
+
+async fn accept(shared: Arc<Shared>, to: To, listener: TcpListener) {
     // Owned here, so aborting this task drops every connection of the listener.
     let mut conns = JoinSet::new();
     loop {
         if let Ok((tcp, _)) = listener.accept().await {
-            conns.spawn(serve(shared.clone(), relay, port, tcp));
+            conns.spawn(serve(shared.clone(), to.clone(), tcp));
         }
         while conns.try_join_next().is_some() {}
     }
@@ -909,13 +1083,32 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32,
     }
 }
 
-/// One client connection: the proxy of `Hostile::LimitConn`, the request head, then an HTTP answer, or the upgrade
-/// by tokio-tungstenite and the frames of `wire`.
-async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStream) {
+/// One client connection: on a shared listener the request head and its path, which names the relay; the proxy of
+/// `Hostile::LimitConn`; the request head, then an HTTP answer, or the upgrade by tokio-tungstenite and the frames of
+/// `wire`.
+async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
     // Each message goes out at once: Nagle and a delayed ACK would hold small answers for 40 ms.
     let _ = tcp.set_nodelay(true);
     let Ok(local) = tcp.local_addr() else {
         return;
+    };
+    let (relay, port, routed) = match to {
+        To::Relay(relay, port) => (relay, port, None),
+        To::Paths(paths) => {
+            let Some((head, request)) = http::read_head(&mut tcp).await else {
+                return;
+            };
+            let relay = paths
+                .iter()
+                .find(|(path, _)| path == request.route())
+                .map(|(_, r)| *r);
+            let Some(relay) = relay else {
+                let _ = tcp.write_all(&http::not_found()).await;
+                let _ = tcp.shutdown().await;
+                return;
+            };
+            (relay, 0, Some((head, request)))
+        }
     };
     let mode = lock(&shared.relays[relay]).hostile.clone();
     let mut over = None;
@@ -952,7 +1145,11 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
         return;
     }
     let (mut rd, mut wr) = tcp.into_split();
-    let Some((head, request)) = http::read_head(&mut rd).await else {
+    let read = match routed {
+        Some(read) => Some(read),
+        None => http::read_head(&mut rd).await,
+    };
+    let Some((head, request)) = read else {
         return;
     };
     let answer = {
@@ -1000,11 +1197,11 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
         // Its frames wait in the channel until the writer runs.
         let id = r.next_conn;
         r.next_conn += 1;
-        let challenge = hostile::challenges(mode.as_ref(), port).then(|| {
-            let challenge = format!("replay-{relay}-{id}");
+        let challenge = format!("replay-{relay}-{id}");
+        let challenged = hostile::challenges(mode.as_ref(), port);
+        if challenged {
             let _ = tx.send(Out::Frame(wire::text_frame(&wire::auth_msg(&challenge))));
-            challenge
-        });
+        }
         let conn = Conn {
             mode: mode.clone(),
             tx: tx.clone(),
@@ -1012,6 +1209,7 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
             subs: HashMap::new(),
             negs: HashMap::new(),
             challenge,
+            challenged,
             authed: Vec::new(),
             port,
         };
@@ -1050,7 +1248,11 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
         // The writer ends the connection once the close frame is out.
         std::future::pending::<()>().await;
     };
-    let url = format!("ws://{local}");
+    // The URL the client dialled: the second listener of `TwoPorts` has its own.
+    let url = match &lock(&shared.relays[relay]).path {
+        Some((_, path)) => format!("ws://{local}{path}"),
+        None => format!("ws://{local}"),
+    };
     let slow = match mode {
         Some(Hostile::Slow { bytes_per_s }) => Some(bytes_per_s.max(1)),
         _ => None,
