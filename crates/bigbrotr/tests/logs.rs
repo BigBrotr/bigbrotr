@@ -70,7 +70,10 @@ async fn logs_hold_no_relay_bytes() {
     const RELAYS: usize = 2;
     const RELAYS_U64: u64 = 2;
     let path = marker("path");
-    let content = format!("{}\"\\\u{1b}[31m\u{2028}", marker("content"));
+    // The bare marker is searched too: Debug formatting rewrites ESC and U+2028 as `\u{..}` escapes, so no form of the
+    // whole string matches a `?`-formatted content.
+    let content_bare = marker("content");
+    let content = format!("{content_bare}\"\\\u{1b}[31m\u{2028}");
     let tag = marker("tag");
     let notice = marker("notice");
     let closed = marker("closed");
@@ -135,7 +138,7 @@ async fn logs_hold_no_relay_bytes() {
         "the run logs at debug level: {log}"
     );
 
-    let mut markers = vec![path, content, tag, notice, closed];
+    let mut markers = vec![path, content_bare, content, tag, notice, closed];
     markers.extend(fakes.iter().map(|e| e.content.clone()));
     markers.extend(["synthetic event".into(), "[\"t\",\"replay\"]".into()]);
     for (k, m) in markers.iter().enumerate() {
