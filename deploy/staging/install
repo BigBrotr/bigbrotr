@@ -92,6 +92,8 @@ if [ -n "$missing" ]; then
     --driver-opt "memory=${kb}k" --driver-opt "memory-swap=${kb}k" --driver-opt default-load=true > /dev/null \
     || fail "docker buildx create $project failed"
   (cd "$dir" && docker compose build --builder "$project") || fail "docker compose build in $dir failed"
+  # Stopped, its limit is no longer beside the stack's.
+  docker buildx stop "$project" || fail "docker buildx stop $project failed"
 fi
 (cd "$dir" && docker compose up -d --wait --no-build) || fail "docker compose up -d --wait in $dir failed"
 ln -sfn "$sha" "$STAGING/current"

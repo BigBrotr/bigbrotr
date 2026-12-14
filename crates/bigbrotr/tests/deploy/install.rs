@@ -242,11 +242,11 @@ fn build_folder(dir: &Path, project: &str, run: &str, cpuset: &str, other: &str)
     .unwrap();
 }
 
-// Property: install builds the image of a stack in a BuildKit builder of the project's name whose container has the
-// one cpuset of the stack's services and STAGING_KB as its memory and swap limit, so each build step sees only those
-// cores. Services with two cpusets: exit 1 with one line, no builder, no `current`. A build that fails: exit 1, no
-// `current`; the next install (after a failed or killed build) builds again and switches. The same build again with
-// its image present makes no builder. Source of truth: docs/spec/code.md#ci ("Staging and the measurement jobs get
+// Property: install builds the image of a stack in a BuildKit builder of the project's name whose container has the one
+// cpuset of the stack's services and STAGING_KB as its memory and swap limit, so each build step sees only those cores;
+// the builder is stopped before the stack starts. Services with two cpusets: exit 1 with one line, no builder, no
+// `current`. A build that fails: exit 1, no `current`; the next install builds again and switches. The same build again
+// with its image present makes no builder. Source of truth: docs/spec/code.md#ci ("Staging and the measurement jobs get
 // separate cores"), the cores of docs/spec/deploy.md#staging, STAGING_KB of tools/longrun (the host-budget row of
 // DECISIONS.md), and the kernel's Cpus_allowed_list of a build step. The cores here are "0", which every host has.
 #[test]
@@ -322,13 +322,13 @@ fn install_builds_on_the_staging_cores() {
             "inspect",
             &format!("buildx_buildkit_{project}0"),
             "--format",
-            "{{.HostConfig.CpusetCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}",
+            "{{.HostConfig.CpusetCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.State.Running}}",
         ],
     );
     let bytes = staging_kb() * 1024;
     assert_eq!(
         String::from_utf8_lossy(&limits.stdout).trim(),
-        format!("0 {bytes} {bytes}"),
+        format!("0 {bytes} {bytes} false"),
         "{}",
         stderr(&limits)
     );
