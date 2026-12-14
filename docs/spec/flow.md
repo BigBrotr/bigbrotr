@@ -484,33 +484,63 @@ Release: v0.2.
 <a id="metrics"></a>
 ## Metrics
 
-From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the crate that registers them ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
+From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the crate that registers them and follow the name rule of [code.md#metrics](code.md#metrics). Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
 
-Lag per stage, in seconds (age of the oldest item not yet passed) and rows (how many wait):
+Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no item waits. How many items wait is the `IN FLIGHT` column of `bigbrotr status --stages` ([#status](#status)).
 
-| Stage | From → to | Normal (estimate) | Metric |
-|---|---|---|---|
-| record | received → epoch confirmed | p95 about 3 s | `bb_bigbrotr_live_lag_seconds` |
-| read indexes | confirmed → the locators `id_index`, `tags`, `by_time`, `by_author` (a marked day counts until rebuilt) | as the record | `bb_store_derived_lag_seconds` |
-| statistics | insert day closed → its job done | minutes | `bb_jobs_lag_seconds{job="stats"}` |
-| compaction | partition received rows → compacted | hours | `bb_jobs_lag_seconds{job="compact"}` |
-| backup | last successful backup | < 24 h | `bb_jobs_lag_seconds{job="backup"}` |
+| Stage | From → to | Normal (estimate) | Metric | Type | Unit |
+|---|---|---|---|---|---|
+| record | received → epoch confirmed | p95 about 3 s | `bb_bigbrotr_live_lag_seconds` | gauge | seconds |
+| read indexes | confirmed → the locators `id_index`, `tags`, `by_time`, `by_author` (a marked day counts until rebuilt) | as the record | `bb_store_derived_lag_seconds` | gauge | seconds |
+| statistics | insert day closed → its job done | minutes | `bb_jobs_lag_seconds{job="stats"}` | gauge | seconds |
+| compaction | partition received rows → compacted | hours | `bb_jobs_lag_seconds{job="compact"}` | gauge | seconds |
+| backup | rows received → in a successful backup | < 24 h | `bb_jobs_lag_seconds{job="backup"}` | gauge | seconds |
 
 Metrics per stage:
 
-| Stage | Metrics | Question |
-|---|---|---|
-| socket | `bb_net_sockets{state}` · `bb_net_bytes_received_total{method}` · `bb_net_read_pause_seconds_total` · `bb_net_live_pause_ends_total` | is the network arriving? is someone stalled because we do not read? how many live sessions did a pause end? |
-| politeness | `bb_net_refused_total{answer}` · `bb_net_hosts_paused` · `bb_net_requests_total` · `bb_net_connections_opened_total` · `bb_bigbrotr_relays_without_live` | do relays slow us down? how many hosts are paused now? how many relays are out of the live budget? |
-| permits | `bb_core_permits_bytes{pool}` · `bb_core_permits_capacity_bytes{pool}` | how full are the pools (live, history, message)? |
-| admission | `bb_bigbrotr_admitted_total{result}` · `bb_bigbrotr_dedupe_hit_ratio` · `bb_store_repeated_bodies_ratio` · `bb_bigbrotr_fallback_queue` | new, known, rejected, skipped? is the map wrong? |
-| spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | are the claims of relays true? |
-| writer and chain | `bb_store_epoch_rows_total{table}` · `bb_store_epoch_bytes` · `bb_store_chain_seconds{step}` · `bb_store_cold_bytes` | how heavy is an epoch? which chain step is slow? |
-| engine | `bb_store_parts_max{table}` · `bb_store_merge_pool_ratio` · `bb_store_inserts_delayed_total` · `bb_store_inserts_rejected_total` | does ClickHouse keep up with parts? |
-| governor | `bb_store_governor_credit_ratio` · `bb_store_epoch_seconds` · `bb_store_wanted_rows` · `bb_store_marked_days` | how much history comes in, and why not? |
-| machine | `bb_store_disk_free_ratio` · `bb_store_disk_free_min_bytes` · `bb_bigbrotr_clock_offset_seconds` · cgroup CPU and memory | disk, clock, memory under the share? |
-| census | `bb_census_relays{state,health}` (count of relays per value, no relay label) · `bb_census_round_seconds` · `bb_census_canary_ok` (v0.3); `bb_census_discover_capped_total` · `bb_census_discover_host_capped_total` (v0.5) | how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
-| alerts | `bb_jobs_alerts_firing{alert}` · `bb_jobs_notify_failed_total` · `bb_jobs_heartbeat_sent_total` | what fires, and does the notification reach its target? |
+| Stage | Metric | Type | Unit | Question |
+|---|---|---|---|---|
+| socket | `bb_net_sockets{state}` | gauge | count | is the network arriving? is someone stalled because we do not read? how many live sessions did a pause end? |
+| | `bb_net_received_bytes_total{method}` | counter | bytes | |
+| | `bb_net_read_pause_seconds_total` | counter | seconds | |
+| | `bb_net_live_pause_ends_total` | counter | count | |
+| politeness | `bb_net_refused_total{answer}` | counter | count | do relays slow us down? how many hosts are paused now? how many relays are out of the live budget? |
+| | `bb_net_hosts_paused` | gauge | count | |
+| | `bb_net_requests_total` | counter | count | |
+| | `bb_net_connections_opened_total` | counter | count | |
+| | `bb_bigbrotr_relays_without_live` | gauge | count | |
+| permits | `bb_core_permits_bytes{pool}` | gauge | bytes | how full are the pools (live, history, message)? |
+| | `bb_core_permits_capacity_bytes{pool}` | gauge | bytes | |
+| admission | `bb_bigbrotr_admitted_total{result}` | counter | count | new, known, rejected, skipped? is the map wrong? |
+| | `bb_bigbrotr_dedupe_hit_ratio` | gauge | ratio | |
+| | `bb_store_repeated_bodies_ratio` | gauge | ratio | |
+| | `bb_bigbrotr_fallback_queue` | gauge | count | |
+| spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
+| writer and chain | `bb_store_epoch_rows_total{table}` | counter | count | how heavy is an epoch? which chain step is slow? |
+| | `bb_store_epoch_bytes` | gauge | bytes | |
+| | `bb_store_chain_seconds{step}` | histogram | seconds | |
+| | `bb_store_cold_bytes` | gauge | bytes | |
+| engine | `bb_store_parts_max{table}` | gauge | count | does ClickHouse keep up with parts? |
+| | `bb_store_merge_pool_ratio` | gauge | ratio | |
+| | `bb_store_inserts_delayed_total` | counter | count | |
+| | `bb_store_inserts_rejected_total` | counter | count | |
+| governor | `bb_store_governor_credit_ratio` | gauge | ratio | how much history comes in, and why not? |
+| | `bb_store_epoch_seconds` | gauge | seconds | |
+| | `bb_store_wanted_rows` | gauge | count | |
+| | `bb_store_days_marked` (insert days marked for a locator rebuild) | gauge | count | |
+| machine | `bb_store_disk_free_ratio` | gauge | ratio | disk, clock, memory under the share? |
+| | `bb_store_disk_free_min_bytes` | gauge | bytes | |
+| | `bb_bigbrotr_clock_offset_seconds` | gauge | seconds | |
+| census | `bb_census_relays{state,health}` (count of relays per value, no relay label; v0.3) | gauge | count | how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
+| | `bb_census_last_round_timestamp_seconds` (the end of the last finished round; v0.3) | gauge | timestamp_seconds | |
+| | `bb_census_canary_ok` (v0.3) | gauge | state | |
+| | `bb_census_discover_capped_total` (v0.5) | counter | count | |
+| | `bb_census_discover_host_capped_total` (v0.5) | counter | count | |
+| alerts | `bb_jobs_alerts_firing{alert}` (1 while the alert fires) | gauge | state | what fires, and does the notification reach its target? |
+| | `bb_jobs_notify_failed_total` | counter | count | |
+| | `bb_jobs_heartbeat_sent_total` | counter | count | |
+
+The memory and the CPU of the cgroup, which the machine question also reads, have no row yet: a metric of them gets its row first.
 
 Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.5 (discovery metrics).
 
