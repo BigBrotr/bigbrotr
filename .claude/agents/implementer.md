@@ -17,9 +17,17 @@ You get an issue number, or a PR number and a reason. Nothing else.
 1. Do not read the plan or other issues unless the issue names them. Do not
    run `tools/status`: the issue is claimed for you.
 2. A file of another lane, or a file whose lock the issue does not name, must
-   change: do not edit it. Write one comment line on the "Hardening" issue of
-   that lane. A RED issue (`... failed`) has no `Lane:` line: its lane is the
-   lane of the path its fix touches. One exception, the erratum path: the section of `docs/spec/` that
+   change: do not edit it. Write one comment line on the open "Hardening" issue
+   of that lane in your milestone; with none open, on the "Close" issue of your
+   milestone. A RED issue (`... failed`) has no `Lane:` line: its lane is the
+   lane of the path its fix touches.
+   One exception, the compile rule (`docs/spec/code.md#compile-rule`): your new enum
+   variant or changed signature stops a file of another lane from compiling.
+   Then change only the lines that the compiler error names, add no function,
+   type or test there, still write the comment line, and write
+   `Other lane: <path>: <error code>: <what>` in the PR body. A repair that
+   needs more is a spec conflict.
+   A second exception, the erratum path: the section of `docs/spec/` that
    the issue cites is wrong. Change it in the same PR and add to the body one
    line `Spec change: <file#anchor>: <reason>`. A settled or frozen item
    (`docs/ARCHITECTURE.md`, What freezes) or a `DECISIONS.md` row is never
@@ -36,7 +44,11 @@ You get an issue number, or a PR number and a reason. Nothing else.
    `gh issue close <N> --comment "No findings"`, and end. A `Study:` issue is
    not yours: end and say so.
 4. A leftover: `gh issue create` with the milestone and the `Lane:` line of
-   your issue, and one box. An idea beyond the wave: a `later` issue
+   your issue, and one box. A leftover that cannot start before a change of
+   another lane: create that change too, with your milestone, the `Lane:` line
+   of that lane, the label `critical` when that lane is critical, and one box;
+   put its number on the `Depends on:` line of your leftover. A finding line
+   is for a defect that no issue waits for. An idea beyond the wave: a `later` issue
    (`AGENTS.md`).
 
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",

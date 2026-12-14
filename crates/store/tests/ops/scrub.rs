@@ -7,11 +7,17 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::chain::{Item, run};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::scrub::{self, ScrubDoc};
-use bigbrotr_store::ops::{OpsCmd, OpsReport};
+use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
 use super::{copy, relays};
+
+/// The marks of a terminal (docs/spec/cli.md#output).
+const TERMINAL: Marks = Marks {
+    ok: "✓",
+    error: "✗",
+};
 
 async fn scrub(db: &TempDb, sample: Option<u64>) -> (OpsReport, ScrubDoc) {
     let report = OpsCmd::Scrub { sample }.run(db.store()).await.unwrap();
@@ -75,8 +81,9 @@ async fn nostr_rejects(db: &TempDb) -> BTreeSet<String> {
 }
 
 // Property: a flipped byte in one stored `sig` is a bad signature and one in one stored `content` a bad id; scrub
-// checks every row, names both ids and exits 3, and a record with no flip exits 0. Source of truth: the two rows the
-// test changed, and the `nostr` crate's verification of every stored row.
+// checks every row, names both ids and exits 3, and a record with no flip exits 0. Its text leads with `✓` or `✗` on
+// a terminal, `ok` or `error:` in a pipe (docs/spec/cli.md#output). Source of truth: the two rows the test changed,
+// and the `nostr` crate's verification of every stored row.
 #[tokio::test]
 async fn finds_flipped_byte() {
     let events = synthetic(1_000);
@@ -85,6 +92,9 @@ async fn finds_flipped_byte() {
     let (report, doc) = scrub(&db, None).await;
     assert_eq!((doc.checked, doc.bad), (1_000, 0));
     assert_eq!(report.exit_code(), 0);
+    assert_eq!(report.text(), report.render(Marks::PIPE));
+    assert!(report.text().starts_with("ok checked 1,000 · "));
+    assert!(report.render(TERMINAL).starts_with("✓ checked 1,000 · "));
 
     let (bad_sig, bad_id) = (&events[10], &events[20]);
     let mut sig = bad_sig.sig;
@@ -118,6 +128,9 @@ async fn finds_flipped_byte() {
     let want: BTreeSet<String> = [hex::encode(bad_sig.id.0), hex::encode(bad_id.id.0)].into();
     assert_eq!(named, want);
     assert_eq!(nostr_rejects(&db).await, want);
+    let (pipe, terminal) = (report.render(Marks::PIPE), report.render(TERMINAL));
+    assert!(pipe.starts_with("error: checked 1,000 · "), "{pipe}");
+    assert_eq!(terminal, pipe.replacen("error:", "✗", 1));
     let text = serde_json::to_string(&report).unwrap();
     assert!(
         text.starts_with("{\"format\":\"bigbrotr.scrub/1\",\"ok\":false,"),

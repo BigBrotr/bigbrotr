@@ -108,6 +108,48 @@ fn collect_limit_is_its_share() {
     assert_eq!(limit, share);
 }
 
+// Property: config/ci-loopback.toml passes config check with the seed list that ci.yml gives it, and its one relay
+// is wss://loopback.bigbrotr.test, a host name; so in the release-build job of ci.yml only the dial guard can refuse
+// it, and only with blocked-address. Its copy with wss://127.0.0.1 is refused by the URL rules, exit 2.
+// Source of truth: docs/spec/collect.md#dial-guard (the name and the reason), docs/spec/census.md#url-rules (R10).
+#[test]
+fn ci_loopback_config_reaches_the_guard() {
+    let check = |path: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(["config", "check", "--json"])
+            .arg(path)
+            .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
+            .output()
+            .unwrap()
+    };
+    let out = check(&root().join("config/ci-loopback.toml"));
+    assert!(
+        out.status.success(),
+        "config check: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let text = read("config/ci-loopback.toml");
+    let table: toml::Table = text.parse().unwrap();
+    assert_eq!(
+        table["collect"]["relays"].as_array().unwrap(),
+        &[toml::Value::from("wss://loopback.bigbrotr.test")]
+    );
+
+    let dir = std::env::temp_dir().join(format!("ci-loopback-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let literal = dir.join("literal.toml");
+    std::fs::write(
+        &literal,
+        text.replace("wss://loopback.bigbrotr.test", "wss://127.0.0.1"),
+    )
+    .unwrap();
+    let out = check(&literal);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(doc.to_string().contains("url-rules"), "{doc}");
+}
+
 // Property: the image builds with the toolchain of rust-toolchain.toml, which the Dockerfile cannot read (rustup would
 // fetch clippy and rustfmt into the build). Source of truth: the channel line of rust-toolchain.toml.
 #[test]

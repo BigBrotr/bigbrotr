@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use bigbrotr_core::SessionId;
 use bigbrotr_core::permit::Pool;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::actor::{self, Handle, Ids, Limits, Report, SessionEnd, SessionOpen, Shared};
 use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -96,6 +96,9 @@ impl Resolve for Answer {
 
 pub(crate) struct Run {
     pub(crate) actor: Handle,
+    /// The relay as the actor names it, and the per-address table of the actor: a test fills the host ceiling.
+    pub(crate) url: RelayUrl,
+    pub(crate) table: Table,
     /// The byte permits of the actor. The history credit is the whole history pool.
     pub(crate) pool: Pool,
     pub(crate) reports: mpsc::Receiver<Report>,
@@ -146,10 +149,11 @@ pub(crate) fn spawn_limits(
     let clock = Arc::new(Paused::new());
     let (tx, lookups) = mpsc::unbounded_channel();
     let (port, ip) = at.map_or((7777, None), |at| (at.port(), Some(at.ip())));
+    let table = Table::new(clock.clone(), &NetMetrics::default());
     let shared = Shared {
         guard: Guard::default(),
         resolver: Arc::new(Answer { ip, lookups: tx }),
-        table: Table::new(clock.clone(), &NetMetrics::default()),
+        table: table.clone(),
         clock: clock.clone(),
         ids: Arc::new(Counter::default()),
         limits,
@@ -160,7 +164,7 @@ pub(crate) fn spawn_limits(
     pool.credit().set(POOL_BYTES);
     let actor = actor::spawn(
         bigbrotr_core::RelayId(7),
-        url,
+        url.clone(),
         gap_from_ms,
         shared,
         pool.clone(),
@@ -168,6 +172,8 @@ pub(crate) fn spawn_limits(
     );
     Run {
         actor,
+        url,
+        table,
         pool,
         reports,
         lookups,

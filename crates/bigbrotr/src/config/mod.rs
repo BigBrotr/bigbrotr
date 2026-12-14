@@ -1415,10 +1415,18 @@ impl File {
         {
             writes.push(format!("connections <= {}, \"auto\"", c.socket_room));
         }
-        writes.push(format!(
-            "memory >= \"{}GB\"",
-            derived::memory_for(asked, load.events_per_day)
-        ));
+        // No `memory` holds `n` sockets when their need is above `u64::MAX` bytes: then only a smaller `connections`
+        // passes, and with the floor not held it needs the memory of "auto" as well.
+        match derived::memory_for(asked, load.events_per_day) {
+            Some(gb) => writes.push(format!("memory >= \"{gb}GB\"")),
+            None if !floor_held => {
+                let auto = derived::sockets_needed(relays, config.bandwidth);
+                if let Some(gb) = derived::memory_for(auto, load.events_per_day) {
+                    writes.push(format!("connections = \"auto\" and memory >= \"{gb}GB\""));
+                }
+            }
+            None => {}
+        }
         let writes = writes.join(", or ");
         // The largest list that holds the sockets asked for: the map grows with the relays, so count down.
         let listed: Vec<&str> = match &config.relays {
@@ -1449,13 +1457,12 @@ impl File {
                 format!("connections = {n} needs the history floor of {HISTORY_FLOOR} sockets:")
             }
         };
+        let reserve = u128::from(asked) * u128::from(SOCKET);
         let message = format!(
             "{what} {} GB of socket reserve ({asked} × 576 KiB), plus {parts}: {} GB; the collect share of memory \
              {} GB is {} GB. {fixes}",
-            gb(asked.saturating_mul(SOCKET)),
-            gb(asked
-                .saturating_mul(SOCKET)
-                .saturating_add(derived::fixed_parts(c.map_bytes))),
+            gb(reserve),
+            gb(reserve + u128::from(derived::fixed_parts(c.map_bytes))),
             gb(config.memory),
             gb(share),
         );
@@ -1473,7 +1480,9 @@ impl File {
         let load = derived.load;
         let c = &derived.collect;
         let fixed = derived::fixed_parts(c.map_bytes) + HISTORY_FLOOR * SOCKET;
-        let smallest = derived::memory_for(HISTORY_FLOOR, load.events_per_day);
+        // The floor of 20 sockets fits far below `u64::MAX` bytes; the largest memory is the bound all the same.
+        let smallest =
+            derived::memory_for(HISTORY_FLOOR, load.events_per_day).unwrap_or(u64::MAX / GB);
         let live_then = Collect::of(
             Split::of(smallest * GB).collect,
             load.relays,

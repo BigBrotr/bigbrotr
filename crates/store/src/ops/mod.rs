@@ -78,13 +78,39 @@ impl OpsReport {
         if ok { 0 } else { 3 }
     }
 
-    /// The text for people, rendered from the document alone.
-    pub fn text(&self) -> String {
+    /// The text for people, rendered from the document and the marks alone.
+    pub fn render(&self, marks: Marks) -> String {
         match self {
-            OpsReport::Doctor(d) => d.text(),
+            OpsReport::Doctor(d) => d.render(marks),
             OpsReport::Reconcile(r) => r.text(),
-            OpsReport::Scrub(s) => s.text(),
+            OpsReport::Scrub(s) => s.render(marks),
         }
+    }
+
+    /// The text in a pipe. The binary calls `render` with the marks of its `Style` to print the terminal form.
+    pub fn text(&self) -> String {
+        self.render(Marks::PIPE)
+    }
+}
+
+/// The two marks of a report line (docs/spec/cli.md#output): `✓` and `✗` on a terminal, `ok` and `error:` in a
+/// pipe. The binary knows the terminal and the color, so it gives them.
+#[derive(Clone, Copy, Debug)]
+pub struct Marks<'a> {
+    pub ok: &'a str,
+    pub error: &'a str,
+}
+
+impl Marks<'static> {
+    pub const PIPE: Self = Marks {
+        ok: "ok",
+        error: "error:",
+    };
+}
+
+impl Marks<'_> {
+    fn of(&self, good: bool) -> &str {
+        if good { self.ok } else { self.error }
     }
 }
 

@@ -208,6 +208,11 @@ impl Style {
         self.mark("✓", "ok", "32")
     }
 
+    /// `✗` on a terminal, `error:` in a pipe: a check that failed (docs/spec/cli.md#output).
+    pub(crate) fn fail(&self) -> String {
+        self.mark("✗", "error:", "31")
+    }
+
     pub(crate) fn error(&self) -> String {
         self.mark("error:", "error:", "31")
     }

@@ -1,6 +1,7 @@
 //! The machine checks of docs/spec/code.md#dependency-rules.
 //! Rules 1, 2, 4, 6: every crate has a row in ALLOWED and every edge between workspace crates is in it.
-//! Rule 3: `core` has no I/O or async dependency and its source names no I/O or async item.
+//! Rule 3: `core` has no I/O or async dependency and its source names no I/O or async item; each public parser of
+//! `core` has a fuzz target that calls it.
 //! Rule 5: only the writer of `store` holds an INSERT into `events` or `sightings`.
 //! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md).
 //! Dependency policy (docs/spec/code.md#dependencies): every version requirement is exact, `=x.y.z`.
@@ -352,6 +353,16 @@ const IO_TOKENS: &[&str] = &[
     "UdpSocket",
     "File::",
 ];
+/// Rule 3, "fuzzed": each public parser of `core` (a `pub fn` of outside bytes, `&str` or `&[u8]`, that answers a
+/// `Result` or an `Option`) and the target under `crates/core/fuzz/fuzz_targets/` that calls it
+/// (docs/spec/code.md#fuzz).
+const FUZZED: &[(&str, &str)] = &[
+    ("parse", "event_parse"),
+    ("decode", "nip19"),
+    ("from_closed", "refusal_text"),
+    ("from_notice", "refusal_text"),
+    ("canonical", "url_canonical"),
+];
 /// Rule 5: the only files that may insert into `events` or `sightings`.
 const WRITER_FILES: &[&str] = &["crates/store/src/writer.rs", "crates/store/src/writer/"];
 const RECORD_TABLES: &[&str] = &["events", "sightings"];
@@ -412,6 +423,68 @@ fn core_io_findings(root: &Path) -> Vec<String> {
     found
 }
 
+/// The public parsers of `core` on a tree: (file, name) of each `pub fn` with a `&str` or `&[u8]` parameter that
+/// returns a `Result` or an `Option`.
+fn core_parsers(root: &Path) -> Vec<(String, String)> {
+    // A parameter of outside bytes: `&str` or `&[u8]`, with or without a lifetime.
+    let bytes = |param: &str| {
+        let ty = param.split_once(':').map_or("", |(_, t)| t).trim();
+        let ty = ty.strip_prefix('&').unwrap_or("");
+        let ty = match ty.strip_prefix('\'') {
+            Some(after) => after.split_once(' ').map_or("", |(_, t)| t),
+            None => ty,
+        };
+        matches!(ty.trim(), "str" | "[u8]")
+    };
+    let mut found = Vec::new();
+    for (path, text) in files(root, "crates/core/src", &["rs"]) {
+        let code: String = code_lines(&text).map(|(_, l)| format!("{l}\n")).collect();
+        for (i, _) in code.match_indices("pub fn ") {
+            let rest = &code[i + "pub fn ".len()..];
+            let (Some(open), Some(close)) = (rest.find('('), rest.find(')')) else {
+                continue;
+            };
+            let name = rest[..open].split('<').next().unwrap().trim();
+            let ret = rest[close + 1..].split('{').next().unwrap();
+            // A parser answers whether the bytes were good: a `Result` or an `Option`; a constructor such as
+            // `ProblemDoc::new` takes text but parses nothing.
+            let answers = ret
+                .trim()
+                .strip_prefix("->")
+                .is_some_and(|r| r.trim().starts_with("Result") || r.trim().starts_with("Option"));
+            if answers && rest[open + 1..close].split(',').any(bytes) {
+                found.push((path.clone(), name.to_owned()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Rule 3, "fuzzed", on a tree: a public parser without a row in `table`, a row without its parser, and a row whose
+/// target file is missing or does not call the parser.
+fn fuzz_findings(root: &Path, table: &[(&str, &str)]) -> Vec<String> {
+    let parsers = core_parsers(root);
+    let mut found = Vec::new();
+    for (path, name) in &parsers {
+        if !table.iter().any(|(p, _)| p == name) {
+            found.push(format!("{path}: {name} has no row in FUZZED"));
+        }
+    }
+    for (parser, target) in table {
+        if !parsers.iter().any(|(_, n)| n == parser) {
+            found.push(format!("FUZZED: {parser} is no public parser of core"));
+        }
+        let file = format!("crates/core/fuzz/fuzz_targets/{target}.rs");
+        match std::fs::read_to_string(root.join(&file)) {
+            Ok(text) if code_lines(&text).any(|(_, l)| l.contains(&format!("{parser}("))) => {}
+            Ok(_) => found.push(format!("{file} does not call {parser}")),
+            Err(_) => found.push(format!("{file}: no target for {parser}")),
+        }
+    }
+    found
+}
+
 /// Rule 5 on a tree: an insert into a record table outside the writer files, as SQL text
 /// (`INSERT INTO events`) or as a call of the `clickhouse` crate (`client.insert::<Row>("events")`).
 fn record_insert_findings(root: &Path) -> Vec<String> {
@@ -467,6 +540,17 @@ fn core_does_no_io() {
     assert!(found.is_empty(), "I/O or async code in core: {found:?}");
 }
 
+/// Rule 3, "fuzzed": each public parser of `core` has a fuzz target (docs/spec/code.md#fuzz). Source of truth: the
+/// table FUZZED, written by hand from the parsers of outside bytes.
+#[test]
+fn core_parsers_are_fuzzed() {
+    let found = fuzz_findings(&workspace_root(), FUZZED);
+    assert!(
+        found.is_empty(),
+        "a parser of core without a fuzz target: {found:?}"
+    );
+}
+
 #[test]
 fn only_the_writer_inserts_events_and_sightings() {
     let found = record_insert_findings(&workspace_root());
@@ -497,8 +581,18 @@ fn scanners_find_planted_violations() {
         "crates/jobs/sql/kind_day.sql",
         "INSERT INTO bigbrotr.kind_day SELECT kind FROM bigbrotr.events_x;\n",
     );
+    write(
+        "crates/core/src/event.rs",
+        "pub fn parse(\n    raw: &[u8],\n) -> Result<u8, ()> { Ok(raw[0]) }\npub fn size(&self) -> &str { \"\" }\n",
+    );
+    write(
+        "crates/core/fuzz/fuzz_targets/event_parse.rs",
+        "fuzz_target!(|data: &[u8]| { let _ = parse(data); });\n",
+    );
+    let fuzzed: &[(&str, &str)] = &[("parse", "event_parse")];
     assert!(core_io_findings(&root).is_empty());
     assert!(record_insert_findings(&root).is_empty());
+    assert!(fuzz_findings(&root, fuzzed).is_empty());
 
     write(
         "crates/core/src/load.rs",
@@ -508,9 +602,25 @@ fn scanners_find_planted_violations() {
         "crates/jobs/sql/bad.sql",
         "INSERT  INTO\n  sightings SELECT * FROM t;\n",
     );
+    write(
+        "crates/core/src/nip19.rs",
+        "pub fn decode<'a>(s: &'a str) -> Option<u8> { None }\npub fn new(title: &str) -> Self { Self }\n",
+    );
+    write(
+        "crates/core/fuzz/fuzz_targets/event_parse.rs",
+        "// parse(data) is named only in a comment.\nfuzz_target!(|data: &[u8]| {});\n",
+    );
     let io = core_io_findings(&root);
     let ins = record_insert_findings(&root);
+    let fuzz = fuzz_findings(&root, fuzzed);
     std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        fuzz,
+        vec![
+            "crates/core/src/nip19.rs: decode has no row in FUZZED".to_owned(),
+            "crates/core/fuzz/fuzz_targets/event_parse.rs does not call parse".to_owned(),
+        ]
+    );
     assert_eq!(io, vec!["crates/core/src/load.rs:1: std::fs".to_owned()]);
     assert_eq!(
         ins,
