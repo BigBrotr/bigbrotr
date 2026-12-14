@@ -343,14 +343,14 @@ mod tests {
     }
 
     // Property: OpsCmd is flattened into StoreCmd, so the tree is `migrate` and the commands of OpsCmd.
-    // Source of truth: the v0.1 database commands of docs/spec/cli.md#command-tree.
+    // Source of truth: the database commands of docs/spec/cli.md#command-tree, in the order of that table.
     #[test]
     fn store_cmd_lists_migrate() {
         let names: Vec<String> = Cli::command()
             .get_subcommands()
             .map(|c| c.get_name().to_owned())
             .collect();
-        assert_eq!(names, ["migrate", "doctor", "scrub"]);
+        assert_eq!(names, ["migrate", "doctor", "reconcile", "scrub"]);
         assert!(matches!(
             Cli::try_parse_from(["bigbrotr", "migrate"]).unwrap().cmd,
             super::StoreCmd::Migrate

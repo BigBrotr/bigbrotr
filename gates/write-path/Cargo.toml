@@ -1,0 +1,21 @@
+# The harness of the study "Write path at p95 1 s" (ROADMAP.md#studies, #526). It is its own workspace: the product
+# workspace and its dependency graph do not change. It links the writer of the product by path, with the test kit
+# for its scratch database and its epochs; the versions are the exact ones of the root Cargo.toml.
+[package]
+name = "write-path"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+bigbrotr-core = { path = "../../crates/core" }
+bigbrotr-store = { path = "../../crates/store", features = ["testkit"] }
+hex = "=0.4.3"
+# The allocator of the harness only, never of the product: the epoch is filled on one thread and frees there 300,000
+# copies a second that the generator threads allocated. With the glibc allocator those frees took 40 ms of each
+# 100 ms tick and the fill fell behind the rate; with mimalloc 16 ms (measured on the development host).
+mimalloc = { version = "=0.1.52", default-features = false }
+secp256k1 = "=0.33.1"
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }

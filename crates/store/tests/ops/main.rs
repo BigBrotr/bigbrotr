@@ -1,8 +1,10 @@
-//! The operations commands on the engines of compose.yaml (lane store-ops): `doctor` and `scrub`.
-//! The faults are planted with SQL written here; the checks read the documents of the commands.
+//! The operations commands on the engines of compose.yaml (lane store-ops): `doctor`, `reconcile` and `scrub`.
+//! The faults are planted with SQL written here. The checks read the documents of the commands, and for `reconcile`
+//! also SQL written here from the rules of docs/spec/data.md.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod doctor;
+mod reconcile;
 mod scrub;
 
 use std::sync::OnceLock;

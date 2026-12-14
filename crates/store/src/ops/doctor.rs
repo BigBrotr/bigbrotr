@@ -138,9 +138,10 @@ pub struct Summary {
     pub fail: u32,
 }
 
-/// The fix of the three invariants that `reconcile` repairs, before `reconcile` exists (docs/spec/cli.md#doctor).
-pub const RECONCILE_V02: &str =
-    "repair: bigbrotr reconcile (v0.2); the data that v0.1 collects is throwaway";
+/// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
+pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
+const RECONCILE_AGAIN: &str =
+    "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --json";
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
 const REPORT: &str = "open an issue and attach: bigbrotr doctor --json";
 
@@ -324,44 +325,44 @@ fn invariant_finding(key: &str, n: u64) -> Finding {
             format!(
                 "{n} event keys have sightings and no event row: a sighting is never written before its body, so the record lost event rows it acknowledged, or a restore was partial"
             ),
-            REPORT,
+            &[REPORT][..],
         ),
         "events_without_sighting" => (
             format!(
                 "{n} events have no sighting: a crash between the events and the sightings step of an epoch leaves a few, and collect fetches them again"
             ),
-            REPORT,
+            &[REPORT][..],
         ),
         "sessions_beyond_data" => (
             format!(
                 "{n} closed sessions end after W, the watermark of the last acknowledged epoch: they claim coverage that no acknowledged epoch holds"
             ),
-            REPORT,
+            &[REPORT][..],
         ),
         "cursors_beyond_acknowledged" => (
             format!(
                 "{n} cursors claim history the record does not hold: the record lost rows after they were acknowledged, or a restore was partial"
             ),
-            RECONCILE_V02,
+            &[RECONCILE, RECONCILE_AGAIN][..],
         ),
         "relays_missing_in_clickhouse" => (
             format!(
                 "{n} relays are cited by record rows and have no copy in the ClickHouse table relays"
             ),
-            RECONCILE_V02,
+            &[RECONCILE, RECONCILE_AGAIN][..],
         ),
         _ => (
             format!(
                 "{n} PostgreSQL sequences give an id that ClickHouse already holds, so an id can be used twice"
             ),
-            RECONCILE_V02,
+            &[RECONCILE, RECONCILE_AGAIN][..],
         ),
     };
     Finding {
         key: format!("invariants.{key}"),
         severity: Severity::Problem,
         detail,
-        fix: vec![fix.to_owned()],
+        fix: fix.iter().map(|f| (*f).to_owned()).collect(),
     }
 }
 

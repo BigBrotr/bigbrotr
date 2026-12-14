@@ -3,6 +3,7 @@
 //! of `run`, its document a variant of `OpsReport` and a row of `DOCUMENTS`, and `lib.rs` never changes.
 
 pub mod doctor;
+pub mod reconcile;
 pub mod scrub;
 
 use bigbrotr_core::doc::Document;
@@ -14,6 +15,8 @@ use crate::{Error, Store};
 pub enum OpsCmd {
     /// Check engines, schema, data and the invariants of the record (docs/spec/cli.md#doctor)
     Doctor,
+    /// Rebuild cursors and identities from the record
+    Reconcile,
     /// Compute ids and verify signatures of stored events again (docs/spec/cli.md#short-commands)
     Scrub {
         /// Check N random events instead of every one
@@ -27,6 +30,7 @@ pub enum OpsCmd {
 #[serde(untagged)]
 pub enum OpsReport {
     Doctor(Box<doctor::DoctorDoc>),
+    Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
 }
 
@@ -37,6 +41,11 @@ impl OpsCmd {
             name: "doctor",
             major: 1,
             schema: || schemars::schema_for!(doctor::DoctorDoc),
+        },
+        Document {
+            name: "reconcile",
+            major: 1,
+            schema: || schemars::schema_for!(reconcile::ReconcileDoc),
         },
         Document {
             name: "scrub",
@@ -50,16 +59,19 @@ impl OpsCmd {
             OpsCmd::Doctor => doctor::run(store)
                 .await
                 .map(|d| OpsReport::Doctor(Box::new(d))),
+            OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
             OpsCmd::Scrub { sample } => scrub::run(store, sample).await.map(OpsReport::Scrub),
         }
     }
 }
 
 impl OpsReport {
-    /// docs/spec/cli.md#exit-codes: 3 when the check completed and found a problem, else 0.
+    /// docs/spec/cli.md#exit-codes: 3 when a check completed and found a problem, else 0.
     pub fn exit_code(&self) -> u8 {
         let ok = match self {
             OpsReport::Doctor(d) => d.ok,
+            // It repairs what the record proves and says what it did: 0 (docs/spec/cli.md#short-commands).
+            OpsReport::Reconcile(_) => true,
             OpsReport::Scrub(s) => s.ok,
         };
         if ok { 0 } else { 3 }
@@ -69,6 +81,7 @@ impl OpsReport {
     pub fn text(&self) -> String {
         match self {
             OpsReport::Doctor(d) => d.text(),
+            OpsReport::Reconcile(r) => r.text(),
             OpsReport::Scrub(s) => s.text(),
         }
     }

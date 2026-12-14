@@ -1,6 +1,7 @@
 //! Property: keepalive and recovery of a live subscription (docs/spec/collect.md#live). A socket whose relay misses
 //! two pongs closes, and its session covers only the time a frame proved the relay there; a live subscription that
-//! comes back asks its gap with one `REQ` from the end of the previous live session − 120 s to the request time.
+//! comes back asks its gap with one `REQ` from the end of the previous live session − 120 s to the request time. A
+//! send that a relay does not take within 10 s ends the socket the same way.
 //! Source of truth: the replay server's counts of pings, upgrades and requests, with the time of each; for an order
 //! of messages that the replay server cannot send, the frames of a relay scripted in the test, in the NIP-01 form
 //! written here by hand.
@@ -22,7 +23,13 @@ mod live {
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
 
-    use crate::common::actor::{BASE_MS, config, replay, spawn, spawn_at, unix_s};
+    use crate::common::actor::{BASE_MS, Run, config, replay, spawn, spawn_at, unix_s};
+
+    /// The payload of each ping of a relay that fills the socket buffers: 125 bytes, the most a control frame holds
+    /// (RFC 6455, 5.5).
+    const PING_PAYLOAD: [u8; 125] = [0; 125];
+    /// The send limit of the actor (start value).
+    const SEND_WAIT: Duration = Duration::from_secs(10);
 
     /// The next text frame that the scripted relay reads; a ping gets its pong from the WebSocket layer.
     async fn read(relay: &mut WebSocketStream<TcpStream>) -> String {
@@ -227,5 +234,128 @@ mod live {
         assert_eq!(second_end.session, second.session);
         assert_eq!(second_end.status, Status::Interrupted);
         assert_eq!(second_end.ended_ms, second.started_ms);
+    }
+
+    /// A scripted relay that reads only the upgrade: its receive buffer is at the kernel minimum, so the actor's
+    /// send buffer holds the rest of what the actor writes.
+    async fn deaf_relay(
+        gap_from_ms: Option<i64>,
+    ) -> (TcpListener, Run, WebSocketStream<TcpStream>) {
+        let socket =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        socket.set_recv_buffer_size(1).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        socket.bind(&addr.into()).unwrap();
+        socket.listen(8).unwrap();
+        let listener = TcpListener::from_std(socket.into()).unwrap();
+        let run = spawn_at(Some(listener.local_addr().unwrap()), gap_from_ms);
+        let (tcp, _) = listener.accept().await.unwrap();
+        let relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        (listener, run, relay)
+    }
+
+    /// Fills the socket buffers of the actor: the WebSocket layer of the actor answers each ping with a pong of the
+    /// same payload, which the relay never reads. Twice the largest send buffer the host gives a socket (the third
+    /// value of `tcp_wmem`), in pongs.
+    async fn fill(relay: &mut WebSocketStream<TcpStream>) {
+        let wmem = std::fs::read_to_string("/proc/sys/net/ipv4/tcp_wmem").unwrap();
+        let wmem_max: usize = wmem.split_whitespace().nth(2).unwrap().parse().unwrap();
+        for _ in 0..2 * wmem_max / PING_PAYLOAD.len() {
+            relay
+                .feed(Message::Ping(PING_PAYLOAD.to_vec().into()))
+                .await
+                .unwrap();
+        }
+        relay.flush().await.unwrap();
+    }
+
+    /// The socket dropped: the relay reads what reached it, then the end of the stream, and no close frame; the
+    /// actor dials again.
+    async fn dropped(listener: &TcpListener, mut relay: WebSocketStream<TcpStream>) {
+        loop {
+            match relay.next().await {
+                Some(Ok(Message::Close(f))) => {
+                    panic!("a broken socket sends no close frame: {f:?}")
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => break,
+            }
+        }
+        let again = tokio::time::timeout(Duration::from_secs(3_600), listener.accept()).await;
+        assert!(again.is_ok(), "no second dial");
+    }
+
+    /// A relay that stops reading: once the socket buffers are full, a send of the actor waits for space that never
+    /// comes. The keepalive ping at 60 s waits at most 10 s; then the session ends `interrupted` at the last frame of
+    /// the relay, the socket drops at once, with no close frame, and the actor dials again. Without the limit the
+    /// actor waits on that ping forever, and its keepalive never counts the missed pongs.
+    #[tokio::test(start_paused = true)]
+    async fn send_to_relay_that_stops_reading() {
+        let (listener, mut run, mut relay) = deaf_relay(None).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let open = run.open().await;
+        assert_eq!(open.method, Method::Live);
+        let opened = Instant::now();
+        fill(&mut relay).await;
+
+        let end = run.end().await;
+        // The ping at 60 s, then the send limit; the missed pongs would end the socket only at 180 s, and a close
+        // frame would wait 1 s more.
+        assert_eq!(Instant::now() - opened, Duration::from_secs(60) + SEND_WAIT);
+        assert_eq!(end.session, open.session);
+        assert_eq!(end.status, Status::Interrupted);
+        // The session covers none of the time the send waited.
+        assert!(end.ended_ms < run.clock.unix_ms_at(opened + Duration::from_secs(60)));
+        dropped(&listener, relay).await;
+    }
+
+    /// The requests that an `EOSE` makes: the `CLOSE` of the recovery, and the live `REQ` that replaces one whose
+    /// `limit:0` the relay ignored. Each that the relay does not take within the send limit ends the socket at that
+    /// limit; none waits for the next ping time.
+    #[tokio::test(start_paused = true)]
+    async fn request_after_eose_to_relay_that_stops_reading() {
+        // The `CLOSE` of the recovery.
+        let (listener, mut run, mut relay) = deaf_relay(Some(BASE_MS - 3_600_000)).await;
+        let gap = run.open().await;
+        assert_eq!(gap.method, Method::Req);
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let live = run.open().await;
+        assert_eq!(live.method, Method::Live);
+        fill(&mut relay).await;
+        write(&mut relay, r#"["EOSE","gap"]"#).await;
+        let asked = Instant::now();
+        let gap_end = run.end().await;
+        assert_eq!(gap_end.session, gap.session);
+        let live_end = run.end().await;
+        assert_eq!(Instant::now() - asked, SEND_WAIT);
+        assert_eq!(
+            (live_end.session, live_end.status),
+            (live.session, Status::Interrupted)
+        );
+        assert!(live_end.ended_ms <= run.clock.unix_ms_at(asked));
+        dropped(&listener, relay).await;
+
+        // The live `REQ` from now, after events before `EOSE`.
+        let (listener, mut run, mut relay) = deaf_relay(None).await;
+        let event = fixtures::synthetic(1).remove(0);
+        let frame = format!(
+            r#"["EVENT","live",{}]"#,
+            String::from_utf8(event.to_json()).unwrap()
+        );
+        write(&mut relay, &frame).await;
+        let early = run.open().await;
+        assert_eq!(early.method, Method::Req);
+        assert!(matches!(run.next().await, Report::Copy(_)));
+        fill(&mut relay).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let asked = Instant::now();
+        let early_end = run.end().await;
+        assert_eq!(Instant::now() - asked, SEND_WAIT);
+        assert_eq!(
+            (early_end.session, early_end.status),
+            (early.session, Status::Interrupted)
+        );
+        dropped(&listener, relay).await;
     }
 }
