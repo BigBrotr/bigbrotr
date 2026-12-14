@@ -145,9 +145,11 @@ impl Drop for Collect {
 }
 
 /// The environment of collect on the test pair of `db` with the relays `urls`. ClickHouse is reached as the user
-/// `collect`, the writer user of an installation (docs/spec/code.md#isolation).
+/// `collect`, the writer user of an installation (docs/spec/code.md#isolation). The metrics endpoints listen on a
+/// free port of 127.0.0.1, which the log line "metrics endpoints listen" names: tests run at once.
 pub(crate) fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
     vec![
+        ("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0".into()),
         ("BIGBROTR_CONFIG", config(db, urls).display().to_string()),
         (
             "BIGBROTR_SEEDS",

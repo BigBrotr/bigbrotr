@@ -732,9 +732,9 @@ setup     backup none · notify off · heartbeat off
 | `/metrics` | Prometheus metrics, names `bb_<crate>_…`, no per-relay label |
 | `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
 
-In Compose the endpoints listen on the container address, never published on the host. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships.
+In Compose the endpoints listen on the container address, never published on the host: `BIGBROTR_METRICS_LISTEN` (an address and port) sets the address, default `0.0.0.0` with the port of the role in the table of services, so a test or a second role on one host takes a port of its own. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships.
 
-Release: v0.1 (`bigbrotr health <role>`), v0.2 (`/metrics`), v0.3 (verdict, the `setup` line, alert evaluation in maintain, `notify_url`, `heartbeat_url`, `BIGBROTR_INSTANCE`, `/healthz` and `/readyz`, the Compose health checks, `observe`)
+Release: v0.1 (`bigbrotr health <role>`), v0.2 (`/metrics`, `/healthz` and `/readyz` of collect), v0.3 (verdict, the `setup` line, alert evaluation in maintain, `notify_url`, `heartbeat_url`, `BIGBROTR_INSTANCE`, the endpoints of the other roles, the Compose health checks, `observe`)
 
 Open: the 5-minute heartbeat and the 3-tick `RoleDown` are start values, set after the 7-day run (v1.0).
 

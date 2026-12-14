@@ -6,6 +6,7 @@ mod config;
 mod date;
 mod doc;
 mod logs;
+mod metrics;
 mod render;
 
 use std::process::ExitCode;
@@ -17,9 +18,6 @@ use clap::error::ErrorKind;
 
 use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, Role, SchemaCmd};
 use doc::{ConfigCheckDoc, ProblemDoc};
-
-// The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
-use prometheus_client as _;
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -73,8 +71,13 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             }
         }
         Command::Schema(SchemaCmd::Json { command }) => schema_json(&command, out),
+        Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
+            &metrics::registry(),
+        ))),
         Command::Store(cmd) => store(cmd, out),
-        Command::Collect => collect::role(&global.config, out),
+        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, || {
+            collect::role(&global.config, out)
+        }),
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),

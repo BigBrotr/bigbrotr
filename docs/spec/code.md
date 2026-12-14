@@ -500,7 +500,7 @@ Release: v0.1.
 - Each crate has its own `metrics.rs` and registers with the prefix `bb_<crate>_`: no central file that two lanes touch. Names end with the unit (`_seconds`, `_bytes`, `_total`, `_ratio`).
 - No per-relay label: with 20,000 relays that is 20,000 series per metric. Per-relay facts are in the status rows and in SQL.
 - The metrics reference is generated, never committed: `bigbrotr schema metrics` writes it from the HELP lines; the gate checks that it builds and that every metric has a HELP line and a unit suffix; the release build publishes it to the documentation site.
-- `/metrics` (v0.2), `/healthz` and `/readyz` (v0.3) listen on a separate port of each role, on the internal network only. `bigbrotr health <role>` exists from v0.1 ([cli.md#short-commands](cli.md#short-commands)); the Compose health checks that call it and the HTTP health endpoints are v0.3 ([deploy.md#monitoring](deploy.md#monitoring)). The metric list and the alert rules are in [flow.md](flow.md). Prometheus and the `observe` profile are optional, for graphs; the alerts do not depend on them ([Roles and processes](#roles)).
+- `/metrics`, `/healthz` and `/readyz` (v0.2 for collect, v0.3 for the other roles) listen on a separate port of each role, on the internal network only. `bigbrotr health <role>` exists from v0.1 ([cli.md#short-commands](cli.md#short-commands)); the Compose health checks that call it are v0.3 ([deploy.md#monitoring](deploy.md#monitoring)). The metric list and the alert rules are in [flow.md](flow.md). Prometheus and the `observe` profile are optional, for graphs; the alerts do not depend on them ([Roles and processes](#roles)).
 
 ```rust
 // crates/store/src/metrics.rs
@@ -512,7 +512,7 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
 }
 ```
 
-Release: v0.2 (`/metrics`); v0.3 (`/healthz`, `/readyz`).
+Release: v0.2 (the endpoints of collect); v0.3 (the endpoints of the other roles).
 
 <a id="migrations"></a>
 ## SQL and migrations

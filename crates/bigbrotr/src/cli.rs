@@ -74,7 +74,7 @@ pub(crate) enum Command {
     /// probe | sync
     #[command(subcommand)]
     Relay(RelayCmd),
-    /// json
+    /// json | metrics
     #[command(subcommand)]
     Schema(SchemaCmd),
 }
@@ -204,6 +204,8 @@ pub(crate) enum SchemaCmd {
         #[arg(required = true)]
         command: Vec<String>,
     },
+    /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
+    Metrics,
 }
 
 /// How text for people looks here: a terminal gets aligned columns and symbols, a pipe tab-separated words.
