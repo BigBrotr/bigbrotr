@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::{Ctx, GOODBYE_WAIT, Report, Running, closed_status, stop_signal};
+use super::{Ctx, GOODBYE_WAIT, Report, Running, SEND_WAIT, closed_status, stop_signal};
 use crate::addr::Kind;
 use crate::dial::{self, Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
@@ -276,6 +276,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 }
 
+/// A send under the limit of every send of the actor (`SEND_WAIT`); on `Err` the caller drops the socket.
 async fn send(socket: &mut Socket, text: String) -> Result<(), ()> {
-    socket.ws.send(Message::text(text)).await.map_err(|_| ())
+    match tokio::time::timeout(SEND_WAIT, socket.ws.send(Message::text(text))).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) | Err(_) => Err(()),
+    }
 }
