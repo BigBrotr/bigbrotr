@@ -10,7 +10,7 @@
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
 # fast: format, clippy with -D warnings, no tracked home path, the design site check. Under one minute when warm.
-# full: fast, the engines up and at their pinned versions, cargo test of the whole workspace (unit, property,
+# full: fast, clippy of each crate gates/*/Cargo.toml, the engines up and at their pinned versions, cargo test of the whole workspace (unit, property,
 # integration on the engines, the layer table), the profile caps and every tool self-test. No release build: hosted
 # CI builds the artefact once (release-build). The last line says the seconds and the tests run ("N passed" of
 # cargo test, summed); tools/merge-train logs both, and tools/profile compares seconds per test.
@@ -137,6 +137,9 @@ prune() {
 
 full() {
   fast
+  for m in gates/*/Cargo.toml; do  # the study harnesses are crates of their own: a change of a shared crate must not break them (#1280)
+    cargo clippy --locked --all-targets --manifest-path "$m" -- -D warnings
+  done
   engines
   prune || echo "tools/gate: prune of old test databases failed" >&2
   cargo test --workspace --locked
