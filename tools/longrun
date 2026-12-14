@@ -531,8 +531,26 @@ def self_test():
                                  + "echo rows 1", r"rows (\d+)", 24)}
         assert run_one("heavy", paused_long, fake) == "ok", "paused 1.5 s with a limit of 1 s: not killed"
         TIMEOUT = {}
+        print("--- gates/write-path/run takes only the project this runner sets: another one is not removed")
+        # cargo and docker are fakes that log their call and fail, so neither guard nor build reaches an engine.
+        fakebin, called = os.path.join(ROOT, "bin"), os.path.join(ROOT, "write-path.calls")
+        os.makedirs(fakebin)
+        for tool in ("cargo", "docker"):
+            with open(os.path.join(fakebin, tool), "w") as f:
+                f.write('#!/bin/sh\necho %s >> "%s"; exit 1\n' % (tool, called))
+            os.chmod(os.path.join(fakebin, tool), 0o755)
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gates", "write-path", "run")
+        def write_path(project):
+            if os.path.exists(called):
+                os.remove(called)
+            r = subprocess.run(["/bin/sh", script, "A"], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=fakebin + os.pathsep + os.environ["PATH"], COMPOSE_PROJECT_NAME=project))
+            return r.returncode, open(called).read().split() if os.path.exists(called) else []
+        for other in ("bigbrotr-dev", "bigbrotr-staging"):  # the projects of the shared engines and of staging
+            assert write_path(other) == (2, []), "COMPOSE_PROJECT_NAME=%s: the run went on" % other
+        assert write_path("bigbrotr-write-path")[1] == ["cargo"], "the project of the job: the run stops before the build"
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study, "
-          "pause while a full gate runs")
+          "pause while a full gate runs, the project of write-path")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

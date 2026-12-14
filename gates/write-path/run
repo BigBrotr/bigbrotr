@@ -15,14 +15,19 @@
 # $BB_SCRATCH/gates/write-path/<start time>, BB_SCRATCH default /work/scratch). Exits 1 with "NOT VALID" when a
 # read-back count, an invariant or a setting is wrong.
 set -eu
+# tools/longrun sets COMPOSE_PROJECT_NAME to the project whose containers a full gate pauses: bigbrotr-write-path.
+# Any other value names engines of someone else (bigbrotr-dev, bigbrotr-staging) that "down --volumes" would remove.
+project=bigbrotr-write-path
+case ${COMPOSE_PROJECT_NAME:-$project} in
+  "$project") ;;
+  *) echo "write-path: COMPOSE_PROJECT_NAME is $COMPOSE_PROJECT_NAME, not $project: no run, so that no engines of another project are removed" >&2; exit 2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${BB_CACHE_DIR:-/work/cache}/target-write-path}
 export CARGO_TARGET_DIR
 cargo build --quiet --release --locked --manifest-path "$here/Cargo.toml"
 
-# tools/longrun sets COMPOSE_PROJECT_NAME to the project whose containers a full gate pauses.
-project=${COMPOSE_PROJECT_NAME:-bigbrotr-write-path}
 compose() { docker compose -p "$project" -f "$root/compose.yaml" -f "$here/compose.yaml" "$@"; }
 scratch=${BB_SCRATCH:-/work/scratch}/gates/write-path
 mkdir -p "$scratch"
