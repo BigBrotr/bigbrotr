@@ -420,7 +420,6 @@ mod addr {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn forty_relays_on_one_address() {
         const RELAYS: usize = 40;
         let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
@@ -512,7 +511,6 @@ mod addr {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn paused_host_holds_no_place() {
         let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
             corpus: Vec::new(),
@@ -606,7 +604,6 @@ mod addr {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn host_at_its_ceiling_leaves_the_address() {
         // Host a.test has its 60 connections of the hour, and 12 history and 32 live dials of it wait. They hold no
         // place on 127.0.0.1, so host b.test on the same address gets a live and a history socket at once.

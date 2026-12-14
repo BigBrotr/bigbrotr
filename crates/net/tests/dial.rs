@@ -412,7 +412,6 @@ mod dial {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn rebind_dials_the_first_answer() {
         // On real sockets: the name answers 127.0.0.1 first and 127.0.0.2 on a second query; both listen.
         let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -438,7 +437,6 @@ mod dial {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn no_upgrade_after_3xx() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -496,7 +494,7 @@ mod dial {
             }
         );
         assert_eq!(err.to_string(), "blocked-address");
-        // Every other port of the engine host is refused too, in both builds.
+        // Every other port of the engine host is refused too.
         let other_port = SocketAddr::new(engine.ip(), engine.port().wrapping_add(1));
         let relay = url(&format!("ws://clickhouse.test:{}", other_port.port()));
         assert_eq!(
@@ -512,7 +510,7 @@ mod dial {
         // With no engine, a test-dial build allows the loopback address itself: the refusals above are the engine rule.
         assert_eq!(
             Guard::default().check(other_port).is_ok(),
-            cfg!(feature = "test-dial") && engine.ip().is_loopback()
+            engine.ip().is_loopback()
         );
     }
 
@@ -520,10 +518,7 @@ mod dial {
     fn strict_ignores_test_dial() {
         let loopback = addr("127.0.0.1:7777");
         assert!(Guard::strict().check(loopback).is_err());
-        assert_eq!(
-            Guard::default().check(loopback).is_ok(),
-            cfg!(feature = "test-dial")
-        );
+        assert!(Guard::default().check(loopback).is_ok());
         // The allow list of test-dial is loopback and the Compose network, nothing else.
         for other in [
             "10.0.0.5:7777",
@@ -533,10 +528,7 @@ mod dial {
         ] {
             assert!(Guard::default().check(addr(other)).is_err(), "{other}");
         }
-        assert_eq!(
-            Guard::default().check(addr("172.18.0.3:7777")).is_ok(),
-            cfg!(feature = "test-dial")
-        );
+        assert!(Guard::default().check(addr("172.18.0.3:7777")).is_ok());
     }
 
     fn ms(n: u64) -> Duration {
@@ -673,7 +665,6 @@ mod dial {
     const PLACEHOLDER: SocketAddr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
 
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn sni_is_the_host_name() {
         // A plain listener reads the TLS ClientHello and closes: the server name it carries is the URL's host.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -709,7 +700,6 @@ mod dial {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn upgrades_on_a_replay_relay() {
         let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
             corpus: Vec::new(),
@@ -747,7 +737,6 @@ mod dial {
     /// its own code and not tungstenite; an `AuthorOnly` relay challenges each connection first with
     /// `["AUTH","replay-<relay>-<connection>"]`, and answers a `REQ` on its empty corpus with one `EOSE`.
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn first_frame_after_upgrade_arrives() {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
@@ -926,7 +915,6 @@ mod dial {
     /// (RFC 8305: the refusal starts IPv4 at once), and the `open` outcome of each family is what the operating
     /// system answered: IPv6 refused, IPv4 connected.
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn both_families() {
         let net = replay(vec![bigbrotr_replay::Hostile::BrokenAaaa]).await;
         let (host, v6, v4) = net.broken_aaaa(0).unwrap();
@@ -962,7 +950,6 @@ mod dial {
     /// Property: each phase is set only when the dial reached it, and an answer other than 101 keeps its four
     /// headers, each cut to 64 characters.
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn phases_and_headers() {
         use bigbrotr_replay::{Header, Hostile, Refusal};
 
@@ -1086,7 +1073,6 @@ mod dial {
     /// Property: the outcome of a family is what its attempt met. Sources: RFC 8305 for the order, the connect
     /// results of the operating system, and the Linux errno table (`ENETUNREACH` is 101).
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn family_outcomes() {
         // IPv6 connects before the IPv4 attempt is due: IPv4 is not tried.
         let both = [addr(V4), addr(V6)];
@@ -1183,7 +1169,6 @@ mod dial {
     /// upgrade. Its outcome comes when it ends. Source: the bytes the listener reads, and the kernel, which drops a
     /// SYN to a listener whose accept queue is full and takes its retry once there is room.
     #[tokio::test]
-    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn loser_runs_on_without_tls() {
         let (v6, v4) = full_v6_beside_v4();
         let port = v4.local_addr().unwrap().port();
