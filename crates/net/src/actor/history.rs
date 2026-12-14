@@ -3,8 +3,9 @@
 //! read by the paged REQ walk (`crate::walk`), with its spot checks; a body fetch asks ids, 500 per filter. Every
 //! request waits for room under the ceiling of its host (rule 6) and goes out only with the permit for its answer
 //! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit. A window of a NIP-77 relay is
-//! reconciled instead (`sync`).
+//! reconciled instead (`sync`). The class probe runs in the same queue (`probe`).
 
+mod probe;
 mod sync;
 
 use std::time::Duration;
@@ -15,7 +16,7 @@ use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, Received, SessionId, Window};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{Ctx, GOODBYE_WAIT, LocalSet, Report, Running, SEND_WAIT, stop_signal};
@@ -30,8 +31,6 @@ use crate::walk::{self, CheckResult, Fate, Step, Walk};
 const IDLE: Duration = Duration::from_secs(600);
 /// A body fetch and a spot check ask at most this many ids in one filter (docs/spec/collect.md#nip77).
 const IDS_PER_FILTER: usize = 500;
-/// The page of a relay until a walk measures a lower cut (docs/spec/collect.md#class, start value).
-const PAGE_START: usize = 500;
 /// The frame limit of a relay until the probe measures it (#583): the strfry frame, the largest the spec allows.
 const FRAME_START: usize = 500_000;
 /// The p95 event size of a relay that has no measurement: a request reserves this many bytes per event it can get
@@ -53,6 +52,10 @@ pub(super) enum Work {
     Fetch {
         ids: Vec<EventId>,
         session: SessionId,
+    },
+    Probe {
+        ids: Vec<EventId>,
+        reply: oneshot::Sender<crate::probe::Probe>,
     },
 }
 
@@ -125,7 +128,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             stopped,
             socket: None,
             subs: 0,
-            page: PAGE_START,
+            page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
         }
     }
@@ -149,6 +152,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Some(Work::Window { w, session }) => self.walk(w, session).await,
                 Some(Work::Sync { w, session, local }) => self.sync(w, session, local).await,
                 Some(Work::Fetch { ids, session }) => self.fetch(&ids, session).await,
+                Some(Work::Probe { ids, reply }) => self.probe(&ids, reply).await,
                 None => break,
             }
         }
