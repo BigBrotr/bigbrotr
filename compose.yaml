@@ -1,13 +1,26 @@
-# Development stack on the development VM: the two engines that the tests, the full gate and the v0.1 tracer use.
-# The roles (migrate, collect, ...) join this file with their v0.1 issues; the release compose.yaml is built from
-# deploy/ (docs/spec/deploy.md). Ports bind to 127.0.0.1 only. A fixed project name, so that a gate in a clean
-# checkout finds the running engines instead of starting a second pair.
+# Development stack on the development VM: the two engines that the tests, the full gate and the v0.1 tracer use, and
+# the roles of v0.1 from one image (Dockerfile). The release compose.yaml is built from deploy/ (docs/spec/deploy.md).
+# Ports bind to 127.0.0.1 only. A fixed project name, so that a gate in a clean checkout finds the running engines
+# instead of starting a second pair.
 #   docker compose up -d --wait --no-recreate clickhouse postgres
 # Every worktree and gate shares these engines, so no start recreates them (docs/spec/code.md#isolation). The issue
 # that changes a service applies the change once, from its branch: docker compose up -d --wait <service>.
 # ClickHouse recreated without the storage policies (DDL fails with code 478, or the server exits 222), after git fetch:
 #   git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse
+# The tracer: migrate both engines, then collect from the 20 relays of config/tracer-relays.txt into the databases
+# bigbrotr. CLICKHOUSE_DB creates the ClickHouse one in a new volume only; a volume made before it needs once:
+#   docker compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr -q "CREATE DATABASE IF NOT EXISTS bigbrotr"
+#   docker compose up -d --wait migrate collect
+#   docker compose exec -T collect bigbrotr doctor --json
 name: bigbrotr-dev
+
+# What every role shares: the image, built here, and the container settings.
+x-bigbrotr: &bigbrotr
+  build: .
+  image: bigbrotr-dev/bigbrotr:0.1.0
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 services:
   clickhouse:
@@ -17,6 +30,7 @@ services:
       CLICKHOUSE_USER: bigbrotr
       CLICKHOUSE_PASSWORD: bigbrotr   # a development value: never used outside this VM
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_DB: bigbrotr         # the database of the tracer
     volumes: ["clickhouse:/var/lib/clickhouse"]
     configs: [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
     ulimits: {nofile: {soft: 262144, hard: 262144}}
@@ -40,6 +54,41 @@ services:
       test: ["CMD", "pg_isready", "-U", "bigbrotr"]
       interval: 2s
       retries: 60
+
+  # The roles of v0.1 (docs/spec/deploy.md#services). One image; settings of docs/spec/security.md, container settings.
+  migrate:
+    <<: *bigbrotr
+    command: migrate
+    environment:
+      BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr
+      BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
+    restart: "no"
+    depends_on:
+      clickhouse: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+
+  collect:
+    <<: *bigbrotr
+    command: collect
+    environment:
+      # The writer user that migrate creates, with the password of the URL of migrate (docs/spec/code.md#isolation).
+      BIGBROTR_CLICKHOUSE_URL: http://collect:bigbrotr@clickhouse:8123/bigbrotr
+      BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
+      BIGBROTR_SEEDS: /etc/bigbrotr/seeds.txt
+    volumes:
+      - ./config/tracer.toml:/etc/bigbrotr/bigbrotr.toml:ro
+      - ./config/tracer-seeds.txt:/etc/bigbrotr/seeds.txt:ro
+    # The collect share of memory = "7GB" of config/tracer.toml, in bytes (bigbrotr config check: memory.collect_bytes).
+    mem_limit: 1358704578
+    ulimits: {nofile: {soft: 65536, hard: 65536}}
+    # The clean stop ends within 30 s (docs/spec/collect.md#start-stop-crash); Compose kills after this.
+    stop_grace_period: 35s
+    # No healthcheck yet: bigbrotr health collect is not in the build (#1148); it joins with #1181.
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      clickhouse: {condition: service_healthy}
+      postgres: {condition: service_healthy}
 
 volumes:
   clickhouse:

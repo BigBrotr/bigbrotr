@@ -1,0 +1,31 @@
+# The configuration of the v0.1 tracer: the dev Compose stack (compose.yaml) and staging run collect with it.
+# Every key: docs/spec/config.md. The relays equal config/tracer-relays.txt (deploy::tracer_files_agree).
+
+[collect]
+relays = [
+  "wss://nos.lol",
+  "wss://relay.ditto.pub",
+  "wss://relay.dreamith.to",
+  "wss://nostr.mom",
+  "wss://nostr.dler.com",
+  "wss://staging.yabu.me",
+  "wss://no.str.cr",
+  "wss://yabu.me",
+  "wss://relay.nostr.net",
+  "wss://relay.satlantis.io",
+  "wss://relay.primal.net",
+  "wss://nostr-01.yakihonne.com",
+  "wss://offchain.pub",
+  "wss://slick.mjex.me",
+  "wss://directory.yabu.me",
+  "wss://nostr.sathoarder.com",
+  "wss://nostr.liberty.fans",
+  "wss://relay.npubhaus.com",
+  "wss://relay.mostro.network",
+  "wss://relay.divine.video",
+]
+
+[resources]
+# 20 listed relays need 6.34 GB (config check, with config/tracer-seeds.txt); at "6GB" config check refuses more
+# than 4 (docs/spec/config.md#shares). The collect share of "7GB" is the mem_limit of collect in compose.yaml.
+memory = "7GB"
