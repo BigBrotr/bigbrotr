@@ -308,13 +308,19 @@ CREATE OR REPLACE VIEW bb.feed (
   ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
 ) AS
 WITH
-  -- the newest 100 locator rows of the kind, read in key order from the end; a row that unmerged parts hold up to
-  -- four times counts once (a replay or a level raise writes it again)
+  -- The newest 100 locator rows of the kind. Unmerged parts hold a row any number of times (a replayed epoch, a level
+  -- raise and a rebuilt day each write it again), and it counts once: the read goes in key order from the end of each
+  -- part, the copies of a row meet in the merge of the parts, and the read stops at row 100. So it reads the copies of
+  -- those 100 rows and about 2 granules of each part, never the kind. The first two settings do that: with no LIMIT at
+  -- the read (DISTINCT stops it), the engine buffers each part before the merge (2.1 M rows read of 3 M) and reads
+  -- blocks of 65,409 rows (162,000 of 1.2 M). The other three are the defaults of the engine: a caller that sets one
+  -- to 0 would turn the read in key order off and read every by_time row of the kind. A setting of this SELECT wins
+  -- over the caller's; on the inner SELECT the three have no effect (measured).
   (SELECT groupArray((created_at, id8, pk4)) FROM (
-     SELECT DISTINCT created_at, id8, pk4 FROM (
-       SELECT created_at, id8, pk4 FROM bigbrotr.by_time WHERE kind = {kind:UInt16}
-       ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 400)
-     ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 100)) AS n
+     SELECT DISTINCT created_at, id8, pk4 FROM bigbrotr.by_time WHERE kind = {kind:UInt16}
+     ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 100)
+   SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024,   -- a block is one granule of by_time
+            optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1) AS n
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins

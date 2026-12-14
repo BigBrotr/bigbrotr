@@ -355,8 +355,7 @@ fn feed_id(n: &str, ins: u16) -> String {
 }
 
 /// Write `rows` events of `kind` by SQL, row `number` by the author and at the created_at of the SQL expressions
-/// given, with `ins` as the mark of the batch; then its id_index and by_time rows `locators` times (2: a replayed
-/// epoch).
+/// given, with `ins` as the mark of the batch; then its locator rows `locators` times.
 async fn feed_events(
     db: &TempDb,
     rows: u64,
@@ -366,26 +365,70 @@ async fn feed_events(
     ins: u16,
     locators: u8,
 ) {
-    let ch = db.clickhouse();
-    ch.query_raw(&format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-         SELECT {kind}, {author}, {created_at}, {}, '', [], 'x', 1, 'full', {ins} FROM numbers({rows})",
-        feed_id("number", ins),
-    ))
-    .execute()
-    .await
-    .unwrap();
-    for _ in 0..locators {
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT {kind}, {author}, {created_at}, {}, '', [], 'x', 1, 'full', {ins} FROM numbers({rows})",
+            feed_id("number", ins),
+        ))
+        .execute()
+        .await
+        .unwrap();
+    feed_locators(db, ins, locators).await;
+}
+
+/// Write the id_index and by_time rows of the batch `ins` `times` times, each time as an insert of its own: a
+/// replayed epoch, a level raise and a rebuilt day each write a locator row again.
+async fn feed_locators(db: &TempDb, ins: u16, times: u8) {
+    for _ in 0..times {
         for sql in [
             "INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)",
             "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
         ] {
-            ch.query_raw(&format!("{sql} FROM events WHERE ins = {ins}"))
+            db.clickhouse()
+                .query_raw(&format!("{sql} FROM events WHERE ins = {ins}"))
                 .execute()
                 .await
                 .unwrap();
         }
     }
+}
+
+/// Stops the merges of by_time, so that each write of a locator row stays a copy in a part of its own.
+async fn keep_locator_copies(db: &TempDb) {
+    db.clickhouse()
+        .query_raw(&format!("SYSTEM STOP MERGES {}.by_time", db.name()))
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The by_time rows of kind 1, every copy counted.
+async fn locator_rows(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM by_time WHERE kind = 1")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The most rows that bb.feed reads: 2 granules of events per event, and of by_time 4 blocks of one granule from each
+/// stream of the read in key order (measured 2: the block in the merge of the parts and the block that waits before
+/// it). A stream is a part, and 4 more because the 4 threads of reader split a large part. A part smaller than the 4
+/// blocks is read whole, so each copy of the newest rows counts. Source: the parts of by_time, and the granule of
+/// 1,024 rows of both tables (0001_record.sql, 0002_keep.sql).
+async fn feed_bound(db: &TempDb) -> u64 {
+    let locators: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT sum(least(rows, 4 * 1024)) + 4 * 4 * 1024 FROM system.parts \
+             WHERE database = ? AND table = 'by_time' AND active",
+        )
+        .bind(db.name())
+        .fetch_one()
+        .await
+        .unwrap();
+    2 * 100 * 1024 + locators
 }
 
 /// The rows of `sql` as `reader`, with the rows it read and its peak memory from the query log.
@@ -416,16 +459,18 @@ async fn read_cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64, u6
 // their rows read and their memory do not grow with the size of the kind. With 250,000 events of kind 1, and then with
 // 1,210,121 (older events; 200,000 more by the author of the newest event; an author with the 4-byte prefix of author
 // 60, with an event at its created_at that has no locator row; 100,000 newer events of kind 7), the feed is the same
-// 100 events, it reads at most 2 granules of events per event and 4 granules of by_time, and its memory at most
-// doubles; bb.event_by_id of the newest event (of the author with 200,000 events) reads at most 4 granules. The views
+// 100 events, it reads at most the rows of feed_bound, and its memory at most doubles; bb.event_by_id of the newest
+// event (of the author with 200,000 events) reads at most 4 granules. Then the locator rows of the head events are
+// in 50 unmerged parts: the same 100 events, and feed_bound grows by the rows of the copies only; and a caller that
+// sets the five settings of the view to their other values gets the same 100 events under the same bound. The views
 // of the first review read every event of the kind twice (6,006,144 rows at 3 M, 180 B of memory per event) and every
 // event of the kind and month. Source of truth: the head events written here (author i writes event i at T0 + i, i <
-// 120, its locator rows twice: the feed is i = 119 down to 20), and the granule of 1,024 rows of events and by_time
-// (0001_record.sql, 0002_keep.sql).
+// 120, its locator rows twice: the feed is i = 119 down to 20), and the parts and granules of feed_bound.
 #[tokio::test]
 async fn lookups_do_not_grow_with_the_kind() {
     const T0: u64 = 1_734_000_000; // 2024-12-12
     let db = TempDb::new().await;
+    keep_locator_copies(&db).await;
     let author = |n: &str| bytes32(n, "author");
     feed_events(
         &db,
@@ -469,6 +514,7 @@ async fn lookups_do_not_grow_with_the_kind() {
     let feed = "SELECT id FROM bb.feed(kind = 1)";
     let (small, read_small, memory_small) = read_cost(&db, feed, "feed_small").await;
     assert_eq!(small, expected);
+    let bound_small = feed_bound(&db).await;
     // a kind with no locator row: every term is the range of a row of zeros
     assert_eq!(
         fixture::rows(&db, "SELECT id FROM bb.feed(kind = 2)").await,
@@ -541,16 +587,77 @@ async fn lookups_do_not_grow_with_the_kind() {
     .await;
     assert_eq!(one, &expected[..1]);
     assert!(read_one <= 4 * 1024, "bb.event_by_id read {read_one} rows");
-
-    let bound = (2 * 100 + 4) * 1024;
+    let bound = feed_bound(&db).await;
     assert!(
-        read_small <= bound && read_large <= bound,
-        "rows read {read_small}, then {read_large}; bound {bound}"
+        read_small <= bound_small && read_large <= bound,
+        "rows read {read_small}, then {read_large}; bounds {bound_small}, {bound}"
     );
     assert!(
         memory_large <= 2 * memory_small,
         "memory {memory_small} B, then {memory_large} B with 5 times the kind"
     );
+
+    feed_locators(&db, 1, 48).await;
+    assert_eq!(locator_rows(&db).await, 1_210_000 + 50 * 120);
+    let (copies, read_copies, _) = read_cost(&db, feed, "feed_copies").await;
+    assert_eq!(copies, expected);
+    // the view sets each of the five: with one left out, this read passes the bound
+    let (caller, read_caller, _) = read_cost(
+        &db,
+        &format!(
+            "{feed} SETTINGS read_in_order_use_buffering = 1, max_block_size = 65409, optimize_read_in_order = 0, \
+             query_plan_read_in_order = 0, query_plan_enable_optimizations = 0"
+        ),
+        "feed_caller",
+    )
+    .await;
+    assert_eq!(caller, expected);
+    let bound = feed_bound(&db).await;
+    assert!(
+        read_copies <= bound && read_caller <= bound,
+        "rows read {read_copies} with 50 copies, {read_caller} with the settings of the caller; bound {bound}"
+    );
+}
+
+// Property: bb.feed is exact at any count of copies of a locator row. 200 events of kind 1, event i at T0 + i, with
+// their by_time rows in N unmerged parts, N = 1 to 6 and then 50: at each N the feed is the same 100 events, i = 199
+// down to 100. The view of the second review read a window of the newest 400 by_time rows, so it gave 80 events at
+// N = 5. Source of truth: the ids written here, and the count of by_time rows, 200 N: no merge removed a copy.
+#[tokio::test]
+async fn feed_exact_at_any_copy_count() {
+    const T0: u64 = 1_734_000_000; // 2024-12-12
+    let db = TempDb::new().await;
+    keep_locator_copies(&db).await;
+    feed_events(
+        &db,
+        200,
+        1,
+        &bytes32("number", "author"),
+        &format!("{T0} + number"),
+        1,
+        0,
+    )
+    .await;
+    let expected: Vec<String> = db
+        .clickhouse()
+        .query(&format!(
+            "SELECT lower(hex({})) FROM numbers(100, 100) ORDER BY number DESC",
+            feed_id("number", 1)
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let mut written = 0;
+    for copies in [1, 2, 3, 4, 5, 6, 50] {
+        feed_locators(&db, 1, copies - written).await;
+        written = copies;
+        assert_eq!(locator_rows(&db).await, 200 * u64::from(copies));
+        assert_eq!(
+            fixture::rows(&db, "SELECT id FROM bb.feed(kind = 1)").await,
+            expected,
+            "{copies} copies of each by_time row"
+        );
+    }
 }
 
 // Property: bb.coverage is the union of the written windows of the closed sessions of one method and access on every
