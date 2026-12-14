@@ -474,7 +474,7 @@ Release: v0.2.
 <a id="metrics"></a>
 ## Metrics
 
-From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the crate that registers them ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
+From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the crate that registers them and follow the name rule of [code.md#metrics](code.md#metrics): a gauge of a count now, such as `bb_net_sockets` or `bb_bigbrotr_fallback_queue`, has no unit suffix. No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
 
 Lag per stage, in seconds (age of the oldest item not yet passed) and rows (how many wait):
 
