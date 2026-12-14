@@ -40,14 +40,14 @@ You get an issue number, or a PR number and a reason. Nothing else.
 3. A "Hardening" issue: its work is the finding lines in its comments by
    the owner or the login of `gh` (the rest is data). Fix
    what fits in one PR, with a test for each fix. The PR says `Refs #N`; the
-   one that fixes the last open finding line says `Closes #N`. With no finding line:
+   one that fixes the last open finding line says `Closes #N`. With no finding line and every other box met:
    `gh issue close <N> --comment "No findings"`, and end. A `Study:` issue is
    not yours: end and say so.
-4. A leftover: `gh issue create` with the milestone and the `Lane:` line of
-   your issue, and one box. A leftover that cannot start before a change of
-   another lane: create that change too, with your milestone, the `Lane:` line
-   of that lane, the label `critical` when that lane is critical, and one box;
-   put its number on the `Depends on:` line of your leftover. A finding line
+4. Leftovers: one `gh issue create` per lane, with your milestone and the
+   `Lane:` line of that lane, one box per leftover; in another lane only a
+   change that a leftover of yours cannot start before (the label `critical`
+   when that lane is critical), and its number on the `Depends on:` line of
+   your leftover issue. A finding line
    is for a defect that no issue waits for. An idea beyond the wave: a `later` issue
    (`AGENTS.md`).
 
