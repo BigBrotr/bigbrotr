@@ -169,6 +169,9 @@ pub(crate) enum ConfigCmd {
         /// Treat warnings as errors (exit 3)
         #[arg(long)]
         strict: bool,
+        /// Explain the level of kind N and the rule that decides it (repeatable)
+        #[arg(long = "kind", value_name = "N")]
+        kind: Vec<u16>,
     },
 }
 

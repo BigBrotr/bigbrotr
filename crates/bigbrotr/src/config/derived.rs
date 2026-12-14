@@ -2,6 +2,7 @@
 //! docs/spec/flow.md#permits, docs/spec/flow.md#disk). Pure functions of their inputs, so a case table can give them
 //! any rate of events, also one that the file cannot name.
 
+use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
 
 // The constants of docs/spec/config.md#shares and #constants (start values).
@@ -26,15 +27,9 @@ const HISTORY_CAP_MAX: u64 = GB;
 const COLD_TOTAL_MAX: u64 = 512 * MB;
 pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
 /// The dedupe map: 64 B per event id over a window of 2 days.
-pub(crate) const MAP_ENTRY: u64 = 64;
-pub(crate) const MAP_DAYS: u64 = 2;
-/// The events a day of the map before the seed list ships (v0.3) has a header to read: each listed URL at the rate
-/// of the first line (17.8% of the network rate), all of them at most the network rate of 3 M a day, the values of
-/// the worked cases (docs/spec/config.md#shares, "Before the seed list").
-pub(crate) const FIRST_LINE_RATE: u64 = 534_000;
-pub(crate) const NETWORK_RATE: u64 = 3_000_000;
-/// The traffic model of docs/spec/deploy.md#sizing: 9.69 copies per event, 2,500 B per copy, 30.4 days a month.
-const COPIES_PER_EVENT_X100: u64 = 969;
+const MAP_ENTRY: u64 = 64;
+const MAP_DAYS: u64 = 2;
+/// The traffic model of docs/spec/deploy.md#sizing: 2,500 B per copy, 30.4 days a month.
 const COPY_BYTES: u64 = 2_500;
 const DAYS_A_MONTH_X10: u64 = 304;
 
@@ -45,12 +40,18 @@ pub(crate) enum Connections {
     Fixed(u64),
 }
 
-/// `disk_free_min` as written: a size, or a percent of the volume (docs/spec/config.md#resources).
+/// `disk_free_min` as written: `"auto"`, a size, or a percent of the volume (docs/spec/config.md#resources).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiskFreeMin {
+    /// max(10 GB, 1.2 × the largest record partition), computed again at each governor tick; before the first
+    /// partition, the floor.
+    Auto,
     Bytes(u64),
     Percent(u8),
 }
+
+/// The floor of `"auto"`, the value on a new installation.
+pub(crate) const AUTO_FLOOR: u64 = 10 * GB;
 
 /// A free-space threshold: bytes, or a share of the volume in basis points (1/100 of a percent).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,7 @@ pub(crate) struct Disk {
 impl Disk {
     pub(crate) fn of(min: DiskFreeMin) -> Disk {
         let (value, make): (u64, fn(u64) -> Free) = match min {
+            DiskFreeMin::Auto => (AUTO_FLOOR, Free::Bytes),
             DiskFreeMin::Bytes(b) => (b, Free::Bytes),
             DiskFreeMin::Percent(p) => (u64::from(p) * 100, Free::BasisPoints),
         };
@@ -172,20 +174,87 @@ impl Split {
     }
 }
 
-/// The events a day of the map for `relays` listed URLs (an upper bound, see `FIRST_LINE_RATE`).
-pub(crate) fn events_per_day(relays: u64) -> u64 {
-    relays.saturating_mul(FIRST_LINE_RATE).min(NETWORK_RATE)
+/// The events and copies a day that the relays bring, from the seed list (docs/spec/config.md#shares, "Events per
+/// day"; docs/spec/census.md#seeds, "What reads it").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Load {
+    pub(crate) relays: u64,
+    /// Distinct events a day: the size of the dedupe map.
+    pub(crate) events_per_day: u64,
+    /// Copies a day over all relays: live traffic.
+    pub(crate) copies_per_day: u64,
 }
 
-/// The live bytes of a month at the bound of `events_per_day`: each relay sends at most the copies of the first line,
-/// all of them at most 9.69 copies of each event of the network (estimate).
-pub(crate) fn live_month(relays: u64) -> u64 {
-    let copies = relays.saturating_mul(FIRST_LINE_RATE).min(mul_div(
-        NETWORK_RATE,
-        COPIES_PER_EVENT_X100,
-        100,
-    ));
-    mul_div(copies.saturating_mul(COPY_BYTES), DAYS_A_MONTH_X10, 10)
+impl Load {
+    /// `"discovered"`: every relay of the list, at the network rate and the relays per event of the header.
+    pub(crate) fn discovered(seeds: &Seeds) -> Load {
+        Load {
+            relays: len(seeds.lines.len()),
+            events_per_day: seeds.network_rate,
+            copies_per_day: seeds::mul_ppm(seeds.network_rate, seeds.relays_per_event),
+        }
+    }
+
+    /// The first `n` lines (`seeds:N`): the network rate × the share of line `n`, × its mean relays per event.
+    pub(crate) fn first_lines(seeds: &Seeds, n: usize) -> Load {
+        let rate = seeds.rate(n);
+        let mean = n
+            .checked_sub(1)
+            .and_then(|i| seeds.lines.get(i))
+            .map_or(0, |l| l.relays_per_event);
+        Load {
+            relays: len(n),
+            events_per_day: rate,
+            copies_per_day: seeds::mul_ppm(rate, mean),
+        }
+    }
+
+    /// A list of canonical URLs: when the ones on the seed list are its first lines, they count as `seeds:N`; every
+    /// other URL counts at the rate of the first line, an upper bound for one relay; in all at most the network.
+    pub(crate) fn listed<'a>(seeds: &Seeds, urls: impl IntoIterator<Item = &'a str>) -> Load {
+        // The URLs are distinct, so the ones on the list are its first lines when the last of them is line `count`.
+        let (mut relays, mut count, mut last) = (0, 0, 0);
+        for url in urls {
+            relays += 1;
+            if let Some(n) = seeds.line_of(url) {
+                count += 1;
+                last = last.max(n);
+            }
+        }
+        let on_list = if last == count { count } else { 0 };
+        let first = Load::first_lines(seeds, on_list);
+        let others = Load::outside(seeds, relays - on_list);
+        Load {
+            relays: len(relays),
+            events_per_day: (first.events_per_day + others.events_per_day).min(seeds.network_rate),
+            copies_per_day: (first.copies_per_day + others.copies_per_day)
+                .min(Load::discovered(seeds).copies_per_day),
+        }
+    }
+
+    /// `n` URLs outside the seed list.
+    pub(crate) fn outside(seeds: &Seeds, n: usize) -> Load {
+        let each = seeds.first_rate();
+        let all = each.saturating_mul(len(n));
+        Load {
+            relays: len(n),
+            events_per_day: all.min(seeds.network_rate),
+            copies_per_day: all,
+        }
+    }
+
+    /// The live bytes of a month (estimate: 2,500 B a copy, 30.4 days).
+    pub(crate) fn live_month(&self) -> u64 {
+        mul_div(
+            self.copies_per_day.saturating_mul(COPY_BYTES),
+            DAYS_A_MONTH_X10,
+            10,
+        )
+    }
+}
+
+fn len(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 /// The history sockets that `bandwidth` can feed: 80 per MB/s; no limit feeds one per relay.
@@ -195,7 +264,7 @@ pub(crate) fn history_wanted(bandwidth: Option<u64>) -> u64 {
 
 /// The sockets that give every listed relay a live socket and the full history pool, at least the floor.
 pub(crate) fn sockets_needed(relays: u64, bandwidth: Option<u64>) -> u64 {
-    relays.saturating_add(HISTORY_FLOOR.max(relays.min(history_wanted(bandwidth))))
+    sockets_of_need(relays, bandwidth).max(relays.saturating_add(HISTORY_FLOOR))
 }
 
 fn map(events_per_day: u64) -> u64 {
@@ -214,22 +283,30 @@ pub(crate) fn room(share: u64, map_bytes: u64) -> u64 {
     share.saturating_sub(fixed_parts(map_bytes)) / SOCKET
 }
 
-/// The socket room of `relays` listed URLs at the bound rate.
-pub(crate) fn room_for(share: u64, relays: u64) -> u64 {
-    room(share, map(events_per_day(relays)))
+/// The socket room of the collect share at `events_per_day`.
+pub(crate) fn room_for(share: u64, events_per_day: u64) -> u64 {
+    room(share, map(events_per_day))
 }
 
-/// The memory whose collect share holds `sockets` and the fixed parts of `relays`, in whole GB, rounded up: the share
-/// is 28% of what the helper roles leave.
-pub(crate) fn memory_for(sockets: u64, relays: u64) -> u64 {
-    let needs = sockets
+/// The memory whose collect share holds `sockets` and the fixed parts at `events_per_day`: the share is 28% of what
+/// the helper roles leave (docs/spec/config.md#shares, "computed need").
+pub(crate) fn need(sockets: u64, events_per_day: u64) -> u64 {
+    sockets
         .saturating_mul(SOCKET)
-        .saturating_add(fixed_parts(map(events_per_day(relays))));
-    needs
+        .saturating_add(fixed_parts(map(events_per_day)))
         .saturating_mul(100)
         .div_ceil(SHARES[1])
         .saturating_add(CENSUS + MAINTAIN)
-        .div_ceil(GB)
+}
+
+/// `need` in whole GB, rounded up: the `memory` that a fix names.
+pub(crate) fn memory_for(sockets: u64, events_per_day: u64) -> u64 {
+    need(sockets, events_per_day).div_ceil(GB)
+}
+
+/// The sockets of the computed need: every relay live and the full history pool (docs/spec/config.md#shares).
+pub(crate) fn sockets_of_need(relays: u64, bandwidth: Option<u64>) -> u64 {
+    relays.saturating_add(relays.min(history_wanted(bandwidth)))
 }
 
 /// `value × num ÷ den` without overflow: u128 holds the product.

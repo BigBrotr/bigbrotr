@@ -61,10 +61,12 @@ fn usage(e: &clap::Error) -> u8 {
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
     match command {
-        Command::Config(ConfigCmd::Check { file, strict }) => {
+        Command::Config(ConfigCmd::Check { file, strict, kind }) => {
             let path = file.unwrap_or_else(|| global.config.clone());
-            let checked = config::check(&path, date::Date::today());
-            let doc = ConfigCheckDoc::new(path.display().to_string(), checked, strict);
+            let checked = config::check(&path, date::Date::today(), config::seeds::Seeds::load());
+            let setup = config::setup_gaps(|name| std::env::var(name).ok());
+            let doc =
+                ConfigCheckDoc::new(path.display().to_string(), checked, strict, &kind, setup);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
                 0 => doc.exit(),
                 failed => failed,
