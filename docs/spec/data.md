@@ -1068,7 +1068,7 @@ CREATE TABLE own_events (                -- events this installation signs for t
   kind       integer NOT NULL,
   created_at bigint NOT NULL,
   event      bytea NOT NULL,             -- the exact signed JSON; a retry and a REQ send the same bytes
-  expiration bigint,                     -- the NIP-40 tag, when present: removed after it
+  expires_at bigint,                     -- a 30166: created_at + 3 × frequency (nip66.md#expiration); the row is removed after it. Else NULL
   send_until timestamptz,                -- NIP-66: created + 28,800 s, then undelivered sends give up; NULL: no limit
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );

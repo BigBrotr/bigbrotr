@@ -63,7 +63,7 @@ Each study is a `Study:` issue of v1.0, with no lane or worker slot, run by the 
 | Live `first_seen` in ms | the cost per sighting (estimate +1.25 B) on the staging record | time units |
 | Sessions bytes per day | `sessions` bytes per day on the soak (estimate 15 B per event) | codecs |
 
-Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 20 relays for 14 days, why the NIP-66 feed relays drop the events of a new key.
+Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 20 relays for 14 days, whether a relay that declares NIP-40 drops the write probe event for its `expiration`.
 
 ## Lanes
 
