@@ -95,7 +95,7 @@ Release: v0.3 (the `ids` and `addresses` paths behind `event`); v0.4 (every othe
 <a id="budget"></a>
 ## Budget per request
 
-Every request through the core has a budget: rows to read, time, memory. The core compares the estimate with the budget before it runs; ClickHouse enforces the same values as hard limits (`max_rows_to_read`, `read_overflow_mode = 'throw'`, `max_execution_time`, `timeout_overflow_mode = 'throw'`, `max_memory_usage`). For an operator request the core sends these settings with the query (the profile `bb_reader` has `readonly = 2`, which allows it). For an anonymous request the values are fixed in the profile `bb_public` with `CONST`, and `serve` sends no setting: the limit holds even when the estimate is wrong or skipped ([The reader users](#sql-limits)). A request over the budget gets `422 query-too-broad` with the estimate, the budget and the fields to add. The core never returns partial results that look complete.
+Every request through the core has a budget: rows to read, time, memory. The core compares the estimate with the budget before it runs; ClickHouse enforces the same values as hard limits (`max_rows_to_read`, `read_overflow_mode = 'throw'`, `max_execution_time`, `timeout_overflow_mode = 'throw'`, `max_memory_usage`). For an operator request the core sends these settings with the query (the profile `bb_reader` has `readonly = 2`, which allows it; both profiles pin every overflow mode to `'throw'` with `CONST`, and a `CONST` setting accepts its own value). For an anonymous request the values are fixed in the profile `bb_public` with `CONST`, and `serve` sends no setting: the limit holds even when the estimate is wrong or skipped ([The reader users](#sql-limits)). A request over the budget gets `422 query-too-broad` with the estimate, the budget and the fields to add. The core never returns partial results that look complete.
 
 | Caller | ClickHouse user | max_rows_to_read | max_time | max_memory | Queries at once | Queue in `serve` |
 |---|---|---|---|---|---|---|
@@ -1252,6 +1252,17 @@ CREATE SETTINGS PROFILE bb_reader SETTINGS
     max_threads = 4 CONST,
     max_concurrent_queries_for_user = 16,      -- the operator's slots (start value)
     max_result_bytes = 1000000000 CONST,
+    read_overflow_mode = 'throw' CONST,        -- every *_overflow_mode of 26.8: a limit fails the query (#overflow)
+    read_overflow_mode_leaf = 'throw' CONST,
+    timeout_overflow_mode = 'throw' CONST,
+    timeout_overflow_mode_leaf = 'throw' CONST,
+    result_overflow_mode = 'throw' CONST,
+    sort_overflow_mode = 'throw' CONST,
+    group_by_overflow_mode = 'throw' CONST,
+    distinct_overflow_mode = 'throw' CONST,
+    set_overflow_mode = 'throw' CONST,
+    join_overflow_mode = 'throw' CONST,
+    transfer_overflow_mode = 'throw' CONST,
     workload = 'reads_operator' CONST;
 CREATE USER reader IDENTIFIED WITH sha256_password BY '…' SETTINGS PROFILE bb_reader;
 GRANT SELECT ON bigbrotr.* TO reader;
@@ -1271,13 +1282,22 @@ CREATE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_thre
 CREATE SETTINGS PROFILE bb_public SETTINGS
     readonly = 1,                              -- SELECT only; no query may change a setting
     max_rows_to_read = 20000000 CONST,         -- the anonymous budget of the Budget section (start values)
-    read_overflow_mode = 'throw' CONST,
     max_execution_time = 5 CONST,
-    timeout_overflow_mode = 'throw' CONST,
     max_memory_usage = 1000000000 CONST,
     max_threads = 2 CONST,
     max_concurrent_queries_for_user = 8,       -- the anonymous slots (start value)
     max_result_bytes = 100000000 CONST,
+    read_overflow_mode = 'throw' CONST,        -- the same 11 modes as bb_reader (#overflow)
+    read_overflow_mode_leaf = 'throw' CONST,
+    timeout_overflow_mode = 'throw' CONST,
+    timeout_overflow_mode_leaf = 'throw' CONST,
+    result_overflow_mode = 'throw' CONST,
+    sort_overflow_mode = 'throw' CONST,
+    group_by_overflow_mode = 'throw' CONST,
+    distinct_overflow_mode = 'throw' CONST,
+    set_overflow_mode = 'throw' CONST,
+    join_overflow_mode = 'throw' CONST,
+    transfer_overflow_mode = 'throw' CONST,
     use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows (#search)
     use_skip_indexes_if_final = 1 CONST,
     workload = 'reads_public' CONST;
@@ -1292,6 +1312,7 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every 
 - Tests (v0.6): `public_budget_enforced_by_engine` (an anonymous request whose read is over 20 M rows, sent with the core's estimate turned off, is refused by ClickHouse with `TOO_MANY_ROWS` and reaches the client as `422 query-too-broad`); `public_reads_scan_views` (`bb.event` with a kind and a one-day range, and `bb.sightings_of`, run as `reader_public`).
 - `max_concurrent_threads` is written by `migrate` from the core count of the ClickHouse host: half the CPU slots (start value). The limits are the ones of [flow.md](flow.md#reader-limits); this section is their SQL.
 - The values were measured with readers at 4 threads and 4 GB: point reads (event by id, relays of an event, a tag, a relay page, `kind_day`, `replication`) kept the writer at full rate up to 128 clients, p99 under 200 ms except the relays of an event (494 ms at 128 clients) (measured).
+- <a id="overflow"></a>A query that reaches a limit fails with an error, never with a short answer that looks complete. So both profiles set every `*_overflow_mode` setting of ClickHouse 26.8 to `'throw'` with `CONST`: the 11 rows of `system.settings` whose name ends in `_overflow_mode` on 26.8.59 (the list in the SQL above). `max_memory_usage` and `max_concurrent_queries_for_user` have no mode: they always fail the query. The limits that `readonly = 2` leaves free to `reader` (`max_result_rows`, `max_rows_to_read`, `max_rows_to_group_by`, and the others of a mode) can then only make a query fail. Measured on 26.8.59 as a `readonly = 2` user without the pins: `max_execution_time = 1, timeout_overflow_mode = 'break'` gave `count()` = 10,479,372,117 over `numbers(100000000000)`, and `max_rows_to_read = 1000, read_overflow_mode = 'break'` gave 65,409 over 10 M rows, both with no error. With the pins: a `SETTINGS` clause, a session `SET` and an HTTP URL parameter that set a mode to `'break'` (`'any'` for `group_by_overflow_mode`) each fail with `SETTING_CONSTRAINT_VIOLATION`, and `'throw'` itself is accepted, so the core may still send it. Over HTTP a limit reached after the first block comes as rows, then an exception block, in a `200` response with `X-ClickHouse-Exception-Tag`; the `clickhouse` crate 0.15 turns that block into an error, and a caller takes no row of a failed query as a result. A session that set a mode before the pins keeps it until the session ends (measured: `getSetting` still `'break'` after the `ALTER`, `'throw'` in a new session); the pins come in v0.3, the stage of `reader`, so no tag has `reader` without them. The pins of `bb_reader` are their own migration after `NNNN_reader` ([data.md#migrations](data.md#migrations): a merged file is never edited). Test (v0.3): `reader_limits_never_break`.
 
 Open: the CPU share by workload and the nested workloads were not tested under the writer. The read-load test ([code.md](code.md#load-test)) checks `reads` before v0.3 and the public-load test checks `reads_public` before v0.6; if it does not hold, the fallback is `concurrent_threads_soft_limit_num` on the server and the concurrency limits alone.
 
@@ -1303,7 +1324,7 @@ reader@localhost :) SELECT count() FROM bigbrotr.events WHERE positionCaseInsens
 Code: 159. DB::Exception: Timeout exceeded: elapsed 600.000312 seconds, maximum: 600. (TIMEOUT_EXCEEDED)
 ```
 
-`bigbrotr sql` adds a hint to a timeout: "add kind and a created_at range, or raise max_execution_time for this session (SET max_execution_time = 3600)". With `readonly = 2` the user can raise the time up to the profile maximum; memory, result size and the workload stay fixed.
+`bigbrotr sql` adds a hint to a timeout: "add kind and a created_at range, or raise max_execution_time for this session (SET max_execution_time = 3600)". With `readonly = 2` the user can raise the time up to the profile maximum; memory, result size, the workload and every overflow mode stay fixed ([#overflow](#overflow)).
 
 Release: v0.3 (`reader`, the workloads); v0.6 (`reader_public`).
 
