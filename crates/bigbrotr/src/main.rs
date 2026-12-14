@@ -15,7 +15,7 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
 
-use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, SchemaCmd};
+use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, Role, SchemaCmd};
 use doc::{ConfigCheckDoc, ProblemDoc};
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
@@ -75,6 +75,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Schema(SchemaCmd::Json { command }) => schema_json(&command, out),
         Command::Store(cmd) => store(cmd, out),
         Command::Collect => collect::role(&global.config, out),
+        Command::Health {
+            role: Role::Collect,
+        } => collect::health(out),
         // The parsed arguments go to their owners: status to the status module (#555), the relay commands to the
         // collect scheduler (#584). Until each is built, the command says so and does nothing.
         Command::Status(_) => unbuilt("status", out),
