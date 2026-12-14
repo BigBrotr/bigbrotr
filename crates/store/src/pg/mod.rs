@@ -4,8 +4,10 @@
 
 pub mod rows;
 
+use std::time::SystemTime;
+
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{RelayId, SessionId};
+use bigbrotr_core::{EventId, RelayId, SessionId};
 
 use crate::writer::{Ack, Epoch, Pinned, Stream};
 use crate::{Error, Store, pg_error};
@@ -16,6 +18,9 @@ use rows::wanted;
 const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
+/// The need ids of one INSERT of `Store::want`: 360 kB of parameters. A session brings up to 1,000,000
+/// (`net::neg::SET_MAX`), and one statement of them would hold the one connection of the store for seconds.
+const WANT_STATEMENT_IDS: usize = 10_000;
 
 impl Store {
     /// Takes the collect lock on the connection of this store, which keeps it until the store is dropped.
@@ -89,6 +94,27 @@ impl Store {
     /// (docs/spec/collect.md, W). `None` before the first epoch of collect.
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
         w_ms(self.postgres()).await.map_err(pg_error("read W"))
+    }
+
+    /// Writes a `wanted` row, with time `at` and no attempt, for each id of `ids` that `relay` announced in a NIP-77
+    /// `need` and whose body is not in hand (docs/spec/collect.md#nip77): the pending sighting, on disk. A pair (id,
+    /// relay) that has a row keeps it, its time and its attempts, so an id named twice, or again after a restart, is
+    /// one row. Returns the rows added. The ids go in statements of `WANT_STATEMENT_IDS`, each one committed alone: on
+    /// an error the earlier statements are kept, and the same call again adds only the rest. Every new pair is kept,
+    /// also above 1,000,000 rows of the relay: that cap acts through the NIP-77 credit (docs/spec/collect.md#limits).
+    pub async fn want(
+        &self,
+        relay: RelayId,
+        at: SystemTime,
+        ids: &[EventId],
+    ) -> Result<u64, Error> {
+        let relay = relay_key(relay)?;
+        let mut added = 0;
+        for part in ids.chunks(WANT_STATEMENT_IDS) {
+            let part: Vec<[u8; 32]> = part.iter().map(|id| id.0).collect();
+            added += wanted::insert(self.postgres(), relay, at, &part).await?;
+        }
+        Ok(added)
     }
 }
 
