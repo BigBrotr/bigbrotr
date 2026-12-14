@@ -11,6 +11,7 @@ use bigbrotr_store::governor::{
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::{Month, Received};
 use prometheus_client::registry::Registry;
@@ -497,9 +498,9 @@ async fn run(g: &mut Governor, db: &TempDb, at: &[u64]) {
 
 // Property: with merges stopped, 320 one-row insert blocks into one partition give P = 320 in the governor row and in
 // `bb_store_parts_max{table}`; the next tick halves the credit, sets it on the history pool and the row names the
-// reason; the epoch stays 2 s on the writer's channel.
-// Source of truth: the number of insert blocks (one part each while merges stop) and the credit law of
-// docs/spec/flow.md#governor.
+// reason; the epoch stays 2 s on the writer's channel; `bb_store_days_marked` counts the marked insert days.
+// Source of truth: the number of insert blocks (one part each while merges stop), the credit law of
+// docs/spec/flow.md#governor, and the marks the test wrote.
 #[tokio::test]
 async fn signals_from_engine() {
     let db = TempDb::new().await;
@@ -529,6 +530,17 @@ async fn signals_from_engine() {
     .await
     .unwrap();
     w.ended.try_send(CALM_CHAIN).unwrap();
+    // Two days of `tags` and one of `id_index`; a second mark of a day adds no row.
+    for (tbl, ins) in [
+        (Locator::Tags, 20_796),
+        (Locator::Tags, 20_797),
+        (Locator::IdIndex, 20_796),
+        (Locator::Tags, 20_796),
+    ] {
+        marked_day::mark(db.postgres(), tbl, ins, time(t))
+            .await
+            .unwrap();
+    }
     run(&mut g, &db, &[t]).await;
 
     assert_eq!(pool.credit().get(), before / 2);
@@ -578,6 +590,7 @@ async fn signals_from_engine() {
         "bb_store_inserts_delayed_total",
         "bb_store_inserts_rejected_total",
         "bb_store_wanted_rows",
+        "bb_store_days_marked",
         "bb_store_disk_free_ratio",
         "bb_store_disk_free_min_bytes",
     ] {
@@ -594,6 +607,7 @@ async fn signals_from_engine() {
         );
     }
     assert!(text.contains("bb_store_epoch_seconds 2.0\n"), "{text}");
+    assert!(text.contains("bb_store_days_marked 3\n"), "{text}");
 }
 
 // Property: a tick that cannot read ClickHouse halves the credit (no signal is no proof of calm), still writes the
