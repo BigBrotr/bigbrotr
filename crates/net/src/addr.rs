@@ -264,16 +264,21 @@ impl State {
         }
     }
 
-    /// Sets the pause of the host of `relay`.
+    /// Sets the pause of the host of `relay`. An end goes onto `ends` only when the host does not count yet or its
+    /// end changes: a counted host has its end there already, so refusals that leave the end as it was, a flood of
+    /// them too, add nothing.
     fn set_pause(&mut self, relay: &RelayUrl, pause: Pause, unix_ms: i64, metrics: &NetMetrics) {
         let host = self.host(relay, unix_ms, metrics);
+        let moved = !host.counted || host.pause.is_none_or(|p| p.until_ms != pause.until_ms);
         host.pause = Some(pause);
         if !host.counted {
             host.counted = true;
             metrics.hosts_paused.inc();
         }
-        self.ends
-            .push(Reverse((pause.until_ms, relay.host().to_owned())));
+        if moved {
+            self.ends
+                .push(Reverse((pause.until_ms, relay.host().to_owned())));
+        }
         // A pause that is already over leaves the gauge at once.
         self.sweep(unix_ms, metrics);
     }
@@ -655,4 +660,82 @@ impl Drop for LiveWaiting<'_> {
 /// `config/cdn-ranges.txt` comes with v0.3 (docs/spec/collect.md#limits); until then every address is capped.
 fn is_cdn(_ip: IpAddr) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    // clippy.toml allows unwrap in #[test] functions only; the clock below is test code too.
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A clock that moves only when the test moves it.
+    #[derive(Default)]
+    struct Hand(Mutex<Duration>);
+
+    impl Clock for Hand {
+        fn now(&self) -> Duration {
+            *self.0.lock().unwrap()
+        }
+
+        fn unix_ms(&self) -> i64 {
+            1_796_083_200_000 + i64::try_from(self.now().as_millis()).unwrap()
+        }
+
+        fn sleep(&self, _wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl Hand {
+        fn advance(&self, by: Duration) {
+            *self.0.lock().unwrap() += by;
+        }
+    }
+
+    /// A flood of refusals within one pause holds one pause end: memory grows with the ends the pause had, not
+    /// with the refusals a relay sends (the review of #1296 measured 78 B for each 19-byte `NOTICE` before). A
+    /// refusal that lengthens the pause adds its end once; the ends go at the pause end, with the gauge. Source of
+    /// truth: the count of refusals sent, by hand.
+    #[test]
+    fn refusal_flood_holds_one_end() {
+        let clock = Arc::new(Hand::default());
+        let metrics = NetMetrics::default();
+        let table = Table::new(clock.clone(), &metrics);
+        let ends = || table.inner.state().ends.len();
+        let (r, other) = (
+            bigbrotr_core::url::canonical("wss://a.example.com/1").unwrap(),
+            bigbrotr_core::url::canonical("wss://a.example.com/2").unwrap(),
+        );
+        let first = table.refused(&r, Refusal::Http(429), None, 0);
+        for n in 0..100_000 {
+            let refusal = [Refusal::Notice, Refusal::ClosedRateLimited][n % 2];
+            // Values made to look like another class: an own value shorter than the rest of the pause.
+            let own = (n % 3 == 0).then_some(30);
+            assert_eq!(table.refused(&other, refusal, own, 0), first);
+        }
+        assert_eq!(ends(), 1);
+        assert_eq!(metrics.hosts_paused.get(), 1);
+        // A longer own value moves the end once; the same value in the same instant moves nothing.
+        let longer = table.refused(&r, Refusal::Http(503), Some(120), 0);
+        for _ in 0..1_000 {
+            assert_eq!(table.refused(&r, Refusal::Http(503), Some(120), 0), longer);
+        }
+        assert_eq!(ends(), 2);
+        // The first end leaves at its time; the host counts until the second.
+        clock.advance(Duration::from_secs(60));
+        assert!(table.paused(&r).is_some());
+        assert_eq!((ends(), metrics.hosts_paused.get()), (1, 1));
+        clock.advance(Duration::from_secs(60));
+        assert!(table.paused(&r).is_none());
+        assert_eq!((ends(), metrics.hosts_paused.get()), (0, 0));
+        // At the end the next refusal starts a doubled pause with one end; the same pause set again, by hand, adds
+        // none; a pause that is over, set again, counts no host and holds no end.
+        let doubled = table.refused(&r, Refusal::Notice, None, 0);
+        table.pause(&other, doubled);
+        assert_eq!((ends(), metrics.hosts_paused.get()), (1, 1));
+        clock.advance(Duration::from_secs(240));
+        table.pause(&r, doubled);
+        assert_eq!((ends(), metrics.hosts_paused.get()), (0, 0));
+    }
 }

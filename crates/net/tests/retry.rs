@@ -28,9 +28,63 @@ mod retry {
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
     use bigbrotr_replay::{Header, Hostile, Refusal as Mode};
 
-    use crate::common::actor::{Run, config, limits, replay, spawn, spawn_at, unix_s};
+    use crate::common::actor::{BASE_MS, Run, config, limits, replay, spawn, spawn_at, unix_s};
 
     const HOUR: Duration = Duration::from_secs(3_600);
+
+    /// The socket of a scripted relay.
+    type Ws = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    /// A scripted relay: the next connection to `listener`, upgraded.
+    async fn accept(listener: &TcpListener) -> Ws {
+        let (tcp, _) = listener.accept().await.unwrap();
+        tcp.set_nodelay(true).unwrap();
+        tokio_tungstenite::accept_async(tcp).await.unwrap()
+    }
+
+    /// The next text frame that the scripted relay reads; each ping on the way gets its pong.
+    async fn read(relay: &mut Ws) -> String {
+        loop {
+            if let Some(Ok(Message::Text(t))) = relay.next().await {
+                break t.to_string();
+            }
+        }
+    }
+
+    /// `frames` sent `n` times in one flush, as a relay that floods.
+    async fn flood(relay: &mut Ws, frames: &[&str], n: usize) {
+        for _ in 0..n {
+            for frame in frames {
+                relay.feed(Message::text(*frame)).await.unwrap();
+            }
+        }
+        relay.flush().await.unwrap();
+    }
+
+    const LIVE_REQ: &str = r#"["REQ","live",{"limit":0}]"#;
+    /// Frames of a flood: enough that a refusal for each would show, few enough for the reports queue of a test.
+    const FLOOD: usize = 200;
+
+    /// The reports up to the first that `last` accepts, with the paused clock held (`Run::held`), so that the
+    /// frames of a flood all come in one instant.
+    async fn held_until(run: &mut Run, last: impl Fn(&Report) -> bool) -> Vec<Report> {
+        let mut seen = Vec::new();
+        loop {
+            let r = run.held().await;
+            let done = last(&r);
+            seen.push(r);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    fn refusals(reports: &[Report]) -> usize {
+        reports
+            .iter()
+            .filter(|r| matches!(r, Report::Refused { .. }))
+            .count()
+    }
 
     /// The wait after the failure at `since` from the first failure of the run, which is failure number `n`.
     fn base(n: u32, since: Duration) -> Duration {
@@ -436,17 +490,7 @@ mod retry {
     async fn refusal_then_drop() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
-        let accept = async || {
-            let (tcp, _) = listener.accept().await.unwrap();
-            tcp.set_nodelay(true).unwrap();
-            tokio_tungstenite::accept_async(tcp).await.unwrap()
-        };
-        let mut relay = accept().await;
-        let read = async |relay: &mut tokio_tungstenite::WebSocketStream<_>| loop {
-            if let Some(Ok(Message::Text(t))) = relay.next().await {
-                break t.to_string();
-            }
-        };
+        let mut relay = accept(&listener).await;
         assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
         relay
             .send(Message::text(r#"["EOSE","live"]"#))
@@ -476,7 +520,7 @@ mod retry {
         );
         let pause = run.table.paused(&run.url).unwrap();
         assert!(pause.until_ms - end.ended_ms >= 90_000);
-        let mut relay = accept().await;
+        let mut relay = accept(&listener).await;
         assert!(run.clock.unix_ms_at(Instant::now()) >= pause.until_ms);
         assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
         let gap = read(&mut relay).await;
@@ -517,5 +561,224 @@ mod retry {
             net.counters(0).upgrades.len() + net.counters(1).upgrades.len(),
             2
         );
+    }
+
+    /// The rate `NOTICE`s of a flood (the review of #1296). Two relays of one host answer their requests with
+    /// nothing but rate `NOTICE`s, in the same instant. The first `NOTICE` refuses every request that waits on its
+    /// socket, the live `REQ` and the recovery `REQ` together; the rest refuse nothing. So each actor gives one
+    /// report, and the host gets one pause of the first wait and one halving of the rate. The flood goes on at the
+    /// pause end and then the relays answer: no refusal, no new pause. A stop in a flood gives no refusal. Source of
+    /// truth: the frames sent, and the start values of docs/spec/collect.md#backoff, by hand.
+    #[tokio::test(start_paused = true)]
+    async fn notice_flood() {
+        const NOTICE: &str = r#"["NOTICE","rate limit: slow down"]"#;
+        let l0 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut first = spawn_at(Some(l0.local_addr().unwrap()), Some(BASE_MS - 3_600_000));
+        let mut second = first.beside(l1.local_addr().unwrap(), RelayId(9));
+        let mut relays = [accept(&l0).await, accept(&l1).await];
+        assert_eq!(read(&mut relays[0]).await, LIVE_REQ);
+        assert!(read(&mut relays[0]).await.starts_with(r#"["REQ","gap","#));
+        assert_eq!(read(&mut relays[1]).await, LIVE_REQ);
+        for relay in &mut relays {
+            flood(relay, &[NOTICE], FLOOD).await;
+        }
+        let is_refused = |r: &Report| matches!(r, Report::Refused { .. });
+        let before = [
+            held_until(&mut first, is_refused).await,
+            held_until(&mut second, is_refused).await,
+        ];
+        for (n, reports) in before.iter().enumerate() {
+            assert!(
+                matches!(
+                    reports.last(),
+                    Some(Report::Refused {
+                        refusal: Refusal::Notice,
+                        retry_after_s: None,
+                        ..
+                    })
+                ),
+                "relay {n}: {reports:?}"
+            );
+            assert_eq!(refusals(reports), 1, "relay {n}");
+        }
+        let pause = first.table.paused(&first.url).unwrap();
+        assert_eq!(pause.wait_s, 60);
+        assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+
+        // At the pause end, the flood goes on; then each relay ends the stored answer of the live `REQ`.
+        let now = first.clock.unix_ms_at(Instant::now());
+        tokio::time::advance(Duration::from_millis(
+            u64::try_from(pause.until_ms - now).unwrap(),
+        ))
+        .await;
+        for relay in &mut relays {
+            flood(relay, &[NOTICE], FLOOD).await;
+            relay
+                .send(Message::text(r#"["EOSE","live"]"#))
+                .await
+                .unwrap();
+        }
+        let live = |r: &Report| matches!(r, Report::SessionOpen(o) if o.method == Method::Live);
+        for run in [&mut first, &mut second] {
+            let after = held_until(run, live).await;
+            assert_eq!(refusals(&after), 0, "{after:?}");
+        }
+        assert_eq!(first.table.paused(&first.url), None);
+        assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+
+        // A stop while a flood comes in.
+        for relay in &mut relays {
+            flood(relay, &[NOTICE], FLOOD).await;
+        }
+        for run in [first, second] {
+            let rest = run.stop(Stop::Clean).await;
+            assert_eq!(refusals(&rest), 0, "{rest:?}");
+        }
+    }
+
+    /// A `CLOSED rate-limited:` of the recovery `REQ` with the relay's 24 h, repeated without end, and a stray
+    /// `EOSE` of the closed recovery between them. The first `CLOSED` ends the recovery `refused` and pauses the
+    /// host for 24 h. The rest answer no request: they refuse nothing, and the stray `EOSE`s reset no run of
+    /// refusals. Source of truth: the frames sent, by hand.
+    #[tokio::test(start_paused = true)]
+    async fn closed_flood() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, LIVE_REQ);
+        assert!(read(&mut relay).await.starts_with(r#"["REQ","gap","#));
+        relay
+            .send(Message::text(r#"["EOSE","live"]"#))
+            .await
+            .unwrap();
+        let live = |r: &Report| matches!(r, Report::SessionOpen(o) if o.method == Method::Live);
+        held_until(&mut run, live).await;
+        let closed = r#"["CLOSED","gap","rate-limited: slow down","86400000"]"#;
+        flood(&mut relay, &[closed, r#"["EOSE","gap"]"#], FLOOD).await;
+        // One live event after the flood: its copy comes after every frame of the flood.
+        let event = &fixtures::synthetic(1)[0];
+        let frame = format!(
+            r#"["EVENT","live",{}]"#,
+            String::from_utf8(event.to_json()).unwrap()
+        );
+        relay.send(Message::text(frame)).await.unwrap();
+        let reports = held_until(&mut run, |r| matches!(r, Report::Copy { .. })).await;
+        assert_eq!(refusals(&reports), 1, "{reports:?}");
+        assert!(reports.iter().any(|r| matches!(
+            r,
+            Report::Refused {
+                refusal: Refusal::ClosedRateLimited,
+                retry_after_s: Some(86_400),
+                ..
+            }
+        )));
+        let ends: Vec<Status> = reports
+            .iter()
+            .filter_map(|r| match r {
+                Report::SessionEnd(e) => Some(e.status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [Status::Refused], "the recovery");
+        let pause = run.table.paused(&run.url).unwrap();
+        assert_eq!(pause.wait_s, 86_400, "no stray EOSE reset the run");
+        let rest = run.stop(Stop::Clean).await;
+        assert_eq!(refusals(&rest), 0);
+    }
+
+    /// No live `REQ` goes out during a pause of the host (docs/spec/collect.md#backoff, rule 2). A pause that begins
+    /// while the socket opens: the live `REQ` goes out at its end. A pause that begins while the relay sends its
+    /// stored answer to `limit:0`: at the `EOSE` the replacing `REQ` cannot go out, so the `req` session of those
+    /// events ends `refused`, the subscription closes, and the actor subscribes again at the pause end. Source of
+    /// truth: the frames the scripted relay reads, and their times.
+    #[tokio::test(start_paused = true)]
+    async fn paused_live_asks_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let (tcp, _) = listener.accept().await.unwrap();
+        tcp.set_nodelay(true).unwrap();
+        // Another relay of the host is refused while this socket opens.
+        let pause = run.table.refused(&run.url, Refusal::Http(429), None, 0);
+        let mut relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        assert_eq!(read(&mut relay).await, LIVE_REQ);
+        assert!(run.clock.unix_ms_at(Instant::now()) >= pause.until_ms);
+
+        let event = &fixtures::synthetic(1)[0];
+        let frame = format!(
+            r#"["EVENT","live",{}]"#,
+            String::from_utf8(event.to_json()).unwrap()
+        );
+        relay.send(Message::text(frame)).await.unwrap();
+        let early = match run.held().await {
+            Report::SessionOpen(o) => o,
+            other => panic!("want the early req session, got {other:?}"),
+        };
+        assert_eq!(early.method, Method::Req);
+        // Another relay of the host is refused again before the `EOSE`: the second pause of the run.
+        let again = run.table.refused(&run.url, Refusal::Http(429), None, 0);
+        assert_eq!(again.wait_s, 120);
+        relay
+            .send(Message::text(r#"["EOSE","live"]"#))
+            .await
+            .unwrap();
+        let reports = held_until(&mut run, |r| matches!(r, Report::SessionEnd(_))).await;
+        let Some(Report::SessionEnd(end)) = reports.last() else {
+            unreachable!()
+        };
+        assert_eq!((end.session, end.status), (early.session, Status::Refused));
+        assert_eq!(read(&mut relay).await, r#"["CLOSE","live"]"#);
+        assert_eq!(read(&mut relay).await, LIVE_REQ);
+        assert!(run.clock.unix_ms_at(Instant::now()) >= again.until_ms);
+    }
+
+    /// A rate `NOTICE` that refuses a history request leaves the subscription of the request open on the relay: the
+    /// walk ends `refused` and sends its `CLOSE`. Source of truth: the `CLOSE`s that the replay relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn history_notice_closes() {
+        let net = replay(config(
+            fixtures::synthetic(10),
+            0,
+            vec![Hostile::Refuse(Mode::Notice)],
+        ))
+        .await;
+        let mut run = spawn(Some((&net, 0)), None);
+        // The live `REQ` gets its `NOTICE` first; the walk starts after that pause.
+        assert!(matches!(refusal(&mut run).await, Report::Refused { .. }));
+        let pause = run.table.paused(&run.url).unwrap();
+        let now = run.clock.unix_ms_at(Instant::now());
+        tokio::time::advance(Duration::from_millis(
+            u64::try_from(pause.until_ms - now).unwrap(),
+        ))
+        .await;
+        let w = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 10,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101));
+        let end = loop {
+            if let Report::SessionEnd(e) = run.next().await
+                && e.session == SessionId(101)
+            {
+                break e;
+            }
+        };
+        assert_eq!(end.status, Status::Refused);
+        assert_eq!(
+            net.counters(0).requests.len(),
+            2,
+            "the live REQ and one page"
+        );
+        // The `CLOSE` left before the row of the walk; the relay reads it in a few turns of the runtime.
+        for _ in 0..1_000 {
+            if net.counters(0).closes > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(net.counters(0).closes, 1);
     }
 }

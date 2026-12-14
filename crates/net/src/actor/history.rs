@@ -75,10 +75,25 @@ enum Answer {
     Lost,
     /// The 1% rule (docs/spec/collect.md#verification). The socket is gone.
     Violation,
-    /// The relay refused the request or the history socket: the host pause began (`Ctx::refused`).
-    Refused,
+    /// The relay refused the request or the history socket: the host pause began (`Ctx::refused`). `open`: the
+    /// subscription stays open on the relay, after a refused `NOTICE`; a `CLOSED` or a refused dial leaves none.
+    Refused { open: bool },
     /// The pause of the host began before the request went out: nothing was sent.
     Paused,
+}
+
+impl Answer {
+    /// Whether the subscription is open on the relay after this answer, so that its end needs a `CLOSE`. `None`:
+    /// the request did not go out, and the subscription is as it was.
+    fn open(&self) -> Option<bool> {
+        match self {
+            Self::Paused => None,
+            Self::Eose | Self::Refused { open: true } => Some(true),
+            Self::Closed(_) | Self::Lost | Self::Violation | Self::Refused { open: false } => {
+                Some(false)
+            }
+        }
+    }
 }
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
@@ -191,9 +206,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             }
                         })
                         .await;
-                    // A request that did not go out leaves the subscription as it was.
-                    if !matches!(answer, Answer::Paused) {
-                        open = matches!(answer, Answer::Eose);
+                    if let Some(still) = answer.open() {
+                        open = still;
                     }
                     match answer {
                         Answer::Eose => {
@@ -203,7 +217,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Answer::Lost => walk.on_silence(),
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
-                        Answer::Refused | Answer::Paused => walk.on_closed("rate-limited"),
+                        Answer::Refused { .. } | Answer::Paused => walk.on_closed("rate-limited"),
                     }
                 }
                 Step::Check { stretch, saturated } => {
@@ -282,8 +296,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     _ => Fate::Out,
                 })
                 .await;
-            if !matches!(answer, Answer::Paused) {
-                open = Some(matches!(answer, Answer::Eose));
+            if let Some(still) = answer.open() {
+                open = Some(still);
             }
             match answer {
                 Answer::Eose => {}
@@ -302,7 +316,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     walk.on_violation();
                     return open;
                 }
-                Answer::Refused | Answer::Paused => {
+                Answer::Refused { .. } | Answer::Paused => {
                     walk.on_closed("rate-limited");
                     return open;
                 }
@@ -361,12 +375,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     _ => Fate::Out,
                 })
                 .await;
-            // A request that did not go out leaves the subscription as it was.
-            if matches!(answer, Answer::Paused) {
-                break;
+            if let Some(still) = answer.open() {
+                open = still;
             }
-            open = matches!(answer, Answer::Eose);
-            if !open {
+            if !matches!(answer, Answer::Eose) {
                 break;
             }
         }
@@ -507,7 +519,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         params: params.as_deref(),
                     };
                     if self.ctx.refused(&answer).await {
-                        return Answer::Refused;
+                        return Answer::Refused { open: false };
                     }
                     return Answer::Closed(message);
                 }
@@ -520,7 +532,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     };
                     if self.ctx.refused(&answer).await {
                         self.socket = Some(socket);
-                        return Answer::Refused;
+                        return Answer::Refused { open: true };
                     }
                 }
                 // A frame of an earlier subscription or of none of ours, or no NIP-01 message: counted, then dropped.
@@ -554,7 +566,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(open) => Ok(open.socket),
             Err(e) => {
                 if self.ctx.refused_dial(&e).await {
-                    return Err(Answer::Refused);
+                    return Err(Answer::Refused { open: false });
                 }
                 tracing::debug!(relay = self.ctx.relay.0, reason = %e, "history dial failed");
                 Err(Answer::Lost)

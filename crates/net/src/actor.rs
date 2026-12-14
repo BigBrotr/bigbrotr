@@ -498,6 +498,9 @@ struct Live {
     session: Option<Running>,
     /// The `req` session of the events that came before `EOSE`.
     early: Option<Running>,
+    /// A refused `NOTICE` answered the `REQ` that waits: a further `NOTICE` refuses it no more, so a flood of them
+    /// gives one pause and one report.
+    refused: bool,
 }
 
 /// The keepalive of one socket.
@@ -513,8 +516,10 @@ struct Conn {
     live: Live,
     /// The recovery `REQ` and its session.
     gap: Option<Running>,
+    /// As `Live::refused`, for the recovery `REQ`.
+    gap_refused: bool,
     ping: Keepalive,
-    /// After `CLOSED rate-limited:`: the clock time of the next live subscription.
+    /// The clock time of the next live subscription, while a pause of the host keeps it from going out.
     resubscribe_at: Option<Duration>,
     /// Unix milliseconds of the last frame: proof that the relay was there.
     last_frame_ms: i64,
@@ -524,12 +529,14 @@ struct Conn {
 }
 
 impl Conn {
-    /// A request of the socket waits for its answer and got no frame yet: the live `REQ` before its first event or
-    /// `EOSE`, or the recovery `REQ` before its first event.
+    /// A request of the socket waits for its answer and got no frame and no refused `NOTICE` yet: the live `REQ`
+    /// before its first event or `EOSE`, or the recovery `REQ` before its first event.
     fn waits(&self) -> bool {
-        let live =
-            self.live.unanswered > 0 && self.live.early.is_none() && self.live.session.is_none();
-        live || self.gap.as_ref().is_some_and(|g| g.messages == 0)
+        let live = self.live.unanswered > 0
+            && self.live.early.is_none()
+            && self.live.session.is_none()
+            && !self.live.refused;
+        live || (!self.gap_refused && self.gap.as_ref().is_some_and(|g| g.messages == 0))
     }
 }
 
@@ -603,8 +610,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 filter: Filter::default(),
                 session: None,
                 early: None,
+                refused: false,
             },
             gap: None,
+            gap_refused: false,
             ping: Keepalive {
                 next: now + PING_EVERY,
                 waiting: false,
@@ -614,7 +623,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             last_frame_ms: self.ctx.shared.clock.unix_ms(),
             broken: false,
         };
-        if self.subscribe(&mut c).await.is_err() {
+        if self.subscribe_after_pause(&mut c).await.is_err() {
             return self.lost(&mut c).await;
         }
         loop {
@@ -676,13 +685,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     async fn timers(&mut self, c: &mut Conn) -> Result<(), ()> {
         let now = self.ctx.shared.clock.now();
         if c.resubscribe_at.is_some_and(|r| r <= now) {
-            let left = self.ctx.pause_left();
-            if left.is_zero() {
-                c.resubscribe_at = None;
-                self.subscribe(c).await?;
-            } else {
-                c.resubscribe_at = Some(now + left);
-            }
+            self.subscribe_after_pause(c).await?;
         }
         if c.ping.next <= now {
             if c.ping.waiting {
@@ -698,16 +701,36 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         Ok(())
     }
 
+    /// `subscribe`, unless a pause of the host runs: then at its end. During a pause no new request goes to the host,
+    /// also when the pause began while the socket opened (docs/spec/collect.md#backoff, rule 2).
+    async fn subscribe_after_pause(&mut self, c: &mut Conn) -> Result<(), ()> {
+        let left = self.ctx.pause_left();
+        if left.is_zero() {
+            c.resubscribe_at = None;
+            self.subscribe(c).await
+        } else {
+            c.resubscribe_at = Some(self.ctx.shared.clock.now() + left);
+            Ok(())
+        }
+    }
+
+    /// The live `REQ` of `filter`: a new request, which waits for its answer.
+    async fn ask_live(&mut self, c: &mut Conn, filter: Filter) -> Result<(), ()> {
+        req(c, LIVE, filter).await?;
+        c.live.unanswered = 1;
+        c.live.asked_at = self.ctx.shared.clock.now();
+        c.live.filter = filter;
+        c.live.refused = false;
+        Ok(())
+    }
+
     /// The live `REQ`, and the recovery `REQ` of a gap not yet asked (docs/spec/collect.md#live).
     async fn subscribe(&mut self, c: &mut Conn) -> Result<(), ()> {
         let filter = Filter {
             limit: Some(0),
             ..Filter::default()
         };
-        req(c, LIVE, filter).await?;
-        c.live.unanswered = 1;
-        c.live.asked_at = self.ctx.shared.clock.now();
-        c.live.filter = filter;
+        self.ask_live(c, filter).await?;
         let Some(from_ms) = self.gap_from_ms else {
             return Ok(());
         };
@@ -722,6 +745,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.ctx.end(old, Status::Interrupted, now_ms).await;
         }
         req(c, GAP, filter).await?;
+        c.gap_refused = false;
         // `until` is in the filter: the window asked ends after it.
         let to = until.saturating_add(1);
         let window = Window {
@@ -771,7 +795,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     text: &message,
                     answered: !c.waits(),
                 };
-                self.ctx.refused(&answer).await;
+                if self.ctx.refused(&answer).await {
+                    // It answers every request that waits on the socket: each gives one refusal at most.
+                    c.live.refused = true;
+                    c.gap_refused = true;
+                }
                 None
             }
             RelayMsg::Other => {
@@ -856,16 +884,27 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 }
                 if c.live.early.is_some() && c.live.filter.since.is_none() {
                     // The relay ignored `limit:0`: the subscription is replaced with one from now.
+                    let left = self.ctx.pause_left();
+                    if !left.is_zero() {
+                        // That is a new request, and a pause of the host runs (docs/spec/collect.md#backoff, rules 2
+                        // and 3): the request ends `refused` here, its subscription closes, and the actor subscribes
+                        // again after the pause.
+                        if let Some(early) = c.live.early.take() {
+                            self.ctx.end(early, Status::Refused, at).await;
+                        }
+                        c.resubscribe_at = Some(self.ctx.shared.clock.now() + left);
+                        if req_close(c, LIVE).await.is_err() {
+                            return Some(self.lost(c).await);
+                        }
+                        return None;
+                    }
                     let filter = Filter {
                         since: Some(unix_s(at)),
                         ..c.live.filter
                     };
-                    if req(c, LIVE, filter).await.is_err() {
+                    if self.ask_live(c, filter).await.is_err() {
                         return Some(self.lost(c).await);
                     }
-                    c.live.unanswered = 1;
-                    c.live.asked_at = self.ctx.shared.clock.now();
-                    c.live.filter = filter;
                     return None;
                 }
                 let how = if c.live.filter.since.is_some() {
@@ -876,9 +915,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.start_live(c, how, at).await;
                 None
             }
+            // Only the `EOSE` of the recovery that runs is a successful request: a repeated one resets nothing.
             GAP => {
-                self.success();
                 if let Some(mut s) = c.gap.take() {
+                    self.success();
                     s.page(len);
                     // The recovery asked up to its request time: a live session that ended at or after it left a
                     // gap of its own, from its end.
@@ -940,13 +980,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 c.resubscribe_at = Some(self.ctx.shared.clock.now() + self.ctx.pause_left());
                 None
             }
+            // Only the `CLOSED` of the recovery that runs answers a request: a repeated one refuses nothing.
             GAP => {
                 if let Some(mut s) = c.gap.take() {
                     s.frame(len);
                     self.ctx.end(s, status, at).await;
-                }
-                if status == Status::Refused {
-                    self.ctx.refused(&answer).await;
+                    if status == Status::Refused {
+                        self.ctx.refused(&answer).await;
+                    }
                 }
                 None
             }
