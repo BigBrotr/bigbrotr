@@ -12,7 +12,7 @@ use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId,
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{CursorMove, Epoch, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{Ack, CursorMove, Epoch, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
 
 /// 2026-12-09 23:59:59.900 UTC, the last 100 ms of day 20796: every commit of these tests runs on a later day.
@@ -245,6 +245,202 @@ async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
         out.push((sql.to_owned(), text.join("\n").into_bytes()));
     }
     out
+}
+
+/// The log lines of the writer, read by the subscriber of this test binary: each line with its level, its message, its
+/// fields and the `id` of the `epoch` span around it (docs/spec/code.md#logs). The tests of the binary run at once,
+/// each on its own thread with a runtime of one thread, so each thread keeps its own lines.
+mod log {
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, HashMap};
+    use std::fmt::Debug;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, Once};
+
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::subscriber::Interest;
+    use tracing::{Event, Level, Metadata, Subscriber};
+
+    /// The message of the line of an acknowledged epoch.
+    pub(crate) const ACKNOWLEDGED: &str = "epoch acknowledged";
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct Line {
+        pub(crate) level: Level,
+        pub(crate) msg: String,
+        /// Each field by name: `Some` for an unsigned number, `None` for any other value (text, error, debug form).
+        pub(crate) fields: BTreeMap<&'static str, Option<u64>>,
+        /// The `id` of the innermost `epoch` span around the line.
+        pub(crate) epoch: Option<u64>,
+    }
+
+    /// Takes the lines of this thread written since the last call; the first call sets the subscriber. Not a
+    /// subscriber per test (`set_default`, `WithSubscriber`): with one alive and no other, tracing-core 0.1.36 asks
+    /// only the subscriber of the thread where a line is first written, and caches "never" for every thread.
+    pub(crate) fn take() -> Vec<Line> {
+        static SET: Once = Once::new();
+        SET.call_once(|| tracing::subscriber::set_global_default(Lines::default()).unwrap());
+        LINES.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    }
+
+    /// The lines of acknowledged epochs that this thread wrote since the last `take`.
+    pub(crate) fn take_acknowledged() -> Vec<Line> {
+        take()
+            .into_iter()
+            .filter(|l| l.msg == ACKNOWLEDGED)
+            .collect()
+    }
+
+    thread_local! {
+        static LINES: RefCell<Vec<Line>> = const { RefCell::new(Vec::new()) };
+        /// The spans that this thread is in now.
+        static ENTERED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[derive(Default)]
+    struct Fields {
+        values: BTreeMap<&'static str, Option<u64>>,
+        msg: String,
+    }
+
+    impl Visit for Fields {
+        fn record_u64(&mut self, field: &Field, value: u64) {
+            self.values.insert(field.name(), Some(value));
+        }
+
+        fn record_i64(&mut self, field: &Field, value: i64) {
+            self.values.insert(field.name(), u64::try_from(value).ok());
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+            if field.name() == "message" {
+                self.msg = format!("{value:?}");
+            } else {
+                self.values.insert(field.name(), None);
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Lines {
+        next: AtomicU64,
+        /// Each span by id: its name and the `id` field of an `epoch` span. A test opens a few, so none is removed.
+        spans: Mutex<HashMap<u64, (&'static str, Option<u64>)>>,
+    }
+
+    impl Subscriber for Lines {
+        fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+            Interest::always()
+        }
+
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, attrs: &Attributes<'_>) -> Id {
+            let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+            let mut fields = Fields::default();
+            attrs.record(&mut fields);
+            let epoch = fields.values.get("id").copied().flatten();
+            self.spans
+                .lock()
+                .unwrap()
+                .insert(id, (attrs.metadata().name(), epoch));
+            Id::from_u64(id)
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            let spans = self.spans.lock().unwrap();
+            let epoch = ENTERED.with(|e| {
+                e.borrow()
+                    .iter()
+                    .rev()
+                    .find_map(|id| match spans.get(id) {
+                        Some(("epoch", id)) => Some(*id),
+                        _ => None,
+                    })
+                    .flatten()
+            });
+            LINES.with(|l| {
+                l.borrow_mut().push(Line {
+                    level: *event.metadata().level(),
+                    msg: fields.msg,
+                    fields: fields.values,
+                    epoch,
+                });
+            });
+        }
+
+        fn enter(&self, span: &Id) {
+            ENTERED.with(|e| e.borrow_mut().push(span.into_u64()));
+        }
+
+        fn exit(&self, span: &Id) {
+            ENTERED.with(|e| {
+                let mut e = e.borrow_mut();
+                if let Some(at) = e.iter().rposition(|&id| id == span.into_u64()) {
+                    e.remove(at);
+                }
+            });
+        }
+    }
+}
+
+/// `lines` hold exactly one line of an acknowledged epoch, the line of `ack`: at debug level, in the span of its
+/// epoch, and with no field but the rows of its `batch` row and the chain milliseconds of `ack`. The `chain_ms` of the
+/// `batch` row is not the source: after a lost answer it is that of the first attempt, and the `Ack` that of the retry.
+async fn one_ack_line(db: &TempDb, lines: &[log::Line], ack: &Ack) {
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT epoch, rows FROM batch WHERE epoch = $1",
+            &[&i64::try_from(ack.epoch).unwrap()],
+        )
+        .await
+        .unwrap();
+    let n = |i: usize| u64::try_from(row.get::<_, i64>(i)).unwrap();
+    let want = log::Line {
+        level: tracing::Level::DEBUG,
+        msg: log::ACKNOWLEDGED.to_owned(),
+        fields: [
+            ("chain_ms", Some(u64::from(ack.chain_ms))),
+            ("rows", Some(n(1))),
+        ]
+        .into(),
+        epoch: Some(n(0)),
+    };
+    let acks: Vec<&log::Line> = lines.iter().filter(|l| l.msg == want.msg).collect();
+    assert_eq!(acks, [&want]);
+}
+
+// Property: a commit that an engine refuses at any step of the chain writes no line of an acknowledged epoch; the
+// retry that is acknowledged writes exactly one, at debug level, in the span of its epoch, whose fields are the rows
+// of its `batch` row and the chain milliseconds of its `Ack`, both numbers, and nothing else.
+// Source of truth: the `batch` row of the epoch, read by SQL; docs/spec/code.md#logs (the span `epoch{id}`, no
+// Nostr bytes in logs).
+#[tokio::test]
+async fn ack_line_follows_the_transaction() {
+    let events = synthetic(20);
+    for step in STEPS {
+        let db = TempDb::new().await;
+        let relays = relays(&db, 2).await;
+        let epoch = walk(1, &events, &relays, 1_000);
+        let mut w = db.writer().await;
+        refuse(&db, step).await;
+        log::take();
+        assert!(w.commit(&epoch).await.is_err(), "{step}: commit passed");
+        assert_eq!(log::take_acknowledged(), [], "{step}");
+        allow(&db, step).await;
+        let ack = w.commit(&epoch).await.unwrap();
+        one_ack_line(&db, &log::take(), &ack).await;
+    }
 }
 
 // Property: a chain stopped at any step acknowledges nothing and leaves no sighting without its body and no cursor
@@ -835,7 +1031,8 @@ mod pg {
     use super::*;
 
     // Property: the transaction of an epoch is atomic: a backend killed inside it leaves neither the batch row nor
-    // a cursor, and the next commit of the same epoch, on a new connection, writes both.
+    // a cursor nor the line of an acknowledged epoch, and the next commit of the same epoch, on a new connection,
+    // writes both rows and one line.
     // Source of truth: the batch and cursor tables, read by the test.
     #[tokio::test]
     async fn epoch_commit_is_atomic() {
@@ -849,6 +1046,7 @@ mod pg {
             .await
             .unwrap();
         let mut killed = false;
+        log::take();
         let result = {
             let commit = w.commit(&epoch);
             tokio::pin!(commit);
@@ -864,11 +1062,13 @@ mod pg {
         };
         db.postgres().batch_execute("ROLLBACK").await.unwrap();
         assert!(killed && result.is_err(), "{result:?}");
+        assert_eq!(log::take_acknowledged(), []);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 0);
-        w.commit(&epoch).await.unwrap();
+        let ack = w.commit(&epoch).await.unwrap();
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 3);
+        one_ack_line(&db, &log::take(), &ack).await;
     }
 
     // Property: an epoch number whose `batch` row another writer committed is never acknowledged, and the
@@ -921,7 +1121,8 @@ mod pg {
     }
 
     // Property: a transaction that committed but whose answer the writer never read is acknowledged by the retry
-    // of its epoch, with no second transaction. Source of truth: the batch and cursor tables, read by the test.
+    // of its epoch, with no second transaction; the commit stopped between the write and its log line writes no
+    // line, and the retry writes one. Source of truth: the batch and cursor tables, read by the test.
     #[tokio::test]
     async fn lost_answer_is_acknowledged() {
         let db = TempDb::new().await;
@@ -940,6 +1141,7 @@ mod pg {
             .await
             .unwrap();
         // The writer stops waiting for the answer while COMMIT is sent, as when its 5 s run out; then COMMIT ends.
+        log::take();
         tokio::select! {
             r = w.commit(&epoch) => panic!("COMMIT answered while held: {r:?}"),
             _ = waiting(&db) => {}
@@ -948,10 +1150,14 @@ mod pg {
             .batch_execute("SELECT pg_advisory_unlock(7)")
             .await
             .unwrap();
+        // The stopped commit sent COMMIT and wrote no line: the line comes only with the answer.
+        assert_eq!(log::take_acknowledged(), []);
         // The retry runs on the same connection, after the COMMIT: a second INSERT of epoch 1 would fail.
-        assert_eq!(w.commit(&epoch).await.unwrap().epoch, 1);
+        let ack = w.commit(&epoch).await.unwrap();
+        assert_eq!(ack.epoch, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 3);
+        one_ack_line(&db, &log::take(), &ack).await;
     }
 
     /// The backend of this database that waits on a lock.

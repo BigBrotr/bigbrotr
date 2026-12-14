@@ -9,7 +9,9 @@
 
 pub(crate) mod actor;
 pub(crate) mod log;
+pub(crate) mod raw;
 pub(crate) mod tap;
+pub(crate) mod tls;
 
 use std::collections::HashSet;
 

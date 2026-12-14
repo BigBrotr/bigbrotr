@@ -5,7 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
-use std::net::TcpListener;
+use std::io::ErrorKind;
+use std::net::{IpAddr, TcpListener, ToSocketAddrs};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
@@ -14,10 +15,12 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_replay::{Filter, Hostile, Rate};
 use bigbrotr_store::testkit::TempDb;
 
+#[path = "collect/admit.rs"]
+mod admit;
 mod common;
 
 use common::role::{
-    Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, env, epochs, live_open,
+    Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, env, epochs, hosts, live_open,
     postgres_url, replay, urls, wait_until,
 };
 
@@ -729,6 +732,163 @@ async fn full_channel_stops_reads() {
     assert_eq!(live_pairs(&db).await, pushed);
     assert_invariants_zero(&invariants(&db).await, &log);
     assert_doctor_zero(&db);
+}
+
+/// A relay of the test that only listens: a TCP connection to it is a dial that the guard let through.
+struct Trap {
+    name: &'static str,
+    listener: TcpListener,
+}
+
+impl Trap {
+    fn on(name: &'static str, ip: &str) -> Trap {
+        let ip: IpAddr = ip.parse().unwrap();
+        let listener = TcpListener::bind((ip, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        Trap { name, listener }
+    }
+
+    fn url(&self) -> String {
+        format!(
+            "ws://{}:{}",
+            self.name,
+            self.listener.local_addr().unwrap().port()
+        )
+    }
+
+    /// No connection waits in the queue of the listener: the kernel completes a TCP handshake with no `accept`.
+    fn untouched(&self) -> bool {
+        matches!(self.listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock)
+    }
+}
+
+/// Runs collect with `-v` on the two replay relays of `net` and the relays `traps`, whose names `extra` (`name=ip,…`)
+/// gives addresses, with the PostgreSQL URL `pg` (else the one of `env`). Ends when both replay relays have their live
+/// session and the guard has refused a dial of each trap (`dial failed` with `blocked-address`, a debug line of
+/// `net::actor`); then asserts the clean stop and that no trap got a TCP connection.
+async fn traps_refused(db: &TempDb, traps: &[Trap], extra: &str, pg: Option<String>) {
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let mut relays = urls(&net);
+    relays.extend(traps.iter().map(Trap::url));
+    let mut env = env(db, &relays);
+    for (key, value) in &mut env {
+        match *key {
+            "BB_TEST_HOSTS" => *value = format!("{},{extra}", hosts(&urls(&net))),
+            "BIGBROTR_POSTGRES_URL" => {
+                if let Some(pg) = &pg {
+                    value.clone_from(pg);
+                }
+            }
+            _ => {}
+        }
+    }
+    let c = Collect::spawn(&env, &["-v"], std::process::Stdio::null());
+    live_open(db, &c, 2).await;
+    let mut ids = BTreeSet::new();
+    for t in traps {
+        let url = canonical(&t.url()).unwrap();
+        let row = db
+            .postgres()
+            .query_one("SELECT id FROM relay WHERE url = $1", &[&url.as_str()])
+            .await
+            .unwrap();
+        ids.insert(u64::try_from(row.get::<_, i32>(0)).unwrap());
+    }
+    wait_until("the guard has refused each trap", &c, || {
+        let refused: BTreeSet<u64> = c
+            .log()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["msg"] == "dial failed" && v["reason"] == "blocked-address")
+            .filter_map(|v| v["relay"].as_u64())
+            .collect();
+        let done = ids.is_subset(&refused);
+        async move { done }
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    for t in traps {
+        assert!(t.untouched(), "{} got a connection; log:\n{log}", t.name);
+    }
+}
+
+// Property: with the engines of the gate on 127.0.0.1, a listed relay whose name resolves to that address, or to its
+// IPv4-mapped form, gets no TCP connection, on a port that is no engine port, while the replay relays on 127.0.0.2
+// get their live session. A test-dial build allows all of loopback, so each refusal is the engine rule.
+// Source of truth: docs/spec/census.md#dial-guard (steps 2 and 8: the whole engine address, mapped forms by their
+// IPv4) and docs/spec/code.md#replay (the allow list of test-dial); the listeners of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn engine_address_refused() {
+    let db = TempDb::new().await;
+    let traps = [
+        Trap::on("engine.trap.test", "127.0.0.1"),
+        Trap::on("mapped.trap.test", "127.0.0.1"),
+    ];
+    let extra = "engine.trap.test=127.0.0.1,mapped.trap.test=::ffff:127.0.0.1";
+    traps_refused(&db, &traps, extra, None).await;
+}
+
+/// The PostgreSQL URL of the test pair with `host` as its host. With `hostaddr`, the address of the gate's PostgreSQL
+/// is its `hostaddr`: the client connects to that address and never looks `host` up (libpq 34.1.2).
+fn postgres_url_at(db: &TempDb, host: &str, hostaddr: bool) -> String {
+    let url = postgres_url(db);
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let (user, rest) = rest.split_once('@').unwrap();
+    let (authority, path) = rest.split_once('/').unwrap();
+    let addr: std::net::SocketAddr = authority.parse().unwrap();
+    let url = format!("{scheme}://{user}@{host}:{}/{path}", addr.port());
+    if hostaddr {
+        format!("{url}?hostaddr={}", addr.ip())
+    } else {
+        url
+    }
+}
+
+// Property: an engine URL with a host name whose answers are an IPv4 and an IPv6 address gives the guard both: a relay
+// at each answer gets no TCP connection, while the replay relays on 127.0.0.2 get their live session.
+// Source of truth: docs/spec/census.md#dial-guard (step 8: the resolved addresses of the engine endpoints); the fixed
+// table of `BB_TEST_HOSTS`, so no lookup leaves the host; the listeners of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn engine_name_gives_every_address() {
+    let db = TempDb::new().await;
+    let traps = [
+        Trap::on("v4.trap.test", "127.0.0.3"),
+        Trap::on("v6.trap.test", "::1"),
+    ];
+    let extra =
+        "engine.trap.test=127.0.0.3,engine.trap.test=::1,v4.trap.test=127.0.0.3,v6.trap.test=::1";
+    let pg = postgres_url_at(&db, "engine.trap.test", true);
+    traps_refused(&db, &traps, extra, Some(pg)).await;
+}
+
+// Property: a one-label engine host, as a Compose service name, has the addresses that its client resolves with the
+// system resolver, every one of them: with the PostgreSQL URL at `localhost`, a relay at each address of `localhost`
+// gets no TCP connection.
+// Source of truth: the answers of `getaddrinfo` (`ToSocketAddrs`, the lookup of tokio-postgres) for `localhost`, from
+// the hosts file of this host: no lookup leaves it; the listeners of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn engine_name_resolved_as_its_client_does() {
+    let db = TempDb::new().await;
+    let answers: BTreeSet<IpAddr> = ("localhost", 0)
+        .to_socket_addrs()
+        .unwrap()
+        .map(|a| a.ip())
+        .collect();
+    assert!(!answers.is_empty());
+    let names = ["a.trap.test", "b.trap.test"];
+    let traps: Vec<Trap> = answers
+        .iter()
+        .zip(names)
+        .map(|(ip, name)| Trap::on(name, &ip.to_string()))
+        .collect();
+    assert_eq!(traps.len(), answers.len(), "{answers:?}");
+    let extra: Vec<String> = traps
+        .iter()
+        .map(|t| format!("{}={}", t.name, t.listener.local_addr().unwrap().ip()))
+        .collect();
+    let pg = postgres_url_at(&db, "localhost", false);
+    traps_refused(&db, &traps, &extra.join(","), Some(pg)).await;
 }
 
 /// `bigbrotr health collect` with the environment `env`.

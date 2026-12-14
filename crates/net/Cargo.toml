@@ -19,8 +19,10 @@ rand.workspace = true
 rustls.workspace = true
 socket2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
-# __rustls-tls: the TLS connector over the socket that the dial guard opened; never `connect`, which resolves
-# and dials by itself and so would bypass the guard (docs/spec/collect.md#dial-guard).
+# The TLS handshake of a `wss` dial, over the socket that the dial guard opened, apart from the upgrade.
+tokio-rustls.workspace = true
+# __rustls-tls: the `MaybeTlsStream::Rustls` variant that carries the handshake of tokio-rustls into the upgrade;
+# never `connect`, which resolves and dials by itself and so would bypass the guard (docs/spec/collect.md#dial-guard).
 tokio-tungstenite = { workspace = true, features = ["__rustls-tls"] }
 tracing.workspace = true
 webpki-roots.workspace = true
@@ -35,7 +37,8 @@ proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
-# Lets Guard::default() allow loopback and the Compose test network; never in a release build (docs/spec/code.md#replay).
+# Lets Guard::default() allow loopback and the Compose test network, and gives the tests Guard::with_roots; never in
+# a release build (docs/spec/code.md#replay).
 test-dial = []
 
 [lints]

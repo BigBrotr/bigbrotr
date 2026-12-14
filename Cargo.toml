@@ -48,6 +48,9 @@ sha2 = { version = "=0.11.3", default-features = false }
 socket2 = "=0.6.5"
 tokio = "=1.54.1"
 tokio-postgres = "=0.7.19"
+# No default features: they would add aws-lc-rs; the TLS of a relay socket uses the ring provider of rustls
+# (DECISIONS.md, "TLS of a relay socket").
+tokio-rustls = { version = "=0.26.6", default-features = false }
 tokio-tungstenite = { version = "=0.30.0", default-features = false }
 toml = "=1.2.3"
 tracing = "=0.1.44"

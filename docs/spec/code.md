@@ -310,7 +310,7 @@ pub struct LocalSet(pub Vec<(u64, EventId)>);
 /// The result of the probe (collect.md#class), kept by the actor in RAM; `page` follows each walk's measured page.
 pub struct Probe { pub class: Class, pub auth_required: bool, pub page: u32, pub frame_limit: u32,
                    pub broad_filters_refused: bool }
-/// `gap_from_ms`: W after a restart; the first live subscription asks the gap from it (collect.md#live).
+/// `gap_from_ms`: W after a restart, from v0.2 the live cursor `pos`; the first live subscription asks the gap from it (collect.md#live).
 pub fn spawn(relay: RelayId, url: RelayUrl, gap_from_ms: Option<i64>, shared: Shared<R>, pool: permit::Pool,
              sink: Sink) -> Handle;                                    // `pool` from v0.2
 /// Why collect stops an actor. The actor sets the status and the end of each live session; collect changes neither.
@@ -614,7 +614,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `schema::tables_match_data_md`, `schema::frozen_ddl_hash`, `schema::src_rows_stay_apart`, `schema::canon_map_equals_merged` | [SQL and migrations](#migrations), [data.md#freeze](data.md#freeze) |
 | v0.2 | `spot::absent_elsewhere_served_is_inconsistent`, `spot::restricted_never_sampled` (anonymous sessions; the authenticated case joins it at v0.5), `probe::broad_filters_refused` (also on a fresh database, with ids held elsewhere) | [collect.md#spot-checks](collect.md#spot-checks), [collect.md#class](collect.md#class) |
 | v0.3 | `presence::restricted_is_unknown` | [collect.md#restricted](collect.md#restricted) |
-| v0.2 | the chain: `chain::announced_needs_known_id`, `chain::cursor_moves_in_one_transaction`, `chain::cold_quota_and_pinned`, `chain::cold_total_holds_history`, `chain::cold_flush_and_session_order`, `chain::locator_skip_marks_day`, `chain::epoch_length_follows_governor` | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain) |
+| v0.2 | the chain: `chain::announced_needs_known_id`, `chain::cursor_moves_in_one_transaction`, `chain::cold_quota_and_pinned`, `chain::cold_total_holds_history`, `chain::cold_flush_and_session_order`, `chain::locator_skip_marks_day`, `chain::epoch_length_follows_governor`, `chain::cursor_move_to_null`, `chain::held_moves_keep_order`, `chain::moves_never_go_back` | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain) |
 | v0.3 | the chain: `chain::failure_at_each_step_acknowledges_nothing` (also `census_epoch::`, the census writer), `chain::samples_with_final_row`, `chain::locators_cover_every_body`, `chain::repeats_counted`, `chain::provenance_off_writes_no_sightings`, `chain::no_sighting_before_its_body` (proptest, 200 random epochs with injected failures) | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain), [data.md#samples](data.md#samples) |
 | v0.4 | `chain::by_arrival_never_skipped` | [flow.md#epoch](flow.md#epoch) |
 | v0.5 | `chain::retry_is_idempotent` (`transitions` and `retention` written twice), `chain::late_richer_row_counted` | [data.md#transitions](data.md#transitions), [statistics.md#level-raise](statistics.md#level-raise) |
@@ -888,7 +888,7 @@ Tests next to the rows. A test with an exit row has its pass value there and onl
 
 Reference measurements on the development disk: at 300 k sightings/s and 20 k events/s the chain took 0.59 s at p50 and 1.03 s at p95 (measured); point reads kept the writer at full rate up to 128 clients (measured); one large burst of writes stalled the host disk for 8 minutes (measured).
 
-`tools/longrun` has one timeout per job (`density` 12 h, `multimonth` 96 h, `scale` 12 h, `loadtest` 12 h, `crash` 12 h, `alias` 12 h, `alias-no-event` 4 h, `nip77-share` 3 h, `nip66-feed` 3 h, `nip66-keep` 4 h; start values) and a stack size per job, so a multi-day run is not killed at the limit of a short one.
+`tools/longrun` has one timeout per job (`density` 12 h, `multimonth` 96 h, `scale` 12 h, `loadtest` 12 h, `crash` 12 h, `alias` 12 h, `alias-no-event` 4 h, `nip77-share` 3 h, `nip66-feed` 3 h, `nip66-keep` 4 h, `probe-keep` 4 h; start values) and a stack size per job, so a multi-day run is not killed at the limit of a short one.
 
 Each release that changes the write path or adds a background job passes row 3 again with that job active. A red row does not block work in progress: it opens a `correctness` issue that goes ahead of the others, and it blocks the release tag.
 
@@ -1030,7 +1030,7 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 | T2 hosted CI | `ci.yml`: `tools/gate full --no-status` on a clean runner, the engines from `compose.yaml`, a cold build with a dependency cache keyed on `Cargo.lock`; the only release build (artefact `bigbrotr-linux-amd64`) and image `dev-<sha>`, with its `compose.yaml` (the image pinned by digest) and `SHA256SUMS` as artefacts, the candidate build of `upgrade --from` ([cli.md#upgrade](cli.md#upgrade)), names in [Artefacts](#artefacts); `cargo audit` | GitHub Actions, each push to `dev`; never on a pull request | < 10 min (v0.1 criterion, `tests/acceptance/v0.1-ci.sh`) | one issue `ci/<job> failed`; `main` does not advance |
 | T3 nightly | fuzz targets, one job per target with its own timeout; the T2 jobs again only when the head of `dev` has no green push run | GitHub Actions | 25 min per target | an issue with the minimized input |
 | T4 daily | `cargo mutants` on the changed critical crates (`tools/longrun` job `mutants`) | longrun | the diff only | the survivors as one comment on the Close issue ([Mutation tests](#mutants)) |
-| T5 longrun | load test L, crash drill, engine tests, measurements (`tools/longrun` jobs `loadtest`, `crash`, `density`, `multimonth`, `scale`, `alias`, `alias-no-event`, `nip77-share`, `nip66-feed`, `nip66-keep`, each with its own timeout, [Load test L](#load-test)) | development machine, the longrun cores of `tools/profile` | hours; `multimonth` up to 96 h | an issue `longrun/<job> failed`; a `correctness` issue; a fast row blocks the tag of its stage, a long row the v1.0 tag |
+| T5 longrun | load test L, crash drill, engine tests, measurements (`tools/longrun` jobs `loadtest`, `crash`, `density`, `multimonth`, `scale`, `alias`, `alias-no-event`, `nip77-share`, `nip66-feed`, `nip66-keep`, `probe-keep`, each with its own timeout, [Load test L](#load-test)) | development machine, the longrun cores of `tools/profile` | hours; `multimonth` up to 96 h | an issue `longrun/<job> failed`; a `correctness` issue; a fast row blocks the tag of its stage, a long row the v1.0 tag |
 | T6 acceptance | `tests/acceptance/run vX.Y` (the scripts of that release only) | the release stack | minutes for a stage v0.1 to v0.10 (at most about two hours a row); days for v1.0 | no tag |
 | Release | the release workflow `release.yml` builds the images (amd64; arm64 from v0.6) and publishes the generated references (OpenAPI, JSON schemas, metrics reference) to the documentation site | GitHub Actions, on a tag | — | no release |
 

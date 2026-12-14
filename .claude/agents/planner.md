@@ -38,8 +38,8 @@ stage, not one wave). Read `ROADMAP.md`,
    one); a lesson becomes a tool check, at most one new rule, a replacement.
 
 Rules: inside `open_issues`; a stage with an open question gets its `Study:`
-issue, not guessed tasks; an issue whose question is open carries the label
-`blocked` and an "Open before claim" section until a plan PR answers it. A
+issue, not guessed tasks; an open question is `blocked` with an "Open before
+claim" section, answered now; a wait is `needs-time` or `needs-owner`. A
 `Study:` issue has no `Lane:`; its `Depends on:` names the issue or Close that
 gives it what it measures. One complete mechanism per issue, in one lane; every other issue has `Lane:`. `needs-owner` steps first, also those
 of later rows with a lead time. Then the longest chain and the issue most
