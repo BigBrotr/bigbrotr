@@ -113,8 +113,13 @@ fast() {
   # The design check prints its FAIL lines on stdout: show them only when it fails, so a red gate names its reason.
   # The design site check reads only design/ and renders it in two browsers (minutes, and flaky under load, #1302):
   # it runs when a file under design/ differs from origin/dev, or with no origin/dev.
-  if ! git rev-parse -q --verify origin/dev > /dev/null || ! git diff --quiet origin/dev -- design/; then
+  # A missing ref makes git diff exit 128, so the check runs; the full name is not shadowed by a branch or tag.
+  if ! git diff --quiet refs/remotes/origin/dev -- design/ 2>/dev/null; then
     out=$(cd design && python3 study/tools/build.py --check 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+    printf '%s\n' "$out" | grep '^quarantine #' || true  # #1305: a green run keeps its quarantine lines in the log
+    echo "design check: ran"
+  else
+    echo "design check: skipped, design/ equals origin/dev"
   fi
 }
 
@@ -205,7 +210,7 @@ case "$mode" in
       GATE_PINNED=1 exec taskset -c "$GATE_CPUS" sh "$0" __full
     fi
     unset RUSTC_WRAPPER
-    export RUST_TEST_THREADS=${RUST_TEST_THREADS:-8}
+    export RUST_TEST_THREADS=8   # the gate owns its cores: not the 4 of the agents' environment
     full ;;
   __hold)                      # internal, self-test: take a slot of the repository $1 and hold it
     target_slot "$1" || exit 1
