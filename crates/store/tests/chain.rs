@@ -770,7 +770,7 @@ mod writer {
             epoch.push(copy(&events[0], r, 9), Seen::New);
         }
         let known = copy(&events[1], relays[0], 9);
-        let sig8 = known.fingerprint();
+        let sig8 = Some(known.fingerprint());
         epoch.push(known, Seen::Known { sig8 });
         for (e, level) in [(&events[3], Level::Lean), (&events[6], Level::Meta)] {
             let r = Received {
@@ -1142,7 +1142,7 @@ mod chain {
                 let a = copy(e, r, i64::try_from(s.number).unwrap());
                 let seen = if s.stored.contains(&e.id) && c.known[j] {
                     Seen::Known {
-                        sig8: a.fingerprint(),
+                        sig8: Some(a.fingerprint()),
                     }
                 } else {
                     bodies.push(e.id);
