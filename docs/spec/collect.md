@@ -95,10 +95,12 @@ The probe sends at most four requests:
 | 1. live | `REQ {"limit":0}` | `EOSE` arrives. A `CLOSED auth-required:` or `restricted:` sets `auth_required` |
 | 2. NIP-77 | `NEG-OPEN` on the last hour with an empty local set | the reconciliation completes (an empty set on the last hour is the worst case: if it passes, real windows of the same size pass) |
 | 3. history | `REQ {"until": now − 1 h, "limit": 1}` | one event arrives with `created_at` ≤ `until` (an event above `until` means the relay ignores `until`: no pass) |
-| 4. broad filters | only when step 3 did not pass: `REQ {"ids":[…]}` with the newest known id of that relay; when the relay has no known id, with the pool of [#spot-checks](#spot-checks) "absence of ids held elsewhere": up to 20 of the most replicated ids that the archive holds from other relays, with `created_at` in the last 24 h and at most `now − 1 h`, outside the [restricted set](#restricted) | — (a spot check, [#spot-checks](#spot-checks)) |
-| 5. classify | — | step 2 passes → `nip77`; else step 3 passes → `paged`; else `live`. Step 4 serves an id → flag `broad filters refused` |
+| 4. broad filters | only when step 3 ended with `EOSE` and no `EVENT` before it: `REQ {"ids":[…]}` with the newest known id of that relay; when the relay has no known id, with the pool of [#spot-checks](#spot-checks) "absence of ids held elsewhere": up to 20 of the most replicated ids that the archive holds from other relays, with `created_at` in the last 24 h and at most `now − 1 h`, outside the [restricted set](#restricted) | — (a spot check, [#spot-checks](#spot-checks)) |
+| 5. classify | — | step 2 passes → `nip77`; else step 3 passes → `paged`; else `live`. Step 4 serves an id → flag `broad filters refused` (so only after an empty step 3) |
 
 Why step 3 asks `now − 1 h` and not further back: a new relay, or one that keeps only 7 or 14 days, has history to serve; the depth of its retention is found by the walk itself (an empty page that passes its spot check). A deeper probe would give such a relay no history at all.
+
+Why step 4 follows only an empty step 3: the flag claims "answers a broad filter with an immediate empty `EOSE`" (below), and ends the live subscription. A relay that ignores `until` and sends newer events, stays silent, or answers `CLOSED` has not made that claim; flagged, it would lose the live coverage that it serves.
 
 Why step 4 also uses ids held elsewhere: a relay that refuses broad filters never gives a fresh installation a sighting, so it never has a known id there. Without the pool it would stay class `live` with open live sessions that claim a stream the relay never sent.
 

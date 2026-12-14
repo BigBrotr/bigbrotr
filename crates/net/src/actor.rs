@@ -25,7 +25,7 @@ use bigbrotr_core::{
 };
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 use tracing::Span;
@@ -34,6 +34,7 @@ use crate::addr::{Clock, Kind, Table};
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
+use crate::probe::Probe;
 use crate::refused::{self, Answer};
 use crate::walk::Gap;
 use history::{Check, History, Work};
@@ -279,6 +280,18 @@ impl Handle {
         let _ = self.work.send(Work::Fetch { ids, session });
     }
 
+    /// The class probe of the relay (docs/spec/collect.md#class), in the same queue, on the history socket: at most
+    /// four requests, each under the host ceiling; `ids` for step 4, of which it asks at most 500. From its result on,
+    /// the actor drives its walks and NIP-77 sessions with its `frame_limit`, and a relay flagged `broad filters
+    /// refused` gets no live subscription until a probe clears the flag. The receiver gets no `Probe` (`RecvError`)
+    /// when the probe measured nothing: a refusal of the relay (the host pause began), a pause of the host, no history
+    /// credit, a dial that failed, `stop`, or the end of the actor.
+    pub fn probe(&self, ids: Vec<EventId>) -> oneshot::Receiver<Probe> {
+        let (reply, result) = oneshot::channel();
+        let _ = self.work.send(Work::Probe { ids, reply });
+        result
+    }
+
     /// The relay leaves the registry, or collect stops: every open session ends at this instant, the last one read;
     /// the queued history work is dropped unasked. The live session ends `ok` at `Stop::Clean`, every other session
     /// `interrupted`.
@@ -313,6 +326,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         shared,
         pool,
         sink,
+        broad: Arc::new(watch::channel(false).0),
     };
     let history = History::new(ctx.clone(), queue, answers, stopped.clone());
     let actor = Actor {
@@ -343,6 +357,9 @@ struct Ctx<R> {
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
+    /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
+    /// no live subscription while it holds (docs/spec/collect.md#class).
+    broad: Arc<watch::Sender<bool>>,
 }
 
 impl<R> Clone for Ctx<R> {
@@ -353,6 +370,7 @@ impl<R> Clone for Ctx<R> {
             shared: self.shared.clone(),
             pool: self.pool.clone(),
             sink: self.sink.clone(),
+            broad: Arc::clone(&self.broad),
         }
     }
 }
@@ -382,6 +400,8 @@ enum After {
     Violation,
     /// The relay refused the connection: the host pause, and no step on the failure ladder.
     Refused,
+    /// The probe flagged the relay `broad filters refused`: no live socket until a probe clears it.
+    Flagged,
 }
 
 /// Why a live session ended `interrupted`: the `cause` of its one log line, so that an operator sees why a relay
@@ -395,6 +415,8 @@ enum Cause {
     MessageLimit,
     MissedPongs,
     SendFailed,
+    /// The probe flagged the relay `broad filters refused` (docs/spec/collect.md#class).
+    BroadFiltersRefused,
     /// A `CLOSED` of the live subscription with no refusal prefix; the prefix from `CLOSED_PREFIXES`, else `other`.
     Closed(&'static str),
     /// The 1% rule ended another session on the socket.
@@ -411,6 +433,7 @@ impl std::fmt::Display for Cause {
             Cause::MessageLimit => "message_limit",
             Cause::MissedPongs => "missed_pongs",
             Cause::SendFailed => "send_failed",
+            Cause::BroadFiltersRefused => "broad_filters_refused",
             Cause::Closed(prefix) => return write!(f, "closed:{prefix}"),
             Cause::Violation => "violation",
             Cause::Stop => "stop",
@@ -577,9 +600,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             if self.ctx.sink.is_closed() {
                 return;
             }
+            // A relay flagged `broad filters refused` gets no live subscription, so no live socket, until a probe
+            // clears the flag (docs/spec/collect.md#class).
+            let mut broad = self.ctx.broad.subscribe();
+            tokio::select! {
+                _ = broad.wait_for(|flagged| !*flagged) => {}
+                () = stop_signal(&mut self.stopped) => return,
+                () = self.ctx.sink.closed() => return,
+            }
             let after = self.connect().await;
             let wait = match after {
                 After::Stopped => return,
+                After::Flagged => Duration::ZERO,
                 After::Failure => self.failure(),
                 After::Violation => {
                     self.violations = self.violations.saturating_add(1);
@@ -655,12 +687,16 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             broken: false,
             dropping: None,
         };
+        let mut broad = self.ctx.broad.subscribe();
         if self.subscribe_after_pause(&mut c).await.is_err() {
             return self.lost(&mut c).await;
         }
         loop {
             if self.ctx.sink.is_closed() {
                 return After::Stopped;
+            }
+            if *broad.borrow_and_update() {
+                return self.broad_refused(&mut c).await;
             }
             let now = self.ctx.shared.clock.now();
             let wake = c.resubscribe_at.map_or(c.ping.next, |r| r.min(c.ping.next));
@@ -673,6 +709,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     }
                 }
                 () = stop_signal(&mut self.stopped) => return self.goodbye(c).await,
+                // The loop ends the socket at its next turn.
+                _ = broad.changed() => continue,
             };
             let at = self.ctx.shared.clock.unix_ms();
             let msg = match frame {
@@ -755,8 +793,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// The live `REQ` of `filter`: a new request, which waits for its answer.
+    /// The live `REQ` of `filter`: a new request, which waits for its answer. None while the relay is flagged
+    /// `broad filters refused`.
     async fn ask_live(&mut self, c: &mut Conn, filter: Filter) -> Result<(), ()> {
+        if *self.ctx.broad.borrow() {
+            return Ok(());
+        }
         req(c, LIVE, filter).await?;
         c.live.unanswered = 1;
         c.live.asked_at = self.ctx.shared.clock.now();
@@ -765,8 +807,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         Ok(())
     }
 
-    /// The live `REQ`, and the recovery `REQ` of a gap not yet asked (docs/spec/collect.md#live).
+    /// The live `REQ`, and the recovery `REQ` of a gap not yet asked (docs/spec/collect.md#live). None while the relay
+    /// is flagged `broad filters refused`: the read loop then ends the socket.
     async fn subscribe(&mut self, c: &mut Conn) -> Result<(), ()> {
+        if *self.ctx.broad.borrow() {
+            return Ok(());
+        }
         let filter = Filter {
             limit: Some(0),
             ..Filter::default()
@@ -1158,6 +1204,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         self.close_socket(c).await;
         After::Failure
+    }
+
+    /// The probe flagged the relay `broad filters refused`: a live subscription there receives nothing, so it would
+    /// claim coverage it does not have (docs/spec/collect.md#class). Every session on the socket ends `interrupted`
+    /// now, and the socket closes.
+    async fn broad_refused(&mut self, c: &mut Conn) -> After {
+        let at = self.ctx.shared.clock.unix_ms();
+        self.close(c, at, Cause::BroadFiltersRefused).await;
+        After::Flagged
     }
 
     /// Two missed pongs, or a send that failed (which marks the socket broken): the relay was last there at its last
