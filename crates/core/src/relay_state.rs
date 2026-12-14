@@ -310,7 +310,7 @@ fn limited_503(a: &Attempt, last_answered_ms: Option<i64>) -> bool {
 
 /// Judges the rounds of one slice in the order of `at`: the relay after them, and a change for each round that
 /// changed the state, the health or the outcome. A `limited` round ends the run of failed rounds, as it ends the run
-/// of collect; refused rounds neither count nor end it. An `alias` or `blocked` relay is never judged.
+/// of collect; refused and unknown rounds neither count nor end it. An `alias` or `blocked` relay is never judged.
 pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Change>) {
     let mut r = relay.clone();
     let mut changes = Vec::new();
@@ -423,11 +423,9 @@ fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Ch
             }
             Outcome::Refused
         }
-        Said::Unknown => {
-            r.failed_rounds = 0;
-            r.collect_failed_run = 0;
-            Outcome::Unknown
-        }
+        // An unknown connection proves nothing: it neither counts in nor ends a run, and keeps `refused_since`. Only
+        // a slice stored `unknown` ends the runs, in `judge`.
+        Said::Unknown => Outcome::Unknown,
     };
     if let Some(reason) = to_dormant {
         r.state = RelayState::Dormant;

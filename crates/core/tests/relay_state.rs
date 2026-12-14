@@ -204,6 +204,31 @@ fn transition_table() {
         ]
     );
 
+    // An unknown connection in a slice not stored `unknown` (a SOCKS5 proxy that failed) neither counts nor ends
+    // the run: fail, fail, unknown, fail is 3 failed rounds in a row.
+    let monitor = |at| Attempt {
+        open: open(CheckStatus::Unknown, Some(CheckReason::Monitor)),
+        ..failed(at)
+    };
+    let (r, c) = steps(
+        &Relay::validated(T0),
+        &[
+            failed(t),
+            failed(t + HOUR),
+            monitor(t + 2 * HOUR),
+            failed(t + 3 * HOUR),
+        ],
+    );
+    assert_eq!((r.health, r.failed_rounds), (Health::Down, 3));
+    assert_eq!(
+        c,
+        [
+            active(t, Health::Flaky, Outcome::Failed),
+            active(t + 2 * HOUR, Health::Flaky, Outcome::Unknown),
+            active(t + 3 * HOUR, Health::Down, Outcome::Failed)
+        ]
+    );
+
     // active · down → active · up: 1 answered round.
     let (_, c) = step(&down, answered(t + 3 * HOUR));
     assert_eq!(c, [active(t + 3 * HOUR, Health::Up, Outcome::Answered)]);
@@ -589,6 +614,24 @@ fn collect_rows_by_time() {
     let mut flaky = active(at(3), Health::Flaky, Outcome::Failed);
     flaky.round = round_of(t);
     assert_eq!((r.collect_failed_run, c), (0, vec![refused_round, flaky]));
+
+    // An unknown collect connection in a slice not stored `unknown` neither counts nor ends the run either.
+    let monitor = collect(Attempt {
+        open: open(CheckStatus::Unknown, Some(CheckReason::Monitor)),
+        ..failed(at(2))
+    });
+    let (r, c) = judge(
+        &u,
+        &slice(t, vec![fail(at(0)), fail(at(1)), monitor, fail(at(3))]),
+    );
+    let mut unknown_round = active(at(2), Health::Up, Outcome::Unknown);
+    unknown_round.round = round_of(t);
+    let mut flaky = active(at(3), Health::Flaky, Outcome::Failed);
+    flaky.round = round_of(t);
+    assert_eq!(
+        (r.failed_rounds, r.collect_failed_run, c),
+        (1, 0, vec![unknown_round, flaky])
+    );
 }
 
 #[test]
