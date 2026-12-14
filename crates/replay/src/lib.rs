@@ -933,9 +933,12 @@ impl Relay {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
                     }
                 }
-                c.send_text(&wire::eose_msg(&sub));
-                self.counters.eoses += 1;
-                // Registered under the same lock as the answer, so every live push comes after `EOSE`.
+                if mode != Some(Hostile::NoEose) {
+                    c.send_text(&wire::eose_msg(&sub));
+                    self.counters.eoses += 1;
+                }
+                // Registered under the same lock as the answer, so every live push comes after the stored events
+                // and the `EOSE`.
                 c.subs.insert(sub, filters);
             }
             Ok(wire::ClientMsg::Close { sub }) => {
