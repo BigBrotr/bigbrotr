@@ -1,0 +1,2 @@
+# The build folder of a gate crate that "cargo test" makes when CARGO_TARGET_DIR is not set (each run script sets it).
+target/

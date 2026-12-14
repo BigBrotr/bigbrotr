@@ -83,10 +83,9 @@ WORDS = ("alpha anchor beacon bravo charlie cipher delta dynamo echo ember flint
 # The bot word list: the 52 words that are a path word on 373 or more endpoints of the test corpus (the next word,
 # inbox, is on 95; measured 2026-12-13). They give the 16,688 bot URLs on 746 hosts of census.md.
 BOT = re.compile(r"/(?:%s)(?:-(?:%s)){0,2}$" % ((WORDS.replace(" ", "|"),) * 2))
-# A path segment the probe treats as a secret: one that holds a run of URL rule R11 (32 or more hex characters, 40 or
-# more of base64url), or is 16 or more characters with a letter and a digit. R11 as written misses the 30-character
-# tokens of nwc.primal.net (122 URLs) and an npub joined to a name in one segment (measured 2026-12-13).
-SECRET = re.compile(r"[0-9a-fA-F]{32,}|[A-Za-z0-9_-]{40,}|^(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{16,}$")
+# A path segment the probe treats as a secret: URL rule R11 (census.md#url-rules), as secret() of core::url does it.
+# The runs of 2026-12-13 took a wider third form (16 or more of base64url with a letter and a digit).
+SECRET = re.compile(r"[0-9a-fA-F](?:-?[0-9a-fA-F]){31,}|[A-Za-z0-9_-]{40,}|^(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\Z")
 REAL = ("hypertuna.com", "lang.relays.land")
 HAVEN_REAL = ("/inbox", "/chat", "/private")
 PREFIXES = ("auth-required", "restricted", "rate-limited", "blocked", "error", "invalid", "pow", "duplicate", "unsupported",
@@ -980,6 +979,15 @@ def self_test():
     assert classify("h.example", False, "/inbox") == "other" and classify("h.example", True, "/inbox") == "real"
     assert classify("h.example", True, "/outbox") == "other" and classify("h.example", True, "/haven") == "bot"
     assert classify("lang.relays.land", False, "/nl") == "real" and classify("h.example", False, "") == "root"
+    # SECRET is R11: the R11 rows of the vector table of census.md#url-rules, then the cases of r11_secret_segments
+    # in crates/core/tests/url.rs.
+    secret = lambda s: bool(SECRET.search(s))
+    assert all(map(secret, ("4f1c8e" * 10 + "0a1b", "k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad", "3f2a9c1e-7b4d-4e8a-9c0f-1d2e3f4a5b6c",
+                            "npub1" + "7k3v9q2m" * 7 + "x4:myroom", "f" * 32, "aZ9_-" * 8, "z" * 40 + ".", "name:" + "f" * 32,
+                            "room:3f2a9c1e-7b4d-4e8a-9c0f-1d2e3f4a5b6c", "ffffffff-ffff-ffff-ffff-ffffffffffff", "a" * 19 + "9", "Z" + "1" * 19)))
+    assert not any(map(secret, ("f" * 31, ("aZ9_-" * 8)[1:], "z" * 39 + "." + "z" * 39, "ffffffff-ffff-ffff-ffff-fffffffffff",
+                                "f" * 16 + "--" + "f" * 16, "f" * 16 + ".-" + "f" * 16, "a" * 18 + "9", "z" * 39, "1" * 31,
+                                "a" * 20 + "-9", "relay2026archive1", "a1b2c3d4e5f6g7h8i9_x")))
     hexes = "ab" * 32
     rows = ["wss://h.example\twss://h.example/%s\t%d\tclearnet\t0\n" % (x, i) for i, x in enumerate(
         ["", "inbox", "a", "b", "c", "alpha", "bravo", "delta", "echo", hexes])]
