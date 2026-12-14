@@ -332,6 +332,33 @@ fn install_builds_on_the_staging_cores() {
         "{}",
         stderr(&limits)
     );
+    // The builder stopped before the stack started: its end is not after the start of the stack's container.
+    let stopped = docker(
+        &dir,
+        &[
+            "inspect",
+            &format!("buildx_buildkit_{project}0"),
+            "--format",
+            "{{.State.FinishedAt}}",
+        ],
+    );
+    let started = docker(
+        &dir,
+        &[
+            "inspect",
+            &format!("{project}-probe-1"),
+            "--format",
+            "{{.State.StartedAt}}",
+        ],
+    );
+    let (stopped, started) = (
+        String::from_utf8_lossy(&stopped.stdout).into_owned(),
+        String::from_utf8_lossy(&started.stdout).into_owned(),
+    );
+    assert!(
+        instant(&stopped) <= instant(&started),
+        "builder stopped {stopped}, stack started {started}"
+    );
 
     assert!(docker(&dir, &["buildx", "rm", &project]).status.success());
     let out = install(&dir);
@@ -341,4 +368,151 @@ fn install_builds_on_the_staging_cores() {
         stderr(&out)
     );
     assert!(!builder(&dir), "the image is there: no builder");
+}
+
+/// An RFC 3339 time of the Docker daemon (UTC, `Z`, 0 to 9 digits of fraction) as a pair that sorts in time order.
+fn instant(time: &str) -> (String, u32) {
+    let time = time.trim().trim_end_matches('Z');
+    let (secs, frac) = time.split_once('.').unwrap_or((time, ""));
+    let nanos = format!("{frac:0<9}").parse().unwrap();
+    (secs.to_owned(), nanos)
+}
+
+/// The services of `project` whose container runs.
+fn running(dir: &Path, project: &str) -> String {
+    let out = docker(
+        dir,
+        &[
+            "ps",
+            "--filter",
+            &format!("label=com.docker.compose.project={project}"),
+            "--filter",
+            "status=running",
+            "--format",
+            "{{.Label \"com.docker.compose.service\"}}",
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Writes the folder of the new build.
+type NewBuild<'a> = &'a dyn Fn(&Path);
+
+// Property: an install that fails leaves the old stack running and `current` on it. A refusal that needs no change of
+// the running stack (a compose file that does not parse, services with two cpusets) comes before the old stack stops.
+// A failure after the stop (a build step that fails, a published port that another process holds) starts the old
+// build again when its migrations are those of the new one, so its volumes are still there; the builder is stopped.
+// With other migrations the volumes are gone (`down -v`) and the old build does not start again. Old and new are one
+// Compose project, as on staging. Source of truth: docs/spec/deploy.md#staging (the stack runs the build of
+// `current`) and the finding lines of #941 (a failed install left staging with no stack).
+#[test]
+fn install_failure_keeps_the_old_stack() {
+    let (dir, project) = staging("keep");
+    let sha = head();
+    let new_dir = dir.join(&sha);
+    // A name of the commit that is not the folder of the new build: the same migrations.
+    let old = dir.join(&sha[..12]);
+    let _cleanup = Cleanup {
+        dir: old.clone(),
+        project: project.clone(),
+    };
+    let keep =
+        "{keep: {image: 'busybox:1.37', entrypoint: [sleep, '86400'], stop_signal: SIGKILL}}";
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = format!(
+        "    ports: [\"127.0.0.1:{}:80\"]\n",
+        port.local_addr().unwrap().port()
+    );
+    // (case, the new build folder, the words of the error, refused before the down)
+    let cases: [(&str, NewBuild, &str, bool); 4] = [
+        (
+            "a compose file that does not parse",
+            &|d| {
+                std::fs::create_dir_all(d).unwrap();
+                std::fs::write(d.join(".done"), "").unwrap();
+                std::fs::write(d.join("compose.yaml"), "services: [\n").unwrap();
+            },
+            "docker compose config",
+            true,
+        ),
+        (
+            "two cpusets",
+            &|d| {
+                let other = "  other: {image: 'busybox:1.37', cpuset: \"1\"}\n";
+                build_folder(d, &project, "true", "0", other);
+            },
+            "do not share one cpuset",
+            true,
+        ),
+        (
+            "a build step that fails",
+            &|d| build_folder(d, &project, "false", "0", ""),
+            "docker compose build",
+            false,
+        ),
+        (
+            "a published port that another process holds",
+            &|d| build_folder(d, &project, "true", "0", &taken),
+            "docker compose up",
+            false,
+        ),
+    ];
+    for (case, new, want, before) in cases {
+        build(&old, &project, keep);
+        std::os::unix::fs::symlink(&sha[..12], dir.join("current")).unwrap();
+        let up = docker(&old, &["compose", "up", "-d", "--wait"]);
+        assert!(up.status.success(), "{case}: {}", stderr(&up));
+        new(&new_dir);
+        let out = install(&dir);
+        assert_eq!(out.status.code(), Some(1), "{case}: {}", stderr(&out));
+        let err = stderr(&out);
+        assert!(err.contains(want), "{case}: {err}");
+        if before {
+            // Refused before the down: nothing to start again.
+            assert!(!err.contains("again"), "{case}: {err}");
+        } else {
+            assert!(err.ends_with("runs again\n"), "{case}: {err}");
+            let limits = docker(
+                &dir,
+                &[
+                    "inspect",
+                    &format!("buildx_buildkit_{project}0"),
+                    "--format",
+                    "{{.State.Running}}",
+                ],
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&limits.stdout).trim(),
+                "false",
+                "{case}: the builder"
+            );
+        }
+        assert_eq!(running(&dir, &project), "keep", "{case}");
+        assert_eq!(
+            std::fs::read_link(dir.join("current")).unwrap(),
+            PathBuf::from(&sha[..12]),
+            "{case}"
+        );
+        std::fs::remove_file(dir.join("current")).unwrap();
+        std::fs::remove_dir_all(&new_dir).unwrap();
+    }
+
+    // Other migrations: the old folder is no commit, so its volumes are dropped and it does not start again.
+    let other = dir.join("old");
+    let _cleanup_other = Cleanup {
+        dir: other.clone(),
+        project: project.clone(),
+    };
+    build(&other, &project, keep);
+    std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
+    let up = docker(&other, &["compose", "up", "-d", "--wait"]);
+    assert!(up.status.success(), "{}", stderr(&up));
+    // The image of the new build is there from the last case: no build, `up` fails on the port.
+    build_folder(&new_dir, &project, "true", "0", &taken);
+    let out = install(&dir);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("again"), "{}", stderr(&out));
+    assert_eq!(running(&dir, &project), "", "other migrations");
+    drop(port);
 }
