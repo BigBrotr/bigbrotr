@@ -5,6 +5,8 @@
 
 use bigbrotr_core::{Method, Received, RelayId, SessionId};
 
+pub(crate) mod generate;
+
 /// `max_event_size` at its start value, 512 KiB (docs/spec/config.md#event-size).
 pub(crate) const MAX_EVENT_SIZE: u32 = 512 * 1024;
 
