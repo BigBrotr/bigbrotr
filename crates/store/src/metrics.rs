@@ -7,6 +7,7 @@ use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
+use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
 /// The label of a metric per ClickHouse table.
@@ -15,9 +16,23 @@ pub struct TableLabel {
     pub table: String,
 }
 
+/// The label of a step of the chain: the table it inserts into, or `postgres` for the epoch transaction.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct StepLabel {
+    pub step: String,
+}
+
+/// The time of one chain step: 5 ms to about 10 s, doubling, around the target of a whole chain at p95 1 s
+/// (docs/spec/flow.md#epoch).
+fn step_histogram() -> Histogram {
+    Histogram::new(exponential_buckets(0.005, 2.0, 12))
+}
+
 /// The handles of the store metrics. Clones share the same series.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct StoreMetrics {
+    pub chain_seconds: Family<StepLabel, Histogram, fn() -> Histogram>,
+    pub epoch_rows_total: Family<TableLabel, Counter>,
     pub governor_credit_ratio: Gauge<f64, AtomicU64>,
     pub epoch_seconds: Gauge<f64, AtomicU64>,
     pub parts_max: Family<TableLabel, Gauge>,
@@ -29,10 +44,39 @@ pub struct StoreMetrics {
     pub disk_free_min_bytes: Gauge,
 }
 
+impl Default for StoreMetrics {
+    fn default() -> StoreMetrics {
+        StoreMetrics {
+            chain_seconds: Family::new_with_constructor(step_histogram),
+            epoch_rows_total: Family::default(),
+            governor_credit_ratio: Gauge::default(),
+            epoch_seconds: Gauge::default(),
+            parts_max: Family::default(),
+            merge_pool_ratio: Gauge::default(),
+            inserts_delayed_total: Counter::default(),
+            inserts_rejected_total: Counter::default(),
+            wanted_rows: Gauge::default(),
+            disk_free_ratio: Gauge::default(),
+            disk_free_min_bytes: Gauge::default(),
+        }
+    }
+}
+
 /// Registers every store metric under `bb_store_` and returns the handles. One call per registry.
 pub fn register(r: &mut Registry) -> StoreMetrics {
     let m = StoreMetrics::default();
     let r = r.sub_registry_with_prefix("bb_store");
+    r.register(
+        "chain_seconds",
+        "The time of each step of the chain of an epoch, a failed step included",
+        m.chain_seconds.clone(),
+    );
+    // The text encoder adds `_total` to a counter name.
+    r.register(
+        "epoch_rows",
+        "The rows that acknowledged epochs inserted, by ClickHouse table",
+        m.epoch_rows_total.clone(),
+    );
     r.register(
         "governor_credit_ratio",
         "The history credit set by the governor, as a part of the history cap",

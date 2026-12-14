@@ -335,12 +335,19 @@ impl Handle {
 // crates/store/src/writer.rs: the only code that writes events and sightings
 pub struct Epoch { /* rows built only through the methods below; constructors private to store */ }
 impl Epoch {
-    pub fn push(&mut self, a: Admitted, seen: Seen);                         // a body (when new) and its sighting
-    pub fn push_announced(&mut self, id: dedupe::KnownId, relay: RelayId, session: SessionId);  // a `neg` sighting
+    pub fn push(&mut self, a: Admitted, seen: Seen);                         // a body (when new) at the level of its kind, and its sighting
+    pub fn push_stored(&mut self, a: Admitted, ins: u16);                    // a richer body of a stored id with the stored `ins`
+                                                                              // (fallback read; refetch, import), and its sighting
+    pub fn push_announced(&mut self, id: dedupe::KnownId, relay: RelayId, access: Access, recv_ms: i64);  // a `neg` sighting,
+                                                                              // `neg_auth` after AUTH; `recv_ms` is its `first_seen`
     pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back`, from an `ok` audit session (v0.5)
-    pub fn push_session(&mut self, s: SessionRow);                            // the open row or the final row
+    pub fn push_session(&mut self, s: SessionRow);                            // the open row or the final row; a final row that
+                                                                              // covers nothing gets `t_from = t_to`
     pub fn push_cursor(&mut self, c: CursorMove);                             // history position, `pinned`, wanted rows deleted
 }
+pub struct CursorMove { pub relay: RelayId, pub stream: Stream, pub pos: Option<i64>, pub pinned: Pinned,
+                        pub wanted: Vec<EventId> }   // None and Pinned::Keep keep the stored value
+pub enum Pinned { Keep, Set(i64), Clear }
 impl Writer {
     /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
@@ -355,7 +362,7 @@ pub mod dedupe {
 }
 ```
 
-`push_announced` takes a `KnownId`, which only the dedupe map builds for an id whose body is stored or in an open epoch. So a `neg` sighting without a verified body cannot be written: "no sighting before its body" holds by type, like `Admitted`.
+`push_announced` takes a `KnownId`, which only the dedupe map builds for an id whose body is stored or in an open epoch. So a `neg` sighting without a verified body cannot be written: "no sighting before its body" holds by type, like `Admitted`. It takes the access of the session and the receive time of the announcement, not the session id: the sighting row holds its method (`neg` or `neg_auth`) and its `first_seen`, no session, and the writer keeps no session state that would give them.
 
 ```rust
 // crates/bigbrotr/src/collect/mod.rs: the only point where net and store meet
@@ -497,9 +504,9 @@ Release: v0.1.
 ## Metrics
 
 - `prometheus-client` with an explicit registry passed to each crate. No global state; parallel tests do not mix metrics.
-- Each crate has its own `metrics.rs` and registers with the prefix `bb_<crate>_`: no central file that two lanes touch. Names end with the unit (`_seconds`, `_bytes`, `_total`, `_ratio`).
+- Each crate has its own `metrics.rs` and registers with the prefix `bb_<crate>_`: no central file that two lanes touch. The name rule is the Prometheus naming practice ([naming](https://prometheus.io/docs/practices/naming/)): a metric of a measured quantity, of any type, ends with its base unit: `_seconds` for a duration, `_timestamp_seconds` for the time of an event (Unix seconds), `_bytes`, or `_ratio` for a share from 0 to 1. The time since an event is exported as the time of the event, not as an age ([instrumentation](https://prometheus.io/docs/practices/instrumentation/), "Timestamps, not time since"): an age stops at its last value when its updater hangs and reads 0 after a restart. A lag, the age of the oldest item that waits, is a duration: it is 0 when no item waits, which a timestamp cannot say. A metric of a count (`bb_net_sockets`, `bb_store_wanted_rows`, `bb_store_parts_max`) or of a state 0 or 1 (`bb_census_canary_ok`) has no unit suffix: a counted thing is not a unit, and the name may end with it (`_sockets`, `_rows`). Its HELP line says what it counts, or what 1 means. A counter then ends with `_total`, after its unit if it has one (`bb_net_read_pause_seconds_total`); the client adds it to the registered name. No family name ends with `_total`, `_count`, `_sum`, `_bucket`, `_gcount`, `_gsum`, `_created` or `_info`: OpenMetrics keeps them for the samples of the metric types.
 - No per-relay label: with 20,000 relays that is 20,000 series per metric. Per-relay facts are in the status rows and in SQL.
-- The metrics reference is generated, never committed: `bigbrotr schema metrics` writes it from the HELP lines; the gate checks that it builds and that every metric has a HELP line and a unit suffix; the release build publishes it to the documentation site.
+- The metrics reference is generated, never committed: `bigbrotr schema metrics` writes it from the HELP lines, one row per registered metric, also a family with no series yet. A scrape leaves out a family with no series (prometheus-client from 0.24.1, as the Go client). A family whose label values come with a measurement has a series only for the values of the last one: `bb_store_parts_max{table}` has one series per table with active parts at the last governor tick, so `/metrics` lists it neither before the first tick nor while no partition has active parts. Each row of the tables of [flow.md#metrics](flow.md#metrics) names one metric with its type (`counter`, `gauge`, `histogram`) and its unit (`seconds`, `timestamp_seconds`, `bytes`, `ratio`, or `count` or `state` for none). The gate checks what a test can read: that the reference builds, that it has a row for every registered metric, that each has a HELP line, that no family name ends with a kept suffix, that each row of the tables obeys the name rule by its type and unit, and that a row names each registered metric by its exact name, with the type of the registration. What a test cannot read is whether the unit of a row is true: the review of the PR that writes the row checks it, one word per row. A metric that the tables do not name gets its row first: from the planner, or from a PR whose issue cites flow.md#metrics, with a `Spec change:` line ([Code quality rules](#quality)). Any other PR that registers it is a plan change: the implementer opens it as a draft with the line `Spec conflict: docs/spec/flow.md#metrics: <name> has no row`. The release build publishes the reference to the documentation site.
 - `/metrics` (v0.2), `/healthz` and `/readyz` (v0.3) listen on a separate port of each role, on the internal network only. `bigbrotr health <role>` exists from v0.1 ([cli.md#short-commands](cli.md#short-commands)); the Compose health checks that call it and the HTTP health endpoints are v0.3 ([deploy.md#monitoring](deploy.md#monitoring)). The metric list and the alert rules are in [flow.md](flow.md). Prometheus and the `observe` profile are optional, for graphs; the alerts do not depend on them ([Roles and processes](#roles)).
 
 ```rust
@@ -582,7 +589,7 @@ Release: v0.1.
 - A checkout older than that entry still names the plain `up`, and one run of it there recreates ClickHouse without the policies: DDL then fails with code 478, and once a stored table names a policy the server does not start (measured on 26.8.59.11: exit 222). The repair, by any agent that meets either, after `git fetch`, from any folder of any checkout: `git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse`. It recreates the engine from the file of `dev` and keeps the data (measured: 3 s; a plain `up` from a current checkout then recreates nothing). `TempDb` prints this command when the engine lacks the policy `record`.
 - Grants name the database under test (`t_<unix>_<random>`, `bigbrotr` in an installation), never `*.*` or every database.
 - `TempDb` drops only its own database, on `Drop`; it never removes a user or a role. The full gate drops old test databases the same way.
-- A test pool holds at most 2 connections per engine, and `cargo test` runs at most 8 test threads (`RUST_TEST_THREADS=8`, set in the agents' environment and by `tools/gate`). The PostgreSQL of `compose.yaml` takes 500 connections and 2 GB: 12 worktrees × 8 threads × 2 connections is 192, which leaves room for the gates.
+- A test pool holds at most 2 connections per engine, and `cargo test` runs at most 4 test threads in a worktree (`RUST_TEST_THREADS=4`, the agents' environment) and 8 in a full gate (`tools/gate`). The PostgreSQL of `compose.yaml` takes 500 connections and 2 GB: 12 worktrees × 4 threads × 2 connections is 96, and each full gate 8 × 2 = 16, which leaves room.
 
 ```rust
 // crates/store/tests/chain.rs
@@ -1025,7 +1032,7 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 
 | Tier | Runs | Where | Time | If it fails |
 |---|---|---|---|---|
-| T0 fast gate | `tools/gate fast` on the working tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; no tracked absolute home path; the design site check (`design/study/tools/build.py --check`) | developer machine, pre-push hook `tools/hooks/pre-push` | < 1 min, warm cache | the push does not start |
+| T0 fast gate | `tools/gate fast` on the working tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`, and the same clippy of each crate `gates/*/Cargo.toml` (`--manifest-path`); no tracked absolute home path; the design site check (`design/study/tools/build.py --check`) when a file under `design/` differs from `origin/dev`, or when `origin/dev` is missing | developer machine, pre-push hook `tools/hooks/pre-push` | < 1 min, warm cache | the push does not start |
 | T1 full gate | `tools/gate full [commit]` in a clean checkout: T0; the engines of `compose.yaml` up and at their pinned versions (ClickHouse 26.8, PostgreSQL 18); test databases older than 24 h dropped; `cargo test --workspace --locked` (unit, property, differential, vectors, integration, small replay, layers); the generated references build (OpenAPI, the JSON schemas of the documents, the metrics reference), `SCHEMA.md` is fresh, and each generated schema of a settled document keeps every key of its committed file (`schemas::frozen_documents_are_additive`); every job `INSERT` in `crates/jobs/sql/` pins the insert block size settings of [statistics.md#rules](statistics.md#rules) (a text check, from v0.4); the paths of `CODEMAP.md` exist; `tools/profile --check --offline`; the self-test of every tool; no release build. Cores, memory and the number of gates at a time come from `tools/profile` | development machine; writes the commit status `gate/full` | target < 10 min (estimate) | the PR does not merge |
 | T2 hosted CI | `ci.yml`: `tools/gate full --no-status` on a clean runner, the engines from `compose.yaml`, a cold build with a dependency cache keyed on `Cargo.lock`; the only release build (artefact `bigbrotr-linux-amd64`) and image `dev-<sha>`, with its `compose.yaml` (the image pinned by digest) and `SHA256SUMS` as artefacts, the candidate build of `upgrade --from` ([cli.md#upgrade](cli.md#upgrade)), names in [Artefacts](#artefacts); `cargo audit` | GitHub Actions, each push to `dev`; never on a pull request | < 10 min (v0.1 criterion, `tests/acceptance/v0.1-ci.sh`) | one issue `ci/<job> failed`; `main` does not advance |
 | T3 nightly | fuzz targets, one job per target with its own timeout; the T2 jobs again only when the head of `dev` has no green push run | GitHub Actions | 25 min per target | an issue with the minimized input |
@@ -1158,7 +1165,7 @@ The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect
 - The PR body has one line per file, `Other lane: <path>: <error code>: <what>`. The Hardening issue of that lane, or the Close issue when the lane has none, gets one finding line: the test and the final wording of the arm belong to that lane.
 - While it is open, the PR holds one slot of the other lane: `tools/next` counts an open PR as a holder of each lane that its files touch, so a lane at its cap starts no issue until the PR merges. The PR itself never waits for that lane. The measured cost is in `DECISIONS.md`, "The compile rule". The PR that merges second resolves a text conflict in the file.
 
-No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
+No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close. A Hardening issue of a stage is work for the end of that stage: the fill of the next stage never takes it, and it starts when every other issue of its lane in its stage is closed ([DECISIONS.md](../../DECISIONS.md#product-and-releases), the order of starts, (3)).
 
 Release: v0.1 (gates, measure, core, net, store, store-schema, store-ops, app, deploy, collect); census v0.3; data, data-io and serve v0.4; web v0.6.
 

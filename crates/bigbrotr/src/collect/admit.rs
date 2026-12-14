@@ -626,7 +626,8 @@ mod tests {
     }
 
     /// The stage with the real chain and writer of `db`; the reads of the role, as the user `collect`, pass through
-    /// `gate` when one is given.
+    /// `gate` when one is given. The reports of `first` are on the channel before the stage starts, so the stage
+    /// takes them before its first tick can move W: an order by the channel, not by the clock.
     struct Run {
         actor: mpsc::Sender<Report>,
         stopping: oneshot::Sender<()>,
@@ -637,7 +638,12 @@ mod tests {
     }
 
     impl Run {
-        async fn start(db: &TempDb, queue_max: usize, gate: Option<Arc<Semaphore>>) -> Run {
+        async fn start(
+            db: &TempDb,
+            queue_max: usize,
+            gate: Option<Arc<Semaphore>>,
+            first: Vec<Report>,
+        ) -> Run {
             let role = read_of(Arc::new(db.store_as("collect").await));
             let read: Read = Arc::new(move |keys| {
                 let (role, gate) = (Arc::clone(&role), gate.clone());
@@ -649,6 +655,9 @@ mod tests {
                 })
             });
             let (actor, reports) = mpsc::channel(64);
+            for r in first {
+                actor.send(r).await.unwrap();
+            }
             let (items, items_rx) = mpsc::channel(64);
             let (acks_tx, acks) = watch::channel(None);
             let chain = tokio::spawn(chain::run(items_rx, db.writer().await, acks_tx));
@@ -818,7 +827,7 @@ mod tests {
         let db = TempDb::new().await;
         let a = relay(&db, "wss://a.example").await;
         let gate = Arc::new(Semaphore::new(0));
-        let mut run = Run::start(&db, 2, Some(Arc::clone(&gate))).await;
+        let mut run = Run::start(&db, 2, Some(Arc::clone(&gate)), Vec::new()).await;
         let events = synthetic(4);
         let (h1, h2, h3, l1) = (&events[0], &events[1], &events[2], &events[3]);
         let now = now_ms();
@@ -897,12 +906,16 @@ mod tests {
         let db = TempDb::new().await;
         let a = relay(&db, "wss://a.example").await;
         let gate = Arc::new(Semaphore::new(0));
-        let mut run = Run::start(&db, 8, Some(Arc::clone(&gate))).await;
         let e = &synthetic(1)[0];
         let now = now_ms();
         let recv = now - 5_000;
-        run.send(open(1, a, Method::Live, "{}", now - 20_000)).await;
-        run.send(copy(e, a, 1, Method::Live, recv)).await;
+        // On the channel before the stage starts, the copy is in the queue before the first tick. Sent later, it
+        // finds W already past `recv`: a copy older than W is what the grace of the actors rules out.
+        let first = vec![
+            open(1, a, Method::Live, "{}", now - 20_000),
+            copy(e, a, 1, Method::Live, recv),
+        ];
+        let mut run = Run::start(&db, 8, Some(Arc::clone(&gate)), first).await;
         run.until("W reaches the live copy that waits", || async {
             w_ms(&db).await >= recv - 1
         })
@@ -936,7 +949,7 @@ mod tests {
     async fn out_of_filter_counted() {
         let db = TempDb::new().await;
         let a = relay(&db, "wss://a.example").await;
-        let run = Run::start(&db, 8, None).await;
+        let run = Run::start(&db, 8, None, Vec::new()).await;
         let (since, until) = (SYNTHETIC_BASE + 10, SYNTHETIC_BASE + 19);
         // One event at each second: `synthetic_at(1, t)` is the same author and kind at `t`.
         let at = |t: u64| synthetic_at(1, t).remove(0);
@@ -1000,7 +1013,7 @@ mod tests {
         );
         let e = &synthetic(1)[0];
         for (relay, session) in [(a, 4), (b, 5)] {
-            let run = Run::start(&db, 8, None).await;
+            let run = Run::start(&db, 8, None, Vec::new()).await;
             let now = now_ms();
             run.send(open(session, relay, Method::Live, "{}", now))
                 .await;

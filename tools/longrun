@@ -35,8 +35,8 @@ runner that dies loses the job, and the next "start" queues it again when it is 
 the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
 mutants: exit 2 (a mutant survived) is ok, a result, not a failure; its "MISSED" lines go as one comment "Mutants: N
 survivors" on the open Close issue of the earliest stage, where the sweeper tests makes each a box.
-A job of a study (STUDY: job -> issue): once its result line is written, the label blocked leaves the study issue
-and a comment gives the line; the study is READY again and its next planner run writes the result.
+A job of a study (STUDY: job -> issue): once its result line is written, the labels needs-time and blocked leave the
+study issue and a comment gives the line; the study is READY again and its next planner run writes the result.
 tools/profile --check: the worker builds, the gate slots, the development engines and staging fit in 90% of RAM, and
 the largest job fits beside one full gate, the engines and staging; a running job takes worker builds (.git/longrun/hold).
 Disk: /work is one disk, and a job of PAUSE (the jobs that load it) beside a full gate made that gate over 7 times slower
@@ -125,7 +125,7 @@ TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one h
            "alias-no-event": 4 * 3600}  # about 2 h; the second chances and the holds after a local fault come on top
 OK_EXIT = {"mutants": (0, 2)}        # cargo mutants exits 2 when a mutant survives: a result (its docs)
 STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526,
-         "probe-keep": 1190}  # the study issue that waits, with the label blocked, for the job's result
+         "probe-keep": 1190}  # the study issue that waits, with the label needs-time, for the job's result
 PAUSE = {"density", "crash", "loadtest", "scale", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
@@ -359,7 +359,8 @@ def run_one(job, jobs, gh="gh"):
             subprocess.run([gh, "issue", "comment", str(target), "--body", "Mutants: %d survivors at %s (tools/longrun mutants)\n\n%s" % (
                 len(missed), head[:9], "\n".join("- " + l for l in missed))], capture_output=True, text=True)
     if job in STUDY:
-        subprocess.run([gh, "issue", "edit", str(STUDY[job]), "--remove-label", "blocked"], capture_output=True, text=True)
+        subprocess.run([gh, "issue", "edit", str(STUDY[job]), "--remove-label", "needs-time", "--remove-label", "blocked"],  # the wait ends
+                       capture_output=True, text=True)
         subprocess.run([gh, "issue", "comment", str(STUDY[job]), "--body", "Measurement done (tools/longrun): `%s`" % result],
                        capture_output=True, text=True)
     if state != "ok":
@@ -549,7 +550,7 @@ def self_test():
         assert run_one("mutants", broken, fake) == "failed" and "longrun/mutants failed" in calls(), "exit 1: failed"
         STUDY = {"dens": 523}
         assert run_one("dens", {"dens": ("echo rows 9", r"rows (\d+)", 1)}, fake) == "ok"
-        assert "issue edit 523 --remove-label blocked" in calls() and "issue comment 523 --body Measurement done" in calls(), calls()
+        assert "issue edit 523 --remove-label needs-time --remove-label blocked" in calls() and "issue comment 523 --body Measurement done" in calls(), calls()
         print("--- a full gate pauses the containers of a job of PAUSE, and only while it holds a slot lock")
         import fcntl
         mark = os.path.join(ROOT, "mark")

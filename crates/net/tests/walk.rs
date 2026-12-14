@@ -973,6 +973,125 @@ async fn check_served_is_inconsistent() {
     assert_eq!(ids.last(), Some(&held));
 }
 
+/// The most of `times` in any 60 s: a sliding window, as the relay and the ceiling count.
+fn most_in_a_minute(times: &[tokio::time::Instant]) -> usize {
+    let minute = std::time::Duration::from_secs(60);
+    times
+        .iter()
+        .map(|t| {
+            times
+                .iter()
+                .filter(|u| *t <= **u && **u < *t + minute)
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The host ceiling and a refusal (docs/spec/collect.md#req-walk rule 6, #backoff rule 4). A replay relay that
+/// answers `CLOSED rate-limited:` past 18 requests in 60 s, counted over every client, behind a tap that cuts its
+/// pages at 50: a walk of 120 pages sends at most 18 a minute and so is never refused, until, past its first spot
+/// check, another client of the host asks once. Then the next request of the walk gets the `CLOSED`, the walk ends `refused` at the point reached (the
+/// checked stretch), the rate of the host halves to 9, and after the pause a walk sends at most 9 a minute.
+/// Source of truth: the request times that the replay relay counts, and its refusal rule.
+#[tokio::test(start_paused = true)]
+async fn host_ceiling() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let corpus = fixtures::synthetic(6_000);
+    let net = replay(config_replay(
+        corpus,
+        vec![Hostile::Refuse(bigbrotr_replay::Refusal::RateLimited {
+            per_minute: 18,
+        })],
+    ))
+    .await;
+    let tap = Tap::spawn(net.addr(0), Some(50)).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    // The live `REQ` leaves the relay's minute before the walk starts.
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 6_000,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let mut checkpoints = Vec::new();
+    let mut refusals = Vec::new();
+    let mut other = None;
+    let end = loop {
+        match run.next().await {
+            Report::Checkpoint {
+                session, stretch, ..
+            } => {
+                checkpoints.push(stretch);
+                if other.is_none() {
+                    // Another client of the host asks once, while the walk waits at its check.
+                    let asked = net.counters(0).requests.len();
+                    let tcp = tokio::net::TcpStream::connect(net.addr(0)).await.unwrap();
+                    let url = format!("ws://{}/", net.addr(0));
+                    let (mut ws, _) = tokio_tungstenite::client_async(url, tcp).await.unwrap();
+                    ws.send(Message::text(r#"["REQ","x",{"limit":0}]"#))
+                        .await
+                        .unwrap();
+                    while net.counters(0).requests.len() == asked {
+                        tokio::task::yield_now().await;
+                    }
+                    other = Some((asked, ws));
+                }
+                run.actor.check(session, Vec::new());
+            }
+            Report::Refused { refusal, .. } => refusals.push(refusal),
+            Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+            _ => {}
+        }
+    };
+    let (outsider, _ws) = other.expect("a spot check before the refusal");
+    assert_eq!(
+        refusals,
+        [bigbrotr_core::refusal::Refusal::ClosedRateLimited]
+    );
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(
+        (end.status, end.window),
+        (
+            RowStatus::Refused,
+            bigbrotr_core::Window {
+                t_from: checkpoints[0].t_from,
+                t_to: w.t_to
+            }
+        )
+    );
+    assert_eq!(run.table.ceiling(&run.url), 9);
+    let times = net.counters(0).requests;
+    let walk: Vec<_> = (1..times.len())
+        .filter(|&i| i != outsider)
+        .map(|i| times[i])
+        .collect();
+    assert!(walk.len() > usize::try_from(CHECK_EVERY).unwrap());
+    assert_eq!(most_in_a_minute(&walk), 18);
+
+    // After the pause: a walk of 20 pages at the halved rate, which the relay answers in full.
+    let pause = run.table.paused(&run.url).unwrap();
+    let left = pause.until_ms - run.clock.unix_ms_at(tokio::time::Instant::now());
+    tokio::time::advance(std::time::Duration::from_millis(
+        u64::try_from(left).unwrap(),
+    ))
+    .await;
+    let from = net.counters(0).requests.len();
+    let w2 = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 1_000,
+    };
+    run.actor.history(w2, Class::Paged, SessionId(102), None);
+    let (_, _, end) = walk_to_end(&mut run, SessionId(102), &[]).await;
+    assert_eq!((end.status, end.window), (RowStatus::Ok, w2));
+    let times = net.counters(0).requests;
+    assert!(times.len() - from >= 20);
+    assert_eq!(most_in_a_minute(&times[from..]), 9);
+}
+
 /// A replay network of one relay with `corpus`: a normal relay, or the hostile one of `hostile`.
 fn config_replay(
     corpus: Vec<bigbrotr_core::Event>,

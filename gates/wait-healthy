@@ -1,0 +1,91 @@
+#!/bin/sh
+# Waits until each container is running and healthy, as "docker compose up --wait" does, but a paused container
+# waits. tools/longrun pauses the containers of a job of PAUSE while a full gate runs, at any moment, also while they
+# start. Docker stops the health checks of a paused container and marks it unhealthy at once; the failing streak
+# stays as it was (0 before the first check), and the mark stays after unpause until the next check passes: "up --wait"
+# took that mark as a failure (#1303). So a container fails here only on its own failing streak.
+#   gates/wait-healthy <container>...   exit 0 when all are healthy; 1 when one is not running or paused, has no
+#                                       health check, failed its check <retries> times in a row, or is not healthy
+#                                       after WAIT_SECS (default 300) of time in which none was paused
+#   gates/wait-healthy self-test        the cases on real containers of the image postgres:18 (docker)
+# Each harness of a job of PAUSE that starts engines: "compose up -d <services>", then this on "compose ps -q --all".
+set -eu
+
+wait_healthy() {
+  [ $# -gt 0 ] || { echo "wait-healthy: no container" >&2; return 1; }
+  ran=0 last=$(date +%s)
+  while :; do
+    paused=0 waiting=0
+    for c in "$@"; do
+      s=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}} {{.State.Health.FailingStreak}}{{else}}none 0{{end}} {{if .Config.Healthcheck}}{{.Config.Healthcheck.Retries}}{{else}}0{{end}}' "$c") || return 1
+      read -r state health streak retries <<EOF
+$s
+EOF
+      [ "$retries" -gt 0 ] || retries=3  # 0: the default of Docker
+      case $state in
+        paused) paused=1; waiting=1; continue ;;
+        running) ;;
+        *) echo "wait-healthy: container $c is $state" >&2; return 1 ;;
+      esac
+      case $health in
+        healthy) ;;
+        none) echo "wait-healthy: container $c has no health check" >&2; return 1 ;;
+        *) if [ "$streak" -ge "$retries" ]; then
+             echo "wait-healthy: container $c is unhealthy: $streak checks failed in a row" >&2; return 1
+           fi
+           waiting=1 ;;
+      esac
+    done
+    [ "$waiting" -eq 1 ] || return 0
+    now=$(date +%s)
+    [ "$paused" -eq 1 ] || ran=$((ran + now - last))
+    last=$now
+    if [ "$ran" -ge "${WAIT_SECS:-300}" ]; then
+      echo "wait-healthy: not healthy after ${WAIT_SECS:-300} s unpaused: $*" >&2; return 1
+    fi
+    sleep 1
+  done
+}
+
+# Each case starts its own containers bbwh_<unix>_<random>_<case> (no port, no volume of a project) and removes them
+# by name. The source of truth: the state that docker inspect reports after "docker pause", "docker unpause" and exit.
+self_test() {
+  self=$0 pre=bbwh_$(date +%s)_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
+  run() { n=$1; shift; docker run -d --name "$pre$n" -e POSTGRES_PASSWORD=self-test "$@" > /dev/null; }
+  trap 'docker rm -f -v "${pre}_ok" "${pre}_bad" "${pre}_exit" "${pre}_slow" >/dev/null 2>&1 || true' EXIT
+  # dash runs no EXIT trap when a signal kills it: the paused _ok and the waits on it would stay. With the containers
+  # removed, each wait ends at its next docker inspect.
+  trap 'exit 143' TERM INT HUP
+  fail() { echo "wait-healthy self-test: $1" >&2; exit 1; }
+  # 1. Paused before its first check, as a gate that starts at "up -d": unhealthy at once, yet it waits; healthy
+  #    after unpause. The same call to "up --wait" ends with "is unhealthy". Two waits on the same container: one
+  #    with a limit of 2 s, still waiting after 4 s paused (the paused time is not counted), then stopped; one with
+  #    the default limit, which must accept the container after unpause. Only the first has a short limit, and it
+  #    sees only paused time, so a slow initdb under load cannot fail the test.
+  run _ok --health-cmd "pg_isready -U postgres" --health-interval 1s --health-retries 60 postgres:18
+  docker pause "${pre}_ok" > /dev/null
+  [ "$(docker inspect -f '{{.State.Health.Status}}' "${pre}_ok")" = unhealthy ] || fail "docker no longer marks a paused container unhealthy"
+  WAIT_SECS=2 "$self" "${pre}_ok" & short=$!
+  "$self" "${pre}_ok" & long=$!
+  sleep 4  # twice the short limit, paused: a wait that counted the paused time would have ended
+  kill -0 "$short" 2> /dev/null || fail "the wait ended while the container was paused"
+  kill "$short" 2> /dev/null || :; wait "$short" 2> /dev/null || :
+  docker unpause "${pre}_ok" > /dev/null
+  wait "$long" || fail "a healthy container after unpause was not accepted"
+  [ "$(docker inspect -f '{{.State.Health.Status}}' "${pre}_ok")" = healthy ] || fail "accepted a container that is not healthy"
+  # 2. A check that fails: unhealthy after its 2 retries, while it runs.
+  run _bad --health-cmd false --health-interval 1s --health-retries 2 postgres:18
+  WAIT_SECS=60 "$self" "${pre}_bad" 2> /dev/null && fail "an unhealthy container was accepted"
+  # 3. A container that exits before it is healthy.
+  run _exit --health-cmd true --health-interval 1s postgres:18 false
+  WAIT_SECS=60 "$self" "${pre}_exit" 2> /dev/null && fail "an exited container was accepted"
+  # 4. A healthy container beside one that is never healthy within the limit: the unpaused time ends the wait.
+  run _slow --health-cmd false --health-interval 1s --health-retries 1000 postgres:18
+  WAIT_SECS=2 "$self" "${pre}_ok" "${pre}_slow" 2> /dev/null && fail "a container not healthy after WAIT_SECS was accepted"
+  echo "self-test ok: a paused container waits and its paused time is not counted, a failing check, an exited container, the time limit"
+}
+
+case ${1:-} in
+  self-test) self_test ;;
+  *) wait_healthy "$@" ;;
+esac

@@ -620,6 +620,53 @@ mod limit {
         );
     }
 
+    /// A live message above the limit before the `EOSE` is an answer of the relay to the live `REQ`: it opens the
+    /// early `req` session, so a rate `NOTICE` after it refuses nothing (docs/spec/collect.md#backoff, rule 5). At
+    /// the `EOSE` the replacing `REQ` goes out, as no pause runs. Source of truth: the bytes the test writes, and the
+    /// frames the relay reads back.
+    #[tokio::test(start_paused = true)]
+    async fn notice_after_a_message_over_the_limit() {
+        let raw = Raw::bind().await;
+        let _front = Front::spawn(tls::LEAF, raw.addr).await.unwrap();
+        let mut run = spawn_wss(_front.addr, limits());
+        let mut conn = raw.accept().await;
+        let Some(Message::Text(req)) = conn.next().await else {
+            panic!("want the live REQ");
+        };
+        assert!(req.starts_with(r#"["REQ","live","#), "{req}");
+        let event = fixtures::synthetic(1).remove(0);
+        conn.send(&frame(true, 1, &event_message(event, HUGE)))
+            .await;
+        conn.send(&frame(true, 1, br#"["NOTICE","rate limit: slow down"]"#))
+            .await;
+        conn.send(&frame(true, 1, br#"["EOSE","live"]"#)).await;
+        let Some(Message::Text(again)) = conn.next().await else {
+            panic!("want the replacing REQ");
+        };
+        assert!(again.starts_with(r#"["REQ","live",{"since":"#), "{again}");
+        assert_eq!(run.table.paused(&run.url), None);
+
+        conn.send(&frame(true, 1, br#"["EOSE","live"]"#)).await;
+        let mut reports = Vec::new();
+        loop {
+            let r = run.next().await;
+            let live = matches!(&r, Report::SessionOpen(o) if o.method == Method::Live);
+            reports.push(r);
+            if live {
+                break;
+            }
+        }
+        assert!(
+            matches!(&reports[0], Report::SessionOpen(o) if o.method == Method::Req),
+            "the early req session: {reports:?}"
+        );
+        assert!(
+            !reports.iter().any(|r| matches!(r, Report::Refused { .. })),
+            "{reports:?}"
+        );
+        one_connection(&run);
+    }
+
     /// A history request answered with a message above the limit: its header and 1,000 B of its payload in one
     /// write. The request ends with the gap at the `Head` mark, and its session counts the bytes read of the
     /// message: its first 128 B and the bytes after them that came in the same read, which no mark counts.

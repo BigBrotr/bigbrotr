@@ -32,9 +32,29 @@ mod msg {
             RelayMsg::parse(br#"["CLOSED","r-2","rate-limited: slow \u00e9\ud83d\ude00"]"#),
             Ok(RelayMsg::Closed {
                 sub: sub("r-2"),
-                message: "rate-limited: slow \u{e9}\u{1f600}".to_owned()
+                message: "rate-limited: slow \u{e9}\u{1f600}".to_owned(),
+                params: None,
             })
         );
+        // NIP-01: the fourth element of a `CLOSED` is its params, the milliseconds of `rate-limited:`. Another
+        // type there is read past: the `CLOSED` still counts.
+        let closed = |params: Option<&str>| {
+            Ok(RelayMsg::Closed {
+                sub: sub("r"),
+                message: "rate-limited: x".to_owned(),
+                params: params.map(str::to_owned),
+            })
+        };
+        assert_eq!(
+            RelayMsg::parse(br#"["CLOSED","r","rate-limited: x","2500"]"#),
+            closed(Some("2500"))
+        );
+        for frame in [
+            &br#"["CLOSED","r","rate-limited: x",2500]"#[..],
+            br#"["CLOSED","r","rate-limited: x",{"ms":[1]}]"#,
+        ] {
+            assert_eq!(RelayMsg::parse(frame), closed(None));
+        }
         assert_eq!(
             RelayMsg::parse(br#"["NOTICE","a\nb"]"#),
             Ok(RelayMsg::Notice {
@@ -101,6 +121,8 @@ mod msg {
             b"[\"EOSE\",1]",
             b"[\"EOSE\",\"s\",\"t\"]",
             b"[\"CLOSED\",\"s\"]",
+            b"[\"CLOSED\",\"s\",\"m\",]",
+            b"[\"CLOSED\",\"s\",\"m\",\"1\",\"2\"]",
             b"[\"NOTICE\"]",
             b"[\"NOTICE\",\"a\x01\"]",
             b"[\"NOTICE\",\"\\x\"]",

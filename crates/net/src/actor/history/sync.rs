@@ -257,7 +257,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     Err(_) => Counted::Unsupported,
                 },
                 Some("CLOSED") => match msg::RelayMsg::parse(&text) {
-                    Ok(msg::RelayMsg::Closed { sub: of, message }) if of == sub => {
+                    Ok(msg::RelayMsg::Closed {
+                        sub: of, message, ..
+                    }) if of == sub => {
                         if Refusal::from_closed(&message).is_some() {
                             Counted::End(Status::Refused)
                         } else {
@@ -424,7 +426,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn request(&mut self, text: String) -> Result<Socket, Status> {
         let mut socket = match self.socket.take() {
             Some(socket) => socket,
-            None => self.dial().await.ok_or(Status::Interrupted)?,
+            None => self.dial().await.map_err(|_| Status::Interrupted)?,
         };
         let most = self.ctx.shared.limits.neg_message_max;
         socket.ws.get_mut().set_max(most);

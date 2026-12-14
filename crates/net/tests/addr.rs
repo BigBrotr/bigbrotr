@@ -14,14 +14,14 @@ mod addr {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use bigbrotr_core::refusal::Pause;
+    use bigbrotr_core::refusal::{Pause, Refusal};
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_SOCKETS, OPENS_PER_SECOND,
         OTHER_SOCKETS, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
-    use bigbrotr_net::metrics::NetMetrics;
+    use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
     use proptest::prelude::*;
     use tokio::sync::watch;
     use tokio::task::JoinSet;
@@ -656,5 +656,150 @@ mod addr {
             waiting.try_join_next().is_none(),
             "a dial of a.test went past its host"
         );
+    }
+
+    /// The refusals of one host, by the rules of docs/spec/collect.md#backoff: a refusal pauses the host for the
+    /// larger of 60 s and the relay's own value and halves its request rate; a refusal while the pause runs answers
+    /// a request sent before it, so it doubles nothing and halves nothing (two sessions refused in one instant make
+    /// one refusal) and lengthens the pause only to its own value; the first refusal at or after the pause end
+    /// doubles the pause and halves the rate again. Source of truth: the start values of that section, by hand.
+    #[test]
+    fn refusals_of_one_pause() {
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        let (r, other) = (relay(0, 0), relay(1, 0));
+        let at = |s: i64| UNIX0_MS + s * 1000;
+
+        // Two relays of the host refused in the same instant: one pause of 60 s, the rate halved once.
+        let first = table.refused(&r, Refusal::Http(429), None, 0);
+        let second = table.refused(&other, Refusal::ClosedRateLimited, None, 0);
+        assert_eq!(
+            first,
+            Pause {
+                until_ms: at(60),
+                wait_s: 60
+            }
+        );
+        assert_eq!(second, first);
+        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 2);
+        // A relay's own value during the pause lengthens it to that value, from now; the wait of the run stays.
+        clock.advance(Duration::from_secs(30));
+        let longer = table.refused(&other, Refusal::Http(503), Some(90), 0);
+        assert_eq!(
+            longer,
+            Pause {
+                until_ms: at(120),
+                wait_s: 60
+            }
+        );
+        assert_eq!(table.refused(&r, Refusal::Notice, None, 0), longer);
+        assert_eq!(table.paused(&other), Some(longer));
+        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 2);
+
+        // One millisecond before the end the pause still runs; at the end the next refusal doubles it.
+        clock.advance(Duration::from_millis(89_999));
+        assert_eq!(table.refused(&r, Refusal::Http(403), None, 0), longer);
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(table.paused(&r), None);
+        let doubled = table.refused(&r, Refusal::Http(403), None, 0);
+        assert_eq!(
+            doubled,
+            Pause {
+                until_ms: at(240),
+                wait_s: 120
+            }
+        );
+        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 4);
+
+        // Every refused answer counts, by its answer; the host counts once in the paused hosts.
+        let count = |answer: &str| {
+            metrics
+                .refused
+                .get_or_create(&AnswerLabel {
+                    answer: answer.to_owned(),
+                })
+                .get()
+        };
+        let counts: Vec<u64> = ["429", "403", "503", "rate-limited", "notice"]
+            .into_iter()
+            .map(count)
+            .collect();
+        assert_eq!(counts, [1, 2, 1, 1, 1]);
+        assert_eq!(metrics.hosts_paused.get(), 1);
+    }
+
+    /// A relay that answers between its refusals to keep its rate: a success starts a new run of refusals at the
+    /// first wait, while a pause that runs stays, and the halved rate does not come back by an answer, only by its
+    /// rise of 1 a minute every 10 min. Source of truth: docs/spec/collect.md#backoff and #limits, by hand.
+    #[test]
+    fn answer_between_refusals() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        let pause = table.refused(&r, Refusal::Http(429), None, 0);
+        table.on_success(&r);
+        assert_eq!(table.paused(&r).map(|p| p.until_ms), Some(pause.until_ms));
+        clock.advance(MINUTE);
+        let next = table.refused(&r, Refusal::Http(429), None, 0);
+        assert_eq!(next.wait_s, 60, "a success ends the run");
+        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 4);
+        // Without the success the run goes on: the next refusal doubles.
+        clock.advance(MINUTE);
+        assert_eq!(table.refused(&r, Refusal::Http(429), None, 0).wait_s, 120);
+    }
+
+    /// `bb_net_hosts_paused` counts the hosts whose pause runs: a host leaves it at the first call of the table at
+    /// or after its end, and a pause that a refusal made longer keeps it in until the longer end.
+    #[test]
+    fn paused_hosts_gauge() {
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        let (a, b) = (relay(0, 0), relay(0, 1));
+        table.refused(&a, Refusal::Http(429), None, 0);
+        table.refused(&b, Refusal::Http(429), Some(300), 0);
+        assert_eq!(metrics.hosts_paused.get(), 2);
+        clock.advance(MINUTE);
+        assert!(table.try_request(&relay(0, 2)).is_ok());
+        assert_eq!(metrics.hosts_paused.get(), 1);
+        // Lengthened to 600 s from 60 s: still in at 300 s, out at 660 s.
+        table.refused(&b, Refusal::Http(429), Some(600), 0);
+        clock.advance(Duration::from_secs(240));
+        assert!(table.paused(&a).is_none());
+        assert_eq!(metrics.hosts_paused.get(), 1);
+        clock.advance(Duration::from_secs(360));
+        assert!(table.paused(&b).is_none());
+        assert_eq!(metrics.hosts_paused.get(), 0);
+        // A pause set that has already ended never counts.
+        table.pause(
+            &a,
+            Pause {
+                until_ms: UNIX0_MS,
+                wait_s: 60,
+            },
+        );
+        assert_eq!(metrics.hosts_paused.get(), 0);
+    }
+
+    /// A request that waits for the ceiling of its host while a refusal pauses the host cannot go out: `request`
+    /// ends with the pause, not after it (docs/spec/collect.md#backoff, rule 3).
+    #[tokio::test]
+    async fn pause_ends_a_waiting_request() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        for _ in 0..REQUESTS_PER_MINUTE {
+            let _slot = table.try_request(&r).unwrap();
+        }
+        let waiting = tokio::spawn({
+            let (table, r) = (table.clone(), r.clone());
+            async move { table.request(&r).await.err() }
+        });
+        tokio::task::yield_now().await;
+        // The ceiling has room again at 60 s; the pause runs from 10 s to 70 s.
+        clock.advance(Duration::from_secs(10));
+        let pause = table.refused(&relay(1, 0), Refusal::Http(429), None, 0);
+        clock.advance(Duration::from_secs(50));
+        assert_eq!(waiting.await.unwrap(), Some(pause));
+        assert!(table.request(&r).await.is_err());
     }
 }

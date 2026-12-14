@@ -23,6 +23,7 @@ use crate::addr::Kind;
 use crate::dial::{self, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
+use crate::refused;
 use crate::walk::{self, CheckResult, Fate, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
@@ -89,6 +90,25 @@ enum Answer {
     Lost,
     /// The 1% rule (docs/spec/collect.md#verification). The socket is gone.
     Violation,
+    /// The relay refused the request or the history socket: the host pause began (`Ctx::refused`). `open`: the
+    /// subscription stays open on the relay, after a refused `NOTICE`; a `CLOSED` or a refused dial leaves none.
+    Refused { open: bool },
+    /// The pause of the host began before the request went out: nothing was sent.
+    Paused,
+}
+
+impl Answer {
+    /// Whether the subscription is open on the relay after this answer, so that its end needs a `CLOSE`. `None`:
+    /// the request did not go out, and the subscription is as it was.
+    fn open(&self) -> Option<bool> {
+        match self {
+            Self::Paused => None,
+            Self::Eose | Self::Refused { open: true } => Some(true),
+            Self::Closed(_) | Self::Lost | Self::Violation | Self::Refused { open: false } => {
+                Some(false)
+            }
+        }
+    }
 }
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
@@ -203,7 +223,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             }
                         })
                         .await;
-                    open = matches!(answer, Answer::Eose);
+                    if let Some(still) = answer.open() {
+                        open = still;
+                    }
                     match answer {
                         Answer::Eose => {
                             let _ = walk.on_page(&[], true);
@@ -211,6 +233,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Answer::Closed(text) => walk.on_closed(prefix(&text)),
                         Answer::Lost => walk.on_silence(),
                         Answer::Violation => walk.on_violation(),
+                        // The next request cannot go out: the walk ends `refused` at the point reached.
+                        Answer::Refused { .. } | Answer::Paused => walk.on_closed("rate-limited"),
                     }
                 }
                 Step::Check { stretch, saturated } => {
@@ -289,7 +313,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     _ => Fate::Out,
                 })
                 .await;
-            open = Some(matches!(answer, Answer::Eose));
+            if let Some(still) = answer.open() {
+                open = Some(still);
+            }
             match answer {
                 Answer::Eose => {}
                 // An id refused for AUTH is not checkable: neither served nor not served.
@@ -305,6 +331,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Answer::Violation => {
                     walk.on_violation();
+                    return open;
+                }
+                Answer::Refused { .. } | Answer::Paused => {
+                    walk.on_closed("rate-limited");
                     return open;
                 }
             }
@@ -362,8 +392,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     _ => Fate::Out,
                 })
                 .await;
-            open = matches!(answer, Answer::Eose);
-            if !open {
+            if let Some(still) = answer.open() {
+                open = still;
+            }
+            if !matches!(answer, Answer::Eose) {
                 break;
             }
         }
@@ -407,18 +439,24 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut socket = match self.socket.take() {
             Some(socket) => socket,
             None => match self.dial().await {
-                Some(socket) => socket,
-                None => return Answer::Lost,
+                Ok(socket) => socket,
+                Err(answer) => return answer,
             },
         };
-        tokio::select! {
+        let slot = tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => return Answer::Lost,
-            _slot = self.ctx.shared.table.request(&self.ctx.url) => {}
+            slot = self.ctx.shared.table.request(&self.ctx.url) => slot,
+        };
+        if slot.is_err() {
+            self.socket = Some(socket);
+            return Answer::Paused;
         }
         if send(&mut socket, msg.encode()).await.is_err() {
             return Answer::Lost;
         }
+        // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
+        let mut answered = false;
         let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
         loop {
             let frame = tokio::select! {
@@ -469,6 +507,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.frame(text.len());
             match RelayMsg::parse(&text) {
                 Ok(RelayMsg::Event { sub: of, event }) if of == sub => {
+                    answered = true;
                     let r = Received {
                         relay: self.ctx.relay,
                         session: s.id,
@@ -496,14 +535,37 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Ok(RelayMsg::Eose { sub: of }) if of == sub => {
                     s.pages += 1;
                     self.socket = Some(socket);
+                    self.ctx.shared.table.on_success(&self.ctx.url);
                     return Answer::Eose;
                 }
-                Ok(RelayMsg::Closed { sub: of, message }) if of == sub => {
+                Ok(RelayMsg::Closed {
+                    sub: of,
+                    message,
+                    params,
+                }) if of == sub => {
                     self.socket = Some(socket);
+                    let answer = refused::Answer::Closed {
+                        message: &message,
+                        params: params.as_deref(),
+                    };
+                    if self.ctx.refused(&answer).await {
+                        return Answer::Refused { open: false };
+                    }
                     return Answer::Closed(message);
                 }
-                // A `NOTICE`, a frame of an earlier subscription or of none of ours, or no NIP-01 message: counted,
-                // then dropped.
+                // A `NOTICE` of the refused class before any other answer refuses the request: the relay will send
+                // nothing more for it (docs/spec/collect.md#backoff).
+                Ok(RelayMsg::Notice { message }) => {
+                    let answer = refused::Answer::Notice {
+                        text: &message,
+                        answered,
+                    };
+                    if self.ctx.refused(&answer).await {
+                        self.socket = Some(socket);
+                        return Answer::Refused { open: true };
+                    }
+                }
+                // A frame of an earlier subscription or of none of ours, or no NIP-01 message: counted, then dropped.
                 _ => {}
             }
         }
@@ -521,25 +583,29 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The history socket of the relay, on its own place of the per-address table. `None`: the dial failed or
-    /// `stop` came first. tungstenite takes the larger of the two message limits, so that a NIP-77 session can raise
-    /// the limit of `Limit` on the same socket; `Limit` reads with `message_max` until it does.
-    async fn dial(&mut self) -> Option<Socket> {
+    /// The history socket of the relay, on its own place of the per-address table. `Err`: `Refused` for an upgrade
+    /// answer of the refused class, else `Lost` (the dial failed, or `stop` came first). tungstenite takes the larger
+    /// of the two message limits, so that a NIP-77 session can raise the limit of `Limit` on the same socket; `Limit`
+    /// reads with `message_max` until it does.
+    async fn dial(&mut self) -> Result<Socket, Answer> {
         let s = &self.ctx.shared;
         let most = s.limits.message_max.max(s.limits.neg_message_max);
         let dialled = tokio::select! {
             biased;
-            () = stop_signal(&mut self.stopped) => return None,
+            () = stop_signal(&mut self.stopped) => return Err(Answer::Lost),
             d = dial::dial(&self.ctx.url, &s.guard, s.resolver.as_ref(), &s.table, Kind::Other, most) => d,
         };
         match dialled {
             Ok(mut open) => {
                 open.socket.ws.get_mut().set_max(s.limits.message_max);
-                Some(open.socket)
+                Ok(open.socket)
             }
             Err(e) => {
+                if self.ctx.refused_dial(&e).await {
+                    return Err(Answer::Refused { open: false });
+                }
                 tracing::debug!(relay = self.ctx.relay.0, reason = %e, "history dial failed");
-                None
+                Err(Answer::Lost)
             }
         }
     }
@@ -591,5 +657,20 @@ async fn send(socket: &mut Socket, text: String) -> Result<(), ()> {
     match tokio::time::timeout(SEND_WAIT, socket.ws.send(Message::text(text))).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(_)) | Err(_) => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Answer;
+
+    /// A request that a pause kept from going out is no answer of the relay: the subscription stays as it was, so
+    /// a walk whose last page left it open still sends its `CLOSE`. Source of truth: the meaning of each answer, by
+    /// hand.
+    #[test]
+    fn paused_leaves_the_subscription() {
+        assert_eq!(Answer::Paused.open(), None);
+        assert_eq!(Answer::Refused { open: true }.open(), Some(true));
+        assert_eq!(Answer::Refused { open: false }.open(), Some(false));
     }
 }
