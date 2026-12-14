@@ -58,6 +58,8 @@ pub(crate) enum Color {
 pub(crate) enum Command {
     #[command(flatten)]
     Store(StoreCmd),
+    /// Run the role that reads the relays and writes the record, until SIGTERM (docs/spec/collect.md#role)
+    Collect,
     /// check
     #[command(subcommand)]
     Config(ConfigCmd),
