@@ -1,10 +1,11 @@
 //! Fake relays on real sockets, with hostile modes, for tests and the load test. Never in the binary or the image.
 //!
-//! `Server::spawn` starts one listener per relay on `127.0.0.1`; `Server::spawn_with_paths` also puts relays on one
-//! listener, each at its own path, below it, or on every other path. Every relay holds every event of the corpus and
-//! answers `REQ` with the stored events that match (newest first, NIP-01), then `EOSE`, then live events. A relay of
-//! class `nip77` also answers `COUNT` (NIP-45) and `NEG-*` (NIP-77) like strfry. It speaks its own encoding
-//! (`wire`), so it shares no code with `net` (docs/spec/code.md#replay). The served log has a line per copy sent.
+//! `Server::spawn` starts one listener per relay on `127.0.0.1` (`Server::spawn_on`: on another loopback address);
+//! `Server::spawn_with_paths` also puts relays on one listener, each at its own path, below it, or on every other
+//! path. Every relay holds every event of the corpus and answers `REQ` with the stored events that match (newest
+//! first, NIP-01), then `EOSE`, then live events. A relay of class `nip77` also answers `COUNT` (NIP-45) and `NEG-*`
+//! (NIP-77) like strfry. It speaks its own encoding (`wire`), so it shares no code with `net`
+//! (docs/spec/code.md#replay). The served log has a line per copy sent.
 //! A relay also takes `EVENT` writes by the NIP-01 storage rules, and answers a request that is not an upgrade with
 //! its NIP-11 document (`Handle::set_nip11`) or 404 (`http`).
 //! A hostile relay (`Hostile`) plays one mode of the table of docs/spec/code.md#replay among the normal ones.
@@ -153,10 +154,10 @@ pub struct Counters {
 
 pub struct Server;
 
-/// Relays on one listener of `127.0.0.1`: the listener reads the path of each request (without the query) and
-/// gives it to the relay that the path reaches, in this order: the relay of `At::Exact` of the path, the relay of
-/// the longest `At::Below` path that holds it, the relay of `At::Default`. A path that reaches no relay gets HTTP
-/// 404, an upgrade too (docs/spec/code.md#replay-paths).
+/// Relays on one listener of the address of the network: the listener reads the path of each request (without the
+/// query) and gives it to the relay that the path reaches, in this order: the relay of `At::Exact` of the path, the
+/// relay of the longest `At::Below` path that holds it, the relay of `At::Default`. A path that reaches no relay gets
+/// HTTP 404, an upgrade too (docs/spec/code.md#replay-paths).
 pub type Paths = Vec<(At, usize)>;
 
 /// The paths of a shared listener that one relay takes.
@@ -194,16 +195,38 @@ fn reached(paths: &[(At, usize)], route: &str) -> Option<usize> {
 }
 
 impl Server {
+    /// `spawn_on` on 127.0.0.1.
     pub async fn spawn(config: Config) -> io::Result<Handle> {
-        Self::spawn_with_paths(config, Vec::new()).await
+        Self::spawn_on(Ipv4Addr::LOCALHOST, config).await
     }
 
-    /// `spawn`, with the relays of each entry of `ports` on one listener, each at its paths (`Paths`), and the others
-    /// on their own. Such a relay can play every mode but those `needs_own_listener` names: `BrokenAaaa` and
+    /// Every listener of the network binds `ip`, a loopback address, so a test whose dial guard holds the engines
+    /// of the gate (on 127.0.0.1) can still dial the relays (docs/spec/code.md#replay). On Linux every address of
+    /// 127.0.0.0/8 is local with no setup. The pair of `BrokenAaaa` stays on 127.0.0.1 and ::1. `InvalidInput`: an
+    /// address that is not loopback.
+    pub async fn spawn_on(ip: Ipv4Addr, config: Config) -> io::Result<Handle> {
+        Self::spawn_with_paths_on(ip, config, Vec::new()).await
+    }
+
+    /// `spawn_with_paths_on` on 127.0.0.1.
+    pub async fn spawn_with_paths(config: Config, ports: Vec<Paths>) -> io::Result<Handle> {
+        Self::spawn_with_paths_on(Ipv4Addr::LOCALHOST, config, ports).await
+    }
+
+    /// `spawn_on`, with the relays of each entry of `ports` on one listener, each at its paths (`Paths`), and the
+    /// others on their own. Such a relay can play every mode but those `needs_own_listener` names: `BrokenAaaa` and
     /// `TwoPorts` bind listeners of their own, and `CatchAll` and `Rebind(Redirect::Chain)` answer on paths that the
     /// shared listener routes to no relay. `InvalidInput`: a bad path, an entry twice (two defaults too), a relay on
-    /// two entries or none, or such a mode.
-    pub async fn spawn_with_paths(config: Config, ports: Vec<Paths>) -> io::Result<Handle> {
+    /// two entries or none, or such a mode, or an address `ip` that is not loopback.
+    pub async fn spawn_with_paths_on(
+        ip: Ipv4Addr,
+        config: Config,
+        ports: Vec<Paths>,
+    ) -> io::Result<Handle> {
+        if !ip.is_loopback() {
+            let what = format!("{ip} is not a loopback address");
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
+        }
         let Config {
             corpus,
             relays: normal,
@@ -228,7 +251,7 @@ impl Server {
         let mut shared_ports = Vec::with_capacity(ports.len());
         let mut port_listeners = Vec::with_capacity(ports.len());
         for paths in ports {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let listener = TcpListener::bind((ip, 0)).await?;
             shared_ports.push(PathPort {
                 addr: listener.local_addr()?,
                 paths: Arc::new(paths),
@@ -253,12 +276,12 @@ impl Server {
                         v6 = Some(closed);
                         listener
                     } else {
-                        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?
+                        TcpListener::bind((ip, 0)).await?
                     };
                     let addr = first.local_addr()?;
                     ports.push(first);
                     if let Some(Hostile::TwoPorts(_)) = mode {
-                        ports.push(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?);
+                        ports.push(TcpListener::bind((ip, 0)).await?);
                     }
                     addr
                 }

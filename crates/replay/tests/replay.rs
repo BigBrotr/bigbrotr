@@ -1673,3 +1673,82 @@ fn served_log_names_the_path() {
     assert_eq!(urls, HashSet::from([handle.url(0), below.clone()]));
     assert_eq!(lines.iter().filter(|l| l.0 == below).count(), corpus.len());
 }
+
+/// The loopback address of `spawn_on_*`: not 127.0.0.1, where the engines of the gate are.
+const OTHER_LOOPBACK: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 0, 2);
+
+/// Property: relays started on 127.0.0.2 answer a WebSocket upgrade there; their port on 127.0.0.1 refuses TCP;
+/// `Handle::addr` and `Handle::urls` name 127.0.0.2; an address that is not loopback is refused. Source of truth:
+/// the address given to `spawn_on` and the corpus.
+#[test]
+fn spawn_on_binds_the_address() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(6);
+    let handle = rt
+        .block_on(Server::spawn_on(
+            OTHER_LOOPBACK,
+            config(corpus.clone(), 2, Rate::off()),
+        ))
+        .unwrap();
+    for relay in 0..2 {
+        let addr = handle.addr(relay);
+        assert_eq!(addr.ip(), OTHER_LOOPBACK);
+        assert_eq!(handle.urls()[relay], format!("ws://{addr}"));
+        let mut ws = connect(&handle, relay);
+        assert_eq!(req(&mut ws, "all", &[json!({})]).len(), corpus.len());
+        let localhost = std::net::SocketAddr::from(([127, 0, 0, 1], addr.port()));
+        let refused = TcpStream::connect(localhost).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    }
+
+    for ip in [
+        std::net::Ipv4Addr::UNSPECIFIED,
+        std::net::Ipv4Addr::new(10, 0, 0, 1),
+    ] {
+        let refused = rt
+            .block_on(Server::spawn_on(ip, config(Vec::new(), 1, Rate::off())))
+            .err()
+            .unwrap();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{ip}");
+    }
+}
+
+/// Property: on 127.0.0.2 every listener of the network is there: the shared port of a `Paths` network, both
+/// listeners of `TwoPorts`, and each relay after `Handle::restart` and `restore_all`; each serves the corpus.
+/// Source of truth: the address given to `spawn_with_paths_on` and the corpus.
+#[test]
+fn spawn_on_every_listener() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(6);
+    let mut cfg = config(corpus.clone(), 2, Rate::off());
+    cfg.hostile = vec![Hostile::TwoPorts(Pair::Same)];
+    let ports = vec![vec![(At::Exact("/a".to_owned()), 0)]];
+    let handle = rt
+        .block_on(Server::spawn_with_paths_on(OTHER_LOOPBACK, cfg, ports))
+        .unwrap();
+    let check = |handle: &Handle| {
+        assert_eq!(handle.url(0), format!("ws://{}/a", handle.addr(0)));
+        let listeners = [
+            (handle.addr(0), "/a"),
+            (handle.addr(1), "/"),
+            (handle.addr(2), "/"),
+            (handle.second_addr(2).unwrap(), "/"),
+        ];
+        for (addr, path) in listeners {
+            assert_eq!(addr.ip(), OTHER_LOOPBACK, "{addr}{path}");
+            let mut ws = connect_at(addr, path);
+            assert_eq!(req(&mut ws, "all", &[json!({})]).len(), corpus.len());
+        }
+    };
+    check(&handle);
+
+    let before = handle.addr(1);
+    rt.block_on(handle.kill(1));
+    rt.block_on(handle.restart(1)).unwrap();
+    assert_eq!(handle.addr(1), before);
+    check(&handle);
+
+    rt.block_on(handle.cut_all());
+    rt.block_on(handle.restore_all()).unwrap();
+    check(&handle);
+}
