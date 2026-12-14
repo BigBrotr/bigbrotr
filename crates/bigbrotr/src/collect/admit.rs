@@ -204,7 +204,8 @@ fn session_method(m: Method) -> Option<SessionMethod> {
     }
 }
 
-fn now_ms() -> i64 {
+/// The clock of collect, in Unix milliseconds: W is a time of it.
+pub(super) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

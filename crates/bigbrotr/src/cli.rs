@@ -65,6 +65,12 @@ pub(crate) enum Command {
     Config(ConfigCmd),
     /// The verdict and what each role is doing now
     Status(StatusArgs),
+    /// Exit 0 when a role is ready: the Compose healthcheck (docs/spec/cli.md#short-commands)
+    Health {
+        /// The role to check
+        #[arg(value_enum)]
+        role: Role,
+    },
     /// probe | sync
     #[command(subcommand)]
     Relay(RelayCmd),
@@ -78,6 +84,12 @@ impl Command {
     pub(crate) fn is_role(&self) -> bool {
         matches!(self, Command::Collect)
     }
+}
+
+/// The roles that `health` checks: collect at v0.1; census, serve and maintain with `/readyz` (v0.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Role {
+    Collect,
 }
 
 /// `status` (docs/spec/cli.md#status).
@@ -301,6 +313,11 @@ impl Out {
             self.stdout(&format!("{json}\n"));
         }
         exit
+    }
+
+    /// One line on stderr and no document: the reason of `health` (docs/spec/cli.md#short-commands).
+    pub(crate) fn line(&self, text: &str) {
+        self.stderr(&format!("{text}\n"));
     }
 
     fn stdout(&self, text: &str) -> u8 {

@@ -5,6 +5,7 @@
 //! scheduler, the governor and the metrics come with v0.2.
 
 mod admit;
+mod health;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -33,6 +34,8 @@ use crate::cli::Out;
 use crate::config::{self, Relays, seeds::Seeds};
 use crate::date::Date;
 use crate::doc::ProblemDoc;
+
+pub(crate) use health::health;
 
 /// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops
 /// the reads of the actors. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
