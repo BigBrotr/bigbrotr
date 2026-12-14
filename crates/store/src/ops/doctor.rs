@@ -466,68 +466,100 @@ async fn invariants(store: &Store) -> Result<Invariants, Error> {
     )
     .await?;
 
+    // A writer can commit while doctor reads. It writes the ClickHouse rows of an epoch, then moves W and the
+    // cursors in one PostgreSQL transaction, and an id leaves its sequence before its row reaches ClickHouse. So
+    // each ClickHouse read that a PostgreSQL value bounds comes before that value, and W, the cursors and the
+    // sequences come from one snapshot: an epoch that commits between two reads is never a fault. A session of an
+    // epoch whose transaction is still open when W is read counts: that window is one epoch transaction.
     let pg = store.postgres();
-    let w: i64 = pg
-        .query_one(
-            "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'",
-            &[],
-        )
+    // W only grows: a session after the W of the snapshot below is after this one too.
+    let w_before: i64 = pg
+        .query_one(&format!("SELECT {W_MS}"), &[])
         .await
         .map_err(pg_error("read W"))?
         .get(0);
-    let sessions_beyond_data: u64 = ch
+    let ended: Vec<i64> = ch
         .query(
-            "SELECT count() FROM sessions FINAL WHERE status != 'open' AND ended > fromUnixTimestamp64Milli(?)",
+            "SELECT toUnixTimestamp64Milli(ended) FROM sessions FINAL \
+             WHERE status != 'open' AND ended > fromUnixTimestamp64Milli(?)",
         )
-        .bind(w)
-        .fetch_one()
+        .bind(w_before)
+        .fetch_all()
         .await
-        .map_err(ch_error("count the sessions beyond data"))?;
-
-    let cursors_beyond_acknowledged = cursors_beyond(store, w).await?;
-
-    let (relay_next, session_next): (i64, i64) = {
-        let row = pg
-            .query_one(
-                "SELECT (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
-                        (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id)",
-                &[],
-            )
-            .await
-            .map_err(pg_error("read the sequences"))?;
-        (row.get(0), row.get(1))
-    };
+        .map_err(ch_error("read the sessions after W"))?;
     let (relay_max, session_max): (u32, u64) = ch
         .query("SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(id) FROM sessions))")
         .fetch_one()
         .await
         .map_err(ch_error("read the largest ids"))?;
+
+    let progress = Progress::read(store).await?;
+    let sessions_beyond_data = ended.iter().filter(|e| **e > progress.w).count();
     // The value n of `session_id` gives the ids 1000 n to 1000 n + 999 (crate::pg::SessionIds).
     let behind = [
-        i128::from(relay_next) <= i128::from(relay_max),
-        i128::from(session_next) * 1000 <= i128::from(session_max),
+        i128::from(progress.relay_next) <= i128::from(relay_max),
+        i128::from(progress.session_next) * 1000 <= i128::from(session_max),
     ];
 
     Ok(Invariants {
         sightings_without_event,
         events_without_sighting,
-        sessions_beyond_data,
-        cursors_beyond_acknowledged,
+        sessions_beyond_data: u64::try_from(sessions_beyond_data).unwrap_or(u64::MAX),
+        cursors_beyond_acknowledged: cursors_beyond(store, &progress).await?,
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     })
 }
 
-/// A live cursor after W, or a history cursor that no closed `req` or `neg` session of its relay reaches.
-async fn cursors_beyond(store: &Store, w: i64) -> Result<u64, Error> {
-    let cursors: Vec<(i32, String, Option<i64>)> = store
-        .postgres()
-        .query("SELECT relay, stream, pos FROM cursor", &[])
-        .await
-        .map_err(pg_error("read the cursors"))?
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
-        .collect();
+/// W of collect in milliseconds, 0 before the first epoch.
+const W_MS: &str =
+    "coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'";
+
+/// W, the cursors and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
+struct Progress {
+    w: i64,
+    relay_next: i64,
+    session_next: i64,
+    /// `(relay, stream, pos)`; a cursor with no position claims nothing and is left out.
+    cursors: Vec<(i32, String, i64)>,
+}
+
+impl Progress {
+    async fn read(store: &Store) -> Result<Progress, Error> {
+        // One row with null cursor columns when there is no cursor.
+        let rows = store
+            .postgres()
+            .query(
+                &format!(
+                    "SELECT (SELECT {W_MS}), \
+                     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
+                     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id), \
+                     c.relay, c.stream, c.pos FROM (SELECT) one LEFT JOIN cursor c ON true"
+                ),
+                &[],
+            )
+            .await
+            .map_err(pg_error("read W, the cursors and the sequences"))?;
+        let first = rows.first();
+        let at = |i: usize| first.map_or(0, |r| r.get::<_, i64>(i));
+        Ok(Progress {
+            w: at(0),
+            relay_next: at(1),
+            session_next: at(2),
+            cursors: rows
+                .iter()
+                .filter_map(|r| {
+                    let pos: i64 = r.get::<_, Option<i64>>(5)?;
+                    Some((r.get(3), r.get(4), pos))
+                })
+                .collect(),
+        })
+    }
+}
+
+/// A live cursor after W, or a history cursor that no closed `req` or `neg` session of its relay reaches. The
+/// sessions are read after the cursors: a history cursor moves only after its final session row is written.
+async fn cursors_beyond(store: &Store, progress: &Progress) -> Result<u64, Error> {
     let reached: HashMap<u32, u64> = store
         .clickhouse()
         .query(
@@ -539,15 +571,15 @@ async fn cursors_beyond(store: &Store, w: i64) -> Result<u64, Error> {
         .map_err(ch_error("read the history sessions"))?
         .into_iter()
         .collect();
-    let beyond = cursors.iter().filter(|(relay, stream, pos)| {
-        let Some(pos) = *pos else { return false };
-        match stream.as_str() {
-            "live" => pos > w,
+    let beyond = progress
+        .cursors
+        .iter()
+        .filter(|(relay, stream, pos)| match stream.as_str() {
+            "live" => *pos > progress.w,
             _ => u32::try_from(*relay)
                 .ok()
                 .and_then(|r| reached.get(&r))
-                .is_none_or(|t_from| i128::from(*t_from) > i128::from(pos)),
-        }
-    });
+                .is_none_or(|t_from| i128::from(*t_from) > i128::from(*pos)),
+        });
     Ok(u64::try_from(beyond.count()).unwrap_or(u64::MAX))
 }

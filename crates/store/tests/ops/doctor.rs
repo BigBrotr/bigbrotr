@@ -4,14 +4,15 @@
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor::{DoctorDoc, RECONCILE_V02};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::writer::SessionMethod;
+use bigbrotr_store::writer::{SessionMethod, SessionRow};
 use serde_json::Value;
 
-use super::{W_MS, json, record, schema_errors, session};
+use super::{W_MS, another_store, copy, json, record, schema_errors, session};
 
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
     let report = OpsCmd::Doctor.run(db.store()).await.unwrap();
@@ -169,6 +170,113 @@ async fn finds_seeded_faults() {
             report.text()
         );
     }
+}
+
+/// Returns when a backend of this database other than the test's own waits on a lock.
+async fn waiting(db: &TempDb) {
+    loop {
+        let n: i64 = db
+            .postgres()
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                 AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if n > 0 {
+            return;
+        }
+    }
+}
+
+// Property: an epoch that a writer commits while doctor reads is no fault. The epoch takes a relay id and a block
+// of session ids, writes their rows, moves W and then a live and a history cursor, all after doctor has read
+// ClickHouse and before it reads the cursors. Source of truth: the same record read by doctor with no writer, which
+// has every invariant at 0, and the write order of docs/spec/data.md#write-chain.
+#[tokio::test]
+async fn epoch_during_the_run_is_no_fault() {
+    let events = synthetic(25);
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &events[..20]).await;
+    let mut writer = db.writer().await;
+    let (doctor_store, registry) = (another_store(&db).await, another_store(&db).await);
+
+    // The test's connection holds the cursor table: doctor stops at its read of the cursors, and the epoch commits
+    // meanwhile. The writer's own transaction would wait on the lock too, so this connection moves the cursors.
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE cursor IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let mut run = tokio::spawn(async move { OpsCmd::Doctor.run(&doctor_store).await });
+    tokio::select! {
+        () = waiting(&db) => {}
+        r = &mut run => panic!("doctor ended before it read the cursors: {r:?}"),
+    }
+
+    let url = canonical("wss://relay-of-the-epoch.example.com").unwrap();
+    let relay = registry.relay_id(&url, "operator").await.unwrap();
+    let mut ids = SessionIds::default();
+    let mut epoch = bigbrotr_store::testkit::epoch(2);
+    for (i, e) in events[20..].iter().enumerate() {
+        epoch.push(
+            copy(e, relay, W_MS + 500 + i64::try_from(i).unwrap()),
+            Seen::New,
+        );
+    }
+    let t_from = events[20..].iter().map(|e| e.created_at).min().unwrap();
+    let w_ms = W_MS + 2_000;
+    epoch.push_session(SessionRow {
+        t_from,
+        t_to: events[20..].iter().map(|e| e.created_at).max().unwrap() + 1,
+        ended_ms: W_MS + 1_000,
+        ..session(
+            ids.next(&registry).await.unwrap(),
+            relay,
+            SessionMethod::Req,
+        )
+    });
+    epoch.push_session(SessionRow {
+        ended_ms: W_MS + 1_000,
+        ..session(
+            ids.next(&registry).await.unwrap(),
+            relays[0],
+            SessionMethod::Live,
+        )
+    });
+    bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, w_ms);
+    writer.commit(&epoch).await.unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO cursor (relay, stream, pos) VALUES ($1, 'history', $2), ($3, 'live', $4)",
+            &[
+                &i32::try_from(relay.0).unwrap(),
+                &i64::try_from(t_from).unwrap(),
+                &i32::try_from(relays[0].0).unwrap(),
+                &(W_MS + 1_000),
+            ],
+        )
+        .await
+        .unwrap();
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+
+    let report = run.await.unwrap().unwrap();
+    let OpsReport::Doctor(doc) = &report else {
+        panic!("not a doctor document: {report:?}")
+    };
+    let during = doc.invariants.unwrap();
+    assert!(during.list().iter().all(|(_, n)| *n == 0), "{during:?}");
+    assert_eq!(report.exit_code(), 0);
+
+    let (report, after) = doctor(&db).await;
+    let invariants = after.invariants.unwrap();
+    assert!(
+        invariants.list().iter().all(|(_, n)| *n == 0),
+        "{invariants:?}"
+    );
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(after.data.unwrap().events, 25);
 }
 
 fn committed_schema() -> Value {

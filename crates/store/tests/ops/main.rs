@@ -11,6 +11,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::pg::SessionIds;
@@ -105,6 +106,20 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
     testkit::seal(&mut epoch, SEAL_MS, W_MS);
     db.writer().await.commit(&epoch).await.unwrap();
     (relays, ids)
+}
+
+/// A second store on the database pair of `db`, with a PostgreSQL connection of its own.
+pub async fn another_store(db: &TempDb) -> Store {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
+    Store::connect(
+        &format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        &format!("{}/{}", pg.rsplit_once('/').unwrap().0, db.name()),
+    )
+    .await
+    .unwrap()
 }
 
 /// The JSON of a report, as `--json` prints it.

@@ -38,8 +38,6 @@ pub enum ScrubFormat {
     V1,
 }
 
-/// Rows per read: one block of the key order in memory at a time.
-const BLOCK: u64 = 10_000;
 const BAD_IDS: usize = 100;
 
 /// The columns of a stored `full` row, named as the fields of `StoredRow`. Text that is not UTF-8 cannot be the text
@@ -75,52 +73,23 @@ pub(crate) async fn run(store: &Store, sample: Option<u64>) -> Result<ScrubDoc, 
         bad_ids: Vec::new(),
     };
     let ch = store.clickhouse();
-    if let Some(n) = sample {
-        let rows: Vec<StoredRow> = ch
+    // One read, taken row by row as the engine sends its blocks: memory holds one block. A whole read is in key
+    // order, so the first 100 bad ids are the same on each run over the same record.
+    let query = match sample {
+        Some(n) => ch
             .query(&format!(
                 "SELECT {COLUMNS} ORDER BY rand() LIMIT ? {PER_PARTITION}"
             ))
-            .bind(n)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read a sample of the events"))?;
-        rows.iter().for_each(|r| doc.add(r));
-    } else {
-        // Key order, each block after the last key read, never at an offset: no read skips rows again.
-        let mut after: Option<(u16, String, u64, String)> = None;
-        loop {
-            let query = match &after {
-                None => ch.query(&format!(
-                    "SELECT {COLUMNS} ORDER BY kind, pubkey, created_at, id LIMIT ? {PER_PARTITION}"
-                )),
-                Some((kind, pubkey, created_at, id)) => ch
-                    .query(&format!(
-                        "SELECT {COLUMNS} AND (kind, pubkey, created_at, id) > \
-                         (?, unhex(?), ?, unhex(?)) ORDER BY kind, pubkey, created_at, id LIMIT ? {PER_PARTITION}"
-                    ))
-                    .bind(kind)
-                    .bind(pubkey)
-                    .bind(created_at)
-                    .bind(id),
-            };
-            let rows: Vec<StoredRow> = query
-                .bind(BLOCK)
-                .fetch_all()
-                .await
-                .map_err(ch_error("read the events"))?;
-            rows.iter().for_each(|r| doc.add(r));
-            match rows.last() {
-                Some(r) if u64::try_from(rows.len()).unwrap_or(0) == BLOCK => {
-                    after = Some((
-                        r.kind,
-                        hex::encode(r.pubkey),
-                        r.created_at,
-                        hex::encode(r.id),
-                    ));
-                }
-                _ => break,
-            }
-        }
+            .bind(n),
+        None => ch.query(&format!(
+            "SELECT {COLUMNS} ORDER BY kind, pubkey, created_at, id {PER_PARTITION}"
+        )),
+    };
+    let mut rows = query
+        .fetch::<StoredRow>()
+        .map_err(ch_error("read the events"))?;
+    while let Some(row) = rows.next().await.map_err(ch_error("read the events"))? {
+        doc.add(&row);
     }
     doc.ok = doc.bad == 0;
     Ok(doc)

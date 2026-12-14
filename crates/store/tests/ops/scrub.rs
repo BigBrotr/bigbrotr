@@ -125,10 +125,9 @@ async fn finds_flipped_byte() {
     );
 }
 
-// Property: scrub reads past the first block of 10,000 rows in key order and counts each row once; `--sample N`
-// checks N rows. Source of truth: the number of events the test wrote.
+// Property: scrub counts each of 10,050 stored rows once; `--sample N` checks N rows. Source of truth: the number of events the test wrote.
 #[tokio::test]
-async fn reads_every_block() {
+async fn reads_every_row() {
     let events = synthetic(10_050);
     let db = TempDb::new().await;
     through_chain(&db, &events).await;
