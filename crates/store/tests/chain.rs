@@ -2817,10 +2817,11 @@ mod chain {
     // epoch, the one that waited longest first. A final session row and its cursor move wait while the relay has a
     // cold row received before the end of the session, and land in the epoch that writes those rows; a final row of
     // a relay without such rows goes at once. A crash before that leaves the open row, which the restart closes at
-    // the relay's `pinned`. Over 200 random epochs of hot and cold rows, sessions and moves, with a refused step or
+    // the relay's `pinned`. Over 200 random epochs of hot and cold rows, known copies and `neg` announcements of
+    // earlier events, sessions and moves, with a hot month that turns on and off inside an epoch, a refused step or
     // none and some crashes, a final row is never in the record before a row of its relay received in its window,
     // `pinned` is the receive time of the oldest row of its relay not in the record, and `doctor` finds no session
-    // beyond data and no cursor beyond acknowledged data. Source of truth: the rows the test sent, the rows read by
+    // beyond data, no cursor beyond acknowledged data and no sighting without its body. Source of truth: the rows the test sent, the rows read by
     // SQL, and the invariants of `bigbrotr doctor` (lane store-ops).
     #[tokio::test]
     async fn cold_flush_and_session_order() {
@@ -2973,6 +2974,140 @@ mod chain {
         random_epochs().await;
     }
 
+    // Property: a month that is hot for only part of an epoch leaves no sighting in the record without its body. The
+    // body of an event waits in the buffer of its cold month; the month turns hot, a known copy and a `neg`
+    // announcement of the event go into the open epoch, and the month turns cold before the seal: the epoch that holds
+    // the two sightings holds the body. The same holds when the month turns hot while the epoch before is sealed and
+    // its transaction is refused; and a kill right after the month turned hot loses no row below `pinned`, so a
+    // restart from `pinned` writes the event once. The writer runs as the user `collect`, with its grants. Source of
+    // truth: the invariants of `bigbrotr doctor` (lane store-ops), the rows read by SQL, and docs/spec/flow.md#epoch
+    // ("Hot and cold months").
+    #[tokio::test]
+    async fn hot_for_part_of_an_epoch() {
+        let db = TempDb::new().await;
+        let r = relays(&db, 3).await;
+        let months = [202_305, 202_304, 202_303];
+        let starts = month_starts(&db, &months).await;
+        let base = synthetic(1).remove(0);
+        let (mut w, mut cold) = random_writer(&db).await;
+        let bytes = w.cold();
+        let mut map = Map::new();
+        let hot = |m: Option<u32>| Hot::History(m.into_iter().collect());
+        let of = async |db: &TempDb, e: &Event, table: &str| {
+            ch_count(
+                db,
+                &format!(
+                    "SELECT count() FROM {table} FINAL WHERE hex(id) = '{}'",
+                    id_hex(e)
+                ),
+            )
+            .await
+        };
+
+        // The probe of the review: body, hot, known copy and `neg`, cold, seal.
+        let x = month_event(&base, starts[0], 0, 40);
+        let mut epoch = testkit::epoch(1);
+        let a = known_copy(&x, r[0], RECV0);
+        let seen = map.enter(&a, 1);
+        assert!(matches!(seen, Seen::New), "{seen:?}");
+        cold.copy(&mut epoch, a, seen, CLOCK0);
+        assert!(bytes.borrow().relays.contains_key(&r[0]));
+        cold.set_hot(hot(Some(months[0])));
+        let b = known_copy(&x, r[1], RECV0 + 1);
+        let seen = map.enter(&b, 1);
+        assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
+        cold.copy(&mut epoch, b, seen, CLOCK0);
+        // The buffer left with the copy, and its bytes with it.
+        assert_eq!(*bytes.borrow(), ColdBytes::default());
+        let known = map.known_id(&x.id).unwrap();
+        cold.announced(&mut epoch, known, r[2], Access::Anon, RECV0 + 2, CLOCK0);
+        cold.set_hot(hot(None));
+        cold.fill(&mut epoch, CLOCK0, false);
+        testkit::seal(&mut epoch, CLOCK0, RECV0 + 2);
+        w.commit(&epoch).await.unwrap();
+        map.confirm(1);
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(
+            (of(&db, &x, "events").await, of(&db, &x, "sightings").await),
+            (1, 3)
+        );
+        assert_eq!(pinned_of(&db, r[0]).await, None);
+
+        // The month turns hot and cold again while the epoch before is sealed and its transaction refused.
+        let y = month_event(&base, starts[1], 1, 40);
+        let mut epoch = testkit::epoch(2);
+        let a = known_copy(&y, r[0], RECV0 + 3);
+        let seen = map.enter(&a, 2);
+        cold.copy(&mut epoch, a, seen, CLOCK0);
+        cold.fill(&mut epoch, CLOCK0, false);
+        testkit::seal(&mut epoch, CLOCK0, RECV0 + 3);
+        w.commit(&epoch).await.unwrap();
+        map.confirm(2);
+        assert_eq!(pinned_of(&db, r[0]).await, Some(RECV0 + 3));
+        let mut sealed = testkit::epoch(3);
+        cold.fill(&mut sealed, CLOCK0 + 2_000, false);
+        testkit::seal(&mut sealed, CLOCK0 + 2_000, RECV0 + 3);
+        db.refuse_insert_postgres("batch").await;
+        assert!(w.commit(&sealed).await.is_err());
+        let mut epoch = testkit::epoch(4);
+        cold.set_hot(hot(Some(months[1])));
+        let b = known_copy(&y, r[1], RECV0 + 4);
+        let seen = map.enter(&b, 4);
+        assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
+        cold.copy(&mut epoch, b, seen, CLOCK0 + 2_000);
+        cold.set_hot(hot(None));
+        db.allow_insert_postgres("batch").await;
+        w.commit(&sealed).await.unwrap();
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(of(&db, &y, "sightings").await, 0);
+        cold.fill(&mut epoch, CLOCK0 + 4_000, false);
+        testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 4);
+        w.commit(&epoch).await.unwrap();
+        map.confirm(4);
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(
+            (of(&db, &y, "events").await, of(&db, &y, "sightings").await),
+            (1, 2)
+        );
+        assert_eq!(pinned_of(&db, r[0]).await, None);
+
+        // The kill right after the month turned hot: the open epoch is lost, `pinned` still covers the body.
+        let z = month_event(&base, starts[2], 2, 40);
+        let mut epoch = testkit::epoch(5);
+        let a = known_copy(&z, r[0], RECV0 + 5);
+        let seen = map.enter(&a, 5);
+        cold.copy(&mut epoch, a, seen, CLOCK0 + 4_000);
+        cold.fill(&mut epoch, CLOCK0 + 4_000, false);
+        testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 5);
+        w.commit(&epoch).await.unwrap();
+        let mut epoch = testkit::epoch(6);
+        cold.set_hot(hot(Some(months[2])));
+        let b = known_copy(&z, r[1], RECV0 + 6);
+        let seen = map.enter(&b, 6);
+        cold.copy(&mut epoch, b, seen, CLOCK0 + 4_000);
+        drop((w, cold, epoch, map));
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(of(&db, &z, "sightings").await, 0);
+        assert_eq!(pinned_of(&db, r[0]).await, Some(RECV0 + 5));
+        let (mut w, mut cold) = random_writer(&db).await;
+        let mut epoch = testkit::epoch(6);
+        cold.copy(
+            &mut epoch,
+            known_copy(&z, r[0], RECV0 + 5),
+            Seen::New,
+            CLOCK0 + 6_000,
+        );
+        cold.fill(&mut epoch, CLOCK0 + 6_000, true);
+        testkit::seal(&mut epoch, CLOCK0 + 6_000, RECV0 + 6);
+        w.commit(&epoch).await.unwrap();
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(
+            (of(&db, &z, "events").await, of(&db, &z, "sightings").await),
+            (1, 1)
+        );
+        assert_eq!(pinned_of(&db, r[0]).await, None);
+    }
+
     /// The copies of `cold_flush_and_session_order`: each of a new event of its month, received 1 ms after the one
     /// before.
     struct Feed {
@@ -3010,10 +3145,30 @@ mod chain {
         "batch",
     ];
 
+    /// A step of a random epoch, in the order the chain receives it.
+    #[derive(Clone, Debug)]
+    enum Op {
+        /// A new event of a month, from a relay.
+        Copy(usize, usize),
+        /// One of the 4 newest events again, often still in a cold buffer, from the relay this many places after the
+        /// one that brought it: a copy, or a `neg` announcement when true.
+        Again(prop::sample::Index, usize, bool),
+        /// The hot history month becomes this cold month, or none.
+        Hot(Option<usize>),
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => (0..3usize, 0..RANDOM_MONTHS.len()).prop_map(|(k, m)| Op::Copy(k, m)),
+            3 => (any::<prop::sample::Index>(), 1..3usize, any::<bool>())
+                .prop_map(|(i, off, neg)| Op::Again(i, off, neg)),
+            2 => prop::option::of(2..RANDOM_MONTHS.len()).prop_map(Op::Hot),
+        ]
+    }
+
     #[derive(Clone, Debug)]
     struct Random {
-        /// `(relay, month)` of each copy.
-        copies: Vec<(usize, usize)>,
+        ops: Vec<Op>,
         /// Per relay: 1 opens a session, 2 ends the open one, 0 neither.
         sessions: Vec<u8>,
         advance_ms: i64,
@@ -3023,14 +3178,14 @@ mod chain {
 
     fn random() -> impl Strategy<Value = Random> {
         (
-            prop::collection::vec((0..3usize, 0..RANDOM_MONTHS.len()), 0..12),
+            prop::collection::vec(op(), 0..20),
             prop::collection::vec(0..3u8, 3),
             prop_oneof![Just(2_000i64), 0..400_000i64],
             prop::option::weighted(0.3, 0..FAULTS.len()),
             prop::bool::weighted(0.03),
         )
-            .prop_map(|(copies, sessions, advance_ms, fault, crash)| Random {
-                copies,
+            .prop_map(|(ops, sessions, advance_ms, fault, crash)| Random {
+                ops,
                 sessions,
                 advance_ms,
                 fault,
@@ -3151,6 +3306,9 @@ mod chain {
         let mut runner = TestRunner::deterministic();
         let strategy = random();
         let mut sent: Vec<Sent> = Vec::new();
+        // Each event sent new, and the relay that brought it.
+        let mut bodies: Vec<(Event, usize)> = Vec::new();
+        let mut map = Map::new();
         let mut open: [Option<(u64, i64)>; 3] = [None; 3];
         let (mut now, mut recv, mut number, mut next_session) = (CLOCK0, RECV0, 0, 300);
         for step in 0..200 {
@@ -3159,12 +3317,42 @@ mod chain {
             number += 1;
             now += c.advance_ms;
             let mut epoch = testkit::epoch(number);
-            for &(k, m) in &c.copies {
+            for op in &c.ops {
+                let (e, k, neg) = match op {
+                    &Op::Copy(k, m) => {
+                        let e = month_event(&base, starts[m], bodies.len(), 40);
+                        bodies.push((e.clone(), k));
+                        (e, k, false)
+                    }
+                    Op::Again(i, off, neg) if !bodies.is_empty() => {
+                        let (e, first) = &bodies[bodies.len() - 1 - i.index(bodies.len().min(4))];
+                        (e.clone(), (first + off) % 3, *neg)
+                    }
+                    Op::Again(..) => continue,
+                    Op::Hot(m) => {
+                        let m = m.map(|m| RANDOM_MONTHS[m]);
+                        cold.set_hot(Hot::History(m.into_iter().collect()));
+                        continue;
+                    }
+                };
+                // A relay that already has a sighting of the id, not lost, adds no row.
+                let id = id_hex(&e);
+                if sent.iter().any(|s| s.id == id && s.relay == k && !s.lost) {
+                    continue;
+                }
                 recv += 1;
-                let e = month_event(&base, starts[m], sent.len(), 40);
-                cold.copy(&mut epoch, known_copy(&e, relays[k], recv), Seen::New, now);
+                if neg {
+                    let Some(known) = map.known_id(&e.id) else {
+                        continue;
+                    };
+                    cold.announced(&mut epoch, known, relays[k], Access::Anon, recv, now);
+                } else {
+                    let a = known_copy(&e, relays[k], recv);
+                    let seen = map.enter(&a, number);
+                    cold.copy(&mut epoch, a, seen, now);
+                }
                 sent.push(Sent {
-                    id: id_hex(&e),
+                    id,
                     relay: k,
                     recv,
                     lost: false,
@@ -3224,6 +3412,7 @@ mod chain {
                 }
                 drop((w, cold));
                 (w, cold) = random_writer(&db).await;
+                map = Map::new();
                 w.close_open_sessions().await.unwrap();
                 open = [None; 3];
                 random_checks(&db, &relays, &sent, false, &at).await;
@@ -3233,6 +3422,7 @@ mod chain {
                 continue;
             }
             w.commit(&epoch).await.unwrap();
+            map.confirm(number);
             random_checks(&db, &relays, &sent, true, &at).await;
         }
         while !cold.is_empty() {
@@ -3244,5 +3434,6 @@ mod chain {
         }
         random_checks(&db, &relays, &sent, true, "drained").await;
         assert!(sent.iter().any(|s| s.lost), "no crash lost a row");
+        assert!(sent.len() > bodies.len(), "no event came again");
     }
 }

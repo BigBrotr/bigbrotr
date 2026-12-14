@@ -130,10 +130,10 @@ impl Cold {
         self.hot = hot;
     }
 
-    /// A copy: into `open` when its month is hot at `now_ms`, else into the buffer of its month.
+    /// A copy: into `open`, after the buffer of its month, when its month is hot at `now_ms`; else into that buffer.
     pub fn copy(&mut self, open: &mut Epoch, a: Admitted, seen: Seen, now_ms: i64) {
         let month = partition(a.event().created_at);
-        if self.hot.holds(month, now_ms) {
+        if self.goes_open(open, month, now_ms) {
             open.push(a, seen);
             return;
         }
@@ -156,7 +156,7 @@ impl Cold {
         now_ms: i64,
     ) {
         let month = partition(id.created_at());
-        if self.hot.holds(month, now_ms) {
+        if self.goes_open(open, month, now_ms) {
             open.push_announced(id, relay, access, recv_ms);
             return;
         }
@@ -264,6 +264,20 @@ impl Cold {
     /// No cold row and no held row.
     pub fn is_empty(&self) -> bool {
         self.buffers.is_empty() && self.held.is_empty()
+    }
+
+    /// Whether a row of `month` goes into `open` at `now_ms`: the month is hot. Its buffer goes first, so the row
+    /// never goes out before an older row of its month, such as the body of a sighting. The hot set at the seal
+    /// cannot decide this: the scheduler or the clock can turn a month hot and cold again inside one epoch.
+    fn goes_open(&mut self, open: &mut Epoch, month: u32, now_ms: i64) -> bool {
+        if !self.hot.holds(month, now_ms) {
+            return false;
+        }
+        if self.buffers.contains_key(&month) {
+            self.take(open, month);
+            self.publish_all();
+        }
+        true
     }
 
     fn buffer(&mut self, month: u32, now_ms: i64) -> &mut Buffer {
