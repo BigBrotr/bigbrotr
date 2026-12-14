@@ -1,0 +1,307 @@
+//! `default` and `[collect.kinds]` (docs/spec/config.md#kinds, #encrypted): the rules as written, the level of every
+//! kind, and which rule decides it. The levels come from the one resolver of core, `KindPolicy`; this module adds the
+//! `encrypted` group, which ranks above a class and below a number or a range, and the explanation of `--kind`.
+
+use std::fmt::Write;
+
+use bigbrotr_core::policy::{KindClass, Selector};
+use bigbrotr_core::{Kind, KindPolicy, Level};
+
+/// The kinds whose content is ciphertext by their NIP (docs/spec/config.md#encrypted).
+pub(crate) const ENCRYPTED: [u16; 12] = [
+    4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
+];
+const EPHEMERAL: std::ops::RangeInclusive<u16> = 20000..=29999;
+
+/// The left side of a rule of `[collect.kinds]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Left {
+    Kind(u16),
+    /// Closed: both ends are in it.
+    Range(u16, u16),
+    Encrypted,
+    Class(KindClass),
+    /// `[collect] default`: every kind that no rule covers.
+    Default,
+}
+
+impl Left {
+    /// The key as the file writes it: `"7"`, `"30000-30099"`, `encrypted`, `replaceable`.
+    pub(crate) fn key(self) -> String {
+        match self {
+            Left::Kind(k) => format!("\"{k}\""),
+            Left::Range(a, b) => format!("\"{a}-{b}\""),
+            Left::Encrypted => "encrypted".into(),
+            Left::Class(c) => class_name(Some(c)).into(),
+            Left::Default => "default".into(),
+        }
+    }
+
+    /// The kinds a number or a range names; `None` for the group and a class.
+    pub(crate) fn span(self) -> Option<(u16, u16)> {
+        match self {
+            Left::Kind(k) => Some((k, k)),
+            Left::Range(a, b) => Some((a, b)),
+            Left::Encrypted | Left::Class(_) | Left::Default => None,
+        }
+    }
+}
+
+/// One rule and the line that writes it; `line` is `None` for a default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rule {
+    pub(crate) left: Left,
+    pub(crate) level: Level,
+    pub(crate) line: Option<u32>,
+}
+
+/// The rules of a valid file, and the level of every kind.
+#[derive(Clone, Debug)]
+pub(crate) struct Kinds {
+    /// `[collect] default`.
+    pub(crate) default: Rule,
+    /// `encrypted`, written or its default `"lean"`.
+    pub(crate) encrypted: Rule,
+    /// Numbers, ranges and classes, in the order of the file.
+    pub(crate) rules: Vec<Rule>,
+    policy: KindPolicy,
+}
+
+/// Which rule decides a kind, for `--kind` and the warnings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Decision {
+    pub(crate) level: Level,
+    /// `"7" = "meta"`, `ephemeral: skip unless named`, …
+    pub(crate) rule: String,
+    pub(crate) line: Option<u32>,
+    /// An ephemeral kind that a rule stores: live only, coverage unknown.
+    pub(crate) live_only: bool,
+}
+
+impl Kinds {
+    /// `rules` holds numbers, ranges and classes; `Err` when core's resolver refuses them, which the checks of the
+    /// file have already refused with a line.
+    pub(crate) fn new(default: Rule, encrypted: Rule, rules: Vec<Rule>) -> Result<Kinds, String> {
+        let mut selectors: Vec<(Selector, Level)> = rules
+            .iter()
+            .filter_map(|r| {
+                let selector = match r.left {
+                    Left::Kind(k) => Selector::Kind(Kind(k)),
+                    Left::Range(a, b) => Selector::Range(Kind(a), Kind(b)),
+                    Left::Class(c) => Selector::Class(c),
+                    Left::Encrypted | Left::Default => return None,
+                };
+                Some((selector, r.level))
+            })
+            .collect();
+        // The group ranks above a class and below a number or a range: each of its kinds that no number or range
+        // names is a number rule of the group's level.
+        for k in ENCRYPTED {
+            if !rules.iter().any(|r| covers(r.left, k)) {
+                selectors.push((Selector::Kind(Kind(k)), encrypted.level));
+            }
+        }
+        let policy = KindPolicy::new(&selectors, default.level).map_err(|e| format!("{e:?}"))?;
+        Ok(Kinds {
+            default,
+            encrypted,
+            rules,
+            policy,
+        })
+    }
+
+    pub(crate) fn level(&self, kind: u16) -> Level {
+        self.policy.level(Kind(kind))
+    }
+
+    /// The most specific rule that names `kind`: a number, then the narrowest range, then the group, then a class,
+    /// then the ephemeral rule, then `default`.
+    pub(crate) fn decide(&self, kind: u16) -> Decision {
+        let ephemeral = EPHEMERAL.contains(&kind);
+        let named = self
+            .rules
+            .iter()
+            .filter_map(|r| r.left.span().map(|(a, b)| (r, b - a)))
+            .filter(|(r, _)| covers(r.left, kind))
+            .min_by_key(|(_, width)| *width)
+            .map(|(r, _)| *r);
+        let class = Kind(kind).class();
+        let by_class = || {
+            self.rules
+                .iter()
+                .find(|r| matches!(r.left, Left::Class(c) if Some(c) == class))
+                .copied()
+        };
+        let rule = named
+            .or_else(|| ENCRYPTED.contains(&kind).then_some(self.encrypted))
+            .or_else(by_class);
+        match rule {
+            Some(r) => Decision {
+                level: r.level,
+                rule: if ephemeral && r.level != Level::Skip {
+                    format!("{} (live only)", text(&r))
+                } else {
+                    text(&r)
+                },
+                line: r.line,
+                live_only: ephemeral && r.level != Level::Skip,
+            },
+            None if ephemeral => Decision {
+                level: Level::Skip,
+                rule: "ephemeral: skip unless named".into(),
+                line: None,
+                live_only: false,
+            },
+            None => Decision {
+                level: self.default.level,
+                rule: text(&self.default),
+                line: self.default.line,
+                live_only: false,
+            },
+        }
+    }
+
+    /// The kinds stored at some level, ephemeral ones included.
+    pub(crate) fn kept(&self) -> impl Iterator<Item = u16> + '_ {
+        (0..=u16::MAX).filter(|&k| self.level(k) != Level::Skip)
+    }
+}
+
+/// `"7" = "meta"`, `default = "full"`.
+pub(crate) fn text(rule: &Rule) -> String {
+    format!("{} = \"{}\"", rule.left.key(), level_name(rule.level))
+}
+
+fn covers(left: Left, kind: u16) -> bool {
+    left.span().is_some_and(|(a, b)| (a..=b).contains(&kind))
+}
+
+pub(crate) fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Full => "full",
+        Level::Lean => "lean",
+        Level::Meta => "meta",
+        Level::Skip => "skip",
+    }
+}
+
+pub(crate) fn parse_level(text: &str) -> Option<Level> {
+    match text {
+        "full" => Some(Level::Full),
+        "lean" => Some(Level::Lean),
+        "meta" => Some(Level::Meta),
+        "skip" => Some(Level::Skip),
+        _ => None,
+    }
+}
+
+/// The order of docs/spec/config.md#levels: full > lean > meta > skip.
+pub(crate) fn rank(level: Level) -> u8 {
+    match level {
+        Level::Full => 3,
+        Level::Lean => 2,
+        Level::Meta => 1,
+        Level::Skip => 0,
+    }
+}
+
+pub(crate) fn class_name(class: Option<KindClass>) -> &'static str {
+    match class {
+        Some(KindClass::Regular) => "regular",
+        Some(KindClass::Replaceable) => "replaceable",
+        Some(KindClass::Ephemeral) => "ephemeral",
+        Some(KindClass::Addressable) => "addressable",
+        None => "(none)",
+    }
+}
+
+/// `4, 13, 445, 1059, 1234, 7374-7376, …`: runs of consecutive kinds as ranges.
+pub(crate) fn runs(kinds: impl IntoIterator<Item = u16>) -> String {
+    let mut out = String::new();
+    let mut run: Option<(u16, u16)> = None;
+    let flush = |out: &mut String, (a, b): (u16, u16)| {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        let _ = if a == b {
+            write!(out, "{a}")
+        } else {
+            write!(out, "{a}-{b}")
+        };
+    };
+    for k in kinds {
+        run = match run {
+            Some((a, b)) if b.checked_add(1) == Some(k) => Some((a, k)),
+            Some(r) => {
+                flush(&mut out, r);
+                Some((k, k))
+            }
+            None => Some((k, k)),
+        };
+    }
+    if let Some(r) = run {
+        flush(&mut out, r);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn rule(left: Left, level: Level) -> Rule {
+        Rule {
+            left,
+            level,
+            line: Some(1),
+        }
+    }
+
+    /// Property: the rule that `decide` names gives the level that core's resolver gives, for every kind, on rule
+    /// sets that use each left side; so the explanation never disagrees with what collect stores. Source of truth:
+    /// `KindPolicy`, the one resolver, and the precedence of docs/spec/config.md#kinds.
+    #[test]
+    fn decision_equals_policy() {
+        let sets = [
+            vec![],
+            vec![
+                rule(Left::Kind(7), Level::Meta),
+                rule(Left::Range(30000, 30099), Level::Lean),
+                rule(Left::Range(30020, 30030), Level::Full),
+                rule(Left::Class(KindClass::Addressable), Level::Meta),
+                rule(Left::Kind(24133), Level::Full),
+                rule(Left::Kind(4), Level::Full),
+            ],
+            vec![
+                rule(Left::Range(1000, 2000), Level::Skip),
+                rule(Left::Class(KindClass::Regular), Level::Lean),
+                rule(Left::Range(20000, 20010), Level::Meta),
+            ],
+        ];
+        for (i, rules) in sets.into_iter().enumerate() {
+            for (default, encrypted) in [(Level::Full, Level::Lean), (Level::Skip, Level::Meta)] {
+                let kinds = Kinds::new(
+                    rule(Left::Default, default),
+                    rule(Left::Encrypted, encrypted),
+                    rules.clone(),
+                )
+                .unwrap();
+                for k in 0..=u16::MAX {
+                    assert_eq!(kinds.decide(k).level, kinds.level(k), "set {i}, kind {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn runs_join_consecutive_kinds() {
+        assert_eq!(
+            runs(ENCRYPTED),
+            "4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234"
+        );
+        assert_eq!(runs([]), "");
+        assert_eq!(runs([65534, 65535]), "65534-65535");
+    }
+}
