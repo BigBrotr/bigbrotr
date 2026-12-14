@@ -1,0 +1,529 @@
+//! The base and lookup views of `bb` (docs/spec/data.md#views), read as the user `reader` with its real grants.
+
+use bigbrotr_store::testkit::TempDb;
+
+use crate::fixture::{
+    self, C_MAX, C1, E1, E2, E3, E4, E5, E6, E7, E8, F1, HOUR, INS, INS_NEW, INS_OLD, NOV, P1, P2,
+    S0,
+};
+
+/// Every row of each scan view, as TSV lines in a fixed order.
+async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
+    let mut out = Vec::new();
+    for view in [
+        "event",
+        "sighting",
+        "relay",
+        "session",
+        "sample",
+        "relay_check_latest",
+        "derived_state",
+    ] {
+        let rows = fixture::rows(
+            db,
+            &format!("SELECT formatRowNoNewline('TSV', *) AS r FROM bb.{view} ORDER BY r"),
+        )
+        .await;
+        out.push((view, rows));
+    }
+    out
+}
+
+// Property: every scan view is exact at any part count: after the same epoch fixture is written three times, each
+// view returns the rows of one write, while the record tables hold three copies; and every relay column applies the
+// relay map, so an alias address names its canonical relay, except bb.session and bb.relay.url, which name the
+// address. Source of truth: the fixture (8 ids, the sightings grouped by hand by event, canonical relay, method,
+// access and source, 11 addresses, 17 sessions, 1 sample, the latest check per relay and type, 1 derived row), and
+// the record tables read with GROUP BY the key, an exact form other than the FINAL of the views.
+#[tokio::test]
+async fn views_exact_after_replay() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let once = scan_views(&db).await;
+    fixture::again(&db).await;
+    fixture::again(&db).await;
+    assert_eq!(scan_views(&db).await, once, "three writes read as one");
+
+    let raw: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(
+        raw,
+        3 * 10,
+        "the record holds every copy: the parts did not merge"
+    );
+    let counts: Vec<(&str, usize)> = once.iter().map(|(v, r)| (*v, r.len())).collect();
+    assert_eq!(
+        counts,
+        [
+            ("event", 8),
+            ("sighting", 10),
+            ("relay", 11),
+            ("session", 17),
+            ("sample", 1),
+            ("relay_check_latest", 4),
+            ("derived_state", 1),
+        ]
+    );
+
+    // bb.event row for row against events grouped by its key, the version rule written out: the highest ver
+    let event = "SELECT formatRowNoNewline('TSV', *) AS r FROM bb.event ORDER BY r";
+    let grouped = "SELECT formatRowNoNewline('TSV', lower(hex(id)), lower(hex(pubkey)), kind, created_at, \
+                     argMax(tags, ver), if(argMax(level, ver) = 'full', argMax(content, ver), NULL), \
+                     if(argMax(level, ver) = 'meta', NULL, lower(hex(argMax(sig, ver)))), argMax(level, ver), \
+                     argMax(content_len, ver), argMax(ins, ver)) AS r \
+                   FROM bigbrotr.events GROUP BY kind, pubkey, created_at, id ORDER BY r";
+    assert_eq!(
+        fixture::rows(&db, event).await,
+        fixture::rows(&db, grouped).await
+    );
+    let levels: Vec<(String, String, bool, bool, u16)> = db
+        .clickhouse_as("reader")
+        .query(&fixture::views(
+            &db,
+            "SELECT id, toString(level), content IS NULL, sig IS NULL, ins FROM bb.event ORDER BY id",
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let want: Vec<(String, String, bool, bool, u16)> = [
+        (E1, "full", false, false, INS),
+        (E8, "full", false, false, INS), // two full rows: the first insert day
+        (E7, "full", false, false, INS),
+        (E2, "full", false, false, INS), // a lean and a full row: full
+        (E3, "meta", true, true, INS),   // meta: no content, no sig
+        (E4, "full", false, false, INS),
+        (E5, "full", false, false, INS_OLD),
+        (E6, "full", false, false, INS),
+    ]
+    .into_iter()
+    .map(|(id, l, c, s, i)| (id.to_owned(), l.to_owned(), c, s, i))
+    .collect();
+    let mut want = want;
+    want.sort();
+    assert_eq!(levels, want);
+
+    // bb.sighting: the sightings grouped by hand; address 3 is relay b
+    let sightings: Vec<(String, String, String, String, u16, i64, u16)> = db
+        .clickhouse_as("reader")
+        .query(&fixture::views(
+            &db,
+            "SELECT id, relay_url, method, access, src, toUnixTimestamp64Milli(first_seen), ins FROM bb.sighting \
+             ORDER BY id, relay_url, method, access, src",
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let (a, b) = ("wss://a.example", "wss://b.example");
+    let mut want: Vec<(String, String, String, String, u16, i64, u16)> = [
+        (E1, a, "import", "anon", 1, F1 + 9_000, INS),
+        (E1, a, "live", "anon", 0, F1, INS),
+        (E1, b, "req", "anon", 0, F1 + 2_000, INS),
+        (E1, b, "req", "auth", 0, F1 + 3_000, INS),
+        (E2, b, "neg", "anon", 0, F1 + 20_000, INS),
+        (E3, a, "req", "auth", 0, F1 + 30_000, INS),
+        (E5, a, "live", "anon", 0, 1_791_000_050_000, INS_OLD),
+        (E5, b, "live", "anon", 0, S0 + 10 * HOUR, INS_NEW),
+        (E6, a, "live", "anon", 0, F1, INS),
+        (E7, b, "req", "anon", 0, F1 + 7_000, INS),
+    ]
+    .into_iter()
+    .map(|(i, r, m, x, s, f, n)| {
+        (
+            i.to_owned(),
+            r.to_owned(),
+            m.to_owned(),
+            x.to_owned(),
+            s,
+            f,
+            n,
+        )
+    })
+    .collect();
+    want.sort();
+    assert_eq!(sightings, want);
+
+    // the relay map in every relay column; the address in bb.session and bb.relay.url
+    type Relay = (
+        u32,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+    let relays: Vec<Relay> = db
+        .clickhouse_as("reader")
+        .query(&fixture::views(
+            &db,
+            "SELECT relay_id, url, canonical_url, toString(state), state_reason, toString(health), \
+             toString(round_outcome), alias_of_url FROM bb.relay WHERE relay_id <= 3 ORDER BY relay_id",
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let s = |x: &str| x.to_owned();
+    assert_eq!(
+        relays,
+        [
+            (
+                1,
+                s(a),
+                s(a),
+                s("dormant"),
+                s("down-7d"),
+                s("down"),
+                s("refused"),
+                None
+            ),
+            (2, s(b), s(b), s(""), s(""), s(""), s(""), None),
+            (
+                3,
+                s("ws://b.example"),
+                s(b),
+                s("alias"),
+                s("alias-test"),
+                s("up"),
+                s(""),
+                Some(s(b))
+            ),
+        ]
+    );
+    let session: Vec<String> =
+        fixture::rows(&db, "SELECT relay_url FROM bb.session WHERE id = 12").await;
+    assert_eq!(session, ["ws://b.example"]);
+    let sample: Vec<String> = fixture::rows(
+        &db,
+        "SELECT concat(id, ' ', relay_url, ' ', toString(claim), ' ', toString(outcome)) FROM bb.sample",
+    )
+    .await;
+    assert_eq!(sample, [format!("{E1} {b} known served")]);
+    let checks: Vec<String> = fixture::rows(
+        &db,
+        "SELECT concat(relay_url, ' ', toString(type), ' ', toString(status), ' ', reason, ' ', \
+         ifNull(toString(ms), 'NULL'), ' ', toString(health)) AS r FROM bb.relay_check_latest ORDER BY r",
+    )
+    .await;
+    assert_eq!(
+        checks,
+        [
+            format!("{a} dns ok  5 up"),
+            format!("{a} open ok  40 up"),
+            format!("{b} dns fail dns NULL down"),
+            format!("{b} open fail timeout NULL down"), // the newer row of relay 2, not the alias row with 30 ms
+        ]
+    );
+    assert_eq!(
+        fixture::rows(&db, "SELECT concat(tbl, ' ', toString(done_ins), ' ', toString(state)) FROM bb.derived_state").await,
+        [format!("relay_latest {INS} ok")]
+    );
+}
+
+// Property: each lookup view returns the rows of its key and no other: the full id, the author and the tag decide
+// over a prefix that collides (E8 has the first 8 bytes of E1, E7 its first 4 and the same kind, created_at and
+// author prefix); the order is newest first; a hostile parameter reads nothing and runs no SQL of its own; the delay
+// of a created_at that no Int64 of milliseconds holds is NULL. Source of truth: the fixture and the column rules of
+// docs/spec/data.md#views (delay_ms for local live sightings only).
+#[tokio::test]
+async fn lookups_hit_their_key() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    fixture::again(&db).await;
+
+    let by_id = fixture::rows(
+        &db,
+        &format!(
+            "SELECT formatRowNoNewline('TSV', *) FROM bb.event_by_id(id = '{}')",
+            E1.to_uppercase()
+        ),
+    )
+    .await;
+    let scan = fixture::rows(
+        &db,
+        &format!("SELECT formatRowNoNewline('TSV', *) FROM bb.event WHERE id = '{E1}'"),
+    )
+    .await;
+    assert_eq!(by_id, scan);
+    assert_eq!(by_id.len(), 1);
+
+    let sightings = fixture::rows(
+        &db,
+        &format!(
+            "SELECT concat(relay_url, ' ', method, ' ', access, ' ', toString(src), ' ', \
+             toString(toUnixTimestamp64Milli(first_seen)), ' ', ifNull(toString(delay_ms), 'NULL')) AS r \
+             FROM bb.sightings_of(id = '{E1}') ORDER BY r"
+        ),
+    )
+    .await;
+    assert_eq!(
+        sightings,
+        [
+            format!("wss://a.example import anon 1 {} NULL", F1 + 9_000),
+            format!(
+                "wss://a.example live anon 0 {F1} {}",
+                F1 - i64::try_from(C1).unwrap() * 1_000
+            ),
+            format!("wss://b.example req anon 0 {} NULL", F1 + 2_000),
+            format!("wss://b.example req auth 0 {} NULL", F1 + 3_000),
+        ]
+    );
+    assert_eq!(
+        fixture::rows(
+            &db,
+            &format!("SELECT concat(method, ' ', ifNull(toString(delay_ms), 'NULL')) FROM bb.sightings_of(id = '{E6}')")
+        )
+        .await,
+        ["live NULL"],
+        "created_at {C_MAX}"
+    );
+
+    let ids = |sql: String| {
+        let db = &db;
+        async move { fixture::rows(db, &sql).await }
+    };
+    assert_eq!(
+        ids(format!(
+            "SELECT id FROM bb.events_of(author = '{P1}', kinds = [])"
+        ))
+        .await,
+        [E6, E2, E8, E1, E7]
+    );
+    assert_eq!(
+        ids(format!(
+            "SELECT id FROM bb.events_of(author = '{P2}', kinds = [0, 4])"
+        ))
+        .await,
+        [E3, E4]
+    );
+    assert_eq!(
+        ids(format!(
+            "SELECT id FROM bb.events_of(author = '{P1}', kinds = [0])"
+        ))
+        .await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        ids("SELECT id FROM bb.feed(kind = 1)".to_owned()).await,
+        [E6, E2, E8, E1, E7, E5]
+    );
+    assert_eq!(
+        ids("SELECT id FROM bb.tagged(name = 't', value = 'nostr') ORDER BY id".to_owned()).await,
+        [E1, E2]
+    );
+    assert_eq!(
+        ids("SELECT id FROM bb.tagged(name = 't', value = 'bitcoin')".to_owned()).await,
+        [E7]
+    );
+    assert_eq!(
+        ids(format!(
+            "SELECT concat(id, ' ', pubkey) FROM bb.tagged(name = 'p', value = '{P2}')"
+        ))
+        .await,
+        [format!("{E1} {P1}")]
+    );
+
+    // hostile parameters: not hex, a quote, an author of another length
+    for sql in [
+        "SELECT id FROM bb.event_by_id(id = 'zz'' OR 1 = 1 --')".to_owned(),
+        "SELECT id FROM bb.sightings_of(id = '')".to_owned(),
+        format!(
+            "SELECT id FROM bb.events_of(author = '{}', kinds = [])",
+            &P1[..16]
+        ),
+        "SELECT id FROM bb.tagged(name = 'tt', value = 'nostr')".to_owned(),
+    ] {
+        assert_eq!(ids(sql.clone()).await, Vec::<String>::new(), "{sql}");
+    }
+}
+
+// Property: bb.coverage is the union of the written windows of the closed sessions of one method and access on every
+// address of the canonical relay, less their saturated seconds and the months that a prune_log row removed; an open
+// session and another access add nothing; two windows that touch join. Source of truth: the sessions of the fixture
+// and the rules of docs/spec/data.md#sessions and #presence, worked out by hand.
+#[tokio::test]
+async fn coverage_unions_closed_windows() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    fixture::again(&db).await;
+    let coverage = |relay: &'static str, method: &'static str, access: &'static str| {
+        let db = &db;
+        async move {
+            db.clickhouse_as("reader")
+                .query(&fixture::views(
+                    db,
+                    &format!(
+                        "SELECT t_from, t_to, sessions FROM bb.coverage(relay_url = '{relay}', method = '{method}', \
+                         access = '{access}')"
+                    ),
+                ))
+                .fetch_all::<(u64, u64, u64)>()
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        coverage("wss://c.example", "req", "anon").await,
+        [
+            (NOV, NOV + 100, 1), // [NOV - 100, NOV) was in the removed month 2026-10
+            (C1 - 1_000, C1 + 1_000, 2),
+            (C1 + 5_000, C1 + 5_500, 1), // the saturated second C1 + 5500 is a hole
+            (C1 + 5_501, C1 + 6_000, 1),
+        ]
+    );
+    assert_eq!(
+        coverage("wss://c.example", "neg", "anon").await,
+        [(C1 + 1_000, C1 + 2_000, 1)]
+    );
+    assert_eq!(
+        coverage("wss://c.example", "req", "auth").await,
+        [(C1 + 9_000, C1 + 9_500, 1)]
+    );
+    // the walk of address 3 counts for relay b, by either URL
+    for url in ["wss://b.example", "ws://b.example"] {
+        assert_eq!(
+            coverage(url, "req", "anon").await,
+            [(C1 - 5_000, C1 + 5_000, 1)]
+        );
+    }
+    // live covers no created_at; a refused or inconsistent session covers nothing
+    assert_eq!(
+        coverage("wss://a.example", "live", "anon").await,
+        Vec::<(u64, u64, u64)>::new()
+    );
+    assert_eq!(
+        coverage("wss://d.example", "req", "anon").await,
+        Vec::<(u64, u64, u64)>::new()
+    );
+    assert_eq!(
+        coverage("wss://g.example", "neg", "anon").await,
+        Vec::<(u64, u64, u64)>::new()
+    );
+    assert_eq!(
+        coverage("wss://nowhere.example", "req", "anon").await,
+        Vec::<(u64, u64, u64)>::new()
+    );
+}
+
+/// The arguments that let a reader name the columns of each parametric view.
+const ARGS: [(&str, &str); 8] = [
+    ("event_by_id", "(id = '00')"),
+    ("sightings_of", "(id = '00')"),
+    ("events_of", "(author = '00', kinds = [])"),
+    ("feed", "(kind = 1)"),
+    ("tagged", "(name = 't', value = 'x')"),
+    (
+        "coverage",
+        "(relay_url = 'x', method = 'req', access = 'anon')",
+    ),
+    (
+        "presence",
+        "(relay_url = '', id = '00', at = '2026-12-01 00:00:00.000')",
+    ),
+    ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
+];
+
+/// The column list of a `CREATE VIEW` text: name, type and comment of each column, in order.
+fn declared(create: &str) -> Vec<(String, String, String)> {
+    let open = create.find(" (").unwrap() + 2;
+    let (mut depth, mut quoted, mut start) = (1, false, open);
+    let mut pieces = Vec::new();
+    let b = create.as_bytes();
+    let mut i = open;
+    while depth > 0 {
+        match b[i] {
+            b'\\' if quoted => i += 1,
+            b'\'' => quoted = !quoted,
+            b'(' if !quoted => depth += 1,
+            b')' if !quoted => depth -= 1,
+            b',' if !quoted && depth == 1 => {
+                pieces.push(&create[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    pieces.push(&create[start..i - 1]);
+    pieces
+        .into_iter()
+        .map(|p| {
+            let p = p.trim();
+            let (name, rest) = p.trim_start_matches('`').split_once('`').unwrap();
+            let (ty, comment) = rest
+                .trim()
+                .split_once(" COMMENT '")
+                .unwrap_or((rest.trim(), ""));
+            (
+                name.to_owned(),
+                ty.to_owned(),
+                comment.trim_end_matches('\'').to_owned(),
+            )
+        })
+        .collect()
+}
+
+// Property: the views of v0.3 are exactly the base and lookup views of the issue, each with a comment and a comment on
+// every column, and each column a reader gets has the name and type that the view declares. Source of truth: the
+// list of views of docs/spec/data.md#views for v0.3, and the result columns that the engine gives the reader
+// (DESCRIBE of a SELECT * through the view), against the column list of its CREATE text.
+#[tokio::test]
+async fn views_declare_their_columns() {
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await; // bb.presence reads the dictionary canon
+    let views: Vec<(String, String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT substring(name, 4), create_table_query, comment FROM system.tables \
+             WHERE database = currentDatabase() AND engine = 'View' AND startsWith(name, 'bb_') ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let names: Vec<&str> = views.iter().map(|v| v.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "coverage",
+            "derived_state",
+            "event",
+            "event_by_id",
+            "events_of",
+            "feed",
+            "presence",
+            "presence_of",
+            "relay",
+            "relay_check_latest",
+            "sample",
+            "session",
+            "sighting",
+            "sightings_of",
+            "tagged",
+        ]
+    );
+    for (name, create, comment) in &views {
+        assert!(!comment.is_empty(), "{name}: no comment");
+        let columns = declared(create);
+        for (column, _, c) in &columns {
+            assert!(!c.is_empty(), "{name}.{column}: no comment");
+        }
+        let args = ARGS.iter().find(|(v, _)| v == name).map_or("", |a| a.1);
+        type Describe = (String, String, String, String, String, String, String);
+        let got: Vec<Describe> = db
+            .clickhouse_as("reader")
+            .query(&fixture::views(
+                &db,
+                &format!("DESCRIBE (SELECT * FROM bb.{name}{args})"),
+            ))
+            .fetch_all()
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let got: Vec<(String, String)> = got.into_iter().map(|d| (d.0, d.1)).collect();
+        let want: Vec<(String, String)> = columns.into_iter().map(|(n, t, _)| (n, t)).collect();
+        assert_eq!(got, want, "{name}");
+    }
+}
