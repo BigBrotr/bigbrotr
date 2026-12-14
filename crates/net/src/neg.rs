@@ -167,10 +167,20 @@ pub fn kind(raw: &[u8]) -> Option<String> {
     r.string().ok()
 }
 
-/// `["COUNT", sub, {"count": n, …}]` (NIP-45), in strict JSON: the subscription and `n`. Members other than
-/// `count` (`approximate`, `hll`) are read past; an approximate count serves the cut of a window as well, and a
-/// window that is still too large gets `NEG-ERR blocked`. At most `MESSAGE_MAX` bytes, checked before any byte is read.
-pub fn count(raw: &[u8]) -> Result<(String, u64), NegError> {
+/// A `COUNT` answer of the relay (NIP-45).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Count {
+    pub sub: String,
+    pub count: u64,
+    /// The relay marked the count `approximate`: any value of the member but `false`, so that a relay that writes it
+    /// in another form is not taken at its word. An approximate count serves the cut of a window, never as proof of
+    /// its size.
+    pub approximate: bool,
+}
+
+/// `["COUNT", sub, {"count": n, …}]` (NIP-45), in strict JSON. Members other than `count` and `approximate` (`hll`)
+/// are read past. At most `MESSAGE_MAX` bytes, checked before any byte is read.
+pub fn count(raw: &[u8]) -> Result<Count, NegError> {
     if raw.len() > MESSAGE_MAX {
         return Err(NegError::TooLarge);
     }
@@ -184,6 +194,7 @@ pub fn count(raw: &[u8]) -> Result<(String, u64), NegError> {
     r.token(b',')?;
     r.token(b'{')?;
     let mut count = None;
+    let mut approximate = false;
     if !r.next_is(b'}') {
         loop {
             let key = r.string()?;
@@ -192,6 +203,8 @@ pub fn count(raw: &[u8]) -> Result<(String, u64), NegError> {
                 count = Some(r.uint()?);
             } else if key == "count" {
                 return Err(NegError::Malformed);
+            } else if key == "approximate" {
+                approximate |= r.value()? != b"false";
             } else {
                 r.value()?;
             }
@@ -204,7 +217,11 @@ pub fn count(raw: &[u8]) -> Result<(String, u64), NegError> {
     r.token(b'}')?;
     r.token(b']')?;
     match count {
-        Some(n) if r.next_is_end() => Ok((sub, n)),
+        Some(count) if r.next_is_end() => Ok(Count {
+            sub,
+            count,
+            approximate,
+        }),
         _ => Err(NegError::Malformed),
     }
 }
