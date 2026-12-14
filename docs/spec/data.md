@@ -306,7 +306,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 |---|---|---|
 | `open` | In progress (the row written at open) | not yet |
 | `ok` | `req`: the last page was empty. `neg`: `missing = 0`. `live`: closed cleanly | all of it |
-| `interrupted` | Socket dropped, crash, generic `CLOSED`, announced ids never served | up to the point reached |
+| `interrupted` | Socket dropped, crash, generic `CLOSED`, announced ids never served; a live recovery, also at its `EOSE` ([collect.md#live](collect.md#live)) | up to the point reached; a live recovery: no |
 | `saturated` | More events in one second than the page limit, even split by kind | all except that second |
 | `refused_auth` | `CLOSED` with `auth-required` or `restricted` | no |
 | `refused_size` | NIP-77 refused for too many results even at the smallest window | no |
