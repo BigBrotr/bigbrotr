@@ -216,7 +216,7 @@ The census judges the rows of each round by `at`, together with its own checks: 
 | refused | HTTP 429 or 403 on the upgrade, or HTTP 503 with a `Retry-After` header; `CLOSED` with `rate-limited:`; a `NOTICE` that contains `rate`, `limit` or `slow` and no other answer to the request ([census.md#refused](census.md#refused)) | the host pause: the first pause is the larger of 60 s and the relay's own value (`Retry-After`, or the `rate-limited` milliseconds parameter of NIP-01), and a relay's own value is obeyed up to 24 h; each further refusal in a row doubles the pause, up to 6 h | never changes |
 | violation | the 1% rule ([#verification](#verification)); a sampled announced id not served ([#spot-checks](#spot-checks)) | 15 min, doubling up to 24 h | never changes; only the user blocks |
 
-The spread keeps 1,000 relays that fail together (one provider, one network) from returning at the same instant. A successful request (an `EOSE`, an `OK`, a complete NIP-77 round) resets the failure ladder and the refusal wait of that relay or host.
+The spread keeps 1,000 relays that fail together (one provider, one network) from returning at the same instant. A successful request (an `EOSE`, an `OK`, a complete NIP-77 round, a live session that started at its first event: no `EOSE` within 30 s, [#live](#live)) resets the failure ladder and the refusal wait of that relay or host.
 
 **The failure ladder.**
 
