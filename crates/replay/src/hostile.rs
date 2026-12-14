@@ -48,6 +48,9 @@ pub enum Hostile {
     Malformed,
     /// Never answers a ping.
     NoPong,
+    /// Answers a `REQ` with the stored events that match, and never with `EOSE`: the subscription gets the live
+    /// events from the `REQ` on.
+    NoEose,
     Refuse(Refusal),
     /// Keeps at most `buffer` live events per connection that the socket has not taken, and skips the rest
     /// (`Counters::skipped`), like strfry for a client that does not read.

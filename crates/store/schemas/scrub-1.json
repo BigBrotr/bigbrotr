@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ScrubDoc",
+  "description": "`bigbrotr.scrub/1` (docs/spec/api.md#documents).",
+  "type": "object",
+  "properties": {
+    "bad": {
+      "description": "The bad rows: `bad_id` + `bad_sig`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "bad_id": {
+      "description": "Rows whose id is not the SHA-256 of their NIP-01 serialization.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "bad_ids": {
+      "description": "The first 100 bad ids, lower-case hex, in the order read.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "bad_sig": {
+      "description": "Rows whose id is right and whose signature fails the Schnorr check.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "checked": {
+      "description": "The rows checked.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "format": {
+      "$ref": "#/$defs/ScrubFormat"
+    },
+    "ok": {
+      "description": "No bad row.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "format",
+    "ok",
+    "checked",
+    "bad",
+    "bad_id",
+    "bad_sig",
+    "bad_ids"
+  ],
+  "$defs": {
+    "ScrubFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.scrub/1"
+      ]
+    }
+  }
+}
