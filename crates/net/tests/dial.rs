@@ -5,6 +5,8 @@
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod common;
+
 // The tests sit in `mod dial` so that their names are `dial::<name>`, the names of the issue and of the filter
 // `cargo test -p bigbrotr-net dial::`.
 mod dial {
@@ -23,6 +25,8 @@ mod dial {
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+
+    use super::common;
 
     /// The WebSocket message limit at the start value of `max_event_size`.
     const MESSAGE_MAX: usize = 513 * 1024;
@@ -1147,6 +1151,373 @@ mod dial {
                 "{errno}"
             );
         }
+    }
+
+    // The TLS handshake of a `wss` dial, on the TLS front of the tests (tests/common/tls.rs): a loopback TLS server
+    // with the leaf of `relay.test`, issued by the test CA, in front of a replay relay.
+
+    /// The events of the replay relay behind the front.
+    const FRONT_EVENTS: usize = 5;
+
+    /// A `wss` dial of `relay.test` with `guard`, through a front of its own; returns the dial, the front and its
+    /// replay relay, which must outlive the socket, and the corpus of that relay.
+    async fn dial_the_front(
+        guard: &Guard,
+    ) -> (
+        Result<bigbrotr_net::dial::Dialed, Box<bigbrotr_net::dial::Failed>>,
+        common::tls::Front,
+        bigbrotr_replay::Handle,
+        Vec<bigbrotr_core::Event>,
+    ) {
+        let corpus = bigbrotr_replay::fixtures::synthetic(FRONT_EVENTS);
+        let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
+            corpus: corpus.clone(),
+            relays: 1,
+            rate: bigbrotr_replay::Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let front = common::tls::Front::spawn(common::tls::LEAF, net.addr(0))
+            .await
+            .unwrap();
+        let table = Table::new(&[("relay.test", &["127.0.0.1"])]);
+        let relay = url(&format!("wss://relay.test:{}", front.addr.port()));
+        let got = dial(&relay, guard, &table, &budget(), Kind::Live, MESSAGE_MAX).await;
+        (got, front, net, corpus)
+    }
+
+    /// Property: a `wss` dial whose guard trusts the test CA upgrades through the front, and a `REQ` gets every event
+    /// of the relay, then `EOSE`. Source of truth: the frame encoding of replay, `["EVENT",<sub>,<event JSON>]` with
+    /// the JSON of `Event::to_json`, never tungstenite.
+    #[tokio::test]
+    async fn wss_through_the_tls_front() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::MaybeTlsStream;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let guard = Guard::default().with_roots(common::tls::roots());
+        let (got, front, _net, corpus) = dial_the_front(&guard).await;
+        let mut socket = got.unwrap().socket;
+        assert_eq!(socket.peer, front.addr);
+        assert!(
+            matches!(socket.ws.get_ref(), MaybeTlsStream::Rustls(_)),
+            "not a TLS socket"
+        );
+        socket
+            .ws
+            .send(Message::text(r#"["REQ","s",{}]"#))
+            .await
+            .unwrap();
+        let mut events = Vec::new();
+        loop {
+            let message = socket.ws.next().await.unwrap().unwrap();
+            let text = message.into_text().unwrap().to_string();
+            if text == r#"["EOSE","s"]"# {
+                break;
+            }
+            events.push(text);
+        }
+        let mut want: Vec<String> = corpus
+            .iter()
+            .map(|e| {
+                format!(
+                    r#"["EVENT","s",{}]"#,
+                    String::from_utf8(e.to_json()).unwrap()
+                )
+            })
+            .collect();
+        events.sort();
+        want.sort();
+        assert_eq!(want.len(), FRONT_EVENTS);
+        assert_eq!(events, want);
+        socket.ws.close(None).await.unwrap();
+    }
+
+    /// Property: a `wss` dial times TLS apart from TCP and the upgrade, and `ms` is the sum of the phases it reached;
+    /// a handshake that fails has `tls_ms` and no `upgrade_ms` (docs/spec/census.md#check-result).
+    #[tokio::test]
+    async fn tls_phase() {
+        let trusted = Guard::default().with_roots(common::tls::roots());
+        let (got, _front, _net, _) = dial_the_front(&trusted).await;
+        let phases = got.unwrap().phases;
+        let (tcp, tls, upgrade) = (
+            phases.tcp_ms.unwrap(),
+            phases.tls_ms.unwrap(),
+            phases.upgrade_ms.unwrap(),
+        );
+        assert_eq!(phases.ms, Some(tcp + tls + upgrade), "{phases:?}");
+
+        let (got, _front, _net, _) = dial_the_front(&Guard::default()).await;
+        let phases = got.unwrap_err().phases;
+        let (tcp, tls) = (phases.tcp_ms.unwrap(), phases.tls_ms.unwrap());
+        assert_eq!(phases.upgrade_ms, None, "{phases:?}");
+        assert_eq!(phases.ms, Some(tcp + tls), "{phases:?}");
+    }
+
+    /// Property: the roots of `Guard::default()` do not hold the test CA, also in a `test-dial` build, so the dial of
+    /// the front fails its handshake. Second source: no anchor of `webpki-roots` has the subject of the test CA.
+    #[tokio::test]
+    async fn default_roots_refuse_the_test_ca() {
+        let (got, _front, _net, _) = dial_the_front(&Guard::default()).await;
+        let failed = got.unwrap_err();
+        assert_eq!(failed.reason, DialError::Tls("unknown issuer"));
+        assert_eq!(failed.to_string(), "tls: unknown issuer");
+
+        let test_ca = common::tls::roots();
+        let subject = test_ca.roots[0].subject.as_ref();
+        assert!(
+            subject.windows(16).any(|w| w == b"BigBrotr test CA"),
+            "the subject of the test CA"
+        );
+        assert!(
+            webpki_roots::TLS_SERVER_ROOTS
+                .iter()
+                .all(|anchor| anchor.subject.as_ref() != subject),
+            "a webpki root has the subject of the test CA"
+        );
+    }
+
+    /// Property: a certificate that does not verify for the host fails the dial in the TLS phase with its cause, and
+    /// no upgrade starts. The check uses the host name of the URL, never the address dialled. Source of truth: the
+    /// certificates of tests/data/tls/README.md: `LEAF` names only `relay.test`, `EXPIRED` ended in 2000, and
+    /// `SELF_SIGNED` has no issuer but itself. An IP literal: the unit test `tls_name_of_an_ip_literal` (URL rule R10
+    /// refuses a loopback literal before any dial).
+    #[tokio::test]
+    async fn refused_certificates() {
+        use common::tls::{EXPIRED, LEAF, SELF_SIGNED};
+
+        let net = replay(vec![bigbrotr_replay::Hostile::AuthorOnly]).await;
+        let guard = Guard::default().with_roots(common::tls::roots());
+        let table = Table::new(&[
+            ("relay.test", &["127.0.0.1"]),
+            ("other.test", &["127.0.0.1"]),
+        ]);
+        for (cert, host, want) in [
+            (LEAF, "other.test", "certificate not valid for the name"),
+            (EXPIRED, "relay.test", "certificate expired"),
+            (SELF_SIGNED, "relay.test", "unknown issuer"),
+        ] {
+            let front = common::tls::Front::spawn(cert, net.addr(0)).await.unwrap();
+            let relay = url(&format!("wss://{host}:{}", front.addr.port()));
+            let failed = dial(&relay, &guard, &table, &budget(), Kind::Live, MESSAGE_MAX)
+                .await
+                .unwrap_err();
+            assert_eq!(failed.reason, DialError::Tls(want), "{want}");
+            let phases = failed.phases;
+            assert!(phases.tls_ms.is_some(), "{want}: {phases:?}");
+            assert_eq!(phases.upgrade_ms, None, "{want}");
+            assert_eq!(
+                failed.families.settled().await,
+                Outcomes {
+                    v4: Some(Tcp::Ok),
+                    v6: None,
+                },
+                "{want}"
+            );
+        }
+        // The control: the same guard and front accept `LEAF` for its own name.
+        let front = common::tls::Front::spawn(LEAF, net.addr(0)).await.unwrap();
+        let relay = url(&format!("wss://relay.test:{}", front.addr.port()));
+        let dialed = dial(&relay, &guard, &table, &budget(), Kind::Live, MESSAGE_MAX).await;
+        assert!(dialed.is_ok(), "{dialed:?}");
+    }
+
+    /// A TLS server that is not one: it accepts one connection, reads the first record of the client (its
+    /// ClientHello), tells `hello`, writes `answer`, then closes (`hold` false) or reads until the client closes.
+    /// Returns the bytes read after the ClientHello.
+    async fn tls_answer(
+        listener: &TcpListener,
+        answer: &[u8],
+        hold: bool,
+        hello: tokio::sync::oneshot::Sender<()>,
+    ) -> Vec<u8> {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut record = vec![0u8; 5];
+        socket.read_exact(&mut record).await.unwrap();
+        assert_eq!(record[0], 0x16, "not a TLS handshake record");
+        let len = usize::from(u16::from_be_bytes([record[3], record[4]]));
+        record.resize(5 + len, 0);
+        socket.read_exact(&mut record[5..]).await.unwrap();
+        let _ = hello.send(());
+        socket.write_all(answer).await.unwrap();
+        let mut rest = Vec::new();
+        if hold {
+            // The client ends the connection: a reset is an end too.
+            let _ = socket.read_to_end(&mut rest).await;
+        }
+        rest
+    }
+
+    /// Property: a relay that answers the ClientHello with bytes that are no valid TLS fails the dial in the TLS
+    /// phase, and the dial closes its socket. Source of truth: the record layer of RFC 8446, section 5.1: a record is
+    /// a 5-byte header (type, version, length) and at most 2^14 + 256 bytes of body; 0x48 (`H`) is no content type.
+    #[tokio::test]
+    async fn hostile_tls_answers() {
+        let mut oversized = vec![0x16, 0x03, 0x03, 0xff, 0xff];
+        oversized.extend_from_slice(&[0; 64]);
+        let mut cut = vec![0x16, 0x03, 0x03, 0x00, 0x40];
+        cut.extend_from_slice(&[0x02; 10]);
+        let cases: [(&str, Vec<u8>, bool, DialError); 3] = [
+            (
+                "oversized record",
+                oversized,
+                true,
+                DialError::Tls("handshake"),
+            ),
+            (
+                "not TLS",
+                b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n".to_vec(),
+                true,
+                DialError::Tls("handshake"),
+            ),
+            ("cut in a record", cut, false, DialError::Closed),
+        ];
+        let table = Table::new(&[("relay.test", &["127.0.0.1"])]);
+        let guard = Guard::default().with_roots(common::tls::roots());
+        for (name, answer, hold, want) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let relay = url(&format!(
+                "wss://relay.test:{}",
+                listener.local_addr().unwrap().port()
+            ));
+            let budget = budget();
+            let (hello, _) = tokio::sync::oneshot::channel();
+            let (got, _) = tokio::join!(
+                dial(&relay, &guard, &table, &budget, Kind::Live, MESSAGE_MAX),
+                tls_answer(&listener, &answer, hold, hello),
+            );
+            let failed = got.unwrap_err();
+            assert_eq!(failed.reason, want, "{name}");
+            let phases = failed.phases;
+            assert!(phases.tls_ms.is_some(), "{name}: {phases:?}");
+            assert_eq!(phases.upgrade_ms, None, "{name}");
+            assert_eq!(
+                phases.ms,
+                Some(phases.tcp_ms.unwrap() + phases.tls_ms.unwrap()),
+                "{name}"
+            );
+        }
+    }
+
+    /// Property: a handshake that stalls ends at the open timeout as `timeout` in the TLS phase: DNS and the open
+    /// together take `OPEN_TIMEOUT`. Source of truth: the open timeout of docs/spec/census.md#checks (clearnet 10 s),
+    /// on the paused clock, which moves only to the next timer.
+    #[tokio::test(start_paused = true)]
+    async fn stalled_handshake_times_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = url(&format!(
+            "wss://relay.test:{}",
+            listener.local_addr().unwrap().port()
+        ));
+        let table = Table::new(&[("relay.test", &["127.0.0.1"])]);
+        let guard = Guard::default().with_roots(common::tls::roots());
+        let budget = budget();
+        let (hello, _) = tokio::sync::oneshot::channel();
+        let (got, _) = tokio::join!(
+            dial(&relay, &guard, &table, &budget, Kind::Live, MESSAGE_MAX),
+            tls_answer(&listener, b"", true, hello),
+        );
+        let failed = got.unwrap_err();
+        assert_eq!(failed.reason, DialError::Timeout);
+        let phases = failed.phases;
+        assert_eq!(phases.upgrade_ms, None, "{phases:?}");
+        assert_eq!(
+            phases.ms,
+            Some(phases.tcp_ms.unwrap() + phases.tls_ms.unwrap()),
+            "{phases:?}"
+        );
+        assert_eq!(
+            phases.dns_ms.unwrap() + phases.ms.unwrap(),
+            10_000,
+            "{phases:?}"
+        );
+        assert_eq!(bigbrotr_net::dial::OPEN_TIMEOUT, Duration::from_secs(10));
+    }
+
+    /// Property: a dial dropped in the middle of its handshake closes its socket and gives back its socket place.
+    /// Sources of truth: the relay side of the socket, which reads the end of the connection, and the cap of
+    /// `Kind::Other` places on an address, `OTHER_SOCKETS`, which all return.
+    #[tokio::test]
+    async fn cancel_during_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let relay = url(&format!("wss://relay.test:{}", at.port()));
+        let table = Table::new(&[("relay.test", &["127.0.0.1"])]);
+        let guard = Guard::default().with_roots(common::tls::roots());
+        let budget = budget();
+        let (hello, heard) = tokio::sync::oneshot::channel();
+        let relay_side = async {
+            let rest = tls_answer(&listener, b"", true, hello).await;
+            assert_eq!(
+                rest,
+                Vec::<u8>::new(),
+                "the dial sent more than its ClientHello"
+            );
+        };
+        let dialing = async {
+            tokio::select! {
+                got = dial(&relay, &guard, &table, &budget, Kind::Other, MESSAGE_MAX) => {
+                    panic!("the handshake ended: {got:?}")
+                }
+                _ = heard => {}
+            }
+        };
+        // The relay side returns only when the dropped dial has closed the socket.
+        tokio::join!(dialing, relay_side);
+        let places: Vec<_> = (0..bigbrotr_net::addr::OTHER_SOCKETS)
+            .map(|_| budget.socket(at.ip(), Kind::Other))
+            .collect();
+        assert!(
+            places.iter().all(Option::is_some),
+            "a place was not returned"
+        );
+        assert!(budget.socket(at.ip(), Kind::Other).is_none(), "the cap");
+    }
+
+    /// Property: only test code gives a guard other roots, so a release build trusts the `webpki-roots` roots alone
+    /// (docs/spec/census.md#dial-guard). Sources: the files of every crate, and the `cfg` of `Guard::with_roots`,
+    /// which leaves the method out of every build without `test` or `test-dial`.
+    #[test]
+    fn only_tests_give_roots() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for krate in std::fs::read_dir(root.join("crates")).unwrap() {
+            let src = krate.unwrap().path().join("src");
+            if src.is_dir() {
+                rust_files(&src, &mut files);
+            }
+        }
+        let mut callers = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            if text.contains("with_roots") {
+                callers.push(
+                    file.strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        assert_eq!(callers, vec![ALLOWED.to_owned()]);
+        let dial_rs = std::fs::read_to_string(root.join(ALLOWED)).unwrap();
+        let lines: Vec<&str> = dial_rs.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("fn with_roots"))
+            .unwrap();
+        assert_eq!(
+            lines[at - 1].trim(),
+            r#"#[cfg(any(test, feature = "test-dial"))]"#
+        );
+        assert_eq!(
+            dial_rs.matches("with_roots").count(),
+            1,
+            "dial.rs calls with_roots"
+        );
     }
 
     /// A socket bound and not listening on one port of 127.0.0.1 and of ::1: a connect to either is refused.

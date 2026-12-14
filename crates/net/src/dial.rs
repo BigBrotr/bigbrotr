@@ -15,15 +15,18 @@ use std::time::Duration;
 use bigbrotr_core::url::{self, Block, Network, RelayUrl};
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::LookupIpStrategy;
+use rustls::pki_types::ServerName;
 use rustls::{CertificateError, ClientConfig, RootCertStore};
 use socket2::{Domain, Protocol, Type};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderMap;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, tungstenite};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
 use crate::addr::{Kind, SocketSlot, Table};
 
@@ -37,14 +40,16 @@ pub const RECEIVE_BUFFER: usize = 128 * 1024;
 /// nothing gets one pong held and the rest dropped, and a send over it fails, which ends the socket.
 const SEND_BUFFER: usize = 1 << 20;
 
-/// What an installation may dial. `Guard::default()` is the guard of the binary; `Guard::strict()` is the address
-/// table alone in every build.
+/// What an installation may dial, and whom a `wss` dial trusts. `Guard::default()` is the guard of the binary;
+/// `Guard::strict()` is the address table alone in every build. Both trust the `webpki-roots` roots in every build.
 #[derive(Clone, Debug)]
 pub struct Guard {
     /// Loopback and the Compose test network may be dialled: only `Guard::default()` of a `test-dial` build.
     test_network: bool,
     /// Step 8: the resolved addresses of the engine endpoints, refused on every port and in every build.
     engines: Vec<IpAddr>,
+    /// The TLS client of a `wss` dial (step 7). An error of the TLS library fails each `wss` dial with `tls`.
+    tls: Result<Arc<ClientConfig>, DialError>,
 }
 
 impl Default for Guard {
@@ -53,7 +58,7 @@ impl Default for Guard {
     fn default() -> Self {
         Self {
             test_network: cfg!(feature = "test-dial"),
-            engines: Vec::new(),
+            ..Self::strict()
         }
     }
 }
@@ -61,10 +66,24 @@ impl Default for Guard {
 impl Guard {
     /// The address table with no allow list, also in a `test-dial` build: the guard of the vector tests.
     pub fn strict() -> Self {
+        static WEBPKI: LazyLock<Result<Arc<ClientConfig>, DialError>> = LazyLock::new(|| {
+            tls_config(RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            })
+        });
         Self {
             test_network: false,
             engines: Vec::new(),
+            tls: WEBPKI.clone(),
         }
+    }
+
+    /// Trusts `roots` instead of the `webpki-roots` roots: the guard of a test that dials the TLS front of the
+    /// tests. Not in a release build, so no role can give its guard other roots (docs/spec/census.md#dial-guard).
+    #[cfg(any(test, feature = "test-dial"))]
+    pub fn with_roots(mut self, roots: RootCertStore) -> Self {
+        self.tls = tls_config(roots);
+        self
     }
 
     /// Also refuses the resolved addresses of the ClickHouse and PostgreSQL endpoints (step 8), so a relay URL never
@@ -378,7 +397,8 @@ impl Families {
 
 /// The time of each phase of the open, in whole milliseconds; a phase not reached or not used is `None`, never 0
 /// (docs/spec/census.md#check-result). `ms` runs from the start of the TCP attempt that won to the end of the
-/// upgrade, and equals `tcp_ms + tls_ms + upgrade_ms`: each phase is the difference of two times rounded once.
+/// last phase reached, and equals `tcp_ms + tls_ms + upgrade_ms`: each phase is the difference of two times rounded
+/// once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Phases {
     pub dns_ms: Option<u32>,
@@ -389,18 +409,26 @@ pub struct Phases {
 }
 
 impl Phases {
-    /// After TCP: from the start of the attempt that won, through `connected`, to `end` of TLS and the upgrade.
-    // `tls_ms` waits for #1125: tokio-tungstenite does TLS and the upgrade in one call, so until the dial does
-    // its own TLS handshake the upgrade time of a `wss` dial holds the handshake too, and the sum stays exact.
-    fn after_tcp(dns_ms: Option<u32>, started: Instant, connected: Instant, end: Instant) -> Self {
-        let tcp = millis(connected - started);
-        let total = millis(end - started);
+    /// After TCP: from the start of the attempt that won, through `connected`, to the end of the TLS handshake (`wss`
+    /// only) and to the end of the upgrade (when it was reached).
+    fn after_tcp(
+        dns_ms: Option<u32>,
+        started: Instant,
+        connected: Instant,
+        tls_end: Option<Instant>,
+        end: Option<Instant>,
+    ) -> Self {
+        let since = |at: Instant| millis(at - started);
+        let tcp = since(connected);
+        let tls = tls_end.map(since);
+        let total = end.map(since);
+        let before_upgrade = tls.unwrap_or(tcp);
         Phases {
             dns_ms,
             tcp_ms: Some(tcp),
-            tls_ms: None,
-            upgrade_ms: Some(total - tcp),
-            ms: Some(total),
+            tls_ms: tls.map(|t| t - tcp),
+            upgrade_ms: total.map(|t| t - before_upgrade),
+            ms: Some(total.unwrap_or(before_upgrade)),
         }
     }
 }
@@ -490,7 +518,8 @@ impl core::error::Error for Failed {}
 /// and counts the connection in one step (no live place: `DialError::Revisit`); then one open on each address. The
 /// waits for room are not part of the open timeout.
 ///
-/// TCP fails only when every family it tried failed; then TLS and the upgrade run on the attempt that won.
+/// TCP fails only when every family it tried failed; then TLS (`wss`, with the roots of the guard) and the upgrade
+/// run on the attempt that won, each timed apart.
 /// `message_max`: the largest WebSocket message and frame of the socket (docs/spec/flow.md#path, step 2).
 pub async fn dial(
     url: &RelayUrl,
@@ -538,10 +567,34 @@ pub async fn dial(
             return Err(failed);
         }
     };
-    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, won.stream, message_max))
+    let (stream, tls_end) = if url.tls() {
+        let shaken = tokio::time::timeout_at(deadline, tls(url, guard, won.stream))
+            .await
+            .unwrap_or(Err(DialError::Timeout));
+        let tls_end = Instant::now();
+        match shaken {
+            Ok(stream) => (MaybeTlsStream::Rustls(stream), Some(tls_end)),
+            Err(reason) => {
+                let phases =
+                    Phases::after_tcp(dns.dns_ms, won.started, won.connected, Some(tls_end), None);
+                let mut failed = Failed::new(reason, phases);
+                failed.families = won.families;
+                return Err(failed);
+            }
+        }
+    } else {
+        (MaybeTlsStream::Plain(won.stream), None)
+    };
+    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, stream, message_max))
         .await
         .unwrap_or_else(|_| Err(Failed::new(DialError::Timeout, Phases::default())));
-    let phases = Phases::after_tcp(dns.dns_ms, won.started, won.connected, Instant::now());
+    let phases = Phases::after_tcp(
+        dns.dns_ms,
+        won.started,
+        won.connected,
+        tls_end,
+        Some(Instant::now()),
+    );
     // `connect` returns one of `checked`; the loser's place returns when `places` drops.
     let at = places.iter().position(|(addr, _)| *addr == won.peer);
     let (ws, at) = match (upgraded, at) {
@@ -651,11 +704,36 @@ async fn tcp(addr: SocketAddr) -> io::Result<TcpStream> {
     socket.connect(addr).await
 }
 
-/// TLS with SNI the host name (`wss`), then the upgrade, which must answer `101`; an answer other than `101` gives
-/// its kept headers. `dial` adds the phases and the families to a failure.
+/// The TLS handshake of a `wss` dial with the client of the guard: SNI and the certificate check use the host of the
+/// URL (step 4), or its address when the host is an IP literal.
+async fn tls(
+    url: &RelayUrl,
+    guard: &Guard,
+    tcp: TcpStream,
+) -> Result<TlsStream<TcpStream>, DialError> {
+    let config = guard.tls.clone()?;
+    TlsConnector::from(config)
+        .connect(server_name(url)?, tcp)
+        .await
+        .map_err(|e| io_reason(&e))
+}
+
+/// The name that SNI and the certificate check use: the address of an IP literal, whose host keeps the brackets of
+/// IPv6, else the host name.
+fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialError> {
+    match url.ip() {
+        Some(ip) => Ok(ServerName::from(ip)),
+        None => {
+            ServerName::try_from(url.host().to_owned()).map_err(|_| DialError::Tls("server name"))
+        }
+    }
+}
+
+/// The upgrade, which must answer `101`; an answer other than `101` gives its kept headers. `dial` adds the phases
+/// and the families to a failure.
 async fn upgrade(
     url: &RelayUrl,
-    tcp: TcpStream,
+    stream: MaybeTlsStream<TcpStream>,
     message_max: usize,
 ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<Failed>> {
     let fail = |reason| Failed::new(reason, Phases::default());
@@ -663,41 +741,20 @@ async fn upgrade(
         .as_str()
         .into_client_request()
         .map_err(|_| fail(DialError::Protocol))?;
-    let connector = if url.tls() {
-        Connector::Rustls(tls_config().map_err(fail)?)
-    } else {
-        Connector::Plain
-    };
     let config = WebSocketConfig::default()
         .max_message_size(Some(message_max))
         .max_frame_size(Some(message_max))
         .max_write_buffer_size(SEND_BUFFER);
-    // `client_async_tls_with_config` takes the domain for SNI and the `Host` header from the URL and returns any
-    // status other than 101 as an error: it follows no redirect.
-    match tokio_tungstenite::client_async_tls_with_config(
-        request,
-        tcp,
-        Some(config),
-        Some(connector),
-    )
-    .await
-    {
+    // `client_async_with_config` takes the `Host` header from the URL and returns any status other than 101 as an
+    // error: it follows no redirect.
+    match tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await {
         Ok((ws, _)) => Ok(ws),
         Err(tungstenite::Error::Http(answer)) => {
             let mut failed = fail(DialError::Http(answer.status().as_u16()));
             failed.kept = Kept::of(answer.headers());
             Err(failed)
         }
-        Err(tungstenite::Error::Io(e)) => {
-            match e
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-            {
-                Some(tls) => Err(fail(DialError::Tls(tls_cause(tls)))),
-                None => Err(fail(DialError::Closed)),
-            }
-        }
-        Err(tungstenite::Error::Tls(_)) => Err(fail(DialError::Tls("server name"))),
+        Err(tungstenite::Error::Io(e)) => Err(fail(io_reason(&e))),
         Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
             Err(fail(DialError::Closed))
         }
@@ -705,24 +762,31 @@ async fn upgrade(
     }
 }
 
-/// The trust roots of `webpki-roots`, compiled in, never the system store (docs/spec/collect.md#dial-guard, step 7).
-fn tls_config() -> Result<Arc<ClientConfig>, DialError> {
-    static CONFIG: LazyLock<Result<Arc<ClientConfig>, rustls::Error>> = LazyLock::new(|| {
-        let roots = RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        // ring, never aws-lc-rs (docs/spec/code.md#admission); rustls 0.23.48 deprecates it only because ring has no
-        // post-quantum key exchange.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        Ok(Arc::new(
-            ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()?
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        ))
-    });
-    CONFIG.clone().map_err(|e| DialError::Tls(tls_cause(&e)))
+/// The reason of a read or write error of the TLS handshake or the upgrade: a TLS error of rustls, else the relay
+/// closed the socket.
+fn io_reason(e: &io::Error) -> DialError {
+    match e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        Some(tls) => DialError::Tls(tls_cause(tls)),
+        None => DialError::Closed,
+    }
+}
+
+/// The TLS client of `roots`, never the system store (docs/spec/collect.md#dial-guard, step 7).
+fn tls_config(roots: RootCertStore) -> Result<Arc<ClientConfig>, DialError> {
+    // ring, never aws-lc-rs (docs/spec/code.md#admission); rustls 0.23.48 deprecates it only because ring has no
+    // post-quantum key exchange.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(Arc::new(
+        ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| DialError::Tls(tls_cause(&e)))?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ))
 }
 
 fn tls_cause(e: &rustls::Error) -> &'static str {
@@ -911,5 +975,28 @@ impl Race {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Property: an IP literal is checked as its address, a host name as itself. Source of truth: the address
+    /// written in the URL; the host of an IPv6 literal keeps its brackets, which no DNS name has.
+    #[test]
+    fn tls_name_of_an_ip_literal() {
+        let name = |s: &str| server_name(&url::canonical(s).unwrap());
+        for (relay, ip) in [
+            ("wss://[2a01:4f8::1]", "2a01:4f8::1"),
+            ("wss://93.184.215.14:7777", "93.184.215.14"),
+        ] {
+            let ip: IpAddr = ip.parse().unwrap();
+            assert_eq!(name(relay), Ok(ServerName::from(ip)), "{relay}");
+        }
+        assert_eq!(
+            name("wss://relay.example.com"),
+            Ok(ServerName::try_from("relay.example.com").unwrap())
+        );
     }
 }
