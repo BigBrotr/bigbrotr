@@ -1044,30 +1044,46 @@ fn too_old(before: u64, max: Option<u64>) -> Play {
     }
 }
 
-/// The tap answers each `COUNT` of more than 300 as `over` makes it, and appends `max` to each `NEG-ERR blocked`: a
-/// relay whose `COUNT` cannot prove the size of a set that it refuses.
-fn count_above_300(max: u64, over: fn(&str) -> String) -> Play {
-    let with_max = with_max(max).down;
+/// The tap answers each `COUNT` of more than `above` as `over` makes it, and appends `max`, when given, to each
+/// `NEG-ERR blocked`: a relay whose `COUNT` cannot prove the size of a set that it refuses.
+fn count_above(above: u64, max: Option<u64>, over: fn(&str) -> String) -> Play {
+    let blocked = max.map_or(Play::pass(), with_max).down;
     Play {
         down: Box::new(move |text| {
-            if text.starts_with(r#"["COUNT""#) && number(text, "count") > 300 {
+            if text.starts_with(r#"["COUNT""#) && number(text, "count") > above {
                 let sub = text.split('"').nth(3).unwrap();
                 Some(over(sub))
             } else {
-                with_max(text)
+                blocked(text)
             }
         }),
         ..Play::pass()
     }
 }
 
+/// A `COUNT` cut at 250 and not marked `approximate`, as the relays that cut it at 10,000 answer (the study "NIP-77
+/// share", `DECISIONS.md`), scaled to the 1,000 events of the session tests.
+fn cut_at_250(sub: &str) -> String {
+    format!(r#"["COUNT","{sub}",{{"count":250}}]"#)
+}
+
+/// The counts that the relay answered, as the actor got them.
+fn counts(tap: &Tap) -> Vec<u64> {
+    frames(tap, "COUNT", false)
+        .iter()
+        .map(|f| number(&f.text, "count"))
+        .collect()
+}
+
 /// Property (case table): `NEG-ERR blocked` with a maximum cuts the window by `COUNT` into pieces of at most that
 /// maximum; without one the window halves; a relay without `COUNT` gets the whole window and halves; a piece still
-/// refused at 1 h ends `refused_size`; a refusal that the relay's own exact numbers show is not for size (its count at
-/// most the maximum it names, or 0) ends `refused_age` with no smaller retry; a count that is `approximate` or at the
-/// `COUNT` cap of strfry (1,000,000) proves no size, so its piece halves and the session ends `ok`. Every status but
-/// `ok` covers nothing. Source of truth: the corpus spread evenly over the window, the replay relay's refusal above
-/// `max_sync`, and the windows of the `NEG-OPEN`, `NEG-ERR` and `COUNT` frames in the tap's log.
+/// refused at 1 h ends `refused_size`; a refusal that the relay's own numbers show is not for size (a count of 0, or
+/// one below another count of the session that is at most the maximum the relay names or a set it served) ends
+/// `refused_age` with no attempt further back; a count that is `approximate`, or that no other count of the session
+/// exceeds (a `COUNT` cut at the relay's limit: 1,000,000 or lower), proves no size, so its piece halves and the
+/// session ends `ok`. Every status but `ok` covers nothing. Source of truth: the corpus spread evenly over the
+/// window, the replay relay's refusal above `max_sync`, and the windows of the `NEG-OPEN`, `NEG-ERR` and `COUNT`
+/// frames in the tap's log.
 #[tokio::test(start_paused = true)]
 async fn blocked_halves_to_one_hour() {
     let w = eight_days();
@@ -1091,12 +1107,9 @@ async fn blocked_halves_to_one_hour() {
     assert_tiles(&opens[1..], w);
     assert!(opens[1..].iter().all(|p| p.t_to - p.t_from == 2 * DAY));
     assert_eq!(frames(&tap, "NEG-ERR", false).len(), 1);
-    let counts: Vec<u64> = frames(&tap, "COUNT", false)
-        .iter()
-        .map(|f| number(&f.text, "count"))
-        .collect();
-    assert_eq!(counts[0], 1_000);
-    assert!(counts[1..].iter().all(|n| *n <= 300), "{counts:?}");
+    let counted = counts(&tap);
+    assert_eq!(counted[0], 1_000);
+    assert!(counted[1..].iter().all(|n| *n <= 300), "{counted:?}");
 
     // No `COUNT`: the relay answers it with `CLOSED`, and the session asks it once, then halves.
     let no_count = Play {
@@ -1132,10 +1145,21 @@ async fn blocked_halves_to_one_hour() {
             .all(|r| r.t_to - r.t_from > HOUR)
     );
 
-    // For age, with a maximum at least the count: one `NEG-OPEN`, no smaller retry.
+    // For age, with a maximum above the set. The count of the whole window is the first of the session, so it can be
+    // the relay's limit and the window halves. The count of the newer half is lower: it is below any limit, and at
+    // most the maximum. The session ends there, and the older half is never asked.
+    let mid = w.t_from + 4 * DAY;
+    let newer = Window {
+        t_from: mid,
+        t_to: w.t_to,
+    };
     let (got, tap) = blocked_row(w, 1_000_000, too_old(u64::MAX, Some(1_000_000))).await;
     assert_eq!(got.end.status, Status::RefusedAge);
-    assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 1);
+    assert_eq!(counts(&tap), [1_000, 500]);
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    assert_eq!(opens, [w, newer]);
+    let counted: Vec<Window> = frames(&tap, "COUNT", true).iter().map(asked).collect();
+    assert_eq!(counted, [w, newer]);
     assert!(got.need.is_empty());
 
     // For age, without a maximum, on a window that the relay's `COUNT` shows empty.
@@ -1151,7 +1175,6 @@ async fn blocked_halves_to_one_hour() {
     // For age, without a maximum, on the older half of a window whose newer half the relay served: the newest
     // pieces go first, so a refused piece of at most the count of a served one cannot be refused for its size. The
     // relay serves 300 at most, and refuses each window that starts before the middle.
-    let mid = w.t_from + 4 * DAY;
     let (got, tap) = blocked_row(w, 300, too_old(mid, None)).await;
     assert_eq!(got.end.status, Status::RefusedAge);
     // The two newest quarters, 250 each, were served; the third newest was refused with 250 and not retried.
@@ -1167,26 +1190,249 @@ async fn blocked_halves_to_one_hour() {
     assert_eq!(opens.last(), Some(&quarter));
     assert_eq!(opens.iter().filter(|o| o.t_to <= quarter.t_from).count(), 0);
 
-    // A `COUNT` at the cap: the relay counts every set above the 300 it serves as 1,000,000, and names 1,000,000 in
-    // its `NEG-ERR blocked`, as strfry with `COUNT` and `maxSyncEvents` both at 1,000,000 does with a month of
-    // 1,500,000. The count is no proof that the set fits: the window halves to the quarters of 250, which it serves.
-    let capped: fn(&str) -> String = |sub| format!(r#"["COUNT","{sub}",{{"count":1000000}}]"#);
+    // The same refusal for age behind a `COUNT` that the relay cuts at 250. The quarters count 250 like every larger
+    // set, so the count of the refused quarter proves nothing and it halves; its newer half counts 125, below the
+    // limit and at most the 250 that the relay served: for age, one cut later, and nothing further back is asked.
+    let play = Play {
+        up: too_old(mid, None).up,
+        down: count_above(250, None, cut_at_250).down,
+    };
+    let (got, tap) = blocked_row(w, 300, play).await;
+    assert_eq!(got.end.status, Status::RefusedAge);
+    assert_eq!(
+        got.need.iter().map(Vec::len).collect::<Vec<_>>(),
+        [250, 250]
+    );
+    assert_eq!(counts(&tap), [250, 250, 250, 250, 250, 250, 125]);
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    let eighth = Window {
+        t_from: w.t_from + 3 * DAY,
+        t_to: mid,
+    };
+    assert_eq!(opens.last(), Some(&eighth));
+    assert_eq!(opens.iter().filter(|o| o.t_to <= eighth.t_from).count(), 0);
+
+    // A `COUNT` that proves no size: the relay refuses every set above the most it serves, and its count of such a
+    // set is not the size of the set. Each row has the count of a set above `above` (the rest is counted as it
+    // is), the most that the relay serves, and the maximum that its `NEG-ERR blocked` names. In each, the window and
+    // its two halves are refused, and no count is proof that they fit: they halve to the quarters of 250, which the
+    // relay serves.
+    // At the limit of strfry: `COUNT` and `maxSyncEvents` both at 1,000,000, a month of 1,500,000, scaled.
+    let at_million: fn(&str) -> String = |sub| format!(r#"["COUNT","{sub}",{{"count":1000000}}]"#);
     // An approximate `COUNT` that lies low: 250 for every set above 300, below the maximum of 300 that it names.
     let approximate: fn(&str) -> String =
         |sub| format!(r#"["COUNT","{sub}",{{"count":250,"approximate":true}}]"#);
-    for (row, play) in [
-        ("capped", count_above_300(1_000_000, capped)),
-        ("approximate", count_above_300(300, approximate)),
+    for (row, above, max_sync, max, over) in [
+        ("cut at 1,000,000", 300, 300, Some(1_000_000), at_million),
+        ("approximate", 300, 300, Some(300), approximate),
+        // A limit below 1,000,000, not marked: the relay names a maximum above its `COUNT` limit.
+        ("cut at 250, a maximum", 250, 300, Some(300), cut_at_250),
+        // The same with no 4th element: the served quarters count 250, and so do the refused halves of 500.
+        ("cut at 250, no maximum", 250, 300, None, cut_at_250),
+        // The maximum that the relay names is its `COUNT` limit.
+        (
+            "cut at 250, the maximum too",
+            250,
+            250,
+            Some(250),
+            cut_at_250,
+        ),
     ] {
-        let (got, tap) = blocked_row(w, 300, play).await;
+        let (got, tap) = blocked_row(w, max_sync, count_above(above, max, over)).await;
         assert_eq!((got.end.status, got.end.window), (Status::Ok, w), "{row}");
         assert_eq!(got.end.remote_ids, 1_000, "{row}");
+        assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), 1_000, "{row}");
         assert_halves(&tap, w);
         let (refused, reconciled) = refused_and_reconciled(&tap);
-        // The whole window and its two halves were refused; the four quarters were served.
         assert_eq!(refused.len(), 3, "{row}: {refused:?}");
         assert_eq!(reconciled.len(), 4, "{row}: {reconciled:?}");
         assert_tiles(&reconciled, w);
+        // The count of each refused half is the count of the whole window: it is no lower than another count.
+        let counted = counts(&tap);
+        let whole = counted[0];
+        assert_eq!(counted, [whole, whole, 250, 250, whole, 250, 250], "{row}");
+    }
+
+    // A count below an approximate one is no proof either. The relay marks its count of the whole window
+    // `approximate` (500) and cuts every other count at 250: the 250 of a half of 500 is below that 500 and at most
+    // the maximum of 300, and the half still halves.
+    let first = AtomicBool::new(true);
+    let cut = count_above(250, Some(300), cut_at_250).down;
+    let play = Play {
+        down: Box::new(move |text| {
+            if text.starts_with(r#"["COUNT""#) && first.swap(false, Ordering::SeqCst) {
+                let sub = text.split('"').nth(3).unwrap();
+                Some(format!(
+                    r#"["COUNT","{sub}",{{"count":500,"approximate":true}}]"#
+                ))
+            } else {
+                cut(text)
+            }
+        }),
+        ..Play::pass()
+    };
+    let (got, tap) = blocked_row(w, 300, play).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 1_000);
+    assert_eq!(counts(&tap), [500, 250, 250, 250, 250, 250, 250]);
+    let (refused, reconciled) = refused_and_reconciled(&tap);
+    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert_tiles(&reconciled, w);
+}
+
+/// Property: the counts and the served sets of one session prove nothing in the next. The first session of the window
+/// gets the true counts (1,000, then quarters of 250) and ends `ok`; then the relay cuts `COUNT` at 250, so the
+/// second `COUNT` of the same window is 250, below the 1,000 of the first session and at most the maximum of 300 that
+/// the relay names. The second session halves like the first and ends `ok` with every id, not `refused_age`.
+/// Source of truth: the corpus of the replay relay; the tap, which the test switches between the sessions.
+#[tokio::test(start_paused = true)]
+async fn count_moves_between_sessions() {
+    let w = eight_days();
+    let cut = Arc::new(AtomicBool::new(false));
+    let on = cut.clone();
+    let (cut_down, true_down) = (
+        count_above(250, Some(300), cut_at_250).down,
+        with_max(300).down,
+    );
+    let play = Play {
+        down: Box::new(move |text| {
+            if on.load(Ordering::SeqCst) {
+                cut_down(text)
+            } else {
+                true_down(text)
+            }
+        }),
+        ..Play::pass()
+    };
+    let (_net, tap, mut run) = nip77(spread(1_000, w, 25), 300, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    let first = counts(&tap);
+    assert_eq!(first, [1_000, 250, 250, 250, 250]);
+
+    cut.store(true, Ordering::SeqCst);
+    run.actor.history(w, Class::Nip77, SessionId(102), None);
+    let got = session(&mut run, SessionId(102)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 1_000);
+    assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), 1_000);
+    assert_eq!(counts(&tap)[first.len()..], [250; 7]);
+}
+
+/// Property: the proof that a refusal is not for size is a set that the relay served, not the `COUNT` of its piece:
+/// the set can be smaller than the count that came before it. The relay holds 250 events in each of the two newest
+/// quarters of the window, 280 in the next and 220 in the oldest; it counts each of the newest quarters 300 (50
+/// events left it before the `NEG-OPEN`), serves sets up to 300, and refuses each window that starts before the
+/// middle. The refused quarter of 280 is above the 250 that the relay served, so it halves; its newer half of 140
+/// ends the session `refused_age`. Source of truth: the corpus of the replay relay by quarter; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn served_set_proves_size_not_its_count() {
+    let w = eight_days();
+    let mid = w.t_from + 4 * DAY;
+    let quarter = |i: u64| Window {
+        t_from: w.t_from + 2 * i * DAY,
+        t_to: w.t_from + 2 * (i + 1) * DAY,
+    };
+    let corpus: Vec<Event> = [(220, 27), (280, 28), (250, 29), (250, 30)]
+        .into_iter()
+        .zip(0..)
+        .flat_map(|((n, salt), i)| spread(n, quarter(i), salt))
+        .collect();
+    let play = Play {
+        up: too_old(mid, None).up,
+        down: Box::new(|text| {
+            if text.starts_with(r#"["COUNT""#) && number(text, "count") == 250 {
+                let sub = text.split('"').nth(3).unwrap();
+                Some(format!(r#"["COUNT","{sub}",{{"count":300}}]"#))
+            } else {
+                Some(text.to_owned())
+            }
+        }),
+    };
+    let (_net, tap, mut run) = nip77(corpus, 300, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!(got.end.status, Status::RefusedAge);
+    assert_eq!(
+        got.need.iter().map(Vec::len).collect::<Vec<_>>(),
+        [250, 250]
+    );
+    assert_eq!(counts(&tap), [1_000, 500, 300, 300, 500, 280, 140]);
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    let eighth = Window {
+        t_from: w.t_from + 3 * DAY,
+        t_to: mid,
+    };
+    assert_eq!(opens[opens.len() - 2..], [quarter(1), eighth]);
+}
+
+/// Property: `stop` between the pieces of a refused window ends the session `interrupted` at that instant, covering
+/// nothing: the lists of the piece that completed were reported, no piece is asked after the stop, and every permit
+/// returns. The relay refuses the window and its newer half, serves the newest quarter, and never answers the `COUNT`
+/// of the next quarter. Source of truth: the tap, which drops the relay's 4th `COUNT` answer and logs every request;
+/// the pools.
+#[tokio::test(start_paused = true)]
+async fn stop_mid_halving() {
+    let w = eight_days();
+    let answered = AtomicU64::new(0);
+    let play = Play {
+        down: Box::new(move |text| {
+            let drop =
+                text.starts_with(r#"["COUNT""#) && answered.fetch_add(1, Ordering::SeqCst) >= 3;
+            (!drop).then(|| text.to_owned())
+        }),
+        ..Play::pass()
+    };
+    let (_net, tap, mut run) = nip77(spread(1_000, w, 26), 300, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    assert_eq!(run.open().await.method, Method::Neg);
+    let need = match run.next().await {
+        Report::Need { session, ids } => {
+            assert_eq!(session, SessionId(101));
+            ids
+        }
+        other => panic!("want the need list of the newest quarter, got {other:?}"),
+    };
+    assert_eq!(need.len(), 250);
+    // With the clock held, the `COUNT` of the next quarter goes out and gets no answer.
+    for _ in 0..1_000 {
+        if frames(&tap, "COUNT", true).len() == 4 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let asked_before = (
+        frames(&tap, "COUNT", true).len(),
+        frames(&tap, "NEG-OPEN", true).len(),
+    );
+    assert_eq!(asked_before, (4, 3));
+    assert_eq!(refused_and_reconciled(&tap).0.len(), 2);
+    let stopped_ms = run.clock.unix_ms();
+    let pool = run.pool.clone();
+    let rest = run.stop(Stop::Removed).await;
+    let end = rest
+        .iter()
+        .find_map(|r| match r {
+            Report::SessionEnd(e) if e.method == Method::Neg => Some(e),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(end.status, Status::Interrupted);
+    assert_eq!(end.window.t_from, end.window.t_to);
+    assert_eq!(end.ended_ms, stopped_ms);
+    assert!(
+        !rest
+            .iter()
+            .any(|r| matches!(r, Report::Need { .. } | Report::Have { .. }))
+    );
+    let asked_after = (
+        frames(&tap, "COUNT", true).len(),
+        frames(&tap, "NEG-OPEN", true).len(),
+    );
+    assert_eq!(asked_after, asked_before);
+    for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
+        assert_eq!(pool.in_use(kind), 0, "{kind:?}");
     }
 }
 

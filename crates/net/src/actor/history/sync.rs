@@ -1,9 +1,10 @@
 //! The NIP-77 session of one window (docs/spec/collect.md#nip77, "Windows"), on the history socket of the actor.
 //! A `COUNT` sizes each piece of the window before its `NEG-OPEN`; a piece above the largest set the relay serves is
 //! cut by its count, and a piece that the relay refuses with `NEG-ERR blocked` is cut by the maximum it names, else
-//! halved, down to 1 h. A `blocked` that the relay's own exact numbers show is not for size is for age: the piece's
-//! exact count is 0, at most the maximum the relay names, or at most the exact count of a piece it served in the
-//! session. Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`. A
+//! halved, down to 1 h. A `blocked` that the relay's own numbers show is not for size is for age: the piece's proven
+//! size is at most the maximum the relay names, or at most a set it reconciled in the session. A count proves a size
+//! only when it is 0 or below another count of the session, since relays cut `COUNT` at a limit that no answer names.
+//! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`. A
 //! refusal of a `COUNT`, a `NEG-OPEN` or the dial of the history socket pauses the host (`Ctx::refused`) and ends the
 //! session `refused`. The session is all or nothing: it ends `ok` with the asked window only when every piece
 //! completed, and at the first piece that does not, it ends with that status and covers nothing.
@@ -30,9 +31,6 @@ use crate::refused;
 const HOUR: u64 = 3_600;
 /// The bytes of one id of the local set in RAM: its `created_at` and the id (docs/spec/flow.md#permits, item 4).
 const LOCAL_ID_BYTES: usize = 40;
-/// The largest `COUNT` that strfry answers (docs/spec/collect.md#nip77, "Windows"): a count at or above it can be a
-/// cut one, so it proves no size.
-const COUNT_CAP: u64 = 1_000_000;
 
 /// A part of the asked window, `[from, to)` on `created_at`, with the relay's `COUNT` of it once asked.
 #[derive(Clone, Copy, Debug)]
@@ -46,9 +44,8 @@ struct Piece {
 #[derive(Clone, Copy, Debug)]
 struct Count {
     n: u64,
-    /// Not marked `approximate` and below `COUNT_CAP`: the count rules out size for the age rule. Every count sizes
-    /// the cut.
-    exact: bool,
+    /// NIP-45 marks it `approximate`: it sizes a cut and proves nothing.
+    approximate: bool,
 }
 
 impl Piece {
@@ -57,9 +54,14 @@ impl Piece {
         ((self.to - self.from) / HOUR).max(1)
     }
 
-    /// The count of the piece when it is exact.
-    fn exact(&self) -> Option<u64> {
-        self.count.filter(|c| c.exact).map(|c| c.n)
+    /// The size of the relay's set in the piece, when its count proves it (docs/spec/collect.md#nip77, "Windows").
+    /// A relay cuts `COUNT` at a limit of its own and answers that one number for every set above it, so a count
+    /// below `top`, the largest count of the session, is below the limit, and 0 is no limit. A count that none
+    /// exceeds can be the limit: it proves nothing.
+    fn size(&self, top: u64) -> Option<u64> {
+        self.count
+            .filter(|c| !c.approximate && (c.n == 0 || c.n < top))
+            .map(|c| c.n)
     }
 
     /// `k` pieces of equal length, the oldest first, so that the stack of the session takes the newest first; none is
@@ -181,13 +183,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
         let mut cap = u64::try_from(neg::SET_MAX).unwrap_or(u64::MAX);
         let mut counts = true;
-        // The largest exact count of a piece that the relay reconciled in this session.
-        let mut served = None;
+        // The largest count, not approximate, that the relay answered in this session.
+        let mut top = 0;
+        // The largest set that the relay reconciled in this session.
+        let mut served = 0;
         while let Some(mut p) = todo.pop() {
             if counts && p.count.is_none() {
                 match self.count(&p).await {
                     Counted::Of(c) => {
                         p.count = Some(c);
+                        if !c.approximate {
+                            top = top.max(c.n);
+                        }
                         let k = c.n.div_ceil(cap).min(p.hours());
                         if k > 1 {
                             todo.extend(p.cut(k));
@@ -211,14 +218,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         self.ctx.report(Report::Have { session, ids: have }).await;
                     }
                     s.remote_ids = s.remote_ids.saturating_add(remote_ids);
-                    served = served.max(p.exact());
+                    served = served.max(remote_ids);
                 }
                 Reconciled::Blocked(max) => {
-                    // The relay's own exact numbers rule out the size: the refusal is for the age of the window. An
-                    // approximate or capped count can lie low, and `refused_age` asks nothing further back.
-                    let age = p.exact().is_some_and(|n| {
-                        n == 0 || max.is_some_and(|m| n <= m) || served.is_some_and(|r| n <= r)
-                    });
+                    // The relay's own numbers rule out the size: the refusal is for the age of the window. It needs
+                    // proof, since `refused_age` asks nothing further back. An empty piece is at most `served`.
+                    let age = p
+                        .size(top)
+                        .is_some_and(|n| n <= served || max.is_some_and(|m| n <= m));
                     if age {
                         return Status::RefusedAge;
                     }
@@ -273,7 +280,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Some("COUNT") => match neg::count(&text) {
                     Ok(c) if c.sub == sub => Counted::Of(Count {
                         n: c.count,
-                        exact: !c.approximate && c.count < COUNT_CAP,
+                        approximate: c.approximate,
                     }),
                     Ok(_) => continue,
                     Err(_) => Counted::Unsupported,
