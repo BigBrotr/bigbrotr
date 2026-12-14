@@ -33,6 +33,9 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 pub const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 /// `SO_RCVBUF` of a relay socket (docs/spec/flow.md#path, step 1).
 pub const RECEIVE_BUFFER: usize = 128 * 1024;
+/// The most bytes the WebSocket layer holds unsent (docs/spec/flow.md#path, step 2). A relay that pings and reads
+/// nothing gets one pong held and the rest dropped, and a send over it fails, which ends the socket.
+const SEND_BUFFER: usize = 1 << 20;
 
 /// What an installation may dial. `Guard::default()` is the guard of the binary; `Guard::strict()` is the address
 /// table alone in every build.
@@ -667,7 +670,8 @@ async fn upgrade(
     };
     let config = WebSocketConfig::default()
         .max_message_size(Some(message_max))
-        .max_frame_size(Some(message_max));
+        .max_frame_size(Some(message_max))
+        .max_write_buffer_size(SEND_BUFFER);
     // `client_async_tls_with_config` takes the domain for SNI and the `Host` header from the URL and returns any
     // status other than 101 as an error: it follows no redirect.
     match tokio_tungstenite::client_async_tls_with_config(

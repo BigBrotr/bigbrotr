@@ -312,6 +312,11 @@ pub struct Probe { pub class: Class, pub auth_required: bool, pub page: u32, pub
 /// `gap_from_ms`: W after a restart; the first live subscription asks the gap from it (collect.md#live).
 pub fn spawn(relay: RelayId, url: RelayUrl, gap_from_ms: Option<i64>, shared: Shared<R>, pool: permit::Pool,
              sink: Sink) -> Handle;                                    // `pool` from v0.2
+/// Why collect stops an actor. The actor sets the status and the end of each live session; collect changes neither.
+/// `Clean`: a clean stop or a migration announcement, the live session ends `ok` (collect.md#live). `Removed`: the relay
+/// left the registry, the live session ends `interrupted` (collect.md#relays). With both, every open `req` or `neg`
+/// session ends `interrupted`. A dropped `Handle` stops the actor as `Removed`.
+pub enum Stop { Clean, Removed }
 impl Handle {
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>); // from the scheduler,
                                                                             // with credit; `local` only for class Nip77
@@ -319,7 +324,8 @@ impl Handle {
                                                                             // by id, permit from the session's reservation
     pub fn probe(&self, ids: Vec<EventId>) -> tokio::sync::oneshot::Receiver<Probe>; // steps 1 to 5; `ids` for step 4
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId);            // body fetch by id, up to 500 per filter
-    pub fn stop(&self);                                                     // registry change or clean stop
+    pub fn stop(&self, why: Stop);                                          // every open session ends at this instant,
+                                                                            // the last one read
     pub async fn join(self);                                                // the actor ended
 }
 ```
@@ -410,7 +416,7 @@ One capability is one module with its name. The table becomes `docs/CODEMAP.md` 
 | Dial guard, `User-Agent` | `net::dial` | collect, census | v0.1; `User-Agent` v0.3 |
 | Per-address limits, the CDN exemption from the shipped `config/cdn-ranges.txt` | `net::addr` | collect, census | v0.2; the range file v0.3 |
 | Refusal class and the shared pause | `core::refusal`, `store::pg` (`relay_status`) | collect, census | v0.2 |
-| Admission: verification, levels, the `encrypted` group | `core::verify`, `core::KindPolicy`, `bigbrotr::collect::admit` | collect | v0.1; levels v0.2 |
+| Admission: verification, levels, the `encrypted` group | `core::verify`, `core::KindPolicy`; `net::actor` (runs `core::verify::admit` on each copy); `bigbrotr::collect::admit` (filters, dedupe, wanted on the admitted copies) | collect | v0.1; levels v0.2 |
 | Dedupe map, wanted | `store::{dedupe, pg}` | collect | v0.2 |
 | Write chain, epochs, cursors | `store::{writer, chain, pg}` | collect | v0.1; `by_arrival` in the `events` step v0.4 |
 | Byte permits, governor, per-relay limits | `core::permit`, `store::governor`, `net::actor` | collect | v0.2 |
@@ -1141,9 +1147,9 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most two
 The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`, a file under `crates/store/src/ops/` is lane `store-ops` and a file under `crates/serve/src/web/` is lane `web`. A lane that carries more than about 80 agent hours in one phase is split by paths into sub-lanes. Each shared entry point of two sub-lanes is created by one contract issue before the sub-lane starts: `StoreCmd` with an empty `OpsCmd` (store, store-ops, store-schema), the clap tree with `config env` (app, deploy), `JobsCmd` with an empty `IoCmd` (data, data-io), the router with an empty web router (serve, web). A later issue that must change a shared file names both lanes on its `Lane:` line. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
 
 <a id="compile-rule"></a>
-**The compile rule.** A new variant of a public enum, or a changed public signature, can stop a file of another lane from compiling: a `match` with no wildcard arm (E0004), a call (E0061, E0308). Then no order of two PRs keeps `dev` green: the arm cannot be written before the variant exists, and the variant cannot merge without the arm. An issue that the plan writes with such a change in view names both lanes. For every other issue, the PR that makes the change also repairs the file of the other lane, inside these bounds:
+**The compile rule.** A new variant of a public enum, or a changed public signature, can stop a file of another lane from compiling: a `match` with no wildcard arm (E0004), a call (E0061, E0308), a struct literal that lacks a new public field (E0063), a pattern of a variant whose fields changed (E0164), an import of a public item that moved (E0432). Then no order of two PRs keeps `dev` green: the arm cannot be written before the variant exists, and the variant cannot merge without the arm. An issue that the plan writes with such a change in view names both lanes. For every other issue, the PR that makes the change also repairs the file of the other lane, inside these bounds:
 
-- It changes only the lines that the compiler error names: the arms of the new variants, the changed call. A new variant joins an existing arm (`A | New => ...`) only when every value of that arm is right for it: for an error, the same exit code and the same problem. Else its arm takes the values that the specification or a `Spec answer:` comment names; with neither, the repair is a spec conflict.
+- It changes only the lines that the compiler error names: the arms of the new variants, the changed call, literal, pattern or import; a literal in an existing test counts, a new test does not. A new variant joins an existing arm (`A | New => ...`) only when every value of that arm is right for it: for an error, the same exit code and the same problem. Else its arm takes the values that the specification or a `Spec answer:` comment names; with neither, the repair is a spec conflict. One exception to the named lines: a new argument of the changed call, or a new field of the changed literal, for which that lane has no value at that line. The repair builds it from values that the specification or a `Spec answer:` comment names, and carries it to that line through private items of that lane only: an import, a `let`, a name in an existing pattern, a parameter of a private function (no `pub`) and the calls of that function. With no named value, or a carry through any other item, the repair is a spec conflict.
 - It adds no function, type, test or behaviour to the other lane. A repair that needs one is a spec conflict (`AGENTS.md`), and the planner answers it.
 - The PR body has one line per file, `Other lane: <path>: <error code>: <what>`. The Hardening issue of that lane, or the Close issue when the lane has none, gets one finding line: the test and the final wording of the arm belong to that lane.
 - While it is open, the PR holds one slot of the other lane: `tools/next` counts an open PR as a holder of each lane that its files touch, so a lane at its cap starts no issue until the PR merges. The PR itself never waits for that lane. The measured cost is in `DECISIONS.md`, "The compile rule". The PR that merges second resolves a text conflict in the file.

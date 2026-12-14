@@ -2,7 +2,7 @@
 //! Each test finds a migration by its name part, never by its number (docs/spec/cli.md#migrate).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_store::migrations::{CLICKHOUSE, Mode, migrate, statements};
+use bigbrotr_store::migrations::{CLICKHOUSE, Mode, in_database, migrate, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
@@ -275,9 +275,11 @@ async fn stopped_file_finishes() {
         let file = statements(m.sql);
         for cut in 1..=file.len() {
             let db = TempDb::unmigrated().await;
+            // As migrate runs a statement: a name inside a string, such as the source query of a dictionary, names
+            // the database of the test.
             let run = |sql: &str| {
                 db.clickhouse()
-                    .query_raw(sql)
+                    .query_raw(&in_database(sql, db.name()))
                     .param("password", db.clickhouse_password())
                     .execute()
             };

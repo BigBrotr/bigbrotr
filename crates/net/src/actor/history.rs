@@ -37,7 +37,7 @@ pub(super) enum Work {
 pub(super) struct History<R> {
     ctx: Ctx<R>,
     queue: mpsc::UnboundedReceiver<Work>,
-    stopped: watch::Receiver<bool>,
+    stopped: watch::Receiver<Option<super::Stop>>,
     socket: Option<Socket>,
     /// The number of the last subscription id. Each request has its own id: a relay can still send an `EVENT` of a
     /// subscription after its `EOSE`, or a `CLOSED` in answer to its `CLOSE`, and such a frame must not count for the
@@ -55,7 +55,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     pub(super) fn new(
         ctx: Ctx<R>,
         queue: mpsc::UnboundedReceiver<Work>,
-        stopped: watch::Receiver<bool>,
+        stopped: watch::Receiver<Option<super::Stop>>,
     ) -> Self {
         Self {
             ctx,

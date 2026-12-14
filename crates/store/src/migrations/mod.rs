@@ -5,6 +5,8 @@
 //! keeps the SHA-256 of each applied file, and a ledger that differs from the files of this binary, or that names a
 //! version above the last one it knows, is refused before anything is applied.
 
+pub mod users;
+
 use sha2::{Digest, Sha256};
 
 use crate::{Engine, Error, Store, ch_error, pg_error};
@@ -39,6 +41,11 @@ pub const CLICKHOUSE: &[Migration] = &[
         version: 2,
         name: "keep",
         sql: include_str!("../../../../migrations/clickhouse/0002_keep.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "census",
+        sql: include_str!("../../../../migrations/clickhouse/0003_census.sql"),
     },
 ];
 
@@ -231,7 +238,7 @@ pub fn in_database(statement: &str, database: &str) -> String {
 /// ClickHouse has no transaction: the statements run one by one, and the ledger row is written after the last, so
 /// a file that stopped half way is not recorded as applied. Each statement of a file is safe to run again
 /// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `ADD COLUMN IF NOT EXISTS`, `CREATE USER IF NOT
-/// EXISTS`, `GRANT`), so the next `migrate` runs the file again
+/// EXISTS`, `GRANT`, `REVOKE`), so the next `migrate` runs the file again
 /// whole and writes its row (docs/spec/data.md#migrations; the test `migrate::stopped_file_finishes`).
 async fn apply_clickhouse(store: &Store, m: &Migration, database: &str) -> Result<(), Error> {
     let ch = store.clickhouse();

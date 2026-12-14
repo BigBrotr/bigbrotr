@@ -27,8 +27,9 @@
 #             warm, at 1, 10, 30 and 100 parts of both tables (merges stopped; epochs of 10 x live add the parts)
 #
 # It prints "rows N" once, after the fill (N: the sightings of the month, counted by the engine; the count of the
-# tools/longrun job). The report: /work/scratch/density/<UTC time>/report.json and report.md
-# (docs/spec/code.md#load-report). The harness writes measured values and no pass mark.
+# tools/longrun job, which takes the first match of "rows (\d+)": no other line may match it). The report:
+# /work/scratch/density/<UTC time>/report.json and report.md (docs/spec/code.md#load-report). The harness writes
+# measured values and no pass mark.
 set -euo pipefail
 
 ROWS=10000000000
@@ -340,7 +341,7 @@ step_fill() {
       series fill '{block: $b, copy: $k, events: $e, sightings: $s, ms: $ms, parts_events: $pe, parts_sightings: $ps}' \
         --argjson b "$block" --argjson k "$k" --argjson e "$ev" --argjson s "$si" --argjson ms "$(ms $((t1 - t0)))" \
         --argjson pe "$pe" --argjson ps "$ps"
-      log "fill block $block (copy $k, rows $lo-$hi): $written sightings, parts $pe $ps"
+      log "fill block $block (copy $k, profile events $lo-$hi): $written sightings, parts $pe $ps"
       block=$((block + 1))
     done
   done

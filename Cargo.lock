@@ -163,6 +163,7 @@ name = "bigbrotr-net"
 version = "0.1.0"
 dependencies = [
  "bigbrotr-core",
+ "bigbrotr-net",
  "bigbrotr-replay",
  "bytes",
  "futures-util",

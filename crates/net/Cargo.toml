@@ -27,6 +27,9 @@ webpki-roots.workspace = true
 
 [dev-dependencies]
 bigbrotr-replay.workspace = true
+# Loopback dials in the own tests of net too, also in a build of this package alone (cargo mutants -p): the
+# dev-dependency on itself turns test-dial on in test builds only.
+bigbrotr-net = { path = ".", features = ["test-dial"] }
 proptest.workspace = true
 # test-util: the actor tests run on a paused tokio clock (docs/spec/code.md#tests: time is injected, no sleep).
 tokio = { workspace = true, features = ["test-util"] }

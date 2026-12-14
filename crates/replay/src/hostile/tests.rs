@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::*;
-use crate::{Config, Handle, Rate, Server};
+use crate::{At, Config, Handle, Rate, Server};
 
 type Ws = tungstenite::WebSocket<TcpStream>;
 
@@ -1387,7 +1387,10 @@ fn paths_on_one_port() {
         classes: Vec::new(),
         served_log: None,
     };
-    let paths = vec![vec![("/a".to_owned(), 1), ("/b".to_owned(), 0)]];
+    let paths = vec![vec![
+        (At::Exact("/a".to_owned()), 1),
+        (At::Exact("/b".to_owned()), 0),
+    ]];
     let handle = rt
         .block_on(Server::spawn_with_paths(config, paths))
         .unwrap();
@@ -1396,18 +1399,7 @@ fn paths_on_one_port() {
     assert_eq!(handle.url(1), format!("ws://127.0.0.1:{port}/a"));
     assert_eq!(handle.url(0), format!("ws://127.0.0.1:{port}/b"));
 
-    let status_at = |path: &str| {
-        let url = format!("ws://127.0.0.1:{port}{path}");
-        let tcp = TcpStream::connect(handle.addr(0)).unwrap();
-        tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
-        match tungstenite::client::client(url, tcp) {
-            Ok((_, answer)) => answer.status().as_u16(),
-            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(answer))) => {
-                answer.status().as_u16()
-            }
-            Err(e) => panic!("{path}: {e}"),
-        }
-    };
+    let status_at = |path: &str| upgrade_status(handle.addr(0), path);
     let serves_corpus = || {
         let mut ws = connect(&handle, 0);
         assert_eq!(ids_of(&req(&mut ws, "b", &json!({}))), ids_of(&corpus));
@@ -1431,6 +1423,172 @@ fn paths_on_one_port() {
     serves_corpus();
 }
 
+/// The status of the answer to an upgrade of `path` on the listener `addr`.
+fn upgrade_status(addr: SocketAddr, path: &str) -> u16 {
+    let tcp = TcpStream::connect(addr).unwrap();
+    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+    match tungstenite::client::client(format!("ws://{addr}{path}"), tcp) {
+        Ok((_, answer)) => answer.status().as_u16(),
+        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(answer))) => {
+            answer.status().as_u16()
+        }
+        Err(e) => panic!("{path}: {e}"),
+    }
+}
+
+/// A client on `path` of the listener `addr`.
+fn connect_path(addr: SocketAddr, path: &str) -> Ws {
+    let tcp = TcpStream::connect(addr).unwrap();
+    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+    tungstenite::client::client(format!("ws://{addr}{path}"), tcp)
+        .unwrap()
+        .0
+}
+
+/// A NIP-11 GET of `path` on the listener `addr`, written and read by hand: the status, and the document of a 200.
+fn nip11_at(addr: SocketAddr, path: &str) -> (u16, Option<Value>) {
+    use std::io::{Read, Write};
+    let mut tcp = TcpStream::connect(addr).unwrap();
+    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+    let head =
+        format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: application/nostr+json\r\n\r\n");
+    tcp.write_all(head.as_bytes()).unwrap();
+    let mut all = Vec::new();
+    tcp.read_to_end(&mut all).unwrap();
+    let end = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = std::str::from_utf8(&all[..end]).unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let doc = (status == 200).then(|| serde_json::from_slice(&all[end + 4..]).unwrap());
+    (status, doc)
+}
+
+/// A path of the form the census dials to find a catch-all host (docs/spec/census.md#alias-no-event).
+const PROBE: &str = "/bb-0123456789abcdef";
+
+/// Property: a relay at `At::Below("/relay")` and no default: an upgrade of `/relay`, `/relay/x` and
+/// `/relay/bb-<16 hex>` gets the corpus, and a NIP-11 GET of each the document of the relay; `/x`, the probe path at
+/// the root and `/relayx` get 404, a GET and an upgrade. Source of truth: the corpus and the document given, and the
+/// statuses of the 11 hosts of docs/spec/census.md#alias-no-event (404 at the root, served below `/relay`).
+#[test]
+fn paths_below() {
+    let rt = running();
+    let corpus = fixtures::synthetic(10);
+    let config = Config {
+        corpus: corpus.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let paths = vec![vec![(At::Below("/relay".to_owned()), 0)]];
+    let handle = rt
+        .block_on(Server::spawn_with_paths(config, paths))
+        .unwrap();
+    let doc = json!({"name": "below"});
+    handle.set_nip11(0, Some(doc.clone()));
+    let addr = handle.addr(0);
+    assert_eq!(handle.url(0), format!("ws://{addr}/relay"));
+    let served = [
+        "/relay".to_owned(),
+        "/relay/x".to_owned(),
+        format!("/relay{PROBE}"),
+    ];
+    for path in &served {
+        let mut ws = connect_path(addr, path);
+        assert_eq!(
+            ids_of(&req(&mut ws, "s", &json!({}))),
+            ids_of(&corpus),
+            "{path}"
+        );
+        assert_eq!(nip11_at(addr, path), (200, Some(doc.clone())), "{path}");
+    }
+    for path in ["/x", PROBE, "/relayx", "/"] {
+        assert_eq!(nip11_at(addr, path), (404, None), "{path}");
+        assert_eq!(upgrade_status(addr, path), 404, "{path}");
+    }
+    assert_eq!(handle.counters(0).upgrades.len(), served.len());
+}
+
+/// Property: the haven form: a default relay and a relay at the exact path `/inbox`, each with its own document and
+/// its own event. `/`, `/x` and `/inbox/x` reach the default, `/inbox` and `/inbox?x=1` the other: the upgrade gets
+/// the event of that relay alone, the GET its document, and each relay counts only its own upgrades. Source of truth:
+/// the events published to each relay, the documents given, and the paths of haven in
+/// docs/spec/census.md#alias-no-event.
+#[test]
+fn paths_default() {
+    let rt = running();
+    let events = fixtures::synthetic(2);
+    let config = Config {
+        corpus: Vec::new(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let paths = vec![vec![(At::Default, 0), (At::Exact("/inbox".to_owned()), 1)]];
+    let handle = rt
+        .block_on(Server::spawn_with_paths(config, paths))
+        .unwrap();
+    let docs = [json!({"name": "root"}), json!({"name": "inbox"})];
+    for (relay, (doc, event)) in docs.iter().zip(&events).enumerate() {
+        handle.set_nip11(relay, Some(doc.clone()));
+        handle.publish(relay, event.clone());
+    }
+    let addr = handle.addr(0);
+    assert_eq!(handle.url(0), format!("ws://{addr}/"));
+    assert_eq!(handle.url(1), format!("ws://{addr}/inbox"));
+    let reach = [
+        ("/", 0),
+        ("/x", 0),
+        ("/inbox/x", 0),
+        ("/inbox", 1),
+        ("/inbox?x=1", 1),
+    ];
+    for (path, relay) in reach {
+        let mut ws = connect_path(addr, path);
+        let got = ids_of(&req(&mut ws, "s", &json!({})));
+        assert_eq!(got, ids_of(&events[relay..=relay]), "{path}");
+        assert_eq!(
+            nip11_at(addr, path),
+            (200, Some(docs[relay].clone())),
+            "{path}"
+        );
+    }
+    assert_eq!(handle.counters(0).upgrades.len(), 3);
+    assert_eq!(handle.counters(1).upgrades.len(), 2);
+}
+
+/// Property: the match order of a shared listener is the exact path, then the longest path below which the path is,
+/// then the default; a path below one is at a `/` after it. Source of truth: the order of
+/// docs/spec/code.md#replay-paths, written out by hand for each path.
+#[test]
+fn paths_match_order() {
+    let paths = vec![
+        (At::Default, 0),
+        (At::Below("/a".to_owned()), 1),
+        (At::Below("/a/b".to_owned()), 2),
+        (At::Exact("/a/b/c".to_owned()), 3),
+        (At::Exact("/a".to_owned()), 4),
+    ];
+    let cases = [
+        ("/", 0),
+        ("/ab", 0),
+        ("/a", 4),
+        ("/a/", 1),
+        ("/a/x", 1),
+        ("/a/bc", 1),
+        ("/a/b", 2),
+        ("/a/b/c", 3),
+        ("/a/b/c/d", 2),
+    ];
+    for (route, relay) in cases {
+        assert_eq!(crate::reached(&paths, route), Some(relay), "{route}");
+    }
+    assert_eq!(crate::reached(&paths[1..], "/ab"), None);
+}
+
 /// The modes that answer on paths a shared listener routes to no relay: `CatchAll` on every path of its host,
 /// `Rebind(Chain)` on `/hop/<k>`.
 fn path_bound_modes() -> [Hostile; 3] {
@@ -1447,8 +1605,8 @@ fn path_bound_modes() -> [Hostile; 3] {
     ]
 }
 
-/// Property: `spawn_with_paths` refuses each entry it cannot serve, by name: a bad path, a path twice, a relay on
-/// two paths or none, and a relay whose mode binds its own listeners or answers on other paths of its host.
+/// Property: `spawn_with_paths` refuses each entry it cannot serve, by name: a bad path, a path twice, two defaults
+/// on one listener, a path below a relay that ends with `/`, a relay on two paths or none, and a relay whose mode binds its own listeners or answers on other paths of its host.
 /// Source of truth: the doc of `Server::spawn_with_paths`; a probe at beca8b7 showed `CatchAll` at `/a` answer
 /// 404 to `/a` and `/a/x`, and `Rebind(Chain(2))` at `/a` redirect to `/hop/1`, which got 404.
 #[test]
@@ -1468,14 +1626,28 @@ fn paths_refused() {
         served_log: None,
     };
     let mut cases = vec![
-        vec![vec![("a".to_owned(), 0)]],
-        vec![vec![("/a?x".to_owned(), 0)]],
-        vec![vec![("/a".to_owned(), 0), ("/a".to_owned(), 1)]],
-        vec![vec![("/a".to_owned(), 0)], vec![("/b".to_owned(), 0)]],
-        vec![vec![("/a".to_owned(), 9)]],
+        vec![vec![(At::Exact("a".to_owned()), 0)]],
+        vec![vec![(At::Exact("/a?x".to_owned()), 0)]],
+        vec![vec![
+            (At::Exact("/a".to_owned()), 0),
+            (At::Exact("/a".to_owned()), 1),
+        ]],
+        vec![
+            vec![(At::Exact("/a".to_owned()), 0)],
+            vec![(At::Exact("/b".to_owned()), 0)],
+        ],
+        vec![vec![(At::Exact("/a".to_owned()), 9)]],
+        vec![vec![(At::Default, 0), (At::Default, 1)]],
+        vec![vec![
+            (At::Below("/a".to_owned()), 0),
+            (At::Below("/a".to_owned()), 1),
+        ]],
+        vec![vec![(At::Below("/".to_owned()), 0)]],
+        vec![vec![(At::Below("/a/".to_owned()), 0)]],
+        vec![vec![(At::Below("a".to_owned()), 0)]],
     ];
     for relay in 2..2 + hostile.len() {
-        cases.push(vec![vec![("/a".to_owned(), relay)]]);
+        cases.push(vec![vec![(At::Exact("/a".to_owned()), relay)]]);
     }
     for paths in cases {
         let what = format!("{paths:?}");
@@ -1505,7 +1677,7 @@ fn set_hostile_refuses_path_bound_modes() {
         classes: Vec::new(),
         served_log: None,
     };
-    let paths = vec![vec![("/a".to_owned(), 1)]];
+    let paths = vec![vec![(At::Exact("/a".to_owned()), 1)]];
     let handle = rt
         .block_on(Server::spawn_with_paths(config, paths))
         .unwrap();

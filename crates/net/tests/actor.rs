@@ -17,7 +17,7 @@ mod actor {
     use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Access, Class, Event, EventId, Method, RelayId, SessionId, Window};
-    use bigbrotr_net::actor::{Limits, Report, SessionEnd};
+    use bigbrotr_net::actor::{Limits, Report, SessionEnd, Stop};
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
     use crate::common::actor::{config, limits, replay, spawn, spawn_limits, unix_s};
@@ -85,12 +85,12 @@ mod actor {
         assert_eq!(got, pushed);
 
         let stopped_at = run.clock.unix_ms_at(tokio::time::Instant::now());
-        let rest = run.stop().await;
+        let rest = run.stop(Stop::Clean).await;
         let [Report::SessionEnd(end)] = rest.as_slice() else {
             panic!("want one session end: {rest:?}");
         };
         assert_eq!(end.session, open.session);
-        assert_eq!(end.status, Status::Interrupted);
+        assert_eq!(end.status, Status::Ok);
         assert_eq!(
             (end.started_ms, end.ended_ms),
             (open.started_ms, stopped_at)
@@ -270,14 +270,11 @@ mod actor {
                 }
             }
             assert!(got.iter().all(|id| !bad_ids.contains(id)));
-            let rest = run.stop().await;
+            let rest = run.stop(Stop::Clean).await;
             let [Report::SessionEnd(end)] = rest.as_slice() else {
                 panic!("{rest:?}");
             };
-            assert_eq!(
-                (end.session, end.status),
-                (open.session, Status::Interrupted)
-            );
+            assert_eq!((end.session, end.status), (open.session, Status::Ok));
             assert_eq!(end.found, u64::try_from(good).unwrap());
             let invalid =
                 end.rejected.get("bad_sig").unwrap() + end.rejected.get("bad_id").unwrap();
@@ -401,7 +398,7 @@ mod actor {
                 }
                 Ending::Stop => {
                     let at = now();
-                    (run.stop().await, at)
+                    (run.stop(Stop::Removed).await, at)
                 }
             };
             let [Report::SessionEnd(end)] = rest.as_slice() else {
@@ -454,7 +451,7 @@ mod actor {
         drop(held);
         assert_eq!(run.pool.in_use(PoolKind::Live), 0);
         let pool = run.pool.clone();
-        drop(run.stop().await);
+        drop(run.stop(Stop::Clean).await);
         for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
             assert_eq!(pool.in_use(kind), 0, "{kind:?}");
         }

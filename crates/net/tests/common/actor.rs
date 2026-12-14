@@ -223,8 +223,8 @@ impl Run {
     }
 
     /// `stop`; the reports it gives, up to the end of the actor.
-    pub(crate) async fn stop(mut self) -> Vec<Report> {
-        self.actor.stop();
+    pub(crate) async fn stop(mut self, why: bigbrotr_net::actor::Stop) -> Vec<Report> {
+        self.actor.stop(why);
         self.actor.join().await;
         let mut rest = Vec::new();
         while let Ok(r) = self.reports.try_recv() {
