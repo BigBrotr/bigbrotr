@@ -75,7 +75,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 7                        # slowest of the first ten push runs after #511: 278 s
     env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}
     steps:

@@ -1,8 +1,9 @@
 //! Properties of the verification chain (docs/spec/collect.md#verification, docs/spec/code.md#admitted): every
 //! reason of the closed list is reachable, a message that fails two steps gets the reason of the first, and only
-//! `admit` builds an `Admitted`.
+//! `admit` builds an `Admitted`; the check of a stored row (`stored`, `signature`) agrees with `admit`.
 //! Sources of truth: the step table of collect.md for the reasons; the `nostr` crate for the inputs where its
-//! verdict and these rules differ; the source files for the scanner.
+//! verdict and these rules differ and for the stored checks; the BIP-340 test vectors
+//! (tests/data/bip340-test-vectors.csv, from the BIP repository); the source files for the scanner.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -11,9 +12,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use bigbrotr_core::verify::{Check, Reject, admit};
-use bigbrotr_core::{Kind, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use common::{MAX_EVENT_SIZE, Signer, nostr_admits, received};
+use bigbrotr_core::verify::{Check, Reject, admit, signature, stored};
+use bigbrotr_core::{
+    EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
+};
+use common::{MAX_EVENT_SIZE, Signer, generate, nostr_admits, received};
 
 fn verdict(raw: &str, policy: &KindPolicy, max: u32) -> Result<u32, Reject> {
     admit(&received(raw.as_bytes().to_vec()), policy, max, |_| None).map(|a| a.extra_keys())
@@ -408,4 +411,173 @@ fn only_admit_builds_admitted() {
             "crates/store/src/writer/forge.rs: Admitted built outside verify.rs",
         ]
     );
+}
+
+/// The verdict of `stored` on the fields as `parse` reads them (`None`: they do not parse, so no row holds them),
+/// and of `admit` at level `full`.
+fn stored_and_admit(raw: &[u8]) -> (Option<Result<(), Reject>>, Result<(), Reject>) {
+    let ours = parse(raw).ok().map(|p| stored(&p.event));
+    let admitted = admit(
+        &received(raw.to_vec()),
+        &KindPolicy::all(Level::Full),
+        MAX_EVENT_SIZE,
+        |_| None,
+    )
+    .map(|_| ());
+    (ours, admitted)
+}
+
+/// `stored` is `Ok` exactly where `admit` at level `full` and the `nostr` crate accept, and gives the `BadId` or
+/// `BadSig` of `admit`: on the inputs of the differential test and its pathological cases. Source of truth: the
+/// `nostr` crate (its own id serialization and Schnorr check).
+#[test]
+fn stored_agrees_with_admit_and_nostr() {
+    let mut disagree = Vec::new();
+    let mut counts = [0usize; 3]; // Ok, BadId, BadSig
+    let mut judge = |name: &str, raw: &[u8]| {
+        let theirs = nostr_admits(raw);
+        let (ours, admitted) = stored_and_admit(raw);
+        let agrees = match admitted {
+            Ok(()) => ours == Some(Ok(())) && theirs,
+            Err(reject @ (Reject::BadId | Reject::BadSig)) => ours == Some(Err(reject)) && !theirs,
+            // steps 1 to 4: no fields, so no stored row
+            Err(_) => ours.is_none() && !theirs,
+        };
+        match ours {
+            Some(Ok(())) => counts[0] += 1,
+            Some(Err(Reject::BadId)) => counts[1] += 1,
+            Some(Err(Reject::BadSig)) => counts[2] += 1,
+            _ => {}
+        }
+        if !agrees && disagree.len() < 10 {
+            disagree.push(format!(
+                "{name}: stored {ours:?}, admit {admitted:?}, nostr {theirs}: {}",
+                String::from_utf8_lossy(raw)
+            ));
+        }
+    };
+    for (name, raw, _) in generate::pathological() {
+        judge(&name, &raw);
+    }
+    generate::inputs(0x5eed_5707, 2_000, |_, raw| judge("generated", raw));
+    assert!(disagree.is_empty(), "{}", disagree.join("\n"));
+    // Each verdict is common, so agreement is not agreement on one answer only.
+    assert!(
+        counts.iter().all(|&n| n > 500),
+        "Ok, BadId, BadSig: {counts:?}"
+    );
+}
+
+/// The signature check on a stored id, with no content and no tags: one flipped bit of `sig`, `id` or `pubkey`
+/// fails it, and a `pubkey` that is no point fails it. Source of truth: the signature check of the `nostr` crate
+/// on the same three values.
+#[test]
+fn signature_on_stored_id() {
+    let s = Signer::new(5);
+    let event = parse(s.sign(1_765_000_000, 1, &[], "lean").as_bytes())
+        .unwrap()
+        .event;
+    let (id, pubkey, sig) = (event.id, event.pubkey, event.sig);
+    let nostr_signature = |id: &EventId, pubkey: &PubKey, sig: &[u8; 64]| {
+        nostr::prelude::Event::new(
+            nostr::prelude::EventId::from_byte_array(id.0),
+            nostr::prelude::PublicKey::from_byte_array(pubkey.0),
+            nostr::prelude::Timestamp::from_secs(0),
+            nostr::prelude::Kind::from_u16(0),
+            [],
+            "",
+            nostr::prelude::Signature::from_byte_array(*sig),
+        )
+        .verify_signature()
+    };
+    let mut cases = vec![("as signed".to_string(), id, pubkey, sig, Ok(()))];
+    for bit in 0..512 {
+        let mut bad = sig;
+        bad[bit / 8] ^= 1 << (bit % 8);
+        cases.push((
+            format!("sig bit {bit}"),
+            id,
+            pubkey,
+            bad,
+            Err(Reject::BadSig),
+        ));
+    }
+    for bit in 0..256 {
+        let mut bad = id;
+        bad.0[bit / 8] ^= 1 << (bit % 8);
+        cases.push((
+            format!("id bit {bit}"),
+            bad,
+            pubkey,
+            sig,
+            Err(Reject::BadSig),
+        ));
+        let mut bad = pubkey;
+        bad.0[bit / 8] ^= 1 << (bit % 8);
+        cases.push((
+            format!("pubkey bit {bit}"),
+            id,
+            bad,
+            sig,
+            Err(Reject::BadSig),
+        ));
+    }
+    // not an x coordinate: at or above the field size, and below it but with no point (vector 5 of BIP-340)
+    for no_point in [
+        [0xff; 32],
+        hex32("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F"),
+        hex32("EEFDEA4CDB677750A420FEE807EACF21EB9898AE79B9768766E4FAA04A2D4A34"),
+    ] {
+        assert!(secp256k1::XOnlyPublicKey::from_byte_array(no_point).is_err());
+        cases.push((
+            format!("pubkey {}", hex::encode(no_point)),
+            id,
+            PubKey(no_point),
+            sig,
+            Err(Reject::BadSig),
+        ));
+    }
+    for (name, id, pubkey, sig, want) in cases {
+        assert_eq!(signature(&id, &pubkey, &sig), want, "{name}");
+        assert_eq!(
+            nostr_signature(&id, &pubkey, &sig),
+            want.is_ok(),
+            "{name}: nostr"
+        );
+    }
+}
+
+fn hex32(s: &str) -> [u8; 32] {
+    hex::decode(s).unwrap().try_into().unwrap()
+}
+
+/// Each verification vector of BIP-340 with a 32-byte message gives its listed result. Source of truth: the CSV of
+/// the BIP (bip-0340/test-vectors.csv of github.com/bitcoin/bips), committed as is.
+#[test]
+fn signature_bip340_vectors() {
+    let text = include_str!("data/bip340-test-vectors.csv");
+    let mut checked = Vec::new();
+    for line in text.lines().skip(1).filter(|l| !l.trim().is_empty()) {
+        // index, secret key, public key, aux_rand, message, signature, verification result, comment
+        let f: Vec<&str> = line.splitn(8, ',').collect();
+        let Ok(message) = <[u8; 32]>::try_from(hex::decode(f[4]).unwrap()) else {
+            continue; // the vectors of BIP-340 for a message of another length: an event id has 32 bytes
+        };
+        let want = match f[6] {
+            "TRUE" => Ok(()),
+            "FALSE" => Err(Reject::BadSig),
+            other => panic!("vector {}: result {other}", f[0]),
+        };
+        let sig: [u8; 64] = hex::decode(f[5]).unwrap().try_into().unwrap();
+        assert_eq!(
+            signature(&EventId(message), &PubKey(hex32(f[2])), &sig),
+            want,
+            "vector {}: {}",
+            f[0],
+            f[7]
+        );
+        checked.push(f[0]);
+    }
+    // indexes 0 to 14 have a 32-byte message; 15 to 18 have 0, 1, 17 and 100 bytes
+    assert_eq!(checked, (0..15).map(|i| i.to_string()).collect::<Vec<_>>());
 }
