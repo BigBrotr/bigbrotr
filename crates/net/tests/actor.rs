@@ -1439,7 +1439,7 @@ mod actor {
             t_from: at,
             t_to: at + 1,
         };
-        run.actor.history(w, Class::Paged, SessionId(101));
+        run.actor.history(w, Class::Paged, SessionId(101), None);
         let open = run.open().await;
         assert_eq!(open.session, SessionId(101));
         let end = run.end().await;
@@ -1577,10 +1577,13 @@ mod actor {
         let windows = [(1_000, 2_000), (3_000, 4_000), (5_000, 6_000)]
             .map(|(t_from, t_to)| Window { t_from, t_to });
         let fetched = EventId([7; 32]);
-        run.actor.history(windows[0], Class::Paged, SessionId(101));
+        run.actor
+            .history(windows[0], Class::Paged, SessionId(101), None);
         run.actor.fetch(vec![fetched], SessionId(101));
-        run.actor.history(windows[1], Class::Paged, SessionId(102));
-        run.actor.history(windows[2], Class::Nip77, SessionId(103));
+        run.actor
+            .history(windows[1], Class::Paged, SessionId(102), None);
+        run.actor
+            .history(windows[2], Class::Paged, SessionId(103), None);
 
         for (w, id) in windows.iter().zip([101, 102, 103]) {
             let open = run.open().await;
@@ -1678,8 +1681,8 @@ mod actor {
             t_from: 1_000,
             t_to: 2_000,
         };
-        run.actor.history(a, Class::Paged, SessionId(101));
-        run.actor.history(b, Class::Paged, SessionId(102));
+        run.actor.history(a, Class::Paged, SessionId(101), None);
+        run.actor.history(b, Class::Paged, SessionId(102), None);
         // The clock is held while the test yields, so the `EOSE` of A, 13 bytes, is not out yet when the `REQ` of A
         // is counted, and the event is pushed to the open subscription of A.
         for _ in 0..1_000 {

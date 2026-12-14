@@ -1,6 +1,6 @@
-//! The NIP-77 client: the `NEG-*` frames and the reconciliation as a pure state machine
-//! (docs/spec/collect.md#nip77). No socket, no clock, no task: the session sends what `Step::Send` holds and ends on
-//! every other step. The reconciliation is the pinned `negentropy` crate; the framing is our own.
+//! The NIP-77 client: the `NEG-*` frames, the `COUNT` that sizes a window, and the reconciliation as a pure state
+//! machine (docs/spec/collect.md#nip77). No socket, no clock, no task: the session sends what `Step::Send` holds and
+//! ends on every other step. The reconciliation is the pinned `negentropy` crate; the framing is our own.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
@@ -74,6 +74,13 @@ pub enum ClientMsg {
     Close {
         sub: String,
     },
+    /// `COUNT` (NIP-45) of the window `[since, until]`, both included: the size of a window before its `NEG-OPEN`
+    /// (docs/spec/collect.md#nip77, "Windows").
+    Count {
+        sub: String,
+        since: u64,
+        until: u64,
+    },
 }
 
 impl ClientMsg {
@@ -93,6 +100,9 @@ impl ClientMsg {
                 format!(r#"["NEG-MSG","{sub}","{}"]"#, to_hex(payload))
             }
             ClientMsg::Close { sub } => format!(r#"["NEG-CLOSE","{sub}"]"#),
+            ClientMsg::Count { sub, since, until } => {
+                format!(r#"["COUNT","{sub}",{{"since":{since},"until":{until}}}]"#)
+            }
         }
     }
 }
@@ -146,6 +156,73 @@ impl RelayMsg {
         } else {
             Err(NegError::Malformed)
         }
+    }
+}
+
+/// The message type of a relay frame: the first string of its array, unchecked past it. `None`: no array that
+/// starts with a string. A NIP-77 session reads it to know which parser a frame of the history socket needs.
+pub fn kind(raw: &[u8]) -> Option<String> {
+    let mut r = Reader { raw, at: 0 };
+    r.token(b'[').ok()?;
+    r.string().ok()
+}
+
+/// A `COUNT` answer of the relay (NIP-45).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Count {
+    pub sub: String,
+    pub count: u64,
+    /// The relay marked the count `approximate`: any value of the member but `false`, so that a relay that writes it
+    /// in another form is not taken at its word. An approximate count serves the cut of a window, never as proof of
+    /// its size.
+    pub approximate: bool,
+}
+
+/// `["COUNT", sub, {"count": n, …}]` (NIP-45), in strict JSON. Members other than `count` and `approximate` (`hll`)
+/// are read past. At most `MESSAGE_MAX` bytes, checked before any byte is read.
+pub fn count(raw: &[u8]) -> Result<Count, NegError> {
+    if raw.len() > MESSAGE_MAX {
+        return Err(NegError::TooLarge);
+    }
+    let mut r = Reader { raw, at: 0 };
+    r.token(b'[')?;
+    if r.string()? != "COUNT" {
+        return Err(NegError::Malformed);
+    }
+    r.token(b',')?;
+    let sub = r.string()?;
+    r.token(b',')?;
+    r.token(b'{')?;
+    let mut count = None;
+    let mut approximate = false;
+    if !r.next_is(b'}') {
+        loop {
+            let key = r.string()?;
+            r.token(b':')?;
+            if key == "count" && count.is_none() {
+                count = Some(r.uint()?);
+            } else if key == "count" {
+                return Err(NegError::Malformed);
+            } else if key == "approximate" {
+                approximate |= r.value()? != b"false";
+            } else {
+                r.value()?;
+            }
+            if !r.next_is(b',') {
+                break;
+            }
+            r.token(b',')?;
+        }
+    }
+    r.token(b'}')?;
+    r.token(b']')?;
+    match count {
+        Some(count) if r.next_is_end() => Ok(Count {
+            sub,
+            count,
+            approximate,
+        }),
+        _ => Err(NegError::Malformed),
     }
 }
 
@@ -236,6 +313,11 @@ impl Client {
     /// allows 1 round per 16 ids of the local set and of the largest relay set, 4 times the worst measured rate.
     fn rounds_max(local: usize) -> usize {
         64 + (local + SET_MAX) / 16
+    }
+
+    /// The subscription id of the reconciliation: a frame of another one is not for this client.
+    pub fn sub(&self) -> &str {
+        &self.sub
     }
 
     /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01).
