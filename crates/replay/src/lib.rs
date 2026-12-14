@@ -1,7 +1,7 @@
 //! Fake relays on real sockets, with hostile modes, for tests and the load test. Never in the binary or the image.
 //!
 //! `Server::spawn` starts one listener per relay on `127.0.0.1`; `Server::spawn_with_paths` also puts relays on one
-//! listener, each at its own path. Every relay holds every event of the corpus and
+//! listener, each at its own path, below it, or on every other path. Every relay holds every event of the corpus and
 //! answers `REQ` with the stored events that match (newest first, NIP-01), then `EOSE`, then live events. A relay of
 //! class `nip77` also answers `COUNT` (NIP-45) and `NEG-*` (NIP-77) like strfry. It speaks its own encoding
 //! (`wire`), so it shares no code with `net` (docs/spec/code.md#replay). The served log has a line per copy sent.
@@ -153,19 +153,56 @@ pub struct Counters {
 
 pub struct Server;
 
-/// Relays on one listener of `127.0.0.1`, each at its own path (`/a`): the listener reads the path of each request
-/// and gives it to the relay of that path; a path of no relay gets HTTP 404, an upgrade too.
-pub type Paths = Vec<(String, usize)>;
+/// Relays on one listener of `127.0.0.1`: the listener reads the path of each request (without the query) and
+/// gives it to the relay that the path reaches, in this order: the relay of `At::Exact` of the path, the relay of
+/// the longest `At::Below` path that holds it, the relay of `At::Default`. A path that reaches no relay gets HTTP
+/// 404, an upgrade too (docs/spec/code.md#replay-paths).
+pub type Paths = Vec<(At, usize)>;
+
+/// The paths of a shared listener that one relay takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum At {
+    /// The path alone (`/a`).
+    Exact(String),
+    /// The path and every path below it: `/relay`, `/relay/x`, not `/relayx`.
+    Below(String),
+    /// Every path of no other relay, `/` included; one per listener.
+    Default,
+}
+
+impl At {
+    /// The rank of the relay for the path `route`, the highest first; `None`: the path does not reach it.
+    fn rank(&self, route: &str) -> Option<usize> {
+        match self {
+            Self::Exact(p) => (p == route).then_some(usize::MAX),
+            Self::Below(p) => route
+                .strip_prefix(p.as_str())
+                .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                .map(|_| p.len()),
+            Self::Default => Some(0),
+        }
+    }
+}
+
+/// The relay that the path `route` reaches on a listener of `paths`.
+fn reached(paths: &[(At, usize)], route: &str) -> Option<usize> {
+    paths
+        .iter()
+        .filter_map(|(at, relay)| at.rank(route).map(|rank| (rank, *relay)))
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, relay)| relay)
+}
 
 impl Server {
     pub async fn spawn(config: Config) -> io::Result<Handle> {
         Self::spawn_with_paths(config, Vec::new()).await
     }
 
-    /// `spawn`, with the relays of each entry of `ports` on one listener, each at its path, and the others on their
-    /// own. Such a relay can play every mode but those `needs_own_listener` names: `BrokenAaaa` and `TwoPorts` bind
-    /// listeners of their own, and `CatchAll` and `Rebind(Redirect::Chain)` answer on paths that the shared listener
-    /// routes to no relay.
+    /// `spawn`, with the relays of each entry of `ports` on one listener, each at its paths (`Paths`), and the others
+    /// on their own. Such a relay can play every mode but those `needs_own_listener` names: `BrokenAaaa` and
+    /// `TwoPorts` bind listeners of their own, and `CatchAll` and `Rebind(Redirect::Chain)` answer on paths that the
+    /// shared listener routes to no relay. `InvalidInput`: a bad path, an entry twice (two defaults too), a relay on
+    /// two entries or none, or such a mode.
     pub async fn spawn_with_paths(config: Config, ports: Vec<Paths>) -> io::Result<Handle> {
         let Config {
             corpus,
@@ -289,7 +326,8 @@ impl Handle {
         self.shared.started
     }
 
-    /// `ws://<addr>`, with the path of a relay on a shared listener (`Server::spawn_with_paths`).
+    /// `ws://<addr>`, with the own path of a relay on a shared listener (`Server::spawn_with_paths`): the path of
+    /// `At::Exact` or `At::Below`, `/` for `At::Default`.
     pub fn url(&self, relay: usize) -> String {
         lock(&self.shared.relays[relay]).url()
     }
@@ -483,12 +521,19 @@ fn placed(
 ) -> io::Result<Vec<Option<(usize, String)>>> {
     let mut on_port = vec![None; normal + hostile.len()];
     for (p, paths) in ports.iter().enumerate() {
-        for (path, relay) in paths {
+        for (at, relay) in paths {
             let mode = relay.checked_sub(normal).and_then(|j| hostile.get(j));
+            let path = match at {
+                At::Exact(path) | At::Below(path) => path.as_str(),
+                At::Default => "/",
+            };
             let what = if !path.starts_with('/') || path.contains('?') {
                 Some(format!("path {path:?} is not a path without a query"))
-            } else if paths.iter().filter(|(other, _)| other == path).count() > 1 {
-                Some(format!("path {path} is twice on shared listener {p}"))
+            } else if matches!(at, At::Below(_)) && path.ends_with('/') {
+                // `/` below it is every path: that is the default.
+                Some(format!("path {path} below a relay ends with /"))
+            } else if paths.iter().filter(|(other, _)| other == at).count() > 1 {
+                Some(format!("{at:?} is twice on shared listener {p}"))
             } else if let Some(why) = mode.and_then(needs_own_listener) {
                 Some(format!("relay {relay}: {why}"))
             } else {
@@ -501,7 +546,7 @@ fn placed(
             if let Some(what) = what {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
             }
-            on_port[*relay] = Some((p, path.clone()));
+            on_port[*relay] = Some((p, path.to_owned()));
         }
     }
     Ok(on_port)
@@ -511,7 +556,7 @@ fn placed(
 fn needs_own_listener(mode: &Hostile) -> Option<&'static str> {
     match mode {
         Hostile::BrokenAaaa | Hostile::TwoPorts(_) => Some("its mode binds listeners of its own"),
-        // The shared listener gives a relay only the requests of its own path.
+        // The shared listener gives a relay only the requests of the paths that reach it.
         Hostile::CatchAll { .. } => Some("CatchAll answers on every path of its listener"),
         Hostile::Rebind(Redirect::Chain(_)) => {
             Some("Rebind(Chain) redirects to /hop/<k> of its listener")
@@ -572,7 +617,8 @@ struct PathPort {
 struct Relay {
     /// The listener: its own, or the shared one of `path`.
     addr: SocketAddr,
-    /// The shared listener and the path of the relay on it; `None`: its own listener serves every path.
+    /// The shared listener and the own path of the relay on it (`Handle::url`); `None`: its own listener serves every
+    /// path.
     path: Option<(usize, String)>,
     /// The second listener of `Hostile::TwoPorts`.
     second: Option<SocketAddr>,
@@ -1098,11 +1144,7 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
             let Some((head, request)) = http::read_head(&mut tcp).await else {
                 return;
             };
-            let relay = paths
-                .iter()
-                .find(|(path, _)| path == request.route())
-                .map(|(_, r)| *r);
-            let Some(relay) = relay else {
+            let Some(relay) = reached(&paths, request.route()) else {
                 let _ = tcp.write_all(&http::not_found()).await;
                 let _ = tcp.shutdown().await;
                 return;
@@ -1248,10 +1290,12 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
         // The writer ends the connection once the close frame is out.
         std::future::pending::<()>().await;
     };
-    // The URL the client dialled: the second listener of `TwoPorts` has its own.
-    let url = match &lock(&shared.relays[relay]).path {
-        Some((_, path)) => format!("ws://{local}{path}"),
-        None => format!("ws://{local}"),
+    // The URL the client dialled: the second listener of `TwoPorts` has its own, and on a shared listener the path
+    // of the request names it.
+    let url = if lock(&shared.relays[relay]).path.is_some() {
+        format!("ws://{local}{}", request.route())
+    } else {
+        format!("ws://{local}")
     };
     let slow = match mode {
         Some(Hostile::Slow { bytes_per_s }) => Some(bytes_per_s.max(1)),

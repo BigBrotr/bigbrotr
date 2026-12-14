@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_replay::{
-    Class, Config, Handle, Hostile, Nip77, Over, Pair, Rate, Redirect, ServedLog, Server,
+    At, Class, Config, Handle, Hostile, Nip77, Over, Pair, Rate, Redirect, ServedLog, Server,
     WriteGate, fixtures,
 };
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
@@ -1641,8 +1641,9 @@ fn two_ports_cut_and_back() {
         .unwrap();
 }
 
-/// Property: the served log names a relay on a shared listener by its URL with the path, so the copies of two
-/// relays on one port stay apart. Source of truth: `Handle::url` of each relay and the corpus served.
+/// Property: the served log names a relay on a shared listener by the URL the client dialled, with the path of the
+/// request: the own path of a relay at an exact path, the path below the path of a relay. So the copies of two relays
+/// on one port stay apart. Source of truth: `Handle::url` of each relay, the dialled URL and the corpus served.
 #[test]
 fn served_log_names_the_path() {
     let corpus = fixtures::synthetic(5);
@@ -1650,7 +1651,10 @@ fn served_log_names_the_path() {
     let mut cfg = config(corpus.clone(), 2, Rate::off());
     cfg.served_log = Some(ServedLog::create(&path).unwrap());
     let rt = runtime();
-    let ports = vec![vec![("/a".to_owned(), 0), ("/b".to_owned(), 1)]];
+    let ports = vec![vec![
+        (At::Exact("/a".to_owned()), 0),
+        (At::Below("/b".to_owned()), 1),
+    ]];
     let handle = rt.block_on(Server::spawn_with_paths(cfg, ports)).unwrap();
     let mut a = connect(&handle, 0);
     assert_eq!(req(&mut a, "s", &[json!({})]).len(), corpus.len());
@@ -1659,4 +1663,13 @@ fn served_log_names_the_path() {
     let urls: HashSet<String> = served_lines(&path).into_iter().map(|l| l.0).collect();
     assert_eq!(urls, HashSet::from([handle.url(0)]));
     assert!(handle.url(0).ends_with("/a") && handle.url(1).ends_with("/b"));
+
+    let mut b = connect_at(handle.addr(1), "/b/bb-0123456789abcdef");
+    assert_eq!(req(&mut b, "s", &[json!({})]).len(), corpus.len());
+    assert!(req(&mut b, "sync", &[json!({"limit": 0})]).is_empty());
+    let below = format!("ws://{}/b/bb-0123456789abcdef", handle.addr(1));
+    let lines = served_lines(&path);
+    let urls: HashSet<String> = lines.iter().map(|l| l.0.clone()).collect();
+    assert_eq!(urls, HashSet::from([handle.url(0), below.clone()]));
+    assert_eq!(lines.iter().filter(|l| l.0 == below).count(), corpus.len());
 }
