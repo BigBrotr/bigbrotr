@@ -181,7 +181,10 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
     });
     match report {
         Ok(Report::Migrate(doc)) => out.document(&doc, |style| render::migrate(&doc, style)),
-        Ok(Report::Ops(never)) => match never {},
+        Ok(Report::Ops(report)) => match out.document(&report, |_| report.text()) {
+            0 => report.exit_code(),
+            failed => failed,
+        },
         Err(e) => out.problem(&store_problem(&e), e.exit_code()),
     }
 }
