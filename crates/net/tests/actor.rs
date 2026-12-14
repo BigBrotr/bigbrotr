@@ -41,6 +41,7 @@ mod actor {
     /// instant the relay got the `REQ`. Row "a `NOTICE` of the refused class": v0.1 has no host pause, so the session
     /// stays open and is read. Row "clean stop": the session ends `ok` at the stop.
     #[tokio::test(start_paused = true)]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn session_starts_at_eose() {
         let corpus = fixtures::synthetic(8);
         let net = replay(config(corpus[..3].to_vec(), 1, Vec::new())).await;
@@ -103,6 +104,7 @@ mod actor {
     /// event first). Those copies are `req` copies of their own session; the subscription is replaced with
     /// `since` = now, and the live session starts at the `EOSE` of the replacement.
     #[tokio::test(start_paused = true)]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn events_before_eose_are_req_copies() {
         let net = replay(config(Vec::new(), 0, vec![Hostile::Huge { bytes: 2_000 }])).await;
         let mut run = spawn(Some((&net, 0)), None);
@@ -174,6 +176,7 @@ mod actor {
     /// any other `CLOSED` cost the socket: a new connection on the failure ladder. `rate-limited:` keeps the socket
     /// and subscribes again after the larger of 60 s and the relay's value (±20%), with the recovery `REQ`.
     #[tokio::test(start_paused = true)]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn closed_prefix_sets_status() {
         for (text, status) in [
             ("auth-required: sign in", Status::RefusedAuth),
@@ -246,6 +249,7 @@ mod actor {
     /// the rule holds; no
     /// bad copy is admitted; the relay waits the violation wait (15 min ± 20%) before the next connection.
     #[tokio::test(start_paused = true)]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn one_percent_rule() {
         // 9 bad of 100: under 10. 10 bad at the end of 1,000: 1%, not more than 1%, at every copy.
         for (n, bad) in [
@@ -319,6 +323,7 @@ mod actor {
     /// counts no `too_large`, and the actor connects again. At the limit itself the message is read, and its event,
     /// above `max_event_size`, is a `too_large` copy.
     #[tokio::test(start_paused = true)]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
     async fn message_over_limit_is_a_gap() {
         let limit = LIMITS.message();
         let net = replay(config(
