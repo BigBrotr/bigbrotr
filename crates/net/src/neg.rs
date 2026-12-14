@@ -10,6 +10,8 @@ use std::sync::Arc;
 use bigbrotr_core::EventId;
 use negentropy::{Bound, Id, Item, Negentropy, NegentropyStorageBase, NegentropyStorageVector};
 
+use crate::msg::{Malformed, Reader, nibble};
+
 /// The largest message inside a NIP-77 session, in bytes (docs/spec/flow.md#path, step 2).
 pub const MESSAGE_MAX: usize = 2 << 20;
 /// The client frame limit lies in these bounds (docs/spec/collect.md#class): the smallest limit that the negentropy
@@ -47,6 +49,12 @@ pub enum NegError {
     Closed { reason: String },
     /// The payload breaks the negentropy protocol.
     Protocol(negentropy::Error),
+}
+
+impl From<Malformed> for NegError {
+    fn from(_: Malformed) -> Self {
+        NegError::Malformed
+    }
 }
 
 /// A frame from the client to the relay. `encode` writes the subscription id with no JSON escape: the ids that
@@ -358,128 +366,6 @@ impl NegentropyStorageBase for Shared {
 
     fn find_lower_bound(&self, first: usize, last: usize, value: &Bound) -> usize {
         self.0.find_lower_bound(first, last, value)
-    }
-}
-
-/// A cursor over one frame: strict JSON, only the parts a NIP-77 frame holds (strings and one unsigned integer).
-struct Reader<'a> {
-    raw: &'a [u8],
-    at: usize,
-}
-
-impl Reader<'_> {
-    fn skip_space(&mut self) {
-        while matches!(self.raw.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
-        }
-    }
-
-    fn next_is(&mut self, c: u8) -> bool {
-        self.skip_space();
-        self.raw.get(self.at) == Some(&c)
-    }
-
-    fn next_is_end(&mut self) -> bool {
-        self.skip_space();
-        self.at == self.raw.len()
-    }
-
-    fn token(&mut self, c: u8) -> Result<(), NegError> {
-        if self.next_is(c) {
-            self.at += 1;
-            Ok(())
-        } else {
-            Err(NegError::Malformed)
-        }
-    }
-
-    fn byte(&mut self) -> Result<u8, NegError> {
-        let c = *self.raw.get(self.at).ok_or(NegError::Malformed)?;
-        self.at += 1;
-        Ok(c)
-    }
-
-    fn string(&mut self) -> Result<String, NegError> {
-        self.token(b'"')?;
-        let mut out = Vec::new();
-        loop {
-            match self.byte()? {
-                b'"' => break,
-                b'\\' => {
-                    let c = match self.byte()? {
-                        b'"' => '"',
-                        b'\\' => '\\',
-                        b'/' => '/',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => self.code_point()?,
-                        _ => return Err(NegError::Malformed),
-                    };
-                    out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
-                }
-                c if c < 0x20 => return Err(NegError::Malformed),
-                c => out.push(c),
-            }
-        }
-        String::from_utf8(out).map_err(|_| NegError::Malformed)
-    }
-
-    /// The character of a `\u` escape whose `\u` is read; a surrogate only as a high and low pair.
-    fn code_point(&mut self) -> Result<char, NegError> {
-        let first = self.hex4()?;
-        let code = match first {
-            0xD800..=0xDBFF => {
-                if self.byte()? != b'\\' || self.byte()? != b'u' {
-                    return Err(NegError::Malformed);
-                }
-                let low = self.hex4()?;
-                if !(0xDC00..=0xDFFF).contains(&low) {
-                    return Err(NegError::Malformed);
-                }
-                0x10000 + ((first - 0xD800) << 10) + (low - 0xDC00)
-            }
-            _ => first,
-        };
-        char::from_u32(code).ok_or(NegError::Malformed)
-    }
-
-    fn hex4(&mut self) -> Result<u32, NegError> {
-        let mut n = 0;
-        for _ in 0..4 {
-            n = (n << 4) | u32::from(nibble(self.byte()?).ok_or(NegError::Malformed)?);
-        }
-        Ok(n)
-    }
-
-    /// A JSON integer ≥ 0 that fits a u64: no sign, fraction or exponent, no leading zero.
-    fn uint(&mut self) -> Result<u64, NegError> {
-        self.skip_space();
-        let start = self.at;
-        let mut n: u64 = 0;
-        while let Some(c) = self.raw.get(self.at).filter(|c| c.is_ascii_digit()) {
-            n = n
-                .checked_mul(10)
-                .and_then(|n| n.checked_add(u64::from(c - b'0')))
-                .ok_or(NegError::Malformed)?;
-            self.at += 1;
-        }
-        let digits = self.at - start;
-        if digits == 0 || (digits > 1 && self.raw[start] == b'0') {
-            return Err(NegError::Malformed);
-        }
-        Ok(n)
-    }
-}
-
-fn nibble(c: u8) -> Option<u8> {
-    match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        b'A'..=b'F' => Some(c - b'A' + 10),
-        _ => None,
     }
 }
 

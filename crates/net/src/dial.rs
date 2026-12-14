@@ -657,9 +657,11 @@ async fn tcp(addr: SocketAddr) -> io::Result<TcpStream> {
     // Before connect: the window scale that the SYN offers follows the receive buffer.
     socket.set_recv_buffer_size(RECEIVE_BUFFER)?;
     socket.set_nonblocking(true)?;
-    TcpSocket::from_std_stream(socket.into())
-        .connect(addr)
-        .await
+    let socket = TcpSocket::from_std_stream(socket.into());
+    // A `REQ`, a `CLOSE` and a ping are small frames that must leave at once: with Nagle a frame waits for the ack
+    // of the one before it, so the recovery `REQ` and the keepalive would leave late.
+    socket.set_nodelay(true)?;
+    socket.connect(addr).await
 }
 
 /// TLS with SNI the host name (`wss`), then the upgrade, which must answer `101`; an answer other than `101` gives

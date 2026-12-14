@@ -1,6 +1,6 @@
 //! `reconcile` (docs/spec/cli.md#short-commands, docs/spec/collect.md#start-stop-crash). The expected positions are
-//! written by hand from the session rules of docs/spec/data.md#sessions; the invariants after a run are the queries
-//! of `doctor` (docs/spec/data.md#write-chain), written here.
+//! written by hand from the session rules of docs/spec/data.md#sessions; the invariants before and after a run are
+//! those of `doctor` (docs/spec/cli.md#doctor), which must find the three that reconcile repairs at 0 after it.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -12,7 +12,8 @@ use std::thread::JoinHandle;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, RelayId};
-use bigbrotr_store::ops::{OpsCmd, reconcile};
+use bigbrotr_store::ops::doctor::Invariants;
+use bigbrotr_store::ops::{OpsCmd, OpsReport, reconcile};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{CursorMove, SessionMethod, SessionRow, Stream};
@@ -100,55 +101,28 @@ async fn set_pos(db: &TempDb, relay: RelayId, stream: Stream, pos: i64) {
         .unwrap();
 }
 
-/// `cursors_beyond_acknowledged` of doctor: a live cursor after W, or a history cursor that no closed `req` or `neg`
-/// session of its relay reaches (`t_from` at or below it).
-async fn cursors_beyond(db: &TempDb) -> usize {
-    let w: i64 = db
-        .postgres()
-        .query_one(
-            "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    let reached: BTreeMap<u32, u64> = db
-        .clickhouse()
-        .query(
-            "SELECT relay, min(t_from) FROM sessions FINAL \
-             WHERE method IN ('req', 'neg') AND status != 'open' GROUP BY relay",
-        )
-        .fetch_all::<(u32, u64)>()
-        .await
-        .unwrap()
-        .into_iter()
-        .collect();
-    let rows = db
-        .postgres()
-        .query(
-            "SELECT relay, stream, pos FROM cursor WHERE pos IS NOT NULL",
-            &[],
-        )
-        .await
-        .unwrap();
-    rows.iter()
-        .filter(|r| {
-            let (relay, stream, pos): (i32, &str, i64) = (r.get(0), r.get(1), r.get(2));
-            match stream {
-                "live" => pos > w,
-                _ => reached
-                    .get(&u32::try_from(relay).unwrap())
-                    .is_none_or(|t| i128::from(*t) > i128::from(pos)),
-            }
-        })
-        .count()
+/// The invariants that `bigbrotr doctor` finds on `db`.
+async fn doctor(db: &TempDb) -> Invariants {
+    match OpsCmd::Doctor.run(db.store()).await.unwrap() {
+        OpsReport::Doctor(d) => d.invariants.unwrap(),
+        other => panic!("not a doctor document: {other:?}"),
+    }
+}
+
+/// The three invariants of doctor that reconcile repairs (docs/spec/cli.md#doctor), in the order of its document.
+fn repaired(i: &Invariants) -> [u64; 3] {
+    [
+        i.cursors_beyond_acknowledged,
+        i.relays_missing_in_clickhouse,
+        i.identity_sequences_behind_data,
+    ]
 }
 
 /// Property: a history cursor below every window that the closed sessions of its relay wrote moves up to the nearest
 /// `t_from` above it, or to no position with no window above; a cursor inside a window does not move; an `open` row
 /// and an empty window prove nothing; a live cursor after W moves to W; the relays argument limits the run; a second
-/// run moves nothing. Source of truth: the positions below, from docs/spec/data.md#sessions by hand, and the cursor
-/// query of doctor.
+/// run moves nothing; doctor then finds no cursor beyond what is acknowledged. Source of truth: the positions below,
+/// from docs/spec/data.md#sessions by hand, and `bigbrotr doctor`.
 #[tokio::test]
 async fn cursor_moves_back_to_sessions() {
     let db = TempDb::new().await;
@@ -186,9 +160,11 @@ async fn cursor_moves_back_to_sessions() {
     set_pos(&db, r[4], Stream::History, 700).await;
     set_pos(&db, r[5], Stream::Live, W_MS + 5_000).await;
     set_pos(&db, r[0], Stream::Live, W_MS - 1).await;
+    // r2 is not counted: doctor checks only that a window starts at or below a history cursor, and a gap between
+    // two windows passes that check. reconcile moves r2 all the same.
     assert_eq!(
-        cursors_beyond(&db).await,
-        4,
+        repaired(&doctor(&db).await),
+        [4, 0, 0],
         "r1, r3, r4 and the live cursor of r5"
     );
 
@@ -212,7 +188,7 @@ async fn cursor_moves_back_to_sessions() {
     assert_eq!(pos(r[5], Stream::Live).await, Some(W_MS));
     assert_eq!(pos(r[0], Stream::Live).await, Some(W_MS - 1));
     assert_eq!(all.back.len(), 4, "{:?}", all.back);
-    assert_eq!(cursors_beyond(&db).await, 0);
+    assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
     let rows: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM cursor", &[])
@@ -282,8 +258,8 @@ async fn next(db: &TempDb, sequence: &str) -> i64 {
 /// Property: a relay copy deleted from ClickHouse is copied back from the registry; a copy that PostgreSQL lost
 /// comes back into the registry with its id, URL and host id; a copy whose URL has another id in PostgreSQL is
 /// reported and changes nothing; each sequence set below the highest id moves above it, so the next relay, host and
-/// session ids are new; no row count of any table falls; a second run copies and moves nothing. Source of truth: the
-/// planted rows, and the relay and sequence queries of doctor written here.
+/// session ids are new; no row count of any table falls; doctor then finds no relay missing and no sequence behind;
+/// a second run copies and moves nothing. Source of truth: the planted rows, and `bigbrotr doctor`.
 #[tokio::test]
 async fn relays_and_sequences() {
     let db = TempDb::new().await;
@@ -309,12 +285,23 @@ async fn relays_and_sequences() {
         .await
         .unwrap();
     // Copies of relays that the registry lost: one new URL with a host PostgreSQL does not know, one with the URL of
-    // r0 under another id.
+    // r0 under another id, and one whose host id is the host of r0 in PostgreSQL under another name.
+    let host_of_r0: i32 = db
+        .postgres()
+        .query_one(
+            "SELECT host FROM relay WHERE id = $1",
+            &[&i32::try_from(r[0].0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get(0);
     ch.query(
         "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
          VALUES (500, 'wss://lost.example.com', 'clearnet', 400, 1, 0, '2026-12-01 10:00:00.250', 'seed'), \
-                (501, 'wss://relay0.example.com', 'clearnet', 401, 1, 0, '2026-12-01 10:00:00', 'seed')",
+                (501, 'wss://relay0.example.com', 'clearnet', 401, 1, 0, '2026-12-01 10:00:00', 'seed'), \
+                (502, 'wss://taken.example.com', 'clearnet', ?, 1, 0, '2026-12-01 10:00:00', 'seed')",
     )
+    .bind(host_of_r0)
     .execute()
     .await
     .unwrap();
@@ -331,15 +318,11 @@ async fn relays_and_sequences() {
             .await
             .unwrap();
     }
-    let missing_in_ch: u64 = ch
-        .query(
-            "SELECT uniqExact(relay) FROM (SELECT relay FROM sightings UNION ALL SELECT relay FROM sessions) \
-             WHERE relay NOT IN (SELECT id FROM relays)",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(missing_in_ch, 1);
+    assert_eq!(
+        repaired(&doctor(&db).await),
+        [0, 1, 2],
+        "r1 has no copy; the relay and session sequences are behind"
+    );
     let before = counts(&db).await;
 
     let doc = reconcile::run(db.store()).await.unwrap();
@@ -349,7 +332,7 @@ async fn relays_and_sequences() {
             doc.relays.to_postgres,
             doc.relays.conflicts.clone()
         ),
-        (1, 1, vec![501])
+        (1, 1, vec![501, 502])
     );
 
     let copy: (String, u32) = ch
@@ -375,15 +358,15 @@ async fn relays_and_sequences() {
     assert_eq!(row.get::<_, &str>(3), "clearnet");
     assert_eq!(row.get::<_, &str>(4), "seed");
     assert_eq!(row.get::<_, i64>(5), 1_796_119_200_250);
-    let urls_of_501: i64 = db
+    let conflicts: i64 = db
         .postgres()
-        .query_one("SELECT count(*) FROM relay WHERE id = 501", &[])
+        .query_one("SELECT count(*) FROM relay WHERE id IN (501, 502)", &[])
         .await
         .unwrap()
         .get(0);
-    assert_eq!(urls_of_501, 0);
+    assert_eq!(conflicts, 0);
 
-    // identity_sequences_behind_data of doctor, and the next ids for real.
+    // The next ids, for real.
     assert!(next(&db, "relay_id_seq").await > 501);
     assert!(next(&db, "host_id_seq").await > 401);
     assert!(next(&db, "session_id").await * 1_000 > 7_654_321);
@@ -395,15 +378,7 @@ async fn relays_and_sequences() {
     assert!(new.0 > 501, "{new:?}");
     let session = SessionIds::default().next(db.store()).await.unwrap();
     assert!(session.0 > 7_654_321, "{session:?}");
-    let missing_in_ch: u64 = ch
-        .query(
-            "SELECT uniqExact(relay) FROM (SELECT relay FROM sightings UNION ALL SELECT relay FROM sessions) \
-             WHERE relay NOT IN (SELECT id FROM relays)",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(missing_in_ch, 0);
+    assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
 
     let after = counts(&db).await;
     for (table, n) in &before {
@@ -421,7 +396,7 @@ async fn relays_and_sequences() {
         (again.relays.to_clickhouse, again.relays.to_postgres),
         (1, 0)
     );
-    assert_eq!(again.relays.conflicts, [501]);
+    assert_eq!(again.relays.conflicts, [501, 502]);
     assert!(again.sequences.is_empty(), "{:?}", again.sequences);
     let third = reconcile::run(db.store()).await.unwrap();
     assert_eq!(

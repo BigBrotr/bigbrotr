@@ -169,7 +169,8 @@ pub struct Copied {
     pub to_clickhouse: u64,
     /// Copies in `relays` that had no registry row in PostgreSQL, inserted with their `id`.
     pub to_postgres: u64,
-    /// The ids of copies not inserted into PostgreSQL: their URL has another id there. Nothing is changed for them.
+    /// The ids of copies not inserted into PostgreSQL: their URL or their host has another id there. No relay row is
+    /// written for them.
     pub conflicts: Vec<u32>,
 }
 
@@ -250,6 +251,17 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
 
     for c in in_clickhouse.iter().filter(|c| !pg_ids.contains(&c.id)) {
         let host = host_row(store, c).await?;
+        // The rebuilt row keeps the host id of its copy, or it is not written: a host id that another name took
+        // would put the relay under no host, out of its per-host budget.
+        if c.host > 0 && host != i32::try_from(c.host).ok() {
+            tracing::warn!(
+                relay = c.id,
+                host = c.host,
+                "relay copy not inserted: its host has another id in postgres"
+            );
+            copied.conflicts.push(c.id);
+            continue;
+        }
         let network = NETWORKS
             .iter()
             .find(|(_, n)| *n == c.network)
@@ -289,7 +301,8 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
 }
 
 /// The PostgreSQL host id for the copy `c`: the host row of its URL's host name, inserted with `c.host` as its id
-/// when missing. `None` for a relay with no host (host 0: import pseudo relays) or a URL that the rules refuse.
+/// when missing. `None` for a relay with no host (host 0: import pseudo relays), a URL that the rules refuse, or a
+/// host id that another name holds.
 async fn host_row(store: &Store, c: &RelayCopy) -> Result<Option<i32>, Error> {
     let (Some(id), Ok(url)) = (
         i32::try_from(c.host).ok().filter(|h| *h > 0),
@@ -435,7 +448,7 @@ impl ReconcileDoc {
         if !r.conflicts.is_empty() {
             let ids: Vec<String> = r.conflicts.iter().map(u32::to_string).collect();
             relays.push_str(&format!(
-                " · not copied, the URL has another id in postgres: relay {}",
+                " · not copied, the URL or host has another id in postgres: relay {}",
                 ids.join(", ")
             ));
         }

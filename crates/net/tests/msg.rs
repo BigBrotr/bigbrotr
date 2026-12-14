@@ -1,0 +1,170 @@
+//! Property: the NIP-01 codec of a relay socket reads the four relay messages that the actor uses, gives the event
+//! object as its exact bytes, refuses a frame that is not one JSON array, and calls every other type `Other`; the
+//! client messages are the NIP-01 text. Source of truth: the message shapes of NIP-01, written here by hand.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod msg {
+    use bigbrotr_net::msg::{ClientMsg, Filter, Malformed, RelayMsg};
+
+    fn sub(s: &str) -> String {
+        s.to_owned()
+    }
+
+    #[test]
+    fn relay_messages() {
+        let event = br#"{"id":"a]}\"{[","tags":[["e","x"],[]],"content":"} ] \\"}"#;
+        let frame = [br#"[ "EVENT" , "live-1" ,"#.as_slice(), event, b" ]\n"].concat();
+        assert_eq!(
+            RelayMsg::parse(&frame),
+            Ok(RelayMsg::Event {
+                sub: sub("live-1"),
+                event
+            })
+        );
+        assert_eq!(
+            RelayMsg::parse(br#"["EOSE","live-1"]"#),
+            Ok(RelayMsg::Eose { sub: sub("live-1") })
+        );
+        assert_eq!(
+            RelayMsg::parse(br#"["CLOSED","r-2","rate-limited: slow \u00e9\ud83d\ude00"]"#),
+            Ok(RelayMsg::Closed {
+                sub: sub("r-2"),
+                message: "rate-limited: slow \u{e9}\u{1f600}".to_owned()
+            })
+        );
+        assert_eq!(
+            RelayMsg::parse(br#"["NOTICE","a\nb"]"#),
+            Ok(RelayMsg::Notice {
+                message: "a\nb".to_owned()
+            })
+        );
+        // An escaped subscription id is the id it names.
+        assert_eq!(
+            RelayMsg::parse(br#"["EOSE","l\u0069ve"]"#),
+            Ok(RelayMsg::Eose { sub: sub("live") })
+        );
+    }
+
+    #[test]
+    fn event_value_is_delimited_not_read() {
+        // admit reads the event; the codec only gives its bytes, whatever value it is.
+        for value in [&b"\"text\""[..], b"12", b"null", b"[1,{\"a\":[]}]", b"{}"] {
+            let frame = [&br#"["EVENT","s","#[..], value, b"]"].concat();
+            assert_eq!(
+                RelayMsg::parse(&frame),
+                Ok(RelayMsg::Event {
+                    sub: sub("s"),
+                    event: value
+                }),
+                "{}",
+                String::from_utf8_lossy(value)
+            );
+        }
+    }
+
+    #[test]
+    fn other_types() {
+        for frame in [
+            &br#"["OK","ab",true,""]"#[..],
+            br#"["AUTH","challenge"]"#,
+            br#"["COUNT","c",{"count":1}]"#,
+            br#"["NEG-MSG","n","00"]"#,
+            br#"["SOMETHING"]"#,
+        ] {
+            assert_eq!(
+                RelayMsg::parse(frame),
+                Ok(RelayMsg::Other),
+                "{}",
+                String::from_utf8_lossy(frame)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_frames() {
+        for frame in [
+            &b""[..],
+            b"   ",
+            b"{}",
+            b"[]",
+            b"[1]",
+            b"[\"EVENT\"]",
+            b"[\"EVENT\",\"s\"]",
+            b"[\"EVENT\",\"s\",]",
+            b"[\"EVENT\",\"s\",{\"a\":1}",
+            b"[\"EVENT\",\"s\",{\"a\":\"}\"]",
+            b"[\"EVENT\",\"s\",{},{}]",
+            b"[\"EVENT\",\"s\",{}] x",
+            b"[\"EOSE\",1]",
+            b"[\"EOSE\",\"s\",\"t\"]",
+            b"[\"CLOSED\",\"s\"]",
+            b"[\"NOTICE\"]",
+            b"[\"NOTICE\",\"a\x01\"]",
+            b"[\"NOTICE\",\"\\x\"]",
+            b"[\"NOTICE\",\"\\ud83d\"]",
+            b"[\"NOTICE\",\"\xff\"]",
+            b"[\"EOSE\",\"s\"",
+            b"[\"EO",
+        ] {
+            assert_eq!(
+                RelayMsg::parse(frame),
+                Err(Malformed),
+                "{}",
+                String::from_utf8_lossy(frame)
+            );
+        }
+    }
+
+    #[test]
+    fn deep_nesting_needs_no_stack() {
+        let depth = 1_000_000;
+        let event = ["[".repeat(depth), "]".repeat(depth)].concat();
+        let frame = format!(r#"["EVENT","s",{event}]"#);
+        assert_eq!(
+            RelayMsg::parse(frame.as_bytes()),
+            Ok(RelayMsg::Event {
+                sub: sub("s"),
+                event: event.as_bytes()
+            })
+        );
+    }
+
+    #[test]
+    fn client_messages() {
+        let req = |filter| {
+            ClientMsg::Req {
+                sub: sub("live-3"),
+                filter,
+            }
+            .encode()
+        };
+        assert_eq!(
+            req(Filter {
+                limit: Some(0),
+                ..Filter::default()
+            }),
+            r#"["REQ","live-3",{"limit":0}]"#
+        );
+        assert_eq!(
+            req(Filter {
+                since: Some(1_700_000_000),
+                ..Filter::default()
+            }),
+            r#"["REQ","live-3",{"since":1700000000}]"#
+        );
+        assert_eq!(
+            req(Filter {
+                since: Some(10),
+                until: Some(20),
+                limit: None
+            }),
+            r#"["REQ","live-3",{"since":10,"until":20}]"#
+        );
+        assert_eq!(req(Filter::default()), r#"["REQ","live-3",{}]"#);
+        assert_eq!(
+            ClientMsg::Close { sub: sub("r-1") }.encode(),
+            r#"["CLOSE","r-1"]"#
+        );
+    }
+}

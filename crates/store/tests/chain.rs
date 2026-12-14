@@ -957,8 +957,11 @@ mod chain {
             stored: HashSet::new(),
             number: 0,
         });
+        // 200 epochs in the gate (code.md#integration-with-real-engines); PROPTEST_CASES, which
+        // Config::default reads, sets a longer run.
+        let cases = std::env::var_os("PROPTEST_CASES").map_or(200, |_| Config::default().cases);
         let mut runner = TestRunner::new(Config {
-            cases: 200,
+            cases,
             ..Config::default()
         });
         runner
@@ -967,6 +970,11 @@ mod chain {
                 Ok(())
             })
             .unwrap();
+        assert_eq!(
+            state.borrow().number,
+            u64::from(cases),
+            "every case ran one epoch"
+        );
     }
 
     async fn one_epoch(db: &TempDb, pool: &[Event], s: &mut State, c: &Case) {
