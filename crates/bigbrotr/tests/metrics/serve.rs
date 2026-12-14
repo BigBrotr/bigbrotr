@@ -478,39 +478,56 @@ fn handles_reach_the_role() {
     assert!(std::net::TcpStream::connect(addr).is_err());
 }
 
-// Property: a scrape at the first instant of the role, before the thread of the endpoints may run, is answered; and
-// while four threads count into one handle, every scrape is answered, no scrape reads a smaller value than the one
-// before it, and the scrape after the counts reads every count.
-// Source of truth: the counts written here by hand (4 x 250,000); the port is bound before the role starts, so a
-// connect waits in the listen queue of the kernel.
+/// `bb_net_requests_total` in a scrape, read as the integer it is.
+fn requests(addr: SocketAddr) -> u64 {
+    let body = scrape(addr);
+    body.lines()
+        .find_map(|l| l.strip_prefix("bb_net_requests_total "))
+        .unwrap_or_else(|| panic!("{body}"))
+        .parse()
+        .unwrap()
+}
+
+// Property: a scrape at the first instant of the role, before the thread of the endpoints may run, is answered; a
+// scrape while four threads are inside their counting loop is answered and reads every count made before it; the
+// scrape after the counts reads every count.
+// Source of truth: the counts written here by hand (4 x 250,000 before a barrier, then the counts each thread returns);
+// the barrier puts the middle scrape after the first counts and the stop flag keeps each thread in its loop until that
+// scrape is answered; the port is bound before the role starts, so a connect waits in the listen queue of the kernel.
 #[test]
 fn scrape_during_start() {
+    use std::sync::Barrier;
+
     let (listener, addr) = loopback();
     let code = beside(listener, unset(), move |handles| {
         assert_eq!(sample(&scrape(addr), "bb_net_requests_total"), Some(0.0));
+        let counted = Arc::new(Barrier::new(5));
+        let stop = Arc::new(AtomicBool::new(false));
         let counters: Vec<_> = (0..4)
             .map(|_| {
                 let requests = handles.net.requests.clone();
+                let (counted, stop) = (Arc::clone(&counted), Arc::clone(&stop));
                 std::thread::spawn(move || {
                     for _ in 0..250_000 {
                         requests.inc();
                     }
+                    counted.wait();
+                    let mut more = 0_u64;
+                    while !stop.load(Ordering::SeqCst) {
+                        requests.inc();
+                        more += 1;
+                    }
+                    more
                 })
             })
             .collect();
-        let mut last = 0.0;
-        while !counters.iter().all(std::thread::JoinHandle::is_finished) {
-            let now = sample(&scrape(addr), "bb_net_requests_total").unwrap();
-            assert!(now >= last, "{now} after {last}");
-            last = now;
-        }
-        for c in counters {
-            c.join().unwrap();
-        }
-        assert_eq!(
-            sample(&scrape(addr), "bb_net_requests_total"),
-            Some(1_000_000.0)
-        );
+        counted.wait();
+        let during = requests(addr);
+        stop.store(true, Ordering::SeqCst);
+        let more: u64 = counters.into_iter().map(|c| c.join().unwrap()).sum();
+        let total = 1_000_000 + more;
+        assert!((1_000_000..=total).contains(&during), "{during} of {total}");
+        assert_eq!(requests(addr), total);
         0
     });
     assert_eq!(code, 0);
