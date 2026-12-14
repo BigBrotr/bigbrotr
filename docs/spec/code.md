@@ -1158,7 +1158,7 @@ The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect
 - The PR body has one line per file, `Other lane: <path>: <error code>: <what>`. The Hardening issue of that lane, or the Close issue when the lane has none, gets one finding line: the test and the final wording of the arm belong to that lane.
 - While it is open, the PR holds one slot of the other lane: `tools/next` counts an open PR as a holder of each lane that its files touch, so a lane at its cap starts no issue until the PR merges. The PR itself never waits for that lane. The measured cost is in `DECISIONS.md`, "The compile rule". The PR that merges second resolves a text conflict in the file.
 
-No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
+No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close. A Hardening issue of a stage is work for the end of that stage: the fill of the next stage never takes it, and it starts when every other issue of its lane in its stage is closed ([DECISIONS.md](../../DECISIONS.md#product-and-releases), the order of starts, (3)).
 
 Release: v0.1 (gates, measure, core, net, store, store-schema, store-ops, app, deploy, collect); census v0.3; data, data-io and serve v0.4; web v0.6.
 

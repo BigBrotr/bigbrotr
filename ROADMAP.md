@@ -26,7 +26,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## How the work is ordered
 
-- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Issues start only in the earliest stage with work that waits for neither time nor the owner, `critical` first (`DECISIONS.md`, "Plan ahead").
+- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. It starts when its place is the start stage, the earliest with work that waits for neither time nor the owner, `critical` first, or on a free worker the next stage, never later. A Hardening issue starts only at the end of its stage (`DECISIONS.md`, "Plan ahead").
 - The planner writes the issues of each decided stage; the coordinator publishes them.
 - A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
@@ -53,7 +53,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## Studies
 
-Each study is a `Study:` issue of the stage it informs, with no lane or worker slot, run by the planner once its dependencies close and its stage starts issues (a long measurement: `tools/longrun` or staging). Its stage closes after it; a result that changes a decision is a plan PR.
+Each study is a `Study:` issue of the stage it informs, with no lane, run by the planner in [that order](#how-the-work-is-ordered) (a long measurement: `tools/longrun` or staging); a next-stage planner run holds its worker (`DECISIONS.md`, "A study"). Its stage closes after it; a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|
