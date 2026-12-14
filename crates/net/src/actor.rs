@@ -3,8 +3,8 @@
 //! its true start, end and status, so that no session claims coverage that it did not have.
 //!
 //! v0.1: live, keepalive, recovery, the failure ladder and the 1% rule. v0.2: one `Report` type for everything the
-//! actor tells collect, the byte permit of each copy, `Limits`, and the history queue (`history`). The token bucket,
-//! renewal, the shared host pause and AUTH come with later issues.
+//! actor tells collect, the byte permit of each copy, `Limits`, and the history queue (`history`) with the paged REQ
+//! walk and its spot checks. The token bucket, renewal, the shared host pause, NIP-77 and AUTH come with later issues.
 
 mod history;
 
@@ -32,7 +32,8 @@ use tracing::Span;
 use crate::addr::{Clock, Kind, Table};
 use crate::dial::{self, Guard, Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
-use history::{History, Work};
+use crate::walk::Gap;
+use history::{Check, History, Work};
 
 /// A WebSocket ping goes out this long after the socket opened, and again after each ping.
 const PING_EVERY: Duration = Duration::from_secs(60);
@@ -175,10 +176,12 @@ pub enum Report {
         refusal: Refusal,
         retry_after_s: Option<u32>,
     },
-    /// A REQ walk at a spot check step: it waits for the ids to check.
+    /// A REQ walk at a spot check step: it waits for the ids to check (`Handle::check`). The check leaves out the
+    /// ids of the `saturated` seconds of the stretch: the walk claims nothing there (docs/spec/collect.md#req-walk).
     Checkpoint {
         session: SessionId,
         stretch: Window,
+        saturated: Vec<u64>,
     },
     SessionOpen(SessionOpen),
     SessionEnd(SessionEnd),
@@ -223,17 +226,25 @@ pub enum Stop {
 pub struct Handle {
     stop: watch::Sender<Option<Stop>>,
     work: mpsc::UnboundedSender<Work>,
+    checks: mpsc::UnboundedSender<Check>,
     task: JoinHandle<()>,
 }
 
 impl Handle {
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
-    /// (docs/spec/collect.md#req-walk, rule 5). Until the walk and NIP-77 come, every class is asked with one `REQ`
-    /// of the window, which checks nothing, so its row covers nothing.
+    /// (docs/spec/collect.md#req-walk, rule 5). The window is read by a paged REQ walk; at each spot check step the
+    /// actor sends `Report::Checkpoint` and waits for `check`. Until NIP-77 comes, every class is walked.
     pub fn history(&self, w: Window, _class: Class, session: SessionId) {
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
         let _ = self.work.send(Work::Window { w, session });
+    }
+
+    /// The answer to the `Report::Checkpoint` of `session`: each id is asked once by id; the served ones come as
+    /// `Copy`, and one served id ends the walk `inconsistent` (docs/spec/collect.md#spot-checks). No ids: nothing
+    /// to test, the check passes.
+    pub fn check(&self, session: SessionId, ids: Vec<EventId>) {
+        let _ = self.checks.send(Check { session, ids });
     }
 
     /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time. Its
@@ -269,6 +280,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
 ) -> Handle {
     let (stop, stopped) = watch::channel(None);
     let (work, queue) = mpsc::unbounded_channel();
+    let (checks, answers) = mpsc::unbounded_channel();
     let ctx = Ctx {
         relay,
         url,
@@ -276,7 +288,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
     };
-    let history = History::new(ctx.clone(), queue, stopped.clone());
+    let history = History::new(ctx.clone(), queue, answers, stopped.clone());
     let actor = Actor {
         ctx,
         stopped,
@@ -289,7 +301,12 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     let task = tokio::spawn(async move {
         tokio::join!(actor.run(), history.run());
     });
-    Handle { stop, work, task }
+    Handle {
+        stop,
+        work,
+        checks,
+        task,
+    }
 }
 
 /// What the live part and the history part of one actor share: who the relay is, and where reports and permits go.
@@ -346,6 +363,8 @@ struct Running {
     start: Option<&'static str>,
     /// The socket ended at a message above the message limit (docs/spec/config.md#event-size).
     message_limit: bool,
+    /// The saturated seconds of a walk inside its written window (docs/spec/collect.md#req-walk).
+    saturated: Vec<Gap>,
     started_ms: i64,
     window: Window,
     found: u64,
@@ -368,6 +387,17 @@ impl Running {
         if self.message_limit {
             members.push(r#""gap":"message_limit""#.to_owned());
         }
+        if !self.saturated.is_empty() {
+            let gaps: Vec<String> = self
+                .saturated
+                .iter()
+                .map(|g| {
+                    let kinds: Vec<String> = g.kinds.iter().map(|k| k.0.to_string()).collect();
+                    format!(r#"{{"second":{},"kinds":[{}]}}"#, g.second, kinds.join(","))
+                })
+                .collect();
+            members.push(format!(r#""saturated":[{}]"#, gaps.join(",")));
+        }
         members.retain(|m| !m.is_empty());
         format!("{{{}}}", members.join(","))
     }
@@ -386,15 +416,13 @@ impl Running {
         self.pages += 1;
     }
 
-    /// One `EVENT` of this session through `admit`. `Err(())` when the 1% rule ends the session.
+    /// One `EVENT` of this session through `admit`. `Err(())` when the 1% rule ends the session. The caller counts
+    /// an admitted copy in `found` when it keeps it.
     fn admit(&mut self, r: &Received, limits: &Limits) -> Result<Option<Admitted>, ()> {
         self.received += 1;
         // v0.1 has no dedupe map: every copy gets the full check (docs/spec/collect.md#verification).
         match admit(r, &POLICY, limits.max_event_size, |_| None) {
-            Ok(a) => {
-                self.found += 1;
-                Ok(Some(a))
-            }
+            Ok(a) => Ok(Some(a)),
             Err(reject) => {
                 let key = match reject {
                     Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
@@ -717,6 +745,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         match s.admit(&r, &self.ctx.shared.limits) {
             Ok(Some(copy)) => {
+                s.found += 1;
                 self.ctx.report(Report::Copy { copy, permit }).await;
                 None
             }
@@ -982,6 +1011,7 @@ impl<R> Ctx<R> {
             filter,
             start,
             message_limit: false,
+            saturated: Vec::new(),
             started_ms: at,
             window,
             found: 0,

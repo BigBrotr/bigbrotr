@@ -1,15 +1,25 @@
 //! Properties of the paged REQ walk (docs/spec/collect.md#req-walk, docs/spec/code.md#unit): over a window a walk
 //! returns every event of the relay or names its second in a `saturated` gap, and it never loops.
-//! Source of truth: generated relay content served by `FakeRelay` with the NIP-01 rules.
+//! Source of truth: generated relay content served by `FakeRelay` with the NIP-01 rules. The actor runs the walk over
+//! real sockets against the replay server (docs/spec/collect.md#req-walk, rules 5 to 8); there the sources of truth
+//! are the replay corpus, the tap that logs the wire (`common::tap`), and the same walk driven by `FakeRelay`.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use bigbrotr_core::{EventId, Kind};
-use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Filter, Gap, Status, Step, Walk, Window};
+use bigbrotr_core::permit::PoolKind;
+use bigbrotr_core::refusal::Pause;
+use bigbrotr_core::session::Status as RowStatus;
+use bigbrotr_core::{Class, EventId, Kind, Method, SessionId};
+use bigbrotr_net::actor::Report;
+use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Status, Step, Walk, Window};
+use bigbrotr_replay::Hostile;
+use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
+use common::actor::{Run, replay, spawn, spawn_at};
+use common::tap::Tap;
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::prelude::*;
 
@@ -334,8 +344,8 @@ fn out_of_filter_counted() {
     let other = ev(901, 200, 2); // a kind not asked
     events.extend([below, other]);
     let keep = walk.on_page(&page_of(&events), true);
-    assert_eq!(keep.iter().filter(|k| !**k).count(), 2);
-    assert!(!keep[200] && !keep[201]);
+    assert_eq!(keep.iter().filter(|k| **k == Fate::Out).count(), 2);
+    assert_eq!(keep[200..], [Fate::Out, Fate::Out]);
     assert_eq!(
         request(&walk).until,
         200,
@@ -512,4 +522,411 @@ fn refused_ends_at_point_reached() {
             );
         }
     }
+}
+
+#[test]
+fn rejected_event_fills_the_page() {
+    // A relay with a page of 500 sends 500 events of one second; one fails admission. The page is still full, so
+    // the second is saturated, and the rejected event moves no boundary.
+    let w = Window { from: 0, to: 2_000 };
+    let mut walk = Walk::new(w, None, 500);
+    let events: Vec<Ev> = (0..499).map(|n| ev(n, 1_000, 1)).collect();
+    walk.on_page(&page_of(&events), false);
+    walk.on_rejected();
+    walk.on_page(&[], true);
+    assert_eq!(
+        request(&walk),
+        Filter {
+            since: 1_000,
+            until: 1_000,
+            kinds: Some(vec![Kind(1)]),
+            limit: 500
+        }
+    );
+
+    // The same 499 events without the rejected one: a short page, and the walk asks the second again.
+    let mut walk = Walk::new(w, None, 500);
+    walk.on_page(&page_of(&events), true);
+    assert_eq!(request(&walk).until, 1_000);
+    assert_eq!(request(&walk).kinds, None);
+}
+
+#[test]
+fn violation_covers_nothing() {
+    let w = Window { from: 0, to: 2_000 };
+    let mut walk = Walk::new(w, None, 500);
+    walk.on_page(&page_of(&[ev(0, 1_500, 1)]), true);
+    walk.on_violation();
+    let Step::Done(out) = walk.next() else {
+        panic!("the walk goes on after a violation")
+    };
+    assert_eq!(
+        (out.status, out.window),
+        (
+            Status::Violation,
+            Window {
+                from: 2_000,
+                to: 2_000
+            }
+        )
+    );
+}
+
+/// Whether a `REQ` text that the tap logged asks `id` by id.
+fn asks_ids(text: &str, id: EventId) -> bool {
+    text.contains(r#""ids":["#) && text.contains(&hex::encode(id.0))
+}
+
+/// The reports of the history session `session` up to its end; each checkpoint is answered with `check`.
+async fn walk_to_end(
+    run: &mut Run,
+    session: SessionId,
+    check: &[EventId],
+) -> (
+    Vec<Report>,
+    Vec<bigbrotr_core::Window>,
+    bigbrotr_net::actor::SessionEnd,
+) {
+    let mut reports = Vec::new();
+    let mut checkpoints = Vec::new();
+    loop {
+        match run.next().await {
+            Report::Checkpoint {
+                session: of,
+                stretch,
+                ..
+            } if of == session => {
+                checkpoints.push(stretch);
+                run.actor.check(session, check.to_vec());
+            }
+            Report::SessionEnd(e) if e.session == session => return (reports, checkpoints, e),
+            other => reports.push(other),
+        }
+    }
+}
+
+/// A window of 50,000 replay events, through a relay that cuts its pages at 300 and holds 600 events in one second
+/// (150 of each of 4 kinds): over real sockets the walk gives every event once, but the events of that second, whose
+/// second is a `saturated` gap; each spot check asks its id by id; the row writes the window that the same walk
+/// writes over the same content with `FakeRelay`, and the next request asks the cut as its page.
+#[tokio::test(start_paused = true)]
+async fn against_replay() {
+    let corpus = fixtures::synthetic(50_000);
+    let net = replay(config_replay(
+        corpus.clone(),
+        vec![Hostile::SameSecond { events: 600 }],
+    ))
+    .await;
+    let tap = Tap::spawn(net.addr(0), Some(300)).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    let second = SYNTHETIC_BASE - 1;
+    let w = bigbrotr_core::Window {
+        t_from: second,
+        t_to: SYNTHETIC_BASE + 50_000,
+    };
+    // An id that no relay holds: each check asks it and gets nothing, so each check passes.
+    let unknown = EventId([0xee; 32]);
+    run.actor.history(w, Class::Paged, SessionId(101));
+    let (reports, checkpoints, end) = walk_to_end(&mut run, SessionId(101), &[unknown]).await;
+
+    let mut copies: HashMap<EventId, (u64, usize)> = HashMap::new();
+    for r in &reports {
+        if let Report::Copy { copy, .. } = r {
+            assert_eq!(copy.session(), SessionId(101));
+            copies
+                .entry(copy.event().id)
+                .or_insert((copy.event().created_at, 0))
+                .1 += 1;
+        }
+    }
+    for e in &corpus {
+        assert_eq!(copies.get(&e.id).map(|c| c.1), Some(1), "{:?}", e.id);
+    }
+    assert_eq!(
+        copies.len() - corpus.len(),
+        copies.values().filter(|c| c.0 == second).count(),
+        "every copy beside the corpus is of the saturated second"
+    );
+
+    // The same walk over the same content, by FakeRelay: 600 events of the second, the kinds in turn.
+    let mut content: Vec<Ev> = corpus
+        .iter()
+        .map(|e| Ev {
+            id: e.id,
+            created_at: e.created_at,
+            kind: e.kind,
+        })
+        .collect();
+    content.extend((0..600).map(|n| {
+        let kind = SYNTHETIC_KINDS[usize::try_from(n % 4).unwrap()];
+        ev(100_000 + n, second, kind)
+    }));
+    let walked = Window {
+        from: w.t_from,
+        to: w.t_to,
+    };
+    let pure = drive(
+        Walk::new(walked, None, 500),
+        &FakeRelay::new(&content, 300),
+        None,
+        &content,
+        None,
+    );
+    assert_eq!(
+        (pure.outcome.status, pure.outcome.window),
+        (Status::Saturated, walked)
+    );
+    assert_eq!(
+        (end.status, end.window.t_from, end.window.t_to),
+        (
+            RowStatus::Saturated,
+            pure.outcome.window.from,
+            pure.outcome.window.to
+        )
+    );
+    assert!(
+        end.filter.contains(&format!(
+            r#""saturated":[{{"second":{second},"kinds":[]}}]"#
+        )),
+        "{}",
+        end.filter
+    );
+
+    // The checked stretches follow each other down from t_to to t_from.
+    assert!(checkpoints.len() >= 2, "{checkpoints:?}");
+    assert_eq!(checkpoints[0].t_to, w.t_to);
+    assert_eq!(checkpoints[checkpoints.len() - 1].t_from, w.t_from);
+    for pair in checkpoints.windows(2) {
+        assert_eq!(pair[1].t_to, pair[0].t_from);
+    }
+    let history = tap.history();
+    let asked: Vec<&str> = history
+        .iter()
+        .filter(|f| f.out && f.head().0 == "REQ")
+        .map(|f| f.text.as_str())
+        .collect();
+    assert_eq!(
+        asked.iter().filter(|t| asks_ids(t, unknown)).count(),
+        checkpoints.len()
+    );
+    // The first page asks 500; once a page shows the cut, every page asks 300.
+    let limits: Vec<&str> = asked
+        .iter()
+        .filter_map(|t| t.split(r#""limit":"#).nth(1))
+        .collect();
+    assert!(limits[0].starts_with("500"));
+    assert!(
+        limits.iter().skip(2).all(|l| l.starts_with("300")),
+        "{limits:?}"
+    );
+}
+
+/// While the walk waits at its spot check, a fetch and a second window wait in the queue: the tap never sees two
+/// history requests in flight, nor two history subscriptions open, on the relay. The fetch goes out only after the
+/// `CLOSE` of the walk, and the second window after the `CLOSE` of the fetch.
+#[tokio::test(start_paused = true)]
+async fn one_request_in_flight() {
+    let corpus = fixtures::synthetic(2_000);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), Some(300)).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 2_000,
+    };
+    let fetched: Vec<EventId> = corpus[..3].iter().map(|e| e.id).collect();
+    let unknown = EventId([0xee; 32]);
+    run.actor.history(w, Class::Paged, SessionId(101));
+    let mut copies = Vec::new();
+    let end = loop {
+        match run.next().await {
+            Report::Checkpoint { session, .. } => {
+                run.actor.fetch(fetched.clone(), SessionId(101));
+                run.actor.history(w, Class::Paged, SessionId(102));
+                run.actor.check(session, vec![unknown]);
+            }
+            Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+            Report::Copy { copy, .. } => copies.push(copy.event().id),
+            _ => {}
+        }
+    };
+    assert_eq!((end.status, end.window), (RowStatus::Ok, w));
+    let (reports, _, second) = walk_to_end(&mut run, SessionId(102), &[]).await;
+    assert_eq!((second.status, second.window), (RowStatus::Ok, w));
+    let mut fetched_copies: Vec<EventId> = reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Copy { copy, .. } if copy.session() == SessionId(101) => Some(copy.event().id),
+            _ => None,
+        })
+        .collect();
+    fetched_copies.sort_unstable();
+    let mut want = fetched.clone();
+    want.sort_unstable();
+    assert_eq!(fetched_copies, want);
+    // The `CLOSE` of the second walk follows its end row: a few turns of the runtime.
+    for _ in 0..1_000 {
+        if tap.history().last().map(|f| f.head()) == Some(("CLOSE", "h3")) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    let history = tap.history();
+    let order: Vec<(&str, &str)> = history
+        .iter()
+        .filter(|f| f.out)
+        .map(|f| f.head())
+        .filter(|h| h.0 == "CLOSE" || h.1 != "h1")
+        .collect();
+    // The walk 101 is h1, the fetch h2, the walk 102 h3; each subscription is closed before the next opens.
+    assert_eq!(order[0], ("CLOSE", "h1"));
+    assert_eq!(order[1], ("REQ", "h2"));
+    assert_eq!(order[2], ("CLOSE", "h2"));
+    assert!(
+        order[3..order.len() - 1]
+            .iter()
+            .all(|h| *h == ("REQ", "h3"))
+    );
+    assert_eq!(order[order.len() - 1], ("CLOSE", "h3"));
+    assert_eq!(tap.most_open(), (1, 1));
+}
+
+/// A relay that writes 1 byte a second: the first `EVENT` of the page takes minutes to arrive, so 30 s after the
+/// `REQ` the request closes `interrupted` with the gap where the walk got to, the top of the window. The request
+/// holds the reservation of its answer while it is out (docs/spec/flow.md#permits, item 3), and it returns to the
+/// pool. Source of truth: the time the replay relay counted the `REQ`.
+#[tokio::test(start_paused = true)]
+async fn silence_closes_interrupted() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(
+        corpus,
+        vec![Hostile::Slow { bytes_per_s: 1 }],
+    ))
+    .await;
+    let mut run = spawn(Some((&net, 0)), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 10,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101));
+    assert_eq!(run.open().await.session, SessionId(101));
+    // While the request is out it holds the reservation of its answer: page × 2,500 B.
+    for _ in 0..1_000 {
+        if net.counters(0).reqs.len() == 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(net.counters(0).reqs.len(), 2);
+    assert_eq!(run.pool.in_use(PoolKind::History), 500 * 2_500);
+    let end = run.end().await;
+    let c = net.counters(0);
+    let at = (0..c.reqs.len())
+        .find(|&i| c.reqs[i].sub != "live")
+        .unwrap();
+    assert_eq!(c.reqs[at].sub, "h1");
+    assert_eq!(
+        (end.status, end.window, end.found, end.pages),
+        (
+            RowStatus::Interrupted,
+            bigbrotr_core::Window {
+                t_from: w.t_to,
+                t_to: w.t_to
+            },
+            0,
+            0
+        )
+    );
+    assert_eq!(end.ended_ms - run.clock.unix_ms_at(c.requests[at]), 30_000);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// A page goes out only with credit and outside a host pause: at credit 0 the walk ends `budget`, in a pause
+/// `refused`, each before any request, with nothing covered. Source of truth: the `REQ`s the replay relay counts.
+#[tokio::test(start_paused = true)]
+async fn credit_and_pause_stop_the_next_page() {
+    let net = replay(config_replay(fixtures::synthetic(10), Vec::new())).await;
+    let mut run = spawn(Some((&net, 0)), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 10,
+    };
+    let nothing = bigbrotr_core::Window {
+        t_from: w.t_to,
+        t_to: w.t_to,
+    };
+
+    run.pool.credit().set(0);
+    run.actor.history(w, Class::Paged, SessionId(101));
+    let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing));
+
+    run.pool.credit().set(common::actor::POOL_BYTES);
+    let until_ms = run.clock.unix_ms_at(tokio::time::Instant::now()) + 60_000;
+    run.table.pause(
+        &run.url,
+        Pause {
+            until_ms,
+            wait_s: 60,
+        },
+    );
+    run.actor.history(w, Class::Paged, SessionId(102));
+    let (_, _, end) = walk_to_end(&mut run, SessionId(102), &[]).await;
+    assert_eq!((end.status, end.window), (RowStatus::Refused, nothing));
+    assert_eq!(net.counters(0).reqs.len(), 1, "only the live REQ went out");
+}
+
+/// A spot check whose id the relay serves by id: the body comes as a copy of the session, and the walk ends
+/// `inconsistent`, covering nothing. Source of truth: the replay corpus, which serves every id it holds.
+#[tokio::test(start_paused = true)]
+async fn check_served_is_inconsistent() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let mut run = spawn(Some((&net, 0)), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 10,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101));
+    let held = corpus[3].id;
+    let (reports, checkpoints, end) = walk_to_end(&mut run, SessionId(101), &[held]).await;
+    assert_eq!(checkpoints, [w]);
+    assert_eq!(
+        (end.status, end.window),
+        (
+            RowStatus::Inconsistent,
+            bigbrotr_core::Window {
+                t_from: w.t_to,
+                t_to: w.t_to
+            }
+        )
+    );
+    let ids: Vec<EventId> = reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Copy { copy, .. } => Some(copy.event().id),
+            _ => None,
+        })
+        .collect();
+    // Every event of the page once, then the served id of the check.
+    assert_eq!(ids.len(), corpus.len() + 1);
+    assert_eq!(ids.last(), Some(&held));
+}
+
+/// A replay network of one relay with `corpus`: a normal relay, or the hostile one of `hostile`.
+fn config_replay(
+    corpus: Vec<bigbrotr_core::Event>,
+    hostile: Vec<Hostile>,
+) -> bigbrotr_replay::Config {
+    let relays = usize::from(hostile.is_empty());
+    common::actor::config(corpus, relays, hostile)
 }

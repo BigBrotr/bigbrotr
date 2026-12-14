@@ -286,7 +286,8 @@ pub enum Report {
                                                              // NIP-77 sends ids only, so no created_at comes with them
     Have { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: we saw them there, the relay no longer has them
     Refused { relay: RelayId, refusal: refusal::Refusal, retry_after_s: Option<u32> },
-    Checkpoint { session: SessionId, stretch: Window },   // REQ walk at a spot check step: it waits for Handle::check
+    Checkpoint { session: SessionId, stretch: Window, saturated: Vec<u64> },  // REQ walk at a spot check step: it
+                                  // waits for Handle::check; the check leaves out the ids of the saturated seconds
     SessionOpen(SessionOpen),     // the row at open: relay, method, filter, started (collect.md#sessions)
     SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions)
 }

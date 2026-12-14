@@ -107,7 +107,13 @@ pub enum ClientMsg {
         sub: String,
         filter: Filter,
     },
-    /// A `REQ` by ids: the body fetch (docs/spec/collect.md#nip77).
+    /// One page of a REQ walk (docs/spec/collect.md#req-walk): the same subscription id replaces the page before.
+    ReqPage {
+        sub: String,
+        filter: crate::walk::Filter,
+    },
+    /// A `REQ` by ids: the body fetch (docs/spec/collect.md#nip77) and the spot check
+    /// (docs/spec/collect.md#spot-checks).
     ReqIds {
         sub: String,
         ids: Vec<EventId>,
@@ -123,6 +129,15 @@ impl ClientMsg {
         match self {
             ClientMsg::Req { sub, filter } => {
                 format!(r#"["REQ","{sub}",{{{}}}]"#, filter.members())
+            }
+            ClientMsg::ReqPage { sub, filter } => {
+                let mut f = format!(r#"{{"since":{},"until":{}"#, filter.since, filter.until);
+                if let Some(kinds) = &filter.kinds {
+                    let kinds: Vec<String> = kinds.iter().map(|k| k.0.to_string()).collect();
+                    let _ = write!(f, r#","kinds":[{}]"#, kinds.join(","));
+                }
+                let _ = write!(f, r#","limit":{}}}"#, filter.limit);
+                format!(r#"["REQ","{sub}",{f}]"#)
             }
             ClientMsg::ReqIds { sub, ids } => {
                 let ids: Vec<String> = ids

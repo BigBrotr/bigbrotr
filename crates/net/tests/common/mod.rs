@@ -8,11 +8,12 @@
 #![allow(dead_code)]
 
 pub(crate) mod actor;
+pub(crate) mod tap;
 
 use std::collections::HashSet;
 
 use bigbrotr_core::{EventId, Kind};
-use bigbrotr_net::walk::{CheckResult, Filter, Outcome, Step, Walk, Window};
+use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Step, Walk, Window};
 use proptest::collection;
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
@@ -117,15 +118,23 @@ pub(crate) fn drive(
                 let page = relay.answer(&f);
                 // Two messages, so a page that arrives in parts is one page.
                 let (head, tail) = page.split_at(page.len() / 2);
-                let keep: Vec<bool> = walk
+                let keep: Vec<Fate> = walk
                     .on_page(head, false)
                     .into_iter()
                     .chain(walk.on_page(tail, true))
                     .collect();
-                assert!(
-                    keep.iter().all(|k| *k),
-                    "an event inside the filter was dropped: {f:?}"
-                );
+                for (e, fate) in page.iter().zip(&keep) {
+                    assert_ne!(
+                        *fate,
+                        Fate::Out,
+                        "an event inside the filter was dropped: {f:?}"
+                    );
+                    // Rule 2: only an id that an earlier page returned is dropped as seen.
+                    assert!(
+                        *fate == Fate::New || ids.contains(&e.0),
+                        "a new id was dropped as seen: {f:?}"
+                    );
+                }
                 ids.extend(page.iter().map(|e| e.0));
             }
             Step::Check { stretch, saturated } => {
