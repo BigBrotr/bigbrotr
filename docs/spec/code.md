@@ -413,7 +413,7 @@ One capability is one module with its name. The table becomes `docs/CODEMAP.md` 
 | Dial guard, `User-Agent` | `net::dial` | collect, census | v0.1; `User-Agent` v0.3 |
 | Per-address limits, the CDN exemption from the shipped `config/cdn-ranges.txt` | `net::addr` | collect, census | v0.2; the range file v0.3 |
 | Refusal class and the shared pause | `core::refusal`, `store::pg` (`relay_status`) | collect, census | v0.2 |
-| Admission: verification, levels, the `encrypted` group | `core::verify`, `core::KindPolicy`, `bigbrotr::collect::admit` | collect | v0.1; levels v0.2 |
+| Admission: verification, levels, the `encrypted` group | `core::verify`, `core::KindPolicy`; `net::actor` (runs `core::verify::admit` on each copy); `bigbrotr::collect::admit` (filters, dedupe, wanted on the admitted copies) | collect | v0.1; levels v0.2 |
 | Dedupe map, wanted | `store::{dedupe, pg}` | collect | v0.2 |
 | Write chain, epochs, cursors | `store::{writer, chain, pg}` | collect | v0.1; `by_arrival` in the `events` step v0.4 |
 | Byte permits, governor, per-relay limits | `core::permit`, `store::governor`, `net::actor` | collect | v0.2 |
