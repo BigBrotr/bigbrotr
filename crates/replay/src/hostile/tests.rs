@@ -1688,3 +1688,298 @@ fn set_hostile_refuses_path_bound_modes() {
     }
     assert_eq!(refused_upgrade(&handle, 1).0, 429);
 }
+
+/// SHA-256 of FIPS 180-4, written here so the id check of `oversized_two_forms` shares no code with `core` or
+/// replay.
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bits = u64::try_from(data.len()).unwrap() * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_be_bytes());
+    for block in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in block.chunks(4).enumerate() {
+            w[i] = u32::from_be_bytes(word.try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            (hh, g, f, e, d, c, b, a) = (g, f, e, d.wrapping_add(t1), c, b, a, t1.wrapping_add(t2));
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (chunk, word) in out.chunks_mut(4).zip(h) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// A JSON string as NIP-01 serializes it: `"`, `\`, line feed, carriage return, tab, backspace and form feed by
+/// their short escapes, every other character as itself. The fixture has no other control character.
+fn nip01_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if c.is_control() => panic!("a control character NIP-01 does not name: {c:?}"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// One event, read from the JSON value of an `EVENT` message by `serde_json` and written back by NIP-01 by hand.
+struct Nip01 {
+    id: String,
+    pubkey: String,
+    sig: String,
+    /// `[0,pubkey,created_at,kind,tags,content]`, the bytes the id covers.
+    preimage: String,
+    /// The compact object of the seven fields in the NIP-01 order: its length is the canonical size.
+    canonical: String,
+}
+
+fn nip01(msg: &str, sub: &str) -> Nip01 {
+    let v: Value = serde_json::from_str(msg).unwrap();
+    assert_eq!((&v[0], &v[1]), (&json!("EVENT"), &json!(sub)));
+    let e = &v[2];
+    let field = |k: &str| e[k].as_str().unwrap().to_owned();
+    let (id, pubkey, sig) = (field("id"), field("pubkey"), field("sig"));
+    let created_at = e["created_at"].as_u64().unwrap();
+    let kind = e["kind"].as_u64().unwrap();
+    let tags: Vec<String> = e["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let t: Vec<String> = t
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| nip01_string(s.as_str().unwrap()))
+                .collect();
+            format!("[{}]", t.join(","))
+        })
+        .collect();
+    let tags = format!("[{}]", tags.join(","));
+    let content = nip01_string(e["content"].as_str().unwrap());
+    let preimage = format!("[0,\"{pubkey}\",{created_at},{kind},{tags},{content}]");
+    let canonical = format!(
+        "{{\"id\":\"{id}\",\"pubkey\":\"{pubkey}\",\"created_at\":{created_at},\"kind\":{kind},\"tags\":{tags},\"content\":{content},\"sig\":\"{sig}\"}}"
+    );
+    Nip01 {
+        id,
+        pubkey,
+        sig,
+        preimage,
+        canonical,
+    }
+}
+
+/// The two messages of `OversizedTwoForms` for `sub`, in order, read before its `EOSE`; the rest of the answer
+/// is the normal one.
+fn two_forms(answer: &[String], sub: &str, rest: &[Event]) -> (String, String) {
+    assert_eq!(answer.len(), 2 + rest.len(), "{sub}");
+    for (msg, e) in answer[2..].iter().zip(rest) {
+        assert_eq!(verdict(raw_event(msg, sub), &[]).unwrap().event(), e);
+    }
+    (answer[0].clone(), answer[1].clone())
+}
+
+/// Checks the hostile case of `oversized_two_forms` on the two messages of one `REQ`.
+fn check_two_forms(compact: &str, escaped: &str, sub: &str, kind: u16, created_at: u64) {
+    let (a, b) = (nip01(compact, sub), nip01(escaped, sub));
+    // One event: the same fields, the same canonical form and so one id and one signature.
+    assert_eq!(a.canonical, b.canonical);
+    assert_eq!(a.preimage, b.preimage);
+    let parsed = |m: &str| serde_json::from_str::<Value>(m).unwrap()[2].clone();
+    assert_eq!(parsed(compact), parsed(escaped));
+    assert_eq!(parsed(compact)["kind"], json!(kind));
+    assert_eq!(parsed(compact)["created_at"], json!(created_at));
+    // The id is SHA-256 of the preimage, and the signature is a BIP-340 signature of it by the pubkey.
+    assert_eq!(wire::hex(&sha256(a.preimage.as_bytes())), a.id);
+    let pubkey =
+        secp256k1::XOnlyPublicKey::from_byte_array(unhex(&a.pubkey).try_into().unwrap()).unwrap();
+    let sig = secp256k1::schnorr::Signature::from_byte_array(unhex(&a.sig).try_into().unwrap());
+    secp256k1::schnorr::verify(&sig, &unhex(&a.id), &pubkey).unwrap();
+    // One canonical size, one byte above the limit; the compact message is the canonical object as is.
+    assert_eq!(a.canonical.len(), MAX_EVENT_SIZE + 1);
+    assert_eq!(raw_event(compact, sub), a.canonical);
+    // Different lengths on the wire, and both inside the message limit, so the size check sees both.
+    assert!(
+        escaped.len() > compact.len(),
+        "{} {}",
+        escaped.len(),
+        compact.len()
+    );
+    assert!(escaped.len() <= MAX_EVENT_SIZE + 1024, "{}", escaped.len());
+    // The escaped form: `\u` of characters that have a short form, and a surrogate pair; none in the compact one.
+    let content = |m: &str| {
+        let at = m.find("\"content\":").unwrap();
+        m[at..m.len().min(at + 200)].to_owned()
+    };
+    for form in [
+        "\\u0022",
+        "\\u005C",
+        "\\u000A",
+        "\\u0009",
+        "\\u0008",
+        "\\u000C",
+        "\\u000D",
+        "\\u002F",
+        "\\u0020",
+        "\\u00E9",
+        "\\uD83D\\uDE00",
+    ] {
+        assert!(content(escaped).contains(form), "{form} missing");
+        assert!(!compact.contains(form), "{form} in the compact form");
+    }
+    assert!(content(compact).contains("\\\"\\\\\\n\\t\\b\\f\\r/ \u{e9}\u{1f600}x"));
+    // core reads both as the one event, and refuses both by the canonical size.
+    for raw in [raw_event(compact, sub), raw_event(escaped, sub)] {
+        let event = verdict_up_to(raw, &[], MAX_EVENT_SIZE + 1)
+            .unwrap()
+            .event()
+            .clone();
+        assert_eq!(event.canonical_size(), MAX_EVENT_SIZE + 1);
+        assert_eq!(wire::hex(&event.id.0), a.id);
+        assert_eq!(
+            verdict(raw, &[]).map(|_| ()),
+            Err(Reject::TooLarge(Kind(kind)))
+        );
+    }
+}
+
+/// Property: on each `REQ`, before its normal answer, an `OversizedTwoForms` relay sends one event twice: compact
+/// and with `\u` escapes in `content`. The two messages carry one event with one id and a valid signature, have one
+/// canonical size one byte above `max_event_size`, and differ in length; the escaped one has `\u` forms of
+/// characters with a short escape and a surrogate pair, and is valid JSON. The relay listens on 127.0.0.1.
+/// Sources of truth: `serde_json` as the strict JSON parser, the NIP-01 serialization written above by hand,
+/// SHA-256 of FIPS 180-4 written above by hand (checked on its test vector), and the BIP-340 check of `secp256k1`.
+#[test]
+fn oversized_two_forms() {
+    assert_eq!(
+        wire::hex(&sha256(b"abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let (kind, created_at) = (30_023, fixtures::SYNTHETIC_BASE + 7);
+    let mode = Hostile::OversizedTwoForms {
+        kind: Kind(kind),
+        created_at,
+    };
+    let handle = spawn(&rt, corpus.clone(), vec![mode]);
+    assert_eq!(
+        handle.addr(0).ip(),
+        std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST)
+    );
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "o", by_id(&corpus[0])]));
+    let answer = until_eose(&mut ws, "o");
+    let (compact, escaped) = two_forms(&answer, "o", &corpus[..1]);
+    check_two_forms(&compact, &escaped, "o", kind, created_at);
+    // A second REQ gets the same two messages again.
+    send(&mut ws, &json!(["REQ", "o", {"limit": 0}]));
+    assert_eq!(
+        two_forms(&until_eose(&mut ws, "o"), "o", &[]),
+        (compact, escaped)
+    );
+}
+
+/// Property: two `REQ` sent at once, on one connection and on two, each get both messages of
+/// `OversizedTwoForms`, compact first, then their own normal answer and `EOSE`. Source of truth: the frame order
+/// of each socket and the two messages of the first `REQ` of a fresh connection.
+#[test]
+fn oversized_two_forms_on_concurrent_reqs() {
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let mode = Hostile::OversizedTwoForms {
+        kind: Kind(1),
+        created_at: fixtures::SYNTHETIC_BASE,
+    };
+    let handle = spawn(&rt, corpus.clone(), vec![mode]);
+    let mut first = connect(&handle, 0);
+    send(&mut first, &json!(["REQ", "ref", {"limit": 0}]));
+    let expected = two_forms(&until_eose(&mut first, "ref"), "ref", &[]);
+    let for_sub = |sub: &str| {
+        let swap =
+            |m: &str| m.replacen("[\"EVENT\",\"ref\",", &format!("[\"EVENT\",\"{sub}\","), 1);
+        (swap(&expected.0), swap(&expected.1))
+    };
+
+    // One connection: both REQ leave before any answer is read.
+    send(&mut first, &json!(["REQ", "a", by_id(&corpus[0])]));
+    send(&mut first, &json!(["REQ", "b", by_id(&corpus[1])]));
+    let mut seen: Vec<String> = Vec::new();
+    while seen.len() < 2 * 4 {
+        seen.push(text(&mut first));
+    }
+    for (sub, e) in [("a", &corpus[0]), ("b", &corpus[1])] {
+        let head = format!("[\"EVENT\",\"{sub}\",");
+        let eose = json!(["EOSE", sub]).to_string();
+        let own: Vec<String> = seen
+            .iter()
+            .filter(|m| m.starts_with(&head) || **m == eose)
+            .cloned()
+            .collect();
+        assert_eq!(own.last(), Some(&eose), "{sub}");
+        let got = two_forms(&own[..own.len() - 1], sub, std::slice::from_ref(e));
+        assert_eq!(got, for_sub(sub));
+    }
+
+    // Two connections: both REQ leave before either socket is read.
+    let mut second = connect(&handle, 0);
+    send(&mut first, &json!(["REQ", "c", {"limit": 0}]));
+    send(&mut second, &json!(["REQ", "c", {"limit": 0}]));
+    for ws in [&mut first, &mut second] {
+        let got = two_forms(&until_eose(ws, "c"), "c", &[]);
+        assert_eq!(got, for_sub("c"));
+    }
+}

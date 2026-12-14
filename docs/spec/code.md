@@ -310,7 +310,7 @@ pub struct LocalSet(pub Vec<(u64, EventId)>);
 /// The result of the probe (collect.md#class), kept by the actor in RAM; `page` follows each walk's measured page.
 pub struct Probe { pub class: Class, pub auth_required: bool, pub page: u32, pub frame_limit: u32,
                    pub broad_filters_refused: bool }
-/// `gap_from_ms`: W after a restart; the first live subscription asks the gap from it (collect.md#live).
+/// `gap_from_ms`: W after a restart, from v0.2 the live cursor `pos`; the first live subscription asks the gap from it (collect.md#live).
 pub fn spawn(relay: RelayId, url: RelayUrl, gap_from_ms: Option<i64>, shared: Shared<R>, pool: permit::Pool,
              sink: Sink) -> Handle;                                    // `pool` from v0.2
 /// Why collect stops an actor. The actor sets the status and the end of each live session; collect changes neither.
@@ -614,7 +614,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `schema::tables_match_data_md`, `schema::frozen_ddl_hash`, `schema::src_rows_stay_apart`, `schema::canon_map_equals_merged` | [SQL and migrations](#migrations), [data.md#freeze](data.md#freeze) |
 | v0.2 | `spot::absent_elsewhere_served_is_inconsistent`, `spot::restricted_never_sampled` (anonymous sessions; the authenticated case joins it at v0.5), `probe::broad_filters_refused` (also on a fresh database, with ids held elsewhere) | [collect.md#spot-checks](collect.md#spot-checks), [collect.md#class](collect.md#class) |
 | v0.3 | `presence::restricted_is_unknown` | [collect.md#restricted](collect.md#restricted) |
-| v0.2 | the chain: `chain::announced_needs_known_id`, `chain::cursor_moves_in_one_transaction`, `chain::cold_quota_and_pinned`, `chain::cold_total_holds_history`, `chain::cold_flush_and_session_order`, `chain::locator_skip_marks_day`, `chain::epoch_length_follows_governor` | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain) |
+| v0.2 | the chain: `chain::announced_needs_known_id`, `chain::cursor_moves_in_one_transaction`, `chain::cold_quota_and_pinned`, `chain::cold_total_holds_history`, `chain::cold_flush_and_session_order`, `chain::locator_skip_marks_day`, `chain::epoch_length_follows_governor`, `chain::cursor_move_to_null`, `chain::held_moves_keep_order`, `chain::moves_never_go_back` | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain) |
 | v0.3 | the chain: `chain::failure_at_each_step_acknowledges_nothing` (also `census_epoch::`, the census writer), `chain::samples_with_final_row`, `chain::locators_cover_every_body`, `chain::repeats_counted`, `chain::provenance_off_writes_no_sightings`, `chain::no_sighting_before_its_body` (proptest, 200 random epochs with injected failures) | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain), [data.md#samples](data.md#samples) |
 | v0.4 | `chain::by_arrival_never_skipped` | [flow.md#epoch](flow.md#epoch) |
 | v0.5 | `chain::retry_is_idempotent` (`transitions` and `retention` written twice), `chain::late_richer_row_counted` | [data.md#transitions](data.md#transitions), [statistics.md#level-raise](statistics.md#level-raise) |

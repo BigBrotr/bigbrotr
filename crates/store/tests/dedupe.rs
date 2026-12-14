@@ -8,9 +8,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use bigbrotr_core::url::canonical;
+
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
 use bigbrotr_core::{
-    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
+    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
 };
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
@@ -803,4 +804,148 @@ async fn known_id_writes_sighting_only() {
         (known.id(), known.created_at(), known.kind()),
         (e.id, e.created_at, e.kind)
     );
+}
+
+/// A copy of `e` that `relay` served while its kind is at `skip`, as collect handles it: `admit` counts it as
+/// skipped before any check, and the parsed event goes to `Map::skip`.
+fn skip_copy(map: &mut Map, e: &Event, relay: RelayId, recv_ms: i64) -> bool {
+    static SKIP: OnceLock<KindPolicy> = OnceLock::new();
+    let raw = e.to_json();
+    let r = Received {
+        relay,
+        session: SessionId(1_001),
+        method: Method::Live,
+        raw: raw.clone().into(),
+        recv_ms,
+    };
+    let policy = SKIP.get_or_init(|| KindPolicy::all(Level::Skip));
+    assert!(matches!(
+        admit(&r, policy, 1 << 20, |_| None),
+        Err(Reject::Skipped)
+    ));
+    map.skip(&parse(&raw).unwrap().event, recv_ms)
+}
+
+/// What the NIP-77 need split sees of `id`: (present, so not fetched; citable by a `neg` sighting).
+fn need(map: &Map, id: &EventId) -> (bool, bool) {
+    let known = map.known_id(id).is_some();
+    (known || map.skipped(id), known)
+}
+
+// Property: an id entered as skipped is no `KnownId` and not `Known` to `lookup`, the NIP-77 need split sees it as
+// present for 48 h from its last skipped copy, and `expire` removes it after 48 h, also inside an open window. A
+// repeated copy, the same copy from two relays in one instant, and a copy at the instant the hold ends keep one hold;
+// a copy whose id is not the hash of its content enters nothing; an id at a kept level (the level changed) is new
+// and its body is written once; a failed epoch takes it out; a known id stays known after a skipped copy; a window
+// that loads a stored id ends its skipped flag; a map loaded again from its windows after a restart holds no skipped
+// id. The engine reads run as the user `collect`. Source of truth: the levels and receive times of the copies sent
+// here, the SHA-256 of the forged content, and the body rows and sightings of ClickHouse.
+#[tokio::test]
+async fn skipped_ids_hold_48h() {
+    let db = TempDb::new().await;
+    let collect = db.store_as("collect").await;
+    let relays = relays(&db, 2).await;
+    let events = synthetic(7);
+    let id = |i: usize| events[i].id;
+    let hold = 48 * HOUR_MS;
+    let mut w = db.writer().await;
+    let mut map = Map::new();
+
+    // Event 6 was stored before its kind went to `skip`.
+    let mut epoch = testkit::epoch(1);
+    let a = admit_by(&Map::new(), &events[6], relays[0], NOW_MS - HOUR_MS).unwrap();
+    assert_eq!(
+        stage(&mut Map::new(), &collect, a, &mut epoch).await,
+        Seen::New
+    );
+    w.commit(&sealed(epoch)).await.unwrap();
+
+    // Hostile: event 0 sent 100 times by two relays, two copies in each instant.
+    for i in 0..100 {
+        assert!(skip_copy(
+            &mut map,
+            &events[0],
+            relays[i % 2],
+            NOW_MS + i64::try_from(i / 2).unwrap()
+        ));
+    }
+    assert_eq!(map.lookup(&id(0)), Seen::Unsure);
+    assert_eq!(need(&map, &id(0)), (true, false));
+    for i in [1, 3, 5, 6] {
+        assert!(skip_copy(&mut map, &events[i], relays[0], NOW_MS));
+    }
+    // The id of event 2 under another kind: not the hash of that content, so it cannot hide event 2.
+    let mut forged = events[2].clone();
+    forged.kind = Kind(if forged.kind.0 == 7 { 1 } else { 7 });
+    assert_ne!(forged.computed_id(), forged.id);
+    assert!(!skip_copy(&mut map, &forged, relays[1], NOW_MS));
+    assert_eq!(need(&map, &id(2)), (false, false));
+
+    // A kept copy of event 4, then a skipped one: it stays known.
+    let mut epoch = testkit::epoch(2);
+    let a = admit_by(&map, &events[4], relays[0], NOW_MS).unwrap();
+    assert_eq!(stage(&mut map, &collect, a, &mut epoch).await, Seen::New);
+    assert!(skip_copy(&mut map, &events[4], relays[1], NOW_MS));
+    assert!(matches!(map.lookup(&id(4)), Seen::Known { sig8: Some(_) }));
+    assert_eq!(need(&map, &id(4)), (true, true));
+    // The level of the kind of event 3 changes to kept: its next copy gets the full check, the fallback read finds
+    // no body, and it is new.
+    let a = admit_by(&map, &events[3], relays[1], NOW_MS + 1_000).unwrap();
+    assert_eq!(a.check(), Check::Full);
+    assert_eq!(stage(&mut map, &collect, a, &mut epoch).await, Seen::New);
+    w.commit(&sealed(epoch)).await.unwrap();
+    map.confirm(2);
+    assert_eq!(need(&map, &id(3)), (true, true));
+    assert_eq!(
+        (body_rows(&db, &id(3)).await, body_rows(&db, &id(4)).await),
+        (1, 1)
+    );
+    assert_eq!(sighting_relays(&db, &id(3)).await, vec![relays[1].0]);
+    // The same for event 5, but its epoch fails: the id leaves, and its next copy is fetched again.
+    let a = admit_by(&map, &events[5], relays[0], NOW_MS + 1_000).unwrap();
+    assert_eq!(map.enter(&a, 3), Seen::New);
+    map.drop_epoch(3);
+    assert_eq!(map.lookup(&id(5)), Seen::Unsure);
+    assert_eq!(need(&map, &id(5)), (false, false));
+
+    // A window over every event: it holds the record, so event 6 is known from now on, and event 0 is still skipped.
+    let from = events.iter().map(|e| e.created_at).min().unwrap();
+    let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
+    let window = Window::read(&collect, from, to, &relays, true)
+        .await
+        .unwrap();
+    map.load_window(window);
+    assert_eq!(map.lookup(&id(6)), Seen::Known { sig8: None });
+    assert_eq!(need(&map, &id(6)), (true, true));
+    assert_eq!(need(&map, &id(0)), (true, false));
+
+    // Event 1 gets a copy at the instant its hold ends, before the expiry pass.
+    assert!(skip_copy(&mut map, &events[1], relays[1], NOW_MS + hold));
+    let last_0 = NOW_MS + 49;
+    map.expire(last_0 + hold - 1_000);
+    assert_eq!(need(&map, &id(0)), (true, false));
+    map.expire(last_0 + hold);
+    assert_eq!(need(&map, &id(0)), (false, false));
+    assert_eq!(map.lookup(&id(0)), Seen::Unsure);
+    assert_eq!(need(&map, &id(1)), (true, false));
+    for i in [3, 4, 6] {
+        assert_eq!(need(&map, &id(i)), (true, true), "{i}");
+    }
+    map.expire(NOW_MS + 2 * hold);
+    assert_eq!(need(&map, &id(1)), (false, false));
+
+    // A restart: the map loaded from its windows knows the stored ids and no skipped one.
+    let mut restarted = Map::new();
+    restarted.load_window(
+        Window::read(&collect, from, to, &relays, true)
+            .await
+            .unwrap(),
+    );
+    for i in [3, 4, 6] {
+        assert_eq!(need(&restarted, &id(i)), (true, true), "{i}");
+    }
+    for i in [0, 1, 2, 5] {
+        assert_eq!(need(&restarted, &id(i)), (false, false), "{i}");
+        assert_eq!(body_rows(&db, &id(i)).await, 0, "{i}");
+    }
 }

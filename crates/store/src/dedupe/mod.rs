@@ -4,7 +4,8 @@
 //!
 //! The steps of one copy, in the admission stage of collect: `admit` takes the fingerprint of `lookup` as its
 //! closure; a `Known` copy goes to `enter`; an `Unsure` one goes to the fallback read, then to `stray` when `events`
-//! holds its key and to `enter` when it does not.
+//! holds its key and to `enter` when it does not. A copy of a kind at level `skip` goes to `skip`: no body of it is
+//! stored, so it is never known, but a NIP-77 session does not fetch it again for 48 h (`skipped`).
 
 pub mod fallback;
 mod window;
@@ -12,7 +13,7 @@ mod window;
 use std::collections::HashMap;
 
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{EventId, Kind, RelayId};
+use bigbrotr_core::{Event, EventId, Kind, RelayId};
 
 pub use window::Window;
 
@@ -63,10 +64,12 @@ impl KnownId {
 struct Entry {
     created_at: u64,
     sig8: Option<[u8; 8]>,
-    /// The Unix second up to which a time rule holds the entry (48 h after arrival, 1 h after a stray was found);
-    /// 0 when only an open window holds it.
+    /// The Unix second up to which a time rule holds the entry (48 h after arrival or after a skipped copy, 1 h after
+    /// a stray was found); 0 when only an open window holds it.
     until_s: u32,
     kind: u16,
+    /// Only copies of a kind at `skip` brought the id: no body of it is stored or in an epoch.
+    skipped: bool,
 }
 
 /// The id of a window in the map, from `load_window`.
@@ -93,23 +96,29 @@ impl Map {
     /// `sightings` steps) is in no window. The `sig8` of `Known` is the fingerprint closure of `admit`.
     pub fn lookup(&self, id: &EventId) -> Seen {
         match self.entries.get(id) {
-            Some(e) => Seen::Known { sig8: e.sig8 },
-            None => Seen::Unsure,
+            Some(e) if !e.skipped => Seen::Known { sig8: e.sig8 },
+            _ => Seen::Unsure,
         }
     }
 
     /// A copy that passed the signature check, in `epoch`. A known id gives `Known`, and an id that a window loaded
     /// takes the fingerprint of this copy, whose signature passed the full check. Any other id gives `New` and enters
-    /// with `epoch`. Either way the id holds for 48 h from the receive time of the copy (fill rule 1). An id that
-    /// `lookup` called `Unsure` comes here only after the fallback read found no body, or as a live copy when the
-    /// fallback queue is full.
+    /// with `epoch`; so does a skipped id, whose kind is kept now. Either way the id holds for 48 h from the receive
+    /// time of the copy (fill rule 1). An id that `lookup` called `Unsure` comes here only after the fallback read
+    /// found no body, or as a live copy when the fallback queue is full.
     pub fn enter(&mut self, a: &Admitted, epoch: u64) -> Seen {
         let id = a.event().id;
         let until_s = second(a.recv_ms()).saturating_add(ARRIVAL_S);
         if let Some(e) = self.entries.get_mut(&id) {
             e.until_s = e.until_s.max(until_s);
-            let sig8 = *e.sig8.get_or_insert(a.fingerprint());
-            return Seen::Known { sig8: Some(sig8) };
+            if !e.skipped {
+                let sig8 = *e.sig8.get_or_insert(a.fingerprint());
+                return Seen::Known { sig8: Some(sig8) };
+            }
+            e.skipped = false;
+            e.sig8 = Some(a.fingerprint());
+            self.open.entry(epoch).or_default().push(id);
+            return Seen::New;
         }
         self.entries.insert(
             id,
@@ -118,10 +127,38 @@ impl Map {
                 sig8: Some(a.fingerprint()),
                 until_s,
                 kind: a.event().kind.0,
+                skipped: false,
             },
         );
         self.open.entry(epoch).or_default().push(id);
         Seen::New
+    }
+
+    /// A copy of a kind at level `skip`, received at `recv_ms`: its id holds 48 h as `skipped` (fill rule 4), so a
+    /// NIP-77 session does not fetch it again. The signature is not checked (a skipped kind is counted before any
+    /// check), but the id must be the SHA-256 of the content, kind included: else a relay could name the id of a kept
+    /// event under a skipped kind and hide it from NIP-77 for 48 h. False, and nothing enters, when it is not. An id
+    /// that the map knows stays known; its hold grows to 48 h from this copy.
+    pub fn skip(&mut self, e: &Event, recv_ms: i64) -> bool {
+        if e.computed_id() != e.id {
+            return false;
+        }
+        let until_s = second(recv_ms).saturating_add(ARRIVAL_S);
+        let entry = self.entries.entry(e.id).or_insert(Entry {
+            created_at: e.created_at,
+            sig8: None,
+            until_s,
+            kind: e.kind.0,
+            skipped: true,
+        });
+        entry.until_s = entry.until_s.max(until_s);
+        true
+    }
+
+    /// The NIP-77 need split: a need id that is skipped is present, so it gets no `neg` sighting (it is no `KnownId`)
+    /// and no wanted row.
+    pub fn skipped(&self, id: &EventId) -> bool {
+        self.entries.get(id).is_some_and(|e| e.skipped)
     }
 
     /// A copy whose key the fallback read found in `events`: a known copy. Its signature passed the full check,
@@ -133,8 +170,10 @@ impl Map {
             sig8: None,
             until_s,
             kind: a.event().kind.0,
+            skipped: false,
         });
         e.until_s = e.until_s.max(until_s);
+        e.skipped = false;
         let sig8 = *e.sig8.get_or_insert(a.fingerprint());
         Seen::Known { sig8: Some(sig8) }
     }
@@ -152,15 +191,18 @@ impl Map {
     }
 
     /// Adds the ids of a window that `Window::read` loaded; they stay while it is open. They have no fingerprint
-    /// yet: the first copy of each gets the full check.
+    /// yet: the first copy of each gets the full check. A skipped id that the record holds (stored before its kind
+    /// went to `skip`) is known from now on.
     pub fn load_window(&mut self, w: Window) -> WindowId {
         for (created_at, id, kind) in w.ids() {
-            self.entries.entry(id).or_insert(Entry {
+            let e = self.entries.entry(id).or_insert(Entry {
                 created_at,
                 sig8: None,
                 until_s: 0,
                 kind: kind.0,
+                skipped: false,
             });
+            e.skipped = false;
         }
         let handle = WindowId(self.next_window);
         self.next_window += 1;
@@ -182,23 +224,28 @@ impl Map {
 
     /// The id as the cited id of a `neg` sighting, when its body is stored or in an epoch.
     pub fn known_id(&self, id: &EventId) -> Option<KnownId> {
-        self.entries.get(id).map(|e| KnownId {
-            id: *id,
-            created_at: e.created_at,
-            kind: Kind(e.kind),
-        })
+        self.entries
+            .get(id)
+            .filter(|e| !e.skipped)
+            .map(|e| KnownId {
+                id: *id,
+                created_at: e.created_at,
+                kind: Kind(e.kind),
+            })
     }
 
     /// Removes every id that no fill rule holds at `now_ms`: its time rule ended and no open window covers its
-    /// `created_at`. One pass over the map: run it after a window closes and once a minute.
+    /// `created_at`. A window holds only the ids of the record, so a skipped id leaves after its 48 h. One pass over
+    /// the map: run it after a window closes and once a minute.
     pub fn expire(&mut self, now_ms: i64) {
         let now_s = second(now_ms);
         let ranges: Vec<(u64, u64)> = self.windows.values().map(Window::range).collect();
         self.entries.retain(|_, e| {
             e.until_s > now_s
-                || ranges
-                    .iter()
-                    .any(|&(from, to)| from <= e.created_at && e.created_at < to)
+                || (!e.skipped
+                    && ranges
+                        .iter()
+                        .any(|&(from, to)| from <= e.created_at && e.created_at < to))
         });
     }
 }
@@ -206,4 +253,15 @@ impl Map {
 /// The Unix second of a time in milliseconds, within the `u32` of an entry (up to 2106).
 fn second(ms: i64) -> u32 {
     u32::try_from(ms.div_euclid(1_000).max(0)).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    // Property: the `skipped` flag costs no byte; an entry is 24 B beside its 32 B key, the size the fill rules of
+    // docs/spec/collect.md#dedupe-map count (64 B per entry with the hash table). Source of truth: that spec sum.
+    #[test]
+    fn entry_is_24_bytes() {
+        assert_eq!(std::mem::size_of::<super::Entry>(), 24);
+        assert_eq!(std::mem::size_of::<bigbrotr_core::EventId>(), 32);
+    }
 }

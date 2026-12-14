@@ -1443,7 +1443,7 @@ $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305
  "fix":["docker compose ps clickhouse","docker compose logs clickhouse --tail 50","bigbrotr doctor"]}
 ```
 
-Meanwhile collect stops acknowledging. A live pause longer than 10 s ends the live sessions at the instant reading stopped, so coverage never claims the gap; when ClickHouse answers, each relay asks its gap as `req` from that instant minus 120 s ([collect.md#live](collect.md#live)). No acknowledged epoch is lost.
+Meanwhile collect stops acknowledging. A live pause longer than 10 s ends the live sessions at the instant reading stopped, so coverage never claims the gap; when ClickHouse answers, each relay asks its gap as `req` from that instant minus 120 s, or from the start of an older gap that no recovery answered ([collect.md#live](collect.md#live)). No acknowledged epoch is lost.
 
 The exact texts of TOML syntax errors come from the `toml` crate, and those of usage errors from `clap`; the examples in this file fix the content of each message, not its wording. The speeds and durations in the import, export, backup and restore examples are examples; the load test (v0.2) and the restore test (v0.3) give the measured values for the documentation.
 

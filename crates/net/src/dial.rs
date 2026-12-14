@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
 use crate::addr::{Kind, SocketSlot, Table};
+use crate::limit::{self, Limit};
 
 /// The open timeout on clearnet: lookup, TCP, TLS and the upgrade together.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -268,10 +269,13 @@ impl fmt::Display for DialError {
 
 impl core::error::Error for DialError {}
 
+/// The WebSocket of a relay socket.
+pub type Ws = WebSocketStream<Limit<MaybeTlsStream<TcpStream>>>;
+
 /// An upgraded relay socket and the checked address it connected to.
 #[derive(Debug)]
 pub struct Socket {
-    pub ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    pub ws: Ws,
     pub peer: SocketAddr,
     /// The socket's place on `peer` in the per-address table: it returns when the socket drops.
     _slot: SocketSlot,
@@ -730,12 +734,12 @@ fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialError> {
 }
 
 /// The upgrade, which must answer `101`; an answer other than `101` gives its kept headers. `dial` adds the phases
-/// and the families to a failure.
+/// and the families to a failure. `Limit` reads the frames above TLS.
 async fn upgrade(
     url: &RelayUrl,
     stream: MaybeTlsStream<TcpStream>,
     message_max: usize,
-) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<Failed>> {
+) -> Result<Ws, Box<Failed>> {
     let fail = |reason| Failed::new(reason, Phases::default());
     let request = url
         .as_str()
@@ -747,8 +751,8 @@ async fn upgrade(
         .max_write_buffer_size(SEND_BUFFER);
     // `client_async_with_config` takes the `Host` header from the URL and returns any status other than 101 as an
     // error: it follows no redirect.
-    match tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await {
-        Ok((ws, _)) => Ok(ws),
+    match limit::client(request, stream, message_max, config).await {
+        Ok(ws) => Ok(ws),
         Err(tungstenite::Error::Http(answer)) => {
             let mut failed = fail(DialError::Http(answer.status().as_u16()));
             failed.kept = Kept::of(answer.headers());

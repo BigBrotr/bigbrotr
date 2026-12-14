@@ -87,6 +87,18 @@ impl<'a> RelayMsg<'a> {
             Err(Malformed)
         }
     }
+
+    /// The subscription of an `EVENT` message whose first bytes are `head`; `None` for any other message, or when
+    /// `head` ends before the subscription id does.
+    pub fn event_sub(head: &[u8]) -> Option<String> {
+        let mut r = Reader { raw: head, at: 0 };
+        r.token(b'[').ok()?;
+        if r.string().ok()? != "EVENT" {
+            return None;
+        }
+        r.token(b',').ok()?;
+        r.string().ok()
+    }
 }
 
 /// One NIP-01 filter of the live subscription and its recovery: every kind, no tag. `since` and `until` are both

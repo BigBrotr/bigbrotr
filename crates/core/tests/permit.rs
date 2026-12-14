@@ -1,6 +1,6 @@
 //! Property: the byte permits of docs/spec/flow.md#permits. Every byte taken returns; a pool never holds more than
 //! its size (history: more than the credit at the time of a take); history never takes from live; a credit of 0
-//! blocks history only, and a rise wakes a waiting history take.
+//! blocks history only, and a rise wakes a waiting history take; a split moves bytes inside one pool at any credit.
 //! Source of truth: a model of the pools kept by the test (the bytes it asked for), not the numbers of `Pool`.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
@@ -23,6 +23,7 @@ enum Op {
     Take(usize, u64),
     Shrink(usize, u64),
     Grow(usize, u64),
+    Split(usize, u64),
     Drop(usize),
     Credit(u64),
 }
@@ -32,6 +33,7 @@ fn op() -> impl Strategy<Value = Op> {
         (0..3usize, 0..1_200u64).prop_map(|(k, b)| Op::Take(k, b)),
         (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Shrink(i, b)),
         (any::<usize>(), 0..800u64).prop_map(|(i, b)| Op::Grow(i, b)),
+        (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Split(i, b)),
         any::<usize>().prop_map(Op::Drop),
         (0..3_000u64).prop_map(Op::Credit),
     ]
@@ -100,6 +102,19 @@ proptest! {
                         model.held[i].1 += bytes;
                     }
                 }
+                Op::Split(i, bytes) if !permits.is_empty() => {
+                    // A split moves bytes between two permits of one pool: it fits whatever the credit, when the
+                    // permit holds that many.
+                    let i = i % permits.len();
+                    let (kind, held) = model.held[i];
+                    let part = permits[i].split(bytes);
+                    prop_assert_eq!(part.is_some(), bytes <= held, "split {:?} {} of {}", kind, bytes, held);
+                    if let Some(part) = part {
+                        permits.push(part);
+                        model.held[i].1 = held - bytes;
+                        model.held.push((kind, bytes));
+                    }
+                }
                 Op::Drop(i) if !permits.is_empty() => {
                     let i = i % permits.len();
                     drop(permits.swap_remove(i));
@@ -109,7 +124,7 @@ proptest! {
                     model.credit = bytes.min(HISTORY_CAP);
                     prop_assert_eq!(credit.set(bytes), model.credit);
                 }
-                Op::Shrink(..) | Op::Grow(..) | Op::Drop(_) => {}
+                Op::Shrink(..) | Op::Grow(..) | Op::Split(..) | Op::Drop(_) => {}
             }
             for kind in KINDS {
                 prop_assert_eq!(pool.in_use(kind), model.used(kind), "{:?}", kind);
@@ -237,4 +252,90 @@ fn credit_zero_blocks_history_only() {
     };
     assert_eq!(pool.in_use(PoolKind::History), 1_000);
     drop(whole);
+}
+
+/// The finding on #601: a history request reserves its worst case, and each message of the answer is moved out of
+/// that reservation; at credit 0 a new take fails, but the move does not, so a spot check answer is read
+/// (docs/spec/flow.md#permits, item 3). Source of truth: the hand-made byte counts below.
+#[test]
+fn split_reads_from_the_reservation_at_credit_zero() {
+    let pool = Pool::new(1_000, 10_000, 1_000);
+    let credit = pool.credit();
+    credit.set(10_000);
+    let mut reservation = pool.try_take(PoolKind::History, 5_000).unwrap();
+    credit.set(0);
+    assert!(pool.try_take(PoolKind::History, 1).is_none());
+    assert!(!reservation.try_grow(1));
+
+    // A waiting history take is not woken by a split: no byte comes back.
+    let (count, waker) = counting_waker();
+    let mut cx = Context::from_waker(&waker);
+    assert!(pool.poll_take(PoolKind::History, 1, &mut cx).is_pending());
+
+    let check = reservation.split(1_200).unwrap();
+    let page = reservation.split(3_800).unwrap();
+    assert_eq!(
+        (check.kind(), check.bytes()),
+        (PoolKind::History, 1_200),
+        "same pool"
+    );
+    assert_eq!(page.bytes(), 3_800);
+    assert_eq!(reservation.bytes(), 0, "all 5,000 moved out");
+    assert_eq!(
+        pool.in_use(PoolKind::History),
+        5_000,
+        "the pool counts the same"
+    );
+    assert_eq!(count.0.load(Ordering::SeqCst), 0, "a split wakes no one");
+
+    // A message larger than what is left, or a size at the limit of u64: no part, the permit as it was.
+    assert!(reservation.split(1).is_none());
+    let mut page = page;
+    assert!(page.split(3_801).is_none());
+    assert!(page.split(u64::MAX).is_none());
+    assert_eq!(page.bytes(), 3_800);
+    assert_eq!(pool.in_use(PoolKind::History), 5_000);
+
+    // A part is a permit of its own: kept after admission, then dropped, it gives its bytes back.
+    let mut kept = page.split(3_800).unwrap();
+    kept.shrink_to(900);
+    assert_eq!(pool.in_use(PoolKind::History), 1_200 + 900);
+    assert_eq!(
+        count.0.load(Ordering::SeqCst),
+        1,
+        "bytes back wake the waiter"
+    );
+    drop((reservation, page, check, kept));
+    assert_eq!(pool.in_use(PoolKind::History), 0);
+    for kind in [PoolKind::Live, PoolKind::Message] {
+        assert_eq!(pool.in_use(kind), 0, "{kind:?}");
+    }
+}
+
+/// The parts of one reservation can be dropped on other threads (the copy travels to the writer task): the pool
+/// ends at zero and never counts more than was taken. Source of truth: the size of the one take.
+#[test]
+fn split_parts_dropped_on_other_threads_return_every_byte() {
+    let pool = Pool::new(0, 100_000, 0);
+    pool.credit().set(100_000);
+    let mut reservation = pool.try_take(PoolKind::History, 100_000).unwrap();
+    let parts: Vec<Permit> = (0..1_000)
+        .map(|_| reservation.split(100).unwrap())
+        .collect();
+    assert_eq!(reservation.bytes(), 0);
+    let mut parts = parts.into_iter();
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            let chunk: Vec<Permit> = parts.by_ref().take(125).collect();
+            let pool = &pool;
+            s.spawn(move || {
+                for part in chunk {
+                    assert!(pool.in_use(PoolKind::History) <= 100_000);
+                    drop(part);
+                }
+            });
+        }
+    });
+    drop(reservation);
+    assert_eq!(pool.in_use(PoolKind::History), 0);
 }

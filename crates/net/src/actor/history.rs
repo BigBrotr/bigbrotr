@@ -18,6 +18,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 use super::{Ctx, GOODBYE_WAIT, Report, Running, SEND_WAIT, stop_signal};
 use crate::addr::Kind;
 use crate::dial::{self, Resolve, Socket};
+use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
 use crate::walk::{self, CheckResult, Fate, Step, Walk};
@@ -451,10 +452,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let at = clock.unix_ms();
             let text = match frame {
                 Some(Some(Ok(Message::Text(text)))) => Bytes::from(text),
-                // A ping gets its pong from the WebSocket layer; a binary frame is no NIP-01 message.
-                Some(Some(Ok(
-                    Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_),
-                ))) => continue,
+                // A mark of `limit::Limit`, which drops every binary message of the relay: the `Head` of a message
+                // above the limit, the first mark of the socket. The request ends with the gap; the bytes read of
+                // the message count.
+                Some(Some(Ok(Message::Binary(_)))) => {
+                    let limit = socket.ws.get_mut();
+                    if let Some(Mark::Head { bytes, .. }) = limit.mark() {
+                        s.messages += 1;
+                        s.bytes = s
+                            .bytes
+                            .saturating_add(bytes)
+                            .saturating_add(limit.unmarked());
+                    }
+                    s.message_limit = true;
+                    return Answer::Lost;
+                }
+                // A ping gets its pong from the WebSocket layer.
+                Some(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)))) => continue,
                 Some(Some(Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong {
                     ..
                 })))) => {
