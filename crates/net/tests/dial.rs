@@ -19,14 +19,13 @@ mod dial {
     use bigbrotr_net::addr::{Kind, TokioClock};
     use bigbrotr_net::dial::{
         ATTEMPT_DELAY, Action, DialError, Dns, Event, Family, Guard, HostResolver, KEPT_CHARS,
-        Kept, Limits, Outcomes, Race, Resolve, Tcp, Why, dial,
+        Kept, Outcomes, Race, Resolve, Tcp, Why, dial,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
-    const LIMITS: Limits = Limits {
-        max_event_size: 512 * 1024,
-    };
+    /// The WebSocket message limit at the start value of `max_event_size`.
+    const MESSAGE_MAX: usize = 513 * 1024;
     /// A per-address table of its own, so no test waits on the opens of another.
     fn budget() -> bigbrotr_net::addr::Table {
         bigbrotr_net::addr::Table::new(
@@ -426,7 +425,7 @@ mod dial {
         let guard = Guard::default();
         let budget = budget();
         let (got, _) = tokio::join!(
-            dial(&relay, &guard, &table, &budget, Kind::Live, LIMITS),
+            dial(&relay, &guard, &table, &budget, Kind::Live, MESSAGE_MAX),
             answer_once(
                 &first,
                 b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"
@@ -448,7 +447,7 @@ mod dial {
         let guard = Guard::default();
         let budget = budget();
         let (got, head) = tokio::join!(
-            dial(&relay, &guard, &table, &budget, Kind::Live, LIMITS),
+            dial(&relay, &guard, &table, &budget, Kind::Live, MESSAGE_MAX),
             answer_once(
                 &listener,
                 b"HTTP/1.1 301 Moved Permanently\r\nLocation: ws://127.0.0.1/\r\ncontent-length: 0\r\n\r\n"
@@ -486,7 +485,7 @@ mod dial {
         let ip = engine.ip().to_string();
         let table = Table::new(&[("clickhouse.test", &[ip.as_str()])]);
         let relay = url(&format!("ws://clickhouse.test:{}", engine.port()));
-        let err = dial(&relay, &guard, &table, &budget(), Kind::Live, LIMITS)
+        let err = dial(&relay, &guard, &table, &budget(), Kind::Live, MESSAGE_MAX)
             .await
             .unwrap_err();
         assert_eq!(
@@ -501,7 +500,7 @@ mod dial {
         let other_port = SocketAddr::new(engine.ip(), engine.port().wrapping_add(1));
         let relay = url(&format!("ws://clickhouse.test:{}", other_port.port()));
         assert_eq!(
-            dial(&relay, &guard, &table, &budget(), Kind::Live, LIMITS)
+            dial(&relay, &guard, &table, &budget(), Kind::Live, MESSAGE_MAX)
                 .await
                 .unwrap_err()
                 .reason,
@@ -694,7 +693,7 @@ mod dial {
         };
         let budget = budget();
         let (got, hello) = tokio::join!(
-            dial(&relay, &guard, &table, &budget, Kind::Live, LIMITS),
+            dial(&relay, &guard, &table, &budget, Kind::Live, MESSAGE_MAX),
             hello
         );
         assert_eq!(hello.first(), Some(&0x16), "not a TLS handshake record");
@@ -732,7 +731,7 @@ mod dial {
             &table,
             &budget(),
             Kind::Live,
-            LIMITS,
+            MESSAGE_MAX,
         )
         .await
         .unwrap()
@@ -771,7 +770,7 @@ mod dial {
             &table,
             &budget(),
             Kind::Live,
-            LIMITS,
+            MESSAGE_MAX,
         )
         .await
         .unwrap()
@@ -900,11 +899,6 @@ mod dial {
         std::fs::remove_dir_all(&planted).unwrap();
     }
 
-    #[test]
-    fn message_limit_is_event_size_and_1_kib() {
-        assert_eq!(LIMITS.message(), 513 * 1024);
-    }
-
     // v0.3: what the `open` rows store. Source of truth: the field rules of docs/spec/census.md#check-result, the
     // answers that the replay relay is told to give, and the connect results of the operating system.
 
@@ -943,7 +937,7 @@ mod dial {
             &table,
             &budget(),
             Kind::Other,
-            LIMITS,
+            MESSAGE_MAX,
         )
         .await
         .unwrap();
@@ -999,7 +993,7 @@ mod dial {
             &table,
             &budget(),
             Kind::Other,
-            LIMITS,
+            MESSAGE_MAX,
         )
         .await
         .unwrap();
@@ -1018,7 +1012,7 @@ mod dial {
             &table,
             &budget(),
             Kind::Other,
-            LIMITS,
+            MESSAGE_MAX,
         )
         .await
         .unwrap_err();
@@ -1056,7 +1050,7 @@ mod dial {
             &table,
             &budget(),
             Kind::Other,
-            LIMITS,
+            MESSAGE_MAX,
         )
         .await
         .unwrap_err();
@@ -1074,7 +1068,7 @@ mod dial {
             &table,
             &budget(),
             Kind::Other,
-            LIMITS,
+            MESSAGE_MAX,
         )
         .await
         .unwrap_err();
@@ -1117,7 +1111,7 @@ mod dial {
             &table,
             &budget(),
             Kind::Other,
-            LIMITS,
+            MESSAGE_MAX,
         )
         .await
         .unwrap_err();
@@ -1197,7 +1191,7 @@ mod dial {
         let relay = url(&format!("ws://late.test:{port}"));
         let (guard, budget) = (Guard::default(), budget());
         let (got, _) = tokio::join!(
-            dial(&relay, &guard, &table, &budget, Kind::Other, LIMITS),
+            dial(&relay, &guard, &table, &budget, Kind::Other, MESSAGE_MAX),
             answer_once(&v4, b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"),
         );
         let failed = got.unwrap_err();

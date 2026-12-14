@@ -93,7 +93,7 @@ mod live {
         let mut got = Vec::new();
         let gap_end = loop {
             match run.next().await {
-                Report::Copy(a) if a.session() == gap.session => {
+                Report::Copy { copy: a, .. } if a.session() == gap.session => {
                     assert_eq!(a.method(), Method::Req);
                     got.push(a.event().id);
                 }

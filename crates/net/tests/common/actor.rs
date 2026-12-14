@@ -14,19 +14,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::SessionId;
+use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::canonical;
-use bigbrotr_net::actor::{self, Handle, Ids, Report, SessionEnd, SessionOpen, Shared};
+use bigbrotr_net::actor::{self, Handle, Ids, Limits, Report, SessionEnd, SessionOpen, Shared};
 use bigbrotr_net::addr::{Clock, Table};
-use bigbrotr_net::dial::{Dns, Guard, Limits, Resolve};
+use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Rate};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-/// The start value of `max_event_size` (docs/spec/config.md#event-size).
-pub(crate) const LIMITS: Limits = Limits {
-    max_event_size: 512 * 1024,
-};
+/// The start values, at the start value of `max_event_size` (docs/spec/config.md#event-size).
+pub(crate) fn limits() -> Limits {
+    Limits::start(512 * 1024)
+}
+/// The pools of the actor tests: room for every message of a test, so no test waits for a permit unless it says so.
+pub(crate) const POOL_BYTES: u64 = 64 << 20;
 /// The Unix time of the paused clock at its start: one minute after the `created_at` of the generated events
 /// (`fixtures::SYNTHETIC_BASE`), so they fall in a recovery window.
 pub(crate) const BASE_MS: i64 = (1_700_000_000 + 60) * 1_000;
@@ -93,6 +96,8 @@ impl Resolve for Answer {
 
 pub(crate) struct Run {
     pub(crate) actor: Handle,
+    /// The byte permits of the actor. The history credit is the whole history pool.
+    pub(crate) pool: Pool,
     pub(crate) reports: mpsc::Receiver<Report>,
     pub(crate) lookups: mpsc::UnboundedReceiver<Instant>,
     pub(crate) clock: Arc<Paused>,
@@ -138,13 +143,23 @@ pub(crate) fn spawn_at(at: Option<SocketAddr>, gap_from_ms: Option<i64>) -> Run 
         table: Table::new(clock.clone(), &NetMetrics::default()),
         clock: clock.clone(),
         ids: Arc::new(Counter::default()),
-        limits: LIMITS,
+        limits: limits(),
     };
     let url = canonical(&format!("ws://replay.test:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
-    let actor = actor::spawn(bigbrotr_core::RelayId(7), url, gap_from_ms, shared, sink);
+    let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+    pool.credit().set(POOL_BYTES);
+    let actor = actor::spawn(
+        bigbrotr_core::RelayId(7),
+        url,
+        gap_from_ms,
+        shared,
+        pool.clone(),
+        sink,
+    );
     Run {
         actor,
+        pool,
         reports,
         lookups,
         clock,
@@ -198,7 +213,7 @@ impl Run {
         }
     }
 
-    /// A clean stop; the reports it gives, up to the end of the actor.
+    /// `stop`; the reports it gives, up to the end of the actor.
     pub(crate) async fn stop(mut self) -> Vec<Report> {
         self.actor.stop();
         self.actor.join().await;

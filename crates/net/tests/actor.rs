@@ -1,6 +1,7 @@
 //! Property: the actor reports every live session with its true start, end and status, one case per v0.1 row of the
 //! table of docs/spec/collect.md#live; the 1% rule of docs/spec/collect.md#verification; a message above the
-//! message limit is a named gap (docs/spec/config.md#event-size).
+//! message limit is a named gap (docs/spec/config.md#event-size); each copy holds the byte permit of its message
+//! (docs/spec/flow.md#permits); the history queue asks one request at a time (docs/spec/collect.md#req-walk, rule 5).
 //! Source of truth: the replay server, its own code and not the actor's: the requests and pings it counts, the time
 //! of each, the events it pushes; and the rules of the spec, written here by hand.
 
@@ -13,12 +14,13 @@ mod actor {
     use std::collections::HashSet;
     use std::time::Duration;
 
+    use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{Event, EventId, Method, RelayId, Window};
-    use bigbrotr_net::actor::{Report, SessionEnd};
+    use bigbrotr_core::{Access, Class, Event, EventId, Method, RelayId, SessionId, Window};
+    use bigbrotr_net::actor::{Limits, Report, SessionEnd};
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
-    use crate::common::actor::{LIMITS, config, replay, spawn, unix_s};
+    use crate::common::actor::{config, limits, replay, spawn, unix_s};
 
     fn live_filter() -> Filter {
         Filter {
@@ -31,7 +33,7 @@ mod actor {
         reports
             .iter()
             .filter_map(|r| match r {
-                Report::Copy(a) => Some((a.event().id, a.method(), a.session().0)),
+                Report::Copy { copy: a, .. } => Some((a.event().id, a.method(), a.session().0)),
                 _ => None,
             })
             .collect()
@@ -39,7 +41,7 @@ mod actor {
 
     /// Row "`EOSE` arrives": the live session starts at the reception of `EOSE`, which on the paused clock is the
     /// instant the relay got the `REQ`. Row "a `NOTICE` of the refused class": v0.1 has no host pause, so the session
-    /// stays open and is read. Row "clean stop": the session ends `ok` at the stop.
+    /// stays open and is read. `stop`: the session ends `interrupted` at the stop, the last instant read.
     #[tokio::test(start_paused = true)]
     async fn session_starts_at_eose() {
         let corpus = fixtures::synthetic(8);
@@ -69,7 +71,7 @@ mod actor {
         let mut got = Vec::new();
         for _ in 3..8 {
             match run.next().await {
-                Report::Copy(a) => {
+                Report::Copy { copy: a, .. } => {
                     assert!(a.recv_ms() >= open.started_ms);
                     got.push((a.event().id, a.method(), a.session().0));
                 }
@@ -88,7 +90,7 @@ mod actor {
             panic!("want one session end: {rest:?}");
         };
         assert_eq!(end.session, open.session);
-        assert_eq!(end.status, Status::Ok);
+        assert_eq!(end.status, Status::Interrupted);
         assert_eq!(
             (end.started_ms, end.ended_ms),
             (open.started_ms, stopped_at)
@@ -263,7 +265,7 @@ mod actor {
             let mut got = Vec::new();
             while got.len() < good {
                 match run.next().await {
-                    Report::Copy(a) => got.push(a.event().id),
+                    Report::Copy { copy: a, .. } => got.push(a.event().id),
                     other => panic!("{} bad of {n} ended nothing: {other:?}", bad.len()),
                 }
             }
@@ -272,7 +274,10 @@ mod actor {
             let [Report::SessionEnd(end)] = rest.as_slice() else {
                 panic!("{rest:?}");
             };
-            assert_eq!((end.session, end.status), (open.session, Status::Ok));
+            assert_eq!(
+                (end.session, end.status),
+                (open.session, Status::Interrupted)
+            );
             assert_eq!(end.found, u64::try_from(good).unwrap());
             let invalid =
                 end.rejected.get("bad_sig").unwrap() + end.rejected.get("bad_id").unwrap();
@@ -320,7 +325,7 @@ mod actor {
     /// above `max_event_size`, is a `too_large` copy.
     #[tokio::test(start_paused = true)]
     async fn message_over_limit_is_a_gap() {
-        let limit = LIMITS.message();
+        let limit = limits().message_max;
         let net = replay(config(
             Vec::new(),
             0,
@@ -350,5 +355,205 @@ mod actor {
         assert_eq!(end.session, early.session);
         assert_eq!(end.rejected.get("too_large:1"), Some(&2));
         assert!(!end.filter.contains("gap"));
+    }
+
+    /// How a live session ends, one case per status of the issue.
+    #[derive(Clone, Copy, Debug)]
+    enum Ending {
+        SocketClosed,
+        AuthRequired,
+        BadSignatures,
+        Stop,
+    }
+
+    /// Each way a live session ends gives one `SessionEnd`: method `live`, `[started, ended)` from its open row to the
+    /// instant it ended, and the status of docs/spec/collect.md#live.
+    #[tokio::test(start_paused = true)]
+    async fn live_end_has_status() {
+        for (ending, status) in [
+            (Ending::SocketClosed, Status::Interrupted),
+            (Ending::AuthRequired, Status::RefusedAuth),
+            (Ending::BadSignatures, Status::Violation),
+            (Ending::Stop, Status::Interrupted),
+        ] {
+            let net = replay(config(Vec::new(), 1, Vec::new())).await;
+            let mut run = spawn(Some((&net, 0)), None);
+            let open = run.open().await;
+            assert_eq!(open.method, Method::Live, "{ending:?}");
+            let clock = run.clock.clone();
+            let now = || clock.unix_ms_at(tokio::time::Instant::now());
+            let (rest, ended_ms) = match ending {
+                Ending::SocketClosed => {
+                    net.kill(0).await;
+                    (vec![Report::SessionEnd(run.end().await)], now())
+                }
+                Ending::AuthRequired => {
+                    net.closed(0, "auth-required: sign in");
+                    (vec![Report::SessionEnd(run.end().await)], now())
+                }
+                Ending::BadSignatures => {
+                    // 10 bad of 10: at least 10, and above 1%.
+                    for mut e in fixtures::synthetic(10) {
+                        e.sig[0] ^= 1;
+                        net.publish(0, e);
+                    }
+                    (vec![Report::SessionEnd(run.end().await)], now())
+                }
+                Ending::Stop => {
+                    let at = now();
+                    (run.stop().await, at)
+                }
+            };
+            let [Report::SessionEnd(end)] = rest.as_slice() else {
+                panic!("{ending:?}: want one session end: {rest:?}");
+            };
+            assert_eq!(end.session, open.session, "{ending:?}");
+            assert_eq!(
+                (end.method, end.access),
+                (Method::Live, Access::Anon),
+                "{ending:?}"
+            );
+            assert_eq!(end.status, status, "{ending:?}");
+            assert_eq!(
+                (end.started_ms, end.ended_ms),
+                (open.started_ms, ended_ms),
+                "{ending:?}"
+            );
+            // A live session covers no second of `created_at`, and has no NIP-77 count.
+            assert_eq!(end.window, Window { t_from: 0, t_to: 0 }, "{ending:?}");
+            assert_eq!((end.missing, end.remote_ids, end.pages), (0, 0, 0));
+            assert!(end.unserved.is_empty());
+        }
+    }
+
+    /// Each `Copy` holds a live permit of exactly the bytes of the message it came in: the replay relay writes
+    /// `["EVENT","live",<event>]` with the event in its NIP-01 form. While the copies are held the live pool holds
+    /// their bytes and nothing else; after the copies drop and the actor stops, every pool is at 0.
+    #[tokio::test(start_paused = true)]
+    async fn copy_holds_its_permit() {
+        let corpus = fixtures::synthetic(5);
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        run.open().await;
+        for e in &corpus {
+            net.publish(0, e.clone());
+        }
+        let mut held = Vec::new();
+        for e in &corpus {
+            let Report::Copy { copy, permit } = run.next().await else {
+                panic!("want a copy");
+            };
+            assert_eq!(copy.event().id, e.id);
+            let message = [&br#"["EVENT","live","#[..], &e.to_json(), b"]"].concat();
+            assert_eq!(permit.kind(), PoolKind::Live);
+            assert_eq!(permit.bytes(), u64::try_from(message.len()).unwrap());
+            held.push((copy, permit));
+        }
+        let bytes: u64 = held.iter().map(|(_, p)| p.bytes()).sum();
+        assert_eq!(run.pool.in_use(PoolKind::Live), bytes);
+        drop(held);
+        assert_eq!(run.pool.in_use(PoolKind::Live), 0);
+        let pool = run.pool.clone();
+        drop(run.stop().await);
+        for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
+            assert_eq!(pool.in_use(kind), 0, "{kind:?}");
+        }
+    }
+
+    /// Three windows and one fetch given at once reach the relay one after the other. The relay writes 1 byte a
+    /// second, so the `EOSE` of a request takes 19 s to leave; each next history `REQ` reaches the relay only after
+    /// that, and each subscription is closed: the relay never has two history subscriptions of the actor at once.
+    #[tokio::test(start_paused = true)]
+    async fn history_queue_one_at_a_time() {
+        let net = replay(config(
+            Vec::new(),
+            0,
+            vec![Hostile::Slow { bytes_per_s: 1 }],
+        ))
+        .await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+
+        let windows = [(1_000, 2_000), (3_000, 4_000), (5_000, 6_000)]
+            .map(|(t_from, t_to)| Window { t_from, t_to });
+        let fetched = EventId([7; 32]);
+        run.actor.history(windows[0], Class::Paged, SessionId(101));
+        run.actor.fetch(vec![fetched], SessionId(101));
+        run.actor.history(windows[1], Class::Paged, SessionId(102));
+        run.actor.history(windows[2], Class::Nip77, SessionId(103));
+
+        for (w, id) in windows.iter().zip([101, 102, 103]) {
+            let open = run.open().await;
+            assert_eq!((open.session, open.method), (SessionId(id), Method::Req));
+            let end = run.end().await;
+            assert_eq!(end.session, open.session);
+            // One request, no spot check: the written window covers nothing, the asked one is in the filter.
+            assert_eq!(end.status, Status::Interrupted);
+            assert_eq!(
+                end.window,
+                Window {
+                    t_from: w.t_to,
+                    t_to: w.t_to
+                }
+            );
+            assert_eq!(
+                end.filter,
+                format!(r#"{{"since":{},"until":{}}}"#, w.t_from, w.t_to - 1)
+            );
+            assert_eq!((end.pages, end.messages, end.found), (1, 1, 0));
+        }
+
+        let c = net.counters(0);
+        let history: Vec<usize> = (0..c.reqs.len())
+            .filter(|&i| c.reqs[i].sub != "live")
+            .collect();
+        let asked: Vec<Filter> = history
+            .iter()
+            .map(|&i| c.reqs[i].filters[0].clone())
+            .collect();
+        let range = |w: Window| Filter {
+            since: Some(w.t_from),
+            until: Some(w.t_to - 1),
+            ..Filter::default()
+        };
+        let by_id = Filter {
+            ids: Some(vec![fetched]),
+            ..Filter::default()
+        };
+        assert_eq!(
+            asked,
+            [
+                range(windows[0]),
+                by_id,
+                range(windows[1]),
+                range(windows[2])
+            ]
+        );
+        // The 20 bytes of `["EOSE","history"]` in one frame leave over 19 s.
+        let eose = Duration::from_secs(19);
+        for pair in history.windows(2) {
+            let (before, next) = (c.requests[pair[0]], c.requests[pair[1]]);
+            assert!(next - before >= eose, "{:?}", next - before);
+        }
+        // The `CLOSE` of the last subscription follows its `EOSE`: a few turns of the runtime.
+        for _ in 0..1_000 {
+            if net.counters(0).closes == 4 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(net.counters(0).closes, 4);
+    }
+
+    /// The start values of docs/spec/collect.md#live, docs/spec/config.md#event-size, docs/spec/flow.md#path and
+    /// docs/spec/collect.md#req-walk.
+    #[test]
+    fn limits_start_values() {
+        let l = Limits::start(512 * 1024);
+        assert_eq!(l.max_event_size, 512 * 1024);
+        assert_eq!((l.live_per_s, l.burst), (500, 5_000));
+        assert_eq!(l.message_max, 513 * 1024);
+        assert_eq!(l.neg_message_max, 2 * 1024 * 1024);
+        assert_eq!((l.silent_s, l.invalid_permille), (30, 10));
     }
 }

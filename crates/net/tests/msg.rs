@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod msg {
+    use bigbrotr_core::EventId;
     use bigbrotr_net::msg::{ClientMsg, Filter, Malformed, RelayMsg};
 
     fn sub(s: &str) -> String {
@@ -165,6 +166,21 @@ mod msg {
         assert_eq!(
             ClientMsg::Close { sub: sub("r-1") }.encode(),
             r#"["CLOSE","r-1"]"#
+        );
+        let mut low = [0u8; 32];
+        low[31] = 0x0a;
+        let ids = vec![EventId(low), EventId([0xff; 32])];
+        assert_eq!(
+            ClientMsg::ReqIds {
+                sub: sub("history"),
+                ids
+            }
+            .encode(),
+            format!(
+                r#"["REQ","history",{{"ids":["{}0a","{}"]}}]"#,
+                "00".repeat(31),
+                "ff".repeat(32)
+            )
         );
     }
 }

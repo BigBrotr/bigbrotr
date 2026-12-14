@@ -20,7 +20,7 @@ mod addr {
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_SOCKETS, OPENS_PER_SECOND,
         OTHER_SOCKETS, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table,
     };
-    use bigbrotr_net::dial::{DialError, Dns, Guard, Limits, Resolve, Socket, dial};
+    use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
     use bigbrotr_net::metrics::NetMetrics;
     use proptest::prelude::*;
     use tokio::sync::watch;
@@ -443,9 +443,8 @@ mod addr {
             let url = canonical(&format!("ws://relay{n}.test:{}", net.addr(n).port())).unwrap();
             let (table, resolver) = (table.clone(), resolver.clone());
             dials.spawn(async move {
-                let limits = Limits {
-                    max_event_size: 512 * 1024,
-                };
+                // The WebSocket message limit at the start value of `max_event_size`.
+                let limits = 513 * 1024;
                 let got = dial(
                     &url,
                     &Guard::default(),
@@ -497,9 +496,8 @@ mod addr {
         drop(socket);
         let n = revisit[0];
         let url = canonical(&format!("ws://relay{n}.test:{}", net.addr(n).port())).unwrap();
-        let limits = Limits {
-            max_event_size: 512 * 1024,
-        };
+        // The WebSocket message limit at the start value of `max_event_size`.
+        let limits = 513 * 1024;
         let socket = dial(
             &url,
             &Guard::default(),
@@ -539,9 +537,8 @@ mod addr {
         let dialling = {
             let table = table.clone();
             tokio::spawn(async move {
-                let limits = Limits {
-                    max_event_size: 512 * 1024,
-                };
+                // The WebSocket message limit at the start value of `max_event_size`.
+                let limits = 513 * 1024;
                 dial(
                     &url,
                     &Guard::default(),
@@ -631,9 +628,8 @@ mod addr {
         for n in 0..CONNECTIONS_PER_HOST {
             table.try_admit(&on_a(n), &loopback, Kind::Live).unwrap();
         }
-        let limits = Limits {
-            max_event_size: 512 * 1024,
-        };
+        // The WebSocket message limit at the start value of `max_event_size`.
+        let limits = 513 * 1024;
         let mut waiting = JoinSet::new();
         let kinds = [(OTHER_SOCKETS, Kind::Other), (LIVE_SOCKETS, Kind::Live)];
         for (n, kind) in kinds
