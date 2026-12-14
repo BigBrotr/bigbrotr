@@ -1182,7 +1182,7 @@ BEGIN;
 INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms)
   VALUES (918204, 'collect', '2026-12-09 10:14:22.000+00', 20796, 41877, 352);
 UPDATE cursor SET pos = 1796812800 WHERE relay = 412 AND stream = 'history';
-UPDATE cursor SET pos = 1796805310, pinned = NULL WHERE relay = 977 AND stream = 'live';
+UPDATE cursor SET pinned = NULL WHERE relay = 977 AND stream = 'live';
 DELETE FROM wanted WHERE (id, relay) IN (('\x9c1e…', 412), ('\x9c1e…', 1033));
 COMMIT;
 ```
@@ -1203,7 +1203,7 @@ Every 2 s the writer closes an epoch and writes it in a fixed order: `relays` an
 | No sighting before its body | `events` is the first step; NIP-77 ids without a body wait in `wanted` | `sightings_without_event` = 0 |
 | Every event has at least one sighting when provenance is `all` | Body and first sighting are in the same epoch | `events_without_sighting`, outside `off` periods and removed months. A crash between the two steps can leave a few; the statistics job reads `events` by `ins`, so counts stay exact ([statistics.md#no-sighting](statistics.md#no-sighting)) |
 | No session beyond the data | `sessions` after `sightings`; a final row waits for the cold rows of its relay ([flow.md#cold-wait](flow.md#cold-wait)) | `doctor`: sessions beyond data = 0 |
-| Progress is never newer than the data | cursors and W move only in the last transaction; a history cursor move waits with its final row | `doctor`: cursors beyond acknowledged = 0 |
+| Progress is never newer than the data | cursors and W move only in the last transaction; a cursor move waits with its final row | `doctor`: cursors beyond acknowledged = 0 |
 | A relay or host has its copy before its first row | the copy is inserted synchronously before the first insert that cites it | `doctor`; `reconcile` copies missing rows both ways |
 | A relay or session id is never reused | PostgreSQL sequences; after a restore `reconcile` moves them above the maximum in ClickHouse | restore test with the two stores at different times |
 | `events.ins` is the first insert day of the id | the writer copies the stored `ins` from the dedupe map or the body store ([#events](#events)) | statistics validation against the record |
