@@ -3,9 +3,12 @@
 # bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It copies the files of that
 # commit that the stack needs (compose.yaml, the Dockerfile and its inputs, config/) with git archive into
 # $STAGING/<SHA>/, adds deploy/staging/compose.override.yaml and deploy/staging/bigbrotr.toml of the same commit, a
-# .env and secrets/ch_admin, starts the stack (docker compose up -d --wait) and points $STAGING/current at the folder.
+# .env and secrets/ch_admin, builds the image on the staging cores, starts the stack (docker compose up -d --wait) and
+# points $STAGING/current at the folder.
 # The same SHA again changes nothing. A build whose migrations/ differ from the running one drops the volumes first
 # (the data of v0.1 to v0.10 is disposable, docs/ARCHITECTURE.md); the folder of the old build goes after the switch.
+# A failure leaves the old stack running: the checks come before it stops, and a failed build or start after the stop
+# starts the old build again when its volumes were kept.
 # A run holds the stack (docs/EXIT.md, "Runs": the run's build replaces the soak for the time of the run): install
 # refuses while $RUN_LOG/RUN_START is under 65 minutes old or unreadable, and a new build removes RUN_START, so the
 # check of a run never counts the rows of two builds. One install at a time ($STAGING/.install.lock).
@@ -61,16 +64,58 @@ if [ ! -e "$dir/.done" ]; then
   : > "$dir/.done"
 fi
 
+# Every check that needs no change of the running stack comes before the old stack stops, so a refusal leaves it running.
+# The image is built on the cores of staging and within its memory reserve, never on the cores of a measurement
+# (docs/spec/code.md#ci): BuildKit runs in a builder container of the project's name, with the one cpuset of the
+# services and STAGING_KB of tools/longrun as its memory. It builds after the old stack stopped, so the two never add
+# up, and only when an image that a service builds is missing. The builder is made again at each build from these
+# values (create starts no container); its cache stays (rm --keep-state).
+stack=$(cd "$dir" && docker compose config --format json) || fail "docker compose config in $dir failed"
+images=$(printf "%s\n" "$stack" | jq -r '.services[] | select(.build) | .image // ""') || fail "jq failed on the stack of $dir"
+missing=$(printf "%s\n" "$images" | while read -r image; do
+  [ -z "$image" ] || docker image inspect "$image" > /dev/null 2>&1 || echo "$image"
+done)
+if [ -n "$missing" ]; then
+  project=$(printf "%s\n" "$stack" | jq -r '.name')
+  cpus=$(printf "%s\n" "$stack" | jq -r '[.services[].cpuset] | unique | if length == 1 and .[0] != null then .[0] else "" end')
+  [ -n "$cpus" ] || fail "the services of $dir do not share one cpuset: the build has no cores"
+  kb=$(sed -n 's/^STAGING_KB = \([0-9][0-9]*\).*/\1/p' tools/longrun)
+  [ -n "$kb" ] || fail "tools/longrun has no STAGING_KB: the build has no memory limit"
+  docker buildx rm --keep-state "$project" > /dev/null 2>&1 || true
+  docker buildx create --name "$project" --driver docker-container --driver-opt "cpuset-cpus=$cpus" \
+    --driver-opt "memory=${kb}k" --driver-opt "memory-swap=${kb}k" --driver-opt default-load=true > /dev/null \
+    || fail "docker buildx create $project failed"
+fi
+
 old=$(readlink "$STAGING/current" 2> /dev/null || true)
+again=""
 if [ -n "$old" ] && [ "$old" != "$sha" ] && [ -d "$STAGING/$old" ]; then
   if git cat-file -e "$old^{commit}" 2> /dev/null && git diff --quiet "$old" "$sha" -- migrations; then
     drop=""
+    again=$old
   else
     drop="-v"
   fi
   (cd "$STAGING/$old" && docker compose down $drop --remove-orphans) || fail "docker compose down $drop in $STAGING/$old failed"
 fi
-(cd "$dir" && docker compose up -d --wait) || fail "docker compose up -d --wait in $dir failed"
+# A failure after the down: the builder stops, and the old build starts again when its volumes are still there
+# (its folder goes only after the switch, its image is tagged by its SHA), so staging is not left with no stack.
+restore() {
+  [ -z "$missing" ] || docker buildx stop "$project" > /dev/null 2>&1 || true
+  if [ -z "$again" ]; then
+    fail "$1"
+  elif (cd "$STAGING/$again" && docker compose up -d --wait --no-build --remove-orphans) > /dev/null 2>&1; then
+    fail "$1; $again runs again"
+  else
+    fail "$1; $again did not start again"
+  fi
+}
+if [ -n "$missing" ]; then
+  (cd "$dir" && docker compose build --builder "$project") || restore "docker compose build in $dir failed"
+  # Stopped, its limit is no longer beside the stack's.
+  docker buildx stop "$project" || restore "docker buildx stop $project failed"
+fi
+(cd "$dir" && docker compose up -d --wait --no-build) || restore "docker compose up -d --wait in $dir failed"
 ln -sfn "$sha" "$STAGING/current"
 if [ -n "$old" ] && [ "$old" != "$sha" ]; then
   # The rows since RUN_START are no longer of one build: the check of that run must fail, not pass on a mix.
