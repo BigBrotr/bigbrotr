@@ -51,7 +51,7 @@ Tested: --self-test, with fake jobs, a fake gh, a fake docker and a slot lock it
 long job, a real full gate beside a job, a container that docker fails to pause, and a job that names its compose
 project other than bigbrotr-<job>.
 """
-import argparse, datetime, glob, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, datetime, glob, json, os, platform, re, runpy, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
 JOBS = {  # name: (command, a regex whose first group counts what ran, hours between two runs). Fill in or delete.
     # BigBrotr: each line is live now; a job is due only once its REQUIRES path is in origin/dev (DECISIONS.md, longrun).
@@ -114,9 +114,10 @@ STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multi
                        # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml).
                        # A value rises with the limits of the job's own check (its check SQL, the engines of a study);
                        # the product limits of a path that the job measures never rise (docs/spec/config.md#shares).
-STAGING_KB = 9437184   # the staging reserve of the host-budget row of DECISIONS.md: the largest staging that the rule
-                       # (need_bytes of config check x 1.25, rounded up to a whole GB) gives up to the v0.2 close, "9GB"
-                       # as tools/profile reads memory (9 x 1024^2 KB); #1257 sets it again for v0.3
+STAGING_KB = 18874368  # the staging reserve of the host-budget row of DECISIONS.md: the largest staging that the rule
+                       # (need_bytes of config check x 1.25, rounded up to a whole GB) gives up to the v0.3 close; v0.3
+                       # runs every relay of the registry, about "14GB" to "18GB" (docs/spec/deploy.md#sizing), so "18GB"
+                       # as tools/profile reads memory (18 x 1024^2 KB); tools/profile reads only the digits of this line
 TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
            "nip77-share": 3 * 3600,  # its own limit is 2 h; the build and the last sessions come on top
            "nip66-feed": 3 * 3600,   # its last step starts 1.5 h after the first; its events expire after 3 h
@@ -228,6 +229,14 @@ def declared(jobs, mem, stacks, pause):
     bad += ["STACK_KB[%r]: no job of that name" % j for j in stacks if j not in jobs]
     bad += ["STACK_KB[%r] = %r: not a whole number of KB above 0" % (j, v) for j, v in stacks.items() if not whole(v) or v <= 0]
     return bad + ["STACK_KB has no entry for %r: a job of PAUSE starts containers" % j for j in sorted(pause) if j in jobs and j not in stacks]
+
+def reserve(staging, text):
+    """One line when STAGING_KB is wrong, else []: a whole number of KB above 0, written as the digits that tools/profile
+    reads from the source text (it reads 18 from "18_874_368" and nothing from "18 * 1024 ** 2")."""
+    read = re.search(r"^STAGING_KB = (\d+)", text, re.M)
+    if type(staging) is int and staging > 0 and read and int(read.group(1)) == staging:
+        return []
+    return ["STAGING_KB = %r: not a whole number of KB above 0 as tools/profile reads it (it reads %s)" % (staging, read.group(1) if read else "nothing")]
 
 def waits(job):
     """The line of a queued job whose memory is not free now, else ""."""
@@ -388,7 +397,7 @@ def runner(jobs, gh="gh"):
 
 def self_test():
     global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, available
-    real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
+    real = declared(JOBS, MEM_KB, STACK_KB, PAUSE) + reserve(STAGING_KB, open(__file__, encoding="utf-8").read())  # before the cases below replace the tables
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
         # A fake docker: the file "containers" holds "<id> <compose project> running|paused"; each call goes to "docker.calls".
@@ -501,6 +510,36 @@ def self_test():
                             "g['STACK_KB']['density'] = -5; g['main']()" % os.path.abspath(__file__)], capture_output=True, text=True, cwd=ROOT)
         assert r.returncode == 1 and r.stderr.strip() == "tools/longrun: wrong memory declaration: STACK_KB['density'] = -5: not a whole number of KB above 0" \
             and not r.stdout, (r.returncode, r.stdout, r.stderr)
+        print("--- STAGING_KB: tools/profile reads the declared value; a form it misreads stops every command; 1 KB over the budget fails")
+        source = open(__file__, encoding="utf-8").read()
+        for value, line, want in [(18874368, "STAGING_KB = 18874368  # x", []),
+                                  (18874368, "STAGING_KB = 18_874_368", ["STAGING_KB = 18874368: not a whole number of KB above 0 as tools/profile reads it (it reads 18)"]),
+                                  (18874368, "STAGING_KB = 18 * 1024 ** 2", ["STAGING_KB = 18874368: not a whole number of KB above 0 as tools/profile reads it (it reads 18)"]),
+                                  (18874368, "STAGING_KB=18874368", ["STAGING_KB = 18874368: not a whole number of KB above 0 as tools/profile reads it (it reads nothing)"]),
+                                  ("18GB", 'STAGING_KB = "18GB"', ["STAGING_KB = '18GB': not a whole number of KB above 0 as tools/profile reads it (it reads nothing)"]),
+                                  (0, "STAGING_KB = 0", ["STAGING_KB = 0: not a whole number of KB above 0 as tools/profile reads it (it reads 0)"]),
+                                  (True, "STAGING_KB = True", ["STAGING_KB = True: not a whole number of KB above 0 as tools/profile reads it (it reads nothing)"])]:
+            assert reserve(value, "x = 1\n%s\n" % line) == want, (line, reserve(value, "x = 1\n%s\n" % line))
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        os.makedirs(os.path.join(ROOT, "tools"), exist_ok=True)
+        for path in ("tools/gate", "tools/project.json", "compose.yaml"):
+            if os.path.exists(os.path.join(repo, path)):
+                shutil.copy(os.path.join(repo, path), os.path.join(ROOT, path))
+        copy = os.path.join(ROOT, "tools", "longrun")
+        open(copy, "w", encoding="utf-8").write(re.sub(r"^STAGING_KB = \d+", "STAGING_KB = 18_874_368", source, count=1, flags=re.M))
+        r = subprocess.run([sys.executable, copy, "status"], capture_output=True, text=True, cwd=ROOT)
+        assert r.returncode == 1 and r.stderr.strip() == "tools/longrun: wrong memory declaration: STAGING_KB = 18874368: not a whole number " \
+            "of KB above 0 as tools/profile reads it (it reads 18)" and not r.stdout, (r.returncode, r.stdout, r.stderr)
+        profile = runpy.run_path(os.path.join(repo, "tools", "profile"), run_name="profile")
+        open(copy, "w", encoding="utf-8").write(source)
+        gate, largest, staging, engines = profile["bounds"](ROOT)
+        assert staging == STAGING_KB == 18 * 1024 ** 2, "tools/profile reads the reserve that longrun declares: %d" % staging
+        row = lambda: profile["memory"](ROOT, 1, ram=1)[1]
+        profile["memory"].__globals__["ram_kb"] = lambda ram=None: largest + gate + engines + STAGING_KB  # 90% of RAM: exactly row 2 with this reserve
+        assert row()[1] == row()[2], "the reserve fills the budget to the last KB: row 2 passes (%d <= %d)" % row()[1:]
+        open(copy, "w", encoding="utf-8").write(re.sub(r"^STAGING_KB = \d+", "STAGING_KB = %d" % (STAGING_KB + 1), source, count=1, flags=re.M))
+        assert row()[1] == row()[2] + 1, "1 KB of reserve over the budget: row 2 fails (%d > %d)" % row()[1:]
+        os.remove(copy)
         available, STACK_KB = saved_available, {}
         TIMEOUT = {"slow": 1}
         queue_add("slow")
@@ -643,7 +682,7 @@ def main():
     opt = ap.parse_args()
     if opt.self_test:
         return self_test()
-    bad = declared(JOBS, MEM_KB, STACK_KB, PAUSE)
+    bad = declared(JOBS, MEM_KB, STACK_KB, PAUSE) + reserve(STAGING_KB, open(__file__, encoding="utf-8").read())
     if bad:
         sys.exit("tools/longrun: wrong memory declaration: " + "; ".join(bad))
     if opt.what == "start":
