@@ -9,7 +9,7 @@
 #   tools/gate self-test             the slot locks, the signal traps and the removal of stale checkouts.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
-# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check. Under one minute when warm.
+# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check when design/ differs from origin/dev. Under one minute when warm.
 # full: fast, the engines up and at their pinned versions, cargo test of the whole workspace (unit, property,
 # integration on the engines, the layer table), the profile caps and every tool self-test. No release build: hosted
 # CI builds the artefact once (release-build). The last line says the seconds and the tests run ("N passed" of
@@ -111,7 +111,11 @@ fast() {
   # No absolute home path in tracked files.
   if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
   # The design check prints its FAIL lines on stdout: show them only when it fails, so a red gate names its reason.
-  out=$(cd design && python3 study/tools/build.py --check 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+  # The design site check reads only design/ and renders it in two browsers (minutes, and flaky under load, #1302):
+  # it runs when a file under design/ differs from origin/dev, or with no origin/dev.
+  if ! git rev-parse -q --verify origin/dev > /dev/null || ! git diff --quiet origin/dev -- design/; then
+    out=$(cd design && python3 study/tools/build.py --check 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+  fi
 }
 
 engines() {
