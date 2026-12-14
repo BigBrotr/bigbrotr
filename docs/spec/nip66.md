@@ -534,6 +534,6 @@ Release: v0.5.
 <a id="open"></a>
 ## Open points
 
-- None in this document. Whether the event of the write probe keeps its `expiration` is an open point of [census.md](census.md#open).
+- None in this document.
 
 Release: v0.5
