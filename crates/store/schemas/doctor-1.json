@@ -1,0 +1,326 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DoctorDoc",
+  "description": "`bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a\nlater stage is absent, never `null`.",
+  "type": "object",
+  "properties": {
+    "data": {
+      "description": "`null` while a migration is pending: the record tables may not exist yet.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Data"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "disk": {
+      "$ref": "#/$defs/DiskFree"
+    },
+    "engines": {
+      "$ref": "#/$defs/Engines"
+    },
+    "findings": {
+      "description": "One finding per problem, with the commands to go on.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    },
+    "format": {
+      "$ref": "#/$defs/DoctorFormat"
+    },
+    "invariants": {
+      "description": "`null` while a migration is pending.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Invariants"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ok": {
+      "description": "No finding is a problem.",
+      "type": "boolean"
+    },
+    "schema": {
+      "$ref": "#/$defs/Schemas"
+    },
+    "summary": {
+      "$ref": "#/$defs/Summary"
+    }
+  },
+  "required": [
+    "format",
+    "ok",
+    "engines",
+    "schema",
+    "disk",
+    "findings",
+    "summary"
+  ],
+  "$defs": {
+    "Data": {
+      "description": "Exact counts of the record (docs/spec/data.md#exact-counts).",
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "first_seen_max": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_seen_min": {
+          "description": "The oldest `first_seen` of a sighting, RFC 3339; `null` with no sighting.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relays_with_sightings": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sightings": {
+          "description": "Sighting rows after the merge: one per event, relay, method and source.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "span_s": {
+          "description": "`first_seen_max` − `first_seen_min` in whole seconds; `null` with no sighting.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "events",
+        "sightings",
+        "relays_with_sightings"
+      ]
+    },
+    "DiskFree": {
+      "description": "The disk of the record (docs/spec/flow.md#disk). The thresholds need `disk_free_min` of the configuration file,\nwhich a database command does not read at v0.1.",
+      "type": "object",
+      "properties": {
+        "free_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "free_ratio": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "free_bytes",
+        "free_ratio"
+      ]
+    },
+    "DoctorFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.doctor/1"
+      ]
+    },
+    "EngineState": {
+      "type": "object",
+      "properties": {
+        "reachable": {
+          "type": "boolean"
+        },
+        "version": {
+          "description": "The version that the server reports, `26.8.1.1` or `18.1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reachable",
+        "version"
+      ]
+    },
+    "Engines": {
+      "description": "A doctor that runs has reached both engines: an engine that does not answer is exit 1 before any document.",
+      "type": "object",
+      "properties": {
+        "clickhouse": {
+          "$ref": "#/$defs/EngineState"
+        },
+        "postgres": {
+          "$ref": "#/$defs/EngineState"
+        }
+      },
+      "required": [
+        "clickhouse",
+        "postgres"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "detail": {
+          "description": "What was found, with the number.",
+          "type": "string"
+        },
+        "fix": {
+          "description": "The ways forward, the most likely first. None deletes data.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "key": {
+          "description": "The key of this document that the finding is about, as a path: `invariants.sessions_beyond_data`.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "key",
+        "severity",
+        "detail",
+        "fix"
+      ]
+    },
+    "Invariants": {
+      "description": "The six invariants of docs/spec/data.md#write-chain; each counts the rows that break it and must be 0.",
+      "type": "object",
+      "properties": {
+        "cursors_beyond_acknowledged": {
+          "description": "Cursors that claim progress the record does not hold: a live cursor after W, or a history cursor that no\nclosed `req` or `neg` session of its relay reaches (`t_from` at or below it, docs/spec/collect.md#start-stop-crash).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "events_without_sighting": {
+          "description": "Event keys of `events` with no row in `sightings`. Provenance is `all` at v0.1: the key `provenance` starts at\nv0.3, and with it the periods this check leaves out.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "identity_sequences_behind_data": {
+          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against\n`relays.id`, `session_id` (blocks of 1,000) against `sessions.id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "relays_missing_in_clickhouse": {
+          "description": "Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessions_beyond_data": {
+          "description": "Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of\ncoverage that no acknowledged epoch holds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sightings_without_event": {
+          "description": "Event keys `(created_at, id)` of `sightings` with no row in `events`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sightings_without_event",
+        "events_without_sighting",
+        "sessions_beyond_data",
+        "cursors_beyond_acknowledged",
+        "relays_missing_in_clickhouse",
+        "identity_sequences_behind_data"
+      ]
+    },
+    "SchemaState": {
+      "type": "object",
+      "properties": {
+        "applied": {
+          "description": "The last migration that the ledger holds; 0 for none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "expected": {
+          "description": "The last migration that this binary knows.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hashes_match": {
+          "description": "Every ledger row names a file of this binary with its SHA-256. A ledger that differs is exit 2 before any\ndocument, as in every command (docs/spec/data.md#migrations).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "applied",
+        "expected",
+        "hashes_match"
+      ]
+    },
+    "Schemas": {
+      "type": "object",
+      "properties": {
+        "clickhouse": {
+          "$ref": "#/$defs/SchemaState"
+        },
+        "postgres": {
+          "$ref": "#/$defs/SchemaState"
+        }
+      },
+      "required": [
+        "clickhouse",
+        "postgres"
+      ]
+    },
+    "Severity": {
+      "description": "An open enum: `warning` joins it with the first warning (v0.3).",
+      "type": "string",
+      "enum": [
+        "problem"
+      ]
+    },
+    "Summary": {
+      "description": "The checks of this run: each engine, each schema and, when measured, each invariant.",
+      "type": "object",
+      "properties": {
+        "fail": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "ok": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "warn": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ok",
+        "warn",
+        "fail"
+      ]
+    }
+  }
+}

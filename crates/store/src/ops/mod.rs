@@ -2,23 +2,104 @@
 //! (docs/spec/code.md#lanes). `OpsCmd` is flattened into `StoreCmd`, so a new command is a variant here and an arm
 //! of `run`, its document a variant of `OpsReport` and a row of `DOCUMENTS`, and `lib.rs` never changes.
 
+pub mod doctor;
+pub mod scrub;
+
 use bigbrotr_core::doc::Document;
+use serde::Serialize;
 
 use crate::{Error, Store};
 
-/// Empty until the first operations command (`doctor`, #509).
 #[derive(clap::Subcommand, Debug)]
-pub enum OpsCmd {}
+pub enum OpsCmd {
+    /// Check engines, schema, data and the invariants of the record (docs/spec/cli.md#doctor)
+    Doctor,
+    /// Compute ids and verify signatures of stored events again (docs/spec/cli.md#short-commands)
+    Scrub {
+        /// Check N random events instead of every one
+        #[arg(long, value_name = "N")]
+        sample: Option<u64>,
+    },
+}
 
-/// The document of each operations command, one variant per command.
-#[derive(Debug)]
-pub enum OpsReport {}
+/// The document of each operations command, one variant per command; it serializes as that document.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum OpsReport {
+    Doctor(Box<doctor::DoctorDoc>),
+    Scrub(scrub::ScrubDoc),
+}
 
 impl OpsCmd {
     /// The document types of these commands, for `bigbrotr schema json`.
-    pub const DOCUMENTS: &[Document] = &[];
+    pub const DOCUMENTS: &[Document] = &[
+        Document {
+            name: "doctor",
+            major: 1,
+            schema: || schemars::schema_for!(doctor::DoctorDoc),
+        },
+        Document {
+            name: "scrub",
+            major: 1,
+            schema: || schemars::schema_for!(scrub::ScrubDoc),
+        },
+    ];
 
-    pub async fn run(self, _store: &Store) -> Result<OpsReport, Error> {
-        match self {}
+    pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
+        match self {
+            OpsCmd::Doctor => doctor::run(store)
+                .await
+                .map(|d| OpsReport::Doctor(Box::new(d))),
+            OpsCmd::Scrub { sample } => scrub::run(store, sample).await.map(OpsReport::Scrub),
+        }
+    }
+}
+
+impl OpsReport {
+    /// docs/spec/cli.md#exit-codes: 3 when the check completed and found a problem, else 0.
+    pub fn exit_code(&self) -> u8 {
+        let ok = match self {
+            OpsReport::Doctor(d) => d.ok,
+            OpsReport::Scrub(s) => s.ok,
+        };
+        if ok { 0 } else { 3 }
+    }
+
+    /// The text for people, rendered from the document alone.
+    pub fn text(&self) -> String {
+        match self {
+            OpsReport::Doctor(d) => d.text(),
+            OpsReport::Scrub(s) => s.text(),
+        }
+    }
+}
+
+/// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).
+const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
+
+/// `12,345,678`: the exact count of a result (docs/spec/cli.md#output).
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thousands;
+
+    // Property: groups of three digits from the right. Source of truth: the counts of docs/spec/cli.md#doctor.
+    #[test]
+    fn thousands_groups_three_digits() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1,000");
+        assert_eq!(thousands(1_712_408_113), "1,712,408,113");
     }
 }
