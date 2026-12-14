@@ -19,7 +19,14 @@ You get an issue number, or a PR number and a reason. Nothing else.
 2. A file of another lane, or a file whose lock the issue does not name, must
    change: do not edit it. Write one comment line on the "Hardening" issue of
    that lane. A RED issue (`... failed`) has no `Lane:` line: its lane is the
-   lane of the path its fix touches. One exception, the erratum path: the section of `docs/spec/` that
+   lane of the path its fix touches.
+   One exception, the compile rule (`docs/spec/code.md#compile-rule`): your new enum
+   variant or changed signature stops a file of another lane from compiling.
+   Then change only the lines that the compiler error names, add no function,
+   type or test there, still write the comment line, and write
+   `Other lane: <path>: <error code>: <what>` in the PR body. A repair that
+   needs more is a spec conflict.
+   A second exception, the erratum path: the section of `docs/spec/` that
    the issue cites is wrong. Change it in the same PR and add to the body one
    line `Spec change: <file#anchor>: <reason>`. A settled or frozen item
    (`docs/ARCHITECTURE.md`, What freezes) or a `DECISIONS.md` row is never
