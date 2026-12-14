@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, watch};
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use crate::metrics::{StoreMetrics, TableLabel};
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
-use crate::pg::rows::{governor as row, wanted};
+use crate::pg::rows::{governor as row, marked_day, wanted};
 use crate::transfer::{Month, Received};
 use crate::{Error, Store, ch_error};
 
@@ -23,7 +23,7 @@ use crate::{Error, Store, ch_error};
 /// a release that passes it again, so every installation behaves the same way.
 pub const TICK: Duration = Duration::from_secs(10);
 /// The epoch length of the writer when nothing presses (docs/spec/flow.md#epoch).
-pub const EPOCH_MIN: Duration = Duration::from_secs(2);
+pub use crate::chain::EPOCH_MIN;
 /// The longest epoch the doubling gives.
 pub const EPOCH_MAX: Duration = Duration::from_secs(10);
 /// Above it history and bulk work stop at once.
@@ -337,6 +337,8 @@ struct Reading {
     rejected: u64,
     volume: Volume,
     wanted: i64,
+    /// The insert days marked for a locator rebuild.
+    marked: usize,
 }
 
 async fn read(store: &Store) -> Result<Reading, Error> {
@@ -357,6 +359,7 @@ async fn read(store: &Store) -> Result<Reading, Error> {
         .map_err(ch_error(at))?;
     let volume = disk::volume(store).await?;
     let wanted = wanted::count(store.postgres()).await?;
+    let marked = marked_day::list(store.postgres()).await?.len();
     Ok(Reading {
         partitions,
         merge_tasks,
@@ -366,6 +369,7 @@ async fn read(store: &Store) -> Result<Reading, Error> {
         rejected,
         volume,
         wanted,
+        marked,
     })
 }
 
@@ -641,6 +645,8 @@ impl Governor {
         m.inserts_delayed_total.inc_by(delayed);
         m.inserts_rejected_total.inc_by(rejected);
         m.wanted_rows.set(r.wanted);
+        m.days_marked
+            .set(i64::try_from(r.marked).unwrap_or(i64::MAX));
         s
     }
 }

@@ -9,6 +9,7 @@ use bigbrotr_core::{RelayId, SessionId};
 
 use crate::writer::{Ack, Epoch, Pinned, Stream};
 use crate::{Error, Store, pg_error};
+use rows::marked_day::{self, Locator};
 use rows::wanted;
 
 /// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
@@ -130,8 +131,9 @@ impl SessionIds {
     }
 }
 
-/// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, then
-/// the `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5). `sent` is the epoch and the transaction
+/// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, the
+/// `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5), and the insert day of each locator in
+/// `skipped`, marked since the seal of the epoch. `sent` is the epoch and the transaction
 /// id of the last transaction sent before this one. When that transaction is of this epoch and committed, its answer
 /// was lost (or the epoch is sent again after its ack): nothing is written again. Any other `batch` row of this epoch
 /// number, of another writer, makes the INSERT fail: it never confirms this epoch.
@@ -139,6 +141,7 @@ pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
     ack: &Ack,
     epoch: &Epoch,
+    skipped: &[Locator],
     sent: &mut Option<(u64, String)>,
 ) -> Result<(), Error> {
     let at = "epoch transaction";
@@ -207,6 +210,9 @@ pub(crate) async fn commit_epoch(
     }
     if !wanted.is_empty() {
         wanted::delete_in(pg, &wanted).await?;
+    }
+    for &table in skipped {
+        marked_day::mark(pg, table, ins, epoch.sealed_at()).await?;
     }
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))
 }

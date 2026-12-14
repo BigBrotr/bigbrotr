@@ -7,9 +7,15 @@
     reason = "a failure of the test kit ends the test that uses it"
 )]
 
+use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use tokio::sync::watch;
+
+use crate::chain::Clock;
 
 use crate::migrations::{Mode, migrate};
 use crate::url::ClickHouseUrl;
@@ -197,6 +203,55 @@ impl TempDb {
             .batch_execute(&format!("DROP TRIGGER refuse_insert ON {table}"))
             .await
             .expect("DROP TRIGGER");
+    }
+}
+
+/// The clock of a chain that a test moves (`chain::Clock`): no epoch is due and no cold buffer ages until the test
+/// sets a later time. It shows the deadline of the open epoch, so a test reads the epoch length without a wall clock.
+#[derive(Clone)]
+pub struct Manual {
+    now: watch::Sender<i64>,
+    asked: watch::Sender<Option<i64>>,
+}
+
+impl Manual {
+    pub fn new(start_ms: i64) -> Manual {
+        Manual {
+            now: watch::Sender::new(start_ms),
+            asked: watch::Sender::new(None),
+        }
+    }
+
+    pub fn now(&self) -> i64 {
+        *self.now.borrow()
+    }
+
+    pub fn set(&self, ms: i64) {
+        self.now.send_replace(ms);
+    }
+
+    /// The last deadline the chain waits for: the end of its open epoch.
+    pub fn deadline(&self) -> watch::Receiver<Option<i64>> {
+        self.asked.subscribe()
+    }
+}
+
+impl Clock for Manual {
+    fn now_ms(&self) -> i64 {
+        self.now()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.asked.send_if_modified(|asked| {
+            let new = *asked != Some(at_ms);
+            *asked = Some(at_ms);
+            new
+        });
+        let mut now = self.now.subscribe();
+        Box::pin(async move {
+            // The sender lives in `self`, which outlives the wait.
+            let _ = now.wait_for(|&n| n >= at_ms).await;
+        })
     }
 }
 
