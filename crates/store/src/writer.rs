@@ -1,8 +1,10 @@
 //! The writer: the only code that inserts into `events` and `sightings` (docs/spec/code.md#interfaces). An epoch
 //! holds the rows of about 2 s; `Writer::commit` writes it through both engines in the fixed order of
 //! docs/spec/flow.md#epoch, and acknowledges it only after the PostgreSQL transaction (docs/spec/data.md#write-chain).
-//! The rows of cold months wait in `Cold` (docs/spec/flow.md#epoch, "Hot and cold months").
+//! The rows of cold months wait in `Cold` (docs/spec/flow.md#epoch, "Hot and cold months"). The census writes its
+//! own epochs through the same writer (`CensusEpoch`, `Writer::commit_census`).
 
+mod census;
 mod cold;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -16,6 +18,10 @@ use serde::{Serialize, Serializer};
 use tokio::sync::watch;
 use tracing::Instrument;
 
+pub use census::{
+    CensusAck, CensusEpoch, CheckKind, CheckRow, Families, Family, HostCopy, ProbeSlot, Refused,
+    RelayCopy, RoundRow, StateLogRow, Tcp, Verify,
+};
 pub use cold::{Cold, ColdBytes, Hot};
 
 use crate::chain::Inputs;
@@ -390,6 +396,8 @@ pub struct Writer {
     pg: Option<tokio_postgres::Client>,
     /// The relays that have their `relays` copy.
     copied: HashSet<u32>,
+    /// The hosts that have their `hosts` copy.
+    hosts: HashSet<u32>,
     /// The epoch whose ClickHouse steps are acknowledged and whose transaction is not: its retry runs only the
     /// transaction. An epoch number names one epoch.
     written: Option<Written>,
@@ -427,11 +435,17 @@ impl Writer {
             .fetch_all()
             .await
             .map_err(ch_error("read the relays copies"))?;
+        let hosts: Vec<u32> = ch
+            .query("SELECT DISTINCT id FROM hosts")
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the hosts copies"))?;
         let mut w = Writer {
             ch,
             pg_config,
             pg: None,
             copied: copied.into_iter().collect(),
+            hosts: hosts.into_iter().collect(),
             written: None,
             sent: None,
             next_epoch: 1,
