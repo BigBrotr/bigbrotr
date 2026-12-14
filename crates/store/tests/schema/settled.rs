@@ -312,24 +312,29 @@ fn spec_md() -> String {
         .concat()
 }
 
-/// The tables, the dictionary and the column that the v0.3 migrations outside the census add. Source of truth: the
-/// release lines of docs/spec/data.md (#locators, #canonical, #samples, #small-record, #sessions) and of
-/// docs/spec/statistics.md#checkpoint.
-const V03: [&str; 9] = [
+/// The tables, the dictionary and the column that the v0.3 migrations add. Source of truth: the release lines of
+/// docs/spec/data.md (#locators, #canonical, #samples, #small-record, #sessions, #relays, #census-tables,
+/// #census-derived) and of docs/spec/statistics.md#checkpoint.
+const V03: [&str; 14] = [
     "by_author",
     "by_time",
     "canon",
+    "checks",
     "derived_state",
+    "hosts",
     "prune_keys",
     "prune_log",
     "relay_canon",
+    "relay_latest",
+    "relay_state_log",
+    "rounds",
     "samples",
     "sessions.missing_known",
 ];
 
 // Property: the tables and dictionaries that the migrations build equal their DDL in the spec: engine, keys, partition
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
-// dictionary whole; and every v0.3 object outside the census is there. Source of truth: the `CREATE TABLE bigbrotr.*`
+// dictionary whole; and every v0.3 object is there. Source of truth: the `CREATE TABLE bigbrotr.*`
 // and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, built by the engine in a database
 // of their own. A copy of the spec with one type, codec, partition, setting, key or dictionary source changed is
 // found by that item.
@@ -391,6 +396,52 @@ async fn tables_match_data_md() {
             "  missing_known UInt64 DEFAULT 0 CODEC(ZSTD(1))",
             &[
                 "sessions.missing_known: codec 'CODEC(LZ4)' in the migrated table, 'CODEC(ZSTD(1))' in data.md",
+            ],
+        ),
+        (
+            "               'unsupported' = 27) CODEC(LZ4),",
+            "               'unsupported' = 28) CODEC(LZ4),",
+            &[
+                "checks.reason: type Enum8('' = 0, 'timeout' = 1, 'dns' = 2, 'port-closed' = 3, 'unreachable' = 4, \
+                 'tls' = 5, 'http' = 6, 'protocol' = 7, 'auth-required' = 8, 'payment-required' = 9, 'pow' = 10, \
+                 'restricted' = 11, 'blocked' = 12, 'rate-limited' = 13, 'invalid' = 14, 'duplicate' = 15, \
+                 'error' = 16, 'disabled' = 17, 'not-applicable' = 18, 'no-database' = 19, 'dependency' = 20, \
+                 'monitor' = 21, 'missing' = 22, 'replaced' = 23, 'after-auth' = 24, 'blocked-address' = 25, \
+                 'mute' = 26, 'unsupported' = 27) in the migrated table, Enum8('' = 0, 'timeout' = 1, 'dns' = 2, \
+                 'port-closed' = 3, 'unreachable' = 4, 'tls' = 5, 'http' = 6, 'protocol' = 7, 'auth-required' = 8, \
+                 'payment-required' = 9, 'pow' = 10, 'restricted' = 11, 'blocked' = 12, 'rate-limited' = 13, \
+                 'invalid' = 14, 'duplicate' = 15, 'error' = 16, 'disabled' = 17, 'not-applicable' = 18, \
+                 'no-database' = 19, 'dependency' = 20, 'monitor' = 21, 'missing' = 22, 'replaced' = 23, \
+                 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26, 'unsupported' = 28) in data.md",
+            ],
+        ),
+        (
+            "PARTITION BY toYYYYMM(at)",
+            "PARTITION BY toYYYYMMDD(at)",
+            &[
+                "checks: partition expression toYYYYMM(at) in the migrated table, toYYYYMMDD(at) in data.md",
+            ],
+        ),
+        (
+            "  vantage_asn Nullable(UInt32) CODEC(LZ4) ",
+            "  vantage_asn Nullable(UInt32) CODEC(ZSTD(1)) ",
+            &[
+                "rounds.vantage_asn: codec 'CODEC(LZ4)' in the migrated table, 'CODEC(ZSTD(1))' in data.md",
+            ],
+        ),
+        (
+            "-- 0 when not from a census round\n) ENGINE = MergeTree ORDER BY (relay, at)",
+            "-- 0 when not from a census round\n) ENGINE = MergeTree ORDER BY (relay, round)",
+            &[
+                "relay_state_log: sorting key relay, at in the migrated table, relay, round in data.md",
+                "relay_state_log: primary key relay, at in the migrated table, relay, round in data.md",
+            ],
+        ),
+        (
+            "ORDER BY (relay, host, type, port)\nSETTINGS storage_policy = 'derived'",
+            "ORDER BY (relay, host, type, port)\nSETTINGS storage_policy = 'record'",
+            &[
+                "relay_latest: setting storage_policy: 'derived' in the migrated table, 'record' in data.md",
             ],
         ),
         (
