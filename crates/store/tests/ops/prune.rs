@@ -510,6 +510,131 @@ async fn second_prune_at_the_same_time() {
     assert_eq!(partitions(&twin).await, expect(&["202501", "202502"]));
 }
 
+/// The pid of the backend that holds the lock `prune` of the test database, if one does: a key of one `bigint` is in
+/// `pg_locks` as `classid`, its high half, and `objid`, its low half, with `objsubid` 1 (PostgreSQL manual, "Advisory
+/// Locks"); `hashtext` gives an `int4`, which the lock widens with its sign.
+async fn prune_holder(db: &TempDb) -> Option<i32> {
+    db.postgres()
+        .query_opt(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND classid = ((hashtext('prune')::bigint >> 32) & 4294967295)::oid \
+             AND objid = (hashtext('prune')::bigint & 4294967295)::oid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .map(|r| r.get(0))
+}
+
+/// Ends the backend that holds the lock `prune`, as a PostgreSQL restart or an operator would.
+async fn end_prune_holder(db: &TempDb) {
+    // A session holds the lock while the run waits at its step.
+    let pid = prune_holder(db).await.unwrap();
+    let ended: bool = db
+        .postgres()
+        .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(ended);
+    within("the lock prune is free", async {
+        while prune_holder(db).await.is_some() {}
+    })
+    .await;
+}
+
+/// The newest version of the `prune_log` row `id`, before any merge: a merge removes old versions, never the newest.
+async fn last_version(db: &TempDb, id: u64) -> i64 {
+    db.clickhouse()
+        .query("SELECT toUnixTimestamp64Milli(max(updated)) FROM prune_log WHERE id = ?")
+        .bind(id)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: a prune whose lock session ends while it runs (a PostgreSQL restart, a terminated backend) changes nothing
+// more and exits 1, and the row stays as logged. Hostile: the backend of the lock ends after step 2; the run stops
+// before step 3: the events of 2024-11 and 2024-12 are still there, the row is `running` at step 2, `doctor` warns, and
+// maintain's start finishes it to the record of a prune without the loss. Race: a second action takes the free lock
+// and finishes the run to `done`, and collect then writes a body of 2024-12 again with its sighting (a re-added row of a
+// removed month); the first run resumes and neither drops that body nor writes a version of the row. Restricted:
+// another session of the same PostgreSQL user can neither free the lock (`pg_advisory_unlock` answers false) nor start
+// a second prune beside it, and the run ends `done`. Source of truth: docs/spec/data.md#prune-restart (one action at a
+// time; "the action proves its lock"), docs/spec/data.md#prune ("Re-added rows of a removed month"), `pg_locks` and
+// `pg_terminate_backend` read and called here.
+#[tokio::test]
+async fn lock_session_lost() {
+    let (twin, _, _) = setup().await;
+    prune_m(twin.store()).await.unwrap();
+    let want = record_rows(&twin).await;
+
+    let (db, _, _) = setup().await;
+    let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
+        end_prune_holder(&db).await;
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(e.to_string().contains("prove the prune lock"), "{e}");
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("running", 2));
+    assert_eq!(before_m(&db).await, (11, 0));
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(doc.prune.as_ref().map(|p| p.step), Some(2));
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(record_rows(&db).await, want);
+
+    let (db, _, relays) = setup().await;
+    let new = &synthetic_at(1, month("2024-12").start_s() + 50_000)[0];
+    let second = another_store(&db).await;
+    let mut done_at = 0;
+    let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
+        end_prune_holder(&db).await;
+        assert_eq!(prune::finish_running(&second).await.unwrap(), vec![1]);
+        let mut writer = db.writer().await;
+        commit(&mut writer, 2, &[(new, relays[0], Seen::New)]).await;
+        done_at = last_version(&db, 1).await;
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert_eq!(before_m(&db).await, (1, 1));
+    assert_eq!(last_version(&db, 1).await, done_at);
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("done", 3));
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    let inv = doc.invariants.unwrap();
+    assert_eq!(
+        (inv.sightings_without_event, inv.events_without_sighting),
+        (0, 0)
+    );
+
+    let (db, _, _) = setup().await;
+    let other = another_store(&db).await;
+    let doc = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 0, async {
+        let freed: bool = db
+            .postgres()
+            .query_one("SELECT pg_advisory_unlock(hashtext('prune'))", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(!freed);
+        assert!(prune_holder(&db).await.is_some());
+        let e = prune_m(&other).await.unwrap_err();
+        assert!(matches!(e, Error::PruneRunning { .. }), "{e}");
+    })
+    .await
+    .unwrap();
+    assert_eq!(doc.id, Some(1));
+    assert_eq!(record_rows(&db).await, want);
+    assert_eq!(log(&db).await[0].3, "done");
+}
+
 /// An epoch of `writer` with the copies `(event, relay, seen)`, sealed after the record.
 async fn commit(writer: &mut Writer, number: u64, copies: &[(&Event, RelayId, Seen)]) {
     let mut epoch = testkit::epoch(number);

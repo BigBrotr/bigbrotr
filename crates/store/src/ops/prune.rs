@@ -5,6 +5,8 @@
 //! A drop waits for no go-ahead of the governor: it is the way out of a full disk (docs/spec/flow.md#disk).
 
 use std::fmt::Write;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
@@ -223,7 +225,52 @@ pub async fn before_killed_after(
     stop: u8,
 ) -> Result<PruneDoc, Error> {
     let confirm = month.to_string();
-    act(store, month, since, Some(&confirm), false, Some(stop)).await
+    act(
+        store,
+        month,
+        since,
+        Some(&confirm),
+        false,
+        Some(Halt::Kill(stop)),
+    )
+    .await
+}
+
+/// `before`, which awaits `then` once step `step` is logged and then goes on: the test acts in the middle of a run.
+#[cfg(feature = "testkit")]
+pub async fn before_awaiting_after(
+    store: &Store,
+    month: Month,
+    since: History,
+    step: u8,
+    then: impl Future<Output = ()> + Send,
+) -> Result<PruneDoc, Error> {
+    let confirm = month.to_string();
+    let halt = Halt::Await(step, Box::pin(then));
+    act(store, month, since, Some(&confirm), false, Some(halt)).await
+}
+
+/// What the steps do once a step is logged; only the testkit sets one, so a release build constructs no variant.
+#[cfg_attr(not(feature = "testkit"), allow(dead_code))]
+enum Halt<'a> {
+    /// Return at this step as a kill would.
+    Kill(u8),
+    /// Await the future at this step once, then go on.
+    Await(u8, Pin<Box<dyn Future<Output = ()> + Send + 'a>>),
+}
+
+/// True when the run stops here as by a kill; awaits the future of `Await` once its step is logged.
+async fn halted(run: &Run, halt: &mut Option<Halt<'_>>) -> bool {
+    match halt {
+        Some(Halt::Kill(s)) => run.step >= *s,
+        Some(Halt::Await(s, _)) if run.step >= *s => {
+            if let Some(Halt::Await(_, then)) = halt.take() {
+                then.await;
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 async fn act(
@@ -232,7 +279,7 @@ async fn act(
     since: History,
     confirm: Option<&str>,
     dry_run: bool,
-    stop: Option<u8>,
+    mut halt: Option<Halt<'_>>,
 ) -> Result<PruneDoc, Error> {
     refuse(month, since, confirm, dry_run)?;
     if dry_run {
@@ -241,7 +288,7 @@ async fn act(
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let finished = finish_locked(store).await?;
+    let finished = finish_locked(store, &lock).await?;
     let plan = Plan::read(store, month).await?;
     if plan.months.is_empty() {
         // Only `samples` months, or nothing: a drop of `samples` needs no row, and a run that stops before it is
@@ -255,8 +302,8 @@ async fn act(
         };
         return Ok(plan.doc(month, false, None, finished, Vec::new(), free));
     }
-    let mut run = Run::start(store, &plan.months).await?;
-    let rebuilds = steps(store, &mut run, stop).await?;
+    let mut run = Run::start(store, &lock, &plan.months).await?;
+    let rebuilds = steps(store, &lock, &mut run, &mut halt).await?;
     lock.release().await?;
     let free = crate::disk::volume(store).await?.free;
     Ok(Plan {
@@ -447,7 +494,8 @@ async fn parts(store: &Store, tables: &[&str]) -> Result<Vec<Part>, Error> {
 }
 
 /// The advisory lock `prune`, on a PostgreSQL session of its own that holds it until `release`; a crash or an error
-/// ends the session and frees it.
+/// ends the session and frees it. So do a PostgreSQL restart and a terminated backend while the action runs: then a
+/// second action can take it, and this one must stop (`prove`).
 struct Lock(tokio_postgres::Client);
 
 impl Lock {
@@ -479,6 +527,18 @@ impl Lock {
         Err(Error::PruneRunning { detail })
     }
 
+    /// Proves that the lock is still held, before each statement that changes the record or the `prune_log` row
+    /// (docs/spec/data.md#prune-restart). The client never connects again and only `release` frees the lock on its
+    /// session, so an answer proves that the session has held the lock since `take`. With no answer (a PostgreSQL
+    /// restart, a terminated backend) another action can hold the lock now, so this one stops with exit 1 and leaves
+    /// the row as logged: the next start finishes it.
+    async fn prove(&self) -> Result<(), Error> {
+        self.0.query_one("SELECT 1", &[]).await.map_err(pg_error(
+            "prove the prune lock: its session ended, so another action can run; this one stopped",
+        ))?;
+        Ok(())
+    }
+
     /// Frees the lock before the session ends, so that the next action of this process takes it at once.
     async fn release(self) -> Result<(), Error> {
         self.0
@@ -497,13 +557,13 @@ pub async fn finish_running(store: &Store) -> Result<Vec<u64>, Error> {
         return Ok(Vec::new());
     }
     let lock = Lock::take(store).await?;
-    let finished = finish_locked(store).await?;
+    let finished = finish_locked(store, &lock).await?;
     lock.release().await?;
     Ok(finished)
 }
 
 /// Under the lock, the `running` rows are actions that stopped: none runs now.
-async fn finish_locked(store: &Store) -> Result<Vec<u64>, Error> {
+async fn finish_locked(store: &Store, lock: &Lock) -> Result<Vec<u64>, Error> {
     let mut finished = Vec::new();
     for mut run in Run::running(store).await? {
         tracing::info!(
@@ -511,7 +571,7 @@ async fn finish_locked(store: &Store) -> Result<Vec<u64>, Error> {
             step = run.step,
             "finishing a prune that stopped in the middle"
         );
-        steps(store, &mut run, None).await?;
+        steps(store, lock, &mut run, &mut None).await?;
         finished.push(run.id);
     }
     Ok(finished)
@@ -574,7 +634,8 @@ impl Run {
 
     /// Step 0: a new id, one above every id of `prune_log` (one action at a time, under the lock), and the row
     /// `running`, step 0: from here the months read `removed`.
-    async fn start(store: &Store, months: &[u32]) -> Result<Run, Error> {
+    async fn start(store: &Store, lock: &Lock, months: &[u32]) -> Result<Run, Error> {
+        lock.prove().await?;
         let last: u64 = store
             .clickhouse()
             .query("SELECT max(id) FROM prune_log")
@@ -635,10 +696,14 @@ fn now_ms() -> i64 {
 
 /// The steps after the last one logged, each idempotent: it names its partitions by the months of the row, so a step
 /// that ran in part runs again whole. Returns the rebuild jobs queued.
-async fn steps(store: &Store, run: &mut Run, stop: Option<u8>) -> Result<Vec<String>, Error> {
+async fn steps(
+    store: &Store,
+    lock: &Lock,
+    run: &mut Run,
+    halt: &mut Option<Halt<'_>>,
+) -> Result<Vec<String>, Error> {
     let kept = kept_from(&run.months).unwrap_or(FIRST);
-    let stopped = |run: &Run| stop.is_some_and(|s| run.step >= s);
-    if stopped(run) {
+    if halted(run, halt).await {
         return Ok(Vec::new());
     }
     if run.step < 2 {
@@ -648,26 +713,32 @@ async fn steps(store: &Store, run: &mut Run, stop: Option<u8>) -> Result<Vec<Str
             .map(|p| p.value)
             .filter(|v| *v < kept.value())
             .collect();
+        lock.prove().await?;
         run.rows += drop_partitions(store, "sightings", &run.months).await?;
         run.rows += drop_partitions(store, "samples", &samples).await?;
         run.step = 2;
+        lock.prove().await?;
         run.log(store, "running").await?;
-        if stopped(run) {
+        if halted(run, halt).await {
             return Ok(Vec::new());
         }
     }
     if run.step < 3 {
         // The row says step 3 right after the drop, before the wait of `torn`: a restart from step 3 does not drop
         // the partitions again, so it keeps the rows that collect wrote into them since.
+        lock.prove().await?;
         run.rows += drop_partitions(store, "events", &run.months).await?;
         run.step = 3;
+        lock.prove().await?;
         run.log(store, "running").await?;
-        if stopped(run) {
+        if halted(run, halt).await {
             return Ok(Vec::new());
         }
     }
-    run.rows += torn(store, run, kept).await?;
+    run.rows += torn(store, lock, run, kept).await?;
+    lock.prove().await?;
     let rebuilds = queue_rebuilds(store, run).await?;
+    lock.prove().await?;
     run.log(store, "done").await?;
     Ok(rebuilds)
 }
@@ -703,7 +774,7 @@ async fn drop_partitions(store: &Store, table: &str, values: &[u32]) -> Result<u
 /// epoch writes its events, then its sightings, so the sightings of an epoch whose events step 3 dropped can come
 /// after step 2. A lightweight delete removes them once the epoch in flight at the drop is acknowledged; it is
 /// idempotent, so a restart from step 3 runs it again. Returns the rows removed.
-async fn torn(store: &Store, run: &Run, kept: Month) -> Result<u64, Error> {
+async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64, Error> {
     super::doctor::settle(store.postgres(), ACK_WAIT).await?;
     let from = if run.months.contains(&BEFORE_2020) {
         0
@@ -729,6 +800,7 @@ async fn torn(store: &Store, run: &Run, kept: Month) -> Result<u64, Error> {
     if per_partition.is_empty() {
         return Ok(0);
     }
+    lock.prove().await?;
     ch.query(&format!("DELETE FROM sightings WHERE {window}"))
         .execute()
         .await
