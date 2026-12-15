@@ -659,7 +659,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `retry::refused_never_changes_health`, `retry::retry_after_honoured`, `retry::notice_words`, `retry::violation_ladder` | [collect.md#backoff](collect.md#backoff) |
 | v0.2 | `live::pause_ends_session`, `live::guard_closes_subscriptions` | [collect.md#live](collect.md#live) |
 | v0.2 | `walk::boundary_second_not_lost`, `walk::saturated_second`, `walk::no_infinite_loop`, `walk::short_page_is_not_end`, `walk::out_of_filter_counted`, `walk::one_request_in_flight`, `walk::host_ceiling`, `walk::refused_ends_at_point_reached`, `walk::absence_spot_check` | [collect.md#req-walk](collect.md#req-walk) |
-| v0.2 | `neg::local_set_own_sightings_only`, `neg::window_cut_by_count`, `neg::need_sample`, `neg::have_sample`, `neg::wanted_survives_crash` | [collect.md#nip77](collect.md#nip77) |
+| v0.2 | `neg::local_set_own_sightings_only`, `neg::window_cut_by_count`, `neg::need_sample`, `neg::have_sample`, `neg::wanted_survives_crash`, `neg::unserved_id_covers_window` | [collect.md#nip77](collect.md#nip77) |
 | v0.2 | `spot::need_sample_not_served_is_violation`, `spot::have_sample_served_is_inconsistent`, `spot::walk_missing_known_id_served_is_inconsistent`, `spot::walk_missing_known_id_gone_is_ok`, `spot::auth_refusal_not_checkable`, `spot::three_in_a_row_move_down` | [collect.md#spot-checks](collect.md#spot-checks) |
 | v0.2 | `dedupe::stored_without_sighting_is_known` | [collect.md#dedupe-map](collect.md#dedupe-map) |
 | v0.2 | `session::written_window_is_read_window`, `session::pause_never_covered`, `session::nothing_covered_by_failed_check` | [collect.md#sessions](collect.md#sessions) |

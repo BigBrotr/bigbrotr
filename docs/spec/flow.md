@@ -516,6 +516,7 @@ Metrics per stage:
 | | `bb_store_repeated_bodies_ratio` | gauge | ratio | |
 | | `bb_bigbrotr_fallback_queue` | gauge | count | |
 | spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
+| | `bb_bigbrotr_unserved_ids_total` (ids that a relay announced by NIP-77 and did not serve after the 3 attempts of `wanted`: the sum of `missing` over the final `neg` rows, [collect.md#nip77](collect.md#nip77)) | counter | count | |
 | writer and chain | `bb_store_epoch_rows_total{table}` | counter | count | how heavy is an epoch? which chain step is slow? |
 | | `bb_store_epoch_bytes` | gauge | bytes | |
 | | `bb_store_chain_seconds{step}` | histogram | seconds | |
