@@ -341,6 +341,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 walk.on_closed("rate-limited");
                 return open;
             }
+            if reserve.is_none() && self.ctx.pool.credit().get() == 0 {
+                // No permit for its answer: it does not go out (docs/spec/collect.md#req-walk, rule 7).
+                walk.on_spent();
+                return open;
+            }
             let msg = ClientMsg::ReqIds {
                 sub: sub.to_owned(),
                 ids: chunk.to_vec(),

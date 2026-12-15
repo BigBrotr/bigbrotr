@@ -1357,9 +1357,10 @@ fn nothing(w: bigbrotr_core::Window) -> bigbrotr_core::Window {
 }
 
 /// Restricted: an honest page of events larger than its estimate uses up its reservation at credit > 0, with
-/// top-ups; then the credit drops to 0 at the checkpoint. The check goes out with no reservation left, and its first
-/// message is not waited for: the walk ends `budget` at its last passed check (docs/spec/collect.md#scheduler,
-/// "Budget"), here with nothing covered, and does not stay open for as long as the credit is 0. Window
+/// top-ups; then the credit drops to 0 at the checkpoint. With no reservation left the check holds no permit for its
+/// answer, so it does not go out (docs/spec/collect.md#req-walk, rule 7): the walk ends `budget` at its last passed
+/// check (docs/spec/collect.md#scheduler, "Budget"), here with nothing covered, and does not stay open for as long
+/// as the credit is 0. Window
 /// `[base + 1, base + 10)` of `fixtures::synthetic(10)`: the last page asks the oldest second again (rule 2), whose 3
 /// events are larger than the history pool of 500 B. Source of truth: the corpus sizes, the replay corpus, and the
 /// `REQ`s that the relay counts.
@@ -1405,8 +1406,8 @@ async fn check_after_spent_reservation() {
     assert_eq!(ids, ids_of(&corpus));
     assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(w)));
     let reqs = net.counters(0).reqs;
-    assert_eq!(reqs.len(), 4, "live, two pages, the check");
-    assert_eq!(reqs[3].filters[0].ids, Some(vec![unknown]));
+    assert_eq!(reqs.len(), 3, "live and two pages: no check");
+    assert!(reqs.iter().all(|r| r.filters[0].ids.is_none()));
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
