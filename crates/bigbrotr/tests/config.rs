@@ -500,13 +500,18 @@ fn with(name: &str, collect: &str, resources: &str) -> PathBuf {
     )
 }
 
-fn value<'a>(doc: &'a Value, key: &str) -> &'a Value {
-    &doc["values"]
+/// The row of `key` in `values`.
+fn row<'a>(doc: &'a Value, key: &str) -> &'a Value {
+    doc["values"]
         .as_array()
         .unwrap()
         .iter()
         .find(|v| v["key"] == key)
-        .unwrap_or_else(|| panic!("no value {key}: {doc}"))["value"]
+        .unwrap_or_else(|| panic!("no value {key}: {doc}"))
+}
+
+fn value<'a>(doc: &'a Value, key: &str) -> &'a Value {
+    &row(doc, key)["value"]
 }
 
 /// Property: `since` takes "all", "none", a past date and a duration in its long form, resolved to a date; a short
@@ -880,7 +885,14 @@ fn shares_worked_cases() {
             assert!(message.contains(&format!("({named},")), "{case}: {message}");
             continue;
         }
-        assert_eq!(out.status.code(), Some(0), "{case}: {doc}");
+        // Collect of this build reads only a list (#1410): `"discovered"` is the one error, and the plan is printed.
+        if relays_of(case).contains("discovered") {
+            assert_eq!(out.status.code(), Some(2), "{case}: {doc}");
+            assert_eq!(doc["errors"].as_array().unwrap().len(), 1, "{case}: {doc}");
+            assert_eq!(doc["errors"][0]["rule"], "this-build", "{case}");
+        } else {
+            assert_eq!(out.status.code(), Some(0), "{case}: {doc}");
+        }
         let c = &doc["collect"];
         assert_eq!(c["socket_room"].as_f64().unwrap(), number(room), "{case}");
         let sockets = format!("{} + {} = {}", c["live"], c["history_pool"], c["sockets"]);
@@ -927,10 +939,12 @@ fn live_first_under_memory() {
 }
 
 /// Property: on the default file every value has the origin of the example, the `setup` line names only the open
-/// gaps and none when all are closed, `--strict` exits 0, and with `provenance = "off"` `--strict` exits 3. Source of
-/// truth: the default file of docs/spec/config.md#example-default and the output of the example of
-/// docs/spec/config.md#config-check, read from the spec text; keys of later releases in the example (`keep`, `auth`,
-/// `[census.publish]`, `[rank]`) are named here and must be the only ones missing.
+/// gaps and none when all are closed, `--strict` exits 0, and with `provenance = "off"` `--strict` exits 3; its
+/// `relays = "discovered"` is the one error, `this-build`, as collect of this build reads only a list (#1410), so the
+/// exit codes are read on the same file with one listed relay. Source of truth: the default file of
+/// docs/spec/config.md#example-default and the output of the example of docs/spec/config.md#config-check, read from
+/// the spec text; keys of later releases in the example (`keep`, `auth`, `[census.publish]`, `[rank]`) are named here
+/// and must be the only ones missing.
 #[test]
 fn check_origins() {
     let text = spec("config.md");
@@ -961,7 +975,19 @@ fn check_origins() {
     assert!(rows.len() >= 15, "{rows:?}");
     let path = named("default", &file_text);
     let (out, doc) = check(&path, &["--strict"]);
-    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(out.status.code(), Some(2), "{doc}");
+    let rules: Vec<&Value> = doc["errors"].as_array().unwrap().iter().collect();
+    assert_eq!(rules.len(), 1, "{doc}");
+    assert_eq!(rules[0]["rule"], "this-build");
+    assert_eq!(rules[0]["line"], 9);
+    assert_eq!(doc["warnings"], serde_json::json!([]));
+    let listed_text = file_text.replace(
+        "relays = \"discovered\"",
+        "relays = [\"wss://relay.example.com\"]",
+    );
+    let listed = named("default-listed", &listed_text);
+    let (out, doc_listed) = check(&listed, &["--strict"]);
+    assert_eq!(out.status.code(), Some(0), "{doc_listed}");
     let got: Vec<(String, String)> = doc["values"]
         .as_array()
         .unwrap()
@@ -1019,7 +1045,7 @@ fn check_origins() {
         }
         let json = cmd
             .args(["config", "check", "--json", "--strict"])
-            .arg(&path)
+            .arg(&listed)
             .output()
             .unwrap();
         assert_eq!(json.status.code(), Some(0));
@@ -1031,7 +1057,7 @@ fn check_origins() {
         }
         let shown = String::from_utf8(
             cmd.args(["config", "check"])
-                .arg(&path)
+                .arg(&listed)
                 .output()
                 .unwrap()
                 .stdout,
@@ -1055,7 +1081,7 @@ fn check_origins() {
     // provenance = "off": a warning, so --strict exits 3.
     let off = named(
         "provenance-off",
-        &file_text.replace("# provenance = \"all\"", "provenance = \"off\""),
+        &listed_text.replace("# provenance = \"all\"", "provenance = \"off\""),
     );
     let (out, doc) = check(&off, &["--strict"]);
     assert_eq!(out.status.code(), Some(3), "{doc}");
@@ -1281,8 +1307,9 @@ fn errors_v03() {
 
 /// Property: a kind list keeps current state honest only with kinds 5 and 62 at `lean` or richer, a `skip` inside an
 /// open default warns and proposes `meta`, the filters list the kept kinds only with `default = "skip"` and at most
-/// 64 of them, and the note names encrypted content that is not stored. Source of truth: the bullets and the example
-/// warning of docs/spec/config.md#filters, and the note of #config-check.
+/// 64 of them, and no note says that encrypted content is not stored while collect of this build stores it (#1410):
+/// the `encrypted` row says so. Source of truth: the bullets and the example warning of docs/spec/config.md#filters,
+/// and the note of #config-check.
 #[test]
 fn level_warnings_and_filters() {
     let file = |name: &str, collect: &str, kinds: &str| {
@@ -1321,7 +1348,14 @@ fn level_warnings_and_filters() {
         doc["filters"]["history_kinds"],
         serde_json::json!([0, 3, 10002])
     );
-    assert_eq!(doc["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["notes"], serde_json::json!([]), "{doc}");
+    assert!(
+        row(&doc, "collect.kinds.encrypted")["not_applied"]
+            .as_str()
+            .unwrap()
+            .contains("#644"),
+        "{doc}"
+    );
     // The two lines that `init --kinds` writes end the warning.
     let honest = file(
         "kind-list-honest",
@@ -1473,5 +1507,241 @@ fn alert_target_in_any_table_is_never_printed() {
                 );
             }
         }
+    }
+}
+
+/// The keys that collect of this build reads but does not apply, and the value that it does apply of each, read from
+/// the collect role (`crates/bigbrotr/src/collect/mod.rs`: the actors get `KindPolicy::all(Level::Full)`, one socket
+/// per listed relay, live only, a sighting of every copy, no governor; no census role) and measured in #1410 (92% of
+/// the ephemeral events and the content of the encrypted kinds stored). `None`: no value of the key is applied.
+const NOT_APPLIED: &[(&str, Option<&str>)] = &[
+    ("collect.since", Some("\"none\"")),
+    ("collect.provenance", Some("\"all\"")),
+    ("collect.default", Some("\"full\"")),
+    ("collect.kinds.encrypted", Some("\"full\"")),
+    ("collect.kinds.\"7\"", Some("\"full\"")),
+    ("ephemeral kinds", None),
+    ("census.canary", None),
+    ("resources.connections", None),
+    ("resources.disk_free_min", None),
+    ("resources.bandwidth", None),
+    ("resources.transfer_per_month", None),
+];
+
+/// Property: each key that collect of this build does not apply is printed as not applied in this build, in the JSON
+/// (`not_applied`) and in the text (its origin column), and only those; written with the value that collect applies,
+/// a key is applied; the note "encrypted content is not stored" never prints, as collect stores it. Source of truth:
+/// `NOT_APPLIED`, read from the collect role, and the acceptance of #1410.
+#[test]
+fn not_applied_in_this_build() {
+    let applied: Vec<&str> = vec![
+        "collect.relays",
+        "collect.networks",
+        "collect.max_event_size",
+        "resources.memory",
+    ];
+    let other = |value: &str| match value {
+        "\"none\"" => "\"30 days\"",
+        "\"all\"" => "\"off\"",
+        _ => "\"lean\"",
+    };
+    let write = |name: &str, pick: &dyn Fn(&str) -> String| {
+        let value = |key: &str| {
+            let (_, v) = NOT_APPLIED.iter().find(|(k, _)| *k == key).unwrap();
+            pick(v.unwrap())
+        };
+        named(
+            name,
+            &format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\nsince = {}\nprovenance = {}\ndefault = {}\n\
+                 [collect.kinds]\nencrypted = {}\n\"7\" = {}\n[census]\ncanary = [\"wss://canary.example.com\"]\n\
+                 [resources]\nmemory = \"6GB\"\nconnections = 30\ndisk_free_min = \"20GB\"\nbandwidth = \"2MB/s\"\n\
+                 transfer_per_month = \"500GB\"\n",
+                value("collect.since"),
+                value("collect.provenance"),
+                value("collect.default"),
+                value("collect.kinds.encrypted"),
+                value("collect.kinds.\"7\""),
+            ),
+        )
+    };
+    let unapplied = write("not-applied", &|v| other(v).to_owned());
+    let applied_values = write("applied-values", &|v| v.to_owned());
+    for (path, values_applied) in [(&unapplied, false), (&applied_values, true)] {
+        let (out, doc) = check(path, &[]);
+        assert_eq!(out.status.code(), Some(0), "{doc}");
+        let text = String::from_utf8(
+            bin()
+                .args(["config", "check"])
+                .arg(path)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        for (key, value) in NOT_APPLIED {
+            let expected = !(values_applied && value.is_some());
+            let why = &row(&doc, key)["not_applied"];
+            assert_eq!(why.is_string(), expected, "{key} {why}: {doc}");
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(&format!("{key}\t")))
+                .unwrap_or_else(|| panic!("no line {key}: {text}"));
+            assert_eq!(
+                line.contains("· not applied in this build: "),
+                expected,
+                "{line}"
+            );
+            if let Some(why) = why.as_str() {
+                assert!(line.ends_with(why), "{line}");
+            }
+        }
+        for key in &applied {
+            assert!(row(&doc, key)["not_applied"].is_null(), "{key}: {doc}");
+        }
+        assert_eq!(doc["notes"], serde_json::json!([]), "{doc}");
+        assert!(!text.contains("encrypted content is not stored"), "{text}");
+    }
+}
+
+/// `bigbrotr collect --json` on `path`, with no engine URL: a file that the check passes gets as far as the engines
+/// (`engine-url`); a refused one stops at the check (`config`). The problem document it prints.
+fn collect_verdict(path: &PathBuf) -> (Option<i32>, Value) {
+    let out = bin()
+        .env("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0")
+        .env_remove("BIGBROTR_CLICKHOUSE_URL")
+        .env_remove("BIGBROTR_POSTGRES_URL")
+        .arg("--json")
+        .arg("-c")
+        .arg(path)
+        .arg("collect")
+        .output()
+        .unwrap();
+    let doc = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)));
+    (out.status.code(), doc)
+}
+
+/// Property: `config check` and the start of collect give one verdict on each hostile file: a file the check refuses
+/// makes collect exit 2 at its check with every error message of the check, among them a file with no relay list
+/// (collect's line "collect of this build reads only a list of relays"), an unknown key, a refused storage rule, a
+/// value past each limit and a file that cannot be read; a file at each limit passes both; and a file changed after
+/// its check is judged as it is when collect starts. Source of truth: docs/spec/config.md#config-check ("A role runs
+/// the same code at start and never starts with a file that `config check` refuses") and the acceptance of #1410.
+#[test]
+fn check_and_collect_agree() {
+    let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
+    let refused = [
+        ("memory-only", "[resources]\nmemory = \"7GB\"\n".to_owned()),
+        (
+            "discovered",
+            "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"16GB\"\n".to_owned(),
+        ),
+        (
+            "unknown-key",
+            format!("{relays}relay = 1\n[resources]\nmemory = \"6GB\"\n"),
+        ),
+        (
+            "ephemeral-lean",
+            format!(
+                "{relays}[collect.kinds]\n\"20001\" = \"lean\"\n[resources]\nmemory = \"6GB\"\n"
+            ),
+        ),
+        (
+            "event-size-past",
+            format!("{relays}max_event_size = \"513KiB\"\n[resources]\nmemory = \"6GB\"\n"),
+        ),
+        (
+            "memory-below",
+            format!("{relays}[resources]\nmemory = \"5GB\"\n"),
+        ),
+    ];
+    for (name, text) in &refused {
+        let path = named(&format!("agree-{name}"), text);
+        let (out, doc) = check(&path, &[]);
+        assert_eq!(out.status.code(), Some(2), "{name}: {doc}");
+        let (code, problem) = collect_verdict(&path);
+        assert_eq!(code, Some(2), "{name}: {problem}");
+        assert_eq!(
+            problem["type"], "/docs/problems#config",
+            "{name}: {problem}"
+        );
+        for e in doc["errors"].as_array().unwrap() {
+            let message = e["message"].as_str().unwrap();
+            assert!(
+                problem["detail"].as_str().unwrap().contains(message),
+                "{name}: {message}: {problem}"
+            );
+        }
+    }
+    let path = named("agree-memory-only", &refused[0].1);
+    let (_, doc) = check(&path, &[]);
+    assert_eq!(doc["errors"][0]["rule"], "this-build", "{doc}");
+    assert!(
+        doc["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("collect of this build reads only a list of relays"),
+        "{doc}"
+    );
+    let shown = String::from_utf8(
+        bin()
+            .args(["config", "check"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(
+        shown.contains(": collect of this build reads only a list of relays"),
+        "{shown}"
+    );
+    assert!(!shown.contains("did not run"), "{shown}");
+
+    // At each limit: both pass; collect goes on to the engines.
+    let at_limits = named(
+        "agree-at-limits",
+        &format!("{relays}max_event_size = \"512KiB\"\n[resources]\nmemory = \"6GB\"\n"),
+    );
+    let (out, doc) = check(&at_limits, &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let (code, problem) = collect_verdict(&at_limits);
+    assert_eq!(
+        (code, &problem["type"]),
+        (Some(2), &"/docs/problems#engine-url".into()),
+        "{problem}"
+    );
+
+    // Changed after its check: collect judges the file it reads at its start.
+    std::fs::write(&at_limits, &refused[0].1).unwrap();
+    let (code, problem) = collect_verdict(&at_limits);
+    assert_eq!(
+        (code, &problem["type"]),
+        (Some(2), &"/docs/problems#config".into()),
+        "{problem}"
+    );
+
+    // A file that this user cannot read: both refuse it with the same error (as root the file stays readable).
+    // A closed file of an earlier run cannot be written again: it goes first.
+    let _ = std::fs::remove_file(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config-named/agree-closed/bigbrotr.toml"),
+    );
+    let closed = named(
+        "agree-closed",
+        &format!("{relays}[resources]\nmemory = \"6GB\"\n"),
+    );
+    std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    if std::fs::read(&closed).is_err() {
+        let (out, doc) = check(&closed, &[]);
+        assert_eq!(out.status.code(), Some(2), "{doc}");
+        assert_eq!(doc["errors"][0]["rule"], "file");
+        let (code, problem) = collect_verdict(&closed);
+        assert_eq!(code, Some(2), "{problem}");
+        let message = doc["errors"][0]["message"].as_str().unwrap();
+        assert!(
+            problem["detail"].as_str().unwrap().contains(message),
+            "{problem}"
+        );
     }
 }

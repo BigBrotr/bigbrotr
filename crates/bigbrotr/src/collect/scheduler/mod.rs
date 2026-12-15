@@ -6,6 +6,11 @@
 //!   left (rules 2 and 3, the order of history).
 //! - `samples`: the ids of each spot check, never of a kind of the restricted set, and the class after a run of
 //!   failed sessions (docs/spec/collect.md#spot-checks, #restricted).
+//! - `fetch`: which relay each wanted body is asked of, when an id has failed, and when a session that waits on its
+//!   wanted ids ends (docs/spec/collect.md#nip77).
+//! - `registry`: the actors that a read of the registry stops (docs/spec/collect.md#relays).
 
+pub(crate) mod fetch;
 pub(crate) mod plan;
+pub(crate) mod registry;
 pub(crate) mod samples;

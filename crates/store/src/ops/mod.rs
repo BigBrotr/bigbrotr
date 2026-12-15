@@ -10,6 +10,7 @@ pub mod scrub;
 use bigbrotr_core::doc::Document;
 use serde::Serialize;
 
+use crate::migrations::{self, Mode};
 use crate::{Error, Store};
 
 #[derive(clap::Subcommand, Debug)]
@@ -21,7 +22,8 @@ pub enum OpsCmd {
     /// Compute ids and verify signatures of stored events again (docs/spec/cli.md#short-commands)
     Scrub {
         /// Check N random events instead of every one
-        #[arg(long, value_name = "N")]
+        // A sample of 0 checks nothing and would print ok: usage, exit 2.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
         sample: Option<u64>,
     },
 }
@@ -55,7 +57,11 @@ impl OpsCmd {
         },
     ];
 
+    /// Each command but `doctor`, which reports the schema itself, first reads the ledgers.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
+        if !matches!(self, OpsCmd::Doctor) {
+            unmigrated(store).await?;
+        }
         match self {
             OpsCmd::Doctor => doctor::run(store)
                 .await
@@ -111,6 +117,23 @@ impl Marks<'static> {
 impl Marks<'_> {
     fn of(&self, good: bool) -> &str {
         if good { self.ok } else { self.error }
+    }
+}
+
+/// `Ok` when the ledgers hold every migration of this binary; else `Error::Behind` with the detail of each engine
+/// behind it, the text of `doctor`. A ledger that differs or is newer is `Err`, as in every command
+/// (docs/spec/data.md#migrations).
+async fn unmigrated(store: &Store) -> Result<(), Error> {
+    let pending = migrations::migrate(store, Mode::Check).await?;
+    let details: Vec<String> = doctor::Schemas::of(&pending)
+        .findings()
+        .into_iter()
+        .map(|f| f.detail)
+        .collect();
+    if details.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Behind { details })
     }
 }
 
