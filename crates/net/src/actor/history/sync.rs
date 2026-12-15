@@ -34,15 +34,15 @@ const LOCAL_ID_BYTES: usize = 40;
 
 /// A part of the asked window, `[from, to)` on `created_at`, with the relay's `COUNT` of it once asked.
 #[derive(Clone, Copy, Debug)]
-struct Piece {
-    from: u64,
-    to: u64,
-    count: Option<Count>,
+pub(super) struct Piece {
+    pub(super) from: u64,
+    pub(super) to: u64,
+    pub(super) count: Option<Count>,
 }
 
 /// The relay's `COUNT` of a piece.
 #[derive(Clone, Copy, Debug)]
-struct Count {
+pub(super) struct Count {
     n: u64,
     /// NIP-45 marks it `approximate`: it sizes a cut and proves nothing.
     approximate: bool,
@@ -90,11 +90,13 @@ enum Counted {
 }
 
 /// How the reconciliation of one piece ended.
-enum Reconciled {
+pub(super) enum Reconciled {
     Done {
         need: Vec<EventId>,
         have: Vec<(EventId, u64)>,
         remote_ids: u64,
+        /// The largest `NEG-MSG` payload of the relay, in bytes before hex: the probe measures the frame limit by it.
+        largest: u64,
     },
     /// `NEG-ERR blocked`, with the largest set the relay serves when it names it.
     Blocked(Option<u64>),
@@ -210,6 +212,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     need,
                     have,
                     remote_ids,
+                    ..
                 } => {
                     if !need.is_empty() {
                         self.ctx.report(Report::Need { session, ids: need }).await;
@@ -332,7 +335,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// its `NEG-MSG` rounds do not; each goes out with the permit for its answer: twice the last answer, at most
     /// the NIP-77 message limit (docs/spec/flow.md#permits, item 3). `messages` and `bytes` count the `NEG-OPEN` and
     /// `NEG-MSG` frames both ways, the traffic of the bytes per remote id (docs/spec/collect.md#nip77).
-    async fn reconcile(
+    pub(super) async fn reconcile(
         &mut self,
         p: &Piece,
         local: &[(u64, EventId)],
@@ -365,6 +368,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // A frame of the reconciliation came: the `NEG-OPEN`, the request, is answered, so a `NOTICE` refuses nothing.
         let mut answered = false;
         let mut deadline = self.deadline();
+        let mut largest = 0;
         loop {
             let (text, _permit) = match self
                 .read(&mut socket, Some(s), &mut reserve, deadline)
@@ -412,7 +416,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 return Reconciled::End(Status::Interrupted);
             };
             match &msg {
-                neg::RelayMsg::Msg { sub: of, .. } if *of == sub => s.frame(text.len()),
+                neg::RelayMsg::Msg { sub: of, payload } if *of == sub => {
+                    s.frame(text.len());
+                    largest = largest.max(u64::try_from(payload.len()).unwrap_or(u64::MAX));
+                }
                 neg::RelayMsg::Err { sub: of, .. } if *of == sub => {}
                 // A late frame of an earlier reconciliation.
                 _ => continue,
@@ -449,6 +456,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         need,
                         have,
                         remote_ids,
+                        largest,
                     };
                 }
                 Step::Blocked { max, .. } => {
