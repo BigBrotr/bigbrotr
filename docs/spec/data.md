@@ -954,7 +954,7 @@ CREATE TABLE relay_state_log (           -- every change of state, health or rou
 CREATE TABLE cursor (
   relay  integer REFERENCES relay(id),
   stream text CHECK (stream IN ('live', 'history')),  -- one history subscription per relay (collect.md#req-walk)
-  pos    bigint,                         -- history: lowest created_at reached, each move min(pos, t_from) (collect.md#recovery-windows); live: start of the oldest gap no recovery answered, NULL = none (collect.md#live)
+  pos    bigint,                         -- history: lowest created_at reached below the top of the range; moves only down, NULL until a session writes a window that starts below that top (collect.md#recovery-windows); live: start of the oldest gap no recovery answered, NULL = none (collect.md#live)
   pinned bigint,                         -- oldest receive time not yet acknowledged of a cold partition
   PRIMARY KEY (relay, stream)
 );
