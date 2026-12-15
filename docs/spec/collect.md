@@ -421,7 +421,11 @@ The session writes the size of the relay's set for the window in `remote_ids`: t
 **Wanted rows and the body fetch.** Rule: no sighting before its body; each sighting points to a verified event. An id without a body becomes a row `wanted(id, relay, at, attempts)` in PostgreSQL: the pending sighting, on disk, so a crash does not lose the announcement. At most 1,000,000 wanted rows per relay; a relay at the cap gets no NIP-77 credit until its rows go down. The fetcher has 16 connections in total, taken from the history pool; it asks bodies by id, up to 500 ids per filter, each request inside the host's budget:
 
 1. First the relay that announced it in the current session.
-2. After a failure, the holder with the fewest bytes served in the last 24 h.
+2. After a failure, a holder not yet asked, the one with the fewest bytes served in the last 24 h, ties by relay id; when each holder was asked, the one asked fewest times, ties the same way. So a sole announcer is asked 3 times.
+
+Only an id asked and not served is a failed attempt. A request that does not go out (a host pause, a refusal, a failed dial) counts nothing and ends the session that sent it, `refused` or `interrupted`, once its other requests are back: no id waits for a relay that cannot be asked, and the id keeps its count in `wanted`.
+
+Only a holder with a running actor is asked ([#relays](#relays)): a wanted row outlives the actor of its relay (`blocked`, `dormant`, `alias`), and such a holder is skipped. A relay has at most one open body request. The free connections go to the relays in turn, and the requests to one relay go to its sessions in turn. So a relay with 1,000,000 wanted ids holds one connection and asks inside its 18 a minute, and the bodies of other relays do not wait behind it ([#limits](#limits)).
 
 When a body arrives, in the same epoch: the relay that served it gets a `req` sighting, every other relay that announced it gets a `neg` sighting, and its wanted rows are deleted in the epoch transaction. The actor keeps the open wanted ids of each NEG session in RAM; the session writes its final row when the last of them is fetched or has failed 3 times. After a crash the open NEG sessions close `interrupted` ([#start-stop-crash](#start-stop-crash)); their wanted rows stay and are still fetched.
 
