@@ -4,6 +4,7 @@
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
 pub mod chain;
+pub mod coverage;
 pub mod dedupe;
 pub mod disk;
 pub mod governor;
@@ -176,6 +177,9 @@ pub struct Store {
     pg: tokio_postgres::Client,
     /// The PostgreSQL URL: the writer opens its own connection with it, for its transactions.
     pg_config: tokio_postgres::Config,
+    /// The connection of the transactions of the store itself (`Store::fetch_failed`): a transaction on `pg` would
+    /// take in every request that another task sends on it meanwhile. Opened at its first use.
+    pg_tx: tokio::sync::Mutex<pg::Connection>,
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
     /// secret files (v0.3, docs/spec/code.md#isolation).
     ch_password: String,
@@ -213,6 +217,7 @@ impl Store {
             ch: client,
             pg: pg_client,
             pg_config: pg.clone(),
+            pg_tx: tokio::sync::Mutex::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
         })
     }
