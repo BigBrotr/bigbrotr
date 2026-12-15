@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
@@ -978,12 +979,17 @@ fn gen_tick(plan: &Plan, j: u64) -> GenTick {
         let later_n = 5 + u64::from(rng.below(100) < 31);
         let start = rng.below(ring);
         let relay = |k: u64| plan.relays[usize::try_from((start + k) % ring).unwrap_or(0)];
+        let raw = event.to_json();
+        let len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
         let first = Received {
             relay: relay(0),
             session: SessionId(0),
             method,
-            raw: event.to_json().into(),
+            raw: raw.into(),
             recv_ms,
+            permit: Pool::new(len, 0, 0)
+                .try_take(PoolKind::Live, len)
+                .unwrap_or_else(|| panic!("a pool of the size")),
         };
         let Ok(a) = admit(&first, &plan.policy, MAX_EVENT_SIZE, |_| None) else {
             panic!("tick {j}: a generated event is not admitted");
@@ -993,8 +999,13 @@ fn gen_tick(plan: &Plan, j: u64) -> GenTick {
         let copy = |k: u64, recv_ms: i64| {
             let r = Received {
                 relay: relay(k),
+                session: first.session,
+                method: first.method,
+                raw: first.raw.clone(),
                 recv_ms,
-                ..first.clone()
+                permit: Pool::new(len, 0, 0)
+                    .try_take(PoolKind::Live, len)
+                    .unwrap_or_else(|| panic!("a pool of the size")),
             };
             let Ok(a) = admit(&r, &plan.policy, MAX_EVENT_SIZE, |_| Some(sig8)) else {
                 panic!("tick {j}: a copy of a generated event is not admitted");
