@@ -1083,3 +1083,69 @@ async fn start_load_holds_ids_to_a_second() {
         assert_eq!(none.lookup(&held[0].0), Seen::Unsure);
     }
 }
+
+// Property: a window load that grows the map through many sizes of its index, after copies entered with an epoch
+// still open, keeps every entry with its own values: the copies stay known with the fingerprint of their first
+// check, and the failed epoch then takes out only its own ids; the window ids, read as the user `collect`, are known
+// with no fingerprint until the window closes, and then all leave. Source of truth: the ids of `sightings`, read
+// with SQL written here, and the fingerprints `enter` gave.
+#[tokio::test]
+async fn window_load_grows_the_map_beside_an_open_epoch() {
+    const FROM: u64 = 1_796_688_000;
+    const IDS: u64 = 100_003;
+    let db = TempDb::new().await;
+    let relays = relays(&db, 1).await;
+    let mut map = Map::new();
+    let events = synthetic(10);
+    let mut first = Vec::new();
+    for e in &events {
+        let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
+        assert_eq!(map.enter(&a, 1), Seen::New);
+        first.push(map.lookup(&e.id));
+    }
+    db.clickhouse()
+        .query(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT ? + number % 86400, SHA256(toString(number)), 1, 'live', 0, now64(3), 20796, 1 \
+             FROM numbers(?)",
+        )
+        .bind(FROM)
+        .bind(IDS)
+        .execute()
+        .await
+        .unwrap();
+    let ids: Vec<String> = db
+        .clickhouse()
+        .query("SELECT hex(id) FROM sightings WHERE created_at >= ? AND created_at < ?")
+        .bind(FROM)
+        .bind(FROM + 86_400)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(u64::try_from(ids.len()).unwrap(), IDS);
+    let collect = db.store_as("collect").await;
+    let window = Window::read(&collect, FROM, FROM + 86_400, &[], true)
+        .await
+        .unwrap();
+    let w = map.load_window(window);
+
+    for (e, seen) in events.iter().zip(&first) {
+        assert!(matches!(seen, Seen::Known { sig8: Some(_) }));
+        assert_eq!(map.lookup(&e.id), *seen);
+    }
+    for id in &ids {
+        assert_eq!(map.lookup(&event_id(id)), Seen::Known { sig8: None });
+    }
+    map.drop_epoch(1);
+    for e in &events {
+        assert_eq!(map.lookup(&e.id), Seen::Unsure);
+    }
+    for id in &ids {
+        assert_eq!(map.lookup(&event_id(id)), Seen::Known { sig8: None });
+    }
+    map.close_window(w);
+    map.expire(NOW_MS);
+    for id in &ids {
+        assert_eq!(map.lookup(&event_id(id)), Seen::Unsure);
+    }
+}
