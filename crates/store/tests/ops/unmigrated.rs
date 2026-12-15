@@ -4,7 +4,9 @@
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::{Error, Store};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bigbrotr_store::{Error, Store, StoreCmd};
 use clap::Parser;
 
 use super::{record, relays};
@@ -148,13 +150,13 @@ fn behind(engine: &str, at: u32) -> String {
 // Property: on an empty pair (no table, no ledger), on a pair whose ClickHouse ledger is behind this binary and on one
 // whose PostgreSQL ledger is, `scrub`, `scrub --sample` and `reconcile` run nothing: each fails with the problem that
 // `doctor` gives on the same pair (its detail, its fix `bigbrotr migrate`, exit 3), and neither engine changes,
-// although reconcile would copy a relay and move a sequence. As the admin user and as `collect`, the user of the
-// container where `docker compose exec collect` runs them. The binary prints the `Err` as a problem:
+// although reconcile would copy a relay and move a sequence. As the admin user, as `collect`, the user of the
+// container where `docker compose exec collect` runs them, and as `census`, each with the grants of the migrations. The binary prints the `Err` as a problem:
 // crates/bigbrotr/tests/cli.rs. Source of truth: the files of migrations/ for the versions, docs/spec/cli.md#doctor
 // for the text, and the tables and sequences read before.
 #[tokio::test]
 async fn refused_on_a_schema_behind() {
-    // `collect` is a user of the engine; the first migrated pair makes it.
+    // `collect` and `census` are users of the engine; the first migrated pair makes them.
     let migrated = TempDb::new().await;
 
     let empty = TempDb::unmigrated().await;
@@ -182,19 +184,72 @@ async fn refused_on_a_schema_behind() {
         let before = state(&db).await;
         let doc = doctor(db.store()).await;
         let expected = [behind(engine, at)];
-        let collect = db.store_as("collect").await;
-        for store in [db.store(), &collect] {
+        for user in [None, Some("collect"), Some("census")] {
+            // One store at a time: with the store of `db`, the 2 PostgreSQL connections of a test.
+            let other = match user {
+                Some(user) => Some(db.store_as(user).await),
+                None => None,
+            };
             for cmd in [
                 OpsCmd::Scrub { sample: None },
                 OpsCmd::Scrub { sample: Some(1) },
                 OpsCmd::Reconcile,
             ] {
-                refused(cmd, store, &doc, &expected).await;
+                refused(cmd, other.as_ref().unwrap_or(db.store()), &doc, &expected).await;
             }
         }
         assert_eq!(state(&db).await, before, "{engine}");
     }
     drop(migrated);
+}
+
+// Property: `scrub` and `reconcile` that run while `migrate` runs on the same pair never run on a part of the schema:
+// before the last ledger row of both engines each fails with `Error::Behind` (exit 3); from the first run that passes
+// on, each passes, as each passes once migrate returns. Source of truth: the ledger rows, which migrate writes after
+// the statements of each file (docs/spec/data.md#migrations), and the result of migrate itself.
+#[tokio::test]
+async fn refused_while_migrate_runs() {
+    let db = TempDb::unmigrated().await;
+    let reader = super::another_store(&db).await;
+    let done = AtomicBool::new(false);
+    let migrate = async {
+        let applied = StoreCmd::Migrate.run(db.store()).await;
+        done.store(true, Ordering::SeqCst);
+        applied
+    };
+    let reads = async {
+        let (mut behind, mut passed) = (0_u32, 0_u32);
+        loop {
+            let finished = done.load(Ordering::SeqCst);
+            for cmd in [
+                OpsCmd::Scrub { sample: None },
+                OpsCmd::Scrub { sample: Some(1) },
+                OpsCmd::Reconcile,
+            ] {
+                let what = format!("{cmd:?}");
+                match cmd.run(&reader).await {
+                    Err(Error::Behind { .. }) => {
+                        assert!(!finished && passed == 0, "{what}: behind after migrate");
+                        behind += 1;
+                    }
+                    Ok(report) => {
+                        assert_eq!(report.exit_code(), 0, "{what}: {report:?}");
+                        passed += 1;
+                    }
+                    Err(e) => panic!("{what}: {e}"),
+                }
+            }
+            if finished {
+                return (behind, passed);
+            }
+        }
+    };
+    let (applied, (behind, passed)) = tokio::join!(migrate, reads);
+    assert!(applied.is_ok(), "{applied:?}");
+    assert!(
+        behind > 0 && passed >= 3,
+        "behind {behind}, passed {passed}"
+    );
 }
 
 #[derive(Parser)]
