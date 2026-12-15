@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9f65fd24e5d9a29e086231d18a0a9289a214e52fe8aa33b1706ca5edb72b5c5a # shrinks to ids = [([RelayId(6)], 0), ([RelayId(1)], 0), ([RelayId(2)], 0)], served = {RelayId(2): 1}, outcomes = [(Missed, false), (Missed, false), (Missed, false)], slots = 1
+cc 71737060d32a4e09c45f70a3dc7599688d6f7bb3deb537de32b4642d11fd431e # shrinks to ids = [([RelayId(3)], 0)], served = {}, outcomes = [(Missed, false)], slots = 1
