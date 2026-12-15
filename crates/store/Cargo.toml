@@ -28,8 +28,6 @@ bigbrotr-replay.workspace = true
 bigbrotr-store = { path = ".", features = ["testkit"] }
 nostr.workspace = true  # the reference of scrub's test only, never a normal dependency
 proptest.workspace = true
-# test-util: the 60 s of the collect lock pass on a paused tokio clock (docs/spec/code.md#tests: no sleep).
-tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 # TempDb for the tests of other crates, as a dev-dependency (docs/spec/code.md#integration).

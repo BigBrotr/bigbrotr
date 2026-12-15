@@ -17,9 +17,8 @@ use crate::{Error, Store, pg_error};
 use rows::marked_day::{self, Locator};
 use rows::wanted;
 
-/// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql). Public: `doctor`
-/// reads its holder in `pg_locks`.
-pub const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
+/// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
+const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
 /// The longest wait for the last backend of the writer of collect to release the collect lock as it ends: the
