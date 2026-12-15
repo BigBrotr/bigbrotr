@@ -1946,7 +1946,7 @@ mod pg {
 
 mod chain {
     use std::cell::RefCell;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -2485,6 +2485,17 @@ mod chain {
         starts
     }
 
+    /// Every partition of `events` and `sightings`: the two overflow partitions, then each month of 2020 to 2039
+    /// (docs/spec/data.md#partitions).
+    fn all_months() -> Vec<u32> {
+        let months: Vec<u32> = [0, 1]
+            .into_iter()
+            .chain((2020..2040).flat_map(|y| (1..=12).map(move |m| y * 100 + m)))
+            .collect();
+        assert_eq!(months.len(), 242);
+        months
+    }
+
     /// An event `n` of the month that starts at `start`, with `size` bytes of content and one `t` tag; its id is the
     /// id of that content.
     fn month_event(base: &Event, start: u64, n: usize, size: usize) -> Event {
@@ -2570,9 +2581,14 @@ mod chain {
 
     impl Run {
         async fn start(db: &TempDb, clock_ms: i64, cold_quota: u64) -> Run {
+            Run::start_hot(db, clock_ms, cold_quota, Hot::History(BTreeSet::new())).await
+        }
+
+        /// `start` with the hot months `hot`.
+        async fn start_hot(db: &TempDb, clock_ms: i64, cold_quota: u64, hot: Hot) -> Run {
             let clock = Manual::new(clock_ms);
             let (length, epoch) = tokio::sync::watch::channel(EPOCH_MIN);
-            let (_hot, hot) = tokio::sync::watch::channel(Hot::History(BTreeSet::new()));
+            let (_hot, hot) = tokio::sync::watch::channel(hot);
             let mut registry = prometheus_client::registry::Registry::default();
             let metrics = bigbrotr_store::metrics::register(&mut registry);
             let w = db.writer().await.with_metrics(metrics).with_inputs(Inputs {
@@ -2810,11 +2826,7 @@ mod chain {
             .execute()
             .await
             .unwrap();
-        let months: Vec<u32> = [0, 1]
-            .into_iter()
-            .chain((2020..2040).flat_map(|y| (1..=12).map(move |m| y * 100 + m)))
-            .collect();
-        assert_eq!(months.len(), 242);
+        let months = all_months();
         let hot = |m: u32| m == 202_611 || m == 202_612;
         let cold_months: Vec<String> = {
             let mut c: Vec<u32> = months.iter().copied().filter(|&m| !hot(m)).collect();
@@ -2932,6 +2944,245 @@ mod chain {
         );
         assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, n);
         assert_eq!(pinned_of(&db, relay).await, None);
+        assert_eq!(broken(&db).await, []);
+    }
+
+    /// The kinds of the events of `many_months`: a regular kind and each kind of the restricted set, which is
+    /// stored at its level like any kind (docs/spec/collect.md#restricted).
+    const MONTH_KINDS: [u16; 5] = [1, 4, 78, 1059, 30078];
+
+    /// `n` events, event `i` in partition `months[i % 242]` and of kind `MONTH_KINDS[i % 5]`, with the partition
+    /// of each.
+    async fn many_months(db: &TempDb, n: usize) -> Vec<(Event, u32)> {
+        let months = all_months();
+        let starts = month_starts(db, &months).await;
+        let base = synthetic(1).remove(0);
+        (0..n)
+            .map(|i| {
+                let mut e = base.clone();
+                e.kind = bigbrotr_core::Kind(MONTH_KINDS[i % MONTH_KINDS.len()]);
+                (month_event(&e, starts[i % 242], i, 16), months[i % 242])
+            })
+            .collect()
+    }
+
+    /// The rows of `table` FINAL by kind, as `(kind, rows, distinct ids)`.
+    async fn by_kind(db: &TempDb, table: &str) -> Vec<(u16, u64, u64)> {
+        db.clickhouse()
+            .query(&format!(
+                "SELECT kind, count(), uniqExact(id) FROM {table} FINAL GROUP BY kind ORDER BY kind"
+            ))
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    /// `(kind, rows, distinct ids)` of the input: one row per event.
+    fn kinds_of(sent: &[(Event, u32)]) -> Vec<(u16, u64, u64)> {
+        let mut n: BTreeMap<u16, u64> = BTreeMap::new();
+        for (e, _) in sent {
+            *n.entry(e.kind.0).or_default() += 1;
+        }
+        n.into_iter().map(|(k, c)| (k, c, c)).collect()
+    }
+
+    /// The hex ids of `table` FINAL, sorted, with each id as often as it has rows.
+    async fn ids_of(db: &TempDb, table: &str) -> Vec<String> {
+        db.clickhouse()
+            .query(&format!("SELECT hex(id) FROM {table} FINAL ORDER BY 1"))
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    fn sorted_ids(sent: &[(Event, u32)]) -> Vec<String> {
+        let mut ids: Vec<String> = sent.iter().map(|(e, _)| id_hex(e)).collect();
+        ids.sort();
+        ids
+    }
+
+    // Property: one relay that sends, in one epoch, events of more than 100 partitions (101, and 1,000 events over
+    // all 242) stops no chain: the epoch is acknowledged at once with W, each event and each sighting is stored once,
+    // the restricted kinds among them like any kind, and the next epoch of another relay is acknowledged too.
+    // ClickHouse refuses an insert into more than 100 partitions by default (code 252); the partition key holds at
+    // most 242. Source of truth: the input list, compared by SQL with the rows FINAL; the partitions of the parts in
+    // `system.parts`; docs/spec/data.md#partitions and docs/spec/collect.md#restricted.
+    #[tokio::test]
+    async fn many_months_in_one_epoch() {
+        // A refused epoch is sent again for ever, so without a bound a regression hangs `cargo test` and never turns
+        // the gate red. One such epoch took 88 to 95 s on the dev host under load; the bound is far above that.
+        const ACK_MAX: Duration = Duration::from_secs(1_800);
+        for (n, partitions) in [(101, 101), (1_000, 242)] {
+            let db = TempDb::new().await;
+            let rs = relays(&db, 2).await;
+            let (hostile, other) = (rs[0], rs[1]);
+            let sent = many_months(&db, n).await;
+            let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+            for (i, (e, _)) in sent.iter().enumerate() {
+                let recv = RECV0 + i64::try_from(i).unwrap();
+                run.send(Item::Copy(known_copy(e, hostile, recv), Seen::New))
+                    .await;
+            }
+            let w1 = RECV0 + 10_000;
+            run.send(Item::Watermark(w1)).await;
+            let ack = tokio::time::timeout(ACK_MAX, run.epoch())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("{n}: epoch of {partitions} partitions not acknowledged in {ACK_MAX:?}: code 252?")
+                });
+            assert_eq!((ack.epoch, ack.w_ms), (1, w1), "{n}");
+            assert_eq!(
+                pg_count(
+                    &db,
+                    "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch"
+                )
+                .await,
+                w1,
+                "{n}"
+            );
+            for table in ["events", "sightings"] {
+                assert_eq!(ids_of(&db, table).await, sorted_ids(&sent), "{n}: {table}");
+                assert_eq!(by_kind(&db, table).await, kinds_of(&sent), "{n}: {table}");
+                assert_eq!(
+                    ch_count(
+                        &db,
+                        &format!(
+                            "SELECT uniqExact(partition_id) FROM system.parts \
+                             WHERE database = currentDatabase() AND table = '{table}' AND active"
+                        )
+                    )
+                    .await,
+                    partitions,
+                    "{n}: {table}"
+                );
+            }
+            assert_eq!(
+                ch_count(
+                    &db,
+                    &format!(
+                        "SELECT count() FROM sightings FINAL WHERE relay != {} OR method != 'req'",
+                        hostile.0
+                    )
+                )
+                .await,
+                0,
+                "{n}"
+            );
+            assert_eq!(
+                ch_count(
+                    &db,
+                    "SELECT count() FROM events FINAL WHERE level != 'full'"
+                )
+                .await,
+                0,
+                "{n}"
+            );
+
+            // The chain goes on: the next epoch, of another relay, is acknowledged with its W.
+            let next = month_event(&sent[0].0, 1_796_000_000, n, 16);
+            run.send(Item::Copy(known_copy(&next, other, w1 + 1), Seen::New))
+                .await;
+            run.send(Item::Watermark(w1 + 2)).await;
+            let ack = tokio::time::timeout(ACK_MAX, run.epoch())
+                .await
+                .unwrap_or_else(|_| panic!("{n}: next epoch not acknowledged in {ACK_MAX:?}"));
+            assert_eq!((ack.epoch, ack.w_ms), (2, w1 + 2), "{n}");
+            assert_eq!(
+                ch_count(
+                    &db,
+                    &format!(
+                        "SELECT count() FROM sightings FINAL WHERE relay = {}",
+                        other.0
+                    )
+                )
+                .await,
+                1,
+                "{n}"
+            );
+            run.stop().await;
+            assert_eq!(broken(&db).await, [], "{n}");
+        }
+    }
+
+    // Property: an epoch of 101 partitions that stops between two of its `events` inserts (one per partition)
+    // acknowledges nothing and leaves no sighting without its body; after the restart, the relay serves the same
+    // events again and the record holds each event and each sighting once, each body with the insert day of its first
+    // row. Source of truth: the input list, compared by SQL with the rows FINAL; the order of the partitions, in
+    // which the writer inserts (docs/spec/flow.md#epoch, step 2); docs/spec/data.md#events ("`ins` of a stored id").
+    #[tokio::test]
+    async fn many_months_stopped_between_partitions() {
+        // 2025-01-01 to 2040-01-01: the inserts of the partitions from 202501 on are refused, the ones before them
+        // (0, 1, and 2020 to 2024, in the order of the partition numbers) are written.
+        const REFUSED: (u64, u64) = (1_735_689_600, 2_208_988_800);
+        let db = TempDb::new().await;
+        let relay = relays(&db, 1).await[0];
+        let sent = many_months(&db, 101).await;
+        let written: Vec<(Event, u32)> =
+            sent.iter().filter(|(_, m)| *m < 202_501).cloned().collect();
+        assert_eq!(written.len(), 2 + 60);
+        let add = format!(
+            "ALTER TABLE events ADD CONSTRAINT refused CHECK NOT (created_at >= {} AND created_at < {})",
+            REFUSED.0, REFUSED.1
+        );
+        db.clickhouse().query(&add).execute().await.unwrap();
+        // The epoch as `chain::run` seals it with every month hot: each copy in the open epoch.
+        let epoch = |recv0: i64, seal_ms: i64, w_ms: i64| {
+            let mut epoch = testkit::epoch(1);
+            for (i, (e, _)) in sent.iter().enumerate() {
+                let recv = recv0 + i64::try_from(i).unwrap();
+                epoch.push(known_copy(e, relay, recv), Seen::New);
+            }
+            testkit::seal(&mut epoch, seal_ms, w_ms);
+            epoch
+        };
+        let mut w = db.writer().await;
+        assert!(w.commit(&epoch(RECV0, SEAL_MS, W_MS)).await.is_err());
+        drop(w);
+        assert_eq!(ids_of(&db, "events").await, sorted_ids(&written));
+        assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
+        assert_eq!(sightings_without_event(&db).await, 0);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+        db.clickhouse()
+            .query("ALTER TABLE events DROP CONSTRAINT refused")
+            .execute()
+            .await
+            .unwrap();
+
+        // The restart, a day later: a new writer numbers its first epoch after the last `batch` row, and no W covers
+        // the rows, so the relay serves each again.
+        let ack = db
+            .writer()
+            .await
+            .commit(&epoch(CLOCK0 - 1_000, CLOCK0, CLOCK0))
+            .await
+            .unwrap();
+        assert_eq!((ack.epoch, ack.w_ms), (1, CLOCK0));
+        for table in ["events", "sightings"] {
+            assert_eq!(ids_of(&db, table).await, sorted_ids(&sent), "{table}");
+            assert_eq!(by_kind(&db, table).await, kinds_of(&sent), "{table}");
+        }
+        let day = SEAL_DAY + 1;
+        let ins: Vec<(u16, u64)> = db
+            .clickhouse()
+            .query("SELECT ins, count() FROM events FINAL GROUP BY ins ORDER BY ins")
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(
+            ins,
+            [
+                (SEAL_DAY, u64::try_from(written.len()).unwrap()),
+                (day, u64::try_from(sent.len() - written.len()).unwrap())
+            ]
+        );
+        assert_eq!(
+            ch_count(
+                &db,
+                &format!("SELECT count() FROM sightings FINAL WHERE ins != {day}")
+            )
+            .await,
+            0
+        );
         assert_eq!(broken(&db).await, []);
     }
 

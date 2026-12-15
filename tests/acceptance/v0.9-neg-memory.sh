@@ -251,25 +251,37 @@ session() {
     echo "${n:-none} ${a:-none} ${b:-none}"'
 }
 at_cap() { [ -n "$1" ] && [ "$1" != none ] && [ "$1" -le "$CAP" ] && [ $((100 * $1)) -ge $((99 * CAP)) ]; }
-fresh_serve() {  # restart serve and wait for its relay; sets CG to the cgroup of the new container, STARTED to its start
+# fresh_serve: restart serve and wait for its relay; sets SID to the Id of the serve container, STARTED to the raw
+# StartedAt of its start and CG to the cgroup of that start. `docker restart` sets RestartCount to 0, so RestartCount 0
+# here says that STARTED is the start that this restart made: no OOM kill and restart by the policy came before the
+# mark (docs/EXIT.md#runs: from each start of serve that the row makes).
+fresh_serve() {
   dc restart serve > /dev/null 2>&1 || acc_fail "cannot restart serve on bigbrotr-staging-2"
   i=0
   until nip11 > /dev/null; do i=$((i + 1)); [ "$i" -le 120 ] || acc_fail "serve did not answer 120 s after its restart"; sleep 1; done
-  SID=$(dc ps -q serve)
-  STARTED=$(docker inspect -f '{{.State.StartedAt}}' "$SID")
-  CG=/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$SID").scope
+  SID=$(docker inspect -f '{{.Id}}' "$(dc ps -q serve)") || acc_fail "cannot inspect serve on bigbrotr-staging-2"
+  m=$(docker inspect -f '{{.State.StartedAt}} {{.State.Status}} {{.RestartCount}}' "$SID")
+  STARTED=${m%% *}
+  [ "${m#* }" = "running 0" ] || acc_fail "serve is not running in the start of its restart ('$m'): it was killed and started again"
+  CG=/sys/fs/cgroup/system.slice/docker-$SID.scope
   [ -r "$CG/memory.peak" ] || acc_fail "no memory.peak in $CG (cgroup v2 with the systemd driver)"
   MAX=$(cat "$CG/memory.max")
   check "$MAX" "<=" "$SHARE" "memory.max of the serve cgroup (the limit of serve at 6GB), B"
 }
 # events: the max and high counts of serve's memory.events since fresh_serve, as "max <n> high <n>".
 events() { awk '$1 == "max" || $1 == "high" { printf "%s%s %s", (n++ ? " " : ""), $1, $2 }' "$CG/memory.events"; }
-# oom: the oom_kill count of serve since fresh_serve. A restart of serve (after an OOM kill of its process) makes a new
-# cgroup with a new memory.events, so serve must be the same container with the same start time.
+# oom: the oom_kill count of serve since fresh_serve (docs/EXIT.md#runs). An OOM kill of the main process stops serve
+# or the restart policy starts it again with a new StartedAt and a new cgroup that reads 0, so: first the counter of
+# the cgroup of that start (a file that cannot be read fails), then the same container Id, the same raw StartedAt and
+# State.Status running. In this order: until Docker sees a kill it can still answer running with the old StartedAt,
+# but then the cgroup reads oom_kill 1 or is gone.
 oom() {
-  [ "$(docker inspect -f '{{.State.StartedAt}}' "$SID" 2> /dev/null)" = "$STARTED" ] \
-    || acc_fail "serve restarted during the measure: its oom_kill count cannot be read"
-  sed -n 's/^oom_kill \([0-9]*\)$/\1/p' "$CG/memory.events"
+  k=$(sed -n 's/^oom_kill \([0-9]*\)$/\1/p' "$CG/memory.events" 2> /dev/null)
+  [ -n "$k" ] || acc_fail "the cgroup of serve cannot be read: serve stopped or restarted during the measure"
+  m=$(docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Status}}' "$(dc ps -a -q serve)" 2> /dev/null) || m=""
+  [ "$m" = "$SID $STARTED running" ] \
+    || acc_fail "serve is not the running start of the measure ('$SID $STARTED running' at the start, '$m' now): it was killed or restarted"
+  echo "$k"
 }
 
 fresh_serve

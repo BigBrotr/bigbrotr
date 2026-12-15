@@ -1290,7 +1290,7 @@ The two overflow partitions take absurd dates: `0` holds everything before 2020-
 
 The month is the unit of compaction, of `prune` by date, of `keep` and of a move to another volume. It is not a unit of correctness: rows for any month can arrive at any time ([#compaction](#compaction)).
 
-A block of random events touches many partitions: up to 135 for one 1 M-row block of the test corpus (measured). Bulk inserts set `max_partitions_per_insert_block = 0`. The limits on cold parts per epoch are in [flow.md#path](flow.md#path).
+A block of random events touches many partitions: up to 135 for one 1 M-row block of the test corpus (measured). Bulk inserts and the writer (every epoch of collect and of census) set `max_partitions_per_insert_block = 0`: one relay can send valid events of every month in one epoch, and with the default limit of 100 ClickHouse refuses the `sightings` insert of that epoch, which the chain then sends again for ever. The limit saves no part (one insert per partition makes the same parts), and `events` and `sightings` have at most 242 partitions (tests: `chain::many_months_in_one_epoch`, `census_epoch::checks_of_101_months`). The limits on cold parts per epoch are in [flow.md#path](flow.md#path).
 
 **The largest partition.** A compaction or a prune rewrite of a partition needs about its size free (up to 1.34 × measured at full density, [#compaction](#compaction)), so the disk guard `disk_free_min = "auto"` is computed from the largest record partition ([flow.md#disk](flow.md#disk)). The governor reads it at each tick and `maintain` at its own; a record table is one of the storage policy `record`, and an unpartitioned one (`sessions`, `relays`: the one partition `all`) has no month to size:
 

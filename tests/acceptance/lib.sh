@@ -316,14 +316,25 @@ check() {
 }
 
 # The rows of a run (docs/EXIT.md#runs). RUN is the run folder, DIR the staging install folder.
-# run_marks RUN DIR SERVICE...: in the start mode, after RUN_START: the RestartCount of each service, to RUN/restarts.
+# run_marks RUN DIR SERVICE...: in the start mode, after RUN_START: "<service> <container Id> <raw State.StartedAt>" of
+# each service, to RUN/restarts. The raw StartedAt keeps its fraction of a second, because two starts can fall in one
+# second. RestartCount is no mark: Docker sets it to 0 on `docker restart`, on a stop and start and on a daemon restart.
+# A service that started at or after RUN_START fails: an OOM kill and a restart by the policy between RUN_START and
+# this mark would leave no trace in the marks.
 run_marks() {
   r=$1; d=$2; shift 2
+  t0=$(cat "$r/RUN_START") || acc_fail "no $r/RUN_START: write it before run_marks"
   : > "$r/restarts"
   for v in "$@"; do
     c=$(cd "$d" && docker compose ps -q "$v" | head -n 1)
     [ -n "$c" ] || acc_fail "$v does not run in $d at the start of the run"
-    echo "$v $c $(docker inspect -f '{{.RestartCount}}' "$c")" >> "$r/restarts"
+    m=$(docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Status}}' "$c") || acc_fail "cannot inspect $v"
+    read -r id st status <<EOF
+$m
+EOF
+    [ "$status" = running ] || acc_fail "$v is $status, not running, at the start of the run"
+    [ "$(date -d "$st" +%s%3N)" -lt "$t0" ] || acc_fail "$v started at $st, not before RUN_START: a kill before it could be missed"
+    echo "$v $id $st" >> "$r/restarts"
   done
 }
 
@@ -338,21 +349,24 @@ run_commit() {
   [ -z "$ch_paths" ] || acc_fail "the record path changed since RUN_COMMIT $rc ($ch_paths): the run starts again"
 }
 
-# no_oom RUN DIR: for each service of RUN/restarts: oom_kill 0 in its cgroup memory.events, no `oom` event in
-# docker events since RUN_START, the same container and the same RestartCount as at the start.
+# no_oom RUN DIR: oom_kill 0 for each service of RUN/restarts, by the marks of docs/EXIT.md#runs. First oom_kill 0 in
+# the cgroup memory.events of the container of RUN_START, read from the host (the image may have no `cat`; systemd
+# cgroup driver, cgroup v2); a file that cannot be read is not 0. Then the state: the service has the same container
+# Id and the same raw StartedAt as at RUN_START, and State.Status is running (State.Running stays true while the
+# restart policy waits). This order matters: until Docker sees a kill of the main process it can still answer running
+# with the old StartedAt, but then the cgroup of the killed start reads oom_kill 1 or is gone. A kill of the main
+# process gives a new StartedAt or a stopped container; a kill of a child adds 1 to the cgroup counter. The `oom`
+# events of `docker events` see no kill that these marks miss, and the daemon keeps only its last 256 events, so the
+# check does not read them.
 no_oom() {
   r=$1; d=$2
-  t0=$(($(cat "$r/RUN_START") / 1000)); t1=$(date +%s)
   test -s "$r/restarts" || acc_fail "no $r/restarts: the start mode did not run run_marks"
-  while read -r v c0 n0; do
-    c=$(cd "$d" && docker compose ps -q "$v" | head -n 1)
-    [ "$c" = "$c0" ] || acc_fail "$v is another container than at RUN_START: oom_kill cannot be judged"
-    [ "$(docker inspect -f '{{.RestartCount}}' "$c")" = "$n0" ] || acc_fail "$v restarted during the run"
-    # From the host: the image may have no `cat` (systemd cgroup driver, cgroup v2).
-    k=$(sed -n 's/^oom_kill \([0-9]*\)$/\1/p' "/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$c").scope/memory.events" 2> /dev/null)
-    [ "${k:-x}" = 0 ] || acc_fail "oom_kill of $v is ${k:-unknown}"
-    e=$(docker events --since "$t0" --until "$t1" --filter "container=$c" --filter event=oom --format '{{.Action}}' | wc -l)
-    [ "$e" = 0 ] || acc_fail "$v had $e oom events during the run"
+  while read -r v c0 s0; do
+    k=$(sed -n 's/^oom_kill \([0-9]*\)$/\1/p' "/sys/fs/cgroup/system.slice/docker-$c0.scope/memory.events" 2> /dev/null)
+    [ "${k:-x}" = 0 ] || acc_fail "oom_kill of $v is ${k:-unknown: its cgroup cannot be read, so the start of RUN_START ended}"
+    c=$(cd "$d" && docker compose ps -a -q "$v" | head -n 1)
+    m=$(docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Status}}' "$c" 2> /dev/null) || m=""
+    [ "$m" = "$c0 $s0 running" ] || acc_fail "$v is not the running container of RUN_START with its start ('$c0 $s0 running' at RUN_START, '$m' now): it restarted or stopped, so an OOM kill is not excluded"
   done < "$r/restarts"
 }
 

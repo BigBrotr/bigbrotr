@@ -1,0 +1,14 @@
+#!/bin/sh
+# Load test L on the development host (docs/spec/code.md#load-test): the harness bigbrotr-replay loadtest on the stack
+# of tests/load/compose.yaml and the test corpus, with the flags of this command; it prints rows_passed <n> last.
+# tools/longrun job loadtest runs it. The test corpus is read only: BB_CORPUS, default the archive of the dev host.
+#   tests/load/run [--rows 0-5] [--steps 1,10,50,100] [--minutes 20] [--memory 24GB] [--quick]
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+corpus=${BB_CORPUS:-/work/archive/bigbrotr-python-2026}
+# 2,000 relay listeners and their sockets: a service manager can start this with a soft limit of 1,024 open files.
+ulimit -n "$(ulimit -Hn)"
+# The cores of measurements of the development host (tools/longrun, CPUS), for the containers too; a smaller host
+# uses every core.
+if [ -z "${BB_LOAD_CPUS+x}" ] && [ "$(nproc --all)" -gt 23 ]; then export BB_LOAD_CPUS=16-23; fi
+exec cargo run --release --locked --quiet -p bigbrotr-replay -- loadtest --compose tests/load/compose.yaml --corpus "$corpus" "$@"

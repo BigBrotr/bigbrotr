@@ -543,18 +543,12 @@ impl Writer {
         self.copied.extend(relays.iter().map(|r| r.id));
 
         let done = epoch.done;
-        // `checks` is partitioned by month, and ClickHouse refuses an insert over more than 100 partitions
-        // (TOO_MANY_PARTS): the chain would retry such an epoch for ever. An epoch has no bound on its months.
-        let checks_ch = self
-            .ch
-            .clone()
-            .with_setting("max_partitions_per_insert_block", "0");
         let (checks, state_log) = tokio::join!(
             step(
                 &m,
                 done.checks,
                 "checks",
-                insert_all(&checks_ch, "checks", epoch.checks.iter())
+                insert_all(&self.ch, "checks", epoch.checks.iter())
             ),
             step(
                 &m,

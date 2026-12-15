@@ -1,0 +1,26 @@
+# The engines of gates/multimonth/run, joined to the root compose.yaml, so the images, the users and the storage
+# policies are the ones of the development engines:
+#   docker compose -p bigbrotr-multimonth -f compose.yaml -f gates/multimonth/compose.yaml up -d clickhouse postgres
+# Its own project, so its data are the volumes bigbrotr-multimonth_*, never the ones that the gates share; the root
+# file names the database bigbrotr of both engines. The cores and the memory are the ones of the tools/longrun job
+# multimonth (CPUS and STACK_KB of tools/longrun: 24 GB for both containers): the containers of a job are children of
+# dockerd, so taskset does not reach them. The test corpus is mounted read only and is the folder of file();
+# CLICKHOUSE_DO_NOT_CHOWN keeps the start of the image from changing its owner.
+services:
+  clickhouse:
+    ports: !override ["127.0.0.1:18423:8123"]
+    cpuset: "16-23"
+    mem_limit: 22g
+    environment: {CLICKHOUSE_DO_NOT_CHOWN: "1"}
+    volumes:
+      - ${MULTIMONTH_CORPUS:-/work/archive/bigbrotr-python-2026}/events:/corpus:ro
+    configs: [{source: multimonth-files, target: /etc/clickhouse-server/config.d/multimonth-files.xml}]
+  postgres:
+    ports: !override ["127.0.0.1:15632:5432"]
+    cpuset: "16-23"
+    mem_limit: 2g
+
+configs:
+  multimonth-files:
+    content: |
+      <clickhouse><user_files_path>/corpus/</user_files_path></clickhouse>
