@@ -9,14 +9,17 @@
 
 mod common;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll, Wake, Waker};
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::verify::{Check, admit};
 use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId};
 use common::{MAX_EVENT_SIZE, Signer};
+use prometheus_client::registry::Registry;
 use proptest::prelude::*;
 
 const KINDS: [PoolKind; 3] = [PoolKind::Live, PoolKind::History, PoolKind::Message];
@@ -583,5 +586,303 @@ fn no_room_left_builds_no_received() {
     drop((second, history, reservation));
     for kind in KINDS {
         assert_eq!(pool.in_use(kind), 0, "{kind:?}");
+    }
+}
+
+/// The value of each `bb_core_permits_*` sample in the text of `registry`, by its name with labels, as a scrape
+/// reads it: signed and wide, so a value below 0 would show. A value that is not an integer fails the test.
+fn scrape(registry: &Registry) -> HashMap<String, i128> {
+    let mut text = String::new();
+    prometheus_client::encoding::text::encode(&mut text, registry).unwrap();
+    text.lines()
+        .filter(|l| l.starts_with("bb_core_permits_"))
+        .map(|l| {
+            let (name, value) = l.rsplit_once(' ').unwrap();
+            (name.to_owned(), value.parse().unwrap())
+        })
+        .collect()
+}
+
+fn word(kind: PoolKind) -> &'static str {
+    match kind {
+        PoolKind::Live => "live",
+        PoolKind::History => "history",
+        PoolKind::Message => "message",
+    }
+}
+
+fn bytes_of(scraped: &HashMap<String, i128>, kind: PoolKind) -> Option<i128> {
+    scraped
+        .get(&format!("bb_core_permits_bytes{{pool=\"{}\"}}", word(kind)))
+        .copied()
+}
+
+fn capacity_of(scraped: &HashMap<String, i128>, kind: PoolKind) -> Option<i128> {
+    scraped
+        .get(&format!(
+            "bb_core_permits_capacity_bytes{{pool=\"{}\"}}",
+            word(kind)
+        ))
+        .copied()
+}
+
+/// The ops of `op()`, and takes and top-ups far over every pool, up to `u64::MAX`.
+fn gauge_op() -> impl Strategy<Value = Op> {
+    let huge = prop_oneof![Just(u64::MAX), 1_001..u64::MAX];
+    prop_oneof![
+        4 => op(),
+        1 => (0..3usize, huge.clone()).prop_map(|(k, b)| Op::Take(k, b)),
+        1 => (any::<usize>(), huge).prop_map(|(i, b)| Op::Grow(i, b)),
+    ]
+}
+
+/// Whether `bytes` more fit in `kind` by the model; a sum past `u64::MAX` never fits.
+fn fits(model: &Model, kind: PoolKind, bytes: u64) -> bool {
+    model
+        .used(kind)
+        .checked_add(bytes)
+        .is_some_and(|u| u <= model.limit(kind))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+    // Property: after each take (by `try_take` or by `poll_take`, which never registers a byte for a waiting take),
+    // shrink, top-up, split, drop and credit change, the text of the registry has `bb_core_permits_bytes{pool}`
+    // equal to the bytes of the permits the test holds of that pool, and the capacity equal to the size given to the
+    // constructor (history: its cap); a take or a top-up larger than a pool, up to `u64::MAX`, changes no gauge; after
+    // the last drop each pool reads 0.
+    // Source of truth: the ledger of the test (the bytes of each permit it holds) and the constructor sizes, never
+    // the numbers of `Pool`; the OpenMetrics text that a scrape gets.
+    #[test]
+    fn gauges_follow_the_pools(ops in proptest::collection::vec(gauge_op(), 0..200)) {
+        let mut registry = Registry::default();
+        let metrics = bigbrotr_core::metrics::register(&mut registry);
+        let pool = Pool::with_metrics(LIVE, HISTORY_CAP, MESSAGE, &metrics);
+        let credit = pool.credit();
+        let mut permits: Vec<Permit> = Vec::new();
+        let mut model = Model { held: Vec::new(), credit: 0 };
+        for op in ops {
+            match op {
+                Op::Take(k, bytes) => {
+                    let kind = KINDS[k];
+                    let expected = fits(&model, kind, bytes);
+                    let permit = if bytes % 2 == 0 {
+                        pool.try_take(kind, bytes)
+                    } else {
+                        match pool.poll_take(kind, bytes, &mut Context::from_waker(Waker::noop())) {
+                            Poll::Ready(permit) => permit,
+                            Poll::Pending => None,
+                        }
+                    };
+                    prop_assert_eq!(permit.is_some(), expected, "take {:?} {}", kind, bytes);
+                    if let Some(permit) = permit {
+                        permits.push(permit);
+                        model.held.push((kind, bytes));
+                    }
+                }
+                Op::Shrink(i, bytes) if !permits.is_empty() => {
+                    let i = i % permits.len();
+                    permits[i].shrink_to(bytes);
+                    model.held[i].1 = model.held[i].1.min(bytes);
+                }
+                Op::Grow(i, bytes) if !permits.is_empty() => {
+                    let i = i % permits.len();
+                    let kind = model.held[i].0;
+                    let expected = fits(&model, kind, bytes);
+                    prop_assert_eq!(permits[i].try_grow(bytes), expected, "grow {:?} {}", kind, bytes);
+                    if expected {
+                        model.held[i].1 += bytes;
+                    }
+                }
+                Op::Split(i, bytes) if !permits.is_empty() => {
+                    let i = i % permits.len();
+                    let (kind, held) = model.held[i];
+                    if let Some(part) = permits[i].split(bytes) {
+                        permits.push(part);
+                        model.held[i].1 = held - bytes;
+                        model.held.push((kind, bytes));
+                    }
+                }
+                Op::Drop(i) if !permits.is_empty() => {
+                    let i = i % permits.len();
+                    drop(permits.swap_remove(i));
+                    model.held.swap_remove(i);
+                }
+                Op::Credit(bytes) => {
+                    model.credit = bytes.min(HISTORY_CAP);
+                    credit.set(bytes);
+                }
+                Op::Shrink(..) | Op::Grow(..) | Op::Split(..) | Op::Drop(_) => {}
+            }
+            let scraped = scrape(&registry);
+            prop_assert_eq!(scraped.len(), 6);
+            for (kind, size) in KINDS.into_iter().zip([LIVE, HISTORY_CAP, MESSAGE]) {
+                prop_assert_eq!(bytes_of(&scraped, kind), Some(i128::from(model.used(kind))), "{:?}", kind);
+                prop_assert_eq!(capacity_of(&scraped, kind), Some(i128::from(size)), "{:?}", kind);
+            }
+        }
+        drop(permits);
+        let scraped = scrape(&registry);
+        for kind in KINDS {
+            prop_assert_eq!(bytes_of(&scraped, kind), Some(0), "{:?}", kind);
+        }
+    }
+}
+
+/// A small generator of the steps of one thread, seeded by the thread: the same steps in every run.
+struct Steps(u64);
+
+impl Steps {
+    fn below(&mut self, n: u64) -> u64 {
+        // xorshift64
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    /// An index below `len`; 0 when `len` is 0.
+    fn index(&mut self, len: usize) -> usize {
+        let len = u64::try_from(len.max(1)).unwrap();
+        usize::try_from(self.below(len)).unwrap()
+    }
+}
+
+/// A future that takes `bytes` and then waits for the whole pool, which it cannot get while it holds a byte: polled
+/// once and dropped, it is a task cancelled while it holds a permit (or, with no room, while it waits).
+async fn hold_then_wait(pool: &Pool, bytes: u64, size: u64) -> (Option<Permit>, Option<Permit>) {
+    let held = std::future::poll_fn(|cx| pool.poll_take(PoolKind::Live, bytes, cx)).await;
+    let all = std::future::poll_fn(|cx| pool.poll_take(PoolKind::Live, size, cx)).await;
+    (held, all)
+}
+
+// Property: 8 threads take, top up, shrink, split and drop permits of one pool at once, and cancel tasks that wait for
+// a permit or hold one (a future polled once and dropped); a scraper thread reads the registry the whole time. No
+// scrape reads a value above the size or below 0; at each quiescent point (every thread at a barrier) the gauge
+// equals the bytes the threads hold by their own ledgers, and `Pool::in_use`; at the end each gauge of the three pools
+// equals `Pool::in_use`, which is 0. A cancel path that gave bytes back without the gauge fails the quiescent check.
+// Source of truth: the ledger of each thread (the bytes of the permits in its hands), the pool size set here; the
+// OpenMetrics text that a scrape gets.
+#[test]
+fn gauges_under_concurrent_drops() {
+    const SIZE: u64 = 10_000;
+    const THREADS: usize = 8;
+    const ROUNDS: usize = 50;
+    const STEPS: usize = 200;
+    let mut registry = Registry::default();
+    let metrics = bigbrotr_core::metrics::register(&mut registry);
+    let pool = Pool::with_metrics(SIZE, SIZE, SIZE, &metrics);
+    let held: Vec<AtomicU64> = (0..THREADS).map(|_| AtomicU64::new(0)).collect();
+    let quiet = Barrier::new(THREADS + 1);
+    let stop = AtomicBool::new(false);
+    let scrapes = AtomicUsize::new(0);
+    // A failure is counted, never a panic inside the run: a panic would leave the other threads at the barrier.
+    let (out_of_range, ready_tasks) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let mut mismatches = Vec::new();
+    std::thread::scope(|s| {
+        let scraper = s.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                let scraped = scrape(&registry);
+                let bytes = bytes_of(&scraped, PoolKind::Live);
+                if !bytes.is_some_and(|b| (0..=i128::from(SIZE)).contains(&b)) {
+                    out_of_range.fetch_add(1, Ordering::SeqCst);
+                }
+                scrapes.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        // The run starts after the first scrape, so scrapes fall inside it.
+        while scrapes.load(Ordering::SeqCst) == 0 && !scraper.is_finished() {
+            std::thread::yield_now();
+        }
+        let mut workers = Vec::new();
+        for (t, held) in held.iter().enumerate() {
+            let (pool, quiet, ready_tasks) = (&pool, &quiet, &ready_tasks);
+            workers.push(s.spawn(move || {
+                let mut steps = Steps(0x9E37_79B9_7F4A_7C15 ^ (u64::try_from(t).unwrap() + 1));
+                let mut permits: Vec<Permit> = Vec::new();
+                for _ in 0..ROUNDS {
+                    for _ in 0..STEPS {
+                        let i = steps.index(permits.len());
+                        match steps.below(8) {
+                            0 | 1 => {
+                                permits.extend(pool.try_take(PoolKind::Live, 1 + steps.below(400)))
+                            }
+                            2 if !permits.is_empty() => {
+                                let bytes = steps.below(permits[i].bytes() + 1);
+                                let part = permits[i].split(bytes);
+                                permits.extend(part);
+                            }
+                            3 if !permits.is_empty() => {
+                                let _ = permits[i].try_grow(steps.below(200));
+                            }
+                            4 if !permits.is_empty() => {
+                                let bytes = steps.below(permits[i].bytes() + 1);
+                                permits[i].shrink_to(bytes);
+                            }
+                            5 | 6 if !permits.is_empty() => drop(permits.swap_remove(i)),
+                            _ => {
+                                let mut task =
+                                    pin!(hold_then_wait(pool, 1 + steps.below(400), SIZE));
+                                let polled =
+                                    task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                                if polled.is_ready() {
+                                    ready_tasks.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                    }
+                    held.store(permits.iter().map(Permit::bytes).sum(), Ordering::SeqCst);
+                    quiet.wait();
+                    quiet.wait();
+                }
+                drop(permits);
+            }));
+        }
+        for _ in 0..ROUNDS {
+            quiet.wait();
+            let ledger: u64 = held.iter().map(|h| h.load(Ordering::SeqCst)).sum();
+            let gauge = bytes_of(&scrape(&registry), PoolKind::Live);
+            let in_use = pool.in_use(PoolKind::Live);
+            if gauge != Some(i128::from(ledger)) || in_use != ledger {
+                mismatches.push((ledger, gauge, in_use));
+            }
+            quiet.wait();
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+        scraper.join().unwrap();
+    });
+    assert_eq!(
+        mismatches,
+        [],
+        "(ledger, gauge, in_use) at quiescent points"
+    );
+    assert!(scrapes.load(Ordering::SeqCst) > 0);
+    assert_eq!(
+        out_of_range.load(Ordering::SeqCst),
+        0,
+        "scrapes out of 0..=size"
+    );
+    assert_eq!(
+        ready_tasks.load(Ordering::SeqCst),
+        0,
+        "a task got the whole pool while it held a byte"
+    );
+    let scraped = scrape(&registry);
+    for kind in KINDS {
+        assert_eq!(pool.in_use(kind), 0, "{kind:?}");
+        assert_eq!(
+            bytes_of(&scraped, kind),
+            Some(i128::from(pool.in_use(kind))),
+            "{kind:?}"
+        );
+        assert_eq!(
+            capacity_of(&scraped, kind),
+            Some(i128::from(SIZE)),
+            "{kind:?}"
+        );
     }
 }

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_replay::loadtest::ch::Ch;
 use bigbrotr_replay::loadtest::pass::{Item, ROWS};
+use bigbrotr_replay::loadtest::stack::Container;
 use bigbrotr_replay::loadtest::{row0, stack};
 
 const EXIT: &str = include_str!("../../../docs/EXIT.md");
@@ -336,17 +337,21 @@ fn docker(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-// Property: a service whose main process the OOM killer ends during a step, with no restart policy (as in
-// tests/load/compose.yaml), keeps its Id and start time and loses its cgroup; it still counts as a memory error,
-// and the same container running and unchanged does not. Source of truth: a real container of the PostgreSQL 18
-// image of compose.yaml with a memory limit of 32 MiB, whose process then reads /dev/zero as one line.
-#[test]
-fn an_oom_killed_service_is_a_memory_error() {
+/// `oom_kill` of /proc/vmstat: the processes the kernel's OOM killer ended since boot, in every cgroup of the host.
+fn host_oom_kills() -> u64 {
+    let vmstat = std::fs::read_to_string("/proc/vmstat").unwrap();
+    vmstat
+        .lines()
+        .find_map(|l| l.strip_prefix("oom_kill ")?.parse().ok())
+        .unwrap()
+}
+
+/// A container of the PostgreSQL 18 image of compose.yaml with no restart policy (as in tests/load/compose.yaml) and
+/// a memory limit of 32 MiB with no swap, that runs `script` in `sh`.
+fn limited_container(script: &str) -> TempContainer {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let name = format!("t_{}_{}", now.as_secs(), now.subsec_nanos());
-    // The process waits for the file /dev/shm/go, then holds a line of /dev/zero that never ends.
-    let script = "while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exec tail /dev/zero";
-    let id = docker(&[
+    TempContainer(docker(&[
         "run",
         "-d",
         "--name",
@@ -362,9 +367,23 @@ fn an_oom_killed_service_is_a_memory_error() {
         "postgres:18",
         "-c",
         script,
-    ]);
-    let _container = TempContainer(id.clone());
-    let start = stack::inspect("collect", &id).unwrap();
+    ]))
+}
+
+// Property: a service whose main process the OOM killer ends during a step keeps its Id and start time and loses
+// its cgroup; it still counts as a memory error, also when Docker does not report OOMKilled, and also when it is
+// started again after the kill; the same container running and unchanged does not count. Docker sets OOMKilled from
+// an OOM event of containerd that is not ordered with the exit: `docker wait` can return before it, and containerd
+// 2.2 and older can drop it when the cgroup is empty before its watcher reads memory.events (#1440). Source of truth:
+// the kernel, by the exit status 137 (SIGKILL, which nothing else sends to this container) and a rise of oom_kill of
+// /proc/vmstat across the step; a real container whose process reads /dev/zero as one line under 32 MiB.
+#[test]
+fn an_oom_killed_service_is_a_memory_error() {
+    // The process waits for the file /dev/shm/go, then holds a line of /dev/zero that never ends.
+    let container =
+        limited_container("while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exec tail /dev/zero");
+    let id = container.0.as_str();
+    let start = stack::inspect("collect", id).unwrap();
     assert_eq!(
         (start.status.as_str(), start.oom_killed),
         ("running", false)
@@ -374,14 +393,61 @@ fn an_oom_killed_service_is_a_memory_error() {
     );
 
     // The step: the process takes memory until the kernel kills it; `docker wait` returns when it has ended.
-    docker(&["exec", &id, "touch", "/dev/shm/go"]);
-    docker(&["wait", &id]);
-    let end = stack::inspect("collect", &id).unwrap();
+    let kills = host_oom_kills();
+    docker(&["exec", id, "touch", "/dev/shm/go"]);
+    let code = docker(&["wait", id]);
+    let end = stack::inspect("collect", id).unwrap();
     assert_eq!(
-        (end.id.as_str(), end.started_at.as_str()),
-        (start.id.as_str(), start.started_at.as_str()),
+        (code.as_str(), host_oom_kills() > kills),
+        ("137", true),
+        "the kernel's OOM killer ended the process: {end:?}"
+    );
+    assert_eq!(
+        (
+            end.id.as_str(),
+            end.started_at.as_str(),
+            end.status.as_str()
+        ),
+        (start.id.as_str(), start.started_at.as_str(), "exited"),
         "the same container, not started again"
     );
-    assert_eq!((end.status.as_str(), end.oom_killed), ("exited", true));
+    let not_reported = Container {
+        oom_killed: false,
+        ..end.clone()
+    };
+    assert_eq!(
+        stack::memory_errors(std::slice::from_ref(&start), &[not_reported]),
+        vec!["collect"]
+    );
+    assert_eq!(
+        stack::memory_errors(std::slice::from_ref(&start), &[end]),
+        vec!["collect"]
+    );
+
+    // Started again after the kill (#1368): the same Id and a new start. Its OOMKilled is not read: Docker clears it
+    // on the start, and a late OOM event of the kill can set it again.
+    docker(&["start", id]);
+    let again = stack::inspect("collect", id).unwrap();
+    assert_eq!(again.id, start.id);
+    assert_ne!(again.started_at, start.started_at);
+    assert_eq!(stack::memory_errors(&[start], &[again]), vec!["collect"]);
+}
+
+// Property: a process that ends on its own with status 137 is no OOM kill: Docker does not report OOMKilled for it.
+// It is still a stopped service, so it counts as a memory error: the state of a stopped container cannot tell a
+// self exit from an OOM kill whose event Docker missed (above), and the row fails rather than pass on a lost kill.
+// Source of truth: a real container whose process exits with 137 and never nears its 32 MiB.
+#[test]
+fn a_self_exit_with_137_is_no_oom_kill_and_still_a_stop() {
+    let container = limited_container("while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exit 137");
+    let id = container.0.as_str();
+    let start = stack::inspect("collect", id).unwrap();
+    docker(&["exec", id, "touch", "/dev/shm/go"]);
+    assert_eq!(docker(&["wait", id]), "137");
+    let end = stack::inspect("collect", id).unwrap();
+    assert_eq!(
+        (end.status.as_str(), end.oom_killed, end.started_at.as_str()),
+        ("exited", false, start.started_at.as_str())
+    );
     assert_eq!(stack::memory_errors(&[start], &[end]), vec!["collect"]);
 }

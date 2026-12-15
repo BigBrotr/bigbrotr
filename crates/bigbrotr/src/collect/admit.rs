@@ -651,7 +651,7 @@ mod tests {
         actor: mpsc::Sender<Report>,
         stopping: oneshot::Sender<()>,
         stage: JoinHandle<()>,
-        chain: JoinHandle<()>,
+        chain: JoinHandle<Result<(), bigbrotr_store::Error>>,
         acks: watch::Receiver<Option<Ack>>,
         metrics: AdmitMetrics,
     }
@@ -727,7 +727,13 @@ mod tests {
         }
 
         /// The clean stop: the actors end, the stage drains, the chain commits the last epoch.
-        fn stop(self) -> (JoinHandle<()>, JoinHandle<()>, AdmitMetrics) {
+        fn stop(
+            self,
+        ) -> (
+            JoinHandle<()>,
+            JoinHandle<Result<(), bigbrotr_store::Error>>,
+            AdmitMetrics,
+        ) {
             self.stopping.send(()).unwrap();
             (self.stage, self.chain, self.metrics)
         }
@@ -902,7 +908,7 @@ mod tests {
         let (stage, chain, metrics) = run.stop();
         gate.add_permits(16);
         stage.await.unwrap();
-        chain.await.unwrap();
+        chain.await.unwrap().unwrap();
 
         // One body per id, also for h1 that two sessions had at once; one sighting per (id, relay, method).
         assert_eq!(count(&db, "SELECT count() FROM events").await, 4);
@@ -958,7 +964,7 @@ mod tests {
         run.send(end(1, now - 20_000, now)).await;
         let (stage, chain, metrics) = run.stop();
         stage.await.unwrap();
-        chain.await.unwrap();
+        chain.await.unwrap().unwrap();
         assert_eq!(verdicts(&metrics, "new"), 1);
     }
 
@@ -996,7 +1002,7 @@ mod tests {
             .await;
         let (stage, chain, metrics) = run.stop();
         stage.await.unwrap();
-        chain.await.unwrap();
+        chain.await.unwrap().unwrap();
 
         let kept = 2;
         assert_eq!(count(&db, "SELECT count() FROM events").await, kept);
@@ -1099,7 +1105,7 @@ mod tests {
             run.send(end(session, now, now + 1)).await;
             let (stage, chain, metrics) = run.stop();
             stage.await.unwrap();
-            chain.await.unwrap();
+            chain.await.unwrap().unwrap();
             let result = if relay == a { "new" } else { "known" };
             assert_eq!(verdicts(&metrics, result), 1, "{result}");
         }

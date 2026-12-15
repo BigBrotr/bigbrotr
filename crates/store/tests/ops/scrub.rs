@@ -85,7 +85,7 @@ async fn through_chain_at(db: &TempDb, events: &[Event], policy: Option<&KindPol
         tx.send(Item::Copy(admitted, Seen::New)).await.unwrap();
     }
     drop(tx);
-    chain.await.unwrap();
+    chain.await.unwrap().unwrap();
 }
 
 #[derive(clickhouse::Row, serde::Deserialize)]
