@@ -165,21 +165,38 @@ impl TempDb {
         }
     }
 
+    /// The writer as the user `census`, the user of the census role, with its own PostgreSQL connection.
+    pub async fn census_writer(&self) -> Writer {
+        match Writer::open(self.clickhouse_as("census"), self.store.pg_config.clone()).await {
+            Ok(w) => w,
+            Err(e) => panic!("census writer of {}: {e}", self.name),
+        }
+    }
+
     /// Revokes INSERT on the ClickHouse `table` of this database from the user `collect`: the engine refuses the
     /// writer's insert for real (docs/spec/code.md#integration).
     pub async fn revoke_insert(&self, table: &str) {
+        self.revoke_insert_from("collect", table).await;
+    }
+
+    pub async fn grant_insert(&self, table: &str) {
+        self.grant_insert_to("collect", table).await;
+    }
+
+    /// Revokes INSERT on the ClickHouse `table` of this database from `user`, a user that a migration created.
+    pub async fn revoke_insert_from(&self, user: &str, table: &str) {
         let name = &self.name;
         self.clickhouse()
-            .query(&format!("REVOKE INSERT ON {name}.{table} FROM collect"))
+            .query(&format!("REVOKE INSERT ON {name}.{table} FROM {user}"))
             .execute()
             .await
             .expect("REVOKE INSERT");
     }
 
-    pub async fn grant_insert(&self, table: &str) {
+    pub async fn grant_insert_to(&self, user: &str, table: &str) {
         let name = &self.name;
         self.clickhouse()
-            .query(&format!("GRANT INSERT ON {name}.{table} TO collect"))
+            .query(&format!("GRANT INSERT ON {name}.{table} TO {user}"))
             .execute()
             .await
             .expect("GRANT INSERT");
