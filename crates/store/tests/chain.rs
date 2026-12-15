@@ -3009,6 +3009,9 @@ mod chain {
     // `system.parts`; docs/spec/data.md#partitions and docs/spec/collect.md#restricted.
     #[tokio::test]
     async fn many_months_in_one_epoch() {
+        // A refused epoch is sent again for ever, so without a bound a regression hangs `cargo test` and never turns
+        // the gate red. One such epoch took 88 to 95 s on the dev host under load; the bound is far above that.
+        const ACK_MAX: Duration = Duration::from_secs(1_800);
         for (n, partitions) in [(101, 101), (1_000, 242)] {
             let db = TempDb::new().await;
             let rs = relays(&db, 2).await;
@@ -3022,7 +3025,11 @@ mod chain {
             }
             let w1 = RECV0 + 10_000;
             run.send(Item::Watermark(w1)).await;
-            let ack = run.epoch().await;
+            let ack = tokio::time::timeout(ACK_MAX, run.epoch())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("{n}: epoch of {partitions} partitions not acknowledged in {ACK_MAX:?}: code 252?")
+                });
             assert_eq!((ack.epoch, ack.w_ms), (1, w1), "{n}");
             assert_eq!(
                 pg_count(
@@ -3076,7 +3083,9 @@ mod chain {
             run.send(Item::Copy(known_copy(&next, other, w1 + 1), Seen::New))
                 .await;
             run.send(Item::Watermark(w1 + 2)).await;
-            let ack = run.epoch().await;
+            let ack = tokio::time::timeout(ACK_MAX, run.epoch())
+                .await
+                .unwrap_or_else(|_| panic!("{n}: next epoch not acknowledged in {ACK_MAX:?}"));
             assert_eq!((ack.epoch, ack.w_ms), (2, w1 + 2), "{n}");
             assert_eq!(
                 ch_count(
