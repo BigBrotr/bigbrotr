@@ -5,8 +5,6 @@ Milestone: v0.2
 Lane: collect
 Depends on: store-epoch-journal
 
-Replaces: #1405
-
 **Goal.** One crash of collect between the `events` and `sightings` steps of an epoch does not leave `doctor` at exit 3: the next start writes the sightings of every stored body of that epoch, with no step for a person.
 
 **Context.** Finding 2 of the `Dogfood:` comment on #528 and #1405: after one kill, `doctor --json` showed `events_without_sighting: 2304` across restarts, exit 3. PR #1446 showed that the start can neither delete those bodies nor sight them from the range again. The answer: the `DECISIONS.md` row "The epoch journal"; docs/spec/collect.md#start-stop-crash, step 3.0; the v0.2 crash drill (docs/spec/code.md#crash-drill: `doctor` 0 in every invariant after each cycle). `repair` is in `crates/bigbrotr/src/collect/mod.rs`; `Writer::complete_journal` comes from #store-epoch-journal.
