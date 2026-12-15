@@ -4,6 +4,8 @@
 //!
 //! - `plan`: which history windows open and close, which relay gets credit next, how a window is cut to the memory
 //!   left (rules 2 and 3, the order of history).
+//! - `ladder`: the history wait of each relay whose history sessions fail or end `violation`: while it runs the
+//!   relay is not in the plan's relays (docs/spec/collect.md#history-wait).
 //! - `samples`: the ids of each spot check, never of a kind of the restricted set, and the class after a run of
 //!   failed sessions (docs/spec/collect.md#spot-checks, #restricted).
 //! - `fetch`: which relay each wanted body is asked of, when an id has failed, and when a session that waits on its
@@ -11,6 +13,7 @@
 //! - `registry`: the actors that a read of the registry stops (docs/spec/collect.md#relays).
 
 pub(crate) mod fetch;
+pub(crate) mod ladder;
 pub(crate) mod plan;
 pub(crate) mod registry;
 pub(crate) mod samples;

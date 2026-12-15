@@ -113,15 +113,21 @@ pub struct Walk {
 }
 
 enum Mode {
-    Walk {
-        until: u64,
-    },
+    Walk { until: u64 },
     Split(Split),
-    Check {
-        stretch: Window,
-        resume: Option<u64>,
-    },
+    Check { stretch: Window, after: After },
     End(Status),
+}
+
+/// What the walk does once the spot check of its stretch passes.
+#[derive(Clone, Copy)]
+enum After {
+    /// The next request, at this `until`.
+    Walk(u64),
+    /// The end of the window: `ok`, or `saturated` with gaps.
+    End,
+    /// `budget`: the credit stopped the next page (`on_budget`).
+    Budget,
 }
 
 /// The requests of one saturated second: one per kind present, then, with a kinds list, its other kinds together.
@@ -261,12 +267,16 @@ impl Walk {
     }
 
     pub fn on_check(&mut self, result: CheckResult) {
-        if let Mode::Check { stretch, resume } = self.mode {
+        if let Mode::Check { stretch, after } = self.mode {
             self.mode = match result {
                 CheckResult::Served => Mode::End(Status::Inconsistent),
                 CheckResult::Passed => {
                     self.checked = stretch.from;
-                    resume.map_or_else(|| Mode::End(self.finished()), |until| Mode::Walk { until })
+                    match after {
+                        After::Walk(until) => Mode::Walk { until },
+                        After::End => Mode::End(self.finished()),
+                        After::Budget => Mode::End(Status::Budget),
+                    }
                 }
             };
         }
@@ -287,8 +297,33 @@ impl Walk {
         });
     }
 
-    /// The governor removed the credit, or the monthly cap: the next page cannot go out.
+    /// The governor removed the credit, or the monthly cap: the next page cannot go out. A stretch walked since the
+    /// last spot check gets its check first, which goes out at credit 0 from the reservation of the last page
+    /// (docs/spec/collect.md#spot-checks); the walk then ends `budget` with it.
     pub fn on_budget(&mut self) {
+        // Every second above the one that the next request asks is read: rule 2 asks the `until` second again, and
+        // a split asks its second kind by kind.
+        let walked = match &self.mode {
+            Mode::Walk { until } => until.saturating_add(1),
+            Mode::Split(split) => split.second.saturating_add(1),
+            Mode::Check { .. } | Mode::End(_) => self.checked,
+        };
+        if walked >= self.checked {
+            return self.stop(Status::Budget);
+        }
+        self.mode = Mode::Check {
+            stretch: Window {
+                from: walked,
+                to: self.checked,
+            },
+            after: After::Budget,
+        };
+    }
+
+    /// At credit 0 the reservation does not cover the rest of an answer, of a page or of a check: the walk ends
+    /// `budget` at its last passed check, with no check of what it walked since. A check would hold no reservation
+    /// (docs/spec/collect.md#req-walk, rule 7).
+    pub fn on_spent(&mut self) {
         self.stop(Status::Budget);
     }
 
@@ -424,7 +459,10 @@ impl Walk {
             _ if stretch.from >= stretch.to => Mode::End(self.finished()),
             resume => {
                 self.pages_since_check = 0;
-                Mode::Check { stretch, resume }
+                Mode::Check {
+                    stretch,
+                    after: resume.map_or(After::End, After::Walk),
+                }
             }
         };
     }

@@ -253,7 +253,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "check the user and password in BIGBROTR_POSTGRES_URL",
         ),
-        Error::ClickHouse { .. } => (
+        Error::ClickHouse { .. } | Error::ChainHeld { .. } => (
             "store-unavailable",
             "ClickHouse does not answer".into(),
             503,

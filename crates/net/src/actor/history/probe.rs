@@ -14,7 +14,7 @@ use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
-use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER, prefix};
+use super::{Answer, AtZero, EVENT_BYTES_START, History, IDS_PER_FILTER, prefix};
 use crate::actor::Running;
 use crate::dial::Resolve;
 use crate::msg::{ClientMsg, Filter};
@@ -148,11 +148,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let sub = self.sub();
         let mut s = self.measure(Method::Req);
         let answer = self
-            .ask(msg(sub.clone()), &sub, &mut s, &mut reserve, |copy| {
-                seen(copy);
-                // Nothing goes to collect, and nothing is counted as out of the filter.
-                Fate::Seen
-            })
+            .ask(
+                msg(sub.clone()),
+                &sub,
+                &mut s,
+                &mut reserve,
+                AtZero::Wait,
+                |copy| {
+                    seen(copy);
+                    // Nothing goes to collect, and nothing is counted as out of the filter.
+                    Fate::Seen
+                },
+            )
             .await;
         let ms = self.took(&s);
         drop(reserve);
@@ -164,7 +171,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             self.unsubscribe(&sub).await;
         }
         let end = match answer {
-            Answer::Refused { .. } | Answer::Paused => return Err(NoResult),
+            // `Budget` does not come: a step waits for credit (`AtZero::Wait`).
+            Answer::Refused { .. } | Answer::Paused | Answer::Budget => return Err(NoResult),
             // A pause that began while the step waited: another socket of the host was refused, so this answer, or
             // its silence, is no measurement of the relay (as `Status::Refused` of step 2).
             _ if self.paused() => return Err(NoResult),
