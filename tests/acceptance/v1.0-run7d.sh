@@ -5,8 +5,8 @@
 # engines through it (ch, pg: its secrets/ch_admin) and runs the product through its wrapper (bb). Two modes:
 #   sh tests/acceptance/v1.0-run7d.sh start   when the run starts, under tmux or systemd-run. It writes RUN_COMMIT (the
 #                                             label org.opencontainers.image.revision of the image of collect),
-#                                             RUN_START (Unix ms), the RestartCount of collect and clickhouse
-#                                             (run_marks) and nip77-start.txt (the relays active with NIP-77 at the
+#                                             RUN_START (Unix ms), the container Id and raw StartedAt of collect
+#                                             and clickhouse (run_marks) and nip77-start.txt (the relays active with NIP-77 at the
 #                                             start, for v1.0-audit.sh) into $RUN_LOG. Then for 7 days: the governor
 #                                             row every 2 s from one psql session (credit.tsv: the sample time, the
 #                                             tick time, credit and cap); each minute from RUN_START the collect cgroup
@@ -39,9 +39,9 @@
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample, one each minute from
 #   RUN_START to the end of the run;
 # - oom_kill 0 for collect and clickhouse (no_oom); no InsertRejected (no_insert_rejected);
-#   Note: `docker events --since RUN_START` replays only the recent events that the daemon keeps in memory (moby keeps
-#   256), so over a long run the docker `oom` events clause of no_oom covers only about the last hour; the cgroup
-#   oom_kill count, the same container and the same RestartCount still catch every OOM kill;
+#   RestartCount is no mark: Docker sets it to 0 on `docker restart`, on a stop and start and on a daemon restart, and
+#   the cgroup of a start after an OOM kill of the main process reads 0 again; the run does not read `docker events`
+#   either (the daemon keeps only its last 256 events). The marks of docs/EXIT.md#runs see every OOM kill;
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3, and mean of day 7 <= 1.1 x mean of day 2;
 # - the live oracle on 5 relays (done.relays holds 5) for the last 24 h as v0.1 row 2: its log started at or after
 #   RUN_START + 6 days, ran >= 86340 s, 0 missing, 0 found only by another method, covered >= 90%;

@@ -3,7 +3,7 @@
 # of its own:
 # 1. the release v0.7.0 (its compose.yaml and SHA256SUMS, docs/spec/code.md#artefacts) is installed with
 #    `init --yes --relays seeds:20 --since none` and started; its `migrate` exits 0; collect runs for 600 s (the start
-#    value of the row: the same collect container, with the same RestartCount, at the start and at the end) and the
+#    value of the row: the same collect container, with the same raw StartedAt, at the start and at the end) and the
 #    record then holds events (the script's own SQL), so the database is not empty;
 # 2. every service but the two engines stops, whatever its state, and only the engines run;
 # 3. the compose.yaml of the CI artefact `candidate` of the commit under test goes in place, with the `bigbrotr.toml`
@@ -45,10 +45,12 @@ d=$DIR
   || acc_fail "the stack of $PREV_TAG does not start"
 code=$(cd "$d" && timeout 1800 docker wait "$(docker compose ps -a -q migrate)") || code=unknown
 [ "$code" = 0 ] || acc_fail "migrate of $PREV_TAG exited $code on its empty database"
-# collect_state DIR: the container id and RestartCount of its running collect, or nothing when collect does not run.
+# collect_state DIR: the container id and raw StartedAt of its running collect, or nothing when collect does not run.
+# A restart gives a new StartedAt (with its fraction of a second); RestartCount is no mark (Docker sets it to 0 on
+# `docker restart` and on a stop and start).
 collect_state() {
   c=$(cd "$1" && docker compose ps -q --status running collect)
-  [ -z "$c" ] || docker inspect -f '{{.Id}} {{.RestartCount}}' "$c"
+  [ -z "$c" ] || docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$c"
 }
 sleep 10
 c0=$(collect_state "$d")

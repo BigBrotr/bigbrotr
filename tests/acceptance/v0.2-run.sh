@@ -2,9 +2,11 @@
 # v0.2 exit, row 4 of docs/EXIT.md#v0.2: 65 minutes of `collect` (one hour of span plus the start-up) on 200 relays of
 # at least 5 software families, 5 of them NIP-77 relays (strfry and one other), on the staging stack (/work/staging,
 # project bigbrotr-staging; the run replaces the soak for its time). Rows 5 and 6 (v0.2-history-oracle.sh,
-# v0.2-nip77.sh) judge sessions of this run. Two modes:
+# v0.2-nip77.sh) judge sessions of this run. STAGING is its install folder (default /work/staging/current when it
+# holds a compose.yaml, else /work/staging). Two modes:
 #   sh tests/acceptance/v0.2-run.sh start   when collect starts, under tmux or systemd-run: writes RUN_START (Unix ms)
-#                                           into $RUN_LOG, starts the live oracle for 3,600 s, and for 65 minutes
+#                                           and the container Id and raw StartedAt of collect and clickhouse (lib.sh
+#                                           run_marks) into $RUN_LOG, starts the live oracle for 3,600 s, and for 65 minutes
 #                                           copies every 10 minutes the relay_status day counters to relay_status.tsv
 #                                           and the open alerts to alerts.tsv
 #   sh tests/acceptance/v0.2-run.sh         the check, after the run
@@ -12,24 +14,32 @@
 # PostgreSQL). Pass values (start values unless the spec fixes them):
 # - span >= 3600 s and relays with sightings >= 180 of 200, since RUN_START; every invariant of doctor/1 is 0;
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`);
-# - oom_kill 0 in the cgroups of collect and clickhouse;
+# - oom_kill 0 for collect and clickhouse (lib.sh no_oom, docs/EXIT.md#runs: the cgroup counter 0, then the same
+#   container Id and raw StartedAt as at RUN_START and running; a kill of the main process that a restart follows
+#   leaves a new cgroup that reads 0, so the cgroup alone does not see it);
 # - the live oracle of the hour as v0.1 row 2: 0 missing, 0 found only by another method, covered >= 90%;
 # - no InsertRejected; each HistoryCreditZero is printed with the `status --why credit` text taken with it;
 # - reported, no pass value: refusals per software family (oracle.py refusal), the relays with refused and
 #   inconsistent sessions and the broad-filter flags per family. The refusal pass value is a row of the v1.0 runs.
 set -eu
+ACC_NAME=v0.2-run
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+if [ -z "${STAGING:-}" ]; then
+  STAGING=/work/staging; [ -e /work/staging/current/compose.yaml ] && STAGING=/work/staging/current
+fi
 BB=${BB:-docker compose -p bigbrotr-staging exec -T collect bigbrotr}
 CH=${CH:-docker compose -p bigbrotr-staging exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr}
 PG=${PG:-docker compose -p bigbrotr-staging exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' '}
 RUN_LOG=${RUN_LOG:-/work/staging/run-v0.2}
 export RUN_LOG
 ORACLE=tests/acceptance/oracle/oracle.py
-cgroup() { echo "/sys/fs/cgroup/system.slice/docker-$(docker compose -p bigbrotr-staging ps -q "$1").scope"; }
 fail() { echo "v0.2-run: $*" >&2; exit 1; }
 
 if [ "${1:-}" = start ]; then
   mkdir -p "$RUN_LOG"
   python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN_LOG/RUN_START"
+  run_marks "$RUN_LOG" "$STAGING" collect clickhouse
   nohup python3 "$ORACLE" listen --count 4 --seconds 3600 --out "$RUN_LOG/oracle" > "$RUN_LOG/oracle.out" 2>&1 &
   end=$(($(date +%s) + 65 * 60))
   while [ "$(date +%s)" -lt "$end" ]; do
@@ -56,7 +66,7 @@ read -r relays span <<EOF
 $counts
 EOF
 echo "since RUN_START: relays with sightings $relays, span $((span / 1000)) s"
-[ "$relays" -ge 180 ] && [ "$span" -ge 3600000 ] || fail "under 180 relays with sightings or a span under 3,600 s"
+{ [ "$relays" -ge 180 ] && [ "$span" -ge 3600000 ]; } || fail "under 180 relays with sightings or a span under 3,600 s"
 $BB doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 
 st=$($BB status --json)
@@ -65,10 +75,7 @@ echo "$st" | jq -e '.roles.collect.ingest | has("dedupe_hit_ratio")' > /dev/null
 echo "$st" | jq -e '.roles.collect.ingest | .dedupe_hit_ratio >= 0.99 and .repeated_bodies_ratio <= 0.01' > /dev/null \
   || fail "copies resolved in RAM under 99% or repeated bodies over 1%"
 
-for s in collect clickhouse; do
-  n=$(sed -n 's/^oom_kill \([0-9]*\)$/\1/p' "$(cgroup $s)/memory.events")
-  test "${n:-x}" = 0 || fail "oom_kill of $s is ${n:-unknown}"
-done
+no_oom "$RUN_LOG" "$STAGING"
 
 python3 "$ORACLE" check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540 || fail "the live oracle of the hour"
 

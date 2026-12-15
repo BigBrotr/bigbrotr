@@ -5,7 +5,7 @@
 # the words BIGBROTR_DATA and delete (docs/spec/deploy.md#upgrade).
 # Install A: `release_build v0.6.0`, `init --yes --relays seeds:20 --since none`, `up` of lib.sh (every service, with
 # --wait), then 600 s of collect counted from there: the same collect container runs at the end with the same
-# RestartCount as at the start, and at least one sighting is written in them (the script's own SQL); then
+# raw StartedAt as at the start, and at least one sighting is written in them (the script's own SQL); then
 # `docker compose down`.
 # Install B: the CI artefact `candidate`, `init --yes` (so its bigbrotr.toml is the one of this build), with the data
 # folder (BIGBROTR_DATA) and the engine secrets of A, as an operator moves an installation; only its two engines start.
@@ -33,10 +33,12 @@ trap down_all EXIT
 install v07-u2-old --relays seeds:20 --since none; a=$DIR
 up "$a"
 start=$(($(date +%s) * 1000))
-# collect_state DIR: the container id and RestartCount of its running collect, or nothing when collect does not run.
+# collect_state DIR: the container id and raw StartedAt of its running collect, or nothing when collect does not run.
+# A restart gives a new StartedAt (with its fraction of a second); RestartCount is no mark (Docker sets it to 0 on
+# `docker restart` and on a stop and start).
 collect_state() {
   c=$(cd "$1" && docker compose ps -q --status running collect)
-  [ -z "$c" ] || docker inspect -f '{{.Id}} {{.RestartCount}}' "$c"
+  [ -z "$c" ] || docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$c"
 }
 c0=$(collect_state "$a")
 [ -n "$c0" ] || acc_fail "collect of the $PREV_TAG install does not run after up"
