@@ -1,0 +1,573 @@
+//! The backup target: a `file://` folder that ClickHouse sees as the disk `backups`, or an `s3://` bucket that it reaches
+//! through the named collection `bb_backup` (docs/spec/deploy.md#backup). ClickHouse writes the pieces; this process
+//! writes the PostgreSQL copies, the config files and the manifest, lists and deletes. Paths are relative to the target
+//! and use `/`.
+
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::{Method, Request, StatusCode};
+use hyper_rustls::HttpsConnector;
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use rusty_s3::actions::{ListObjectsV2, ListObjectsV2Response};
+use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
+
+use crate::Error;
+
+/// Where `config env` mounts the folder of a `file://` target in `clickhouse`, `maintain` and `cli`, and where the disk
+/// `backups` of ClickHouse points.
+pub const FILE_MOUNT: &str = "/backups";
+
+/// The named collection that holds the S3 credentials; every `BACKUP` and `RESTORE` names it.
+pub const COLLECTION: &str = "bb_backup";
+
+/// A signed request is valid this long; the request goes at once.
+const SIGNED_FOR: Duration = Duration::from_secs(3_600);
+
+/// One request to the target, its body included, ends within this time.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+const FIX_TARGET: &str =
+    "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials (docs/spec/deploy.md#backup)";
+
+pub enum Target {
+    File { root: PathBuf, url: String },
+    S3(Box<S3>),
+}
+
+pub struct S3 {
+    bucket: Bucket,
+    credentials: Credentials,
+    /// The folder of this target in the bucket: empty, or ending in `/`.
+    prefix: String,
+    /// `s3://bucket/prefix`, without the query: the form that a document prints.
+    shown: String,
+    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+}
+
+impl Target {
+    /// `url`: the value of `BIGBROTR_BACKUP_URL`. `credentials`: the text of `secrets/backup_credentials`, read only for
+    /// an `s3://` target. Every error is a refusal: a retry without a change fails again.
+    ///
+    /// The `s3://` form is `s3://<bucket>[/<prefix>][?endpoint=<http(s) URL>&region=<region>]`; with no endpoint it is
+    /// AWS S3 at `https://s3.<region>.amazonaws.com`, region `us-east-1` by default. Requests use the path style.
+    pub fn parse(
+        url: &str,
+        credentials: impl FnOnce() -> Result<String, Error>,
+    ) -> Result<Target, Error> {
+        if let Some(path) = url.strip_prefix("file://") {
+            if !path.starts_with('/') || path.len() < 2 {
+                return Err(refused(
+                    "BIGBROTR_BACKUP_URL: a file:// target names an absolute folder, file:///mnt/usb/backups",
+                ));
+            }
+            return Ok(Target::File {
+                root: PathBuf::from(FILE_MOUNT),
+                url: url.to_owned(),
+            });
+        }
+        let Some(rest) = url.strip_prefix("s3://") else {
+            return Err(refused(
+                "BIGBROTR_BACKUP_URL is neither file:///<folder> nor s3://<bucket>/<prefix>",
+            ));
+        };
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let (bucket, prefix) = path.split_once('/').unwrap_or((path, ""));
+        let prefix = prefix.trim_matches('/');
+        let bucket_ok = (3..=63).contains(&bucket.len())
+            && bucket
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
+        if !bucket_ok {
+            return Err(refused(
+                "BIGBROTR_BACKUP_URL: the bucket name is 3 to 63 of a-z, 0-9, '-' and '.'",
+            ));
+        }
+        if !prefix.is_empty() && !prefix.split('/').all(safe_segment) {
+            return Err(refused(
+                "BIGBROTR_BACKUP_URL: each folder of the prefix is A-Z, a-z, 0-9, '-', '_' and '.'",
+            ));
+        }
+        let mut endpoint = None;
+        let mut region = "us-east-1".to_owned();
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            match pair.split_once('=') {
+                Some(("endpoint", v)) => endpoint = Some(v.to_owned()),
+                Some(("region", v)) if !v.is_empty() => v.clone_into(&mut region),
+                _ => {
+                    return Err(refused(
+                        "BIGBROTR_BACKUP_URL: the query of an s3:// target holds only endpoint= and region=",
+                    ));
+                }
+            }
+        }
+        let endpoint = endpoint.unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+        let parsed = ::url::Url::parse(&endpoint).ok().filter(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.path() == "/"
+        });
+        let Some(parsed) = parsed else {
+            return Err(refused(
+                "BIGBROTR_BACKUP_URL: endpoint= is http(s)://<host>[:<port>], with no user, path or query",
+            ));
+        };
+        let bucket = Bucket::new(parsed, UrlStyle::Path, bucket.to_owned(), region)
+            .map_err(|e| refused(&format!("BIGBROTR_BACKUP_URL: {e}")))?;
+        let text = credentials()?;
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let (key, secret) = match (words.as_slice(), text.trim_end().lines().count()) {
+            ([key, secret], 1) => (*key, *secret),
+            _ => {
+                return Err(refused(
+                    "secrets/backup_credentials holds one line: <key id> <secret>",
+                ));
+            }
+        };
+        // ring, never aws-lc-rs (docs/spec/code.md#admission); rustls 0.23.48 deprecates it only because ring has no
+        // post-quantum key exchange.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let https = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_provider_and_webpki_roots(provider)
+            .map_err(|e| failed(format!("TLS of the backup target: {e}")))?
+            .https_or_http()
+            .enable_http1()
+            .build();
+        Ok(Target::S3(Box::new(S3 {
+            bucket,
+            credentials: Credentials::new(key, secret),
+            prefix: if prefix.is_empty() {
+                String::new()
+            } else {
+                format!("{prefix}/")
+            },
+            shown: format!(
+                "s3://{}{}{prefix}",
+                path.split('/').next().unwrap_or_default(),
+                if prefix.is_empty() { "" } else { "/" }
+            ),
+            client: Client::builder(hyper_util::rt::TokioExecutor::new()).build(https),
+        })))
+    }
+
+    /// The target as a document or a line prints it: never a credential or the endpoint's query.
+    pub fn shown(&self) -> &str {
+        match self {
+            Target::File { url, .. } => url,
+            Target::S3(s3) => &s3.shown,
+        }
+    }
+
+    /// The destination of a `BACKUP` or a `base_backup` at `rel`. `rel` is made of checked segments only.
+    pub fn clickhouse(&self, rel: &str) -> String {
+        match self {
+            Target::File { .. } => format!("Disk('backups', '{rel}')"),
+            Target::S3(s3) => format!("S3({COLLECTION}, '{}{rel}')", s3.prefix),
+        }
+    }
+
+    /// The statements that write the named collection of an `s3://` target, as the admin user, before ClickHouse reads
+    /// or writes it. `CREATE ... IF NOT EXISTS` then `ALTER ... SET`: the collection exists at every instant, so a
+    /// `BACKUP` of another command never meets it missing. ClickHouse shows the values as `[HIDDEN]` in
+    /// `system.query_log` and `system.named_collections`. None for a `file://` target.
+    pub fn collection(&self) -> Option<[String; 2]> {
+        let Target::S3(s3) = self else {
+            return None;
+        };
+        let url = s3.bucket.base_url().as_str();
+        let values = format!(
+            "url = '{}', access_key_id = '{}', secret_access_key = '{}'",
+            sql_quote(url),
+            sql_quote(s3.credentials.key()),
+            sql_quote(s3.credentials.secret())
+        );
+        Some([
+            format!("CREATE NAMED COLLECTION IF NOT EXISTS {COLLECTION} AS {values}"),
+            format!("ALTER NAMED COLLECTION {COLLECTION} SET {values}"),
+        ])
+    }
+
+    /// Writes `bytes` at `rel`, whole or not at all: a reader never sees a part of the file.
+    pub async fn put(&self, rel: &str, bytes: Vec<u8>) -> Result<(), Error> {
+        match self {
+            Target::File { root, .. } => {
+                let path = root.join(rel);
+                let tmp = root.join(format!("{rel}.tmp"));
+                let write = async {
+                    if let Some(parent) = path.parent() {
+                        tokio::fs::create_dir_all(parent).await?;
+                    }
+                    tokio::fs::write(&tmp, &bytes).await?;
+                    tokio::fs::rename(&tmp, &path).await
+                };
+                write.await.map_err(|e| failed(format!("write {rel}: {e}")))
+            }
+            Target::S3(s3) => {
+                let key = s3.key(rel);
+                let url = s3
+                    .bucket
+                    .put_object(Some(&s3.credentials), &key)
+                    .sign(SIGNED_FOR);
+                s3.expect(
+                    Method::PUT,
+                    url,
+                    bytes.into(),
+                    &format!("write {rel}"),
+                    &[StatusCode::OK],
+                )
+                .await
+                .map(drop)
+            }
+        }
+    }
+
+    /// The file at `rel`; `None` when there is none.
+    pub async fn get(&self, rel: &str) -> Result<Option<Vec<u8>>, Error> {
+        match self {
+            Target::File { root, .. } => match tokio::fs::read(root.join(rel)).await {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(failed(format!("read {rel}: {e}"))),
+            },
+            Target::S3(s3) => {
+                let url = s3
+                    .bucket
+                    .get_object(Some(&s3.credentials), &s3.key(rel))
+                    .sign(SIGNED_FOR);
+                let (status, body) = s3
+                    .send(Method::GET, url, Bytes::new(), &format!("read {rel}"))
+                    .await?;
+                match status {
+                    StatusCode::OK => Ok(Some(body.to_vec())),
+                    StatusCode::NOT_FOUND => Ok(None),
+                    other => Err(s3.status(&format!("read {rel}"), other)),
+                }
+            }
+        }
+    }
+
+    /// The names of the files and folders directly in the folder `rel`, sorted; empty when it does not exist.
+    pub async fn children(&self, rel: &str) -> Result<Vec<String>, Error> {
+        let mut names = match self {
+            Target::File { root, .. } => {
+                let mut out = Vec::new();
+                match tokio::fs::read_dir(root.join(rel)).await {
+                    Ok(mut dir) => {
+                        while let Some(entry) = dir
+                            .next_entry()
+                            .await
+                            .map_err(|e| failed(format!("list {rel}: {e}")))?
+                        {
+                            out.push(entry.file_name().to_string_lossy().into_owned());
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => return Err(failed(format!("list {rel}: {e}"))),
+                }
+                out
+            }
+            Target::S3(s3) => {
+                let folder = format!("{}{rel}/", s3.prefix);
+                let listed = s3.list(&folder, true).await?;
+                listed
+                    .contents
+                    .iter()
+                    .map(|c| c.key.as_str())
+                    .chain(listed.common_prefixes.iter().map(|p| p.prefix.as_str()))
+                    .filter_map(|k| k.strip_prefix(&folder))
+                    .map(|k| k.trim_end_matches('/').to_owned())
+                    .filter(|k| !k.is_empty())
+                    .collect()
+            }
+        };
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
+    /// Deletes the file `rel`. A file that is not there is no error.
+    pub async fn delete(&self, rel: &str) -> Result<(), Error> {
+        match self {
+            Target::File { root, .. } => match tokio::fs::remove_file(root.join(rel)).await {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(failed(format!("delete {rel}: {e}"))),
+            },
+            Target::S3(s3) => {
+                let url = s3
+                    .bucket
+                    .delete_object(Some(&s3.credentials), &s3.key(rel))
+                    .sign(SIGNED_FOR);
+                s3.expect(
+                    Method::DELETE,
+                    url,
+                    Bytes::new(),
+                    &format!("delete {rel}"),
+                    &[StatusCode::NO_CONTENT, StatusCode::OK],
+                )
+                .await
+                .map(drop)
+            }
+        }
+    }
+
+    /// Deletes the folder `rel` and everything in it; `false` when it held nothing. An object store can list an empty
+    /// folder for a while after its last object went (SeaweedFS does), so only a deleted file counts.
+    pub async fn remove(&self, rel: &str) -> Result<bool, Error> {
+        match self {
+            Target::File { root, .. } => match tokio::fs::remove_dir_all(root.join(rel)).await {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(failed(format!("delete {rel}: {e}"))),
+            },
+            Target::S3(s3) => {
+                let folder = format!("{}{rel}/", s3.prefix);
+                let listed = s3.list(&folder, false).await?;
+                for object in &listed.contents {
+                    let url = s3
+                        .bucket
+                        .delete_object(Some(&s3.credentials), &object.key)
+                        .sign(SIGNED_FOR);
+                    s3.expect(
+                        Method::DELETE,
+                        url,
+                        Bytes::new(),
+                        &format!("delete {rel}"),
+                        &[StatusCode::NO_CONTENT, StatusCode::OK],
+                    )
+                    .await?;
+                }
+                Ok(!listed.contents.is_empty())
+            }
+        }
+    }
+}
+
+impl S3 {
+    fn key(&self, rel: &str) -> String {
+        format!("{}{rel}", self.prefix)
+    }
+
+    /// Every object under `folder` (a key prefix ending in `/`), page after page; with `one_level`, the objects and
+    /// the folders directly in it.
+    async fn list(&self, folder: &str, one_level: bool) -> Result<ListObjectsV2Response, Error> {
+        let mut all: Option<ListObjectsV2Response> = None;
+        let mut token: Option<String> = None;
+        loop {
+            let mut action: ListObjectsV2<'_> =
+                self.bucket.list_objects_v2(Some(&self.credentials));
+            action.with_prefix(folder);
+            if one_level {
+                action.with_delimiter("/");
+            }
+            if let Some(t) = &token {
+                action.with_continuation_token(t.clone());
+            }
+            let at = format!(
+                "list {}",
+                folder.strip_prefix(&self.prefix).unwrap_or(folder)
+            );
+            let body = self
+                .expect(
+                    Method::GET,
+                    action.sign(SIGNED_FOR),
+                    Bytes::new(),
+                    &at,
+                    &[StatusCode::OK],
+                )
+                .await?;
+            let text = String::from_utf8_lossy(&body);
+            let page = ListObjectsV2::parse_response(&text)
+                .map_err(|e| failed(format!("{at}: the answer is not a list: {e}")))?;
+            token.clone_from(&page.next_continuation_token);
+            match &mut all {
+                None => all = Some(page),
+                Some(a) => {
+                    a.contents.extend(page.contents);
+                    a.common_prefixes.extend(page.common_prefixes);
+                }
+            }
+            if token.is_none() {
+                break;
+            }
+        }
+        all.ok_or_else(|| failed(format!("list {folder}: no answer")))
+    }
+
+    async fn expect(
+        &self,
+        method: Method,
+        url: ::url::Url,
+        body: Bytes,
+        at: &str,
+        ok: &[StatusCode],
+    ) -> Result<Bytes, Error> {
+        let (status, answer) = self.send(method, url, body, at).await?;
+        if ok.contains(&status) {
+            Ok(answer)
+        } else {
+            Err(self.status(at, status))
+        }
+    }
+
+    /// One signed request. The URL holds the signature, so no error text carries it.
+    async fn send(
+        &self,
+        method: Method,
+        url: ::url::Url,
+        body: Bytes,
+        at: &str,
+    ) -> Result<(StatusCode, Bytes), Error> {
+        let request = Request::builder()
+            .method(method)
+            .uri(url.as_str())
+            .body(Full::new(body))
+            .map_err(|e| failed(format!("{}: {at}: {e}", self.shown)))?;
+        let exchange = async {
+            let response = self
+                .client
+                .request(request)
+                .await
+                .map_err(|e| e.to_string())?;
+            let status = response.status();
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| e.to_string())?
+                .to_bytes();
+            Ok::<_, String>((status, body))
+        };
+        match tokio::time::timeout(REQUEST_TIMEOUT, exchange).await {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(e)) => Err(failed(format!("{}: {at}: {e}", self.shown))),
+            Err(_) => Err(failed(format!(
+                "{}: {at}: no answer in {} s",
+                self.shown,
+                REQUEST_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
+    fn status(&self, at: &str, status: StatusCode) -> Error {
+        failed(format!(
+            "{}: {at}: the target answered HTTP {status}",
+            self.shown
+        ))
+    }
+}
+
+/// A folder or file name that goes into a path and a ClickHouse string unquoted.
+pub fn safe_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// A ClickHouse string literal's content: `\` and `'` escaped.
+fn sql_quote(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+fn refused(reason: &str) -> Error {
+    Error::BackupRefused {
+        reason: reason.to_owned(),
+        fix: FIX_TARGET.to_owned(),
+    }
+}
+
+pub(super) fn failed(detail: String) -> Error {
+    Error::BackupFailed {
+        detail,
+        fix: FIX_TARGET.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn creds() -> Result<String, Error> {
+        Ok("key-id secret-x\n".to_owned())
+    }
+
+    // Property: the forms of BIGBROTR_BACKUP_URL that docs/spec/deploy.md#backup names parse, and the shown form holds
+    // no credential and no query. Source of truth: the URLs of the spec and of the test S3 server, by hand.
+    #[test]
+    fn parses_both_forms() {
+        let t = Target::parse("file:///mnt/usb/bigbrotr-backups", creds).unwrap();
+        assert!(matches!(&t, Target::File { root, .. } if root == &PathBuf::from("/backups")));
+        assert_eq!(
+            t.clickhouse("pieces/a/b/c"),
+            "Disk('backups', 'pieces/a/b/c')"
+        );
+        let t = Target::parse(
+            "s3://bucket/a/b?endpoint=http://127.0.0.1:18333&region=x",
+            creds,
+        )
+        .unwrap();
+        assert_eq!(t.shown(), "s3://bucket/a/b");
+        assert_eq!(
+            t.clickhouse("pieces/e/1/i"),
+            "S3(bb_backup, 'a/b/pieces/e/1/i')"
+        );
+        let [create, alter] = t.collection().unwrap();
+        assert!(
+            create.contains("url = 'http://127.0.0.1:18333/bucket/'"),
+            "{create}"
+        );
+        assert!(alter.starts_with("ALTER NAMED COLLECTION bb_backup SET"));
+        let t = Target::parse("s3://bucket", creds).unwrap();
+        assert_eq!(t.shown(), "s3://bucket");
+        assert!(
+            t.collection().unwrap()[0].contains("'https://s3.us-east-1.amazonaws.com/bucket/'")
+        );
+    }
+
+    // Property: every malformed target or credential file is refused (exit 2) and no message holds the secret.
+    // Source of truth: the rules of Target::parse, case by case.
+    #[test]
+    fn refuses_bad_targets() {
+        for url in [
+            "/mnt/usb",
+            "file://relative",
+            "s3://ab/x",
+            "s3://Bucket/x",
+            "s3://bucket/../x",
+            "s3://bucket/x?endpoint=ftp://h",
+            "s3://bucket/x?endpoint=http://u:p@h",
+            "s3://bucket/x?endpoint=http://h/path",
+            "s3://bucket/x?other=1",
+        ] {
+            let e = Target::parse(url, creds).err().unwrap();
+            assert_eq!(e.exit_code(), 2, "{url}");
+        }
+        for text in ["", "SECRET1", "k SECRET1 x", "k SECRET1\nk SECRET2\n"] {
+            let e = Target::parse("s3://bucket/x", || Ok(text.to_owned()))
+                .err()
+                .unwrap();
+            assert_eq!(e.exit_code(), 2, "{text:?}");
+            assert!(!e.to_string().contains("SECRET"), "{e}");
+        }
+    }
+
+    // Property: a quote or backslash in a credential cannot end the string of the collection statement. Source of
+    // truth: the escape rules of ClickHouse string literals.
+    #[test]
+    fn collection_escapes_quotes() {
+        let t = Target::parse("s3://bucket", || Ok("k' x\\'y".to_owned())).unwrap();
+        let [create, _] = t.collection().unwrap();
+        assert!(create.contains(r"access_key_id = 'k\''"), "{create}");
+        assert!(create.contains(r"secret_access_key = 'x\\\'y'"), "{create}");
+    }
+}

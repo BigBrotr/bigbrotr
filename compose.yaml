@@ -25,14 +25,18 @@ x-bigbrotr: &bigbrotr
 services:
   clickhouse:
     image: clickhouse/clickhouse-server:26.8
-    ports: ["127.0.0.1:18123:8123", "127.0.0.1:19000:9000"]
+    # 18333: the service s3, which runs in the network of this container (below).
+    ports: ["127.0.0.1:18123:8123", "127.0.0.1:19000:9000", "127.0.0.1:18333:18333"]
     environment:
       CLICKHOUSE_USER: bigbrotr
       CLICKHOUSE_PASSWORD: bigbrotr   # a development value: never used outside this VM
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
       CLICKHOUSE_DB: bigbrotr         # the database of the tracer
     volumes: ["clickhouse:/var/lib/clickhouse"]
-    configs: [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
+    configs:
+      - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
+      - {source: clickhouse-backups, target: /etc/clickhouse-server/config.d/backups.xml}
+      - {source: clickhouse-collections, target: /etc/clickhouse-server/users.d/collections.xml}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     mem_limit: 8g
     # Healthy when the server answers on the address of the container, as migrate and collect reach it. On a new
@@ -55,6 +59,25 @@ services:
     mem_limit: 2g
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "bigbrotr"]
+      interval: 2s
+      retries: 60
+
+  # The S3 server of the tests of an s3:// backup target (docs/spec/deploy.md#test-s3), never in the release Compose.
+  # The tests start it: docker compose up -d --wait --no-recreate s3. It runs in the network of clickhouse, so
+  # ClickHouse (BACKUP to S3) and a test on this host (the files of the binary) reach it at one address,
+  # http://127.0.0.1:18333. Its data is in memory; the tests make one bucket, and each writes in a folder of its own.
+  s3:
+    profiles: [test]   # out of every other command; up names it
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    network_mode: service:clickhouse
+    command: ["server", "-s3", "-ip=127.0.0.1", "-ip.bind=0.0.0.0", "-dir=/data", "-s3.port=18333",
+              "-s3.port.iceberg=0", "-s3.port.lance=0", "-s3.config=/etc/seaweedfs/s3.json",
+              "-master.volumeSizeLimitMB=64", "-volume.max=0"]
+    tmpfs: [/data]
+    configs: [{source: s3-identities, target: /etc/seaweedfs/s3.json}]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:18333/healthz"]
       interval: 2s
       retries: 60
 
@@ -113,3 +136,23 @@ configs:
           </policies>
         </storage_configuration>
       </clickhouse>
+  # The disk backups of a file:// target (docs/spec/deploy.md#backup). Here it is a folder of the data volume, so on the
+  # file system of the data: backup run refuses it ("this is not a backup"), as the test of that refusal needs. The
+  # tests write backups to the service s3.
+  clickhouse-backups:
+    content: |
+      <clickhouse>
+        <storage_configuration>
+          <disks><backups><type>local</type><path>/var/lib/clickhouse/backups/</path></backups></disks>
+        </storage_configuration>
+        <backups><allowed_disk>backups</allowed_disk></backups>
+      </clickhouse>
+  # The admin user writes the named collection bb_backup of an s3:// target (docs/spec/deploy.md#backup).
+  clickhouse-collections:
+    content: |
+      <clickhouse><users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users></clickhouse>
+  # The one key of the test S3 server: a development value, never used outside this VM.
+  s3-identities:
+    content: |
+      {"identities": [{"name": "bigbrotr", "credentials": [{"accessKey": "bigbrotr-test", "secretKey": "bigbrotr-test-secret"}],
+                       "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}

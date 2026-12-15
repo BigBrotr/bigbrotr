@@ -155,6 +155,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             OpsReport::Doctor(doc) => render::doctor(doc, style),
             OpsReport::Scrub(doc) => render::scrub(doc, style),
             OpsReport::Reconcile(doc) => doc.text(),
+            OpsReport::Backup(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
         }) {
             0 => report.exit_code(),
             failed => failed,
@@ -293,6 +294,18 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the schema does not match this binary".into(),
             409,
             "bigbrotr doctor",
+        ),
+        Error::BackupRefused { fix, .. } => (
+            "backup-refused",
+            "the backup was refused".into(),
+            400,
+            fix.as_str(),
+        ),
+        Error::BackupFailed { fix, .. } => (
+            "backup-failed",
+            "the backup did not end".into(),
+            503,
+            fix.as_str(),
         ),
     };
     ProblemDoc::new(name, title, status, e.to_string(), vec![fix.into()])

@@ -3,6 +3,7 @@
 //! also SQL written here from the rules of docs/spec/data.md.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod backup;
 mod doctor;
 mod reconcile;
 mod scrub;

@@ -1,0 +1,860 @@
+//! `bigbrotr backup run` (docs/spec/deploy.md#backup, docs/spec/cli.md#backup): under the job lock `backup`, expiry,
+//! then the PostgreSQL tables from one instant, each changed record partition as a ClickHouse `BACKUP` piece chained on
+//! the piece of the newest complete manifest, the config files, `BACKUP.json` last, and expiry again. No step reads or
+//! writes a key: the PostgreSQL tables and the config files hold none, and the S3 credentials go to ClickHouse only
+//! as the named collection.
+
+pub mod manifest;
+pub mod target;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::time::{Duration, Instant, SystemTime};
+
+use futures_util::StreamExt;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
+use self::target::{Target, failed, safe_segment};
+use crate::{Error, Store, ch_error, pg_error};
+
+/// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
+pub const LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// The record tables in the reverse order of the write chain: a restored backup has no sighting without its event and
+/// no session beyond the data. The other record tables follow in name order.
+const ORDER: [&str; 5] = ["sessions", "samples", "sightings", "transitions", "events"];
+
+/// The markers of the block of `.env` that `config env` writes; the lines between them are not the operator's.
+const ENV_BLOCK: (&str, &str) = ("# >>> bigbrotr config env", "# <<< bigbrotr config env");
+
+#[derive(clap::Subcommand, Debug)]
+pub enum BackupCmd {
+    /// Back up the changed partitions, PostgreSQL and the config files to BIGBROTR_BACKUP_URL
+    Run {
+        /// A name for this backup; the newest backup with a tag is kept apart from the 35 days
+        #[arg(long, value_name = "T", value_parser = tag)]
+        tag: Option<String>,
+    },
+}
+
+fn tag(s: &str) -> Result<String, String> {
+    if s.len() <= 64 && safe_segment(s) {
+        Ok(s.to_owned())
+    } else {
+        Err("a tag is 1 to 64 of A-Z, a-z, 0-9, '-', '_' and '.'".to_owned())
+    }
+}
+
+/// One file of the installation copied into the backup: `bigbrotr.toml`, or `env`, the operator's lines of `.env`.
+#[derive(Clone, Debug)]
+pub struct ConfigFile {
+    pub name: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// What one run needs besides the store and the target.
+#[derive(Clone, Debug)]
+pub struct Run {
+    /// The start, unix seconds: the backup id is this time to the minute.
+    pub at: i64,
+    pub tag: Option<String>,
+    pub config: Vec<ConfigFile>,
+    pub lock_wait: Duration,
+}
+
+impl BackupCmd {
+    /// The command of the binary: the target from `BIGBROTR_BACKUP_URL` and `BIGBROTR_BACKUP_CREDENTIALS_FILE`, the
+    /// config files from `BIGBROTR_CONFIG` and the `.env` of the working folder (the install folder in the `cli`
+    /// container).
+    pub async fn run(self, store: &Store) -> Result<RunDoc, Error> {
+        let BackupCmd::Run { tag } = self;
+        let url = std::env::var("BIGBROTR_BACKUP_URL").map_err(|_| Error::BackupRefused {
+            reason: "no backup target: BIGBROTR_BACKUP_URL is not set".to_owned(),
+            fix: "set BIGBROTR_BACKUP_URL in .env, then bigbrotr config env (docs/spec/deploy.md#backup)"
+                .to_owned(),
+        })?;
+        let target = Target::parse(&url, credentials)?;
+        let mut config = Vec::new();
+        let toml = std::env::var("BIGBROTR_CONFIG")
+            .unwrap_or_else(|_| "/etc/bigbrotr/bigbrotr.toml".to_owned());
+        if let Some(bytes) = read_optional(&toml)? {
+            config.push(ConfigFile {
+                name: "bigbrotr.toml",
+                bytes,
+            });
+        }
+        if let Some(bytes) = read_optional(".env")? {
+            config.push(ConfigFile {
+                name: "env",
+                bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
+            });
+        }
+        let at = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        run(
+            store,
+            &target,
+            Run {
+                at,
+                tag,
+                config,
+                lock_wait: LOCK_WAIT,
+            },
+        )
+        .await
+    }
+}
+
+/// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, where Compose mounts the secret by default.
+fn credentials() -> Result<String, Error> {
+    let path = std::env::var("BIGBROTR_BACKUP_CREDENTIALS_FILE")
+        .unwrap_or_else(|_| "/run/secrets/backup_credentials".to_owned());
+    // The error names the file and the kind of failure, never a byte of it.
+    std::fs::read_to_string(&path).map_err(|e| Error::BackupRefused {
+        reason: format!(
+            "the backup credentials file {path} cannot be read: {}",
+            e.kind()
+        ),
+        fix: "write secrets/backup_credentials: one line <key id> <secret>, mode 0600".to_owned(),
+    })
+}
+
+fn read_optional(path: &str) -> Result<Option<Vec<u8>>, Error> {
+    let mut bytes = Vec::new();
+    match std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut bytes)) {
+        Ok(_) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::BackupRefused {
+            reason: format!("{path} cannot be read: {}", e.kind()),
+            fix: "make the file readable by the user of bigbrotr".to_owned(),
+        }),
+    }
+}
+
+/// The operator's lines of `.env`: every line outside the block that `config env` writes.
+pub fn env_lines(text: &str) -> String {
+    let mut inside = false;
+    let mut out = String::new();
+    for line in text.lines() {
+        if line.starts_with(ENV_BLOCK.0) {
+            inside = true;
+        } else if line.starts_with(ENV_BLOCK.1) {
+            inside = false;
+        } else if !inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `bigbrotr.backup.run/1`: what one `backup run` wrote and removed.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RunDoc {
+    pub format: RunFormat,
+    pub ok: bool,
+    pub id: String,
+    pub tag: Option<String>,
+    /// The target without credentials or query.
+    pub target: String,
+    pub expiry_before: Expired,
+    pub postgres: PostgresDone,
+    /// The record tables in the order they were copied.
+    pub tables: Vec<TableDone>,
+    /// The config files, paths under the backup's folder.
+    pub config: Vec<String>,
+    /// The pieces that the manifest names, and how many of them earlier backups wrote.
+    pub pieces: u64,
+    pub pieces_shared: u64,
+    pub expiry_after: Expired,
+    pub elapsed_s: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RunFormat {
+    #[serde(rename = "bigbrotr.backup.run/1")]
+    V1,
+}
+
+/// What one expiry step removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Expired {
+    /// Complete backups outside the kept set.
+    pub backups: u64,
+    /// Folders of backups that never wrote their manifest.
+    pub incomplete: u64,
+    /// Pieces that no kept manifest names.
+    pub pieces: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PostgresDone {
+    pub tables: u64,
+    pub rows: u64,
+    /// Compressed bytes written.
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TableDone {
+    pub table: String,
+    /// The partitions that the manifest names for the table.
+    pub partitions: u64,
+    /// The partitions copied whole, and as an increment on the piece of the newest complete manifest.
+    pub bases: Vec<String>,
+    pub increments: Vec<String>,
+}
+
+impl RunDoc {
+    /// The text of docs/spec/cli.md#backup.
+    pub fn render(&self, marks: super::Marks) -> String {
+        let mut out = format!(
+            "backup {} -> {} · job lock backup held\n",
+            self.id, self.target
+        );
+        out.push_str(&expiry_line("before", self.expiry_before));
+        out.push_str(&format!(
+            "postgres     {} tables copied in one transaction (COPY text, zstd) · {} rows · {} bytes\n",
+            self.postgres.tables,
+            super::thousands(self.postgres.rows),
+            super::thousands(self.postgres.bytes)
+        ));
+        for t in &self.tables {
+            let changed = t.bases.len() + t.increments.len();
+            let mut kinds: Vec<String> = t.bases.iter().map(|p| format!("{p} base")).collect();
+            kinds.extend(t.increments.iter().map(|p| format!("{p} increment")));
+            out.push_str(&format!(
+                "{:<12} {} partitions · {changed} changed{}{} · {} unchanged\n",
+                t.table,
+                t.partitions,
+                if kinds.is_empty() { "" } else { ": " },
+                kinds.join(", "),
+                t.partitions
+                    .saturating_sub(u64::try_from(changed).unwrap_or(u64::MAX))
+            ));
+        }
+        out.push_str(&format!(
+            "config       {} (no secrets)\n",
+            if self.config.is_empty() {
+                "none found".to_owned()
+            } else {
+                self.config.join(", ")
+            }
+        ));
+        out.push_str("derived      locators skipped: rebuilt after a restore\n");
+        out.push_str(&format!(
+            "manifest     {} BACKUP.json · {} pieces named, {} of them from earlier backups\n",
+            marks.ok, self.pieces, self.pieces_shared
+        ));
+        out.push_str(&expiry_line("after", self.expiry_after));
+        out.push_str(&format!(
+            "{} backup {} · {} s\n",
+            marks.ok, self.id, self.elapsed_s
+        ));
+        out
+    }
+}
+
+fn expiry_line(when: &str, e: Expired) -> String {
+    format!(
+        "expiry       {when}: {} backups outside the kept set, {} incomplete backups, {} pieces that no kept backup \
+         names removed\n",
+        e.backups, e.incomplete, e.pieces
+    )
+}
+
+/// One backup to `target`. A `file://` target on the file system of the ClickHouse data is refused before the lock.
+pub async fn run(store: &Store, target: &Target, run: Run) -> Result<RunDoc, Error> {
+    let started = Instant::now();
+    if matches!(target, Target::File { .. }) {
+        refuse_same_file_system(store).await?;
+    }
+    let (id, cutoff) = ids(store, run.at).await?;
+    let lock = Lock::take(store, run.lock_wait, &id, run.tag.as_deref()).await?;
+    let result = backup(store, target, &run, &id, &cutoff, &lock).await;
+    let ended = lock.end(result.is_ok()).await;
+    let mut doc = result.map_err(|e| match e {
+        // A failure after the first write says what is left at the target.
+        Error::BackupFailed { detail, fix } if !detail.contains("nothing was") => Error::BackupFailed {
+            detail: format!(
+                "{detail}; backup {id} is not complete: no manifest was written, and the next run removes what it wrote"
+            ),
+            fix,
+        },
+        other => other,
+    })?;
+    ended?;
+    doc.elapsed_s = started.elapsed().as_secs();
+    Ok(doc)
+}
+
+/// The disks `backups` and `default` as ClickHouse sees them: the same total and free bytes in one read is one file
+/// system (docs/spec/deploy.md#backup).
+async fn refuse_same_file_system(store: &Store) -> Result<(), Error> {
+    let disks: Vec<(String, u64, u64)> = store
+        .clickhouse()
+        .query(
+            "SELECT name, total_space, free_space FROM system.disks WHERE name IN ('backups', 'default') \
+             ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .map_err(ch_error("read system.disks"))?;
+    match disks.as_slice() {
+        [(_, bt, bf), (_, dt, df)] if (bt, bf) != (dt, df) => Ok(()),
+        [_, _] => Err(Error::BackupRefused {
+            reason: "this is not a backup: the folder of BIGBROTR_BACKUP_URL is on the file system of the ClickHouse \
+                     data"
+                .to_owned(),
+            fix: "set BIGBROTR_BACKUP_URL to a folder on another disk, then bigbrotr config env".to_owned(),
+        }),
+        _ => Err(Error::BackupRefused {
+            reason: "ClickHouse has no disk backups for the file:// target".to_owned(),
+            fix: "bigbrotr config env, then docker compose up -d".to_owned(),
+        }),
+    }
+}
+
+/// The backup id of `at` and the id of 35 days before it, by the clock of the caller.
+async fn ids(store: &Store, at: i64) -> Result<(String, String), Error> {
+    let keep = manifest::KEEP_DAYS * 86_400;
+    store
+        .clickhouse()
+        .query(&format!(
+            "SELECT formatDateTime(toDateTime({at}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC'), \
+                    formatDateTime(toDateTime({at} - {keep}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC')"
+        ))
+        .fetch_one::<(String, String)>()
+        .await
+        .map_err(ch_error("the backup id"))
+}
+
+/// The job lock `backup` on a session of its own, and the `job` row of this run.
+struct Lock {
+    pg: tokio_postgres::Client,
+    job: i64,
+}
+
+impl Lock {
+    async fn take(
+        store: &Store,
+        wait: Duration,
+        id: &str,
+        tag: Option<&str>,
+    ) -> Result<Lock, Error> {
+        let (pg, connection) = store
+            .pg_config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .map_err(pg_error("connect for the job lock backup"))?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::warn!(error = %e, "postgres connection of the job lock backup ended");
+            }
+        });
+        // lock_timeout 0 waits for ever: at least 1 ms.
+        let ms = wait.as_millis().max(1);
+        pg.batch_execute(&format!("SET lock_timeout = {ms}"))
+            .await
+            .map_err(pg_error("set the wait of the job lock backup"))?;
+        if let Err(e) = pg
+            .execute("SELECT pg_advisory_lock(hashtext('backup'))", &[])
+            .await
+        {
+            if e.code() != Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
+                return Err(pg_error("take the job lock backup")(e));
+            }
+            return Err(busy(&pg, wait).await);
+        }
+        pg.batch_execute("RESET lock_timeout")
+            .await
+            .map_err(pg_error("reset the lock wait"))?;
+        // A running row whose lock nobody held belongs to a dead process.
+        pg.execute(
+            "UPDATE job SET state = 'failed', ended = now() WHERE name = 'backup' AND state = 'running'",
+            &[],
+        )
+        .await
+        .map_err(pg_error("end the backup job rows of a dead process"))?;
+        let args = serde_json::json!({ "by": "backup run", "id": id, "tag": tag }).to_string();
+        let row = pg
+            .query_one(
+                "INSERT INTO job (name, args, state, started) VALUES ('backup', $1::text::jsonb, 'running', now()) \
+                 RETURNING id",
+                &[&args],
+            )
+            .await
+            .map_err(pg_error("write the backup job row"))?;
+        Ok(Lock {
+            job: row.get(0),
+            pg,
+        })
+    }
+
+    /// The `job` row of the run gets its end; the lock ends with the session.
+    async fn end(self, ok: bool) -> Result<(), Error> {
+        let state = if ok { "done" } else { "failed" };
+        self.pg
+            .execute(
+                "UPDATE job SET state = $1, ended = now() WHERE id = $2",
+                &[&state, &self.job],
+            )
+            .await
+            .map_err(pg_error("end the backup job row"))?;
+        Ok(())
+    }
+}
+
+/// The holder of the job lock, from its running `job` row (docs/spec/cli.md#backup).
+async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
+    let holder = pg
+        .query_opt(
+            "SELECT coalesce(args->>'by', 'a process'), coalesce(args->>'id', ''), \
+                    to_char(started AT TIME ZONE 'UTC', 'HH24:MI'), \
+                    floor(extract(epoch FROM now() - started) / 60)::bigint \
+             FROM job WHERE name = 'backup' AND state = 'running' ORDER BY started DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .ok()
+        .flatten();
+    let who = match holder {
+        Some(r) => format!(
+            "{} holds the job lock backup (backup {}, started {} UTC, {} min ago)",
+            r.get::<_, String>(0),
+            r.get::<_, String>(1),
+            r.get::<_, String>(2),
+            r.get::<_, i64>(3)
+        ),
+        None => "another process holds the job lock backup".to_owned(),
+    };
+    Error::BackupFailed {
+        detail: format!(
+            "the backup target is busy: {who}; waited {} s; nothing was written",
+            wait.as_secs()
+        ),
+        fix: "retry when it ends: bigbrotr status --why backup".to_owned(),
+    }
+}
+
+/// The manifests at the target: the complete ones, newest last, and the ids of folders with no manifest.
+async fn manifests(target: &Target) -> Result<(Vec<Manifest>, Vec<String>), Error> {
+    let mut complete = Vec::new();
+    let mut incomplete = Vec::new();
+    for id in target.children("backups").await? {
+        match target.get(&format!("backups/{id}/BACKUP.json")).await? {
+            None => incomplete.push(id),
+            Some(bytes) => {
+                let m: Manifest = serde_json::from_slice(&bytes)
+                    .ok()
+                    .filter(|m: &Manifest| m.id == id && m.format == ManifestFormat::V1)
+                    .ok_or_else(|| Error::BackupFailed {
+                        detail: format!(
+                            "backups/{id}/BACKUP.json at the target is not a bigbrotr.backup/1 manifest of backup \
+                             {id}; nothing was written or deleted"
+                        ),
+                        fix: format!(
+                            "check the target; move backups/{id} out of it if that backup is damaged"
+                        ),
+                    })?;
+                complete.push(m);
+            }
+        }
+    }
+    complete.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok((complete, incomplete))
+}
+
+/// Retention (docs/spec/deploy.md#backup): the manifests outside the kept set first, then the folders of backups that
+/// never wrote their manifest, then every piece that no kept manifest names.
+async fn expire(target: &Target, cutoff: &str) -> Result<Expired, Error> {
+    let (all, incomplete) = manifests(target).await?;
+    let kept = manifest::kept(&all, cutoff);
+    let mut done = Expired::default();
+    for m in all.iter().filter(|m| !kept.contains(&m.id)) {
+        remove_backup(target, &m.id).await?;
+        done.backups += 1;
+    }
+    for id in &incomplete {
+        if target.remove(&format!("backups/{id}")).await? {
+            done.incomplete += 1;
+        }
+    }
+    let needed = manifest::needed(all.iter().filter(|m| kept.contains(&m.id)));
+    for table in target.children("pieces").await? {
+        for partition in target.children(&format!("pieces/{table}")).await? {
+            for id in target
+                .children(&format!("pieces/{table}/{partition}"))
+                .await?
+            {
+                let piece = manifest::piece_path(&table, &partition, &id);
+                if !needed.contains(&piece) && target.remove(&piece).await? {
+                    done.pieces += 1;
+                }
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// The manifest goes first: a crash after it leaves a folder that the next run sees as incomplete.
+async fn remove_backup(target: &Target, id: &str) -> Result<(), Error> {
+    let folder = format!("backups/{id}");
+    target.delete(&format!("{folder}/BACKUP.json")).await?;
+    target.remove(&folder).await.map(drop)
+}
+
+async fn backup(
+    store: &Store,
+    target: &Target,
+    run: &Run,
+    id: &str,
+    cutoff: &str,
+    lock: &Lock,
+) -> Result<RunDoc, Error> {
+    let ch = store.clickhouse();
+    if let Some(statements) = target.collection() {
+        for sql in statements {
+            ch.query(&sql)
+                .execute()
+                .await
+                .map_err(ch_error("write the named collection bb_backup"))?;
+        }
+    }
+    let expiry_before = expire(target, cutoff).await?;
+    let (existing, _) = manifests(target).await?;
+    if existing.iter().any(|m| m.id == id) {
+        return Err(Error::BackupFailed {
+            detail: format!(
+                "backup {id} exists at the target: one backup per minute; nothing was written"
+            ),
+            fix: "run it again in a minute".to_owned(),
+        });
+    }
+    let newest = existing.last();
+
+    let (postgres, files, pg_schema, cut) = copy_postgres(&lock.pg, target, id).await?;
+    let (tables, entries, rebased) = copy_clickhouse(store, target, id, newest).await?;
+
+    let mut config = Vec::new();
+    for file in &run.config {
+        let rel = format!("config/{}", file.name);
+        target
+            .put(&format!("backups/{id}/{rel}"), file.bytes.clone())
+            .await?;
+        config.push(rel);
+    }
+    let ch_schema: u32 = ch
+        .query("SELECT max(version) FROM schema_migrations")
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the ClickHouse ledger"))?;
+    let named: BTreeSet<&str> = entries.iter().map(|e| e.piece.as_str()).collect();
+    let pieces_shared = entries
+        .iter()
+        .filter(|e| !e.piece.ends_with(&format!("/{id}")))
+        .count();
+    let manifest = Manifest {
+        format: ManifestFormat::V1,
+        id: id.to_owned(),
+        tag: run.tag.clone(),
+        bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
+        schema: manifest::SchemaVersions {
+            clickhouse: ch_schema,
+            postgres: pg_schema,
+        },
+        epoch: cut,
+        tables: entries.clone(),
+        postgres: files,
+        config: config.clone(),
+    };
+    let json = serde_json::to_vec_pretty(&manifest)
+        .map_err(|e| failed(format!("the manifest cannot be written: {e}")))?;
+    target
+        .put(&format!("backups/{id}/BACKUP.json"), json)
+        .await?;
+
+    // The new base is named by a complete manifest now, so the mark of a failed proof can go.
+    for (table, partition) in &rebased {
+        lock.pg
+            .execute(
+                "UPDATE backup_proof SET chain_bad = false WHERE tbl = $1 AND partition = $2",
+                &[table, partition],
+            )
+            .await
+            .map_err(pg_error("clear chain_bad of a new base"))?;
+    }
+    let expiry_after = expire(target, cutoff).await?;
+    Ok(RunDoc {
+        format: RunFormat::V1,
+        ok: true,
+        id: id.to_owned(),
+        tag: run.tag.clone(),
+        target: target.shown().to_owned(),
+        expiry_before,
+        postgres,
+        tables,
+        config,
+        pieces: u64::try_from(named.len()).unwrap_or(u64::MAX),
+        pieces_shared: u64::try_from(pieces_shared).unwrap_or(u64::MAX),
+        expiry_after,
+        elapsed_s: 0,
+    })
+}
+
+/// Every table of the PostgreSQL database, `COPY ... TO STDOUT` in text format, in one `REPEATABLE READ READ ONLY`
+/// transaction, so all come from one instant; with the ledger version and the last acknowledged epoch of that instant.
+async fn copy_postgres(
+    pg: &tokio_postgres::Client,
+    target: &Target,
+    id: &str,
+) -> Result<(PostgresDone, Vec<PostgresFile>, u32, manifest::Cut), Error> {
+    pg.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
+        .map_err(pg_error("begin the PostgreSQL copy"))?;
+    let tables: Vec<String> = pg
+        .query(
+            "SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema() ORDER BY 1",
+            &[],
+        )
+        .await
+        .map_err(pg_error("list the PostgreSQL tables"))?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let schema: i32 = pg
+        .query_one(
+            "SELECT coalesce(max(version), 0) FROM schema_migrations",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read the PostgreSQL ledger"))?
+        .get(0);
+    let cut = pg
+        .query_opt(
+            "SELECT epoch, ins FROM batch ORDER BY epoch DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read the last acknowledged epoch"))?;
+    let mut done = PostgresDone::default();
+    let mut files = Vec::new();
+    for table in tables {
+        if !safe_segment(&table) {
+            return Err(failed(format!(
+                "the PostgreSQL table {table:?} has a name no file can take"
+            )));
+        }
+        let at = format!("copy the PostgreSQL table {table}");
+        let stream = pg
+            .copy_out(&format!("COPY \"{table}\" TO STDOUT"))
+            .await
+            .map_err(pg_error(at.clone()))?;
+        let mut stream = std::pin::pin!(stream);
+        let mut raw = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            raw.extend_from_slice(&chunk.map_err(pg_error(at.clone()))?);
+        }
+        // The text format ends each row with a newline and writes a newline in a value as \n.
+        let rows = u64::try_from(raw.iter().filter(|b| **b == b'\n').count()).unwrap_or(u64::MAX);
+        let packed = zstd::encode_all(raw.as_slice(), 0)
+            .map_err(|e| failed(format!("compress the copy of {table}: {e}")))?;
+        let file = format!("postgres/{table}.copy.zst");
+        let hash = blake3::hash(&packed).to_hex().to_string();
+        done.tables += 1;
+        done.rows += rows;
+        done.bytes += u64::try_from(packed.len()).unwrap_or(u64::MAX);
+        target.put(&format!("backups/{id}/{file}"), packed).await?;
+        files.push(PostgresFile {
+            table,
+            rows,
+            file,
+            blake3: hash,
+        });
+    }
+    pg.batch_execute("COMMIT")
+        .await
+        .map_err(pg_error("end the PostgreSQL copy"))?;
+    let cut = manifest::Cut {
+        last_acked: cut.as_ref().map(|r| r.get(0)),
+        ins: cut.as_ref().map(|r| r.get(1)),
+    };
+    Ok((done, files, u32::try_from(schema).unwrap_or(0), cut))
+}
+
+/// One active partition of a record table now.
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct Partition {
+    table: String,
+    partition_id: String,
+    rows: u64,
+    /// A part was written at or after the start minute of the newest complete manifest.
+    changed: u8,
+}
+
+type Copied = (Vec<TableDone>, Vec<TableEntry>, Vec<(String, String)>);
+
+/// Each partition of each record table: the same piece as the newest complete manifest, or a `BACKUP` as a base or an
+/// increment on that manifest's piece. Returns the tables done, the manifest entries and the partitions that left a
+/// bad chain.
+async fn copy_clickhouse(
+    store: &Store,
+    target: &Target,
+    id: &str,
+    newest: Option<&Manifest>,
+) -> Result<Copied, Error> {
+    let ch = store.clickhouse();
+    let since = newest.map_or_else(
+        || "toDateTime(0)".to_owned(),
+        |m| format!("parseDateTime('{}', '%Y-%m-%dT%H%iZ', 'UTC')", m.id),
+    );
+    // The record tables are those on the storage policy record, and the ledger, so a restore brings its migrations.
+    let partitions: Vec<Partition> = ch
+        .query(&format!(
+            "SELECT table, partition_id, sum(rows) AS rows, toUInt8(max(modification_time) >= {since}) AS changed \
+             FROM system.parts \
+             WHERE database = currentDatabase() AND active AND table IN ( \
+                 SELECT name FROM system.tables WHERE database = currentDatabase() \
+                 AND (storage_policy = 'record' OR name = 'schema_migrations')) \
+             GROUP BY table, partition_id ORDER BY table, partition_id"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the partitions of system.parts"))?;
+    let bad: BTreeSet<(String, String)> = store
+        .postgres()
+        .query(
+            "SELECT tbl, partition FROM backup_proof WHERE chain_bad",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read backup_proof"))?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let last = manifest::entries(newest);
+    let mut by_table: BTreeMap<String, Vec<Partition>> = BTreeMap::new();
+    for p in partitions {
+        by_table.entry(p.table.clone()).or_default().push(p);
+    }
+    let mut order: Vec<String> = ORDER
+        .iter()
+        .filter(|t| by_table.contains_key(**t))
+        .map(|t| (*t).to_owned())
+        .collect();
+    order.extend(
+        by_table
+            .keys()
+            .filter(|t| !ORDER.contains(&t.as_str()))
+            .cloned(),
+    );
+
+    let mut tables = Vec::new();
+    let mut entries = Vec::new();
+    let mut rebased = Vec::new();
+    for table in order {
+        let parts = by_table.remove(&table).unwrap_or_default();
+        let mut done = TableDone {
+            table: table.clone(),
+            partitions: u64::try_from(parts.len()).unwrap_or(u64::MAX),
+            bases: Vec::new(),
+            increments: Vec::new(),
+        };
+        for p in parts {
+            if !safe_segment(&p.table) || !safe_segment(&p.partition_id) {
+                return Err(failed(format!(
+                    "the partition {:?} of {:?} has a name no folder can take",
+                    p.partition_id, p.table
+                )));
+            }
+            let key = (p.table.clone(), p.partition_id.clone());
+            let chain_bad = bad.contains(&key);
+            let piece = manifest::piece_path(&p.table, &p.partition_id, id);
+            let choice = manifest::choose(last.get(&key), p.rows, p.changed != 0, chain_bad);
+            let (piece, chain) = match choice {
+                Choice::Same { piece, chain } => (piece, chain),
+                Choice::Increment { base, chain } => {
+                    match backup_piece(store, target, &p, &piece, Some(&base)).await {
+                        Ok(()) => {
+                            done.increments.push(p.partition_id.clone());
+                            (piece, chain)
+                        }
+                        // The named base is gone at the target: a piece that cannot chain starts a new base.
+                        Err(Error::ClickHouse { source, .. })
+                            if source.to_string().contains("BACKUP_NOT_FOUND") =>
+                        {
+                            target.remove(&piece).await?;
+                            backup_piece(store, target, &p, &piece, None).await?;
+                            done.bases.push(p.partition_id.clone());
+                            (piece, Vec::new())
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                Choice::Base => {
+                    backup_piece(store, target, &p, &piece, None).await?;
+                    done.bases.push(p.partition_id.clone());
+                    if chain_bad {
+                        rebased.push(key);
+                    }
+                    (piece, Vec::new())
+                }
+            };
+            entries.push(TableEntry {
+                table: p.table,
+                partition: p.partition_id,
+                rows: p.rows,
+                piece,
+                chain,
+            });
+        }
+        tables.push(done);
+    }
+    Ok((tables, entries, rebased))
+}
+
+async fn backup_piece(
+    store: &Store,
+    target: &Target,
+    p: &Partition,
+    piece: &str,
+    base: Option<&str>,
+) -> Result<(), Error> {
+    let settings = base.map_or_else(String::new, |b| {
+        format!(" SETTINGS base_backup = {}", target.clickhouse(b))
+    });
+    store
+        .clickhouse()
+        .query(&format!(
+            "BACKUP TABLE {} PARTITION ID '{}' TO {}{settings}",
+            p.table,
+            p.partition_id,
+            target.clickhouse(piece)
+        ))
+        .execute()
+        .await
+        .map_err(ch_error(format!(
+            "BACKUP of {} partition {}",
+            p.table, p.partition_id
+        )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_lines;
+
+    // Property: the copy of .env holds the operator's lines and none of the block that config env writes. Source of
+    // truth: the example .env of docs/spec/deploy.md#compose.
+    #[test]
+    fn env_lines_skip_the_generated_block() {
+        let text = "BIGBROTR_DATA=./data\n# >>> bigbrotr config env · generated · do not edit between these lines\n\
+                    BIGBROTR_MEM_COLLECT=1\n# <<< bigbrotr config env\nBIGBROTR_BACKUP_URL=s3://b/p\n";
+        assert_eq!(
+            env_lines(text),
+            "BIGBROTR_DATA=./data\nBIGBROTR_BACKUP_URL=s3://b/p\n"
+        );
+    }
+}

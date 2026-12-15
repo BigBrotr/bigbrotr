@@ -89,6 +89,11 @@ pub enum Error {
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
+    /// `backup run` refused before it wrote anything: no target or credentials that cannot be read, or a `file://`
+    /// target on the file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
+    BackupRefused { reason: String, fix: String },
+    /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
+    BackupFailed { detail: String, fix: String },
 }
 
 impl Error {
@@ -96,13 +101,17 @@ impl Error {
     /// behind this binary, as `doctor` exits on it.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Error::Url { .. } | Error::Changed { .. } | Error::Newer { .. } => 2,
+            Error::Url { .. }
+            | Error::Changed { .. }
+            | Error::Newer { .. }
+            | Error::BackupRefused { .. } => 2,
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
             | Error::CollectLocked
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
-            | Error::EpochInFlight { .. } => 1,
+            | Error::EpochInFlight { .. }
+            | Error::BackupFailed { .. } => 1,
             Error::Behind { .. } => 3,
         }
     }
@@ -139,6 +148,8 @@ impl fmt::Display for Error {
                  events written and its sightings not yet, so the events without sighting cannot be counted now"
             ),
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
+            Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
+            Error::BackupFailed { detail, .. } => f.write_str(detail),
         }
     }
 }
@@ -155,7 +166,9 @@ impl std::error::Error for Error {
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
-            | Error::Behind { .. } => None,
+            | Error::Behind { .. }
+            | Error::BackupRefused { .. }
+            | Error::BackupFailed { .. } => None,
         }
     }
 }

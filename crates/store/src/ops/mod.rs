@@ -2,6 +2,7 @@
 //! (docs/spec/code.md#lanes). `OpsCmd` is flattened into `StoreCmd`, so a new command is a variant here and an arm
 //! of `run`, its document a variant of `OpsReport` and a row of `DOCUMENTS`, and `lib.rs` never changes.
 
+pub mod backup;
 pub mod doctor;
 pub mod progress;
 pub mod reconcile;
@@ -15,6 +16,9 @@ use crate::{Error, Store};
 
 #[derive(clap::Subcommand, Debug)]
 pub enum OpsCmd {
+    /// run
+    #[command(subcommand)]
+    Backup(backup::BackupCmd),
     /// Check engines, schema, data and the invariants of the record (docs/spec/cli.md#doctor)
     Doctor,
     /// Rebuild cursors and identities from the record
@@ -32,6 +36,7 @@ pub enum OpsCmd {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum OpsReport {
+    Backup(backup::RunDoc),
     Doctor(Box<doctor::DoctorDoc>),
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
@@ -40,6 +45,11 @@ pub enum OpsReport {
 impl OpsCmd {
     /// The document types of these commands, for `bigbrotr schema json`.
     pub const DOCUMENTS: &[Document] = &[
+        Document {
+            name: "backup.run",
+            major: 1,
+            schema: || schemars::schema_for!(backup::RunDoc),
+        },
         Document {
             name: "doctor",
             major: 1,
@@ -63,6 +73,7 @@ impl OpsCmd {
             unmigrated(store).await?;
         }
         match self {
+            OpsCmd::Backup(cmd) => cmd.run(store).await.map(OpsReport::Backup),
             OpsCmd::Doctor => doctor::run(store)
                 .await
                 .map(|d| OpsReport::Doctor(Box::new(d))),
@@ -76,6 +87,7 @@ impl OpsReport {
     /// docs/spec/cli.md#exit-codes: 3 when a check completed and found a problem, else 0.
     pub fn exit_code(&self) -> u8 {
         let ok = match self {
+            OpsReport::Backup(b) => b.ok,
             OpsReport::Doctor(d) => d.ok,
             // It repairs what the record proves and says what it did: 0 (docs/spec/cli.md#short-commands).
             OpsReport::Reconcile(_) => true,
@@ -87,6 +99,7 @@ impl OpsReport {
     /// The text for people, rendered from the document and the marks alone.
     pub fn render(&self, marks: Marks) -> String {
         match self {
+            OpsReport::Backup(b) => b.render(marks),
             OpsReport::Doctor(d) => d.render(marks),
             OpsReport::Reconcile(r) => r.text(),
             OpsReport::Scrub(s) => s.render(marks),
