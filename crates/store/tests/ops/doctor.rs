@@ -75,7 +75,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
             .await
             .unwrap(),
         "session past W" => {
-            let id = ids.next(db.store()).await.unwrap();
+            let id = ids.next().await.unwrap();
             let mut epoch = bigbrotr_store::testkit::epoch(2);
             epoch.push_session(bigbrotr_store::writer::SessionRow {
                 ended_ms: W_MS + 1_000,
@@ -103,7 +103,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
         "relay only in PostgreSQL" => {
             let url = canonical("wss://only-in-postgres.example.com").unwrap();
             let only = db.store().relay_id(&url, "operator").await.unwrap();
-            let id = ids.next(db.store()).await.unwrap();
+            let id = ids.next().await.unwrap();
             ch.query(
                 "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, \
                  missing, remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
@@ -253,7 +253,7 @@ async fn epoch_during_the_run_is_no_fault() {
 
     let url = canonical("wss://relay-of-the-epoch.example.com").unwrap();
     let relay = registry.relay_id(&url, "operator").await.unwrap();
-    let mut ids = SessionIds::default();
+    let mut ids = writer.session_ids();
     let mut epoch = bigbrotr_store::testkit::epoch(2);
     for (i, e) in events[20..].iter().enumerate() {
         epoch.push(
@@ -267,19 +267,11 @@ async fn epoch_during_the_run_is_no_fault() {
         t_from,
         t_to: events[20..].iter().map(|e| e.created_at).max().unwrap() + 1,
         ended_ms: W_MS + 1_000,
-        ..session(
-            ids.next(&registry).await.unwrap(),
-            relay,
-            SessionMethod::Req,
-        )
+        ..session(ids.next().await.unwrap(), relay, SessionMethod::Req)
     });
     epoch.push_session(SessionRow {
         ended_ms: W_MS + 1_000,
-        ..session(
-            ids.next(&registry).await.unwrap(),
-            relays[0],
-            SessionMethod::Live,
-        )
+        ..session(ids.next().await.unwrap(), relays[0], SessionMethod::Live)
     });
     bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, w_ms);
     writer.commit(&epoch).await.unwrap();
@@ -456,12 +448,12 @@ async fn epoch_between_its_steps_is_no_fault() {
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
-    collect.collect_lock().await.unwrap();
+    let collect = collect.collect_lock().await.unwrap();
     plant(
         &db,
         "sighting with no event",
         &relays,
-        &mut SessionIds::default(),
+        &mut db.writer().await.session_ids(),
     )
     .await;
     let mut writer = db.writer().await;
@@ -493,7 +485,7 @@ async fn epoch_between_its_steps_is_no_fault() {
         &db,
         "event with no sighting",
         &relays,
-        &mut SessionIds::default(),
+        &mut writer.session_ids(),
     )
     .await;
     let run = doctor_at_batch(&db, NO_BOUND).await;
@@ -520,7 +512,7 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
-    collect.collect_lock().await.unwrap();
+    let collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
 
@@ -560,7 +552,7 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
-    collect.collect_lock().await.unwrap();
+    let collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
     let epoch = half_written(&db, &mut writer, &events[20..], relays[0]).await;
     let newest: i64 = db
@@ -588,7 +580,7 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
         &db,
         "event with no sighting",
         &relays,
-        &mut SessionIds::default(),
+        &mut writer.session_ids(),
     )
     .await;
     let e = run_waiting(db.store(), Duration::ZERO).await.unwrap_err();

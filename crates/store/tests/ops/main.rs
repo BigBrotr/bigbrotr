@@ -86,7 +86,7 @@ pub fn session(id: SessionId, relay: RelayId, method: SessionMethod) -> SessionR
 /// `created_at`. Session ids come from the sequence. Returns the relays and the id source.
 pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds) {
     let relays = relays(db, 2).await;
-    let mut ids = SessionIds::default();
+    let mut ids = db.writer().await.session_ids();
     let mut epoch = testkit::epoch(1);
     for (i, e) in events.iter().enumerate() {
         for &r in &relays {
@@ -97,7 +97,7 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
     let t_from = events.iter().map(|e| e.created_at).min().unwrap();
     let t_to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
     for &r in &relays {
-        let id = ids.next(db.store()).await.unwrap();
+        let id = ids.next().await.unwrap();
         epoch.push_session(SessionRow {
             t_from,
             t_to,
