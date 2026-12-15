@@ -28,10 +28,62 @@ struct Sighting {
 }
 
 #[derive(clickhouse::Row, Deserialize)]
-struct Body {
+struct Id {
     created_at: u64,
     id: [u8; 32],
     kind: u16,
+}
+
+/// The ids of the record with a `created_at` in `[from, to)`, sorted by `created_at` then id: from `sightings` with
+/// provenance `all`, else from `events`.
+fn ids_sql(provenance: bool) -> &'static str {
+    if provenance {
+        "SELECT DISTINCT created_at, id, kind FROM sightings \
+         WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id"
+    } else {
+        "SELECT DISTINCT created_at, id, kind FROM events \
+         WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id"
+    }
+}
+
+/// The number of ids that `each_id` gives for the same range.
+pub(super) async fn count_ids(
+    store: &Store,
+    provenance: bool,
+    from: u64,
+    to: u64,
+) -> Result<u64, Error> {
+    store
+        .clickhouse()
+        .query(&format!("SELECT count() FROM ({})", ids_sql(provenance)))
+        .bind(from)
+        .bind(to)
+        .fetch_one()
+        .await
+        .map_err(ch_error("count the ids of a window"))
+}
+
+/// Each id of the record with a `created_at` in `[from, to)`, once and in order, given to `f` as it is read: no list
+/// of them is kept.
+pub(super) async fn each_id(
+    store: &Store,
+    provenance: bool,
+    from: u64,
+    to: u64,
+    mut f: impl FnMut(u64, EventId, Kind),
+) -> Result<(), Error> {
+    let at = "load the ids of a window";
+    let mut rows = store
+        .clickhouse()
+        .query(ids_sql(provenance))
+        .bind(from)
+        .bind(to)
+        .fetch::<Id>()
+        .map_err(ch_error(at))?;
+    while let Some(r) = rows.next().await.map_err(ch_error(at))? {
+        f(r.created_at, EventId(r.id), Kind(r.kind));
+    }
+    Ok(())
 }
 
 impl Window {
@@ -51,26 +103,14 @@ impl Window {
             ids: Vec::new(),
             local: None,
         };
-        let ch = store.clickhouse();
         if !provenance {
-            let mut rows = ch
-                .query(
-                    "SELECT DISTINCT created_at, id, kind FROM events \
-                     WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id",
-                )
-                .bind(from)
-                .bind(to)
-                .fetch::<Body>()
-                .map_err(ch_error("load a window from events"))?;
-            while let Some(b) = rows
-                .next()
-                .await
-                .map_err(ch_error("load a window from events"))?
-            {
-                w.index(b.created_at, b.id, b.kind);
-            }
+            each_id(store, false, from, to, |created_at, id, kind| {
+                w.index(created_at, id.0, kind.0);
+            })
+            .await?;
             return Ok(w);
         }
+        let ch = store.clickhouse();
         let mut local: HashMap<RelayId, Vec<u32>> =
             relays.iter().map(|&r| (r, Vec::new())).collect();
         // Sorted as the key of sightings, so the rows of one id are adjacent and its index is the last one.
