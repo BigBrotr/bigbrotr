@@ -49,11 +49,15 @@ $CACHE/gate-slot-<i>.lock (seen in /proc/locks, so the check takes no slot), it 
 job's compose project bigbrotr-<job> (the runner sets COMPOSE_PROJECT_NAME to it), and when no slot is held it runs
 them again. The job's own processes run on; a job outside PAUSE (the probes of live relays, mutants) is never paused.
 The job's time limit counts only the time it ran unpaused. When the job ends, times out, or the runner gets TERM, its
-containers run again before the runner stops: no container stays paused. A timeout or TERM kills the process group of
-the job. Where /proc/locks does not exist (macOS) nothing is paused.
-Tested: --self-test, with fake jobs, a fake gh, a fake docker and a slot lock it holds. Not tested: systemd-run, a real
-long job, a real full gate beside a job, a container that docker fails to pause, and a job that names its compose
-project other than bigbrotr-<job>.
+containers run again before the runner stops: no container stays paused. A timeout or TERM sends TERM to the process
+group of the job, gives it GRACE seconds to clean up (gates/write-path/run removes its engines in its EXIT trap), and
+then KILLs what is left of the group: a run that ignores TERM ends too. A TERM to the runner in that grace waits for
+its end, and then the runner exits 143 with no result line. The hold file goes only after the result line and its
+issue calls, so an "add" in those seconds does not queue the job again. Where /proc/locks does not exist (macOS)
+nothing is paused.
+Tested: --self-test, with fake jobs, a fake gh, a fake docker, a slot lock it holds and a fake gates/write-path/run
+with the traps of the real one. Not tested: systemd-run, a real long job, a real full gate beside a job, a container
+that docker fails to pause, and a job that names its compose project other than bigbrotr-<job>.
 """
 import argparse, datetime, glob, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
@@ -143,6 +147,8 @@ PAUSE = {"density", "crash", "loadtest", "scale", "multimonth", "write-path"}  #
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
 POLL = 5               # seconds between two reads of the gate slots, and the step of the time a job ran
+GRACE = 120            # seconds from the TERM to the job's group to the KILL: "compose down --volumes" of the write-path
+                       # engines stops each container in up to 10 s and removes their volumes (estimate)
 DEFAULT_TIMEOUT = 12 * 3600          # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
 
@@ -294,12 +300,27 @@ def hold_containers(job, paused):
     if ids:
         subprocess.run([DOCKER, "pause" if paused else "unpause", *ids], capture_output=True)
 
-def stop_job(p):
-    """KILL the process group of the job (the shell, the job and what it started), not only the shell."""
+def signal_group(pgid, sig):
+    """Send sig to the process group; False when it has no process left."""
     try:
-        os.killpg(p.pid, signal.SIGKILL)
+        os.killpg(pgid, sig)
     except ProcessLookupError:
+        return False
+    except PermissionError:  # a process of the group runs as another user: the group is still there
         pass
+    return True
+
+def stop_job(p):
+    """TERM the process group of the job (the shell, the job and what it started), not only the shell; KILL what is
+    left of it after GRACE seconds. The shell is reaped first: until then it alone keeps the group alive, and while the
+    group lives its pid is not given to another process."""
+    signal_group(p.pid, signal.SIGTERM)
+    end = time.monotonic() + GRACE
+    while time.monotonic() < end:
+        if p.poll() is not None and not signal_group(p.pid, 0):
+            return
+        time.sleep(0.05)
+    signal_group(p.pid, signal.SIGKILL)
     p.wait()
 
 def watch(job, p, limit):
@@ -316,8 +337,7 @@ def watch(job, p, limit):
             ran += t - last
         last = t
         if ran >= limit:
-            stop_job(p)
-            return "timeout"
+            return "timeout"  # the caller runs the containers again, then stops the job
         if job in PAUSE:
             paused = gate_running()
             hold_containers(job, paused)
@@ -330,68 +350,78 @@ def run_one(job, jobs, gh="gh"):
     hold = os.path.join(home(), "hold")
     with open(hold, "w") as f:
         f.write("%s %d %d\n" % (job, need(job), os.getpid()))
-    rest = [l for l in lines("queue") if l.split()[1] != job]  # it leaves the queue when it starts: "late" is a wait
-    with open(os.path.join(home(), "queue"), "w") as f:
-        f.write("".join(l + "\n" for l in rest))
-    head = git("rev-parse", "--verify", "--quiet", "origin/dev") or git("rev-parse", "HEAD")
-    prefix, kind = bound()
-    cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
-    env = dict(os.environ, LONGRUN_BASE=base(job, head))
-    if job in PAUSE:
-        env["COMPOSE_PROJECT_NAME"] = "bigbrotr-" + job  # the project whose containers a full gate pauses
-    limit = TIMEOUT.get(job, DEFAULT_TIMEOUT)
+    term_seen = []
 
     def term(*_):
-        sys.exit(128 + signal.SIGTERM)  # the finally below stops the job and runs its containers again
+        sys.exit(128 + signal.SIGTERM)  # the finally blocks below stop the job, run its containers again, drop the hold
+
+    def term_late(*_):
+        term_seen.append(1)  # TERM while the job cleans up: let the cleanup end, then exit
     old_term = signal.signal(signal.SIGTERM, term)
-    p = None
-    with tempfile.TemporaryDirectory() as tmp:
-        wt, log = os.path.join(tmp, "job"), os.path.join(tmp, "out")
-        git("worktree", "add", "--quiet", "--detach", wt, head)
-        start = time.time()
-        try:
-            cmd = "%s%snice -n 19 sh -c %s" % (prefix, cpus, shlex.quote(command))
-            with open(log, "w") as f:  # a file, not a pipe: the runner reads the slots while the job writes
-                p = subprocess.Popen(cmd, shell=True, cwd=wt, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
-            code = watch(job, p, limit)
+    try:
+        rest = [l for l in lines("queue") if l.split()[1] != job]  # it leaves the queue when it starts: "late" is a wait
+        with open(os.path.join(home(), "queue"), "w") as f:
+            f.write("".join(l + "\n" for l in rest))
+        head = git("rev-parse", "--verify", "--quiet", "origin/dev") or git("rev-parse", "HEAD")
+        prefix, kind = bound()
+        cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
+        env = dict(os.environ, LONGRUN_BASE=base(job, head))
+        if job in PAUSE:
+            env["COMPOSE_PROJECT_NAME"] = "bigbrotr-" + job  # the project whose containers a full gate pauses
+        limit = TIMEOUT.get(job, DEFAULT_TIMEOUT)
+        p = None
+        with tempfile.TemporaryDirectory() as tmp:
+            wt, log = os.path.join(tmp, "job"), os.path.join(tmp, "out")
+            git("worktree", "add", "--quiet", "--detach", wt, head)
+            start = time.time()
+            try:
+                cmd = "%s%snice -n 19 sh -c %s" % (prefix, cpus, shlex.quote(command))
+                with open(log, "w") as f:  # a file, not a pipe: the runner reads the slots while the job writes
+                    p = subprocess.Popen(cmd, shell=True, cwd=wt, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+                code = watch(job, p, limit)
+            finally:
+                signal.signal(signal.SIGTERM, term_late)
+                if job in PAUSE:
+                    hold_containers(job, False)  # no container stays paused: the job ended, timed out or the runner got TERM
+                if p is not None and p.poll() is None:
+                    stop_job(p)
+                git("worktree", "remove", "--force", wt)
+                signal.signal(signal.SIGTERM, term)
+            if term_seen:
+                term()
             out = open(log, errors="replace").read() + ("\ntimeout: ran %d s, paused time not counted" % limit if code == "timeout" else "")
-        finally:
-            signal.signal(signal.SIGTERM, old_term)
-            if job in PAUSE:
-                hold_containers(job, False)  # no container stays paused: the job ended, timed out or the runner got TERM
-            if p is not None and p.poll() is None:
-                stop_job(p)
-            git("worktree", "remove", "--force", wt)
-            os.path.exists(hold) and os.remove(hold)
-    m = re.search(pattern, out)
-    count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
-    state = "failed" if code not in OK_EXIT.get(job, (0,)) else "ok" if count > 0 else "empty"
-    result = "%s %s %s count=%d limit=%s secs=%d commit=%s" % (fmt(now()), job, state, count, kind, time.time() - start, head)
-    with open(os.path.join(home(), "results"), "a") as f:
-        f.write(result + "\n")
-    missed = [l.strip() for l in out.splitlines() if l.startswith("MISSED")] if job == "mutants" else []
-    if missed:
-        found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", "Close in:title", "--json", "number,title,milestone"],
-                               capture_output=True, text=True).stdout
-        closes = [i for i in json.loads(found or "[]") if i["title"].startswith("Close ")]
-        stage = lambda i: tuple(int(x) for x in re.findall(r"\d+", (i.get("milestone") or {}).get("title") or "999")[:2])
-        if closes:
-            target = min(closes, key=stage)["number"]
-            subprocess.run([gh, "issue", "comment", str(target), "--body", "Mutants: %d survivors at %s (tools/longrun mutants)\n\n%s" % (
-                len(missed), head[:9], "\n".join("- " + l for l in missed))], capture_output=True, text=True)
-    if job in STUDY:
-        subprocess.run([gh, "issue", "edit", str(STUDY[job]), "--remove-label", "needs-time", "--remove-label", "blocked"],  # the wait ends
-                       capture_output=True, text=True)
-        subprocess.run([gh, "issue", "comment", str(STUDY[job]), "--body", "Measurement done (tools/longrun): `%s`" % result],
-                       capture_output=True, text=True)
-    if state != "ok":
-        title, body = "longrun/%s failed" % job, "Result %s at %s, exit %s, count %d.\n\n```\n%s\n```" % (state, head[:9], code, count, out[-1500:])
-        found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", 'in:title "%s"' % title, "--json", "number,title"],
-                               capture_output=True, text=True).stdout
-        n = next((i["number"] for i in json.loads(found or "[]") if i["title"] == title), None)
-        subprocess.run([gh, "issue", "comment", str(n), "--body", body] if n else [gh, "issue", "create", "--title", title, "--body", body],
-                       capture_output=True, text=True)
-    return state
+        m = re.search(pattern, out)
+        count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
+        state = "failed" if code not in OK_EXIT.get(job, (0,)) else "ok" if count > 0 else "empty"
+        result = "%s %s %s count=%d limit=%s secs=%d commit=%s" % (fmt(now()), job, state, count, kind, time.time() - start, head)
+        with open(os.path.join(home(), "results"), "a") as f:
+            f.write(result + "\n")
+        missed = [l.strip() for l in out.splitlines() if l.startswith("MISSED")] if job == "mutants" else []
+        if missed:
+            found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", "Close in:title", "--json", "number,title,milestone"],
+                                   capture_output=True, text=True).stdout
+            closes = [i for i in json.loads(found or "[]") if i["title"].startswith("Close ")]
+            stage = lambda i: tuple(int(x) for x in re.findall(r"\d+", (i.get("milestone") or {}).get("title") or "999")[:2])
+            if closes:
+                target = min(closes, key=stage)["number"]
+                subprocess.run([gh, "issue", "comment", str(target), "--body", "Mutants: %d survivors at %s (tools/longrun mutants)\n\n%s" % (
+                    len(missed), head[:9], "\n".join("- " + l for l in missed))], capture_output=True, text=True)
+        if job in STUDY:
+            subprocess.run([gh, "issue", "edit", str(STUDY[job]), "--remove-label", "needs-time", "--remove-label", "blocked"],  # the wait ends
+                           capture_output=True, text=True)
+            subprocess.run([gh, "issue", "comment", str(STUDY[job]), "--body", "Measurement done (tools/longrun): `%s`" % result],
+                           capture_output=True, text=True)
+        if state != "ok":
+            title, body = "longrun/%s failed" % job, "Result %s at %s, exit %s, count %d.\n\n```\n%s\n```" % (state, head[:9], code, count, out[-1500:])
+            found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", 'in:title "%s"' % title, "--json", "number,title"],
+                                   capture_output=True, text=True).stdout
+            n = next((i["number"] for i in json.loads(found or "[]") if i["title"] == title), None)
+            subprocess.run([gh, "issue", "comment", str(n), "--body", body] if n else [gh, "issue", "create", "--title", title, "--body", body],
+                           capture_output=True, text=True)
+        return state
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        os.path.exists(hold) and os.remove(hold)
 
 def runner(jobs, gh="gh"):
     lock = os.path.join(home(), "lock")
@@ -408,7 +438,7 @@ def runner(jobs, gh="gh"):
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, available
+    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available
     real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
     window = TIMEOUT.get("write-path")
     with tempfile.TemporaryDirectory() as tmp:
@@ -435,7 +465,8 @@ def self_test():
         subprocess.run(["git", "-C", ROOT, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         fake = os.path.join(ROOT, "gh")
         with open(fake, "w") as f:
-            f.write('#!/bin/sh\necho "$*" >> "%s/calls"; [ "$2" = list ] && { cat "%s/list.json" 2>/dev/null || echo "[]"; }; exit 0\n' % (ROOT, ROOT))
+            f.write('#!/bin/sh\necho "$*" >> "%s/calls"; [ -e "%s" ] && echo "$*" >> "%s/held"\n'  # held: a call while the hold file is there
+                    '[ "$2" = list ] && { cat "%s/list.json" 2>/dev/null || echo "[]"; }; exit 0\n' % (ROOT, os.path.join(home(), "hold"), ROOT, ROOT))
         os.chmod(fake, 0o755)
         jobs = {"fuzz": ("echo 'Done 42 runs'", r"Done (\d+) runs", 24), "soak": ("true", r"(\d+) hours", 24),
                 "crash": ("echo boom; exit 1", r"x(\d+)", 24), "slow": ("sleep 5", r"(\d+)", 1)}
@@ -593,11 +624,11 @@ def self_test():
             fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return slot
 
-        def on_mark(act):
-            """Run act once the job touches the file mark (a thread: run_one blocks until the job ends)."""
+        def on_mark(act, path=mark):
+            """Run act once the job touches the file path (a thread: run_one blocks until the job ends)."""
             def wait():
                 for _ in range(600):
-                    if os.path.exists(mark):
+                    if os.path.exists(path):
                         return act()
                     time.sleep(0.05)
             threading.Thread(target=wait, daemon=True).start()
@@ -659,24 +690,41 @@ def self_test():
         assert write_path("bigbrotr-write-path")[1] == ["cargo"], "the project of the job: the run stops before the build"
         print("--- write-path window: the command of JOBS on a fake gates/write-path/run, A K N three times")
         # The fake logs its arguments; its call number FAKE_FAIL exits 1, FAKE_HANG touches mark and waits up to 10 s
-        # for the file go (sleep 30 when there is no go file), and each call first sleeps FAKE_SLEEP s.
+        # for the file go (sleep 30 when there is no go file), and each call first sleeps FAKE_SLEEP s. Its traps are
+        # those of the harness: TERM exits 143, and the EXIT trap (there: compose down --volumes) writes the call number
+        # to wp.cleaned. Call FAKE_IGNORE ignores TERM; in call FAKE_SLOW_EXIT the EXIT trap touches the file grace and
+        # waits up to 10 s for the file go.
         wp_calls, wp_go, wp_scratch = os.path.join(ROOT, "wp.calls"), os.path.join(ROOT, "go"), os.path.join(ROOT, "scratch")
+        wp_cleaned, wp_pid, grace = os.path.join(ROOT, "wp.cleaned"), os.path.join(ROOT, "wp.pid"), os.path.join(ROOT, "grace")
         load_txt = os.path.join(wp_scratch, "gates", "write-path", "load.txt")
         os.makedirs(os.path.join(ROOT, "gates", "write-path"))
+        wait_go = 'i=0; until [ -e %s ]; do i=$((i+1)); [ $i -lt 200 ] || break; sleep 0.05; done' % wp_go
         with open(os.path.join(ROOT, "gates", "write-path", "run"), "w") as f:
-            f.write('#!/bin/sh\necho "$*" >> %s\nn=$(wc -l < %s)\nsleep "${FAKE_SLEEP:-0}"\n'
-                    '[ "$n" = "${FAKE_FAIL:-}" ] && exit 1\n'
-                    'if [ "$n" = "${FAKE_HANG:-}" ]; then touch %s; i=0; until [ -e %s ]; do i=$((i+1)); [ $i -lt 200 ] || '
-                    'exec sleep 30; sleep 0.05; done; fi\necho "epochs 7"\n' % (wp_calls, wp_calls, mark, wp_go))
+            f.write('#!/bin/sh\ntrap \'exit 143\' TERM INT\n'
+                    'trap \'[ "$n" = "${FAKE_SLOW_EXIT:-}" ] && { touch %s; %s; }; echo "$n" >> %s\' EXIT\n'
+                    'echo "$*" >> %s\nn=$(wc -l < %s)\necho $$ > %s\n[ "$n" = "${FAKE_IGNORE:-}" ] && trap \'\' TERM\n'
+                    'sleep "${FAKE_SLEEP:-0}"\n[ "$n" = "${FAKE_FAIL:-}" ] && exit 1\n'
+                    'if [ "$n" = "${FAKE_HANG:-}" ]; then touch %s; %s; [ -e %s ] || sleep 30; fi\necho "epochs 7"\n'
+                    % (grace, wait_go, wp_cleaned, wp_calls, wp_calls, wp_pid, mark, wait_go, wp_go))
         os.chmod(os.path.join(ROOT, "gates", "write-path", "run"), 0o755)
         subprocess.run(["git", "-C", ROOT, "add", "gates"], check=True); subprocess.run(["git", "-C", ROOT, "commit", "-qm", "wp"], check=True)
         os.environ["BB_SCRATCH"], wp = wp_scratch, {"write-path": JOBS["write-path"]}
         stamp = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (before|after) ([AKN]) (\d+\.\d\d) (\d+\.\d\d) (\d+\.\d\d) \S+ \d+ some avg10="
 
-        def wp_reset(fail="", hang="", sleep="0"):
-            for path in (wp_calls, load_txt, mark, wp_go):
+        def wp_reset(fail="", hang="", sleep="0", ignore="", slow_exit=""):
+            for path in (wp_calls, load_txt, mark, wp_go, wp_cleaned, wp_pid, grace, os.path.join(ROOT, "held")):
                 os.path.exists(path) and os.remove(path)
-            os.environ.update(FAKE_FAIL=fail, FAKE_HANG=hang, FAKE_SLEEP=sleep)
+            os.environ.update(FAKE_FAIL=fail, FAKE_HANG=hang, FAKE_SLEEP=sleep, FAKE_IGNORE=ignore, FAKE_SLOW_EXIT=slow_exit)
+
+        def cleaned():
+            return open(wp_cleaned).read().split() if os.path.exists(wp_cleaned) else []
+
+        def gone(pid):
+            """No process has this pid, or a zombie that its new parent has yet to reap: it runs no trap."""
+            try:
+                return open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[0] == "Z"
+            except OSError:
+                return True
 
         def wp_run(**fake_env):
             wp_reset(**fake_env)
@@ -690,19 +738,45 @@ def self_test():
         print("--- write-path window: the second run fails; the 7 after it still run, and the result is failed")
         st, got, load = wp_run(fail="2")
         assert st == "failed" and got == nine and lines("results")[-1].split()[1:3] == ["write-path", "failed"], (st, got)
+        assert cleaned() == [str(i) for i in range(1, 10)], "each run ran its EXIT trap: %s" % cleaned()
+        assert "issue create --title longrun/write-path failed" in open(os.path.join(ROOT, "held")).read(), \
+            "the hold file stays until the result line and its issue calls: an add then does not queue the job again"
         assert len(load) == 18, load
         for i, l in enumerate(load):
             m = re.match(stamp, l)
             assert m and m.group(1) == ("before", "after")[i % 2] and m.group(2) == "AKNAKNAKN"[i // 2], (i, l)
-        print("--- write-path window: a run that hangs is killed at the window's end, with the job; the result is failed")
-        TIMEOUT = {"write-path": 1}
+        print("--- write-path window: a run that hangs gets TERM at the window's end and runs its EXIT trap; the result is failed")
+        TIMEOUT, GRACE = {"write-path": 3}, 20
         st, got, load = wp_run(hang="1")
         assert st == "failed" and got == nine[:1] and [l.split()[1] for l in load] == ["before"], (st, got, load)
-        assert "timeout: ran 1 s" in calls().split("--title longrun/write-path failed")[-1], "the issue of this result says timeout"
-        print("--- write-path window: a window too short for 9 runs ends in failed, after the runs that fit")
-        st, got, load = wp_run(sleep="0.4")
+        assert cleaned() == ["1"], "the EXIT trap ran at the timeout: %s" % cleaned()
+        assert "timeout: ran 3 s" in calls().split("--title longrun/write-path failed")[-1], "the issue of this result says timeout"
+        print("--- write-path window: a run that ignores TERM is KILLed after the grace; nothing of its group is left")
+        TIMEOUT, GRACE = {"write-path": 1}, 1
+        st, got, load = wp_run(hang="1", ignore="1")
+        assert st == "failed" and got == nine[:1] and cleaned() == [], (st, got, cleaned())
+        assert gone(int(open(wp_pid).read())), "the run that ignored TERM still runs"
+        print("--- write-path window: a window too short for 9 runs ends in failed, after the runs that fit, each cleaned")
+        TIMEOUT, GRACE = {"write-path": 3}, 20
+        st, got, load = wp_run(sleep="1")
         assert st == "failed" and 1 <= len(got) < 9 and got == nine[:len(got)], (st, got)
         assert len(load) in (2 * len(got) - 1, 2 * len(got)), "each run that started has its before line: %s" % load
+        assert cleaned() == [str(i) for i in range(1, len(got) + 1)], "each run that started ran its EXIT trap: %s %s" % (got, cleaned())
+        print("--- write-path window: TERM to the runner in the grace of a timeout: the cleanup ends, then the runner exits 143")
+        results = len(lines("results"))
+        wp_reset(hang="1", slow_exit="1")
+
+        def term_in_grace():
+            os.kill(os.getpid(), signal.SIGTERM)
+            open(wp_go, "w").close()
+        on_mark(term_in_grace, grace)
+        try:
+            run_one("write-path", wp, fake)
+            raise AssertionError("the runner got TERM in the grace and went on")
+        except SystemExit as e:
+            assert e.code == 128 + signal.SIGTERM, e.code
+        assert cleaned() == ["1"] and gone(int(open(wp_pid).read())), "the EXIT trap ended in the grace: %s" % cleaned()
+        assert len(lines("results")) == results and not os.path.exists(os.path.join(home(), "hold")), "a runner that dies loses its job"
         TIMEOUT = {}
         print("--- write-path window: a second add while it runs does not queue it again; the stop file mid-window "
               "takes no run from it")
@@ -738,11 +812,12 @@ def self_test():
         except SystemExit as e:
             assert e.code == 128 + signal.SIGTERM, e.code
         assert open(wp_calls).read().splitlines() == nine[:3] and len(lines("results")) == results, open(wp_calls).read()
+        assert cleaned() == ["1", "2", "3"], "the run that got TERM ran its EXIT trap: %s" % cleaned()
         assert not os.path.exists(os.path.join(home(), "hold")), "a runner that dies loses its job"
         del os.environ["BB_SCRATCH"]
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
           "memory declarations, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study, "
-          "pause while a full gate runs, the project of write-path, the write-path window")
+          "pause while a full gate runs, the project of write-path, the write-path window, TERM then KILL after the grace")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
