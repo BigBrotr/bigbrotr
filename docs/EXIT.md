@@ -47,7 +47,7 @@ The logical model is settled at the close ([data.md](spec/data.md#freeze)): colu
 | 7 | Logical model settled ([data.md](spec/data.md#freeze)) | `schema::tables_match_data_md`, `schema::frozen_ddl_hash` (the logical hash, pinned at this close), `schema::src_rows_stay_apart` (rows with `src` 0 and N on one key stay apart, `min(first_seen)` per `src`, `DELETE … WHERE src = N` removes only N) and `schema::canon_map_equals_merged` (`dictGetOrDefault` over address rows equals the merged count) pass | `v0.2-settled.sh` |
 | 8 | URL rules v1 and the dial guard ([census.md](spec/census.md#exit-tests)) | every vector passes; no collision on the 19,286 URLs of the test corpus | gate |
 | 9 | Security exit tests of v0.2 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full` | gate |
-| 10 | Byte pools idle after the load test run of rows 1 and 2 of this table ([flow.md](spec/flow.md#idle-pools)) | one collect process in the run: `collect_restarts` 0 (Docker `RestartCount`); after row 5, exactly one reading each of `live`, `history` and `message`, each 0 bytes | `v0.2-idle-pools.sh` |
+| 10 | Byte pools idle after the load test run of rows 1 and 2 of this table ([flow.md](spec/flow.md#idle-pools)) | one collect process in the run: `collect_container` and `collect_started_ms` (the `Id` and `State.StartedAt` of the collect container, `docker inspect`) are the same after `up` and at the idle reading; after row 5, exactly one reading each of `live`, `history` and `message`, each 0 bytes | `v0.2-idle-pools.sh` |
 
 <a id="load-test"></a>
 ### Load test
