@@ -173,6 +173,7 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
         ended_rx,
         running_rx,
         epoch_tx,
+        watch::channel(serde_json::Value::Null).1,
         metrics::register(&mut registry),
     );
     let mut got = None;

@@ -4,6 +4,7 @@
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
 pub mod chain;
+pub mod coordination;
 pub mod coverage;
 pub mod dedupe;
 pub mod disk;

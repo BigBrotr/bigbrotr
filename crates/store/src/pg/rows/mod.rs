@@ -9,6 +9,7 @@
 
 pub mod alert_state;
 pub mod backup_proof;
+pub mod batch;
 pub mod candidate;
 pub mod derived;
 pub mod endpoint;

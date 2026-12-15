@@ -308,7 +308,8 @@ async fn collect_runs_doctor() {
 // Property: a governor tick as the user collect, which runs the governor in the collect container, reads every signal
 // and writes its row on a migrated database. Source of truth: the number of insert blocks into a table with merges
 // stopped (one part each), and system.disks as the admin user, equal within 1 GB as other tests write beside this one.
-// The first tick writes no row when a read fails, so a row with P, M and L known proves that every read passed; before
+// The first tick writes no row when a read fails, so a row with P, M and L known proves that every read passed, also
+// the bytes of the record in `stages.store`, equal to the sum of the active parts by SQL as the admin user; before
 // the grants of 0005_governor_reads.sql the engine refused system.parts, system.metrics and system.events with
 // ACCESS_DENIED (issue #1185).
 #[tokio::test]
@@ -328,6 +329,18 @@ async fn collect_runs_governor() {
     ] {
         ch.query(&sql).execute().await.unwrap();
     }
+    // No merge from here on, so the active parts of the tick are those read by SQL after it.
+    let tables: Vec<String> = ch
+        .query("SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'")
+        .fetch_all()
+        .await
+        .unwrap();
+    for table in tables {
+        ch.query(&format!("SYSTEM STOP MERGES `{table}`"))
+            .execute()
+            .await
+            .unwrap();
+    }
     let collect = store_as(&db, "collect").await;
     let pool = Pool::new(GB, GB, GB);
     let (_ended, ended_rx) = mpsc::channel(1);
@@ -344,6 +357,7 @@ async fn collect_runs_governor() {
         ended_rx,
         running_rx,
         epoch_tx,
+        watch::channel(serde_json::Value::Null).1,
         StoreMetrics::default(),
     );
     let at = UNIX_EPOCH + Duration::from_secs(1_000);
@@ -370,4 +384,12 @@ async fn collect_runs_governor() {
         "{} against {free}",
         r.disk_free
     );
+    // The bytes of the record, read as collect, are those of the active parts as the admin user reads them.
+    let bytes: u64 = ch
+        .query("SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(bytes > 0);
+    assert_eq!(r.stages["store"]["record_bytes"], bytes);
 }
