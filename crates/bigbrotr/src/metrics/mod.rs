@@ -24,13 +24,16 @@ pub(crate) struct Handles {
     pub(crate) net: bigbrotr_net::metrics::NetMetrics,
     pub(crate) store: bigbrotr_store::metrics::StoreMetrics,
     // The reference needs no placeholder series of this crate: every series exists from the start.
-    #[expect(dead_code, reason = "the role takes it with #1285")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "collect counts into it with #1286")
+    )]
     pub(crate) bigbrotr: BigbrotrMetrics,
 }
 
 /// The registry of a role and the handles of each crate: the one place where the crates register, so the served
-/// registry and the reference cannot list different crates. The handles reach the role with #1285 and #1286; until
-/// then each series stays at its start value.
+/// registry and the reference cannot list different crates. `serving` keeps the registry for `/metrics` and passes
+/// the handles to the role; a second call makes a second registry, whose counts never show in the first.
 pub(crate) fn registry() -> (Registry, Handles) {
     let mut registry = Registry::default();
     let handles = Handles {
@@ -594,6 +597,42 @@ mod tests {
         let (mut more, _) = registry();
         let _ = bigbrotr_net::metrics::register(&mut more);
         assert_ne!(descriptors(&more), served);
+    }
+
+    // Property: no two crates register the same name in the served registry, so a scrape has one family per name;
+    // a crate that registers a name of another crate is found by name, and its scrape repeats the family, which no
+    // OpenMetrics reader takes.
+    // Source of truth: the registered descriptors, read in the debug form of each registry; the OpenMetrics text
+    // format (a MetricFamily name is unique in an exposition).
+    #[test]
+    fn no_name_twice() {
+        let twice = |registry: &Registry| {
+            let mut names = descriptors(registry);
+            names.sort();
+            let mut seen: Vec<String> = names
+                .windows(2)
+                .filter(|w| w[0] == w[1])
+                .map(|w| w[0].clone())
+                .collect();
+            seen.dedup();
+            seen
+        };
+        assert_eq!(twice(&registry().0), Vec::<String>::new());
+
+        let (mut clash, _) = registry();
+        let _ = register(&mut clash);
+        let names = twice(&clash);
+        assert!(
+            names.contains(&"bb_bigbrotr_live_lag_seconds".to_owned()),
+            "{names:?}"
+        );
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, &clash).unwrap();
+        assert_eq!(
+            text.matches("# TYPE bb_bigbrotr_live_lag_seconds gauge\n")
+                .count(),
+            2
+        );
     }
 
     // Property: the reference has one row per TYPE line, the sample name of a counter ends in `_total`, the unit is

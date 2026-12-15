@@ -112,12 +112,11 @@ fast() {
   # No absolute home path in tracked files.
   if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
   # The design check prints its FAIL lines on stdout: show them only when it fails, so a red gate names its reason.
-  # The design site check reads only design/ and renders it in two browsers (minutes, and flaky under load, #1302):
+  # The design site check reads only design/ and renders it in two browsers (minutes):
   # it runs when a file under design/ differs from origin/dev, or with no origin/dev.
   # A missing ref makes git diff exit 128, so the check runs; the full name is not shadowed by a branch or tag.
   if ! git diff --quiet refs/remotes/origin/dev -- design/ 2>/dev/null; then
     out=$(cd design && python3 study/tools/build.py --check 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s\n' "$out" | grep '^quarantine #' || true  # #1305: a green run keeps its quarantine lines in the log
     echo "design check: ran"
   else
     echo "design check: skipped, design/ equals origin/dev"

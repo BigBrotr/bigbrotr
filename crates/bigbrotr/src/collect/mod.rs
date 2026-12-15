@@ -1,12 +1,21 @@
 //! The collect role (docs/spec/collect.md#role): the start path, one actor per listed relay, the admission stage, the
 //! chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
 //!
-//! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map and
-//! the admission metrics in the stage; the scheduler and the governor come with their issues.
+//! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map,
+//! loaded at the start, and the admission metrics in the stage; the cursor check of the start repair; the scheduler
+//! and the governor come with their issues.
 
 mod admit;
 mod health;
 mod metrics;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the role runs the plan with #584 and asks the samples with #586"
+    )
+)]
+mod scheduler;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -23,8 +32,9 @@ use bigbrotr_net::actor::{self, Handle, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_store::dedupe::fallback;
+use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
 use bigbrotr_store::migrations::{self, Mode};
+use bigbrotr_store::ops::reconcile;
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::writer::Writer;
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
@@ -52,6 +62,9 @@ const ENGINES_RETRY: Duration = Duration::from_secs(2);
 const SCHEMA_WAIT: Duration = Duration::from_secs(5);
 /// A session id that PostgreSQL did not give is asked again after this wait; the actor waits for it.
 const IDS_RETRY: Duration = Duration::from_secs(1);
+/// The dedupe map holds the ids of the last 48 h (docs/spec/collect.md#dedupe-map, fill rule 1): the start loads them,
+/// and the window of that load closes 48 h later.
+const MAP_HOLD_MS: i64 = 48 * 3_600_000;
 
 /// How the role ended after a signal: SIGTERM is the clean stop of Compose (exit 0), SIGINT a Ctrl-C (exit 130,
 /// docs/spec/cli.md#exit-codes). Both stop the same way.
@@ -123,7 +136,7 @@ pub(crate) fn role(path: &Path, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    match runtime.block_on(run(&ch, &pg, urls, limits, pool)) {
+    match runtime.block_on(run(&ch, &pg, urls, limits, pool, config.provenance)) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Failure::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -151,13 +164,16 @@ pub(crate) fn role(path: &Path, out: &Out) -> u8 {
     }
 }
 
-/// What the start path leaves for the run: the store that holds the lock, the writer, the relays with their ids, and
-/// the start of the live gap that every relay asks first.
+/// What the start path leaves for the run: the store that holds the lock, the writer, the relays with their ids, the
+/// start of the live gap that every relay asks first, and the dedupe map with the window of its load and the time at
+/// which that window closes.
 struct Started {
     store: Store,
     writer: Writer,
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
     gap_from_ms: Option<i64>,
+    map: Map,
+    loaded: (WindowId, i64),
 }
 
 async fn run(
@@ -166,12 +182,13 @@ async fn run(
     urls: Vec<RelayUrl>,
     limits: Limits,
     pool: Pool,
+    provenance: bool,
 ) -> Result<Stopped, Failure> {
     // Before any step: a SIGTERM during the start ends the role with nothing written.
     let mut signals = Signals::new()?;
     let resolver = Resolver::new().map_err(|e| Failure::Host("the DNS resolver", e))?;
     let begun = async {
-        let started = start(ch, pg, urls).await?;
+        let started = start(ch, pg, urls, provenance).await?;
         // After `start`: the engines answered, so a name of the Compose network has its address now.
         Ok::<_, Failure>((started, engines(ch, pg, &resolver).await?))
     };
@@ -184,6 +201,8 @@ async fn run(
         writer,
         relays,
         gap_from_ms,
+        map,
+        loaded,
     } = started;
     let store = Arc::new(store);
     let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
@@ -210,6 +229,8 @@ async fn run(
         read: admit::read_of(Arc::clone(&store)),
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
+        map,
+        loaded: Some(loaded),
     };
     let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
     tracing::info!(relays = relays.len(), "collect starts");
@@ -253,23 +274,22 @@ async fn run(
     Ok(how)
 }
 
-/// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash, as v0.1 has them: the configuration is checked
-/// before (step 1); step 2 checks the versions of both engines and takes no schema lock; step 3 closes the open
-/// sessions (no history cursor and no `marked_day` exist before v0.2); no dedupe map (step 4); the actors dial at
-/// 4 opens per second per address in `net::addr` (step 5); step 6 reads W, from which each actor asks its gap.
-async fn start(ch: &str, pg: &str, urls: Vec<RelayUrl>) -> Result<Started, Error> {
+/// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
+/// checks the versions of both engines and takes no schema lock (v0.3); step 3 is `repair`; step 4 loads the dedupe
+/// map; the actors dial at 4 opens per second per address in `net::addr` (step 5); step 6 reads W, from which each
+/// actor asks its gap.
+async fn start(
+    ch: &str,
+    pg: &str,
+    urls: Vec<RelayUrl>,
+    provenance: bool,
+) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
     store.collect_lock().await?;
     schema(&store).await?;
     let mut writer = store.writer().await?;
-    // A clean stop leaves no `open` session, so an `open` row is the sign of an unclean stop.
-    let closed = writer.close_open_sessions().await?;
-    if closed > 0 {
-        tracing::warn!(
-            sessions = closed,
-            "start repair: open sessions closed as interrupted at W"
-        );
-    }
+    repair(&store, &mut writer).await?;
+    let (map, loaded) = load_map(&store, admit::now_ms(), provenance).await?;
     // After the repair, which closes the open sessions at this W. No `batch` row of collect, or a W of 0, is a first
     // start: an epoch sealed before the admission stage sent a W has `w` 0 (`chain::run`), so no live row was ever
     // confirmed, and a gap from 0 would ask every relay for its whole history.
@@ -284,7 +304,42 @@ async fn start(ch: &str, pg: &str, urls: Vec<RelayUrl>) -> Result<Started, Error
         writer,
         relays,
         gap_from_ms,
+        map,
+        loaded,
     })
+}
+
+/// Step 3: the cursor part of `bigbrotr reconcile`, then the close of the sessions that an unclean stop left `open`.
+/// The cursor check runs at every start: the `batch` rows do not name the cursors that an epoch moved, and after a
+/// clean stop no cursor is ahead of its sessions, so it moves nothing then. The close goes last: an `open` row is the
+/// sign of an unclean stop, so a stop during the repair leaves the sign, and the next start runs the whole repair
+/// again. Each step is idempotent and deletes no row.
+async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
+    let moved = reconcile::cursors(store, None).await?;
+    let closed = writer.close_open_sessions().await?;
+    if closed > 0 || !moved.back.is_empty() {
+        tracing::warn!(
+            sessions = closed,
+            cursors = moved.back.len(),
+            "start repair: open sessions closed as interrupted at W, cursors moved back to what the sessions prove"
+        );
+    }
+    Ok(())
+}
+
+/// Step 4: one read of the ids with a `created_at` from 48 h before `now_ms` on, into a new map. Its window stays open
+/// for 48 h, so a copy of those ids that arrives again is known in RAM, never asked of the fallback read. With
+/// provenance `off` the read is on `events` (docs/spec/collect.md#dedupe-map).
+async fn load_map(
+    store: &Store,
+    now_ms: i64,
+    provenance: bool,
+) -> Result<(Map, (WindowId, i64)), Error> {
+    let from = u64::try_from((now_ms - MAP_HOLD_MS).div_euclid(1_000)).unwrap_or(0);
+    let window = Window::read(store, from, u64::MAX, &[], provenance).await?;
+    let mut map = Map::new();
+    let id = map.load_window(window);
+    Ok((map, (id, now_ms + MAP_HOLD_MS)))
 }
 
 /// Step 8 of the dial guard: every address of every host of the two engine URLs (docs/spec/collect.md#dial-guard).
