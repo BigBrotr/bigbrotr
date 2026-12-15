@@ -664,7 +664,8 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `dedupe::stored_without_sighting_is_known` | [collect.md#dedupe-map](collect.md#dedupe-map) |
 | v0.2 | `session::written_window_is_read_window`, `session::pause_never_covered`, `session::nothing_covered_by_failed_check` | [collect.md#sessions](collect.md#sessions) |
 | v0.2 | `addr::table_matches_spec` | [collect.md#limits](collect.md#limits) |
-| v0.2 | `start::repair_after_unclean_stop` | [collect.md#start-stop-crash](collect.md#start-stop-crash) |
+| v0.2 | `start::repair_after_unclean_stop`, `start::cut_epoch_completed_at_start` | [collect.md#start-stop-crash](collect.md#start-stop-crash) |
+| v0.2 | `chain::journal_row_until_acknowledged`, `chain::complete_journal_writes_stored_bodies_only`, `chain::epoch_number_above_journal` | [flow.md#epoch](flow.md#epoch) |
 | v0.3 | `relays::live_budget_order`, `relays::no_rotation` | [collect.md#relays](collect.md#relays) |
 | v0.3 | `net::user_agent_on_every_request` | [collect.md#user-agent](collect.md#user-agent) |
 | v0.3 | `retry::pause_shared_by_roles` | [collect.md#backoff](collect.md#backoff) |
