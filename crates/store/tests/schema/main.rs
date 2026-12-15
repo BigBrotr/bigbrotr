@@ -4,6 +4,7 @@
 mod exact;
 mod fixture;
 mod layout;
+mod pg;
 mod presence;
 mod reader;
 mod rows;
@@ -141,10 +142,45 @@ async fn undeclared_rewrites(db: &TempDb, list: &[Migration]) -> Vec<String> {
     out
 }
 
-// Property: every ClickHouse file whose statements rewrite data declares itself heavy (docs/spec/code.md#migrations,
-// docs/spec/deploy.md#upgrade). Source of truth: the mutations that the engine itself counts for each file. Three
-// planted files after the chain: an online ADD COLUMN with a default passes, an online type change is found, the same
-// change declared heavy passes.
+/// The PostgreSQL files of `list` that rewrite a table and do not declare `-- heavy` on their first line. The files
+/// run in order in the empty database of `db`, each in one transaction as `migrate` runs it; a file rewrites a table
+/// when the catalog gives a table that existed before it a new data file (`relfilenode`). An `ADD COLUMN` with no
+/// default or a constant one keeps the file; a type change, a volatile default or a `TRUNCATE` writes a new one.
+async fn undeclared_rewrites_pg(db: &TempDb, list: &[Migration]) -> Vec<String> {
+    let pg = db.postgres();
+    let files = || async {
+        pg.query(
+            "SELECT c.oid::bigint, c.relfilenode::bigint FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1)))
+        .collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    for m in list {
+        let before = files().await;
+        pg.batch_execute(&format!("BEGIN;\n{}\n;COMMIT", m.sql))
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", m.file()));
+        let after = files().await;
+        let rewrote = before
+            .iter()
+            .any(|(oid, file)| after.iter().any(|(o, f)| o == oid && f != file));
+        if rewrote && m.sql.lines().next() != Some("-- heavy") {
+            out.push(m.file());
+        }
+    }
+    out
+}
+
+// Property: every file whose statements rewrite data declares itself heavy (docs/spec/code.md#migrations,
+// docs/spec/deploy.md#upgrade). Source of truth: what the engine itself records for each file: the mutations that
+// ClickHouse counts, the new data files of PostgreSQL tables. Three planted files after the chain of each engine: an
+// online ADD COLUMN passes, an online type change is found, the same change declared heavy passes.
 #[tokio::test]
 async fn rewriting_alter_is_declared_heavy() {
     assert_eq!(
@@ -179,6 +215,40 @@ async fn rewriting_alter_is_declared_heavy() {
     ]);
     assert_eq!(
         undeclared_rewrites(&TempDb::unmigrated().await, &planted).await,
+        ["9998_retyped.sql"]
+    );
+
+    assert_eq!(
+        undeclared_rewrites_pg(&TempDb::unmigrated().await, list(Engine::Postgres)).await,
+        Vec::<String>::new()
+    );
+    let mut planted: Vec<Migration> = list(Engine::Postgres)
+        .iter()
+        .map(|m| Migration {
+            version: m.version,
+            name: m.name,
+            sql: m.sql,
+        })
+        .collect();
+    planted.extend([
+        Migration {
+            version: 9997,
+            name: "added",
+            sql: "-- online\nALTER TABLE repeats ADD COLUMN later timestamptz;\n",
+        },
+        Migration {
+            version: 9998,
+            name: "retyped",
+            sql: "-- online\nALTER TABLE repeats ALTER COLUMN rows TYPE numeric;\n",
+        },
+        Migration {
+            version: 9999,
+            name: "declared",
+            sql: "-- heavy\nALTER TABLE repeats ALTER COLUMN rows TYPE bigint;\n",
+        },
+    ]);
+    assert_eq!(
+        undeclared_rewrites_pg(&TempDb::unmigrated().await, &planted).await,
         ["9998_retyped.sql"]
     );
 }

@@ -76,6 +76,11 @@ pub const POSTGRES: &[Migration] = &[
         name: "coordination",
         sql: include_str!("../../../../migrations/postgres/0002_coordination.sql"),
     },
+    Migration {
+        version: 3,
+        name: "keep",
+        sql: include_str!("../../../../migrations/postgres/0003_keep.sql"),
+    },
 ];
 
 pub fn list(engine: Engine) -> &'static [Migration] {

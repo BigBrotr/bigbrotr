@@ -9,7 +9,9 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{
+    Access, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId,
+};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
@@ -1515,18 +1517,27 @@ mod writer {
     }
 
     // Property: the window of a final row is what the session covers: for every method and every one of the eleven
-    // statuses, with `missing` 0 and above 0, a refusal, a violation, an inconsistency, and a `neg` session that is not
-    // `ok` with `missing` 0 write `t_from = t_to`; an open row and every other final row keep the window. The relay
-    // of these rows has no row in the record before them. Source of truth: the status table and the text of
-    // data.md#sessions, written out here, and the rows read by SQL.
+    // statuses, with `missing` 0, 1, 3 and 10, a refusal, a violation, an inconsistency, and a `neg` session that is
+    // not `ok` write `t_from = t_to`; an open row and every other final row keep the window, so an `ok` `neg` row keeps
+    // it with any `missing`. The relay of these rows has no row in the record before them. Source of truth: the
+    // "Covers" column of the status tables of data.md#sessions and collect.md#sessions with the all-or-nothing rule of
+    // a `neg` session, written out here as `KEPT`, and the rows read by SQL.
     #[tokio::test]
     async fn final_row_covers_what_it_read() {
-        const NOTHING: [&str; 5] = [
-            "refused_auth",
-            "refused_size",
-            "refused_age",
-            "violation",
-            "inconsistent",
+        // The statuses whose final row keeps the window, per method: live, req, neg. `open` is "not yet": its row
+        // keeps the asked window until the final row replaces it.
+        const KEPT: [(&str, bool, bool, bool); 11] = [
+            ("open", true, true, true),
+            ("ok", true, true, true),
+            ("interrupted", true, true, false),
+            ("saturated", true, true, false),
+            ("refused_auth", false, false, false),
+            ("refused_size", false, false, false),
+            ("refused_age", false, false, false),
+            ("refused", true, true, false),
+            ("violation", false, false, false),
+            ("budget", true, true, false),
+            ("inconsistent", false, false, false),
         ];
         let db = TempDb::new().await;
         let relay = relays(&db, 1).await[0];
@@ -1535,7 +1546,7 @@ mod writer {
         let mut id = 0;
         for method in [SessionMethod::Live, SessionMethod::Req, SessionMethod::Neg] {
             for status in Status::ALL {
-                for missing in [0, 3] {
+                for missing in [0, 1, 3, 10] {
                     id += 1;
                     epoch.push_session(SessionRow {
                         method,
@@ -1543,13 +1554,17 @@ mod writer {
                         ..session(id, relay, 100, 200, status)
                     });
                     let name = status.as_str();
-                    let nothing = name != "open"
-                        && (NOTHING.contains(&name)
-                            || (method == SessionMethod::Neg && (name != "ok" || missing > 0)));
+                    let &(_, live, req, neg) = KEPT.iter().find(|k| k.0 == name).unwrap();
+                    let kept = match method {
+                        SessionMethod::Live => live,
+                        SessionMethod::Req => req,
+                        SessionMethod::Neg => neg,
+                    };
                     want.push((
                         id,
                         name.to_owned(),
-                        if nothing { 200 } else { 100 },
+                        missing,
+                        if kept { 100 } else { 200 },
                         200_u64,
                     ));
                 }
@@ -1557,14 +1572,182 @@ mod writer {
         }
         testkit::seal(&mut epoch, SEAL_MS, SEAL_MS);
         db.writer().await.commit(&epoch).await.unwrap();
-        let rows: Vec<(u64, String, u64, u64)> = db
+        let rows: Vec<(u64, String, u64, u64, u64)> = db
             .clickhouse()
-            .query("SELECT id, toString(status), t_from, t_to FROM sessions FINAL ORDER BY id")
+            .query("SELECT id, toString(status), missing, t_from, t_to FROM sessions FINAL ORDER BY id")
             .fetch_all()
             .await
             .unwrap();
         assert_eq!(rows, want);
         assert_eq!(ch_count(&db, "SELECT count() FROM relays FINAL").await, 1);
+    }
+
+    /// The final `ok` row of the `neg` session `id` over `[100, 200)`, with `missing` and `unserved` as given.
+    fn neg_ok(id: u64, relay: RelayId, missing: u64, unserved: Vec<EventId>) -> SessionRow {
+        SessionRow {
+            method: SessionMethod::Neg,
+            missing,
+            unserved,
+            ..session(id, relay, 100, 200, Status::Ok)
+        }
+    }
+
+    /// A row of `sessions FINAL`: status, window, `missing`, and `unserved` in hex.
+    #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, serde::Deserialize)]
+    struct NegRow {
+        status: String,
+        t_from: u64,
+        t_to: u64,
+        missing: u64,
+        unserved: Vec<String>,
+    }
+
+    impl NegRow {
+        fn of(status: &str, t_from: u64, missing: u64, unserved: &[EventId]) -> NegRow {
+            NegRow {
+                status: status.to_owned(),
+                t_from,
+                t_to: 200,
+                missing,
+                unserved: unserved.iter().map(|e| hex::encode_upper(e.0)).collect(),
+            }
+        }
+    }
+
+    /// The rows of session `id` in `sessions FINAL` as `client` reads them.
+    async fn neg_row(client: &clickhouse::Client, id: u64) -> Vec<NegRow> {
+        client
+            .query(
+                "SELECT toString(status) AS status, t_from, t_to, missing, \
+                 arrayMap(x -> hex(x), unserved) AS unserved FROM sessions FINAL WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    // Property: race: the open row of a `neg` session, then its final `ok` row with `missing` 1 and `unserved` [E] in
+    // a later epoch, leave one row in `sessions FINAL` with the whole window and `unserved` [E]: when that epoch is
+    // committed twice (a retried commit), and when its first commit fails at the `sessions` step (the open row stands)
+    // or at the `batch` step after the final row is in ClickHouse (a writer that dies after it wrote the window), with a
+    // merge before the retry. A row of `sessions` is one insert, so no state of FINAL holds half a window. Source of
+    // truth: data.md#sessions ("an `ok` `neg` row covers its window with its count in `missing`"), the row sent by the
+    // test, and `sessions FINAL` read by SQL.
+    #[tokio::test]
+    async fn neg_unserved_row_replaced() {
+        let e = EventId([0xe5; 32]);
+        for fault in [None, Some("sessions"), Some("batch")] {
+            let db = TempDb::new().await;
+            let relay = relays(&db, 1).await[0];
+            let mut w = db.writer().await;
+            let mut first = testkit::epoch(1);
+            first.push_session(SessionRow {
+                method: SessionMethod::Neg,
+                ..session(7, relay, 100, 200, Status::Open)
+            });
+            testkit::seal(&mut first, SEAL_MS, W_MS);
+            w.commit(&first).await.unwrap();
+            let open = NegRow::of("open", 100, 0, &[]);
+            assert_eq!(
+                neg_row(db.clickhouse(), 7).await,
+                std::slice::from_ref(&open),
+                "{fault:?}"
+            );
+
+            let mut second = testkit::epoch(2);
+            second.push_session(neg_ok(7, relay, 1, vec![e]));
+            testkit::seal(&mut second, SEAL_MS, SEAL_MS);
+            let kept = NegRow::of("ok", 100, 1, &[e]);
+            if let Some(step) = fault {
+                refuse(&db, step).await;
+                assert!(w.commit(&second).await.is_err(), "{step}");
+                let now = neg_row(db.clickhouse(), 7).await;
+                assert_eq!(
+                    now,
+                    [if step == "sessions" {
+                        open.clone()
+                    } else {
+                        kept.clone()
+                    }],
+                    "{step}"
+                );
+                db.clickhouse()
+                    .query("OPTIMIZE TABLE sessions FINAL")
+                    .execute()
+                    .await
+                    .unwrap();
+                allow(&db, step).await;
+            }
+            assert_eq!(w.commit(&second).await.unwrap().epoch, 2, "{fault:?}");
+            assert_eq!(w.commit(&second).await.unwrap().epoch, 2, "{fault:?}");
+            assert_eq!(
+                neg_row(db.clickhouse(), 7).await,
+                std::slice::from_ref(&kept),
+                "{fault:?}"
+            );
+            db.clickhouse()
+                .query("OPTIMIZE TABLE sessions FINAL")
+                .execute()
+                .await
+                .unwrap();
+            assert_eq!(neg_row(db.clickhouse(), 7).await, [kept], "{fault:?}");
+            assert_eq!(
+                pg_count(&db, "SELECT count(*) FROM batch WHERE epoch = 2").await,
+                1,
+                "{fault:?}"
+            );
+        }
+    }
+
+    // Property: hostile: an `ok` `neg` row keeps its window and stores `missing` and `unserved` as sent, in their
+    // order, with `missing` 0 and no id, `missing` 100 with 100 ids (the limit of the list), `missing` 1,000 with 100
+    // ids (above it), and `missing` at the largest `UInt64`; restricted: the writer is the user `collect`
+    // (`TempDb::writer`), and the rows read back as `collect` and as `reader`, each with the grants its migrations
+    // give, equal the rows read as the admin. Source of truth: data.md#sessions (`unserved`: the first 100 ids; an `ok` `neg` row covers its window),
+    // the rows sent by the test, and `sessions FINAL` read by SQL as the admin.
+    #[tokio::test]
+    async fn neg_unserved_hostile_restricted() {
+        let db = TempDb::new().await;
+        let relay = relays(&db, 1).await[0];
+        // 100 distinct ids (37 is odd, so `i × 37` is a bijection of the bytes), the first all zero bytes and the last
+        // all 0xff, the edges of a `FixedString(32)`.
+        let mut list: Vec<EventId> = (0..100_u8)
+            .map(|i| EventId([i.wrapping_mul(37) ^ 0xa5; 32]))
+            .collect();
+        list[0] = EventId([0; 32]);
+        list[99] = EventId([0xff; 32]);
+        let ids = |n: usize| list[..n].to_vec();
+        let cases: [(u64, Vec<EventId>); 4] = [
+            (0, Vec::new()),
+            (100, ids(100)),
+            (1_000, ids(100)),
+            (u64::MAX, ids(100)),
+        ];
+        let mut epoch = testkit::epoch(1);
+        for (k, (missing, unserved)) in cases.iter().enumerate() {
+            epoch.push_session(neg_ok(
+                10 + u64::try_from(k).unwrap(),
+                relay,
+                *missing,
+                unserved.clone(),
+            ));
+        }
+        testkit::seal(&mut epoch, SEAL_MS, SEAL_MS);
+        db.writer().await.commit(&epoch).await.unwrap();
+        for (k, (missing, unserved)) in cases.iter().enumerate() {
+            let id = 10 + u64::try_from(k).unwrap();
+            let want = NegRow::of("ok", 100, *missing, unserved);
+            let admin = neg_row(db.clickhouse(), id).await;
+            assert_eq!(admin, [want], "missing {missing}");
+            for user in ["collect", "reader"] {
+                assert_eq!(
+                    neg_row(&db.clickhouse_as(user), id).await,
+                    admin,
+                    "{user}: missing {missing}"
+                );
+            }
+        }
     }
 
     // Property: relay bytes reach the record as the relay sent them: control characters, NUL, U+2028, the replacement

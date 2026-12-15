@@ -3,15 +3,15 @@
 //! `live` and 503 rules), the round-driven rows of the transition table (`down-7d`, `refused-30d`), the run of
 //! refusals and its words (docs/spec/census.md#refusals), and a `relay_state_log` row exactly when the state, the
 //! health or the outcome changes. Source of truth: the rows and start values of those tables, transcribed here by
-//! hand, one case each; for the proptest, the definition of a change in docs/spec/census.md#life-cycle ("Every
-//! change is logged").
+//! hand, one case each; for the proptests, the definition of a change in docs/spec/census.md#life-cycle ("Every
+//! change is logged") and of a round in docs/spec/census.md#health-evidence.
 
 #![allow(clippy::unwrap_used)] // the helpers convert small round numbers
 
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{
-    Attempt, Change, ChangeReason, CheckReason, Open, Outcome, Read, Relay, Slice, Words, Writer,
-    judge, words,
+    Attempt, Change, ChangeReason, CheckReason, Open, Outcome, Read, Relay, Round, Slice, Words,
+    Writer, judge, words,
 };
 use proptest::prelude::*;
 
@@ -110,9 +110,14 @@ fn slice(from_ms: i64, attempts: Vec<Attempt>) -> Slice {
     }
 }
 
-/// One slice with one attempt that starts the slice.
+/// One slice with one attempt that starts the slice: the relay after it and its changes.
 fn step(relay: &Relay, a: Attempt) -> (Relay, Vec<Change>) {
-    judge(relay, &slice(a.at_ms, vec![a]))
+    let (r, _, c) = judge(relay, &slice(a.at_ms, vec![a]));
+    (r, c)
+}
+
+fn round(at_ms: i64, outcome: Outcome) -> Round {
+    Round { at_ms, outcome }
 }
 
 /// Folds the attempts one slice each; the relay after them and every change.
@@ -187,9 +192,10 @@ fn transition_table() {
     assert_eq!(c, [active(t + HOUR, Health::Up, Outcome::Answered)]);
 
     // active · flaky → active · down: 3 failed rounds in a row, the one that made it flaky included. The second
-    // changes neither health nor outcome, so it writes no row.
-    let (_, c) = step(&flaky, failed(t + HOUR));
+    // changes neither health nor outcome, so it writes no row; it is still a failed round.
+    let (_, rounds, c) = judge(&flaky, &slice(t + HOUR, vec![failed(t + HOUR)]));
     assert!(c.is_empty());
+    assert_eq!(rounds, [round(t + HOUR, Outcome::Failed)]);
     let (down, c) = steps(&flaky, &[failed(t + HOUR), failed(t + 2 * HOUR)]);
     assert_eq!(c, [active(t + 2 * HOUR, Health::Down, Outcome::Failed)]);
     let (_, c) = steps(
@@ -237,7 +243,7 @@ fn transition_table() {
         unknown: true,
         ..slice(t + 3 * HOUR, vec![failed(t + 3 * HOUR)])
     };
-    let (r, _) = judge(&down, &unknown);
+    let (r, _, _) = judge(&down, &unknown);
     let (r, _) = step(&r, failed(t + 4 * HOUR));
     assert_eq!((r.health, r.failed_rounds), (Health::Down, 1));
 
@@ -358,13 +364,13 @@ fn transition_table() {
     assert_eq!(c, [active(t, Health::Up, Outcome::Refused)]);
     let mut limited = slice(t, vec![failed(t)]);
     limited.live = vec![(t - MIN, t + MIN)];
-    let (_, c) = judge(&u, &limited);
+    let (_, _, c) = judge(&u, &limited);
     assert_eq!(c, [active(t, Health::Up, Outcome::Limited)]);
     let unknown = Slice {
         unknown: true,
         ..slice(t, vec![failed(t)])
     };
-    let (_, c) = judge(&u, &unknown);
+    let (_, _, c) = judge(&u, &unknown);
     assert_eq!(c, [active(t, Health::Up, Outcome::Unknown)]);
     // Neither makes a flaky relay down.
     let (r, _) = steps(
@@ -418,7 +424,10 @@ fn transition_table() {
             state,
             ..Relay::validated(T0)
         };
-        assert_eq!(step(&r, answered(t)), (r.clone(), Vec::new()));
+        assert_eq!(
+            judge(&r, &slice(t, vec![answered(t)])),
+            (r.clone(), Vec::new(), Vec::new())
+        );
     }
 }
 
@@ -438,7 +447,7 @@ fn limited_rules() {
         collect(failed(t)),
         collect(refused(t)),
     ] {
-        let (r, c) = judge(&u, &live(slice(t, vec![a])));
+        let (r, _, c) = judge(&u, &live(slice(t, vec![a])));
         assert_eq!(c, [active(t, Health::Up, Outcome::Limited)], "{a:?}");
         assert_eq!(
             r.collect_failed_run, 0,
@@ -450,7 +459,7 @@ fn limited_rules() {
     for (at, last_at) in [(t - 2 * MIN, t - 1), (t + SLICE, t + SLICE + MIN)] {
         let mut s = slice(t, vec![failed(t)]);
         s.live = vec![(at, last_at)];
-        let (_, c) = judge(&u, &s);
+        let (_, _, c) = judge(&u, &s);
         assert_eq!(
             c,
             [active(t, Health::Flaky, Outcome::Failed)],
@@ -464,8 +473,9 @@ fn limited_rules() {
         read: None,
         ..answered(t + HOUR + MIN)
     });
-    let (_, c) = judge(&flaky, &live(slice(t + HOUR, vec![history])));
+    let (_, rounds, c) = judge(&flaky, &live(slice(t + HOUR, vec![history])));
     assert_eq!(c, [active(t + HOUR, Health::Up, Outcome::Answered)]);
+    assert_eq!(rounds, [round(t + HOUR, Outcome::Answered)]);
 
     // HTTP 503 without Retry-After, a socket to the host open: limited up to 7 days after the last answered round
     // (T0 + 1 h), failed 1 ms later; failed with no socket open; refused with Retry-After.
@@ -487,13 +497,13 @@ fn limited_rules() {
         open: open(CheckStatus::Fail, Some(CheckReason::BlockedAddress)),
         ..failed(t)
     };
-    let (_, c) = judge(&u, &live(slice(t, vec![guard])));
+    let (_, _, c) = judge(&u, &live(slice(t, vec![guard])));
     assert_eq!(c, [active(t, Health::Flaky, Outcome::Failed)]);
 
     // A limited round ends the run of failed rounds: 2 failed, 1 limited, 2 failed is never down.
     let s = |at| live(slice(at, vec![failed(at)]));
     let (r, _) = steps(&u, &[failed(t), failed(t + HOUR)]);
-    let (r, _) = judge(&r, &s(t + 2 * HOUR));
+    let (r, _, _) = judge(&r, &s(t + 2 * HOUR));
     let (r, _) = steps(&r, &[failed(t + 3 * HOUR), failed(t + 4 * HOUR)]);
     assert_eq!((r.health, r.failed_rounds), (Health::Flaky, 2));
 }
@@ -515,14 +525,25 @@ fn collect_rows_by_time() {
     ];
     let mut r = u.clone();
     let mut all = Vec::new();
+    let mut rounds = Vec::new();
     for s in &slices {
-        let (next, c) = judge(&r, s);
+        let (next, slice_rounds, c) = judge(&r, s);
         r = next;
+        rounds.extend(slice_rounds);
         all.extend(c);
     }
     assert_eq!(
         (r.failed_rounds, r.collect_failed_run, r.health),
         (3, 0, Health::Down)
+    );
+    // Three failed rounds; the second keeps `flaky`, so it writes no change.
+    assert_eq!(
+        rounds,
+        [
+            round(at(2), Outcome::Failed),
+            round(at(7), Outcome::Failed),
+            round(at(13), Outcome::Failed)
+        ]
     );
     let mut flaky = active(at(2), Health::Flaky, Outcome::Failed);
     flaky.round = round_of(t);
@@ -536,8 +557,9 @@ fn collect_rows_by_time() {
         ..u.clone()
     };
     let mut all = Vec::new();
+    let mut rounds = Vec::new();
     for s in &slices {
-        let (next, c) = judge(
+        let (next, slice_rounds, c) = judge(
             &r,
             &Slice {
                 unknown: true,
@@ -545,6 +567,7 @@ fn collect_rows_by_time() {
             },
         );
         r = next;
+        rounds.extend(slice_rounds);
         all.extend(c);
     }
     assert_eq!(
@@ -552,6 +575,14 @@ fn collect_rows_by_time() {
         (0, 0, Health::Up)
     );
     assert_eq!(all, [active(t, Health::Up, Outcome::Unknown)]);
+    // One unknown round per slice, not one per row; only the first is a change.
+    assert_eq!(
+        rounds,
+        slices
+            .iter()
+            .map(|s| round(s.from_ms, Outcome::Unknown))
+            .collect::<Vec<_>>()
+    );
 
     // An unknown slice with no row of the relay ends both runs too, and logs nothing.
     let runs = Relay {
@@ -563,13 +594,16 @@ fn collect_rows_by_time() {
         unknown: true,
         ..slice(t, Vec::new())
     };
-    let (r, c) = judge(&runs, &empty);
-    assert_eq!((r.failed_rounds, r.collect_failed_run, c.len()), (0, 0, 0));
+    let (r, rounds, c) = judge(&runs, &empty);
+    assert_eq!(
+        (r.failed_rounds, r.collect_failed_run, rounds.len(), c.len()),
+        (0, 0, 0, 0)
+    );
 
     // A run of 2 carries into the next slice.
-    let (r, c) = judge(&u, &slice(t, vec![fail(at(0)), fail(at(1))]));
+    let (r, _, c) = judge(&u, &slice(t, vec![fail(at(0)), fail(at(1))]));
     assert_eq!((r.collect_failed_run, c.len()), (2, 0));
-    let (r, c) = judge(&r, &slice(t + SLICE, vec![fail(at(6))]));
+    let (r, _, c) = judge(&r, &slice(t + SLICE, vec![fail(at(6))]));
     let mut flaky = active(at(6), Health::Flaky, Outcome::Failed);
     flaky.round = round_of(t + SLICE);
     assert_eq!((r.collect_failed_run, c), (0, vec![flaky]));
@@ -577,7 +611,7 @@ fn collect_rows_by_time() {
     // An answered collect connection between them ends the run; the rows are judged in the order of `at`, not of
     // the list.
     let ok = collect(answered(at(2)));
-    let (r, c) = judge(
+    let (r, _, c) = judge(
         &u,
         &slice(
             t,
@@ -594,10 +628,13 @@ fn collect_rows_by_time() {
         read: None,
         ..answered(at(0))
     });
-    assert_eq!(judge(&u, &slice(t, vec![history])), (u.clone(), Vec::new()));
+    assert_eq!(
+        judge(&u, &slice(t, vec![history])),
+        (u.clone(), Vec::new(), Vec::new())
+    );
 
     // A refused collect connection is a refused round, and neither counts nor ends the run.
-    let (r, c) = judge(
+    let (r, _, c) = judge(
         &u,
         &slice(
             t,
@@ -620,7 +657,7 @@ fn collect_rows_by_time() {
         open: open(CheckStatus::Unknown, Some(CheckReason::Monitor)),
         ..failed(at(2))
     });
-    let (r, c) = judge(
+    let (r, _, c) = judge(
         &u,
         &slice(t, vec![fail(at(0)), fail(at(1)), monitor, fail(at(3))]),
     );
@@ -631,6 +668,47 @@ fn collect_rows_by_time() {
     assert_eq!(
         (r.failed_rounds, r.collect_failed_run, c),
         (1, 0, vec![unknown_round, flaky])
+    );
+}
+
+/// Rounds that meet: a `live` row across the end of one slice and the start of the next, judged in two calls, is one
+/// answered round in each; two connections in one slice, the second while the first is open, are two rounds.
+#[test]
+fn rounds_that_meet() {
+    let flaky = step(&up(), failed(T0 + DAY)).0;
+    let t = T0 + DAY + HOUR;
+    let across = (t + SLICE - MIN, t + SLICE + MIN);
+    let mut first = slice(t, Vec::new());
+    first.live = vec![across];
+    let mut second = slice(t + SLICE, Vec::new());
+    second.live = vec![across];
+    let (r, rounds, _) = judge(&flaky, &first);
+    assert_eq!(rounds, [round(t, Outcome::Answered)]);
+    let (_, rounds, c) = judge(&r, &second);
+    assert_eq!(
+        (rounds, c.len()),
+        (vec![round(t + SLICE, Outcome::Answered)], 0)
+    );
+
+    let (_, rounds, c) = judge(
+        &flaky,
+        &slice(
+            t,
+            vec![failed(t + MIN), answered(t), collect(answered(t + 1))],
+        ),
+    );
+    assert_eq!(
+        rounds,
+        [
+            round(t, Outcome::Answered),
+            round(t + 1, Outcome::Answered),
+            round(t + MIN, Outcome::Failed)
+        ]
+    );
+    assert_eq!(
+        c.len(),
+        2,
+        "up, then flaky: the second answered round is no change"
     );
 }
 
@@ -719,7 +797,7 @@ fn refusal_run() {
         unknown: true,
         ..slice(t + DAY, vec![failed(t + DAY)])
     };
-    let (r, _) = judge(&run, &unknown);
+    let (r, _, _) = judge(&run, &unknown);
     assert_eq!(r.refused_since_ms, Some(t));
     let monitor = Attempt {
         open: open(CheckStatus::Unknown, Some(CheckReason::Monitor)),
@@ -739,7 +817,7 @@ fn refusal_run() {
     for (name, (r, _)) in [
         ("failed", step(&run, failed(t + DAY))),
         ("answered", step(&run, answered(t + DAY))),
-        ("limited", judge(&run, &limited)),
+        ("limited", (judge(&run, &limited).0, Vec::new())),
     ] {
         assert_eq!(
             (r.refused_since_ms, words(&r, t + 8 * DAY)),
@@ -798,14 +876,16 @@ fn attempt() -> impl Strategy<Value = (i64, Attempt)> {
         1 => Just(CheckStatus::Unknown),
         1 => Just(CheckStatus::Skip),
     ];
+    // Odd rows too: a failure with no reason, `http` with no status.
     let open_reason = prop::sample::select(vec![
-        CheckReason::Timeout,
-        CheckReason::Dns,
-        CheckReason::PortClosed,
-        CheckReason::Http,
-        CheckReason::Http,
-        CheckReason::BlockedAddress,
-        CheckReason::Monitor,
+        Some(CheckReason::Timeout),
+        Some(CheckReason::Dns),
+        Some(CheckReason::PortClosed),
+        Some(CheckReason::Http),
+        Some(CheckReason::Http),
+        Some(CheckReason::BlockedAddress),
+        Some(CheckReason::Monitor),
+        None,
     ]);
     let read_reason = prop::option::of(prop::sample::select(vec![
         CheckReason::RateLimited,
@@ -826,7 +906,14 @@ fn attempt() -> impl Strategy<Value = (i64, Attempt)> {
         writer,
         status,
         open_reason,
-        prop::sample::select(vec![403u16, 429, 503, 502, 301]),
+        prop::sample::select(vec![
+            Some(403u16),
+            Some(429),
+            Some(503),
+            Some(502),
+            Some(301),
+            None,
+        ]),
         any::<bool>(),
         any::<bool>(),
         0u16..2,
@@ -846,8 +933,8 @@ fn attempt() -> impl Strategy<Value = (i64, Attempt)> {
             )| {
                 let open = Open {
                     status,
-                    reason: (status != CheckStatus::Ok).then_some(reason),
-                    http_status: (reason == CheckReason::Http).then_some(http_status),
+                    reason: reason.filter(|_| status != CheckStatus::Ok),
+                    http_status: http_status.filter(|_| reason == Some(CheckReason::Http)),
                     retry_after,
                     cf_mitigated,
                     host_sockets,
@@ -919,15 +1006,135 @@ fn start() -> impl Strategy<Value = Relay> {
     ]
 }
 
+/// The outcome of one connection by the table of docs/spec/census.md#health-evidence and the refused class of
+/// docs/spec/census.md#check-result, before the `live` and 503 rules; `None`: no round (a skipped check, an `open`
+/// with no `read` row). Transcribed here, not called from the rule.
+fn table_outcome(a: &Attempt) -> Option<Outcome> {
+    use CheckReason::*;
+    match a.open.status {
+        CheckStatus::Skip => None,
+        CheckStatus::Unknown => Some(Outcome::Unknown),
+        CheckStatus::Fail => Some(
+            match (a.open.reason, a.open.http_status, a.open.retry_after) {
+                (Some(Http), Some(403 | 429), _) | (Some(Http), Some(503), true) => {
+                    Outcome::Refused
+                }
+                _ => Outcome::Failed,
+            },
+        ),
+        CheckStatus::Ok => {
+            let read = a.read?;
+            match (read.status, read.reason) {
+                (CheckStatus::Skip, _) => None,
+                (CheckStatus::Unknown, _) => Some(Outcome::Unknown),
+                (CheckStatus::Ok, _) => Some(Outcome::Answered),
+                _ if read.auth_challenge => Some(Outcome::Answered),
+                (_, Some(RateLimited)) => Some(Outcome::Refused),
+                (
+                    _,
+                    Some(
+                        AuthRequired | PaymentRequired | Pow | Restricted | Blocked | Invalid
+                        | Unsupported | Duplicate | Mute | Error,
+                    ),
+                ) => Some(Outcome::Answered),
+                _ => Some(Outcome::Failed),
+            }
+        }
+    }
+}
+
+/// The outcomes of the rounds of each slice by the definition of a round in docs/spec/census.md#health-evidence
+/// ("Three sources of rounds"): each fresh connection with an outcome is one; three failed collect connections in a
+/// row are one, the run carried across slices and ended by an answered or `limited` round or a slice stored
+/// `unknown`; a slice with a `live` row and no other round is one answered round; a slice stored `unknown` is one
+/// unknown round when it holds a row of the relay. An `alias` or `blocked` relay has none.
+fn table_rounds(relay: &Relay, slices: &[Slice]) -> Vec<Vec<Outcome>> {
+    let judged = !matches!(relay.state, RelayState::Alias | RelayState::Blocked);
+    let mut last_answered = relay.last_answered_ms;
+    let mut collect_run = relay.collect_failed_run;
+    let mut out = Vec::new();
+    for s in slices {
+        let mut rounds = Vec::new();
+        let live = s
+            .live
+            .iter()
+            .any(|&(at, last_at)| at < s.to_ms && last_at >= s.from_ms);
+        let mut conns: Vec<&Attempt> = s.attempts.iter().collect();
+        conns.sort_by_key(|a| a.at_ms);
+        let conns: Vec<(&Attempt, Outcome)> = conns
+            .into_iter()
+            .filter_map(|a| table_outcome(a).map(|o| (a, o)))
+            .collect();
+        if judged && s.unknown {
+            collect_run = 0;
+            if live || !conns.is_empty() {
+                rounds.push(Outcome::Unknown);
+            }
+        } else if judged {
+            for (a, o) in conns {
+                let guard = a.open.reason == Some(CheckReason::BlockedAddress);
+                let rule_503 = a.open.status == CheckStatus::Fail
+                    && a.open.reason == Some(CheckReason::Http)
+                    && a.open.http_status == Some(503)
+                    && !a.open.retry_after
+                    && a.open.host_sockets > 0
+                    && last_answered.is_some_and(|t| a.at_ms - t <= 7 * DAY);
+                let o = match o {
+                    Outcome::Refused if live => Outcome::Limited,
+                    Outcome::Failed if !guard && (live || rule_503) => Outcome::Limited,
+                    o => o,
+                };
+                if o == Outcome::Failed && a.writer == Writer::Collect {
+                    collect_run += 1;
+                    if collect_run < 3 {
+                        continue;
+                    }
+                    collect_run = 0;
+                }
+                if matches!(o, Outcome::Answered | Outcome::Limited) {
+                    collect_run = 0;
+                }
+                // The last answer moves only for a validated relay: one never validated must pass validation.
+                if o == Outcome::Answered && last_answered.is_some() {
+                    last_answered = Some(a.at_ms);
+                }
+                rounds.push(o);
+            }
+            if live && rounds.is_empty() {
+                rounds.push(Outcome::Answered);
+                collect_run = 0;
+                if last_answered.is_some() {
+                    last_answered = Some(s.from_ms);
+                }
+            }
+        }
+        out.push(rounds);
+    }
+    out
+}
+
 fn fold(relay: &Relay, slices: &[Slice]) -> (Relay, Vec<Change>) {
     let mut r = relay.clone();
     let mut all = Vec::new();
     for s in slices {
-        let (next, changes) = judge(&r, s);
+        let (next, _, changes) = judge(&r, s);
         r = next;
         all.extend(changes);
     }
     (r, all)
+}
+
+/// The rounds and the changes of each slice that `judge` gives, folded from `relay`.
+fn fold_rounds(relay: &Relay, slices: &[Slice]) -> Vec<(Vec<Round>, Vec<Change>)> {
+    let mut r = relay.clone();
+    slices
+        .iter()
+        .map(|s| {
+            let (next, rounds, changes) = judge(&r, s);
+            r = next;
+            (rounds, changes)
+        })
+        .collect()
 }
 
 proptest! {
@@ -955,7 +1162,7 @@ proptest! {
         let mut r = relay.clone();
         let mut seen = (relay.state, relay.health, relay.outcome);
         for s in &slices {
-            let (next, slice_changes) = judge(&r, s);
+            let (next, _, slice_changes) = judge(&r, s);
             for c in &slice_changes {
                 let to = (c.to_state, c.health, Some(c.outcome));
                 prop_assert_eq!(c.from_state, seen.0);
@@ -970,5 +1177,40 @@ proptest! {
             prop_assert_eq!(words(&next, s.to_ms).is_some(), next.refused_since_ms.is_some());
             r = next;
         }
+    }
+
+    /// Property: the rounds that `judge` gives are the rounds of the slices, slice by slice and outcome by outcome,
+    /// so the five outcomes of `relay_health_day` add up to its `rounds` (docs/spec/data.md#census-derived); each
+    /// change is one of them, in order; and a fold cut at any slice gives the same rounds. Source of truth:
+    /// `table_rounds`, the definition of a round transcribed from docs/spec/census.md#health-evidence.
+    #[test]
+    fn rounds_add_up(
+        relay in start(),
+        specs in prop::collection::vec(slice_spec(), 0..40),
+        split in any::<prop::sample::Index>(),
+    ) {
+        let slices = slices(&specs);
+        let judged = fold_rounds(&relay, &slices);
+        let expected = table_rounds(&relay, &slices);
+        for ((s, (rounds, changes)), want) in slices.iter().zip(&judged).zip(&expected) {
+            let outcomes: Vec<Outcome> = rounds.iter().map(|r| r.outcome).collect();
+            prop_assert_eq!(&outcomes, want, "round {}", s.round);
+            for r in rounds {
+                prop_assert!(s.from_ms <= r.at_ms && r.at_ms < s.to_ms);
+            }
+            let mut rest = rounds.iter();
+            for c in changes {
+                prop_assert!(
+                    rest.any(|r| (r.at_ms, r.outcome) == (c.at_ms, c.outcome)),
+                    "change {:?} is no round of {:?}", c, rounds
+                );
+            }
+        }
+
+        let k = split.index(slices.len() + 1);
+        let (saved, _) = fold(&relay, &slices[..k]);
+        let mut cut = fold_rounds(&relay, &slices[..k]);
+        cut.extend(fold_rounds(&saved, &slices[k..]));
+        prop_assert_eq!(&cut, &judged);
     }
 }

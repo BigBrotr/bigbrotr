@@ -1,9 +1,9 @@
 //! The relay life cycle rule (docs/spec/census.md#life-cycle): from the stored rows of the round slices of one relay,
-//! the outcome of each round (docs/spec/census.md#health-evidence), every change of state, health and outcome (the
-//! rows of `relay_state_log`, docs/spec/data.md#relays) and the run of refusals with its words
-//! (docs/spec/census.md#refusals). The census runs it, and every test that computes `relay_state_log` again. No I/O
-//! and no clock: every time is an input, in milliseconds. The user's transitions, the canary and the mass-failure
-//! guard are not here: a slice comes in already marked `unknown` or not.
+//! the outcome of every round (docs/spec/census.md#health-evidence; `relay_health_day` counts them), every change of
+//! state, health and outcome (the rows of `relay_state_log`, docs/spec/data.md#relays) and the run of refusals with
+//! its words (docs/spec/census.md#refusals). The census runs it, and every test that computes `relay_state_log`
+//! again. No I/O and no clock: every time is an input, in milliseconds. The user's transitions, the canary and the
+//! mass-failure guard are not here: a slice comes in already marked `unknown` or not.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -244,6 +244,15 @@ pub struct Change {
     pub reason: ChangeReason,
 }
 
+/// One round of the relay (docs/spec/census.md#health-evidence): a fresh connection with an outcome, three failed
+/// collect connections, or a slice in which only a `live` row answered. `relay_health_day` counts them by the UTC day
+/// of `at_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Round {
+    pub at_ms: i64,
+    pub outcome: Outcome,
+}
+
 /// What one round says: the outcome, with the facts of a refused answer that the run of refusals keeps.
 #[derive(Clone, Copy)]
 enum Said {
@@ -308,14 +317,16 @@ fn limited_503(a: &Attempt, last_answered_ms: Option<i64>) -> bool {
         && last_answered_ms.is_some_and(|t| a.at_ms.saturating_sub(t) <= LIMITED_503_MS)
 }
 
-/// Judges the rounds of one slice in the order of `at`: the relay after them, and a change for each round that
-/// changed the state, the health or the outcome. A `limited` round ends the run of failed rounds, as it ends the run
-/// of collect; refused and unknown rounds neither count nor end it. An `alias` or `blocked` relay is never judged.
-pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Change>) {
+/// Judges the rounds of one slice in the order of `at`: the relay after them, every round with its outcome, and a
+/// change for each round that changed the state, the health or the outcome (so each change is one of the rounds). A
+/// `limited` round ends the run of failed rounds, as it ends the run of collect; refused and unknown rounds neither
+/// count nor end it. An `alias` or `blocked` relay is never judged.
+pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Round>, Vec<Change>) {
     let mut r = relay.clone();
+    let mut rounds = Vec::new();
     let mut changes = Vec::new();
     if matches!(r.state, RelayState::Alias | RelayState::Blocked) {
-        return (r, changes);
+        return (r, rounds, changes);
     }
     let mut attempts: Vec<&Attempt> = slice.attempts.iter().collect();
     attempts.sort_by_key(|a| a.at_ms);
@@ -329,12 +340,17 @@ pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Change>) {
         r.failed_rounds = 0;
         r.collect_failed_run = 0;
         if live || attempts.iter().any(|a| said(a).is_some()) {
-            apply(&mut r, slice, slice.from_ms, Said::Unknown, &mut changes);
+            rounds.push(apply(
+                &mut r,
+                slice,
+                slice.from_ms,
+                Said::Unknown,
+                &mut changes,
+            ));
         }
-        return (r, changes);
+        return (r, rounds, changes);
     }
 
-    let mut any_round = false;
     for a in attempts {
         let Some(mut s) = said(a) else { continue };
         let blocked = a.open.reason == Some(CheckReason::BlockedAddress);
@@ -352,18 +368,23 @@ pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Change>) {
             }
             _ => {}
         }
-        any_round = true;
-        apply(&mut r, slice, a.at_ms, s, &mut changes);
+        rounds.push(apply(&mut r, slice, a.at_ms, s, &mut changes));
     }
     // A socket that delivered is an answered round when no fresh connection gave an outcome.
-    if live && !any_round {
-        apply(&mut r, slice, slice.from_ms, Said::Answered, &mut changes);
+    if live && rounds.is_empty() {
+        rounds.push(apply(
+            &mut r,
+            slice,
+            slice.from_ms,
+            Said::Answered,
+            &mut changes,
+        ));
     }
-    (r, changes)
+    (r, rounds, changes)
 }
 
 /// Applies one round at `at_ms`, and logs it when the state, the health or the outcome changed.
-fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Change>) {
+fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Change>) -> Round {
     let before = (r.state, r.health, r.outcome);
     let active = r.state == RelayState::Active;
     let mut to_dormant = None;
@@ -447,6 +468,7 @@ fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Ch
             reason: to_dormant.unwrap_or(ChangeReason::Round),
         });
     }
+    Round { at_ms, outcome }
 }
 
 /// An answered, `limited` or failed round ends the run of refusals and its 403 rule.
