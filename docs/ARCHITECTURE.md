@@ -106,7 +106,7 @@ Against the target machine:
 | Disk growth | 4.8 GB per day in the base case | 481 B × 10 M (estimate) |
 | Free space for compaction and the disk guard | the largest record partition: a month of 300 M events is about 85 GB of `events` (base), 345 GB (heavy) | estimate ([spec/data.md#partitions](spec/data.md#partitions)) |
 | Write rate | 300,000 sightings/s peak in a history sync; the chain wrote 2 M sightings/s with fsync | measured, engine probe |
-| Statistics job | 54.3 s per test corpus day for all tables of both sets; 10.5 to 21 min for a day that touches every month at 10 G events | measured; estimate, linear |
+| Statistics job | 54.3 s per test corpus day for all tables of both sets; 10.5 to 22 min for a day that touches every month at 10 G events | measured; estimate, linear |
 | Collector memory | dedupe map 1.28 GB for 48 h at 10 M events per day | estimate ([spec/collect.md#dedupe-map](spec/collect.md#dedupe-map)) |
 | Read latency | event by id p95 20.5 ms cold; statistics reads 2 to 20 ms | measured |
 
