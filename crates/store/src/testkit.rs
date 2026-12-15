@@ -40,6 +40,8 @@ pub struct TempDb {
     /// The URLs of the admin user, with no database: they make and remove the pair.
     ch_admin: ClickHouseUrl,
     pg_admin: tokio_postgres::Config,
+    /// The PostgreSQL URL of the admin user as given: `postgres_url` names this database in it.
+    pg_url: String,
 }
 
 impl TempDb {
@@ -107,6 +109,7 @@ impl TempDb {
             store,
             ch_admin,
             pg_admin,
+            pg_url,
         }
     }
 
@@ -127,6 +130,18 @@ impl TempDb {
     /// The connection of the store, in this database.
     pub fn postgres(&self) -> &tokio_postgres::Client {
         self.store.postgres()
+    }
+
+    /// The PostgreSQL URL of this database, for a client that connects by URL (`Coordination::connect`). The database
+    /// is a parameter after the URL: the last value of a key wins, in both forms of a libpq URL.
+    pub fn postgres_url(&self) -> String {
+        let name = &self.name;
+        if self.pg_url.contains("://") {
+            let sep = if self.pg_url.contains('?') { '&' } else { '?' };
+            format!("{}{sep}dbname={name}", self.pg_url)
+        } else {
+            format!("{} dbname={name}", self.pg_url)
+        }
     }
 
     /// Lets new connections into the PostgreSQL database of this pair, or refuses them (`ALTER DATABASE …

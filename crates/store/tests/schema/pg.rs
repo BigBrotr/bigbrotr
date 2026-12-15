@@ -29,7 +29,7 @@ use crate::rows::{DAY_START, host, t};
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
 /// A second connection to the PostgreSQL database of `db`: with the one of `db`, the 2 of a test.
-async fn second(db: &TempDb) -> tokio_postgres::Client {
+pub(crate) async fn second(db: &TempDb) -> tokio_postgres::Client {
     let url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
     let mut config: tokio_postgres::Config = url.parse().unwrap();
     config.dbname(db.name());

@@ -1880,6 +1880,81 @@ mod writer {
             );
         }
     }
+
+    // Property: `locators_ms` of an acknowledged epoch is the slower of its `id_index` and `tags` steps: never above
+    // `chain_ms`, for an epoch with rows and one with none; at least the 2 s deadline when a locator waits past it, also
+    // on the retry of a transaction that failed after the ClickHouse steps, which runs no step again and whose
+    // `chain_ms` still holds the time of those steps. Source of truth: the deadline of docs/spec/flow.md#epoch (step
+    // 3), a ClickHouse whose table settings delay each insert into `tags` by 6 s, and the mark of the skipped step read
+    // by SQL.
+    #[tokio::test]
+    async fn ack_locator_time() {
+        use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+        const DEADLINE_MS: u32 = 2_000;
+        let within = |ack: &Ack| {
+            assert!(
+                ack.locators_ms <= ack.chain_ms,
+                "epoch {}: locators {} ms, chain {} ms",
+                ack.epoch,
+                ack.locators_ms,
+                ack.chain_ms
+            );
+        };
+        let db = TempDb::new().await;
+        let relays = relays(&db, 2).await;
+        let mut w = db.writer().await;
+        for n in 1..=3 {
+            within(
+                &w.commit(&walk(n, &synthetic(20), &relays, 1_000 * n))
+                    .await
+                    .unwrap(),
+            );
+        }
+        let mut empty = testkit::epoch(4);
+        testkit::seal(&mut empty, SEAL_MS, W_MS);
+        within(&w.commit(&empty).await.unwrap());
+        assert!(marked_day::list(db.postgres()).await.unwrap().is_empty());
+
+        // A slow ClickHouse: each insert into `tags` waits 6 s, past the deadline.
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
+        for i in 0..2 {
+            ch.query(&format!(
+                "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd', 1)"
+            ))
+            .execute()
+            .await
+            .unwrap();
+        }
+        ch.query(
+            "ALTER TABLE tags MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+             max_delay_to_insert = 6, min_delay_to_insert_ms = 6000",
+        )
+        .execute()
+        .await
+        .unwrap();
+        let ack = w
+            .commit(&walk(5, &synthetic(20), &relays, 5_000))
+            .await
+            .unwrap();
+        within(&ack);
+        assert!(ack.locators_ms >= DEADLINE_MS, "{ack:?}");
+        let marks = marked_day::list(db.postgres()).await.unwrap();
+        assert_eq!(
+            marks.iter().map(|m| m.tbl).collect::<Vec<_>>(),
+            [Locator::Tags]
+        );
+
+        // The transaction fails after the skip; its retry acknowledges the epoch with the time of the first steps.
+        let epoch = walk(6, &synthetic(20), &relays, 6_000);
+        db.refuse_insert_postgres("batch").await;
+        assert!(w.commit(&epoch).await.is_err());
+        db.allow_insert_postgres("batch").await;
+        let ack = w.commit(&epoch).await.unwrap();
+        assert_eq!(ack.epoch, 6);
+        within(&ack);
+        assert!(ack.locators_ms >= DEADLINE_MS, "{ack:?}");
+    }
 }
 
 mod pg {

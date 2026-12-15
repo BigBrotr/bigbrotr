@@ -39,6 +39,8 @@ pub struct PartitionSize {
     pub parts: u64,
     /// `bytes_on_disk` of its active parts.
     pub bytes: u64,
+    /// A partition of a table of the storage policy `record`, partitioned or not: its bytes are bytes of the record.
+    pub record_policy: bool,
     /// A partition of a record table: storage policy `record`, and a partition key (an unpartitioned table, as
     /// `sessions` or `relays`, has the one partition `all`, which is no month).
     pub record: bool,
@@ -157,26 +159,30 @@ pub async fn volume(store: &Store) -> Result<Volume, Error> {
 
 /// The active partitions of every table of the database, from `system.parts`, with the parts and the bytes of each.
 pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
-    let rows: Vec<(String, String, u64, u64, bool)> = store
+    let rows: Vec<(String, String, u64, u64, bool, bool)> = store
         .clickhouse()
         .query(
-            "SELECT table, partition, count(), sum(bytes_on_disk), any(partition_id) != 'all' AND table IN \
-               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record') \
-             FROM system.parts WHERE active AND database = currentDatabase() \
-             GROUP BY table, partition ORDER BY table, partition",
+            "SELECT table, partition, count(), sum(bytes_on_disk), policy, policy AND any(partition_id) != 'all' FROM \
+               (SELECT table, partition, bytes_on_disk, partition_id, table IN (SELECT name FROM system.tables \
+                  WHERE database = currentDatabase() AND storage_policy = 'record') AS policy \
+                FROM system.parts WHERE active AND database = currentDatabase()) \
+             GROUP BY table, partition, policy ORDER BY table, partition",
         )
         .fetch_all()
         .await
         .map_err(ch_error("read the partitions"))?;
     Ok(rows
         .into_iter()
-        .map(|(table, partition, parts, bytes, record)| PartitionSize {
-            table,
-            partition,
-            parts,
-            bytes,
-            record,
-        })
+        .map(
+            |(table, partition, parts, bytes, record_policy, record)| PartitionSize {
+                table,
+                partition,
+                parts,
+                bytes,
+                record_policy,
+                record,
+            },
+        )
         .collect())
 }
 
