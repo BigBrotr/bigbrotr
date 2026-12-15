@@ -517,6 +517,7 @@ Metrics per stage:
 | | `bb_store_repeated_bodies_ratio` | gauge | ratio | |
 | | `bb_bigbrotr_fallback_queue` | gauge | count | |
 | spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
+| | `bb_bigbrotr_unserved_ids_total` (ids that a relay announced by NIP-77 and did not serve after the 3 attempts of `wanted`: the sum of `missing` over the final `neg` rows, [collect.md#nip77](collect.md#nip77)) | counter | count | |
 | writer and chain | `bb_store_epoch_rows_total{table}` | counter | count | how heavy is an epoch? which chain step is slow? |
 | | `bb_store_epoch_bytes` | gauge | bytes | |
 | | `bb_store_chain_seconds{step}` | histogram | seconds | |
@@ -667,7 +668,7 @@ Setup: real sockets, real engines, the real binary built with `test-dial`, which
 
 | # | Test | Passes if |
 |---|---|---|
-| 0 | Completeness, after every step and in rows 3 to 7: the replay server logs every copy it serves or announces `(relay, id, method)`; the harness compares the log with `sightings FINAL` and checks every `ok` session | every event a replay relay sent inside a live session's arrival window, and every event it holds inside a history session's window, has a sighting for that relay (`live`, `req` or `neg`): 0 missing; no sighting of a pair the server never served or announced: 0 extra |
+| 0 | Completeness, after every step and in rows 3 to 7: the replay server logs every copy it serves or announces `(relay, id, method)`; the harness compares the log with `sightings FINAL` and checks every `ok` session | every event a replay relay sent inside a live session's arrival window, and every event it holds inside a history session's window, has a sighting for that relay (`live`, `req` or `neg`), but an id that the `neg` session counted unserved ([collect.md#nip77](collect.md#nip77)): 0 missing; per `ok` `neg` session the ids without a sighting are at most its `missing`, each in its `unserved` when `missing` is at most the limit of that list ([data.md#sessions](data.md#sessions)); no sighting of a pair the server never served or announced: 0 extra |
 | 1 | 1 × and 10 × live | at 1 ×: collector at most 1 core, ClickHouse 2; at 10 ×: live p95 ≤ 5 s, chain ≤ 50% of the epoch, parts ≤ 100, 0 read pauses |
 | 2 | Saturation of the whole collect path (sockets, admission, dedupe, chain) | at least 3,858 events/s and 135,000 sightings/s (start values); 0 memory errors; the stage that gives way is named. The chain alone at 300,000 sightings/s with reads running is the read load ([code.md#load-test](code.md#load-test)): a different path |
 | 3 | 1 × live + unlimited history (NIP-77 included), 1 h | live p95 ≤ 5 s; credit settles within 5 min inside 25%; collector memory in the last 10 min ≤ 1.1 × the first, under the share; ClickHouse under its share; history between 18 and 21 MB/s with the computed history pool; parts < 600; 0 delayed, 0 rejected inserts |

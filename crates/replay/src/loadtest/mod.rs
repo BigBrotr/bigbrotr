@@ -49,7 +49,12 @@ const QUICK_MINUTES: u64 = 4;
 /// holds 8,000,000 KiB for every process of the job: this limit leaves about half of it to cargo, the harness (its
 /// 2,000 listeners are up before the export), the allocations of DuckDB outside its buffer manager and the dirty
 /// pages of the file it writes.
-const EXPORT_MEMORY: &str = "4GB";
+const EXPORT_MEMORY_GB: u64 = 4;
+/// The DuckDB memory of one export thread. The threads of the export are `EXPORT_MEMORY_GB` over this, so the
+/// export fits its memory on a host of any core count. Measured on the export of a full run (the newest 23,479,167
+/// events of the first 10 files, #1441): with 8 threads it ran out of 4 GB at 97 % of the rows; with 4 its peak was
+/// 2.3 GB.
+const EXPORT_THREAD_MEMORY_GB: u64 = 1;
 /// Events of the test corpus in one Parquet file of `events/` (about 2.6 M, measured): the export reads enough files.
 const EVENTS_PER_FILE: u64 = 2_500_000;
 /// The replay relays that serve the corpus (docs/spec/flow.md#load-test).
@@ -748,7 +753,9 @@ fn gives_way(steps: &[Step]) -> String {
 /// The rows stream from the files to the output: the newest `needed` events are those at or after one `created_at`
 /// (a tie at it adds a few), and the relays of each row are looked up in a map of the `relays` relays, so no step holds
 /// a table per event. One query over the whole rows took 58 GB, and one with a table of the ids and a relay list per
-/// id ran out of a 4 GB limit (both measured); this one runs within `EXPORT_MEMORY`.
+/// id ran out of a 4 GB limit (both measured). The `created_at` of the cutoff comes from two counts, per day and then
+/// per second of one day, not from a sort of the newest `needed` values: those counts hold at most a row per day of
+/// the corpus and 172,800 rows, at any `needed` and in any month, where the sort held `needed` values per thread.
 fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(PathBuf, String)> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("events"))?
         .filter_map(Result::ok)
@@ -763,11 +770,21 @@ fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(Pa
     files.truncate(take);
     let list: Vec<String> = files.iter().map(|p| format!("'{}'", p.display())).collect();
     let out = work.join("corpus.tsv");
+    // The cutoff is the `needed`-th largest `created_at`: the newest day whose count, with those of the days after it,
+    // reaches `needed`, then the newest second of that day that does. With fewer events than `needed`, the oldest
+    // `created_at`. `created_at // 86400` rises with `created_at` (day 0 holds the second before 0 too), which is all
+    // that the two counts need.
     let sql = format!(
-        "SET memory_limit = '{EXPORT_MEMORY}'; SET threads = 8; SET preserve_insertion_order = false;
+        "SET memory_limit = '{EXPORT_MEMORY_GB}GB'; SET threads = {threads}; SET preserve_insertion_order = false;
 SET temp_directory = '{spill}';
-SET VARIABLE cutoff = (SELECT min(created_at) FROM
-  (SELECT created_at FROM {files} ORDER BY created_at DESC LIMIT {needed}));
+SET VARIABLE day = (SELECT {{'d': d, 'after': total - n}} FROM
+  (SELECT d, n, sum(n) OVER (ORDER BY d DESC) AS total FROM
+    (SELECT created_at // 86400 AS d, count(*) AS n FROM {files} WHERE created_at IS NOT NULL GROUP BY 1))
+  WHERE total >= {needed} ORDER BY d DESC LIMIT 1);
+SET VARIABLE cutoff = coalesce((SELECT max(created_at) FROM
+  (SELECT created_at, getvariable('day').after + sum(n) OVER (ORDER BY created_at DESC) AS total FROM
+    (SELECT created_at, count(*) AS n FROM {files} WHERE created_at // 86400 = getvariable('day').d GROUP BY 1))
+  WHERE total >= {needed}), (SELECT min(created_at) FROM {files}));
 SET VARIABLE top = (SELECT map(list(relay), list(r)) FROM
   (SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1)::INTEGER AS r FROM
     (SELECT s.relay AS relay, count(*) AS n FROM
@@ -779,6 +796,7 @@ COPY (SELECT concat(rs, chr(9), event) FROM (SELECT array_to_string(list_sort(li
     kind := f.kind, tags := json(f.tags), content := f.content, sig := lower(hex(f.sig)))) AS event
   FROM {files} f WHERE f.created_at >= getvariable('cutoff')) WHERE rs <> ''
 ) TO '{out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');",
+        threads = (EXPORT_MEMORY_GB / EXPORT_THREAD_MEMORY_GB).max(1),
         files = format!("read_parquet([{}])", list.join(", ")),
         out = out.display(),
         spill = work.join("duckdb.tmp").display()
@@ -1463,5 +1481,144 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A folder with `events/a.parquet` of the corpus columns: per row the last hex digit of its id, its
+    /// `created_at` and its relays. DuckDB writes it; `None` when DuckDB is missing on hosted CI, which has none.
+    fn corpus(name: &str, rows: &[(u8, i64, &[&str])]) -> Option<PathBuf> {
+        if Command::new("duckdb").arg("--version").output().is_err() {
+            assert!(std::env::var_os("CI").is_some(), "duckdb is missing");
+            eprintln!("duckdb is missing on hosted CI: the export is not tested here");
+            return None;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "loadtest-{name}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(dir.join("events")).unwrap();
+        let values: Vec<String> = rows
+            .iter()
+            .map(|(id, at, relays)| {
+                let seen: Vec<String> = relays
+                    .iter()
+                    .map(|r| format!("{{'relay': '{r}', 'seen_at': 1}}"))
+                    .collect();
+                format!(
+                    "({id}, {at}, [{}]::STRUCT(relay VARCHAR, seen_at BIGINT)[])",
+                    seen.join(", ")
+                )
+            })
+            .collect();
+        let sql = format!(
+            "COPY (SELECT unhex(repeat('0', 63) || id::VARCHAR) AS id, unhex(repeat('7e', 32)) AS pubkey,
+  ts::BIGINT AS created_at, 1 AS kind, '[[\"t\", \"x\"]]' AS tags, 'c' AS content,
+  unhex(repeat('5a', 64)) AS sig, seen AS seen_on FROM (VALUES {}) v(id, ts, seen))
+TO '{}' (FORMAT parquet)",
+            values.join(", "),
+            dir.join("events/a.parquet").display()
+        );
+        let status = Command::new("duckdb")
+            .arg("-c")
+            .arg(&sql)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(dir)
+    }
+
+    /// The lines of an export as `(relay indexes, last hex digit of the id)`, sorted: DuckDB keeps no order.
+    fn exported(dir: &Path, needed: u64, relays: usize) -> Vec<(String, char)> {
+        let work = dir.join(format!("work-{needed}-{relays}"));
+        std::fs::create_dir_all(&work).unwrap();
+        let (file, line) = export(dir, &work, needed, relays).unwrap();
+        assert!(line.contains("1 of 1 files"), "{line}");
+        let text = std::fs::read_to_string(file).unwrap();
+        let mut got: Vec<(String, char)> = text
+            .lines()
+            .map(|l| {
+                let (rs, event) = l.split_once('\t').unwrap();
+                let event: Value = serde_json::from_str(event).unwrap();
+                let id = event["id"].as_str().unwrap();
+                assert_eq!(id.len(), 64);
+                assert_eq!(event["tags"], json!([["t", "x"]]));
+                (rs.to_owned(), id.chars().last().unwrap())
+            })
+            .collect();
+        got.sort();
+        got
+    }
+
+    // Property: the export holds the newest `needed` events, the events that tie with the oldest of them, and no
+    // other; each with its relays among the `relays` relays with the most sightings on those events, ranked by count
+    // and then by name, and no event with none. The cutoff falls inside a day, at a tie, at the last second of the day
+    // before, and past every event (a `created_at` below 0 included). Source of truth: the six events below, counted
+    // by hand.
+    #[test]
+    fn the_export_holds_the_newest_events_with_their_top_relays() {
+        const DAY: i64 = 86_400;
+        let rows: [(u8, i64, &[&str]); 6] = [
+            (1, 3 * DAY + 10, &["wss://a/", "wss://b/"]),
+            (2, 3 * DAY + 5, &["wss://b/"]),
+            (3, 3 * DAY + 5, &["wss://c/"]),
+            (4, 2 * DAY + DAY - 1, &["wss://a/"]),
+            (5, DAY, &["wss://d/"]),
+            (6, -5, &["wss://a/"]),
+        ];
+        let Some(dir) = corpus("export", &rows) else {
+            return;
+        };
+        let pair = |rs: &str, id: char| (rs.to_owned(), id);
+        // Events 1 to 3: b has 2 sightings (0), then a and c 1 each (a by name: 1); event 3 has no top relay.
+        let newest = vec![pair("0", '2'), pair("0,1", '1')];
+        assert_eq!(
+            exported(&dir, 2, 2),
+            newest,
+            "a tie at the cutoff adds event 3, which has no top relay"
+        );
+        assert_eq!(exported(&dir, 3, 2), newest);
+        // Events 1 to 4: a and b 2 each (a first by name), c 1.
+        assert_eq!(
+            exported(&dir, 4, 2),
+            vec![pair("0", '4'), pair("0,1", '1'), pair("1", '2')]
+        );
+        // Every event: a 3 (events 1, 4, 6), b 2, c and d 1.
+        let every = vec![
+            pair("0", '4'),
+            pair("0", '6'),
+            pair("0,1", '1'),
+            pair("1", '2'),
+        ];
+        assert_eq!(exported(&dir, 100, 2), every);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Property: an export that fails inside its COPY is an error and leaves no `corpus.tsv`, so no part of it is read
+    // as the whole. Source of truth: a second corpus file whose tags are not JSON, which `json` refuses in the COPY.
+    #[test]
+    fn a_failed_export_leaves_no_corpus_file() {
+        let Some(dir) = corpus("export-failed", &[(1, 10, &["wss://a/"])]) else {
+            return;
+        };
+        let (a, b) = (dir.join("events/a.parquet"), dir.join("events/b.parquet"));
+        let sql = format!(
+            "COPY (SELECT * REPLACE ('[\"t\"' AS tags) FROM '{}') TO '{}' (FORMAT parquet)",
+            a.display(),
+            b.display()
+        );
+        let status = Command::new("duckdb")
+            .arg("-c")
+            .arg(&sql)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let err = export(&dir, &work, 100_000_000, 2).unwrap_err();
+        assert!(err.to_string().contains("duckdb export"), "{err}");
+        assert!(!work.join("corpus.tsv").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

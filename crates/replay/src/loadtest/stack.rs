@@ -272,7 +272,8 @@ pub struct Container {
     pub started_at: String,
     /// `State.Status`: `running`, `exited`, ...
     pub status: String,
-    /// `State.OOMKilled`: the OOM killer ended the main process of the container.
+    /// `State.OOMKilled`: Docker saw an OOM kill in the cgroup of the container. Its OOM event is not ordered with
+    /// the exit and containerd 2.2 and older can drop it (#1440), so a stopped container counts by `status`.
     pub oom_killed: bool,
 }
 
