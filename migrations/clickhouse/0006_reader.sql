@@ -7,9 +7,10 @@
 -- sets the one of the secret file ch_reader. {reads_threads:UInt64} is half the cores of the ClickHouse host: migrate
 -- writes it into the text, because the engine takes no query parameter in a SETTINGS clause.
 -- Users, resources and workloads are global and every test database migrates at once, so each is created only when
--- missing and never altered here (docs/spec/code.md#isolation). The profile is the one exception: each run sets it to
--- the values below, the same values in every run, so an engine with an older bb_reader takes these limits.
--- Each statement is safe to run again.
+-- missing and never altered here (docs/spec/code.md#isolation). There are two exceptions, each the same in every run
+-- on one engine: the profile is set to the values below, so an engine with an older bb_reader takes these limits, and
+-- the password of reader is set to the one of the engine URL, so a reader that this file did not create keeps no
+-- other password. Each statement is safe to run again.
 
 CREATE DATABASE IF NOT EXISTS bb;
 
@@ -35,6 +36,10 @@ ALTER SETTINGS PROFILE bb_reader SETTINGS
     workload = 'reads_operator' CONST;
 
 CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY {password:String} SETTINGS PROFILE bb_reader;
+-- The CREATE leaves a reader that is already there as it is, with any password and any number of them. This sets the
+-- one password and nothing else: a statement that names SETTINGS here would replace the profile list of reader, and
+-- with it every profile that a later file adds to the list.
+ALTER USER reader IDENTIFIED WITH sha256_password BY {password:String};
 
 -- The raw tables, the views, and the relay map that every view applies (docs/spec/data.md#canonical). Never *.*.
 GRANT SELECT ON bigbrotr.* TO reader;

@@ -1,6 +1,10 @@
 //! The read-only user `reader`, its profile `bb_reader` and the CPU workloads (docs/spec/api.md#sql-limits,
 //! docs/spec/flow.md#reader-limits, docs/spec/security.md).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bigbrotr_store::migrations::{CLICKHOUSE, statements};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
@@ -55,6 +59,11 @@ async fn reader_cannot_write() {
         "CREATE VIEW bb.x AS SELECT 1",
         "CREATE OR REPLACE VIEW bb.event AS SELECT 1 AS id",
         "SYSTEM RELOAD DICTIONARY bigbrotr.canon",
+        // The password that reader has: a run that the engine wrongly allowed would change nothing for other tests.
+        &format!(
+            "ALTER USER reader IDENTIFIED WITH sha256_password BY '{}'",
+            db.clickhouse_password()
+        ),
     ] {
         let e = as_reader(&db, sql).await;
         assert!(
@@ -90,8 +99,10 @@ async fn reader_cannot_write() {
 // CONST, max_concurrent_queries_for_user 16 CONST, use_concurrency_control 1 CONST, max_execution_time 600 MIN 1
 // MAX 3600, workload reads_operator CONST) and the engine's own errors. Before the CONST, a query with
 // max_concurrent_queries_for_user = 1000 ran as the 17th to 20th of 20 at once, and one with use_concurrency_control
-// = 0 took no CPU slot of the workload (review of #1332). The memory case asks for one 4.8 GB array: the engine
-// refuses the second of its two allocations, after about 2 GiB.
+// = 0 took no CPU slot of the workload (review of #1332). The memory case asks for one array of 600 M UInt64, 4.8 GB,
+// in one allocation: the engine refuses it against the cap of the query, 4000000000 B = 3.73 GiB, before it takes
+// any. So the query holds no memory of the shared engine: the earlier form (arrayResize) held 3 GiB of its 8 GiB for
+// a second, and four of them at once made the engine refuse the queries of every test with its total limit.
 #[tokio::test]
 async fn reader_cannot_raise_limits() {
     let db = TempDb::new().await;
@@ -164,11 +175,14 @@ async fn reader_cannot_raise_limits() {
 
     let memory = as_reader(
         &db,
-        "SELECT length(arrayResize(emptyArrayUInt64(), 600000000))",
+        "SELECT length(range(materialize(toUInt64(600000000)))) \
+         SETTINGS function_range_max_elements_in_block = 600000000",
     )
     .await;
     assert!(
-        refused(memory.as_deref(), "MEMORY_LIMIT_EXCEEDED"),
+        refused(memory.as_deref(), "MEMORY_LIMIT_EXCEEDED")
+            && refused(memory.as_deref(), "Query memory limit exceeded")
+            && refused(memory.as_deref(), "maximum: 3.73 GiB"),
         "{memory:?}"
     );
     let time = as_reader(
@@ -177,6 +191,178 @@ async fn reader_cannot_raise_limits() {
     )
     .await;
     assert!(refused(time.as_deref(), "TIMEOUT_EXCEEDED"), "{time:?}");
+}
+
+/// The statements of the file `reader` that make the user, with `user` in place of `reader`. Users are global on the
+/// shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
+/// statements many times, does it on a user of its own name, never on the reader of every other test.
+fn user_statements(user: &str) -> Vec<String> {
+    let file = CLICKHOUSE.iter().find(|m| m.name == "reader").unwrap();
+    statements(file.sql)
+        .into_iter()
+        .map(|s| {
+            let code: Vec<&str> = s
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("--"))
+                .collect();
+            code.join("\n").trim().to_owned()
+        })
+        .filter(|s| {
+            ["CREATE USER", "ALTER USER", "DROP USER"]
+                .iter()
+                .any(|p| s.starts_with(p))
+        })
+        // the name is a word of its own in each of them, also as the last word
+        .map(|s| format!("{s} ").replace(" reader ", &format!(" {user} ")))
+        .collect()
+}
+
+/// Runs the user statements of the file `reader` for `user`, as migrate runs them: with the password of the URL. An
+/// error, never a panic: the caller removes its user before it asserts.
+async fn make_user(db: &TempDb, user: &str) -> Result<(), String> {
+    let sqls = user_statements(user);
+    if sqls.is_empty() || sqls.iter().any(|s| !s.contains(user)) {
+        return Err(format!("not the user statements of {user}: {sqls:?}"));
+    }
+    for sql in sqls {
+        db.clickhouse()
+            .query_raw(&sql)
+            .param("password", db.clickhouse_password())
+            .execute()
+            .await
+            .map_err(|e| format!("{sql}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// `max_threads` and `max_result_rows` of a session of `user` with `password`, or the error of the login.
+async fn limits_as(db: &TempDb, user: &str, password: &str) -> Result<(u64, u64), String> {
+    db.clickhouse_as(user)
+        .with_password(password)
+        .query(
+            "SELECT toUInt64(getSetting('max_threads')), toUInt64(getSetting('max_result_rows'))",
+        )
+        .fetch_one()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Removes the user and the profile of one test: the shared engine keeps what a test leaves.
+async fn remove_user(db: &TempDb, user: &str, profile: Option<&str>) {
+    let mut drops = vec![format!("DROP USER IF EXISTS {user}")];
+    drops.extend(profile.map(|p| format!("DROP SETTINGS PROFILE IF EXISTS {p}")));
+    for sql in drops {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+}
+
+// Property: after the file `reader` ran, the user logs in with the password of the engine URL and with no other, also
+// when it was there before with other passwords; and the run leaves the profile list of the user as it was, so a
+// profile that a later file adds to the list stays and its limits hold. Source of truth: the logins that the engine
+// accepts or refuses, and system.settings_profile_elements. The user before the run is the one that made every reader
+// login of a full gate fail with AUTHENTICATION_FAILED (the train log of #1332): a reader that a hand made on the
+// shared engine with another password, which `CREATE USER IF NOT EXISTS` leaves as it is. Here it has two passwords,
+// as `ADD IDENTIFIED` gives, and a second profile with one limit that bb_reader does not set.
+#[tokio::test]
+async fn stale_reader_takes_the_url_password() {
+    let db = TempDb::new().await;
+    let url = db.clickhouse_password().to_owned();
+    let user = format!("reader_{}", db.name());
+    let later = format!("later_{}", db.name());
+    for sql in [
+        format!("CREATE SETTINGS PROFILE {later} SETTINGS max_result_rows = 77 CONST"),
+        format!(
+            "CREATE USER {user} IDENTIFIED WITH sha256_password BY 'stale one', sha256_password BY 'stale two' \
+             SETTINGS PROFILE bb_reader, PROFILE {later}"
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    let before = [
+        limits_as(&db, &user, "stale one").await,
+        limits_as(&db, &user, "stale two").await,
+        limits_as(&db, &user, &url).await,
+    ];
+
+    let made = make_user(&db, &user).await;
+    let after = [
+        limits_as(&db, &user, "stale one").await,
+        limits_as(&db, &user, "stale two").await,
+        limits_as(&db, &user, &url).await,
+    ];
+    let profiles = db
+        .clickhouse()
+        .query(
+            "SELECT assumeNotNull(inherit_profile) FROM system.settings_profile_elements \
+             WHERE user_name = ? AND inherit_profile IS NOT NULL ORDER BY index",
+        )
+        .bind(&user)
+        .fetch_all::<String>()
+        .await;
+    remove_user(&db, &user, Some(&later)).await;
+
+    let refused = |r: &Result<(u64, u64), String>| {
+        r.as_ref()
+            .is_err_and(|e| e.contains("AUTHENTICATION_FAILED"))
+    };
+    assert_eq!(before[0], Ok((4, 77)));
+    assert_eq!(before[1], Ok((4, 77)));
+    assert!(refused(&before[2]), "{:?}", before[2]);
+    assert_eq!(made, Ok(()));
+    assert!(refused(&after[0]), "{:?}", after[0]);
+    assert!(refused(&after[1]), "{:?}", after[1]);
+    assert_eq!(after[2], Ok((4, 77)));
+    assert_eq!(profiles.unwrap(), ["bb_reader".to_owned(), later]);
+}
+
+// Property: a session of the user logs in and has its limits at every moment while the file `reader` runs again and
+// again beside it, as the migrations of other test databases and other checkouts do on the shared engine: no login
+// is refused and no session is without the profile. Source of truth: the engine's answer to each login of two tasks,
+// 300 each at least, which log in until two other tasks have run the user statements 100 times each. A form that
+// removes the user and makes it again fails here: one of two runs at once finds the user of the other.
+#[tokio::test]
+async fn reader_logs_in_while_the_file_runs() {
+    let db = Arc::new(TempDb::new().await);
+    let user = format!("reader_{}", db.name());
+    let first = make_user(&db, &user).await;
+
+    let done = Arc::new(AtomicBool::new(false));
+    let mut logins = tokio::task::JoinSet::new();
+    for _ in 0..2 {
+        let (db, user, done) = (db.clone(), user.clone(), done.clone());
+        logins.spawn(async move {
+            let mut answers = Vec::new();
+            while answers.len() < 300 || !done.load(Ordering::Relaxed) {
+                answers.push(limits_as(&db, &user, db.clickhouse_password()).await);
+            }
+            answers
+        });
+    }
+    let mut runs = tokio::task::JoinSet::new();
+    for _ in 0..2 {
+        let (db, user) = (db.clone(), user.clone());
+        runs.spawn(async move {
+            for _ in 0..100 {
+                make_user(&db, &user).await?;
+            }
+            Ok::<(), String>(())
+        });
+    }
+    let runs = runs.join_all().await;
+    done.store(true, Ordering::Relaxed);
+    let answers: Vec<_> = logins.join_all().await.into_iter().flatten().collect();
+    remove_user(&db, &user, None).await;
+
+    assert_eq!(first, Ok(()));
+    assert_eq!(runs, [Ok(()), Ok(())]);
+    let wrong: Vec<_> = answers.iter().filter(|a| **a != Ok((4, 0))).collect();
+    assert!(
+        wrong.is_empty(),
+        "{} of {} logins: {:?}",
+        wrong.len(),
+        answers.len(),
+        wrong.first()
+    );
 }
 
 // Property: the reads take at most half the cores of the host, and the operator's reads come first among them: the

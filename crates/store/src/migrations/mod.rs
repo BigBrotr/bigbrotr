@@ -308,8 +308,9 @@ impl Target {
 /// a file that stopped half way is not recorded as applied. Each statement of a file is safe to run again
 /// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `CREATE OR REPLACE VIEW`, `ADD COLUMN IF NOT
 /// EXISTS`, `CREATE ... IF NOT EXISTS` of a database, user, profile, resource or workload, `ALTER SETTINGS PROFILE`
-/// to fixed values, `GRANT`, `REVOKE`), so the next `migrate` runs the file again whole and writes its row
-/// (docs/spec/data.md#migrations; the test `migrate::stopped_file_finishes`).
+/// to fixed values, `ALTER USER ... IDENTIFIED` to the password of the engine URL, `GRANT`, `REVOKE`), so the next
+/// `migrate` runs the file again whole and writes its row (docs/spec/data.md#migrations; the test
+/// `migrate::stopped_file_finishes`).
 async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Result<(), Error> {
     let ch = store.clickhouse();
     for (i, statement) in statements(m.sql).into_iter().enumerate() {
