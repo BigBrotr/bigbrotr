@@ -318,7 +318,9 @@ fn problem(url: &RelayUrl, no: &NoClass) -> ProblemDoc {
             "blocked-address",
             format!("{url} resolves to an address that is never dialled"),
             400,
-            format!("{ip} is private, reserved or an engine address (docs/spec/census.md#dial-guard); {nothing}"),
+            format!(
+                "{ip} is private, reserved or an engine address (docs/spec/census.md#dial-guard); {nothing}"
+            ),
             vec!["check the DNS records of the relay host".into()],
         ),
         NoClass::Dns(e) => ProblemDoc::new(
@@ -337,7 +339,8 @@ fn problem(url: &RelayUrl, no: &NoClass) -> ProblemDoc {
                 Refusal::ClosedRateLimited => "CLOSED rate-limited".to_owned(),
                 Refusal::Notice => "a rate NOTICE".to_owned(),
             };
-            let wait = retry_after_s.map_or(String::new(), |s| format!(", and asked to wait {s} s"));
+            let wait =
+                retry_after_s.map_or(String::new(), |s| format!(", and asked to wait {s} s"));
             ProblemDoc::new(
                 "relay-refused",
                 format!("{url} refused this installation"),
@@ -394,9 +397,9 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
         None => "not checked",
     };
     if style.tty {
-        let frame = doc
-            .frame_limit_bytes
-            .map_or(String::new(), |b| format!(" · frame {} B", thousands(b.into())));
+        let frame = doc.frame_limit_bytes.map_or(String::new(), |b| {
+            format!(" · frame {} B", thousands(b.into()))
+        });
         format!(
             "{} · {}\n  class    {class} · access {access} · page {}{frame} · broad filters {broad}\n",
             doc.url, doc.network, doc.page
@@ -448,7 +451,10 @@ mod tests {
     /// Events two hours old by the wall clock that the probe reads: below `until` of step 3 (now − 1 h) and outside
     /// the last hour that step 2 reconciles.
     fn old(n: usize) -> Vec<Event> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         synthetic_at(n, now - 7_200)
     }
 
@@ -550,7 +556,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn hostile_relays_end_inside_the_deadline() {
         for hostile in [Hostile::Malformed, Hostile::Huge { bytes: 4 << 20 }] {
-            let net = relay(old(5), Some(hostile.clone()), ReplayClass::Paged, Rate::off()).await;
+            let net = relay(
+                old(5),
+                Some(hostile.clone()),
+                ReplayClass::Paged,
+                Rate::off(),
+            )
+            .await;
             let start = Instant::now();
             let got = run(&net, Vec::new()).await;
             assert!(got.is_ok(), "{hostile:?}: {got:?}");
@@ -568,7 +580,10 @@ mod tests {
         )
         .await;
         let start = Instant::now();
-        assert_eq!(run(&silent, Vec::new()).await.unwrap_err(), NoClass::Nothing);
+        assert_eq!(
+            run(&silent, Vec::new()).await.unwrap_err(),
+            NoClass::Nothing
+        );
         assert!(start.elapsed() < DEADLINE);
 
         let endless = relay(

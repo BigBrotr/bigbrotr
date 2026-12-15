@@ -466,7 +466,7 @@ fn relay_probe_refuses_before_any_dial() {
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], format!("/docs/problems#{kind}"), "{url}");
         for text in [&out.stdout, &out.stderr] {
-            assert!(!text.iter().any(|b| *b == 0x1b), "{url}");
+            assert!(!text.contains(&0x1b), "{url}");
         }
     }
 }
