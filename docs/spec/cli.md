@@ -302,15 +302,15 @@ The machine facts above are shown to check the answers, never to choose them.
   → about 1,800 relays · live traffic about 2.2 TB a month · memory need about 11 GB
 
 ? 2/4 What to store of each event?                                     per event   a month
-    1 full: every field (encrypted content not stored)                   478 B      44 GB
-    2 lean: no content; tags and signature stay                          365 B      33 GB
-    3 meta: id, author, kind, time                                       201 B      18 GB
+    1 full: every field (encrypted content not stored)                   481 B      44 GB
+    2 lean: no content; tags and signature stay                          368 B      34 GB
+    3 meta: id, author, kind, time                                       204 B      19 GB
     4 nothing: measure relays only                                          —          —   [1]
   → full · the content of encrypted kinds (4, 1059 and the rest of the encrypted group)
-    is not stored; to keep it: --encrypted full (643 B per event, 59 GB a month)
+    is not stored; to keep it: --encrypted full (646 B per event, 59 GB a month)
 
 ? 3/4 How far back should history go? all, a duration (180d), a month (2025-01), or none   [all]
-  → about 1.4 G events: about 669 GB once, then 44 GB a month · download about 6.6 TB once
+  → about 1.4 G events: about 673 GB once, then 44 GB a month · download about 6.6 TB once
     this disk reaches the history guard in about 5 years
 
 ? 4/4 Memory for the whole installation (computed need for these answers: 10.9 GB)      [11GB]
@@ -319,7 +319,7 @@ The machine facts above are shown to check the answers, never to choose them.
 summary
   relays    discovered · about 1,800 now
   store     full · provenance all · encrypted content not stored (keep it: --encrypted full)
-  history   all · about 669 GB once
+  history   all · about 673 GB once
   disk      about 44 GB a month · history guard in about 5 years (estimate)
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free · elsewhere: --data <dir>
   traffic   live about 2.2 TB a month, history about 6.6 TB once (estimate)
@@ -358,15 +358,15 @@ The machine facts above are shown to check the answers, never to choose them.
   ! 11 GB does not fit in 6.9 GB available. With less memory live comes first: the relays
     beyond the live sockets get one req revisit a day. Narrower: 2 with N = 20 needs 5.9 GB (6GB).
 ? 2/4 What to store of each event? 1 full · 2 lean · 3 meta · 4 nothing                       [1]
-  → full · 478 B per event · 44 GB a month · encrypted content not stored
+  → full · 481 B per event · 44 GB a month · encrypted content not stored
 ? 3/4 How far back should history go?                                                       [all]
-  → about 669 GB once
-  ! does not fit: 466 GB free, and history stops at 52 GB free. Narrower: 180d (about 258 GB).
+  → about 673 GB once
+  ! does not fit: 466 GB free, and history stops at 52 GB free. Narrower: 180d (about 260 GB).
 ? 4/4 Memory for the whole installation (computed need for these answers: 10.9 GB)      [11GB]
 
 these answers do not fit this machine
   memory    11 GB needed · 6.9 GB available
-  disk      669 GB of history · 414 GB usable above the history guard
+  disk      673 GB of history · 414 GB usable above the history guard
 ? Change the answers? [Y/n]
 ? 1/4 Which relays?                                                                    [1] 2
 ? How many of the seed list?                                                           [20]
@@ -433,7 +433,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # networks = ["clearnet"]            # add "tor" to reach .onion relays; it starts the Tor service
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
-# provenance = "all"                 # "off": no sightings; saves about 64 B per event, NIP-77 history costs more
+# provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
@@ -524,7 +524,7 @@ $ ./bigbrotr status --json
                   "history": 1812, "history_done": 1211 },
       "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996, "repeated_bodies_ratio": 0.0002 },
       "governor": { "credit_ratio": 1.0, "parts_max": 87, "merge_pool_ratio": 0.31, "wanted": 12408 },
-      "bottleneck": "bandwidth" },
+      "bottleneck": "sockets" },
     "census": { "state": "running", "since_ms": 1809583262000, "heartbeat_age_s": 7,
       "last_check_ms": 1810111323000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
                                                   "addresses": 1240, "addresses_cdn": 61 } },

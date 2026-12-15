@@ -1,15 +1,20 @@
 //! The tests of the migrations themselves (docs/spec/code.md#migrations). Lane store-schema.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod exact;
+mod fixture;
 mod layout;
+mod presence;
+mod reader;
 mod rows;
 mod settled;
 mod users;
+mod views;
 
 use std::path::{Path, PathBuf};
 
 use bigbrotr_store::Engine;
-use bigbrotr_store::migrations::{Migration, in_database, list, statements};
+use bigbrotr_store::migrations::{Migration, Target, list, statements};
 use bigbrotr_store::testkit::TempDb;
 
 /// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: no password,
@@ -118,11 +123,12 @@ async fn undeclared_rewrites(db: &TempDb, list: &[Migration]) -> Vec<String> {
             .await
             .unwrap()
     };
+    let target = Target::of(ch).await.unwrap();
     let mut out = Vec::new();
     for m in list {
         let before = mutations().await;
         for s in statements(m.sql) {
-            ch.query_raw(&in_database(s, db.name()))
+            ch.query_raw(&target.statement(s))
                 .param("password", db.clickhouse_password())
                 .execute()
                 .await

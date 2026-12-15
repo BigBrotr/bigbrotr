@@ -7,7 +7,7 @@
 
 mod admit;
 mod health;
-mod metrics;
+pub(crate) mod metrics;
 #[cfg_attr(
     not(test),
     expect(
@@ -25,9 +25,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::SessionId;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::{KindPolicy, Level, SessionId};
 use bigbrotr_net::actor::{self, Handle, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
@@ -216,6 +216,8 @@ async fn run(
             block: Mutex::new(SessionIds::default()),
         }),
         limits,
+        policy: Arc::new(KindPolicy::all(Level::Full)),
+        fingerprints: Arc::new(|_| None),
     };
 
     let (reports, reports_rx) = mpsc::channel(QUEUE);

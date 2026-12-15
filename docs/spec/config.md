@@ -43,7 +43,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect] networks` | `["clearnet"]` | Tor is a separate legal and technical choice and starts one more service; never on silently | — |
 | `[collect] since` | `"all"` | an observatory measures the whole history, and history costs bandwidth once | — |
 | `[collect] keep` | `"off"` | the file never deletes unless the user writes it | — |
-| `[collect] provenance` | `"all"` | 52 B per event against 365 to 643 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole test corpus); totals estimate |
+| `[collect] provenance` | `"all"` | 52 B per event against 368 to 646 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole test corpus); totals estimate |
 | `[collect] default` | `"full"` | every byte an analysis can read stays, and an event can be served back as it was signed | — |
 | `[collect] max_event_size` | `"512KiB"` | 73 of 167.4 M test corpus events (0.00004%) are above 512 KiB; no kind with 1,000 events or more has 0.2% of its events above it; at 1 MiB one small kind is still above 1% of its events, so 1 MiB fixes nothing | start value; shares measured (test corpus, #522) |
 | `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (test corpus; live NIP-66 feed) |
@@ -354,7 +354,7 @@ What `off` costs and what it loses:
 
 | | `all` | `off` |
 |---|---|---|
-| Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add about 1.25 B per sighting (estimate), about 64 B per event in total (estimate) | 0 |
+| Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add 1.53 B per sighting (measured on the live staging record, [data.md#codecs](data.md#codecs)), about 67 B per event in total (estimate) | 0 |
 | Which relays had an event, presence and absence, replication, overlap, arrival spread, respect of deletions | yes | "not recorded" for the period |
 | Relay statistics (`relay_day`, `seen_only_here`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
 | History and audit with NIP-77 | a local set per relay: only differences travel, 64 B per id once (measured) | no set per relay: each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate) |
@@ -816,7 +816,7 @@ collect   needs 2.46 of its 2.48 GB: sockets 2,212 × 576 KiB = 1.30 GB · messa
 disk      inserts refused at 10 GB free · history stops at 16.7 GB · live at 13.3 GB · ./data has 3.6 TB free
           at 3.0 M events a day the guard grows to about 31 GB: history stops at about 52 GB free (estimate)
 traffic   live about 2.2 TB a month (estimate) · history at most 5MB/s
-estimate  about 478 B per event · history about 669 GB once · then about 44 GB a month · history guard in about 5 years (estimate; seeds.txt 2027-10-01)
+estimate  about 481 B per event · history about 673 GB once · then about 44 GB a month · history guard in about 5 years (estimate; seeds.txt 2027-10-01)
 note      encrypted content is not stored; to keep it: encrypted = "full" in [collect.kinds]
 setup     backup none · notify off · heartbeat off (BIGBROTR_BACKUP_URL: deploy.md#backup; secret files notify_url, heartbeat_url: deploy.md#monitoring)
 files     .env generated block matches · bind sources under ./data owned by uid 1000
@@ -1080,7 +1080,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # networks = ["clearnet"]            # add "tor" to reach .onion relays; it starts the Tor service
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
-# provenance = "all"                 # "off": no sightings; saves about 64 B per event, NIP-77 history costs more
+# provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
@@ -1140,7 +1140,7 @@ Release: v0.3; the `[rank]` and `[rank.publish]` lines v0.10
 <a id="example-small-disk"></a>
 ### A small disk
 
-The whole network on a 500 GB disk. With all history, `init` says that the disk reaches the history guard while history still runs (about 669 GB of history, estimate). The user answers question 3 with `180d`: `bigbrotr init --since 180d`. History is then about 258 GB once and the disk grows about 44 GB a month; the history guard at the steady partition size is about 52 GB free, so the summary says that the disk reaches it in about 4 months: (500 − 258 − 52) ÷ 43.6 = 4.4 (estimate, [What init writes](#init-files)). The user then writes `keep = "390GB"` in place of the commented `keep` line: 500 − 2 × 52 = 396, rounded down to 10 GB, the rule of [keep](#keep). `config check` prints that at 390 GB of ClickHouse data about 110 GB stay free, above the history guard. The lever is the time window, not the kinds. The other lines are as in the default installation and are left out here.
+The whole network on a 500 GB disk. With all history, `init` says that the disk reaches the history guard while history still runs (about 673 GB of history, estimate). The user answers question 3 with `180d`: `bigbrotr init --since 180d`. History is then about 260 GB once and the disk grows about 44 GB a month; the history guard at the steady partition size is about 52 GB free, so the summary says that the disk reaches it in about 4 months: (500 − 260 − 52) ÷ 43.9 = 4.3 (estimate, [What init writes](#init-files)). The user then writes `keep = "390GB"` in place of the commented `keep` line: 500 − 2 × 52 = 396, rounded down to 10 GB, the rule of [keep](#keep). `config check` prints that at 390 GB of ClickHouse data about 110 GB stay free, above the history guard. The lever is the time window, not the kinds. The other lines are as in the default installation and are left out here.
 
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
@@ -1150,7 +1150,7 @@ The whole network on a 500 GB disk. With all history, `init` says that the disk 
 
 [collect]
 relays = "discovered"                # every active relay; the census adds new ones
-since = "180 days"                   # history about 258 GB once, then about 44 GB a month (estimate)
+since = "180 days"                   # history about 260 GB once, then about 44 GB a month (estimate)
 keep = "390GB"                       # written by the user: all ClickHouse data at most 390 GB; about 110 GB stay free
 
 [resources]

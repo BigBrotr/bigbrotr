@@ -1,7 +1,9 @@
 //! The chain: fills an epoch from the rows of collect, seals it after the epoch length, 128 MB of `events` rows or
 //! 1,000,000 rows, commits it with retries, and passes each acknowledgement back. One epoch is in flight; the next fills
 //! meanwhile and waits when it is due before the chain is done (docs/spec/flow.md#epoch). The rows of cold months wait
-//! in `Cold` and join the epochs that it fills.
+//! in `Cold` and join the epochs that it fills. The census has a chain of its own (`census`).
+
+pub mod census;
 
 use std::future::Future;
 use std::pin::Pin;
