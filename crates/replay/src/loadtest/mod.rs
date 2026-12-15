@@ -828,7 +828,8 @@ async fn measure(
     }
     // Row 3 needs both: collect walks no history before its history issue (it asks only the gap of its live
     // sessions), and the relays of this harness hold none (`Handle::feed` keeps no copy).
-    let row3 = "history: collect of this build walks none, and the harness's relays hold none".to_owned();
+    let row3 =
+        "history: collect of this build walks none, and the harness's relays hold none".to_owned();
     let samples = sampler.finish();
     // oom_kill counts since the container started: the largest sample is the count of the run.
     let oom = |series: &str| {
