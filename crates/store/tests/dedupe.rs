@@ -955,3 +955,131 @@ async fn skipped_ids_hold_48h() {
         assert_eq!(body_rows(&db, &id(i)).await, 0, "{i}");
     }
 }
+
+// Property: the start load holds each id of the record with a `created_at` from `from` on, read from `sightings`
+// (provenance `all`) or `events` (`off`), as an id of the arrival rule held to the second of `until`: known with no
+// fingerprint and citable until that second, gone at the first `expire` from it on. An id below `from` is not
+// loaded; an id of a restricted kind (1059) is held like any other, so its copy stays a sighting; a skipped id that
+// the record holds is known; a copy that arrives after the load holds its id 48 h from its arrival; an `until` past
+// 2106 holds to the last second of the map; a `from` after every `created_at` loads nothing. The reads run as the
+// user `collect`. Source of truth: the ids of each table, read with SQL written here.
+#[tokio::test]
+async fn start_load_holds_ids_to_a_second() {
+    const UNTIL_MS: i64 = NOW_MS + 48 * HOUR_MS;
+    let db = TempDb::new().await;
+    let relays = relays(&db, 2).await;
+    let collect = db.store_as("collect").await;
+    let events = synthetic(40);
+    let mut w = db.writer().await;
+    let mut epoch = testkit::epoch(1);
+    {
+        let mut writer_map = Map::new();
+        for (i, e) in events.iter().enumerate() {
+            for &relay in &relays[..1 + i % 2] {
+                let a = admit_by(&writer_map, e, relay, NOW_MS).unwrap();
+                stage(&mut writer_map, db.store(), a, &mut epoch).await;
+            }
+        }
+    }
+    w.commit(&sealed(epoch)).await.unwrap();
+    let mut sorted: Vec<u64> = events.iter().map(|e| e.created_at).collect();
+    sorted.sort_unstable();
+    let from = sorted[sorted.len() / 2];
+    // A gift wrap, stored as body and sighting by SQL: its id is not the hash of this content, which no load checks.
+    let mut wrap = events[0].clone();
+    (wrap.kind, wrap.created_at, wrap.id.0[0]) = (Kind(1059), from + 5, !wrap.id.0[0]);
+    store_body_only(&db, &wrap, testkit_day(SEAL_MS)).await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT ?, unhex(?), ?, 'live', 0, now64(3), ?, 1059",
+        )
+        .bind(wrap.created_at)
+        .bind(hex::encode(wrap.id.0))
+        .bind(relays[0].0)
+        .bind(testkit_day(SEAL_MS))
+        .execute()
+        .await
+        .unwrap();
+
+    for (provenance, table) in [(true, "sightings"), (false, "events")] {
+        let rows: Vec<(String, u64, u16)> = db
+            .clickhouse()
+            .query(&format!(
+                "SELECT DISTINCT hex(id), created_at, kind FROM {table} WHERE created_at >= ?"
+            ))
+            .bind(from)
+            .fetch_all()
+            .await
+            .unwrap();
+        let held: Vec<(EventId, u64, Kind)> = rows
+            .iter()
+            .map(|(id, c, k)| (event_id(id), *c, Kind(*k)))
+            .collect();
+        assert!(held.iter().any(|h| h.0 == wrap.id && h.2 == Kind(1059)));
+        let below: Vec<EventId> = events
+            .iter()
+            .filter(|e| e.created_at < from)
+            .map(|e| e.id)
+            .collect();
+        assert!(held.len() >= 3 && !below.is_empty(), "{table}");
+
+        // Two ids of the record that a copy can bring: one skipped before the load, one that arrives after it.
+        let own: Vec<&Event> = held
+            .iter()
+            .filter_map(|h| events.iter().find(|e| e.id == h.0))
+            .collect();
+        let (skipped, arrived) = (own[1], own[0]);
+        let arrived_id = arrived.id;
+        let mut map = Map::new();
+        assert!(skip_copy(&mut map, skipped, relays[1], NOW_MS));
+        let read = map
+            .load_held(&collect, from, UNTIL_MS, provenance)
+            .await
+            .unwrap();
+        assert_eq!(read, u64::try_from(held.len()).unwrap(), "{table}");
+        for &(id, created_at, kind) in &held {
+            assert_eq!(map.lookup(&id), Seen::Known { sig8: None }, "{table}");
+            let k = map.known_id(&id).unwrap();
+            assert_eq!((k.id(), k.created_at(), k.kind()), (id, created_at, kind));
+        }
+        for id in &below {
+            assert_eq!(map.lookup(id), Seen::Unsure, "{table}");
+        }
+        // A copy of a held id after the load: known by its id, then held 48 h from its arrival.
+        let a = admit_by(&map, arrived, relays[0], NOW_MS + HOUR_MS).unwrap();
+        assert_eq!(a.check(), Check::Full);
+        assert!(matches!(map.enter(&a, 7), Seen::Known { sig8: Some(_) }));
+        map.confirm(7);
+
+        map.expire(UNTIL_MS - 1);
+        for &(id, ..) in &held {
+            assert!(map.known_id(&id).is_some(), "{table}");
+        }
+        map.expire(UNTIL_MS);
+        for &(id, ..) in held.iter().filter(|h| h.0 != arrived_id) {
+            assert_eq!(map.lookup(&id), Seen::Unsure, "{table}");
+            assert!(!map.skipped(&id), "{table}");
+        }
+        assert!(map.known_id(&arrived_id).is_some(), "{table}");
+        map.expire(NOW_MS + 49 * HOUR_MS);
+        assert_eq!(map.lookup(&arrived_id), Seen::Unsure, "{table}");
+
+        // A clock in the future: `until` past the `u32` seconds of the map holds to its last second, and a `from`
+        // after every `created_at` loads nothing.
+        let mut far = Map::new();
+        far.load_held(&collect, from, i64::MAX, provenance)
+            .await
+            .unwrap();
+        far.expire(i64::from(u32::MAX - 1) * 1_000);
+        assert!(far.known_id(&held[0].0).is_some(), "{table}");
+        let mut none = Map::new();
+        assert_eq!(
+            none.load_held(&collect, u64::MAX, UNTIL_MS, provenance)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(none.lookup(&held[0].0), Seen::Unsure);
+    }
+}
