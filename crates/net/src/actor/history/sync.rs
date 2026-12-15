@@ -4,10 +4,11 @@
 //! halved, down to 1 h. A `blocked` that the relay's own numbers show is not for size is for age: the piece's proven
 //! size is at most the maximum the relay names, or at most a set it reconciled in the session. A count proves a size
 //! only when it is 0 or below another count of the session, since relays cut `COUNT` at a limit that no answer names.
-//! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`. A
-//! refusal of a `COUNT`, a `NEG-OPEN` or the dial of the history socket pauses the host (`Ctx::refused`) and ends the
-//! session `refused`. The session is all or nothing: it ends `ok` with the asked window only when every piece
-//! completed, and at the first piece that does not, it ends with that status and covers nothing.
+//! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`, then its
+//! bounds, its `COUNT` and the sizes of its lists as `Piece`. A refusal of a `COUNT`, a `NEG-OPEN` or the dial of the
+//! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. The session is all or nothing: it
+//! ends `ok` with the asked window only when every piece completed, and at the first piece that does not, it ends
+//! with that status and covers nothing.
 
 use std::time::Duration;
 
@@ -214,12 +215,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     remote_ids,
                     ..
                 } => {
+                    let piece = Report::Piece {
+                        session,
+                        window: Window {
+                            t_from: p.from,
+                            t_to: p.to,
+                        },
+                        count: p.count.map(|c| c.n),
+                        need: u64::try_from(need.len()).unwrap_or(u64::MAX),
+                        have: u64::try_from(have.len()).unwrap_or(u64::MAX),
+                    };
                     if !need.is_empty() {
                         self.ctx.report(Report::Need { session, ids: need }).await;
                     }
                     if !have.is_empty() {
                         self.ctx.report(Report::Have { session, ids: have }).await;
                     }
+                    self.ctx.report(piece).await;
                     s.remote_ids = s.remote_ids.saturating_add(remote_ids);
                     served = served.max(remote_ids);
                 }

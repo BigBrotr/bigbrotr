@@ -193,11 +193,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(())
     }
 
-    /// `stop`, the end of the `Handle`, or the end of collect.
-    fn stopping(&self) -> bool {
-        self.stopped.borrow().is_some() || self.ctx.sink.is_closed()
-    }
-
     /// The counts of a step: `ask` and `reconcile` count into a session, which the probe never reports.
     fn measure(&self, method: Method) -> Running {
         let at = self.ctx.shared.clock.unix_ms();
