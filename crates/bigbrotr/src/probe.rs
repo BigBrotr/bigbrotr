@@ -1,5 +1,6 @@
 //! `bigbrotr relay probe <url>` (docs/spec/collect.md#class, docs/spec/cli.md#relay): the class probe of `net` on the
-//! real socket of one relay, run by an actor of its own, and its `bigbrotr.relay.probe/1` document. The actor dials
+//! real socket of one relay, run by the history part of an actor of its own (`actor::spawn_probe`: one socket, no live
+//! subscription), and its `bigbrotr.relay.probe/1` document. The actor dials
 //! through the dial guard with the addresses of the engines refused, and through the per-relay and per-host budget
 //! of `net::addr`, as the actors of collect. Nothing is written.
 
@@ -28,18 +29,18 @@ use crate::cli::{Out, Style};
 use crate::config::MESSAGE_POOL;
 use crate::render::thousands;
 
-/// The probe gives up after this long with no class (exit 1): four steps of an open timeout (10 s) and a silence
-/// (30 s) each take 160 s, so only a relay that keeps a step alive with bytes and never ends it reaches it.
+/// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
+/// and silence (30 s), 160 s for four steps. A relay that keeps a step alive with bytes and never ends it, or a NIP-77
+/// relay with many slow rounds (each round has its own silence), reaches it.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 /// A stopped actor sends its goodbye within 1 s (`actor::GOODBYE_WAIT`); the command does not wait longer.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 /// The largest `max_event_size` of the file, its default (docs/spec/config.md#event-size): no step fails on an event
 /// that a collect of any file admits.
 const MAX_EVENT_SIZE: u32 = 512 * 1024;
-/// The byte pools of the one actor (docs/spec/flow.md#permits). History: room and credit for the largest NIP-77
-/// message (2 MiB) and the reservation of a step by 500 ids (1.25 MB) at once. Live: a few messages of its socket.
+/// The history pool of the one actor (docs/spec/flow.md#permits): room and credit for the largest NIP-77 message
+/// (2 MiB) and the reservation of a step by 500 ids (1.25 MB) at once. The live pool is empty: no live part runs.
 const HISTORY_BYTES: u64 = 16 << 20;
-const LIVE_BYTES: u64 = 4 << 20;
 /// The reports of the actor wait in a channel of this many messages; the command reads them all.
 const QUEUE: usize = 64;
 
@@ -141,7 +142,15 @@ pub(crate) fn command(input: &str, out: &Out) -> u8 {
                 std::future::pending::<()>().await;
             }
         };
-        Ok(probe(url.clone(), guard, resolver, Vec::new(), interrupted).await)
+        Ok(probe(
+            url.clone(),
+            guard,
+            resolver,
+            Vec::new(),
+            DEADLINE,
+            interrupted,
+        )
+        .await)
     });
     match result {
         Ok(Ok(doc)) => out.document(&doc, |style| text(&doc, style)),
@@ -193,13 +202,15 @@ async fn engines(hosts: &[String]) -> Result<Vec<IpAddr>, Fail> {
     Ok(addresses)
 }
 
-/// The probe of `url` by an actor of its own, with `ids` for step 4. Ends with a class, or without one at a refusal,
-/// at a probe that measured nothing, at `DEADLINE`, or when `interrupted` ends. The actor stops before it returns.
+/// The probe of `url` by the history part of an actor of its own, with `ids` for step 4. Ends with a class, or
+/// without one at a refusal, at a probe that measured nothing, after `deadline`, or when `interrupted` ends. The
+/// actor stops before it returns.
 pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     url: RelayUrl,
     guard: Guard,
     resolver: R,
     ids: Vec<EventId>,
+    deadline: Duration,
     interrupted: impl Future<Output = ()>,
 ) -> Result<ProbeDoc, NoClass> {
     // A first lookup names a refused address or a failed lookup; the actor looks up and checks again at its dial.
@@ -219,10 +230,11 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         policy: Arc::new(KindPolicy::all(Level::Full)),
         fingerprints: Arc::new(|_| None),
     };
-    let pool = Pool::new(LIVE_BYTES, HISTORY_BYTES, MESSAGE_POOL);
+    let pool = Pool::new(0, HISTORY_BYTES, MESSAGE_POOL);
     pool.credit().set(HISTORY_BYTES);
     let (sink, mut reports) = mpsc::channel(QUEUE);
-    let handle = actor::spawn(RelayId(0), url.clone(), None, shared, pool, sink);
+    // The handle lives until the stop below: a dropped handle stops the history part, and the probe with it.
+    let handle = actor::spawn_probe(RelayId(0), url.clone(), shared, pool, sink);
     let asked = !ids.is_empty();
 
     let mut result = handle.probe(ids);
@@ -231,14 +243,14 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         loop {
             tokio::select! {
                 got = &mut result => break got.ok(),
-                // Copies and session rows of the actor are dropped: the probe is a measurement, nothing is kept.
+                // Only a refusal is read: the probe is a measurement, nothing is kept.
                 Some(report) = reports.recv() => note(&mut refused, report),
             }
         }
     };
     let ended = tokio::select! {
         got = measured => got.ok_or(NoClass::Nothing),
-        () = tokio::time::sleep(DEADLINE) => Err(NoClass::Deadline),
+        () = tokio::time::sleep(deadline) => Err(NoClass::Deadline),
         () = interrupted => Err(NoClass::Interrupted),
     };
     // A refusal is sent before the probe drops its reply: it is in the channel now.
@@ -260,7 +272,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
                 retry_after_s,
             });
         }
-        (ended, _) => ended?,
+        (ended, _) => ended?.probe,
     };
     Ok(ProbeDoc {
         format: ProbeFormat::V1,
@@ -287,8 +299,7 @@ fn note(refused: &mut Option<(Refusal, Option<u32>)>, report: Report) {
     }
 }
 
-/// Session ids that no row ever holds: the actor of the probe opens its live session as every actor does, and the
-/// command drops it.
+/// Session ids that no row ever holds: `Shared` takes a source of ids, and the history part of a probe takes none.
 #[derive(Default)]
 struct LocalIds(AtomicU64);
 
@@ -424,7 +435,7 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use bigbrotr_core::Event;
     use bigbrotr_core::refusal::Refusal;
@@ -479,15 +490,217 @@ mod tests {
 
     /// The probe of the relay of `net` by a name that resolves to its loopback address, never interrupted.
     async fn run(net: &bigbrotr_replay::Handle, ids: Vec<EventId>) -> Result<ProbeDoc, NoClass> {
+        run_until(net, ids, DEADLINE).await
+    }
+
+    /// `run` with the deadline `deadline`.
+    async fn run_until(
+        net: &bigbrotr_replay::Handle,
+        ids: Vec<EventId>,
+        deadline: Duration,
+    ) -> Result<ProbeDoc, NoClass> {
         let url = canonical(&format!("ws://relay.test:{}", net.addr(0).port())).unwrap();
         probe(
             url,
             Guard::default(),
             At(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             ids,
+            deadline,
             std::future::pending(),
         )
         .await
+    }
+
+    /// Returns when the relay of `net` has parsed `n` requests (`REQ`, `COUNT`, `NEG-OPEN`).
+    async fn requests(net: &bigbrotr_replay::Handle, n: usize) {
+        while net.counters(0).requests.len() < n {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The `type` of the problem document of `no`, and the exit code of the command.
+    fn outcome(no: &NoClass) -> (String, u8) {
+        let url = canonical("wss://relay.test").unwrap();
+        (super::problem(&url, no).kind, super::exit(no))
+    }
+
+    /// The text of `doc` in a pipe.
+    fn piped(doc: &ProbeDoc) -> String {
+        super::text(
+            doc,
+            &crate::cli::Style {
+                tty: false,
+                color: false,
+                quiet: false,
+            },
+        )
+    }
+
+    /// Each class (docs/spec/collect.md#class, step 5) of a relay behind a proxy that lets one connection per address
+    /// through and answers the next with HTTP 503 (`limit_conn` of nginx): the input of review round 1 of #1470, where a
+    /// live socket beside the probe took the one place and the command printed no class.
+    fn one_place() -> Option<Hostile> {
+        Some(Hostile::LimitConn {
+            per_address: 1,
+            over: Over::Http503,
+        })
+    }
+
+    // Property: behind `LimitConn` with one place per address and HTTP 503 past it, the probe gives the class of each
+    // replay relay, and the command prints it: the relay sees exactly one upgrade and only the probe's requests,
+    // step 1, `NEG-OPEN` and step 3, none on a `live` subscription. Source of truth: the replay's counters, the
+    // replay corpus (its event times) against step 5 of docs/spec/collect.md#class, and the class each relay plays.
+    #[tokio::test(start_paused = true)]
+    async fn one_socket_and_no_live_req_for_each_class() {
+        let cases = [
+            (
+                old(5),
+                ReplayClass::Nip77(Default::default()),
+                Class::Nip77,
+                "nip77",
+            ),
+            (old(5), ReplayClass::Paged, Class::Paged, "paged"),
+            (Vec::new(), ReplayClass::Paged, Class::Live, "live"),
+        ];
+        for (corpus, class, want, word) in cases {
+            let net = relay(corpus, one_place(), class, Rate::off()).await;
+            let got = run(&net, Vec::new()).await.unwrap();
+            assert_eq!(got.class, want);
+            let counters = net.counters(0);
+            assert_eq!(counters.upgrades.len(), 1, "{word}");
+            assert_eq!(counters.requests.len(), 3, "{word}");
+            assert!(counters.reqs.iter().all(|r| r.sub != "live"), "{word}");
+            assert_eq!(counters.reqs[0].filters[0].limit, Some(0), "{word}");
+            assert_eq!(piped(&got).split('\t').nth(2), Some(word));
+        }
+    }
+
+    // Property: a flood of `NOTICE`s on the probe's socket, each with an escape byte, while a step waits for its
+    // answer, is no refusal and no failure: the probe gives the class, on its one socket, and no byte of a `NOTICE`
+    // reaches the document or its text. Source of truth: the replay's `notice`, its upgrade count, and the corpus.
+    #[tokio::test(start_paused = true)]
+    async fn notice_flood_still_gives_the_class() {
+        let net = relay(old(5), one_place(), ReplayClass::Paged, Rate::off()).await;
+        let probing = run(&net, Vec::new());
+        tokio::pin!(probing);
+        let mut flooded = false;
+        let got = loop {
+            tokio::select! {
+                biased;
+                got = &mut probing => break got,
+                () = tokio::task::yield_now() => {
+                    if !flooded && !net.counters(0).requests.is_empty() {
+                        for i in 0..500 {
+                            net.notice(0, &format!("note {i} \u{1b}[31m"));
+                        }
+                        flooded = true;
+                    }
+                }
+            }
+        };
+        assert!(flooded, "the probe ended before the flood");
+        let got = got.unwrap();
+        assert_eq!(got.class, Class::Paged);
+        assert_eq!(net.counters(0).upgrades.len(), 1);
+        let json = serde_json::to_string(&got).unwrap();
+        assert!(!json.contains('\u{1b}') && !piped(&got).contains('\u{1b}'));
+    }
+
+    // Property: the relay closes the socket in the middle of step 1. When it serves again, the next steps go out on a
+    // second socket and the class is that of the relay; when it does not, the probe measured nothing: exit 1 with
+    // `relay-unreachable`, inside the deadline. Neither sends a `live` subscription. Source of truth: the replay's
+    // `kill` and `restart`, its counters, and the class it plays (`NoEose` keeps step 1 open until the close).
+    #[tokio::test(start_paused = true)]
+    async fn close_in_the_middle_of_the_probe() {
+        for again in [true, false] {
+            let net = relay(
+                old(5),
+                Some(Hostile::NoEose),
+                ReplayClass::Nip77(Default::default()),
+                Rate::off(),
+            )
+            .await;
+            let start = Instant::now();
+            let (got, ()) = tokio::join!(run(&net, Vec::new()), async {
+                requests(&net, 1).await;
+                net.kill(0).await;
+                if again {
+                    net.restart(0).await.unwrap();
+                }
+            });
+            assert!(start.elapsed() < DEADLINE, "again {again}");
+            let counters = net.counters(0);
+            assert!(
+                counters.reqs.iter().all(|r| r.sub != "live"),
+                "again {again}"
+            );
+            if again {
+                assert_eq!(got.unwrap().class, Class::Nip77);
+                assert_eq!(counters.upgrades.len(), 2);
+            } else {
+                let no = got.unwrap_err();
+                assert_eq!(no, NoClass::Nothing);
+                assert_eq!(
+                    outcome(&no),
+                    ("/docs/problems#relay-unreachable".to_owned(), 1)
+                );
+            }
+        }
+    }
+
+    // Property: the deadline of the command ends the probe in whichever step it falls: no class (`relay-timeout`,
+    // exit 1), no request after it, and the probe returns within the stop wait after it; a deadline after the end of
+    // the probe changes nothing. Source of truth: the replay's request times on a `Slow` relay (8 bytes a second of
+    // the paused clock, so each answer takes seconds) of a probe with no deadline, and the request count of each
+    // probe with one.
+    #[tokio::test(start_paused = true)]
+    async fn deadline_in_each_step() {
+        let slow = || {
+            relay(
+                old(5),
+                Some(Hostile::Slow { bytes_per_s: 8 }),
+                ReplayClass::Nip77(Default::default()),
+                Rate::off(),
+            )
+        };
+        let net = slow().await;
+        let start = Instant::now();
+        let full = run(&net, Vec::new()).await.unwrap();
+        let end = start.elapsed();
+        let sent: Vec<Duration> = net
+            .counters(0)
+            .requests
+            .iter()
+            .map(|t| *t - start)
+            .collect();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        let mut marks = sent.clone();
+        marks.push(end);
+        for step in 0..sent.len() {
+            let net = slow().await;
+            // Halfway between the request of this step and the next request, or the end.
+            let deadline = (marks[step] + marks[step + 1]) / 2;
+            assert!(
+                deadline > marks[step] && deadline < marks[step + 1],
+                "{marks:?}"
+            );
+            let start = Instant::now();
+            let no = run_until(&net, Vec::new(), deadline).await.unwrap_err();
+            assert_eq!(no, NoClass::Deadline, "step {}", step + 1);
+            assert!(
+                start.elapsed() < deadline + super::STOP_WAIT,
+                "step {}",
+                step + 1
+            );
+            assert_eq!(net.counters(0).requests.len(), step + 1, "{marks:?}");
+            assert_eq!(outcome(&no), ("/docs/problems#relay-timeout".to_owned(), 1));
+        }
+        let net = slow().await;
+        let got = run_until(&net, Vec::new(), end + Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(got.class, full.class);
+        assert_eq!(full.class, Class::Nip77);
     }
 
     // Property: the class of the step 5 table of docs/spec/collect.md#class, one replay relay per class: a NIP-77
@@ -616,13 +829,16 @@ mod tests {
             Rate::off(),
         )
         .await;
+        let no = run(&net, Vec::new()).await.unwrap_err();
         assert_eq!(
-            run(&net, Vec::new()).await.unwrap_err(),
+            no,
             NoClass::Refused {
                 refusal: Refusal::Http(429),
                 retry_after_s: Some(120),
             }
         );
+        assert_eq!(outcome(&no), ("/docs/problems#relay-refused".to_owned(), 1));
+        assert_eq!(net.counters(0).upgrades.len(), 1);
     }
 
     // Property: the text is a rendering of the document: on a terminal the URL line and the class line of the
@@ -683,10 +899,16 @@ mod tests {
             Guard::default(),
             At(private),
             Vec::new(),
+            DEADLINE,
             std::future::pending(),
         )
         .await;
-        assert_eq!(got.unwrap_err(), NoClass::Blocked(private));
+        let no = got.unwrap_err();
+        assert_eq!(no, NoClass::Blocked(private));
+        assert_eq!(
+            outcome(&no),
+            ("/docs/problems#blocked-address".to_owned(), 2)
+        );
 
         let net = relay(
             old(5),
@@ -705,10 +927,13 @@ mod tests {
             Guard::default(),
             At(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             Vec::new(),
-            tokio::time::sleep(std::time::Duration::from_secs(1)),
+            DEADLINE,
+            tokio::time::sleep(Duration::from_secs(1)),
         )
         .await;
-        assert_eq!(got.unwrap_err(), NoClass::Interrupted);
-        assert!(start.elapsed() < std::time::Duration::from_secs(1) + super::STOP_WAIT);
+        let no = got.unwrap_err();
+        assert_eq!(no, NoClass::Interrupted);
+        assert_eq!(outcome(&no), ("/docs/problems#interrupted".to_owned(), 130));
+        assert!(start.elapsed() < Duration::from_secs(1) + super::STOP_WAIT);
     }
 }

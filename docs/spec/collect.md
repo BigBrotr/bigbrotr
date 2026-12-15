@@ -119,7 +119,7 @@ wss://nos.lol · relay 17 · clearnet
   class    nip77 (was nip77) · access anon · page 500 · broad filters served · next probe 2026-12-16
 ```
 
-`relay probe --json` prints `bigbrotr.relay.probe/1`: the URL, the class, `auth_required`, `page`, the frame limit of a `nip77` relay, and the broad-filters flag (`null` when the probe had no id to ask). A probe with no class prints a problem and writes nothing: a refusal (`relay-refused`), no answer to measure (`relay-unreachable`) and no class after 180 s (`relay-timeout`: four steps of an open timeout and a silence each take 160 s) exit 1; a host whose address the dial guard refuses (`blocked-address`) exits 2.
+`relay probe --json` prints `bigbrotr.relay.probe/1`: the URL, the class, `auth_required`, `page`, the frame limit of a `nip77` relay, and the broad-filters flag (`null` when the probe had no id to ask). A probe with no class prints a problem and writes nothing: a refusal (`relay-refused`), no answer to measure (`relay-unreachable`) and no class after 180 s (`relay-timeout`: a silent relay ends four steps of an open timeout and a silence in 160 s; a relay that keeps a step alive with bytes, or a NIP-77 relay with many slow rounds, each with its own silence, reaches it) exit 1; a host whose address the dial guard refuses (`blocked-address`) exits 2.
 
 `relay probe` prints no `nip-11` line before v0.5. From v0.5 it adds one line from the census's latest `nip11` check (software, `declared_nips`, `max_limit`), marked as declared, not measured ([census.md#checks](census.md#checks)).
 
