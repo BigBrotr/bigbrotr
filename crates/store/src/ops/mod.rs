@@ -7,9 +7,7 @@ pub mod progress;
 pub mod reconcile;
 pub mod scrub;
 
-use std::fmt::Write as _;
-
-use bigbrotr_core::doc::{Document, ProblemDoc};
+use bigbrotr_core::doc::Document;
 use serde::Serialize;
 
 use crate::migrations::{self, Mode};
@@ -37,9 +35,6 @@ pub enum OpsReport {
     Doctor(Box<doctor::DoctorDoc>),
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
-    /// The command ran nothing: the schema is behind this binary, so the tables that it reads can be missing, and a
-    /// read of no table is no check. The problem that `doctor` gives for that schema, as a `bigbrotr.problem/1`.
-    Unmigrated(ProblemDoc),
 }
 
 impl OpsCmd {
@@ -64,10 +59,8 @@ impl OpsCmd {
 
     /// Each command but `doctor`, which reports the schema itself, first reads the ledgers.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
-        if !matches!(self, OpsCmd::Doctor)
-            && let Some(problem) = unmigrated(store).await?
-        {
-            return Ok(OpsReport::Unmigrated(problem));
+        if !matches!(self, OpsCmd::Doctor) {
+            unmigrated(store).await?;
         }
         match self {
             OpsCmd::Doctor => doctor::run(store)
@@ -87,8 +80,6 @@ impl OpsReport {
             // It repairs what the record proves and says what it did: 0 (docs/spec/cli.md#short-commands).
             OpsReport::Reconcile(_) => true,
             OpsReport::Scrub(s) => s.ok,
-            // As `doctor` on the same schema (docs/spec/cli.md#short-commands).
-            OpsReport::Unmigrated(_) => false,
         };
         if ok { 0 } else { 3 }
     }
@@ -99,13 +90,6 @@ impl OpsReport {
             OpsReport::Doctor(d) => d.render(marks),
             OpsReport::Reconcile(r) => r.text(),
             OpsReport::Scrub(s) => s.render(marks),
-            OpsReport::Unmigrated(p) => {
-                let mut s = format!("{} {}\n{}\n", marks.error, p.title, p.detail);
-                for fix in &p.fix {
-                    let _ = writeln!(s, "  {fix}");
-                }
-                s
-            }
         }
     }
 
@@ -136,22 +120,21 @@ impl Marks<'_> {
     }
 }
 
-/// `None` when the ledgers hold every migration of this binary; else the problem of each engine behind it, with the
-/// text of `doctor`. A ledger that differs or is newer is `Err`, as in every command (docs/spec/data.md#migrations).
-async fn unmigrated(store: &Store) -> Result<Option<ProblemDoc>, Error> {
+/// `Ok` when the ledgers hold every migration of this binary; else `Error::Behind` with the detail of each engine
+/// behind it, the text of `doctor`. A ledger that differs or is newer is `Err`, as in every command
+/// (docs/spec/data.md#migrations).
+async fn unmigrated(store: &Store) -> Result<(), Error> {
     let pending = migrations::migrate(store, Mode::Check).await?;
-    let findings = doctor::Schemas::of(&pending).findings();
-    if findings.is_empty() {
-        return Ok(None);
+    let details: Vec<String> = doctor::Schemas::of(&pending)
+        .findings()
+        .into_iter()
+        .map(|f| f.detail)
+        .collect();
+    if details.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Behind { details })
     }
-    let details: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
-    Ok(Some(ProblemDoc::new(
-        "schema-mismatch",
-        "the schema is older than this binary".to_owned(),
-        409,
-        format!("{}; nothing was changed", details.join("; ")),
-        vec![doctor::MIGRATE.to_owned()],
-    )))
 }
 
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).

@@ -155,7 +155,6 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             OpsReport::Doctor(doc) => render::doctor(doc, style),
             OpsReport::Scrub(doc) => render::scrub(doc, style),
             OpsReport::Reconcile(doc) => doc.text(),
-            OpsReport::Unmigrated(problem) => render::problem(problem, style),
         }) {
             0 => report.exit_code(),
             failed => failed,
@@ -282,6 +281,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "an epoch cites a relay that the registry does not hold".into(),
             500,
             "bigbrotr doctor",
+        ),
+        Error::Behind { .. } => (
+            "schema-mismatch",
+            "the schema is older than this binary".into(),
+            409,
+            "bigbrotr migrate",
         ),
         Error::Changed { .. } | Error::Newer { .. } => (
             "schema-mismatch",

@@ -413,14 +413,11 @@ impl Schemas {
                 "the {engine} schema is at {:04} and this binary expects {:04}: the record is not checked",
                 s.applied, s.expected
             ),
-            fix: vec![MIGRATE.to_owned()],
+            fix: vec!["bigbrotr migrate".to_owned()],
         })
         .collect()
     }
 }
-
-/// The fix of a schema behind this binary.
-pub(crate) const MIGRATE: &str = "bigbrotr migrate";
 
 /// `pending` came from a ledger that matched every file, so the hashes match.
 fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {

@@ -2,13 +2,12 @@
 //! bounds of `--sample` (docs/spec/cli.md#short-commands, docs/spec/cli.md#doctor).
 
 use bigbrotr_replay::fixtures::synthetic;
-use bigbrotr_store::Store;
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::{Error, Store};
 use clap::Parser;
-use serde_json::Value;
 
-use super::{json, record, relays};
+use super::{record, relays};
 
 /// The last migration of `engine` in migrations/, read from the file names: the version this binary expects.
 fn last(engine: &str) -> u32 {
@@ -108,8 +107,8 @@ async fn doctor(store: &Store) -> (u8, Vec<(String, Vec<String>)>) {
     (report.exit_code(), findings)
 }
 
-/// Runs `cmd` as `store` and checks that it ran nothing and gives the problem that doctor gives: the same exit code,
-/// each detail and fix of doctor's findings, and `expected` for each engine behind.
+/// Runs `cmd` as `store` and checks that it ran nothing and fails with the problem that doctor gives: the same exit
+/// code, each detail of doctor's findings, whose fix is `bigbrotr migrate`, and `expected` for each engine behind.
 async fn refused(
     cmd: OpsCmd,
     store: &Store,
@@ -117,29 +116,26 @@ async fn refused(
     expected: &[String],
 ) {
     let what = format!("{cmd:?}");
-    let report = cmd.run(store).await.unwrap();
-    assert_eq!(report.exit_code(), 3, "{what}");
-    assert_eq!(report.exit_code(), doctor.0, "{what}");
-    let text = json(&report);
-    assert!(
-        text.starts_with("{\"format\":\"bigbrotr.problem/1\","),
-        "{what}: {text}"
-    );
-    let doc: Value = serde_json::from_str(&text).unwrap();
-    assert!(doc.get("ok").is_none(), "{what}: {text}");
-    let detail = doc["detail"].as_str().unwrap();
-    assert_eq!(doctor.1.len(), expected.len(), "{what}");
-    for ((d, fix), want) in doctor.1.iter().zip(expected) {
-        assert_eq!(d, want, "{what}");
-        assert!(detail.contains(d.as_str()), "{what}: {detail}");
-        assert_eq!(doc["fix"], serde_json::json!(fix), "{what}");
+    let e = match cmd.run(store).await {
+        Err(e) => e,
+        Ok(report) => panic!("{what} ran on a schema behind: {report:?}"),
+    };
+    assert_eq!(e.exit_code(), 3, "{what}: {e}");
+    assert_eq!(e.exit_code(), doctor.0, "{what}: {e}");
+    let Error::Behind { details } = &e else {
+        panic!("{what}: not Behind: {e}");
+    };
+    let doctor_details: Vec<&String> = doctor.1.iter().map(|(d, _)| d).collect();
+    assert_eq!(details.iter().collect::<Vec<_>>(), doctor_details, "{what}");
+    assert_eq!(details.as_slice(), expected, "{what}");
+    for (_, fix) in &doctor.1 {
+        assert_eq!(fix, &["bigbrotr migrate"], "{what}");
     }
-    let lines = report.text();
-    assert!(
-        lines.starts_with("error: the schema is older than this binary\n"),
-        "{what}: {lines}"
+    assert_eq!(
+        e.to_string(),
+        format!("{}; nothing was changed", expected.join("; ")),
+        "{what}"
     );
-    assert!(lines.ends_with("\n  bigbrotr migrate\n"), "{what}: {lines}");
 }
 
 fn behind(engine: &str, at: u32) -> String {
@@ -150,12 +146,12 @@ fn behind(engine: &str, at: u32) -> String {
 }
 
 // Property: on an empty pair (no table, no ledger), on a pair whose ClickHouse ledger is behind this binary and on one
-// whose PostgreSQL ledger is, `scrub`, `scrub --sample` and `reconcile` run nothing: each gives the problem that
-// `doctor` gives on the same pair (its detail, its fix `bigbrotr migrate`, exit 3), `--json` prints it as a
-// `bigbrotr.problem/1`, and neither engine changes, although reconcile would copy a relay and move a sequence. As
-// the admin user and as `collect`, the user of the container where `docker compose exec collect` runs them. Source
-// of truth: the files of migrations/ for the versions, docs/spec/cli.md#doctor for the text, and the tables and
-// sequences read before.
+// whose PostgreSQL ledger is, `scrub`, `scrub --sample` and `reconcile` run nothing: each fails with the problem that
+// `doctor` gives on the same pair (its detail, its fix `bigbrotr migrate`, exit 3), and neither engine changes,
+// although reconcile would copy a relay and move a sequence. As the admin user and as `collect`, the user of the
+// container where `docker compose exec collect` runs them. The binary prints the `Err` as a problem:
+// crates/bigbrotr/tests/cli.rs. Source of truth: the files of migrations/ for the versions, docs/spec/cli.md#doctor
+// for the text, and the tables and sequences read before.
 #[tokio::test]
 async fn refused_on_a_schema_behind() {
     // `collect` is a user of the engine; the first migrated pair makes it.
