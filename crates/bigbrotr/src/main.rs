@@ -270,6 +270,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "docker compose ps collect",
         ),
+        Error::EpochInFlight { .. } => (
+            "epoch-in-flight",
+            "an epoch of collect is still in flight".into(),
+            503,
+            "run bigbrotr doctor again; if the same epoch stays in flight: docker compose logs collect --tail 50",
+        ),
         Error::NoRelay { .. } => (
             "internal",
             "an epoch cites a relay that the registry does not hold".into(),

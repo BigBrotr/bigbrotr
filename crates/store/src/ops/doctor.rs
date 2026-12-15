@@ -124,12 +124,11 @@ pub struct Finding {
     pub fix: Vec<String>,
 }
 
-/// An open enum. A problem is exit 3; a warning is exit 0, and `--strict` counts it (docs/spec/cli.md#doctor).
+/// An open enum: `warning` joins it with the first warning (v0.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Problem,
-    Warning,
 }
 
 /// The checks of this run: each engine, each schema and, when measured, each invariant.
@@ -151,7 +150,7 @@ pub(crate) async fn run(store: &Store) -> Result<DoctorDoc, Error> {
     check(store, ACK_WAIT).await
 }
 
-/// `doctor` with `wait` in place of `ACK_WAIT`: a test reaches the end of the wait with no wall clock.
+/// `doctor` with `wait` in place of `ACK_WAIT`: a test takes the bound away, or reaches it, with no wall clock.
 #[cfg(feature = "testkit")]
 pub async fn run_waiting(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
     check(store, wait).await
@@ -164,11 +163,13 @@ async fn check(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
         clickhouse: schema_state(Engine::ClickHouse, &pending),
         postgres: schema_state(Engine::Postgres, &pending),
     };
-    let (data, invariants, in_flight) = if pending.is_empty() {
-        let (inv, in_flight) = invariants(store, wait).await?;
-        (Some(data(store).await?), Some(inv), in_flight)
+    let (data, invariants) = if pending.is_empty() {
+        (
+            Some(data(store).await?),
+            Some(invariants(store, wait).await?),
+        )
     } else {
-        (None, None, None)
+        (None, None)
     };
     let volume = disk::volume(store).await?;
     Ok(DoctorDoc::new(
@@ -176,7 +177,6 @@ async fn check(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
         schema,
         data,
         invariants,
-        in_flight,
         DiskFree {
             free_bytes: volume.free,
             free_ratio: volume.free_ratio(),
@@ -190,7 +190,6 @@ impl DoctorDoc {
         schema: Schemas,
         data: Option<Data>,
         invariants: Option<Invariants>,
-        in_flight: Option<InFlight>,
         disk: DiskFree,
     ) -> DoctorDoc {
         let mut findings = Vec::new();
@@ -210,7 +209,7 @@ impl DoctorDoc {
                 });
             }
         }
-        let mut checks: u32 = 4;
+        let mut checks = 4;
         if let Some(inv) = &invariants {
             checks += 6;
             for (key, n) in inv.list() {
@@ -219,15 +218,10 @@ impl DoctorDoc {
                 }
             }
         }
-        findings.extend(in_flight.map(InFlight::finding));
-        let of = |severity| {
-            let n = findings.iter().filter(|f| f.severity == severity).count();
-            u32::try_from(n).unwrap_or(u32::MAX)
-        };
-        let (fail, warn) = (of(Severity::Problem), of(Severity::Warning));
+        let fail = u32::try_from(findings.len()).unwrap_or(u32::MAX);
         DoctorDoc {
             format: DoctorFormat::V1,
-            ok: fail == 0,
+            ok: findings.is_empty(),
             engines,
             schema,
             data,
@@ -235,8 +229,8 @@ impl DoctorDoc {
             disk,
             findings,
             summary: Summary {
-                ok: checks.saturating_sub(fail + warn),
-                warn,
+                ok: checks - fail.min(checks),
+                warn: 0,
                 fail,
             },
         }
@@ -281,23 +275,11 @@ impl DoctorDoc {
             s.push('\n');
         }
         if let Some(inv) = &self.invariants {
-            let unchecked = |key: &str| {
-                self.findings.iter().any(|f| {
-                    f.severity == Severity::Warning && f.key == format!("invariants.{key}")
-                })
-            };
             for (i, pair) in inv.list().chunks(2).enumerate() {
                 let head = if i == 0 { "invariants" } else { "" };
                 let words: Vec<String> = pair
                     .iter()
-                    .map(|(key, n)| {
-                        let name = key.replace('_', " ");
-                        if unchecked(key) {
-                            format!("{name} not checked {}", marks.warning)
-                        } else {
-                            format!("{name} {n} {}", mark(*n == 0))
-                        }
-                    })
+                    .map(|(key, n)| format!("{} {n} {}", key.replace('_', " "), mark(*n == 0)))
                     .collect();
                 let _ = writeln!(s, "{head:<11} {}", words.join(" · "));
             }
@@ -319,11 +301,7 @@ impl DoctorDoc {
             self.summary.fail
         );
         for f in &self.findings {
-            let sign = match f.severity {
-                Severity::Problem => marks.error,
-                Severity::Warning => marks.warning,
-            };
-            let _ = writeln!(s, "{sign} {}: {}", f.key, f.detail);
+            let _ = writeln!(s, "{} {}: {}", mark(false), f.key, f.detail);
             for fix in &f.fix {
                 let _ = writeln!(s, "  {fix}");
             }
@@ -479,32 +457,23 @@ async fn data(store: &Store) -> Result<Data, Error> {
     })
 }
 
-/// The six invariants, and the epoch of collect that was still in flight after `wait` when there was one: then
-/// `events_without_sighting` is not checked and reads 0.
-async fn invariants(
-    store: &Store,
-    wait: Duration,
-) -> Result<(Invariants, Option<InFlight>), Error> {
+/// The six invariants. `Error::EpochInFlight` when an epoch of collect is still in flight after `wait`: then no
+/// count of `events_without_sighting` is true, and none is given.
+async fn invariants(store: &Store, wait: Duration) -> Result<Invariants, Error> {
     let ch = store.clickhouse();
     let count = |sql: &'static str, at: &'static str| async move {
         ch.query(sql).fetch_one::<u64>().await.map_err(ch_error(at))
     };
     // The writer acknowledges the events of an epoch before its sightings, so one read can find the bodies of the
     // epoch in flight with no sighting. A key counts only when a second read, after that epoch is over, finds it
-    // too; a sighting is never written before its body, so its second read needs no wait. An epoch still in flight
-    // after the wait is a state of collect, never a problem: the check is not done.
+    // too; a sighting is never written before its body, so its second read needs no wait.
     let sightings_first = keys(ch, SIGHTINGS_WITHOUT_EVENT).await?;
     let events_first = keys(ch, EVENTS_WITHOUT_SIGHTING).await?;
-    let in_flight = if events_first.is_empty() {
-        None
-    } else {
-        settle(store.postgres(), wait).await?
-    };
+    if !events_first.is_empty() {
+        settle(store.postgres(), wait).await?;
+    }
     let sightings_without_event = still(ch, sightings_first, SIGHTINGS_WITHOUT_EVENT).await?;
-    let events_without_sighting = match in_flight {
-        Some(_) => 0,
-        None => still(ch, events_first, EVENTS_WITHOUT_SIGHTING).await?,
-    };
+    let events_without_sighting = still(ch, events_first, EVENTS_WITHOUT_SIGHTING).await?;
     let relays_missing_in_clickhouse = count(
         "SELECT uniqExact(relay) FROM (SELECT relay FROM sightings UNION ALL SELECT relay FROM sessions) \
          WHERE relay NOT IN (SELECT id FROM relays)",
@@ -547,15 +516,14 @@ async fn invariants(
         i128::from(progress.session_next) * 1000 <= i128::from(session_max),
     ];
 
-    let invariants = Invariants {
+    Ok(Invariants {
         sightings_without_event,
         events_without_sighting,
         sessions_beyond_data: u64::try_from(sessions_beyond_data).unwrap_or(u64::MAX),
         cursors_beyond_acknowledged: cursors_beyond(store, &progress).await?,
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
-    };
-    Ok((invariants, in_flight))
+    })
 }
 
 /// An event key.
@@ -580,10 +548,10 @@ const EVENTS_WITHOUT_SIGHTING: (&str, &str) = (
     "read the events without sighting",
 );
 
-/// The longest wait for the epoch in flight. Start value: doctor answers in seconds (docs/spec/cli.md#doctor), and a
-/// chain has no deadline (docs/spec/flow.md#epoch), so no wait reaches the end of every chain. After it the check is
-/// not done, and doctor warns.
-const ACK_WAIT: Duration = Duration::from_secs(15);
+/// The longest wait for the epoch in flight. Start value: a chain has no deadline (docs/spec/flow.md#epoch), and the
+/// staging host gave a chain of 29 s and an epoch unacknowledged for 169 s; 300 s is above both, and it is the wait
+/// of `migrate` for the schema lock (docs/spec/deploy.md#upgrade).
+const ACK_WAIT: Duration = Duration::from_secs(300);
 const ACK_POLL: Duration = Duration::from_millis(100);
 /// The advisory lock of collect, `0x6262636f6c6c6563` (docs/spec/data.md#postgresql), as the two halves that
 /// `pg_locks` shows in `classid` and `objid`.
@@ -619,54 +587,35 @@ async fn still(
     Ok(n)
 }
 
-/// An epoch of collect that was still in flight at the end of the wait: no `batch` row of collect after `after`, and
-/// a session held the collect lock.
-#[derive(Clone, Copy, Debug)]
-struct InFlight {
-    after: i64,
-    wait: Duration,
-}
-
-impl InFlight {
-    fn finding(self) -> Finding {
-        Finding {
-            key: "invariants.events_without_sighting".to_owned(),
-            severity: Severity::Warning,
-            detail: format!(
-                "the epoch of collect after epoch {} was still in flight after {} s: its events are written and its sightings not yet, so the events without sighting are not checked",
-                self.after,
-                self.wait.as_secs()
-            ),
-            fix: vec![
-                "bigbrotr doctor: run it again; the check runs once collect acknowledges that epoch".to_owned(),
-                "if the same epoch stays in flight, the chain of collect is slow or stuck: docker compose logs collect --tail 50".to_owned(),
-            ],
-        }
-    }
-}
-
 /// Waits until the epoch of collect that was in flight at the call is over: a `batch` row of collect newer than the
 /// newest at the call, or no session that holds the collect lock (the writer is gone, and what it left is a fault).
-/// Collect writes one epoch at a time, so the next `batch` row after the call is that epoch's. Returns the epoch
-/// still in flight when `wait` ends first.
-async fn settle(pg: &tokio_postgres::Client, wait: Duration) -> Result<Option<InFlight>, Error> {
+/// Collect writes one epoch at a time and seals one at each epoch length, also an empty one, so the next `batch` row
+/// after the call is that epoch's or a later one. `Error::EpochInFlight` when `wait` ends first: a count taken then
+/// would hold the bodies of that epoch, and a 0 in its place would hide a real fault.
+async fn settle(pg: &tokio_postgres::Client, wait: Duration) -> Result<(), Error> {
     let (acked, live) = epoch_state(pg).await?;
     if !live {
-        return Ok(None);
+        return Ok(());
     }
+    tracing::info!(
+        after = acked,
+        "waiting for collect to acknowledge the epoch in flight"
+    );
     let over = async {
         loop {
             tokio::time::sleep(ACK_POLL).await;
             let (now, live) = epoch_state(pg).await?;
             if now > acked || !live {
-                return Ok(None);
+                return Ok(());
             }
         }
     };
-    let in_flight = InFlight { after: acked, wait };
     tokio::time::timeout(wait, over)
         .await
-        .unwrap_or(Ok(Some(in_flight)))
+        .unwrap_or(Err(Error::EpochInFlight {
+            after: acked,
+            waited_s: wait.as_secs(),
+        }))
 }
 
 /// The newest epoch of collect, 0 before the first, and whether a session holds the collect lock of this database.
