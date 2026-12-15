@@ -5,8 +5,8 @@
 # com.docker.compose.project.working_dir of its collect container). Two modes:
 #   sh tests/acceptance/v1.0-smallmem.sh start   when the run starts, under tmux or systemd-run; it writes RUN_COMMIT
 #                                                (the label org.opencontainers.image.revision of the image of collect),
-#                                                RUN_START (Unix ms) and the RestartCount of every running service of the
-#                                                stack (run_marks) into the run folder /work/staging-2/run-smallmem, then
+#                                                RUN_START (Unix ms) and the container Id and raw StartedAt of every
+#                                                running service of the stack (run_marks) into the run folder /work/staging-2/run-smallmem, then
 #                                                for 72 h, each minute from RUN_START, "<unix s> <bytes>" of the collect
 #                                                cgroup memory to memory.tsv (memory.current read from the host,
 #                                                /sys/fs/cgroup/system.slice/docker-<id>.scope/, as no_oom does: the
@@ -19,11 +19,11 @@
 # - the stack is the smallest memory: its bigbrotr.toml has `[resources] memory = "6GB"` and a `[collect] relays`
 #   list that is seeds:20: the first 20 URL lines of config/seeds.txt of RUN_COMMIT (the build that ran, whose init
 #   wrote the list; docs/spec/config.md#which-relays), in their order, compared lower case with no trailing slash;
-# - oom_kill 0 for every service that ran at RUN_START (no_oom: cgroup memory.events, docker `oom` events, the same
-#   container and RestartCount as at RUN_START);
-#   Note: `docker events --since RUN_START` replays only the recent events that the daemon keeps in memory (moby keeps
-#   256), so over a long run the docker `oom` events clause of no_oom covers only about the last hour; the cgroup
-#   oom_kill count, the same container and the same RestartCount still catch every OOM kill;
+# - oom_kill 0 for every service that ran at RUN_START (no_oom: oom_kill 0 in the cgroup memory.events, then the same
+#   container Id and raw StartedAt as at RUN_START, and running);
+#   RestartCount is no mark: Docker sets it to 0 on `docker restart`, on a stop and start and on a daemon restart, and
+#   the cgroup of a start after an OOM kill of the main process reads 0 again; the run does not read `docker events`
+#   either (the daemon keeps only its last 256 events). The marks of docs/EXIT.md#runs see every OOM kill;
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (start value; hours 1 and 2 are the warm-up),
 #   over samples that cover the 72 h;
 # - every invariant of doctor/1 is 0, from `doctor --full --json` (it sweeps every partition again; plain doctor reads

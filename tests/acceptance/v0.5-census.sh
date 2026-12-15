@@ -7,7 +7,8 @@
 # (networks = ["clearnet", "tor"]). Two modes:
 #   sh tests/acceptance/v0.5-census.sh start   when the run starts: writes RUN_START (Unix ms) and RUN_COMMIT (the label
 #                                              org.opencontainers.image.revision of the collect image) into $RUN, the
-#                                              RestartCount of collect, census and maintain (lib.sh run_marks), the
+#                                              container Id and raw StartedAt of collect, census and maintain (lib.sh
+#                                              run_marks), the
 #                                              attempts of each candidate, the catch-all endpoints, each relay and its
 #                                              state, and per month the count and checksum of the sightings that the
 #                                              run must leave as they are (below)

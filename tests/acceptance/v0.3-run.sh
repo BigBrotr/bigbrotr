@@ -6,8 +6,8 @@
 #   sh tests/acceptance/v0.3-run.sh start   when the run starts, under tmux or systemd-run: a new run folder $RUN_LOG
 #                                           with RUN_START (Unix ms), RUN_COMMIT (the label
 #                                           org.opencontainers.image.revision of the image that collect runs, the same
-#                                           for census; docs/spec/code.md#acceptance), the RestartCount of collect and
-#                                           clickhouse (lib.sh run_marks) and the ids of the `active` relays; it starts
+#                                           for census; docs/spec/code.md#acceptance), the container Id and raw
+#                                           StartedAt of collect and clickhouse (lib.sh run_marks) and the ids of the `active` relays; it starts
 #                                           the live oracle on 5 relays for 3,600 s and for 65 minutes copies the
 #                                           governor credit of status/1 every 10 s (the governor tick); in a loop of its
 #                                           own, so a slow scrape never delays a credit sample, every 60 s from
@@ -32,7 +32,7 @@
 #   the start of the run (the start value of the row); the same share for the registry at the end is reported only;
 #   every invariant of doctor/1 is 0;
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample of each minute from
-#   RUN_START; oom_kill 0 for collect and clickhouse (lib.sh no_oom: cgroup, docker events, RestartCount);
+#   RUN_START; oom_kill 0 for collect and clickhouse (lib.sh no_oom: cgroup, then Id, raw StartedAt, running);
 # - the live oracle on the first 5 relays of config/tracer-relays.txt, as v0.1 row 2: it ran >= 3,540 s, 0 missing,
 #   0 found only by another method, covered >= 90%;
 # - no InsertRejected (lib.sh no_insert_rejected: system.query_log and alert_state); each HistoryCreditZero printed
@@ -92,8 +92,8 @@
 #   the script counts the part of the hour in the run and prints the hour as cut, not judged whole;
 # - connections that write no `checks` row, counted from the counter bb_net_connections_opened_total of collect
 #   and census (copied at the start and at RUN_END) less the `open` rows in [RUN_START, RUN_END): the script prints the
-#   number (a failed scrape fails the row); a restart resets a counter, so when the collect or census container, its
-#   start time or its RestartCount at RUN_END differs from RUN_START it prints "restarted: not counted" in place of the number;
+#   number (a failed scrape fails the row); a restart resets a counter, so when the collect or census container or its
+#   raw start time at RUN_END differs from RUN_START it prints "restarted: not counted" in place of the number;
 # - reported: the relay_state_log rows since RUN_START in PostgreSQL and in its ClickHouse copy.
 # Tools: docker, docker compose, jq, curl, python3, awk, df, git.
 set -eu
@@ -156,12 +156,13 @@ largest_part() {
     WHERE database = 'bigbrotr' AND active AND table IN ('events', 'sightings')
     GROUP BY table, partition_id)"
 }
-# mark SERVICE: "<service> <container> <StartedAt, Unix s> <RestartCount>" of a staging service, or nothing.
+# mark SERVICE: "<service> <container> <StartedAt, Unix s> <raw StartedAt>" of a staging service, or nothing. The raw
+# StartedAt sees two starts in one second; RestartCount is no mark (Docker sets it to 0 on `docker restart`).
 mark() {
   c=$(cid "$1") || c=""
   [ -n "$c" ] || return 1
-  printf '%s %s %s %s\n' "$1" "$c" "$(date -d "$(docker inspect -f '{{.State.StartedAt}}' "$c")" +%s)" \
-    "$(docker inspect -f '{{.RestartCount}}' "$c")"
+  s=$(docker inspect -f '{{.State.StartedAt}}' "$c") || return 1
+  printf '%s %s %s %s\n' "$1" "$c" "$(date -d "$s" +%s)" "$s"
 }
 
 if [ "${1:-}" = start ]; then
