@@ -1,0 +1,776 @@
+//! `prune --before` (docs/spec/cli.md#prune, docs/spec/data.md#prune): the months it drops, the refusals, the restart
+//! after a kill, the `removed` marker as `bb.presence` reads it, a second prune and collect beside it, and the SQL
+//! users that may not drop. The record is planted through the writer and with SQL written here; the checks read the
+//! engine (`system.parts`, the tables, `prune_log`, `job`) with SQL written here.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::{Event, RelayId};
+use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::migrations::Target;
+use bigbrotr_store::ops::doctor::{DoctorDoc, Severity, run_waiting};
+use bigbrotr_store::ops::prune::{self, Args, History, Month, PruneDoc};
+use bigbrotr_store::ops::{OpsCmd, OpsReport};
+use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::{SessionMethod, SessionRow, Writer};
+use bigbrotr_store::{Error, Store};
+
+use super::doctor::within;
+use super::{SEAL_MS, W_MS, another_store, copy, record, session};
+
+/// The month of `--before` in these tests.
+pub(crate) const M: &str = "2025-01";
+
+pub(crate) fn month(text: &str) -> Month {
+    Month::parse(text).unwrap()
+}
+
+/// The first second of `M`.
+fn m_start() -> u64 {
+    month(M).start_s()
+}
+
+/// Five events at second 1,000 of each month of 2024-11 to 2025-02, and one at each side of the start of `M`: the last
+/// second of 2024-12 and the first of 2025-01.
+pub(crate) fn events() -> Vec<Event> {
+    let mut out = Vec::new();
+    for m in ["2024-11", "2024-12", "2025-01", "2025-02"] {
+        out.extend(synthetic_at(5, month(m).start_s() + 1_000));
+    }
+    out.extend(synthetic_at(1, m_start() - 1));
+    out.extend(synthetic_at(1, m_start()));
+    out
+}
+
+/// A record of `events()` as collect writes it, and two `samples` rows asked in each month of 2024-11 to 2025-02.
+pub(crate) async fn setup() -> (TempDb, Vec<Event>, Vec<RelayId>) {
+    let db = TempDb::new().await;
+    let events = events();
+    let (relays, _) = record(&db, &events).await;
+    for (i, m) in ["2024-11", "2024-12", "2025-01", "2025-02"]
+        .iter()
+        .enumerate()
+    {
+        let asked_ms = (month(m).start_s() + 3_600) * 1_000;
+        for j in 0..2u64 {
+            let e = &events[i * 5];
+            db.clickhouse()
+                .query(
+                    "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
+                     SELECT 1, ?, unhex(?), ?, ?, 'known', 'served', fromUnixTimestamp64Milli(?), 20797",
+                )
+                .bind(j + 1)
+                .bind(hex::encode(e.id.0))
+                .bind(e.created_at)
+                .bind(e.kind.0)
+                .bind(i64::try_from(asked_ms).unwrap() + i64::try_from(j).unwrap())
+                .execute()
+                .await
+                .unwrap();
+        }
+    }
+    (db, events, relays)
+}
+
+/// The active partitions `(table, partition id)` of the three tables that `--before` drops from.
+pub(crate) async fn partitions(db: &TempDb) -> BTreeSet<(String, String)> {
+    db.clickhouse()
+        .query(
+            "SELECT DISTINCT table, partition_id FROM system.parts WHERE active AND database = currentDatabase() \
+             AND table IN ('events', 'sightings', 'samples')",
+        )
+        .fetch_all::<(String, String)>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+/// Each table with each partition of `ids`.
+fn expect(ids: &[&str]) -> BTreeSet<(String, String)> {
+    ["events", "sightings", "samples"]
+        .iter()
+        .flat_map(|t| ids.iter().map(|p| ((*t).to_owned(), (*p).to_owned())))
+        .collect()
+}
+
+/// The rows of the three tables before the start of `M`, before any merge: what the drop removes.
+async fn rows_before_m(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query(
+            "SELECT assumeNotNull((SELECT count() FROM events WHERE created_at < ?) + (SELECT count() FROM sightings \
+             WHERE created_at < ?) + (SELECT count() FROM samples WHERE asked_at < toDateTime64(?, 3)))",
+        )
+        .bind(m_start())
+        .bind(m_start())
+        .bind(m_start())
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// `prune_log` after the merge: id, arg, tables joined by a comma, state, step, rows.
+type LogRow = (u64, String, String, String, u8, u64);
+
+pub(crate) async fn log(db: &TempDb) -> Vec<LogRow> {
+    db.clickhouse()
+        .query("SELECT id, arg, arrayStringConcat(tables, ','), toString(state), step, rows FROM prune_log FINAL ORDER BY id")
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+async fn jobs(db: &TempDb) -> Vec<(String, String, String)> {
+    db.postgres()
+        .query("SELECT name, state, args::text FROM job ORDER BY name", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+/// Every row of the three tables, as text, sorted: equal records give equal lists.
+async fn record_rows(db: &TempDb) -> Vec<String> {
+    db.clickhouse()
+        .query(
+            "SELECT r FROM (SELECT concat('events ', toString(created_at), ' ', hex(id), ' ', toString(ins)) AS r FROM events \
+             UNION ALL SELECT concat('sightings ', toString(created_at), ' ', hex(id), ' ', toString(relay), ' ', \
+             toString(method)) FROM sightings \
+             UNION ALL SELECT concat('samples ', toString(session), ' ', hex(id), ' ', toString(asked_at)) FROM samples) \
+             ORDER BY r",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The prune of the tests: `--before M --confirm=M` with live only.
+pub(crate) async fn prune_m(store: &Store) -> Result<PruneDoc, Error> {
+    prune::before(store, month(M), History::LiveOnly, Some(M), false).await
+}
+
+async fn doctor(db: &TempDb) -> (u8, DoctorDoc) {
+    let doc = run_waiting(db.store(), Duration::ZERO).await.unwrap();
+    (OpsReport::Doctor(Box::new(doc.clone())).exit_code(), doc)
+}
+
+// Property: `prune --before 2025-01 --confirm=2025-01` leaves exactly the partitions of 2025 in `events`, `sightings`
+// and `samples`, one `prune_log` row `done` at step 3 with the months 2024-11 and 2024-12 and the rows of the
+// dropped partitions, and one queued `rebuild:<locator>` job per locator; the event of the last second of 2024-12
+// goes and the one of the first second of 2025-01 stays; `--dry-run` gives the same plan and changes nothing.
+// Source of truth: docs/spec/config.md#prune (whole `created_at` months, `samples` by `asked_at`), docs/spec/data.md#prune
+// (the marker, the locator rebuild), the rows counted here with SQL before the prune, and the planted events.
+#[tokio::test]
+async fn before_drops_months() {
+    let (db, events, _) = setup().await;
+    let all = partitions(&db).await;
+    assert_eq!(all, expect(&["202411", "202412", "202501", "202502"]));
+    let want_rows = rows_before_m(&db).await;
+    let before_rows = record_rows(&db).await;
+
+    let plan = prune::before(db.store(), month(M), History::LiveOnly, None, true)
+        .await
+        .unwrap();
+    assert_eq!(plan.months, vec![202_411, 202_412]);
+    assert_eq!(plan.samples_months, vec![202_411, 202_412]);
+    assert_eq!(plan.rows, want_rows);
+    assert!(plan.bytes > 0);
+    assert_eq!((plan.id, plan.dry_run, plan.free_bytes), (None, true, None));
+    assert!(
+        plan.render(bigbrotr_store::ops::Marks::PIPE)
+            .contains("dry run: nothing was changed")
+    );
+    assert_eq!(partitions(&db).await, all);
+    assert_eq!(record_rows(&db).await, before_rows);
+    assert!(log(&db).await.is_empty());
+    assert!(jobs(&db).await.is_empty());
+
+    let since_m = History::From(m_start());
+    let doc = prune::before(db.store(), month(M), since_m, Some(M), false)
+        .await
+        .unwrap();
+    assert_eq!(partitions(&db).await, expect(&["202501", "202502"]));
+    assert_eq!(doc.id, Some(1));
+    assert_eq!(doc.rows, want_rows);
+    assert_eq!(
+        log(&db).await,
+        vec![(
+            1,
+            "[202411,202412]".to_owned(),
+            "sightings,samples,events".to_owned(),
+            "done".to_owned(),
+            3,
+            want_rows
+        )]
+    );
+    // jsonb writes the shorter key first.
+    let args = r#"{"prune": 1, "months": [202411, 202412]}"#.to_owned();
+    assert_eq!(
+        jobs(&db).await,
+        ["by_author", "by_time", "id_index", "tags"]
+            .iter()
+            .map(|l| (format!("rebuild:{l}"), "queued".to_owned(), args.clone()))
+            .collect::<Vec<_>>()
+    );
+    let kept: BTreeSet<String> = events
+        .iter()
+        .filter(|e| e.created_at >= m_start())
+        .map(|e| hex::encode_upper(e.id.0))
+        .collect();
+    let stored: BTreeSet<String> = db
+        .clickhouse()
+        .query("SELECT hex(id) FROM events")
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(stored, kept);
+    assert_eq!(kept.len(), 11);
+    let text = doc.render(bigbrotr_store::ops::Marks::PIPE);
+    assert!(text.contains("drop 2 months 2024-11 → 2024-12"), "{text}");
+    assert!(text.contains("statistics keep these rows"), "{text}");
+
+    // A second run finds nothing before the month: no new row, no new job.
+    let again = prune_m(db.store()).await.unwrap();
+    assert_eq!((again.months.len(), again.id), (0, None));
+    assert_eq!(log(&db).await.len(), 1);
+    assert_eq!(jobs(&db).await.len(), 4);
+}
+
+// Property: with `since = "all"`, with a `since` before the month, without `--confirm` outside a dry run, with a
+// `--confirm` that is not the month, before 2020-01, after 2040-01, and from the command tree without the `since` of
+// the file, `prune` is exit 2 and changes nothing. Source of truth: docs/spec/config.md#prune (the stop while `since`
+// asks history for months before M), docs/spec/cli.md#exit-codes (2: `prune` refused, `--confirm` missing), and the
+// partitions of docs/spec/data.md#partitions.
+#[tokio::test]
+async fn refuses_while_since_asks() {
+    let (db, _, _) = setup().await;
+    let all = partitions(&db).await;
+    let rows = record_rows(&db).await;
+    let cases: [(&str, History, Option<&str>); 6] = [
+        (M, History::All, Some(M)),
+        (M, History::From(m_start() - 86_400), Some(M)),
+        (M, History::LiveOnly, None),
+        (M, History::LiveOnly, Some("2024-12")),
+        ("2019-12", History::LiveOnly, Some("2019-12")),
+        ("2040-02", History::LiveOnly, Some("2040-02")),
+    ];
+    for (m, since, confirm) in cases {
+        let e = prune::before(db.store(), month(m), since, confirm, false)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::PruneRefused { .. }), "{e}");
+        assert_eq!(e.exit_code(), 2, "{e}");
+    }
+    let Error::PruneRefused { reason, fix } =
+        prune::before(db.store(), month(M), History::All, Some(M), false)
+            .await
+            .unwrap_err()
+    else {
+        panic!("not a refusal")
+    };
+    assert!(
+        reason.contains("since = \"all\" asks history for months before 2025-01"),
+        "{reason}"
+    );
+    assert!(fix.starts_with("since = \"2025-01-01\""), "{fix}");
+
+    let cmd = OpsCmd::Prune(Args {
+        before: month(M),
+        dry_run: false,
+        confirm: Some(M.to_owned()),
+        since: None,
+    });
+    assert_eq!(cmd.run(db.store()).await.unwrap_err().exit_code(), 2);
+
+    assert_eq!(partitions(&db).await, all);
+    assert_eq!(record_rows(&db).await, rows);
+    assert!(log(&db).await.is_empty());
+    assert!(jobs(&db).await.is_empty());
+}
+
+// Property: a `prune --before` killed after step 0, 2 or 3 leaves a `running` row; `doctor` then exits 0 with the
+// warning `prune in progress: months 2024-11 → 2024-12, step <n> of 3` and does not count the two invariants of the
+// write chain (after step 2 the events of the months have no sighting); maintain's start (`finish_running`) runs the
+// next steps; after it the row is `done`, both invariants are 0, `prune_keys` holds no row of the run, and the record
+// and the row equal those of the same prune without a kill on a twin record. Source of truth: docs/spec/data.md#prune-restart
+// (the test `prune::restart_after_crash`), the twin record pruned here without a kill.
+#[tokio::test]
+async fn restart_after_crash() {
+    let (twin, _, _) = setup().await;
+    prune_m(twin.store()).await.unwrap();
+    let want = record_rows(&twin).await;
+    let want_log = log(&twin).await;
+
+    for stop in [0u8, 2, 3] {
+        let (db, _, _) = setup().await;
+        prune::before_killed_after(db.store(), month(M), History::LiveOnly, stop)
+            .await
+            .unwrap();
+        let (code, doc) = doctor(&db).await;
+        assert_eq!(code, 0, "step {stop}: {doc:?}");
+        let warning: Vec<_> = doc
+            .findings
+            .iter()
+            .filter(|f| f.severity == Severity::Warning)
+            .map(|f| f.detail.clone())
+            .collect();
+        assert_eq!(
+            warning,
+            vec![format!(
+                "prune in progress: months 2024-11 → 2024-12, step {stop} of 3"
+            )]
+        );
+        let raised = doc.invariants.unwrap().events_without_sighting;
+        assert_eq!(
+            raised > 0,
+            stop == 2,
+            "step {stop}: events without sighting {raised}"
+        );
+        assert!(doc.findings.iter().all(|f| f.severity == Severity::Warning));
+        assert_eq!(doc.prune.as_ref().map(|p| p.step), Some(stop));
+
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+        let (code, doc) = doctor(&db).await;
+        assert_eq!(code, 0);
+        assert!(doc.findings.is_empty(), "{:?}", doc.findings);
+        assert!(doc.prune.is_none());
+        let inv = doc.invariants.unwrap();
+        assert_eq!(
+            (inv.sightings_without_event, inv.events_without_sighting),
+            (0, 0)
+        );
+        let keys: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM prune_keys WHERE run = 1")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(keys, 0);
+        assert_eq!(record_rows(&db).await, want, "step {stop}");
+        assert_eq!(log(&db).await, want_log, "step {stop}");
+        assert_eq!(jobs(&db).await.len(), 4);
+        // Nothing is left to finish.
+        assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    }
+}
+
+/// The user `canon_loader` that the dictionary `canon` of `bb.presence` logs in as, with its one grant on the map of
+/// this database: an installation defines it in `deploy/clickhouse/users.d`, the shared test engine by SQL here.
+async fn canon_loader(db: &TempDb) {
+    for sql in [
+        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
+/// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as `reader`.
+async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
+    let target = Target {
+        database: db.name().to_owned(),
+        reads_threads: 1,
+    };
+    db.clickhouse_as("reader")
+        .query(&target.statement(&format!(
+            "SELECT relay_url, presence, reason FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay_url",
+            hex::encode(e.id.0)
+        )))
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+fn answers(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+    rows.iter()
+        .map(|(u, p, r)| ((*u).to_owned(), (*p).to_owned(), (*r).to_owned()))
+        .collect()
+}
+
+// Property (the v0.3 form of `prune_keeps_statistics`): after `prune --before`, `bb.presence` answers `unknown` with
+// the reason `removed` for an event of a pruned month on a relay that served it and on a relay whose closed `req`
+// session covered its second without it (`absent` before the prune); a sighting of the event written after the prune,
+// with an insert day after the day of the `prune_log` row, answers `served` on its relay, and the other relay stays
+// `unknown`, `removed`. Source of truth: docs/spec/data.md#presence (removed data, a sighting written after the prune
+// wins over the marker), the sessions and sightings planted here.
+#[tokio::test]
+async fn prune_keeps_statistics() {
+    let (db, events, relays) = setup().await;
+    canon_loader(&db).await;
+    let e = &events[0];
+    let url = canonical("wss://relay-quiet.example.com").unwrap();
+    let quiet = db.store().relay_id(&url, "operator").await.unwrap();
+    let mut writer = db.writer().await;
+    let mut ids = writer.session_ids();
+    let mut epoch = testkit::epoch(2);
+    epoch.push_session(SessionRow {
+        t_from: e.created_at - 10,
+        t_to: e.created_at + 10,
+        ..session(ids.next().await.unwrap(), quiet, SessionMethod::Req)
+    });
+    testkit::seal(&mut epoch, SEAL_MS + 1_000, W_MS + 1_000);
+    writer.commit(&epoch).await.unwrap();
+
+    // 2100-01-01: an instant after every row of the test.
+    let at = 4_102_444_800_000;
+    let r0 = "wss://relay0.example.com";
+    let r1 = "wss://relay1.example.com";
+    let rq = "wss://relay-quiet.example.com";
+    assert_eq!(
+        presence(&db, e, at).await,
+        answers(&[(rq, "absent", ""), (r0, "served", ""), (r1, "served", "")])
+    );
+
+    prune_m(db.store()).await.unwrap();
+    assert_eq!(
+        presence(&db, e, at).await,
+        answers(&[
+            (rq, "unknown", "removed"),
+            (r0, "unknown", "removed"),
+            (r1, "unknown", "removed")
+        ])
+    );
+
+    // The event arrives again on relay 0 the day after the prune: a new body and a sighting with that insert day.
+    let pruned_ms: i64 = db
+        .clickhouse()
+        .query("SELECT toUnixTimestamp64Milli(any(at)) FROM prune_log FINAL")
+        .fetch_one()
+        .await
+        .unwrap();
+    let mut again = testkit::epoch(3);
+    again.push(copy(e, relays[0], pruned_ms + 86_400_000), Seen::New);
+    testkit::seal(&mut again, pruned_ms + 86_400_000, pruned_ms + 86_400_000);
+    writer.commit(&again).await.unwrap();
+    assert_eq!(
+        presence(&db, e, at).await,
+        answers(&[
+            (rq, "unknown", "removed"),
+            (r0, "served", ""),
+            (r1, "unknown", "removed")
+        ])
+    );
+}
+
+// Property: one action at a time. While another session holds the lock `prune`, `prune` exits 1 and changes nothing,
+// and with a `running` row it names that row; two prunes started together give one action: one `prune_log` row and
+// the record of one prune. Source of truth: docs/spec/data.md#prune-restart (the advisory lock `prune`; "prune exits
+// 1 and names it"), the lock taken here on a session of the test.
+#[tokio::test]
+async fn second_prune_at_the_same_time() {
+    let (db, _, _) = setup().await;
+    let all = partitions(&db).await;
+    let take = "SELECT pg_advisory_lock(hashtext('prune'))";
+    let free = "SELECT pg_advisory_unlock(hashtext('prune'))";
+    db.postgres().query_one(take, &[]).await.unwrap();
+    let e = prune_m(db.store()).await.unwrap_err();
+    assert!(matches!(e, Error::PruneRunning { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert_eq!(partitions(&db).await, all);
+    assert!(log(&db).await.is_empty());
+    db.postgres().query_one(free, &[]).await.unwrap();
+
+    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+        .await
+        .unwrap();
+    db.postgres().query_one(take, &[]).await.unwrap();
+    for e in [
+        prune::finish_running(db.store()).await.unwrap_err(),
+        prune_m(db.store()).await.unwrap_err(),
+    ] {
+        assert_eq!(e.exit_code(), 1);
+        assert!(
+            e.to_string().contains(
+                "prune in progress: months 2024-11 → 2024-12, step 2 of 3, in another process"
+            ),
+            "{e}"
+        );
+    }
+    db.postgres().query_one(free, &[]).await.unwrap();
+
+    let (twin, _, _) = setup().await;
+    let (a, b) = (another_store(&twin).await, another_store(&twin).await);
+    let (ra, rb) = tokio::join!(prune_m(&a), prune_m(&b));
+    let ran: Vec<u64> = [ra, rb]
+        .into_iter()
+        .filter_map(|r| match r {
+            Ok(doc) => doc.id,
+            Err(Error::PruneRunning { .. }) => None,
+            Err(e) => panic!("{e}"),
+        })
+        .collect();
+    assert_eq!(ran, vec![1]);
+    assert_eq!(log(&twin).await.len(), 1);
+    assert_eq!(partitions(&twin).await, expect(&["202501", "202502"]));
+}
+
+/// An epoch of `writer` with the copies `(event, relay, seen)`, sealed after the record.
+async fn commit(writer: &mut Writer, number: u64, copies: &[(&Event, RelayId, Seen)]) {
+    let mut epoch = testkit::epoch(number);
+    for (e, relay, seen) in copies {
+        epoch.push(copy(e, *relay, W_MS + 2_000), *seen);
+    }
+    let n = i64::try_from(number).unwrap();
+    testkit::seal(&mut epoch, SEAL_MS + 1_000 * n, W_MS + 1_000 * n);
+    writer.commit(&epoch).await.unwrap();
+}
+
+/// The rows of `events` and `sightings` with a `created_at` before `M`.
+async fn before_m(db: &TempDb) -> (u64, u64) {
+    db.clickhouse()
+        .query(
+            "SELECT assumeNotNull((SELECT count() FROM events WHERE created_at < ?)), \
+             assumeNotNull((SELECT count() FROM sightings WHERE created_at < ?))",
+        )
+        .bind(m_start())
+        .bind(m_start())
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: collect writes into the months being dropped. Between steps 2 and 3 it writes a new body of 2024-12 with
+// its sighting, and a sighting of a stored body of 2024-11 (a known id): step 3 drops both bodies, and the run ends
+// with no sighting without its event and both invariants 0. Source of truth: "no sighting before its body" of
+// docs/spec/data.md#prune-restart and docs/spec/collect.md#nip77, the epoch committed here between the steps.
+#[tokio::test]
+async fn collect_writes_between_steps() {
+    let (db, events, relays) = setup().await;
+    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+        .await
+        .unwrap();
+    let new = &synthetic_at(1, month("2024-12").start_s() + 50_000)[0];
+    let old = &events[0];
+    let mut writer = db.writer().await;
+    commit(
+        &mut writer,
+        2,
+        &[
+            (new, relays[0], Seen::New),
+            (old, relays[1], Seen::Known { sig8: None }),
+        ],
+    )
+    .await;
+    // The 11 bodies of 2024-11 and 2024-12 that step 3 has not dropped yet, and the new one.
+    assert_eq!(before_m(&db).await, (12, 2));
+
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(before_m(&db).await, (0, 0));
+    // The lightweight delete marks its partitions for maintain's compaction (docs/spec/data.md#prune).
+    let marked: Vec<i32> = db
+        .postgres()
+        .query(
+            "SELECT part FROM repeats WHERE tbl = 'sightings' AND pruned_at IS NOT NULL ORDER BY part",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(marked, vec![202_411, 202_412]);
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0);
+    let inv = doc.invariants.unwrap();
+    assert_eq!(
+        (inv.sightings_without_event, inv.events_without_sighting),
+        (0, 0)
+    );
+}
+
+// Property: collect holds its lock and has an epoch in flight when step 3 drops the events: the sightings step of that
+// epoch comes after the drop, for a body that the drop removed. The run waits until collect acknowledges the epoch,
+// then removes that sighting; the record ends with no row before the month and the row `done`. Source of truth:
+// the write order of docs/spec/data.md#write-chain (the sightings of an epoch before its `batch` row), the epochs
+// committed here while the run waits.
+#[tokio::test]
+async fn epoch_in_flight_at_the_drop() {
+    let (db, events, relays) = setup().await;
+    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+        .await
+        .unwrap();
+    let collect = another_store(&db).await;
+    let collect = collect.collect_lock().await.unwrap();
+    let mut writer = db.writer().await;
+    commit(&mut writer, 2, &[]).await;
+
+    let store = another_store(&db).await;
+    let run = tokio::spawn(async move { prune::finish_running(&store).await });
+    within("step 3 drops the events of 2024-11", async {
+        while partitions(&db)
+            .await
+            .contains(&("events".to_owned(), "202411".to_owned()))
+        {}
+    })
+    .await;
+    // The sightings step of an epoch whose events step came before the drop: a known id, only its sighting.
+    commit(
+        &mut writer,
+        3,
+        &[(&events[0], relays[1], Seen::Known { sig8: None })],
+    )
+    .await;
+    let mut next = 4;
+    within(
+        "the run ends beside a collect that acknowledges one epoch after the other",
+        async {
+            while !run.is_finished() {
+                commit(&mut writer, next, &[]).await;
+                next += 1;
+            }
+        },
+    )
+    .await;
+    assert_eq!(run.await.unwrap().unwrap(), vec![1]);
+    drop(collect);
+    assert_eq!(before_m(&db).await, (0, 0));
+    assert_eq!(log(&db).await[0].3, "done");
+}
+
+// Property: the SQL users `collect` and `census` may not drop: the engine refuses their `DROP PARTITION` (code 497,
+// ACCESS_DENIED), `prune` as either is exit 2 before it writes a `prune_log` row, and a `running` row that maintain's
+// start would finish as either stays `running`; the record is unchanged. Source of truth: the grants of the
+// migrations (`SELECT, INSERT` for collect; `SELECT` and a few `INSERT` for census), docs/spec/code.md#isolation,
+// read from the engine's own refusal.
+#[tokio::test]
+async fn restricted_users_cannot_drop() {
+    let (db, _, _) = setup().await;
+    let all = partitions(&db).await;
+    for user in ["collect", "census"] {
+        let refused = db
+            .clickhouse_as(user)
+            .query("ALTER TABLE events DROP PARTITION ID '202411'")
+            .execute()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
+        let store = db.store_as(user).await;
+        let e = prune_m(&store).await.unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{user}: {e}");
+        assert!(
+            e.to_string()
+                .contains(&format!("the ClickHouse user {user} may not drop")),
+            "{e}"
+        );
+    }
+    assert_eq!(partitions(&db).await, all);
+    assert!(log(&db).await.is_empty());
+
+    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+        .await
+        .unwrap();
+    for user in ["collect", "census"] {
+        let store = db.store_as(user).await;
+        let e = prune::finish_running(&store).await.unwrap_err();
+        assert!(e.to_string().contains("ACCESS_DENIED"), "{user}: {e}");
+    }
+    assert_eq!(log(&db).await[0].3, "running");
+    assert_eq!(log(&db).await[0].4, 2);
+    assert!(
+        partitions(&db)
+            .await
+            .contains(&("events".to_owned(), "202411".to_owned()))
+    );
+}
+
+// Property: with `max_partition_size_to_drop` and `max_table_size_to_drop` at 1 byte in the profile of the user,
+// the engine refuses that user's own `DROP PARTITION` (code 359), and `prune --before` as that user drops the months.
+// Source of truth: docs/spec/data.md#drop-limits (the test `prune::drops_pass_engine_limits`, its prune part), the
+// engine's refusal read here.
+#[tokio::test]
+async fn drops_pass_engine_limits() {
+    let (db, _, _) = setup().await;
+    let name = format!("{}_limits", db.name());
+    let ch = db.clickhouse();
+    for sql in [
+        format!(
+            "CREATE SETTINGS PROFILE {name} SETTINGS max_partition_size_to_drop = 1, max_table_size_to_drop = 1"
+        ),
+        format!(
+            "CREATE USER {name} IDENTIFIED WITH sha256_password BY '{}' SETTINGS PROFILE {name}",
+            db.clickhouse_password()
+        ),
+        format!("GRANT ALL ON {}.* TO {name}", db.name()),
+        format!("GRANT SELECT ON system.parts TO {name}"),
+        format!("GRANT SELECT ON system.disks TO {name}"),
+        format!("GRANT SELECT ON system.storage_policies TO {name}"),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
+    }
+    let base = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let host = base
+        .rsplit_once('@')
+        .map_or(base.as_str(), |(_, h)| h)
+        .trim_end_matches('/');
+    let pg = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
+    let store = Store::connect(
+        &format!(
+            "http://{name}:{}@{host}/{}",
+            db.clickhouse_password(),
+            db.name()
+        ),
+        &format!("{}/{}", pg.rsplit_once('/').unwrap().0, db.name()),
+    )
+    .await
+    .unwrap();
+    let own = db
+        .clickhouse_as(&name)
+        .query("ALTER TABLE events DROP PARTITION ID '202411'")
+        .execute()
+        .await;
+    let result = prune_m(&store).await;
+    let parts = partitions(&db).await;
+    for sql in [
+        format!("DROP USER {name}"),
+        format!("DROP SETTINGS PROFILE {name}"),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
+    }
+    let own = own.unwrap_err().to_string();
+    assert!(
+        own.contains("TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT"),
+        "{own}"
+    );
+    assert_eq!(result.unwrap().id, Some(1));
+    assert_eq!(parts, expect(&["202501", "202502"]));
+}
+
+// Property: the partitions of the overflow: every `created_at` before 2020 is the partition 0, dropped by
+// `--before 2025-01` and named 0 in the marker, whose months then run without a hole from 2020-01 to 2024-12; from 2040
+// it is the partition 1, never dropped. With nothing before the month a prune writes no row. Source of truth: the
+// partition expression of docs/spec/data.md#partitions, the marker of docs/spec/data.md#presence, the events planted
+// here.
+#[tokio::test]
+async fn overflow_partitions() {
+    let db = TempDb::new().await;
+    let empty = prune_m(db.store()).await.unwrap();
+    assert_eq!((empty.months.len(), empty.id), (0, None));
+    assert!(log(&db).await.is_empty());
+
+    let mut events = synthetic_at(1, 1_500_000_000);
+    events.extend(synthetic_at(1, 2_300_000_000));
+    events.extend(synthetic_at(1, month("2024-11").start_s()));
+    record(&db, &events).await;
+    let doc = prune_m(db.store()).await.unwrap();
+    let mut want = vec![0];
+    want.extend((2020..=2024).flat_map(|y| (1..=12).map(move |m| y * 100 + m)));
+    assert_eq!(doc.months, want);
+    let kept: Vec<String> = partitions(&db)
+        .await
+        .into_iter()
+        .map(|(t, p)| format!("{t} {p}"))
+        .collect();
+    assert_eq!(kept, vec!["events 1".to_owned(), "sightings 1".to_owned()]);
+    let marker = &log(&db).await[0].1;
+    assert!(marker.starts_with("[0,202001,202002,"), "{marker}");
+    assert!(marker.ends_with(",202412]"), "{marker}");
+}

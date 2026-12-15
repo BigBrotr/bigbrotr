@@ -347,7 +347,7 @@ const NO_BOUND: Duration = Duration::MAX;
 const TEST_WAIT_MAX: Duration = Duration::from_secs(1_800);
 
 /// The output of `wait`, or a panic that says `what` did not happen when `TEST_WAIT_MAX` ends first.
-async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+pub(crate) async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
     tokio::time::timeout(TEST_WAIT_MAX, wait)
         .await
         .unwrap_or_else(|_| panic!("{what}: not in {TEST_WAIT_MAX:?}"))

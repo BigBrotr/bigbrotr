@@ -89,6 +89,11 @@ pub enum Error {
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
+    /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
+    /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on.
+    PruneRefused { reason: String, fix: String },
+    /// A prune action holds the advisory lock `prune` in another process (docs/spec/data.md#prune-restart).
+    PruneRunning { detail: String },
 }
 
 impl Error {
@@ -96,13 +101,17 @@ impl Error {
     /// behind this binary, as `doctor` exits on it.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Error::Url { .. } | Error::Changed { .. } | Error::Newer { .. } => 2,
+            Error::Url { .. }
+            | Error::Changed { .. }
+            | Error::Newer { .. }
+            | Error::PruneRefused { .. } => 2,
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
             | Error::CollectLocked
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
-            | Error::EpochInFlight { .. } => 1,
+            | Error::EpochInFlight { .. }
+            | Error::PruneRunning { .. } => 1,
             Error::Behind { .. } => 3,
         }
     }
@@ -139,6 +148,8 @@ impl fmt::Display for Error {
                  events written and its sightings not yet, so the events without sighting cannot be counted now"
             ),
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
+            Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
+            Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
         }
     }
 }
@@ -155,7 +166,9 @@ impl std::error::Error for Error {
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
-            | Error::Behind { .. } => None,
+            | Error::Behind { .. }
+            | Error::PruneRefused { .. }
+            | Error::PruneRunning { .. } => None,
         }
     }
 }

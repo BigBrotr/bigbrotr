@@ -4,6 +4,7 @@
 
 pub mod doctor;
 pub mod progress;
+pub mod prune;
 pub mod reconcile;
 pub mod scrub;
 
@@ -26,6 +27,8 @@ pub enum OpsCmd {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
         sample: Option<u64>,
     },
+    /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
+    Prune(prune::Args),
 }
 
 /// The document of each operations command, one variant per command; it serializes as that document.
@@ -35,6 +38,7 @@ pub enum OpsReport {
     Doctor(Box<doctor::DoctorDoc>),
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
+    Prune(prune::PruneDoc),
 }
 
 impl OpsCmd {
@@ -55,6 +59,11 @@ impl OpsCmd {
             major: 1,
             schema: || schemars::schema_for!(scrub::ScrubDoc),
         },
+        Document {
+            name: "prune",
+            major: 1,
+            schema: || schemars::schema_for!(prune::PruneDoc),
+        },
     ];
 
     /// Each command but `doctor`, which reports the schema itself, first reads the ledgers.
@@ -68,6 +77,7 @@ impl OpsCmd {
                 .map(|d| OpsReport::Doctor(Box::new(d))),
             OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
             OpsCmd::Scrub { sample } => scrub::run(store, sample).await.map(OpsReport::Scrub),
+            OpsCmd::Prune(args) => prune::run(store, args).await.map(OpsReport::Prune),
         }
     }
 }
@@ -80,6 +90,7 @@ impl OpsReport {
             // It repairs what the record proves and says what it did: 0 (docs/spec/cli.md#short-commands).
             OpsReport::Reconcile(_) => true,
             OpsReport::Scrub(s) => s.ok,
+            OpsReport::Prune(p) => p.ok,
         };
         if ok { 0 } else { 3 }
     }
@@ -90,6 +101,7 @@ impl OpsReport {
             OpsReport::Doctor(d) => d.render(marks),
             OpsReport::Reconcile(r) => r.text(),
             OpsReport::Scrub(s) => s.render(marks),
+            OpsReport::Prune(p) => p.render(marks),
         }
     }
 
@@ -153,9 +165,15 @@ fn thousands(n: u64) -> String {
     out
 }
 
+/// `3,190.0 GB`: bytes in GB of 10^9 with one decimal, as `doctor` and `prune` print a disk size.
+fn gigabytes(bytes: u64) -> String {
+    let tenths = bytes / 100_000_000;
+    format!("{}.{} GB", thousands(tenths / 10), tenths % 10)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::thousands;
+    use super::{gigabytes, thousands};
 
     // Property: groups of three digits from the right. Source of truth: the counts of docs/spec/cli.md#doctor.
     #[test]
@@ -164,5 +182,7 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_000), "1,000");
         assert_eq!(thousands(1_712_408_113), "1,712,408,113");
+        assert_eq!(gigabytes(3_190_000_000_000), "3,190.0 GB");
+        assert_eq!(gigabytes(99_999_999), "0.0 GB");
     }
 }
