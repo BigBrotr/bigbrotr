@@ -8,6 +8,14 @@
 mod admit;
 mod health;
 mod metrics;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the role runs the plan with #584 and asks the samples with #586"
+    )
+)]
+mod scheduler;
 
 use std::collections::HashMap;
 use std::future::Future;
