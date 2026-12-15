@@ -57,9 +57,9 @@ impl Status {
         }
     }
 
-    /// The final row of a session with this status writes `t_from = t_to`. A `neg` session that stops early or
-    /// ends with `missing > 0` also covers nothing, whatever its status: the status alone does not say it, so the
-    /// caller decides.
+    /// The final row of a session with this status writes `t_from = t_to`. A `neg` session covers its window only
+    /// when it ends `ok`, with any `missing` (all or nothing, docs/spec/collect.md#sessions): the status alone does
+    /// not say it, so the caller decides.
     pub fn covers_nothing(self) -> bool {
         matches!(
             self,
