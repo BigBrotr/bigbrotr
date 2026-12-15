@@ -10,10 +10,11 @@
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
 # fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check when design/ differs from origin/dev. Under one minute when warm.
-# full: fast, the engines up and at their pinned versions, cargo test of the whole workspace (unit, property,
-# integration on the engines, the layer table), the profile caps and every tool self-test. No release build: hosted
-# CI builds the artefact once (release-build). The last line says the seconds and the tests run ("N passed" of
-# cargo test, summed); tools/merge-train logs both, and tools/profile compares seconds per test.
+# full: fast, the engines up and at their pinned versions, the tests of the whole workspace with cargo-nextest (unit,
+# property, integration on the engines, the layer table; each test in its own process, the test binaries at once)
+# and the doctests with cargo test --doc, the profile caps and every tool self-test. No release build: hosted
+# CI builds the artefact once (release-build). The last line says the seconds and the tests run (the "N passed" of
+# nextest and of the doctests, summed); tools/merge-train logs both, and tools/profile compares seconds per test.
 # The train runs full gates; an agent never runs one in a worktree (AGENTS.md).
 # The checkout is clean; the build cache is not: one warm target directory per running full gate, so that
 # gate slots do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
@@ -31,15 +32,16 @@
 # and as LIMIT while nothing is measured. Engines run in containers with their own limits (compose.yaml). At most
 # gate_slots of tools/profile full gates run at once: host_slots of tools/project.json, lowered so that the gates,
 # the worker builds, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
-# builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. A full gate
-# sets RUST_TEST_THREADS=8 (one test process does not take every core of the shared engines) and unsets the
+# builds (tools/tick pins the agent session there); 16-23 for tools/longrun, and for a full gate, which pauses the job
+# of tools/longrun while it runs; 24-27 for staging. A full gate
+# sets RUST_TEST_THREADS=8 (for the doctests; nextest runs one test per core) and unsets the
 # CARGO_BUILD_JOBS of the agents' environment (2): the gate owns its cores.
 # Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
 # keeps .git/gate-red-<UTC time>-<commit>.log, the last 20.
 set -eu
 
 LIMIT='ulimit -v 16000000'
-GATE_CPUS=0-15
+GATE_CPUS=0-23   # 16-23 too: tools/longrun pauses its job while a full gate holds a slot
 
 # Variables that change what a gate runs, skips or reuses count only on hosted CI (GITHUB_ACTIONS=true) and in the
 # self-test: in a real "fast" or "full" each is ignored with a line (the hook also denies setting one before a tool).
@@ -152,7 +154,8 @@ full() {
   fast
   engines
   prune || echo "tools/gate: prune of old test databases failed" >&2
-  cargo test --workspace --locked
+  cargo nextest run --workspace --locked   # 636 tests: 624 s against 1629 s of cargo test, same commit, load 23 to 25
+  cargo test --workspace --locked --doc    # nextest runs no doctest
   python3 tools/profile --check --offline
   # The tools change with no owner step at stakes normal: their self-tests are part of the gate.
   for t in profile next status merge-train promote publish-issues tick signs longrun; do
@@ -247,7 +250,8 @@ case "$mode" in
       cp "$dir.log" "${log%.log}-red-$(date -u +%Y%m%dT%H%M%SZ)-$(echo "$sha" | cut -c1-9).log"
       ls -1t "${log%.log}"-red-*.log | tail -n +21 | while read -r f; do rm -f "$f"; done
     fi
-    tests=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$dir.log" | awk '{ s += $1 } END { print s + 0 }')
+    tests=$( { sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$dir.log"
+      sed -n 's/^ *Summary \[.*\] [0-9][0-9]* tests\{0,1\} run: \([0-9][0-9]*\) passed.*/\1/p' "$dir.log"; } | awk '{ s += $1 } END { print s + 0 }')
     [ "$state" = success ] || tail -n 30 "$dir.log"
     echo "gate/full $state for $sha in ${took}s, $tests tests"
     if [ "$status" = yes ]; then
