@@ -21,9 +21,9 @@ use bigbrotr_net::probe::{
     Answers, End, History, Live, PAGE_START, Probe, Probed, Reconciliation, Step,
 };
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
-use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77, Refusal as Mode};
+use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77, Over, Refusal as Mode};
 use common::actor::{
-    BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_at, spawn_with,
+    BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_at, spawn_probe, spawn_with,
 };
 use common::tap::{Frame, Play, Tap, Up};
 
@@ -1355,5 +1355,233 @@ async fn reservation_returned_on_stop_and_pause() {
         );
         assert_eq!(steps_sent(&tap), [1, 2, 3]);
         assert_eq!(pool.in_use(PoolKind::History), 0, "stop {stop}");
+    }
+}
+
+/// The class probe with no live part (`actor::spawn_probe`, #1472): behind a proxy that lets one connection per
+/// address through and answers the next with HTTP 503 (`LimitConn`, as the `limit_conn` of nginx), the probe holds the
+/// one place and gives the class of step 5 for each class: events five hours old on a `paged` relay give `paged`, on
+/// a NIP-77 relay `nip77`, and events half an hour old on a `paged` relay `live`. The relay sees one upgrade and only
+/// the probe's requests: step 1 on a subscription that is not `live`, `NEG-OPEN`, step 3; and the probe writes no
+/// session. Source of truth: the replay's counters (upgrades, requests, `REQ` log) and step 5 applied by hand to the
+/// corpus.
+#[tokio::test(start_paused = true)]
+async fn probe_only_opens_one_socket() {
+    let now = now_s();
+    let old = fixtures::synthetic_at(5, now - 5 * HOUR);
+    let recent = fixtures::synthetic_at(5, now - HOUR / 2);
+    let cases = [
+        (ReplayClass::Paged, old.clone(), Class::Paged),
+        (ReplayClass::Nip77(Nip77::default()), old, Class::Nip77),
+        (ReplayClass::Paged, recent, Class::Live),
+    ];
+    for (class, corpus, want) in cases {
+        let mut cfg = config(corpus, 0, vec![one_per_address()]);
+        cfg.classes = vec![class];
+        let net = replay(cfg).await;
+        let mut run = spawn_probe(net.addr(0));
+        let Probed { probe: got, steps } = probed(&run, Vec::new()).await.unwrap();
+        assert_eq!(got.class, want);
+        assert_eq!(numbers(&steps), [1, 2, 3], "{want:?}");
+        let counters = net.counters(0);
+        assert_eq!(counters.upgrades.len(), 1, "{want:?}");
+        // `requests` counts each `REQ` and each `NEG-OPEN`.
+        assert_eq!(counters.requests.len(), 3, "{want:?}");
+        let reqs: Vec<_> = counters
+            .reqs
+            .iter()
+            .map(|r| (r.sub == "live", r.filters[0].limit, r.filters[0].until))
+            .collect();
+        assert_eq!(
+            reqs,
+            [(false, Some(0), None), (false, Some(1), Some(now - HOUR))],
+            "{want:?}"
+        );
+        assert!(run.reports.try_recv().is_err(), "{want:?}: a report");
+    }
+}
+
+/// `LimitConn` with one place per address and HTTP 503 past it.
+fn one_per_address() -> Hostile {
+    Hostile::LimitConn {
+        per_address: 1,
+        over: Over::Http503,
+    }
+}
+
+/// Hostile answers on the one socket of `spawn_probe`. (a) The relay answers step 1 with its `EOSE`, then pushes 50
+/// events three hours old on that subscription and floods 200 `NOTICE`s: the probe still gives `nip77`, and step 3
+/// counts only its own event, the newest two hours old, though the pushed ones are below `until` too. (b) The relay
+/// closes the socket at the `NEG-OPEN`: step 2 fails, step 3 goes out on a second socket opened after the first
+/// closed, and the class is `paged`. Neither sends a `live` subscription. Source of truth: the tap log, the replay
+/// corpus and step 5 by hand.
+#[tokio::test(start_paused = true)]
+async fn probe_only_hostile_answers() {
+    let now = now_s();
+    let stored = old_events(3);
+    let newest = stored.iter().map(|e| e.created_at).max();
+    let pushed: Vec<String> = fixtures::synthetic_at(50, now - 3 * HOUR)
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+
+    // (a) The push and the flood go to the actor in place of the relay's answer to step 1, all at once after the
+    // `EOSE`: they come while the next steps wait for their answers.
+    let mut cfg = config(stored.clone(), 0, vec![one_per_address()]);
+    cfg.classes = vec![ReplayClass::Nip77(Nip77::default())];
+    let net = replay(cfg).await;
+    let mut play = Play::pass();
+    play.up = Box::new(move |text| {
+        if step_of(text) != Some(1) {
+            return Up::Pass(text.to_owned());
+        }
+        let sub = sub_of(text);
+        let mut answer = vec![format!(r#"["EOSE","{sub}"]"#)];
+        answer.extend(pushed.iter().map(|e| format!(r#"["EVENT","{sub}",{e}]"#)));
+        answer.extend((0..200).map(|i| format!(r#"["NOTICE","note {i}"]"#)));
+        Up::Later(answer.into_iter().map(|t| (Duration::ZERO, t)).collect())
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_probe(tap.addr);
+    let Probed { probe: got, steps } = probed(&run, Vec::new()).await.unwrap();
+    assert_eq!(got.class, Class::Nip77);
+    assert!(
+        matches!(steps[0], Step::Live { end: End::Eose, .. }),
+        "{steps:?}"
+    );
+    let Step::History {
+        end,
+        events,
+        below,
+        above,
+        created_at,
+        ..
+    } = steps[2]
+    else {
+        panic!("{steps:?}");
+    };
+    assert_eq!(
+        (end, events, below, above, created_at),
+        (End::Eose, 1, 1, 0, newest)
+    );
+    assert_eq!(steps_sent(&tap), [1, 2, 3]);
+    assert!(no_live(&tap));
+    assert!(tap.log().iter().all(|f| f.conn == 0));
+    assert_eq!(net.counters(0).upgrades.len(), 1);
+    // A `NOTICE` that names no refusal is no refusal.
+    assert!(run.reports.try_recv().is_err());
+
+    // (b) No `LimitConn`: the proxy frees the place of a socket when the tap's close reaches it, which can come after
+    // the next dial.
+    let mut cfg = config(stored, 1, Vec::new());
+    cfg.classes = vec![ReplayClass::Nip77(Nip77::default())];
+    let net = replay(cfg).await;
+    let mut play = Play::pass();
+    play.up = Box::new(|text| {
+        if step_of(text) == Some(2) {
+            Up::Close
+        } else {
+            Up::Pass(text.to_owned())
+        }
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let run = spawn_probe(tap.addr);
+    let Probed { probe: got, steps } = probed(&run, Vec::new()).await.unwrap();
+    assert_eq!(got.class, Class::Paged);
+    assert!(
+        matches!(steps[1], Step::Nip77 { done: None, .. }),
+        "{steps:?}"
+    );
+    assert_eq!(steps_sent(&tap), [1, 2, 3]);
+    assert!(no_live(&tap));
+    // One socket at a time: every frame of the first comes before any frame of the second.
+    let conns: Vec<usize> = tap.log().iter().map(|f| f.conn).collect();
+    assert!(conns.is_sorted(), "{conns:?}");
+    assert_eq!(conns.last(), Some(&1));
+}
+
+/// No frame of the actor in the tap log opens or names the subscription `live`.
+fn no_live(tap: &Tap) -> bool {
+    tap.log()
+        .iter()
+        .all(|f| !f.out || sub_of(&f.text) != "live")
+}
+
+/// A stop or the end of the handle in the middle of the probe of `spawn_probe`, as the deadline of `relay probe`
+/// does: each step held by the relay, which sends nothing for it, keeps the probe from ending (no result yet) until
+/// the stop; then the probe gives no result, no step after the held one goes out, the reservation goes back, and the
+/// actor ends. A relay that accepts the TCP connection and never sends a byte holds the dial until the stop the same
+/// way. Source of truth: the tap log and the pool's count.
+#[tokio::test(start_paused = true)]
+async fn probe_only_ends_at_the_stop() {
+    let net = replay(config(old_events(3), 1, Vec::new())).await;
+    for held in [1, 2, 3] {
+        for drop_handle in [false, true] {
+            let (tap, seen) = hold_step(&net, held).await;
+            let run = spawn_probe(tap.addr);
+            let pool = run.pool.clone();
+            let mut result = run.actor.probe(Vec::new());
+            until_seen(&seen, held).await;
+            assert_eq!(
+                result.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty),
+                "step {held}"
+            );
+            if drop_handle {
+                drop(run.actor);
+            } else {
+                drop(run.stop(Stop::Clean).await);
+            }
+            assert!(
+                tokio::time::timeout(LOST, result).await.unwrap().is_err(),
+                "step {held}, drop {drop_handle}: a result"
+            );
+            assert_eq!(steps_sent(&tap), (1..=held).collect::<Vec<_>>());
+            assert_eq!(pool.in_use(PoolKind::History), 0, "step {held}");
+        }
+    }
+
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let run = spawn_probe(silent.local_addr().unwrap());
+    let mut result = run.actor.probe(Vec::new());
+    let (_held, _) = silent.accept().await.unwrap();
+    assert_eq!(
+        result.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+    drop(run.stop(Stop::Clean).await);
+    assert!(
+        result.await.is_err(),
+        "a result from a relay that sent nothing"
+    );
+}
+
+/// `spawn_probe` beside a running actor of the same relay on the same per-address table, as `relay probe` beside
+/// collect. With room on the relay, the probe gives `paged` on a socket of its own and the actor keeps its one live
+/// session: the relay got one `live` subscription, the actor's, and one upgrade each. Behind `LimitConn` with one
+/// place, which the live socket holds, the probe's dial gets HTTP 503: no result, no refusal (a 503 without
+/// `Retry-After` is a failure), and the live session goes on. Source of truth: the replay's counters and the reports.
+#[tokio::test(start_paused = true)]
+async fn probe_only_beside_a_running_actor() {
+    for limited in [false, true] {
+        let hostile = if limited {
+            vec![one_per_address()]
+        } else {
+            Vec::new()
+        };
+        let mut cfg = config(old_events(3), usize::from(!limited), hostile);
+        cfg.classes = vec![ReplayClass::Paged];
+        let net = replay(cfg).await;
+        let mut actor = spawn(Some((&net, 0)), None);
+        assert_eq!(actor.open().await.method, Method::Live);
+        let mut probing = actor.beside_probe(net.addr(0));
+        let got = probe(&probing, Vec::new()).await;
+        assert_eq!(got.map(|p| p.class), (!limited).then_some(Class::Paged));
+        let counters = net.counters(0);
+        let live = counters.reqs.iter().filter(|r| r.sub == "live").count();
+        assert_eq!(live, 1, "limited {limited}");
+        assert_eq!(counters.upgrades.len(), 2, "limited {limited}");
+        assert!(probing.reports.try_recv().is_err(), "limited {limited}");
+        assert!(actor.reports.try_recv().is_err(), "limited {limited}");
     }
 }

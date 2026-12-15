@@ -307,7 +307,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let ended = self.ctx.shared.clock.unix_ms();
         drop(reserve);
         // After `stop` the socket closes with no `CLOSE`.
-        if open && self.stopped.borrow().is_none() {
+        if open && !self.stopping() {
             self.unsubscribe(&sub).await;
         }
         if let Some(page) = outcome.page {
@@ -518,7 +518,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// `stop`, the end of the `Handle`, or the end of collect.
     fn stopping(&self) -> bool {
-        self.stopped.borrow().is_some() || self.ctx.sink.is_closed()
+        // A dropped `Handle` leaves no `Stop` in the channel, only the channel closed.
+        self.stopped.borrow().is_some()
+            || self.stopped.has_changed().is_err()
+            || self.ctx.sink.is_closed()
     }
 
     /// The id of a new subscription.
