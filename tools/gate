@@ -32,8 +32,7 @@
 # and as LIMIT while nothing is measured. Engines run in containers with their own limits (compose.yaml). At most
 # gate_slots of tools/profile full gates run at once: host_slots of tools/project.json, lowered so that the gates,
 # the worker builds, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
-# builds (tools/tick pins the agent session there); 16-23 for tools/longrun, and for a full gate, which pauses the job
-# of tools/longrun while it runs; 24-27 for staging. A full gate
+# builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. A full gate
 # sets RUST_TEST_THREADS=8 (for the doctests; nextest takes --test-threads 8) and unsets the
 # CARGO_BUILD_JOBS of the agents' environment (2): the gate owns its cores.
 # Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
@@ -41,7 +40,7 @@
 set -eu
 
 LIMIT='ulimit -v 16000000'
-GATE_CPUS=0-23   # 16-23 too: tools/longrun pauses its job while a full gate holds a slot
+GATE_CPUS=0-15
 
 # Variables that change what a gate runs, skips or reuses count only on hosted CI (GITHUB_ACTIONS=true) and in the
 # self-test: in a real "fast" or "full" each is ignored with a line (the hook also denies setting one before a tool).
@@ -51,6 +50,10 @@ outside_ci() {
   [ "${GITHUB_ACTIONS:-}" = true ] && return 0
   for v in $HOSTED_ONLY; do
     if eval "[ -n \"\${$v+x}\" ]"; then echo "tools/gate: $v is ignored outside hosted CI" >&2; unset "$v"; fi
+  done
+  # Every NEXTEST_* variable can filter, retry or pass a failing test (NEXTEST_RETRIES, NEXTEST_FLAKY_RESULT, ...).
+  for v in $(env | sed -n 's/^\(NEXTEST_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    echo "tools/gate: $v is ignored outside hosted CI" >&2; unset "$v"
   done
 }
 case "${1:-}" in fast|full) outside_ci ;; esac
@@ -156,7 +159,8 @@ full() {
   prune || echo "tools/gate: prune of old test databases failed" >&2
   # At most 8 tests at once, as cargo test ran: the engines are shared with the other gates and the worktrees, and
   # 24 at once made collect tests miss their 30 s exit under load. The gain is that any test of any binary fills a slot.
-  cargo nextest run --workspace --locked --test-threads 8
+  # --config-file /dev/null: a .config/nextest.toml of a PR (a filter, retries, a flaky result) is never read.
+  cargo nextest run --workspace --locked --test-threads 8 --config-file /dev/null
   cargo test --workspace --locked --doc    # nextest runs no doctest
   python3 tools/profile --check --offline
   # The tools change with no owner step at stakes normal: their self-tests are part of the gate.
