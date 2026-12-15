@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use crate::{Error, Store, ch_error};
 
-/// The SQL users that `migrate` keeps, each with its secret file `ch_<user>`. `reader` comes with the `bb.*` views.
-pub const USERS: [&str; 2] = ["collect", "census"];
+/// The SQL users that `migrate` keeps, each with its secret file `ch_<user>`.
+pub const USERS: [&str; 3] = ["collect", "census", "reader"];
 
 #[derive(Debug)]
 pub enum UserError {
