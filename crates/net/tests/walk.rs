@@ -9,8 +9,10 @@
 mod common;
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
 
-use bigbrotr_core::permit::PoolKind;
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::session::Status as RowStatus;
 use bigbrotr_core::{Class, EventId, Kind, Method, SessionId};
@@ -18,8 +20,8 @@ use bigbrotr_net::actor::Report;
 use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Status, Step, Walk, Window};
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
-use common::actor::{Run, replay, spawn, spawn_at};
-use common::tap::Tap;
+use common::actor::{Counter, Run, replay, spawn, spawn_at, spawn_with};
+use common::tap::{Play, Tap, Up};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::prelude::*;
 
@@ -495,7 +497,6 @@ fn refused_ends_at_point_reached() {
         (Stop::Closed("rate-limited"), Status::Refused, true),
         (Stop::Silence, Status::Interrupted, true),
         (Stop::Closed("error"), Status::Interrupted, true),
-        (Stop::Budget, Status::Budget, true),
         // A page of only rejected events: not an empty page, and it moves no `until`.
         (Stop::Rejected(5), Status::Interrupted, true),
         (Stop::Rejected(1), Status::Interrupted, true),
@@ -525,6 +526,86 @@ fn refused_ends_at_point_reached() {
             );
         }
     }
+}
+
+/// The credit stops the next page: the stretch walked since the last spot check gets its check, which goes out at
+/// credit 0 (docs/spec/collect.md#spot-checks), and the walk ends `budget` with it; a failed check covers nothing.
+/// Source of truth: the `until` of the request that the credit stopped, from the same walk run to its end: every
+/// second above it is read.
+#[test]
+fn budget_checks_the_walked_stretch() {
+    // One event a second and a page of 5: each page moves 4 seconds, a checkpoint comes every 100 pages.
+    let events: Vec<Ev> = (0..1_000).map(|n| ev(n, n, 1)).collect();
+    let w = Window { from: 0, to: 1_000 };
+    let relay = FakeRelay::new(&events, 5);
+    let full = drive(Walk::new(w, None, 5), &relay, None, &events, None);
+    // Step 150 comes after the checkpoint, which took step 100: its request is the 150th.
+    for (at, request) in [(50, 50), (150, 149)] {
+        let stopped = full.requests[request].until;
+        let run = drive(
+            Walk::new(w, None, 5),
+            &relay,
+            None,
+            &events,
+            Some((at, Stop::Budget)),
+        );
+        let walked = Window {
+            from: stopped + 1,
+            to: 1_000,
+        };
+        assert_eq!(
+            (run.outcome.status, run.outcome.window),
+            (Status::Budget, walked),
+            "budget at {at}"
+        );
+        assert_eq!(run.checks.last().unwrap().0.from, walked.from);
+        assert_eq!(run.requests.len(), request, "no page after the credit drop");
+        assert!(
+            events[usize::try_from(walked.from).unwrap()..]
+                .iter()
+                .all(|e| run.ids.contains(&e.id))
+        );
+    }
+
+    // A hidden event in the walked stretch, served by id: the check fails and the session covers nothing.
+    let hidden = FakeRelay::new(&events, 5).hide(vec![events[990].id]);
+    let run = drive(
+        Walk::new(w, None, 5),
+        &hidden,
+        None,
+        &events,
+        Some((50, Stop::Budget)),
+    );
+    assert_eq!(
+        (run.outcome.status, run.outcome.window),
+        (
+            Status::Inconsistent,
+            Window {
+                from: 1_000,
+                to: 1_000
+            }
+        )
+    );
+
+    // Nothing walked: no check, nothing covered.
+    let run = drive(
+        Walk::new(w, None, 5),
+        &relay,
+        None,
+        &events,
+        Some((0, Stop::Budget)),
+    );
+    assert!(run.checks.is_empty() && run.requests.is_empty());
+    assert_eq!(
+        (run.outcome.status, run.outcome.window),
+        (
+            Status::Budget,
+            Window {
+                from: 1_000,
+                to: 1_000
+            }
+        )
+    );
 }
 
 #[test]
@@ -971,6 +1052,279 @@ async fn check_served_is_inconsistent() {
     // Every event of the page once, then the served id of the check.
     assert_eq!(ids.len(), corpus.len() + 1);
     assert_eq!(ids.last(), Some(&held));
+}
+
+/// Yields until the replay relay has counted `n` `REQ`s: a frame on loopback takes a few turns of the runtime.
+async fn until_reqs(net: &bigbrotr_replay::Handle, n: usize) {
+    for _ in 0..1_000 {
+        if net.counters(0).reqs.len() >= n {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the relay has fewer than {n} REQs");
+}
+
+/// The window of `fixtures::synthetic(10)`.
+const TEN: bigbrotr_core::Window = bigbrotr_core::Window {
+    t_from: SYNTHETIC_BASE,
+    t_to: SYNTHETIC_BASE + 10,
+};
+
+/// The reports of the history session 101 up to its end, with its copies and their permits apart. At each checkpoint
+/// the credit is set to `credit` (`None`: as it is), then the check asks `check`.
+async fn walk_101(
+    run: &mut Run,
+    credit: Option<u64>,
+    check: &[EventId],
+) -> (
+    Vec<(EventId, bigbrotr_core::permit::Permit)>,
+    Vec<bigbrotr_core::Window>,
+    bigbrotr_net::actor::SessionEnd,
+) {
+    let mut copies = Vec::new();
+    let mut checkpoints = Vec::new();
+    loop {
+        match run.next().await {
+            Report::Checkpoint {
+                session, stretch, ..
+            } => {
+                if let Some(credit) = credit {
+                    run.pool.credit().set(credit);
+                }
+                checkpoints.push(stretch);
+                run.actor.check(session, check.to_vec());
+            }
+            Report::SessionEnd(e) if e.session == SessionId(101) => {
+                return (copies, checkpoints, e);
+            }
+            Report::Copy { copy, permit } => {
+                assert_eq!(copy.session(), SessionId(101));
+                copies.push((copy.event().id, permit));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The ids of `copies`, sorted.
+fn sorted<T>(copies: &[(EventId, T)]) -> Vec<EventId> {
+    let mut ids: Vec<EventId> = copies.iter().map(|c| c.0).collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn ids_of(corpus: &[bigbrotr_core::Event]) -> Vec<EventId> {
+    let mut ids: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// A spot check takes its permit from the reservation of its session and goes out at credit 0
+/// (docs/spec/collect.md#spot-checks). The credit drops to 0 while the walk waits at its checkpoint: the check goes
+/// out, its `EOSE` is read out of the reservation of the last page, the walk ends `ok` over its window, and the
+/// history pool returns to 0. Source of truth: the tap's log of the check and its answer; the replay corpus.
+#[tokio::test(start_paused = true)]
+async fn check_at_credit_zero() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    let unknown = EventId([0xee; 32]);
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    let (copies, checkpoints, end) = walk_101(&mut run, Some(0), &[unknown]).await;
+    assert_eq!(checkpoints, [TEN]);
+    assert_eq!((end.status, end.window), (RowStatus::Ok, TEN));
+    assert_eq!(sorted(&copies), ids_of(&corpus));
+    let history = tap.history();
+    let check = history
+        .iter()
+        .position(|f| f.out && asks_ids(&f.text, unknown))
+        .expect("the check went out");
+    assert!(
+        history[check..]
+            .iter()
+            .any(|f| !f.out && f.head() == ("EOSE", "h1")),
+        "its answer came"
+    );
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// The review case of #1208: a relay that writes 2,000 B a second, and the credit set to 0 once the page `REQ` is
+/// out. The page is read in full out of its reservation; the next page cannot go out, so the stretch walked gets its
+/// check at credit 0, and the walk ends `budget` with that stretch: every second above the oldest `created_at` of
+/// the page (rule 2 asks that second again). The history pool returns to 0. Source of truth: the replay corpus and
+/// the `REQ`s that the relay counts.
+#[tokio::test(start_paused = true)]
+async fn page_at_credit_drop() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(
+        corpus.clone(),
+        vec![Hostile::Slow { bytes_per_s: 2_000 }],
+    ))
+    .await;
+    let mut run = spawn(Some((&net, 0)), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    let unknown = EventId([0xee; 32]);
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    assert_eq!(run.open().await.session, SessionId(101));
+    until_reqs(&net, 2).await;
+    run.pool.credit().set(0);
+    let (copies, checkpoints, end) = walk_101(&mut run, None, &[unknown]).await;
+
+    assert_eq!(sorted(&copies), ids_of(&corpus), "every event of the page");
+    let oldest = corpus.iter().map(|e| e.created_at).min().unwrap();
+    let walked = bigbrotr_core::Window {
+        t_from: oldest + 1,
+        t_to: TEN.t_to,
+    };
+    assert_eq!(checkpoints, [walked]);
+    assert_eq!((end.status, end.window), (RowStatus::Budget, walked));
+    let reqs = net.counters(0).reqs;
+    assert_eq!(reqs.len(), 3, "live, the page, the check: no second page");
+    assert_eq!(reqs[2].filters[0].ids, Some(vec![unknown]));
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Hostile: the spot check at credit 0 is answered with the body of the asked id under a broken signature. The body
+/// is read out of the reservation, fails verification, and so is no served id (docs/spec/collect.md#spot-checks):
+/// the check passes, the walk ends `ok`, the bad body is counted and gives its bytes back. Source of truth: the
+/// forged frame that the tap sends in place of the relay.
+#[tokio::test(start_paused = true)]
+async fn check_bad_body_at_credit_zero() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let mut forged = corpus[3].clone();
+    forged.sig[0] ^= 1;
+    let forged = String::from_utf8(forged.to_json()).unwrap();
+    let play = Play {
+        up: Box::new(move |text| {
+            if text.starts_with(r#"["REQ""#) && text.contains(r#""ids":["#) {
+                let sub = text.split('"').nth(3).unwrap();
+                Up::Later(vec![
+                    (Duration::ZERO, format!(r#"["EVENT","{sub}",{forged}]"#)),
+                    (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
+                ])
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    let (copies, _, end) = walk_101(&mut run, Some(0), &[corpus[3].id]).await;
+    assert_eq!((end.status, end.window), (RowStatus::Ok, TEN));
+    assert_eq!(end.rejected.get("bad_sig"), Some(&1));
+    assert_eq!(
+        sorted(&copies),
+        ids_of(&corpus),
+        "the forged body is no copy"
+    );
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Race: the actor stops while the page is in flight at credit 0, after its first copy. Every permit split out of the
+/// reservation travels with its copy, and the rest of the reservation goes back when the walk ends: once the
+/// copies drop, the history pool is at 0. Source of truth: the pool's own count.
+#[tokio::test(start_paused = true)]
+async fn stop_during_page_at_credit_zero() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(
+        corpus.clone(),
+        vec![Hostile::Slow { bytes_per_s: 2_000 }],
+    ))
+    .await;
+    let mut run = spawn(Some((&net, 0)), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    assert_eq!(run.open().await.session, SessionId(101));
+    until_reqs(&net, 2).await;
+    run.pool.credit().set(0);
+    let first = loop {
+        if let Report::Copy { permit, .. } = run.next().await {
+            break permit;
+        }
+    };
+    assert!(run.pool.in_use(PoolKind::History) > first.bytes());
+    let pool = run.pool.clone();
+    let rest = run.stop(bigbrotr_net::actor::Stop::Clean).await;
+    let copies = rest
+        .iter()
+        .filter(|r| matches!(r, Report::Copy { .. }))
+        .count();
+    assert!(copies + 1 < corpus.len(), "the stop came in the middle");
+    drop((first, rest));
+    assert_eq!(pool.in_use(PoolKind::History), 0);
+}
+
+/// Restricted: a page larger than its reservation at credit 0 (docs/spec/flow.md#permits, item 3). A history pool of
+/// 2,000 B holds the reservation of the page, which covers about 5 of its 10 events. Past it the actor needs a
+/// top-up, and at credit 0 it stops reading: for 120 s, well past the 30 s silence limit, the walk does not end and
+/// holds only the bytes of the copies it read. When the credit comes back, the walk reads the rest and ends `ok`,
+/// and the history pool returns to 0. Source of truth: the pool's own count and the replay corpus.
+#[tokio::test(start_paused = true)]
+async fn page_past_reservation_waits_for_credit() {
+    const CAP: u64 = 2_000;
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let pool = Pool::new(common::actor::POOL_BYTES, CAP, common::actor::POOL_BYTES);
+    pool.credit().set(CAP);
+    let mut run = spawn_with(net.addr(0), pool, Arc::new(Counter::default()));
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    assert_eq!(run.open().await.session, SessionId(101));
+    until_reqs(&net, 2).await;
+    run.pool.credit().set(0);
+
+    let mut held = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(120), run.next()).await {
+            Ok(Report::Copy { copy, permit }) => held.push((copy.event().id, permit)),
+            Ok(Report::SessionEnd(e)) => panic!("the walk ended at credit 0: {e:?}"),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(
+        !held.is_empty() && held.len() < corpus.len(),
+        "{}",
+        held.len()
+    );
+    let bytes: u64 = held.iter().map(|c| c.1.bytes()).sum();
+    assert!(bytes <= CAP);
+    assert_eq!(
+        run.pool.in_use(PoolKind::History),
+        bytes,
+        "only the copies read hold bytes"
+    );
+
+    run.pool.credit().set(CAP);
+    let mut ids: Vec<EventId> = held.iter().map(|c| c.0).collect();
+    drop(held);
+    let unknown = EventId([0xee; 32]);
+    let end = loop {
+        match run.next().await {
+            // Each copy drops at once, as an acknowledged epoch frees it: the next take finds room.
+            Report::Copy { copy, .. } => ids.push(copy.event().id),
+            Report::Checkpoint { session, .. } => run.actor.check(session, vec![unknown]),
+            Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+            _ => {}
+        }
+    };
+    ids.sort_unstable();
+    assert_eq!(ids, ids_of(&corpus));
+    assert_eq!((end.status, end.window), (RowStatus::Ok, TEN));
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
 /// The most of `times` in any 60 s: a sliding window, as the relay and the ceiling count.

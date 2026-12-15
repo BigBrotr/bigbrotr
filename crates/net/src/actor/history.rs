@@ -698,17 +698,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 }
 
 impl<R> Ctx<R> {
-    /// The permit of a message of `len` bytes, out of the reservation of its request: the bytes go back from the
-    /// reservation and are taken again at once (`Pool` has no split of a permit). Past the reservation it is a
-    /// top-up from the pool, and without room the socket is not read (docs/spec/flow.md#permits, item 3). The
-    /// take again is checked against the credit, so a credit below the bytes in use stops also a message inside the
-    /// reservation: the page waits for credit with its reservation held (#1209, and the spot check of #1207; both
-    /// need a split of a permit).
+    /// The permit of a message of `len` bytes, moved out of the reservation of its request: no take, so it needs no
+    /// credit, and a page in flight or a spot check is read in full at credit 0. A message that the rest of the
+    /// reservation does not cover gives that rest back and waits for a take of its whole size, the top-up: without
+    /// room the socket is not read (docs/spec/flow.md#permits, item 3).
     async fn carve(&self, reserve: &mut Option<Permit>, len: usize) -> Option<Permit> {
-        if let Some(r) = reserve.as_mut() {
-            let len = u64::try_from(len).unwrap_or(u64::MAX);
-            r.shrink_to(r.bytes().saturating_sub(len));
+        let bytes = u64::try_from(len).unwrap_or(u64::MAX);
+        if let Some(permit) = reserve.as_mut().and_then(|r| r.split(bytes)) {
+            return Some(permit);
         }
+        drop(reserve.take());
         self.permit(PoolKind::History, len).await
     }
 }
