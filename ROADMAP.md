@@ -60,7 +60,7 @@ Each study is a `Study:` issue of the stage it informs, with no lane, run by the
 | Full-density month | 10 G sightings in a month: write rate, merges, reads; one `OPTIMIZE` (time, peak free space); lookups at 1 to 100 parts | partitions, compaction |
 | Write path at p95 1 s | chain p95 at most 1 s at 300,000 sightings/s | fsync policy |
 | Multi-month | 6 full months, then one history sync into all 6 | partitions |
-| Live `first_seen` in ms | the cost per sighting (estimate +1.25 B) on the staging record | time units |
+| Live `first_seen` in ms | the cost per sighting at every relay (19 relays: +1.53 B) | codecs |
 | Sessions bytes per day | `sessions` bytes per day on the soak (estimate 15 B per event) | codecs |
 
 Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 20 relays for 14 days.
