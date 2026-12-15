@@ -294,8 +294,18 @@ fn static_binary() {
     );
 }
 
-/// What in a Dockerfile can change the build without a change of this repository: a base that is not `scratch` or
-/// pinned by digest, a download outside cargo --locked, a cargo build without --locked, the feature test-dial.
+/// An image reference that this repository pins: an earlier stage (by name or index), or a digest of 64 hex digits.
+fn pinned(image: &str, stages: &[String]) -> bool {
+    let digest = image.split_once("@sha256:").map(|(_, d)| d);
+    stages.iter().any(|s| s == image)
+        || (!image.is_empty() && image.bytes().all(|b| b.is_ascii_digit()))
+        || digest.is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// What in a Dockerfile can change the build without a change of this repository: a base, a `COPY --from` or a
+/// `RUN --mount` source that is not a stage or pinned by digest, a cache mount with no private id (the default id
+/// is its target, which every build on the host shares), a download outside cargo --locked, a cargo build without
+/// --locked, the feature test-dial.
 fn unpinned(dockerfile: &str) -> Vec<String> {
     let joined = dockerfile.replace("\\\n", " ");
     let mut stages = vec!["scratch".to_owned()];
@@ -305,10 +315,7 @@ fn unpinned(dockerfile: &str) -> Vec<String> {
         match words.first().map(|w| w.to_ascii_uppercase()).as_deref() {
             Some("FROM") => {
                 let base = words.iter().skip(1).find(|w| !w.starts_with("--")).unwrap();
-                let digest = base.split_once("@sha256:").map(|(_, d)| d);
-                let pinned = digest
-                    .is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
-                if !pinned && !stages.iter().any(|s| s == base) {
+                if !pinned(base, &stages) {
                     found.push(line.to_owned());
                 }
                 if let Some(i) = words.iter().position(|w| w.eq_ignore_ascii_case("AS")) {
@@ -316,7 +323,23 @@ fn unpinned(dockerfile: &str) -> Vec<String> {
                 }
             }
             Some("ADD") => found.push(line.to_owned()),
+            Some("COPY") => {
+                let source = words.iter().find_map(|w| w.strip_prefix("--from="));
+                if source.is_some_and(|image| !pinned(image, &stages)) {
+                    found.push(line.to_owned());
+                }
+            }
             Some("RUN") => {
+                let mounts = words.iter().filter_map(|w| w.strip_prefix("--mount="));
+                let foreign = mounts.into_iter().any(|mount| {
+                    let keys: Vec<(&str, &str)> = mount
+                        .split(',')
+                        .filter_map(|kv| kv.split_once('='))
+                        .collect();
+                    let value = |key: &str| keys.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+                    value("from").is_some_and(|image| !pinned(image, &stages))
+                        || (value("type") == Some("cache") && value("id").is_none())
+                });
                 let fetch = [
                     "apk", "apt", "apt-get", "curl", "wget", "git", "pip", "rustup",
                 ]
@@ -324,7 +347,11 @@ fn unpinned(dockerfile: &str) -> Vec<String> {
                 .any(|tool| words.contains(tool))
                     || line.contains("cargo install");
                 let build = line.contains("cargo build");
-                if fetch || (build && !words.contains(&"--locked")) || line.contains("test-dial") {
+                if foreign
+                    || fetch
+                    || (build && !words.contains(&"--locked"))
+                    || line.contains("test-dial")
+                {
                     found.push(line.to_owned());
                 }
             }
@@ -360,6 +387,21 @@ fn image_inputs_are_pinned() {
             "a download",
             "WORKDIR /src\n",
             "WORKDIR /src\nADD https://x.test/f /f\n",
+        ),
+        (
+            "a copy from an image by tag",
+            "COPY crates crates\n",
+            "COPY crates crates\nCOPY --from=alpine:3.20 /bin/busybox /x\n",
+        ),
+        (
+            "a mount from an image by tag",
+            "--mount=type=cache,id=bigbrotr-cargo,target=/cargo",
+            "--mount=type=cache,id=bigbrotr-cargo,target=/cargo --mount=type=bind,from=alpine:3.20,target=/a",
+        ),
+        (
+            "a shared cache",
+            "--mount=type=cache,id=bigbrotr-cargo,target=/cargo",
+            "--mount=type=cache,target=/cargo",
         ),
         ("no lock", " --locked", ""),
         (

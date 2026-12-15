@@ -18,8 +18,9 @@ COPY config config
 # checkout older than a cached output would give the old binary; the cache saved 13 s of 2 min 32 s (the lto link).
 # The cache keeps only downloads, checked against Cargo.lock. It is CARGO_HOME, so the lock of cargo on its package
 # cache is in it too: two builds at once take turns on a download, not on the whole build. Two builds of one commit
-# give the same bytes.
-RUN --mount=type=cache,target=/cargo \
+# give the same bytes. Its own id: the default id is the target, which any other Dockerfile on the host can share and
+# fill, and cargo does not check an unpacked source again.
+RUN --mount=type=cache,id=bigbrotr-cargo,target=/cargo \
     CARGO_HOME=/cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p bigbrotr \
     && cp target/x86_64-unknown-linux-musl/release/bigbrotr /bigbrotr
 
