@@ -1,0 +1,461 @@
+//! Property: a body fetch (`Handle::fetch`) ends with one `Report::Fetched` that names each asked id that did not
+//! come: in `missed` when its request went out and no admitted copy answered it, in `unsent` when its request never
+//! went out or the relay refused it, never in both; `refused` when a refusal or a host pause stopped the fetch, not a
+//! failed dial (docs/spec/collect.md#nip77, "Wanted rows and the body fetch"; docs/spec/collect.md#backoff). After
+//! `stop` there is no `Fetched`.
+//! Source of truth: the replay server, its own code and not the actor's: its served log, the requests it counts, the
+//! events it holds; for an answer that the replay server does not give (an `EOSE` before the bodies, a copy of an id
+//! not asked, a bad signature, a `CLOSED` with `auth-required:`), the tap in front of it, whose frames are written
+//! here by hand.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+// The tests sit in `mod fetch` so that their names are `fetch::<name>`, the names of the issue.
+mod fetch {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use bigbrotr_core::refusal::{Pause, Refusal as Refused};
+    use bigbrotr_core::{Event, EventId, Method, RelayId, SessionId};
+    use bigbrotr_net::actor::{Limits, Report, Stop};
+    use bigbrotr_replay::{Hostile, Refusal, ServedLog, fixtures};
+
+    use crate::common::actor::{
+        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits,
+    };
+    use crate::common::tap::{Play, Tap, Up};
+
+    /// The ids of a fetch that did not come, as the actor reports them.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Fetched {
+        missed: Vec<EventId>,
+        unsent: Vec<EventId>,
+        refused: bool,
+    }
+
+    /// The fetch session of every test.
+    const SESSION: SessionId = SessionId(101);
+
+    /// The reports up to the `Fetched` of `SESSION`: the ids of its copies, in order, and the `Fetched`. A copy of
+    /// another session, or an id in both lists, is a failure.
+    async fn fetched(run: &mut Run) -> (Vec<EventId>, Fetched) {
+        let mut copies = Vec::new();
+        loop {
+            match run.next().await {
+                Report::Copy { copy, .. } => {
+                    assert_eq!((copy.session(), copy.method()), (SESSION, Method::Req));
+                    copies.push(copy.event().id);
+                }
+                Report::Fetched {
+                    session,
+                    relay,
+                    missed,
+                    unsent,
+                    refused,
+                } => {
+                    assert_eq!((session, relay), (SESSION, RelayId(7)));
+                    let in_missed: HashSet<&EventId> = missed.iter().collect();
+                    assert!(
+                        unsent.iter().all(|id| !in_missed.contains(id)),
+                        "an id in both lists"
+                    );
+                    return (
+                        copies,
+                        Fetched {
+                            missed,
+                            unsent,
+                            refused,
+                        },
+                    );
+                }
+                // The live session of a relay that `kill` ended, and the refusals of the host.
+                Report::SessionEnd(_) | Report::SessionOpen(_) | Report::Refused { .. } => {}
+                other => panic!("want the reports of the fetch, got {other:?}"),
+            }
+        }
+    }
+
+    /// The history `REQ`s that the relay answered: every one but the live one.
+    fn history_reqs(net: &bigbrotr_replay::Handle) -> Vec<Vec<EventId>> {
+        net.counters(0)
+            .reqs
+            .into_iter()
+            .filter(|r| r.sub != "live")
+            .map(|r| r.filters[0].ids.clone().unwrap_or_default())
+            .collect()
+    }
+
+    fn ids(events: &[Event]) -> Vec<EventId> {
+        events.iter().map(|e| e.id).collect()
+    }
+
+    /// Ids that no relay holds.
+    fn unknown(n: u8) -> Vec<EventId> {
+        (1..=n).map(|b| EventId([0xa0 + b; 32])).collect()
+    }
+
+    /// Property: a relay that serves 1 of 3 asked ids: the 2 others are `missed`, none `unsent`, no refusal; the one
+    /// served is the one copy. Oracle: the served log of the replay relay, one line per copy it sent.
+    #[tokio::test(start_paused = true)]
+    async fn reports_missed() {
+        let held = fixtures::synthetic(1);
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("fetch-reports-missed-{}.log", std::process::id()));
+        let mut cfg = config(held.clone(), 1, Vec::new());
+        cfg.served_log = Some(ServedLog::create(&path).unwrap());
+        let net = replay(cfg).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+
+        let mut asked = unknown(2);
+        asked.insert(1, held[0].id);
+        run.actor.fetch(asked.clone(), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+
+        let served: Vec<EventId> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let f: Vec<&str> = line.split('\t').collect();
+                assert_eq!(f[2], "req", "{line}");
+                EventId(hex::decode(f[1]).unwrap().try_into().unwrap())
+            })
+            .collect();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(served, [held[0].id]);
+        assert_eq!(copies, served);
+        let missed: Vec<EventId> = asked
+            .iter()
+            .filter(|id| !served.contains(id))
+            .copied()
+            .collect();
+        assert_eq!(
+            got,
+            Fetched {
+                missed,
+                unsent: Vec::new(),
+                refused: false
+            }
+        );
+        assert_eq!(history_reqs(&net), [asked]);
+    }
+
+    /// One hostile case: the relay plays `hostile` (none: a normal relay), the actor runs with `limits`, and its live
+    /// session is open. The run, the relay, and its corpus of 3 events, which the case asks.
+    async fn case(
+        hostile: Vec<Hostile>,
+        limits: Limits,
+    ) -> (Run, bigbrotr_replay::Handle, Vec<Event>) {
+        let corpus = fixtures::synthetic(3);
+        let normal = usize::from(hostile.is_empty());
+        let net = replay(config(corpus.clone(), normal, hostile)).await;
+        let mut run = spawn_limits(Some(net.addr(0)), None, limits);
+        assert_eq!(run.open().await.method, Method::Live);
+        (run, net, corpus)
+    }
+
+    /// Property (case table): each way a request does not get its bodies lands in its own list.
+    /// - a host pause before the fetch: all 3 `unsent`, `refused`, and the relay gets no history `REQ`;
+    /// - a host pause that begins while the request waits for a slot under the host ceiling, after its dial: the same;
+    /// - `CLOSED rate-limited:`: all 3 `unsent`, `refused`;
+    /// - a dial that fails: all 3 `unsent`, not `refused`;
+    /// - the socket lost after the first `EVENT`: the 2 others `missed`;
+    /// - an `EOSE` before the bodies: all 3 `missed`, and the late body is no copy of this fetch or the next;
+    /// - a copy with a bad signature, or of an id not asked: it answers nothing, so its asked id is `missed`;
+    /// - restricted: `CLOSED auth-required:` on the first of two requests: its ids `missed`, and the second still
+    ///   goes out and is served;
+    /// - 1,200 ids whose second request is refused for rate: the ids of requests 2 and 3 `unsent`, `refused`.
+    #[tokio::test(start_paused = true)]
+    async fn hostile_answers_split() {
+        // A host pause before the fetch.
+        let (mut run, net, corpus) = case(Vec::new(), limits()).await;
+        let pause = Pause {
+            until_ms: BASE_MS + 600_000,
+            wait_s: 600,
+        };
+        run.table.pause(&run.url, pause);
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert!(copies.is_empty());
+        let all = Fetched {
+            missed: Vec::new(),
+            unsent: ids(&corpus),
+            refused: true,
+        };
+        assert_eq!(got, all);
+        assert!(history_reqs(&net).is_empty());
+
+        // A host pause that begins while the request waits for its slot, after the dial.
+        let (mut run, net, corpus) = case(Vec::new(), limits()).await;
+        while run.table.try_request(&run.url).is_ok() {}
+        // The lookup of the live dial, then the one of the history dial: the request waits for its slot after it.
+        run.lookups.recv().await.unwrap();
+        run.actor.fetch(ids(&corpus), SESSION);
+        run.lookups.recv().await.unwrap();
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        run.table
+            .refused(&run.url, Refused::ClosedRateLimited, Some(120), 0);
+        let (copies, got) = fetched(&mut run).await;
+        assert!(copies.is_empty());
+        assert_eq!(got, all);
+        assert!(history_reqs(&net).is_empty());
+
+        // `CLOSED rate-limited:`: the live `REQ` is the one request of the minute.
+        let refuse = Hostile::Refuse(Refusal::RateLimited { per_minute: 1 });
+        let (mut run, net, corpus) = case(vec![refuse], limits()).await;
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert!(copies.is_empty());
+        assert_eq!(got.unsent, ids(&corpus));
+        assert!(got.missed.is_empty() && got.refused);
+        assert_eq!(net.counters(0).requests.len(), 2);
+        assert!(run.table.paused(&run.url).is_some());
+
+        // A dial that fails: the name has no address any more.
+        let (mut run, net, corpus) = case(Vec::new(), limits()).await;
+        *run.address.lock().unwrap() = None;
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert!(copies.is_empty());
+        assert_eq!(
+            got,
+            Fetched {
+                missed: Vec::new(),
+                unsent: ids(&corpus),
+                refused: false
+            }
+        );
+        assert!(history_reqs(&net).is_empty());
+        assert!(run.table.paused(&run.url).is_none());
+
+        // The socket lost after the first `EVENT`: the relay writes 50 bytes a second, so the next body is still on
+        // its way when the relay ends.
+        let patient = Limits {
+            silent_s: 3_600,
+            ..limits()
+        };
+        let slow = Hostile::Slow { bytes_per_s: 50 };
+        let (mut run, net, corpus) = case(vec![slow], patient).await;
+        run.actor.fetch(ids(&corpus), SESSION);
+        let first = loop {
+            match run.next().await {
+                Report::Copy { copy, .. } => break copy.event().id,
+                Report::Fetched { .. } => panic!("the fetch ended before its first body"),
+                _ => {}
+            }
+        };
+        net.kill(0).await;
+        let (copies, got) = fetched(&mut run).await;
+        assert!(copies.is_empty());
+        let rest: Vec<EventId> = ids(&corpus).into_iter().filter(|id| *id != first).collect();
+        assert_eq!(
+            got,
+            Fetched {
+                missed: rest,
+                unsent: Vec::new(),
+                refused: false
+            }
+        );
+
+        eose_first().await;
+        not_an_answer().await;
+        restricted().await;
+        second_request_refused().await;
+    }
+
+    /// An `EOSE` before the bodies: the tap answers the first history `REQ` itself with its `EOSE`, then a body of
+    /// it. The second fetch, of the same id, goes to the relay.
+    async fn eose_first() {
+        let corpus = fixtures::synthetic(3);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let late = corpus[0].to_json();
+        let late = String::from_utf8(late).unwrap();
+        let answered = AtomicUsize::new(0);
+        let play = Play {
+            up: Box::new(move |text| {
+                let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+                if history && answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let sub = text.split('"').nth(3).unwrap();
+                    Up::Later(vec![
+                        (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
+                        (Duration::ZERO, format!(r#"["EVENT","{sub}",{late}]"#)),
+                    ])
+                } else {
+                    Up::Pass(text.to_owned())
+                }
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert!(copies.is_empty());
+        assert_eq!(
+            got,
+            Fetched {
+                missed: ids(&corpus),
+                unsent: Vec::new(),
+                refused: false
+            }
+        );
+        run.actor.fetch(vec![corpus[0].id], SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, [corpus[0].id], "the late body is no copy");
+        assert!(got.missed.is_empty() && got.unsent.is_empty());
+    }
+
+    /// A copy of an id not asked, and a copy with a bad signature: the tap asks the relay for X in place of B, and
+    /// breaks the signature of C on its way back. The relay serves A, X and C; only A answers.
+    async fn not_an_answer() {
+        let corpus = fixtures::synthetic(4);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let hex_of = |e: &Event| hex::encode(e.id.0);
+        let (b, x, c) = (hex_of(&corpus[1]), hex_of(&corpus[3]), hex_of(&corpus[2]));
+        let up_b = b.clone();
+        let play = Play {
+            up: Box::new(move |text| Up::Pass(text.replace(&up_b, &x))),
+            down: Box::new(move |text| {
+                if !(text.starts_with(r#"["EVENT""#) && text.contains(&c)) {
+                    return Some(text.to_owned());
+                }
+                // The first hex digit of the signature, changed.
+                let at = text.find(r#""sig":""#).unwrap() + 7;
+                let digit = if &text[at..=at] == "0" { "1" } else { "0" };
+                Some(format!("{}{digit}{}", &text[..at], &text[at + 1..]))
+            }),
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let asked = ids(&corpus[..3]);
+        run.actor.fetch(asked.clone(), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, [asked[0]]);
+        assert_eq!(
+            got,
+            Fetched {
+                missed: vec![asked[1], asked[2]],
+                unsent: Vec::new(),
+                refused: false
+            }
+        );
+        // The relay sent X and C: it answered, with no answer to what was asked.
+        let sent: Vec<String> = tap
+            .history()
+            .into_iter()
+            .filter(|f| !f.out && f.head().0 == "EVENT")
+            .map(|f| f.text)
+            .collect();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(sent.iter().any(|t| t.contains(&hex_of(&corpus[3]))));
+        assert!(!sent.iter().any(|t| t.contains(&b)));
+    }
+
+    /// Restricted: the tap answers the first of two requests with `CLOSED auth-required:`, which refuses nothing:
+    /// its 500 ids are `missed`, and the second request of 100 goes to the relay, which serves them.
+    async fn restricted() {
+        let corpus = fixtures::synthetic(600);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let answered = AtomicUsize::new(0);
+        let play = Play {
+            up: Box::new(move |text| {
+                let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+                if history && answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let sub = text.split('"').nth(3).unwrap();
+                    Up::Answer(format!(
+                        r#"["CLOSED","{sub}","auth-required: we only serve our members"]"#
+                    ))
+                } else {
+                    Up::Pass(text.to_owned())
+                }
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let asked = ids(&corpus);
+        run.actor.fetch(asked.clone(), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        let mut copies = copies;
+        copies.sort_unstable();
+        let mut second = asked[500..].to_vec();
+        second.sort_unstable();
+        assert_eq!(copies, second);
+        assert_eq!(
+            got,
+            Fetched {
+                missed: asked[..500].to_vec(),
+                unsent: Vec::new(),
+                refused: false
+            }
+        );
+        assert_eq!(history_reqs(&net), [asked[500..].to_vec()]);
+        assert!(run.table.paused(&run.url).is_none());
+    }
+
+    /// 1,200 ids, and a relay that takes 2 requests a minute: the live `REQ` and the first 500 ids. The second
+    /// request gets `CLOSED rate-limited:`, the host pauses, and the third does not go out.
+    async fn second_request_refused() {
+        let corpus = fixtures::synthetic(1_200);
+        let refuse = Hostile::Refuse(Refusal::RateLimited { per_minute: 2 });
+        let net = replay(config(corpus.clone(), 0, vec![refuse])).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let asked = ids(&corpus);
+        run.actor.fetch(asked.clone(), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        let mut copies = copies;
+        copies.sort_unstable();
+        let mut first = asked[..500].to_vec();
+        first.sort_unstable();
+        assert_eq!(copies, first);
+        assert_eq!(
+            got,
+            Fetched {
+                missed: Vec::new(),
+                unsent: asked[500..].to_vec(),
+                refused: true
+            }
+        );
+        assert_eq!(history_reqs(&net), [asked[..500].to_vec()]);
+        // The live `REQ`, the first request, and the refused second: the third never reached the relay.
+        assert_eq!(net.counters(0).requests.len(), 3);
+    }
+
+    /// Property: `stop` while the request is open ends the fetch with no `Fetched`, before or after the stop. The relay
+    /// sends the stored body and never its `EOSE`. Source of truth: the replay relay, which counts the `REQ`.
+    #[tokio::test(start_paused = true)]
+    async fn stop_reports_nothing() {
+        let corpus = fixtures::synthetic(1);
+        let net = replay(config(corpus.clone(), 0, vec![Hostile::NoEose])).await;
+        // The live `REQ` gets no `EOSE` either, so no live session opens before the stop.
+        let mut run = spawn(Some((&net, 0)), None);
+        let mut asked = ids(&corpus);
+        asked.extend(unknown(2));
+        run.actor.fetch(asked.clone(), SESSION);
+        loop {
+            match run.next().await {
+                Report::Copy { copy, .. } => {
+                    assert_eq!(copy.event().id, corpus[0].id);
+                    break;
+                }
+                Report::Fetched { .. } => panic!("the fetch ended before the stop"),
+                _ => {}
+            }
+        }
+        assert_eq!(history_reqs(&net), [asked]);
+        let rest = run.stop(Stop::Removed).await;
+        assert!(
+            !rest.iter().any(|r| matches!(r, Report::Fetched { .. })),
+            "{rest:?}"
+        );
+    }
+}

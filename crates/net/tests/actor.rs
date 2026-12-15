@@ -1684,6 +1684,16 @@ mod actor {
                 format!(r#"{{"since":{},"until":{}}}"#, w.t_from, w.t_to - 1)
             );
             assert_eq!((end.pages, end.messages, end.found), (1, 1, 0));
+            if id == 101 {
+                // The fetch, between the first and the second window: the relay holds nothing.
+                let Report::Fetched {
+                    session, missed, ..
+                } = run.next().await
+                else {
+                    panic!("want the end of the fetch");
+                };
+                assert_eq!((session, missed), (SessionId(101), vec![fetched]));
+            }
         }
 
         let c = net.counters(0);

@@ -177,6 +177,28 @@ pub enum Report {
         session: SessionId,
         ids: Vec<(EventId, u64)>,
     },
+    /// NIP-77: one piece of the window of `session` is reconciled; its `Need` and `Have` came before it. `window` is
+    /// its bounds `[t_from, t_to)` on `created_at`; `count` the relay's `COUNT` of it, `None` when the session asked
+    /// none (docs/spec/collect.md#nip77, "Windows"); `need` and `have` the sizes of its two lists.
+    Piece {
+        session: SessionId,
+        window: Window,
+        count: Option<u64>,
+        need: u64,
+        have: u64,
+    },
+    /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
+    /// request that went out and that no admitted copy answered (an `EOSE`, a `CLOSED` that is no refusal, silence,
+    /// a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial or send) or
+    /// that the relay refused (docs/spec/collect.md#backoff). `refused`: a refusal or a host pause stopped the fetch.
+    /// An id is in one list at most; an answered id is in none. No `Fetched` after `stop`.
+    Fetched {
+        session: SessionId,
+        relay: RelayId,
+        missed: Vec<EventId>,
+        unsent: Vec<EventId>,
+        refused: bool,
+    },
     /// The relay refused us (docs/spec/collect.md#backoff); `retry_after_s` is its own wait, when it gave one.
     Refused {
         relay: RelayId,
@@ -260,8 +282,8 @@ impl Handle {
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
     /// (docs/spec/collect.md#req-walk, rule 5). Class `nip77`: a NIP-77 session against `local`, which reports
-    /// `Need` and `Have` per piece of the window (docs/spec/collect.md#nip77); no `local` is an empty set. Every
-    /// other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
+    /// `Need`, `Have` and `Piece` per piece of the window (docs/spec/collect.md#nip77); no `local` is an empty set.
+    /// Every other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
     /// `check`; `local` is not read.
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
         let work = match class {
@@ -283,8 +305,8 @@ impl Handle {
         let _ = self.checks.send(Check { session, ids });
     }
 
-    /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time. Its
-    /// copies come as `Copy` of `session`.
+    /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time, each id
+    /// once. Its copies come as `Copy` of `session`, then one `Fetched` with the ids that did not come.
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId) {
         let _ = self.work.send(Work::Fetch { ids, session });
     }
