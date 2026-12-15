@@ -1651,7 +1651,7 @@ mod writer {
             let open = NegRow::of("open", 100, 0, &[]);
             assert_eq!(
                 neg_row(db.clickhouse(), 7).await,
-                [open.clone()],
+                std::slice::from_ref(&open),
                 "{fault:?}"
             );
 
@@ -1683,7 +1683,7 @@ mod writer {
             assert_eq!(w.commit(&second).await.unwrap().epoch, 2, "{fault:?}");
             assert_eq!(
                 neg_row(db.clickhouse(), 7).await,
-                [kept.clone()],
+                std::slice::from_ref(&kept),
                 "{fault:?}"
             );
             db.clickhouse()
