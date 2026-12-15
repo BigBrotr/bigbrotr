@@ -1067,7 +1067,7 @@ mod tests {
             .await;
         let (stage, chain, metrics) = run.stop();
         stage.await.unwrap();
-        chain.await.unwrap();
+        chain.await.unwrap().unwrap();
 
         assert_eq!(count(&db, "SELECT count() FROM events").await, 1);
         assert_eq!(count(&db, "SELECT count() FROM sightings").await, 1);
