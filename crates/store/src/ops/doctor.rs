@@ -2,11 +2,12 @@
 //! on the record, and the free disk; then one finding per problem and their count (docs/spec/cli.md#doctor). It
 //! writes nothing. The stored per-day invariants, `--full` and the later sections start at v0.3.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::time::Duration;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Marks, PER_PARTITION, thousands};
 use crate::migrations::{self, Mode, Step};
@@ -448,18 +449,16 @@ async fn invariants(store: &Store) -> Result<Invariants, Error> {
     let count = |sql: &'static str, at: &'static str| async move {
         ch.query(sql).fetch_one::<u64>().await.map_err(ch_error(at))
     };
-    let sightings_without_event = count(
-        "SELECT uniqExact(created_at, id) FROM sightings \
-         WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)",
-        "count the sightings without event",
-    )
-    .await?;
-    let events_without_sighting = count(
-        "SELECT uniqExact(created_at, id) FROM events \
-         WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)",
-        "count the events without sighting",
-    )
-    .await?;
+    // The writer acknowledges the events of an epoch before its sightings, so one read can find the bodies of the
+    // epoch in flight with no sighting. A key counts only when a second read, after that epoch is over, finds it
+    // too; a sighting is never written before its body, so its second read needs no wait.
+    let sightings_first = keys(ch, SIGHTINGS_WITHOUT_EVENT).await?;
+    let events_first = keys(ch, EVENTS_WITHOUT_SIGHTING).await?;
+    if !events_first.is_empty() {
+        settle(store.postgres()).await?;
+    }
+    let sightings_without_event = still(ch, sightings_first, SIGHTINGS_WITHOUT_EVENT).await?;
+    let events_without_sighting = still(ch, events_first, EVENTS_WITHOUT_SIGHTING).await?;
     let relays_missing_in_clickhouse = count(
         "SELECT uniqExact(relay) FROM (SELECT relay FROM sightings UNION ALL SELECT relay FROM sessions) \
          WHERE relay NOT IN (SELECT id FROM relays)",
@@ -510,6 +509,96 @@ async fn invariants(store: &Store) -> Result<Invariants, Error> {
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     })
+}
+
+/// An event key.
+#[derive(Debug, PartialEq, Eq, Hash, clickhouse::Row, Deserialize)]
+struct Key {
+    created_at: u64,
+    id: [u8; 32],
+}
+
+/// The keys that one step of the write chain holds and the other does not, and what the read is called in an error.
+/// The keys stay in this file: doctor prints counts only. They are held in RAM, 40 B each, as the engine holds them
+/// for the anti-join; from v0.3 a check reads one insert day (docs/spec/data.md#write-chain).
+const SIGHTINGS_WITHOUT_EVENT: (&str, &str) = (
+    "SELECT DISTINCT created_at, id FROM sightings \
+     WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)",
+    "read the sightings without event",
+);
+const EVENTS_WITHOUT_SIGHTING: (&str, &str) = (
+    "SELECT DISTINCT created_at, id FROM events \
+     WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)",
+    "read the events without sighting",
+);
+
+/// The longest wait for the epoch in flight: an epoch of the longest length (10 s, docs/spec/flow.md#epoch) and its
+/// chain. Start value. After it the keys of an epoch that is still in flight count.
+const ACK_WAIT: Duration = Duration::from_secs(15);
+const ACK_POLL: Duration = Duration::from_millis(100);
+/// The advisory lock of collect, `0x6262636f6c6c6563` (docs/spec/data.md#postgresql), as the two halves that
+/// `pg_locks` shows in `classid` and `objid`.
+const COLLECT_LOCK: (u32, u32) = (0x6262_636f, 0x6c6c_6563);
+
+async fn keys(
+    ch: &clickhouse::Client,
+    (sql, at): (&str, &'static str),
+) -> Result<HashSet<Key>, Error> {
+    Ok(ch
+        .query(sql)
+        .fetch_all::<Key>()
+        .await
+        .map_err(ch_error(at))?
+        .into_iter()
+        .collect())
+}
+
+/// The number of keys of `first` that a read now finds again.
+async fn still(
+    ch: &clickhouse::Client,
+    first: HashSet<Key>,
+    check: (&str, &'static str),
+) -> Result<u64, Error> {
+    if first.is_empty() {
+        return Ok(0);
+    }
+    let again = keys(ch, check).await?;
+    Ok(u64::try_from(first.intersection(&again).count()).unwrap_or(u64::MAX))
+}
+
+/// Returns when the epoch of collect that was in flight at the call is over: a `batch` row of collect newer than the
+/// newest at the call, or no session that holds the collect lock (the writer is gone, and what it left is a fault),
+/// or `ACK_WAIT`. Collect writes one epoch at a time, so the next `batch` row after the call is that epoch's.
+async fn settle(pg: &tokio_postgres::Client) -> Result<(), Error> {
+    let (acked, live) = epoch_state(pg).await?;
+    if !live {
+        return Ok(());
+    }
+    let over = async {
+        loop {
+            tokio::time::sleep(ACK_POLL).await;
+            let (now, live) = epoch_state(pg).await?;
+            if now > acked || !live {
+                return Ok(());
+            }
+        }
+    };
+    tokio::time::timeout(ACK_WAIT, over).await.unwrap_or(Ok(()))
+}
+
+/// The newest epoch of collect, 0 before the first, and whether a session holds the collect lock of this database.
+async fn epoch_state(pg: &tokio_postgres::Client) -> Result<(i64, bool), Error> {
+    let row = pg
+        .query_one(
+            "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer = 'collect'), \
+             EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND classid = $1 AND objid = $2)",
+            &[&COLLECT_LOCK.0, &COLLECT_LOCK.1],
+        )
+        .await
+        .map_err(pg_error("read the newest epoch and the collect lock"))?;
+    Ok((row.get(0), row.get(1)))
 }
 
 /// W of collect in milliseconds, 0 before the first epoch.
