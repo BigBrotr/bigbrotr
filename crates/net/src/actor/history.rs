@@ -518,12 +518,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         method: s.method,
                         raw: text.slice_ref(event),
                         recv_ms: at,
+                        permit,
                     };
                     match s.admit(&r, &self.ctx.shared.limits) {
                         Ok(Some(copy)) => match fate(Some(&copy)) {
                             Fate::New => {
                                 s.found += 1;
-                                self.ctx.report(Report::Copy { copy, permit }).await;
+                                self.ctx
+                                    .report(Report::Copy {
+                                        copy,
+                                        permit: r.permit,
+                                    })
+                                    .await;
                             }
                             Fate::Seen => {}
                             Fate::Out => {

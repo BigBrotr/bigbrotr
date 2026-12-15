@@ -9,6 +9,7 @@ mod scrub;
 
 use std::sync::OnceLock;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
@@ -33,12 +34,15 @@ fn policy() -> &'static KindPolicy {
 
 /// The copy of `e` that `relay` served, through the one door to the writer.
 pub fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, policy(), 1 << 20, |_| None).unwrap()
 }

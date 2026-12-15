@@ -617,17 +617,21 @@ mod tests {
 
     /// A copy of `e` as the actor admits it (every kind `full`, the full check), with a permit of its bytes.
     fn copy(e: &Event, relay: RelayId, session: u64, method: Method, recv_ms: i64) -> Report {
+        let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+        let permit = pool.try_take(PoolKind::Live, 1).unwrap();
         let r = Received {
             relay,
             session: SessionId(session),
             method,
             raw: e.to_json().into(),
             recv_ms,
+            permit,
         };
         let copy = admit(&r, &KindPolicy::all(Level::Full), MAX_EVENT_SIZE, |_| None).unwrap();
-        let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
-        let permit = pool.try_take(PoolKind::Live, 1).unwrap();
-        Report::Copy { copy, permit }
+        Report::Copy {
+            copy,
+            permit: r.permit,
+        }
     }
 
     fn verdicts(m: &AdmitMetrics, result: &str) -> u64 {

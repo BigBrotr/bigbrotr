@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{
     Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
@@ -436,12 +437,14 @@ pub(crate) fn authenticate(raw: &[u8], challenge: &str) -> Result<PubKey, &'stat
 
 /// The event, when it passes `core`'s admission (id and signature).
 fn verified(raw: &[u8]) -> Option<Event> {
+    let len = u64::try_from(raw.len()).ok()?;
     let r = Received {
         relay: RelayId(0),
         session: SessionId(0),
         method: Method::Req,
         raw: raw.to_vec().into(),
         recv_ms: 0,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len)?,
     };
     let max = u32::try_from(MAX_EVENT_SIZE).unwrap_or(u32::MAX);
     let admitted = admit(&r, &KindPolicy::all(Level::Full), max, |_| None).ok()?;
