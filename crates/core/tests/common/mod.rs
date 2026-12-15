@@ -3,6 +3,7 @@
 // helpers are test code too.
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::{Method, Received, RelayId, SessionId};
 
 pub(crate) mod generate;
@@ -10,13 +11,18 @@ pub(crate) mod generate;
 /// `max_event_size` at its start value, 512 KiB (docs/spec/config.md#event-size).
 pub(crate) const MAX_EVENT_SIZE: u32 = 512 * 1024;
 
+/// A live copy whose permit takes its received size from a live pool of exactly that size.
 pub(crate) fn received(raw: impl Into<bytes::Bytes>) -> Received {
+    let raw: bytes::Bytes = raw.into();
+    let len = u64::try_from(raw.len()).unwrap();
+    let permit = Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap();
     Received {
         relay: RelayId(7),
         session: SessionId(11),
         method: Method::Live,
-        raw: raw.into(),
+        raw,
         recv_ms: 1_765_000_000_000,
+        permit,
     }
 }
 

@@ -11,13 +11,14 @@ mod render;
 
 use std::process::ExitCode;
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
 
 use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, Role, SchemaCmd};
-use doc::{ConfigCheckDoc, ProblemDoc};
+use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -75,8 +76,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             &metrics::reference_registry(),
         ))),
         Command::Store(cmd) => store(cmd, out),
-        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, || {
-            collect::role(&global.config, out)
+        // collect counts into the handles with #1286 (lane collect).
+        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
+            collect::role(&global.config, out, handles)
         }),
         Command::Health {
             role: Role::Collect,

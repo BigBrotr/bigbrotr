@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::MigrateDoc;
 use bigbrotr_store::ops::doctor::DoctorDoc;
 use bigbrotr_store::ops::scrub::ScrubDoc;
@@ -9,7 +10,7 @@ use serde_json::Value;
 
 use crate::cli::Style;
 use crate::config::{Finding, gb, gb1, kinds};
-use crate::doc::{ConfigCheckDoc, ProblemDoc, Threshold};
+use crate::doc::{ConfigCheckDoc, Threshold};
 
 /// `config check`: the values with their origins, the memory split, what the collect share holds, then the
 /// findings and their count (docs/spec/config.md#config-check).

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_store::Engine;
-use bigbrotr_store::migrations::{in_database, list, statements};
+use bigbrotr_store::migrations::{Target, list, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
@@ -55,12 +55,13 @@ struct Column {
     codec: String,
 }
 
-/// Every table of `database`, read from the engine. A dictionary is no table: [`dictionaries`] reads it.
+/// Every table of `database`, read from the engine. A dictionary is no table: [`dictionaries`] reads it. A view holds
+/// no row: its contract is data.md#views, which the view tests check.
 async fn tables(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, Table> {
     let rows: Vec<(String, String, String, String, String, String)> = ch
         .query(
             "SELECT name, engine, engine_full, sorting_key, primary_key, partition_key FROM system.tables \
-             WHERE database = ? AND engine != 'Dictionary'",
+             WHERE database = ? AND engine NOT IN ('Dictionary', 'View')",
         )
         .bind(database)
         .fetch_all()
@@ -166,7 +167,7 @@ fn engine_with_arguments(engine: &str, full: &str) -> String {
 }
 
 /// Object name to its `CREATE TABLE bigbrotr.<name>` or `CREATE DICTIONARY bigbrotr.<name>` statement in the `sql`
-/// blocks of `md`, with `bigbrotr.` left for [`in_database`] to replace, as `migrate` does.
+/// blocks of `md`, with `bigbrotr.` left for [`Target::statement`] to replace, as `migrate` does.
 fn data_md_objects(md: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for block in md.split("```sql").skip(1) {
@@ -227,7 +228,10 @@ async fn differences(db: &TempDb, md: &str) -> Vec<String> {
         match ddl.get(name) {
             None => out.push(format!("{name}: no CREATE bigbrotr.{name} in data.md")),
             Some(sql) => {
-                let sql = in_database(sql, spec_db.name());
+                let sql = Target::of(spec_db.clickhouse())
+                    .await
+                    .unwrap()
+                    .statement(sql);
                 if let Err(e) = spec_db.clickhouse().query_raw(&sql).execute().await {
                     out.push(format!("{name}: the DDL of data.md does not run: {e}"));
                 }

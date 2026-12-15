@@ -1,9 +1,9 @@
-//! The files of the dev Compose stack, the v0.1 tracer and the staging stack (docs/spec/deploy.md#services,
+//! The files of the dev Compose stack, the v0.1 tracer and the v0.2 staging stack (docs/spec/deploy.md#services,
 //! #staging, docs/EXIT.md#v0.1): the relay lists agree, the configurations are valid, the memory limits are the
-//! shares, the dev ClickHouse has the storage policies, the healthcheck of collect is the release form, staging binds
-//! 127.0.0.1 on its own cores, its size is the size rule, its install builds on those cores and leaves a run alone,
-//! the image toolchain is the pinned one. Each file is read as text here; the sources of truth are
-//! the spec rules each test names.
+//! shares, the dev ClickHouse has the storage policies and is healthy only on its real server, the healthcheck of
+//! collect is the release form, staging binds 127.0.0.1 on its own cores, its size is the size rule, its install
+//! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
+//! here; the sources of truth are the spec rules each test names.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -250,28 +250,215 @@ fn shares(memory: &str) -> (u64, u64, u64) {
     (rest * 62 / 100, rest * 28 / 100, rest * 3 / 100)
 }
 
-// Property: the staging configuration collects the 20 relays of config/tracer-relays.txt, config check accepts it
-// with the seed list that its collect reads, and its `memory` is the size rule of a stage: the need that config check
-// computes for those relays x 1.25, rounded up to a whole GB (a smaller memory, as "6GB" or "7GB", fails here).
-// Source of truth: docs/spec/deploy.md#staging (v0.1: the tracer relays; "Size per stage"), the host-budget row of
-// DECISIONS.md, and the list file that the acceptance scripts count.
+/// The staging `memory` of a need (docs/spec/deploy.md#staging, "Size per stage"): need x 1.25, rounded up to a whole
+/// GB; an error when the limits of that memory (ClickHouse, PostgreSQL, migrate and collect) do not fit in the staging
+/// reserve of `staging_kb` KiB: then the size rule and the host budget disagree, a spec conflict, never a smaller margin.
+fn staging_memory(need: u64, staging_kb: u64) -> Result<String, String> {
+    let memory = format!("{}GB", (need * 5).div_ceil(4_000_000_000));
+    let (clickhouse, collect, postgres) = shares(&memory);
+    let sum = clickhouse + 2 * collect + postgres;
+    if sum > staging_kb * 1024 {
+        return Err(format!(
+            "{memory} for a need of {need} B: its limits sum to {sum} B, over STAGING_KB {staging_kb}"
+        ));
+    }
+    Ok(memory)
+}
+
+/// The faults of a staging relay list (one URL per line, `#` comments, one comment `# nip77: URL ...`) against the
+/// software families of the test corpus: each URL clearnet, wss, a host name (no IP literal), no port and no path, in
+/// its canonical form, one per host and with a family; 200 lines; at least 5 families of at least 10 relays; 5 marked
+/// NIP-77 relays of the list, strfry and one other family among them. Empty: the list is good.
+fn relay_list_faults(text: &str, families: &HashMap<&str, &str>) -> Vec<String> {
+    let mut faults = Vec::new();
+    let mut hosts = BTreeSet::new();
+    let mut per_family: HashMap<&str, usize> = HashMap::new();
+    let urls: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    for &url in &urls {
+        match canonical(url) {
+            Err(e) => faults.push(format!("{url}: refused by the URL rules: {e:?}")),
+            Ok(c) if c.as_str() != url => {
+                faults.push(format!("{url}: not canonical, {}", c.as_str()))
+            }
+            Ok(c) if !c.tls() || c.ip().is_some() || c.port() != 443 || !c.path().is_empty() => {
+                faults.push(format!("{url}: not a wss host name with no port or path"));
+            }
+            Ok(c) if c.network().as_str() != "clearnet" => {
+                faults.push(format!("{url}: not clearnet"))
+            }
+            Ok(c) if !hosts.insert(c.host().to_owned()) => {
+                faults.push(format!("{url}: a second URL of its host"))
+            }
+            Ok(_) => {}
+        }
+        match families.get(url) {
+            Some(f) => *per_family.entry(f).or_default() += 1,
+            None => faults.push(format!("{url}: no family in families.tsv")),
+        }
+    }
+    if urls.len() != 200 {
+        faults.push(format!("{} relays, not 200", urls.len()));
+    }
+    let wide = per_family.values().filter(|&&n| n >= 10).count();
+    if wide < 5 {
+        faults.push(format!(
+            "{wide} families of at least 10 relays, not 5: {per_family:?}"
+        ));
+    }
+    let marked: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("# nip77: "))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let marked_families: BTreeSet<&str> = marked
+        .iter()
+        .filter_map(|u| families.get(u).copied())
+        .collect();
+    if marked.len() != 5 || marked.iter().any(|u| !urls.contains(u)) {
+        faults.push(format!(
+            "the nip77 line names {marked:?}, not 5 relays of the list"
+        ));
+    }
+    if !marked_families.contains("strfry") || marked_families.len() < 2 {
+        faults.push(format!(
+            "the nip77 relays are of {marked_families:?}, not strfry and one other family"
+        ));
+    }
+    faults
+}
+
+fn corpus_families(tsv: &str) -> HashMap<&str, &str> {
+    tsv.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('\t'))
+        .collect()
+}
+
+// Property: deploy/staging/v0.2-relays.txt is 200 alive-at-selection clearnet relays, one per host, each canonical,
+// of at least 5 families of at least 10 relays, with 5 marked NIP-77 relays of strfry and another family; v0.2.toml
+// collects exactly that list with history from the start, and its first 4 lines are the 4 relays that the live
+// oracle of v0.2-run.sh listens to (the first lines of config/tracer-relays.txt). Source of truth: the families of
+// tests/acceptance/data/families.tsv (the test corpus, NIP-11 software), docs/spec/census.md#url-rules,
+// docs/EXIT.md#v0.2 rows 4 to 6 and the issue's counts.
 #[test]
-fn staging_files_agree() {
-    let table: toml::Table = read("deploy/staging/bigbrotr.toml").parse().unwrap();
+fn staging_v02_relays() {
+    let text = read("deploy/staging/v0.2-relays.txt");
+    let tsv = read("tests/acceptance/data/families.tsv");
+    let families = corpus_families(&tsv);
+    assert_eq!(relay_list_faults(&text, &families), Vec::<String>::new());
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let table: toml::Table = read("deploy/staging/v0.2.toml").parse().unwrap();
     let relays: Vec<&str> = table["collect"]["relays"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
+    assert_eq!(relays, lines, "v0.2.toml collects the list, in order");
+    assert_eq!(table["collect"]["since"].as_str(), Some("all"));
     assert_eq!(
-        relays,
-        tracer_lines(),
-        "the staging relays are the tracer relays"
+        lines[..4],
+        tracer_lines()[..4],
+        "the relays of the live oracle"
     );
+}
+
+// Property: a hostile or broken line in a staging relay list is a fault, and config check refuses a private address
+// in the staging configuration itself, so no list of this kind reaches the stack: a private, loopback or link-local
+// address, a local name, an onion, userinfo, a path that can hold a secret, a port, ws://, a name not in its
+// canonical form, two URLs of one host, a URL with no family. Source of truth: docs/spec/census.md#url-rules (the
+// address blocks) and the rules of relay_list_faults.
+#[test]
+fn staging_list_refuses_hostile_lines() {
+    let text = read("deploy/staging/v0.2-relays.txt");
+    let tsv = read("tests/acceptance/data/families.tsv");
+    let families = corpus_families(&tsv);
+    let good: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let header: String = text
+        .lines()
+        .filter(|l| l.starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    // Each hostile line takes the place of the last good one, with its family (but the last case), so the count and
+    // the families stay and the only fault is the line itself.
+    let last = good[199];
+    for (hostile, family) in [
+        ("wss://10.0.0.1", true),
+        ("wss://127.0.0.1", true),
+        ("wss://[::1]", true),
+        ("wss://169.254.169.254", true),
+        ("wss://localhost", true),
+        ("wss://user:pass@nos.lol", true),
+        ("wss://nos.lol/0123456789abcdef0123456789abcdef01", true),
+        ("wss://nos.lol:8443", true),
+        ("ws://nostr.mom", true),
+        ("wss://NOSTR.MOM", true),
+        ("wss://nos.lol", true),
+        (
+            "wss://22gqcvl3hf42j3galf4vl6pilbrb3qjk5qpbzrjphrr5xxybtmknvnid.onion",
+            true,
+        ),
+        ("wss://relay.example.invalid", false),
+    ] {
+        let mut families = families.clone();
+        if family {
+            families.insert(hostile, families[last]);
+        }
+        let list = format!("{header}{}\n{hostile}\n", good[..199].join("\n"));
+        let faults = relay_list_faults(&list, &families);
+        assert!(
+            !faults.is_empty() && faults.iter().all(|f| f.starts_with(hostile)),
+            "{hostile}: {faults:?}"
+        );
+    }
+    let missing = good[..199].join("\n");
+    assert!(
+        relay_list_faults(&format!("{header}{missing}\n"), &families)
+            .iter()
+            .any(|f| f.contains("not 200")),
+        "199 relays"
+    );
+    assert!(
+        relay_list_faults(&good.join("\n"), &families)
+            .iter()
+            .any(|f| f.contains("nip77")),
+        "no nip77 line"
+    );
+
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("staging-hostile");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("bigbrotr.toml");
+    let toml = read("deploy/staging/v0.2.toml").replacen(
+        "relays = [\n",
+        "relays = [\n  \"wss://10.0.0.1\",\n",
+        1,
+    );
+    std::fs::write(&file, toml).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["config", "check"])
+        .arg(&file)
+        .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "config check of a private address"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("private address"));
+}
+
+// Property: config check accepts deploy/staging/v0.2.toml with the seed list that its collect reads, with 200 relays,
+// 200 live sockets and a history pool of 200, and its `memory` is the size rule of a stage: the need that config
+// check computes for those relays x 1.25, rounded up to a whole GB (a smaller memory, as "8GB", fails here), whose
+// limits fit in STAGING_KB. Source of truth: docs/spec/deploy.md#staging ("Size per stage"), the host-budget row of
+// DECISIONS.md.
+#[test]
+fn staging_size_is_its_need() {
+    let table: toml::Table = read("deploy/staging/v0.2.toml").parse().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["config", "check", "--json"])
-        .arg(root().join("deploy/staging/bigbrotr.toml"))
+        .arg(root().join("deploy/staging/v0.2.toml"))
         .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
         .output()
         .unwrap();
@@ -281,13 +468,36 @@ fn staging_files_agree() {
         String::from_utf8_lossy(&out.stdout)
     );
     let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(check["collect"]["live"], 200, "live sockets");
+    assert_eq!(check["collect"]["history_pool"], 200, "history pool");
     let need = check["collect"]["need_bytes"].as_u64().unwrap();
     let memory = table["resources"]["memory"].as_str().unwrap();
     assert_eq!(
-        memory,
-        format!("{}GB", (need * 5).div_ceil(4_000_000_000)),
+        Ok(memory.to_owned()),
+        staging_memory(need, staging_kb()),
         "the staging memory for a need of {need} bytes"
     );
+}
+
+// Property: the size rule rounds up at the GB edge and refuses a memory whose limits leave the staging reserve: a
+// need of exactly 8 GB gives "10GB", one byte more "11GB"; a need whose memory has limits over STAGING_KB is an error,
+// never a smaller memory. Source of truth: docs/spec/deploy.md#staging ("Size per stage"), the host-budget row of
+// DECISIONS.md, and the share formula of docs/spec/config.md#shares (shares).
+#[test]
+fn staging_size_rule_holds_the_budget() {
+    let kb = staging_kb();
+    assert_eq!(staging_memory(7_101_192_448, kb), Ok("9GB".to_owned()));
+    assert_eq!(staging_memory(8_000_000_000, kb), Ok("10GB".to_owned()));
+    assert_eq!(staging_memory(8_000_000_001, kb), Ok("11GB".to_owned()));
+    // The largest memory whose limits fit, then one GB more (from 3 GB: the fixed part of the shares is 2 GiB).
+    let fits = (3..100u64)
+        .take_while(|gb| staging_memory(gb * 800_000_000, kb).is_ok())
+        .last()
+        .unwrap();
+    let over = staging_memory((fits + 1) * 800_000_000, kb).unwrap_err();
+    assert!(over.contains("over STAGING_KB"), "{over}");
+    let (clickhouse, collect, postgres) = shares(&format!("{}GB", fits + 1));
+    assert!(clickhouse + 2 * collect + postgres > kb * 1024);
 }
 
 // Property: the staging stack as Compose merges it (compose.yaml, then deploy/staging/compose.override.yaml) is the
@@ -322,7 +532,7 @@ fn staging_limits_are_its_shares() {
         assert_eq!(volume["name"], format!("bigbrotr-staging_{name}"));
     }
 
-    let table: toml::Table = read("deploy/staging/bigbrotr.toml").parse().unwrap();
+    let table: toml::Table = read("deploy/staging/v0.2.toml").parse().unwrap();
     let (clickhouse, collect, postgres) = shares(table["resources"]["memory"].as_str().unwrap());
     let want: HashMap<&str, (u64, Option<&str>)> = HashMap::from([
         ("clickhouse", (clickhouse, Some("28123"))),
@@ -367,56 +577,72 @@ fn staging_limits_are_its_shares() {
     );
 }
 
-/// Stops a Compose project of a test and removes its volumes, also when the test fails.
-struct Down(String);
+/// A Compose project of a test: compose.yaml with an override file of the test (no published port), its own name
+/// (docs/spec/code.md#isolation), stopped with its volumes on drop, also when the test fails.
+struct Project {
+    name: String,
+    overrides: PathBuf,
+}
 
-impl Drop for Down {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["compose", "-p", &self.0, "down", "-v", "--remove-orphans"])
+impl Project {
+    fn new(overrides: &str) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let name = format!(
+            "t_{}_{}{}",
+            now.as_secs(),
+            std::process::id(),
+            now.subsec_nanos()
+        );
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("overrides.yaml");
+        std::fs::write(&path, overrides).unwrap();
+        Project {
+            name,
+            overrides: path,
+        }
+    }
+
+    fn compose(&self, args: &[&str]) -> std::process::Output {
+        Command::new("docker")
+            .args(["compose", "-p", &self.name, "-f", "compose.yaml", "-f"])
+            .arg(&self.overrides)
+            .args(args)
             .current_dir(root())
-            .output();
+            .output()
+            .unwrap()
+    }
+
+    fn up_clickhouse(&self) {
+        let up = self.compose(&["up", "-d", "--wait", "clickhouse"]);
+        assert!(
+            up.status.success(),
+            "up: {}",
+            String::from_utf8_lossy(&up.stderr)
+        );
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
     }
 }
 
 // Property: the ClickHouse of the dev compose.yaml, started as Compose starts it (a project of its own here, with no
 // published port), has the storage policies record and derived, and a MergeTree table on each takes an insert and
-// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). Source of
-// truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both) and ClickHouse's
-// own system.storage_policies.
+// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). The first
+// query comes right after up --wait, on a new volume, so the server that answered the healthcheck is the one that
+// stays. Source of truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both)
+// and ClickHouse's own system.storage_policies.
 #[test]
 fn dev_clickhouse_has_the_storage_policies() {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    let project = format!(
-        "t_{}_{}{}",
-        now.as_secs(),
-        std::process::id(),
-        now.subsec_nanos()
-    );
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
-    std::fs::create_dir_all(&dir).unwrap();
-    let ports = dir.join("ports.yaml");
-    std::fs::write(&ports, "services: {clickhouse: {ports: !override []}}\n").unwrap();
-    let _down = Down(project.clone());
-    let compose = |args: &[&str]| {
-        Command::new("docker")
-            .args(["compose", "-p", &project, "-f", "compose.yaml", "-f"])
-            .arg(&ports)
-            .args(args)
-            .current_dir(root())
-            .output()
-            .unwrap()
-    };
-    let up = compose(&["up", "-d", "--wait", "clickhouse"]);
-    assert!(
-        up.status.success(),
-        "up: {}",
-        String::from_utf8_lossy(&up.stderr)
-    );
+    let project = Project::new("services: {clickhouse: {ports: !override []}}\n");
+    project.up_clickhouse();
     let query = |sql: &str| {
-        let out = compose(&[
+        let out = project.compose(&[
             "exec",
             "-T",
             "clickhouse",
@@ -448,4 +674,50 @@ fn dev_clickhouse_has_the_storage_policies() {
          WHERE database = currentDatabase() ORDER BY name",
     );
     assert_eq!(got, "d\tderived\t41\t42\nr\trecord\t41\t42\n");
+}
+
+// Property: the healthcheck of ClickHouse in the dev compose.yaml fails on a server that answers only on 127.0.0.1,
+// as the entrypoint's first server does on a new volume (CLICKHOUSE_DB), and a SELECT on localhost as the same user
+// passes on that server; so up --wait never returns on the first server, which then stops. Source of truth: the
+// entrypoint of clickhouse/clickhouse-server:26.8 (it runs that server with --listen_host=127.0.0.1) and the
+// connection refusal of the server (code 210).
+#[test]
+fn dev_clickhouse_health_needs_the_container_address() {
+    let config = Command::new("docker")
+        .args([
+            "compose",
+            "-f",
+            "compose.yaml",
+            "config",
+            "--format",
+            "json",
+        ])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(config.status.success());
+    let doc: serde_json::Value = serde_json::from_slice(&config.stdout).unwrap();
+    let test = &doc["services"]["clickhouse"]["healthcheck"]["test"];
+    assert_eq!(test[0], "CMD-SHELL", "a shell form, to read HOSTNAME");
+    // Compose prints a literal $ as $$; Docker runs the command with one.
+    let health = test[1].as_str().unwrap().replace("$$", "$");
+    // The server of the entrypoint's first start, kept: loopback only, no init, healthy on a SELECT on localhost.
+    let project = Project::new(
+        "services:
+  clickhouse:
+    ports: !override []
+    command: [\"--\", \"--listen_host=127.0.0.1\"]
+    environment: {CLICKHOUSE_DB: \"\"}
+    healthcheck:
+      test: [\"CMD\", \"clickhouse-client\", \"--user\", \"bigbrotr\", \"--password\", \"bigbrotr\", \"-q\", \"SELECT 1\"]
+",
+    );
+    project.up_clickhouse();
+    let out = project.compose(&["exec", "-T", "clickhouse", "sh", "-c", &health]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "healthy on a loopback-only server");
+    assert!(
+        stderr.contains("Code: 210") && stderr.contains("Connection refused"),
+        "the check fails by a refused connection, not another error: {stderr}"
+    );
 }

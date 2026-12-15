@@ -1,5 +1,6 @@
 //! Property: the actor reports every live session with its true start, end and status, one case per v0.1 row of the
-//! table of docs/spec/collect.md#live; the 1% rule of docs/spec/collect.md#verification; a message above the
+//! table of docs/spec/collect.md#live; the 1% rule and steps 7 and 8 of docs/spec/collect.md#verification with the
+//! kind policy and the fingerprints of `Shared`; a message above the
 //! message limit is a named gap (docs/spec/config.md#event-size); each copy holds the byte permit of its message
 //! (docs/spec/flow.md#permits); the history queue asks one request at a time (docs/spec/collect.md#req-walk, rule 5),
 //! and a body fetch asks at most 500 ids per filter, each under the host ceiling (docs/spec/collect.md#limits).
@@ -13,8 +14,9 @@ mod common;
 
 // The tests sit in `mod actor` so that their names are `actor::<name>`, the names of the issue.
 mod actor {
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, HashMap, HashSet};
     use std::future::Future;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use futures_util::{SinkExt, StreamExt};
@@ -24,16 +26,20 @@ mod actor {
     use tokio_tungstenite::tungstenite::Message;
 
     use bigbrotr_core::permit::PoolKind;
+    use bigbrotr_core::policy::Selector;
     use bigbrotr_core::session::Status;
+    use bigbrotr_core::verify::{Admitted, Check};
     use bigbrotr_core::{
-        Access, Class, Event, EventId, Kind, Method, PubKey, RelayId, SessionId, Window,
+        Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, RelayId, SessionId,
+        Window,
     };
-    use bigbrotr_net::actor::{Limits, Report, SessionEnd, Stop};
+    use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
     use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits, spawn_wss, unix_s,
+        BASE_MS, Run, config, limits, replay, spawn, spawn_admitting, spawn_at, spawn_limits,
+        spawn_wss, unix_s,
     };
     use crate::common::tls::{self, Front};
 
@@ -1242,6 +1248,80 @@ mod actor {
             (Duration::from_secs(720)..=Duration::from_secs(1_080)).contains(&waited),
             "{waited:?}"
         );
+    }
+
+    /// The next copy of the live session; any other report fails the test.
+    async fn next_copy(run: &mut Run) -> Admitted {
+        match run.next().await {
+            Report::Copy { copy, .. } => copy,
+            other => panic!("want a copy, got {other:?}"),
+        }
+    }
+
+    /// Steps 7 and 8 of docs/spec/collect.md#verification with the policy and the lookup that collect gives in
+    /// `Shared`: a kind at `skip` is counted before any check, so its copy with a false signature is `skipped` and
+    /// not `bad_sig`; a copy of an id whose fingerprint the lookup knows is `Check::Fingerprint`; a copy of that id
+    /// with another, false signature gets the full check and is `bad_sig`; and the id is computed again also for a
+    /// known id, so its true signature over changed content is `bad_id`. The lookup is filled while the actor runs,
+    /// after the first copy passed the full check, as the dedupe map is (docs/spec/collect.md#dedupe-map): the actor
+    /// reads it per copy. Source of truth: the steps of the spec, written here by hand, and the events signed by the
+    /// replay fixtures, false only where the test breaks them.
+    #[tokio::test(start_paused = true)]
+    async fn admit_by_policy_and_fingerprint() {
+        let events = fixtures::synthetic(8);
+        let skip = events[0].kind;
+        let mut kept = events.iter().filter(|e| e.kind != skip);
+        let (known, unknown) = (kept.next().unwrap().clone(), kept.next().unwrap().clone());
+        let policy = KindPolicy::new(&[(Selector::Kind(skip), Level::Skip)], Level::Full).unwrap();
+        let map: Arc<Mutex<HashMap<EventId, [u8; 8]>>> = Arc::default();
+        let lookup = Arc::clone(&map);
+        let fingerprints: Fingerprints =
+            Arc::new(move |id| lookup.lock().unwrap().get(id).copied());
+
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn_admitting(net.addr(0), policy, fingerprints);
+        let open = run.open().await;
+        assert_eq!(open.method, Method::Live);
+
+        let mut skipped = events[0].clone();
+        skipped.sig[0] ^= 1;
+        net.publish(0, skipped);
+        net.publish(0, known.clone());
+        let first = next_copy(&mut run).await;
+        assert_eq!((first.event().id, first.check()), (known.id, Check::Full));
+        map.lock().unwrap().insert(known.id, first.fingerprint());
+
+        net.publish(0, known.clone());
+        let mut forged = known.clone();
+        forged.sig[0] ^= 1;
+        net.publish(0, forged);
+        let mut changed = known.clone();
+        changed.content.push('!');
+        net.publish(0, changed);
+        // The last copy is new to the lookup: it arrives after every copy before it was admitted or counted.
+        net.publish(0, unknown.clone());
+        let again = next_copy(&mut run).await;
+        assert_eq!(
+            (again.event().id, again.check()),
+            (known.id, Check::Fingerprint)
+        );
+        assert_eq!(again.fingerprint(), first.fingerprint());
+        let last = next_copy(&mut run).await;
+        assert_eq!((last.event().id, last.check()), (unknown.id, Check::Full));
+
+        let rest = run.stop(Stop::Clean).await;
+        let [Report::SessionEnd(end)] = rest.as_slice() else {
+            panic!("{rest:?}");
+        };
+        assert_eq!(
+            (end.session, end.status, end.found),
+            (open.session, Status::Ok, 3)
+        );
+        let want: BTreeMap<String, u32> = [("skipped", 1), ("bad_sig", 1), ("bad_id", 1)]
+            .into_iter()
+            .map(|(k, n)| (k.to_owned(), n))
+            .collect();
+        assert_eq!(end.rejected, want);
     }
 
     /// A message of `max_event_size` + 1 KiB + 1 byte is a message-limit gap of its session, counts no `too_large`,

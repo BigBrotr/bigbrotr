@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::Store;
 use prometheus_client::registry::Registry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,8 +19,9 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::cli::Out;
-use crate::doc::ProblemDoc;
 use crate::render::thousands;
+
+use super::Handles;
 
 /// The metrics port of collect (docs/spec/deploy.md, the table of services). Above 1023: a role binds it with no
 /// capability.
@@ -40,9 +42,10 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// The oldest W that is still ready, as an age in milliseconds (docs/spec/collect.md#start-stop-crash).
 const READY_MS: i64 = 30_000;
 
-/// Runs `role` with the endpoints on `port` beside it, and stops them after it. A listen address that cannot be read
-/// exits 2 and one that cannot be bound exits 1, before the role starts.
-pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce() -> u8) -> u8 {
+/// Runs `role` with the endpoints on `port` beside it, and stops them after it. The role gets the handles of the
+/// registry that `/metrics` serves. A listen address that cannot be read exits 2 and one that cannot be bound exits 1,
+/// before the role starts.
+pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce(Handles) -> u8) -> u8 {
     let text = std::env::var(LISTEN).ok();
     let Some(addr) = listen_addr(text.as_deref(), port) else {
         return out.problem(
@@ -77,10 +80,19 @@ pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce() -> u8) -> u8 {
     if let Ok(local) = listener.local_addr() {
         tracing::info!(addr = %local, "metrics endpoints listen");
     }
-    let state = State {
-        registry: super::registry().0,
-        ready: Readiness::from_env(),
-    };
+    beside(listener, Readiness::from_env(), role)
+}
+
+/// Serves the endpoints on `listener` on a thread of their own while `role` runs, with the handles of the served
+/// registry. The port is bound before the role starts, so a scrape during the start waits in the listen queue and
+/// is answered.
+fn beside(
+    listener: std::net::TcpListener,
+    ready: Readiness,
+    role: impl FnOnce(Handles) -> u8,
+) -> u8 {
+    let (registry, handles) = super::registry();
+    let state = State { registry, ready };
     let (stop, stopped) = oneshot::channel();
     let server = std::thread::Builder::new()
         .name("endpoints".into())
@@ -101,7 +113,7 @@ pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce() -> u8) -> u8 {
     let server = server
         .inspect_err(|e| tracing::error!(error = %e, "the metrics endpoints do not start"))
         .ok();
-    let code = role();
+    let code = role(handles);
     let _ = stop.send(());
     if let Some(thread) = server {
         let _ = thread.join();

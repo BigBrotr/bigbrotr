@@ -3,16 +3,17 @@
 //! its true start, end and status, so that no session claims coverage that it did not have.
 //!
 //! v0.1: live, keepalive, recovery, the failure ladder and the 1% rule. v0.2: one `Report` type for everything the
-//! actor tells collect, the byte permit of each copy, `Limits`, and the history queue (`history`) with the paged REQ
-//! walk and its spot checks, the NIP-77 session, and the refused class: a refusal pauses the whole host, halves its
-//! request rate and never moves the failure ladder. The token bucket, renewal and AUTH come with later issues.
+//! actor tells collect, the byte permit of each copy, `Limits`, the kind policy and the fingerprints of the dedupe
+//! map in `Shared`, and the history queue (`history`) with the paged REQ walk and its spot checks, the NIP-77
+//! session, and the refused class: a refusal pauses the whole host, halves its request rate and never moves the
+//! failure ladder. The token bucket, renewal and AUTH come with later issues.
 
 mod history;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
@@ -21,7 +22,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
-    Access, Class, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId, Window, retry,
+    Access, Class, EventId, KindPolicy, Method, Received, RelayId, SessionId, Window, retry,
 };
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -69,10 +70,6 @@ const LIVE_DROPS_SPAN: Duration = Duration::from_secs(3_600);
 /// The subscription ids of the actor: digits, letters and `-` only (`ClientMsg`).
 const LIVE: &str = "live";
 const GAP: &str = "gap";
-
-/// v0.1 keeps every kind at `full`: the kind levels come with v0.2 (docs/spec/config.md#kinds), so no session skips a
-/// kind and no filter names skipped kinds.
-static POLICY: LazyLock<KindPolicy> = LazyLock::new(|| KindPolicy::all(Level::Full));
 
 /// Where an actor takes the id of each new session: collect takes them from the PostgreSQL sequence `session_id`
 /// in blocks (docs/spec/collect.md#sessions).
@@ -207,6 +204,12 @@ pub type Sink = mpsc::Sender<Report>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalSet(pub Vec<(u64, EventId)>);
 
+/// The dedupe map lookup that collect gives its actors (docs/spec/collect.md#verification, step 8): the fingerprint of
+/// the signature of a known id that passed the full check; `None` for an id that the map does not know, or knows
+/// without a fingerprint, so its copy gets the full check. It runs on the task of the actor once per copy, so it
+/// answers from RAM and never waits.
+pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
+
 /// What the actors of one process share.
 pub struct Shared<R> {
     pub guard: Guard,
@@ -215,6 +218,10 @@ pub struct Shared<R> {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn Ids>,
     pub limits: Limits,
+    /// The level of each kind: a copy of a kind at `skip` is counted `skipped` before any check. Fixed for the life
+    /// of the process: a change of the file applies at a restart (docs/spec/config.md#reload).
+    pub policy: Arc<KindPolicy>,
+    pub fingerprints: Fingerprints,
 }
 
 impl<R> Clone for Shared<R> {
@@ -226,6 +233,8 @@ impl<R> Clone for Shared<R> {
             clock: Arc::clone(&self.clock),
             ids: Arc::clone(&self.ids),
             limits: self.limits,
+            policy: Arc::clone(&self.policy),
+            fingerprints: Arc::clone(&self.fingerprints),
         }
     }
 }
@@ -514,10 +523,15 @@ impl Running {
 
     /// One `EVENT` of this session through `admit`. `Err(())` when the 1% rule ends the session. The caller counts
     /// an admitted copy in `found` when it keeps it.
-    fn admit(&mut self, r: &Received, limits: &Limits) -> Result<Option<Admitted>, ()> {
+    fn admit<R>(&mut self, r: &Received, shared: &Shared<R>) -> Result<Option<Admitted>, ()> {
         self.received += 1;
-        // v0.1 has no dedupe map: every copy gets the full check (docs/spec/collect.md#verification).
-        match admit(r, &POLICY, limits.max_event_size, |_| None) {
+        let limits = &shared.limits;
+        match admit(
+            r,
+            &shared.policy,
+            limits.max_event_size,
+            &*shared.fingerprints,
+        ) {
             Ok(a) => Ok(Some(a)),
             Err(reject) => {
                 let key = match reject {
@@ -920,8 +934,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             method: s.method,
             raw,
             recv_ms,
+            permit,
         };
-        let admitted = s.admit(&r, &self.ctx.shared.limits);
+        let admitted = s.admit(&r, &self.ctx.shared);
         if matches!(admitted, Ok(Some(_))) {
             s.found += 1;
         }
@@ -929,7 +944,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.last_frame_ms = recv_ms;
         match admitted {
             Ok(Some(copy)) => {
-                self.ctx.report(Report::Copy { copy, permit }).await;
+                self.ctx
+                    .report(Report::Copy {
+                        copy,
+                        permit: r.permit,
+                    })
+                    .await;
                 None
             }
             Ok(None) => None,

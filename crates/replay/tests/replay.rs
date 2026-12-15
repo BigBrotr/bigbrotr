@@ -453,6 +453,65 @@ fn kill_and_restart_keep_the_url() {
     assert_eq!(handle.counters(0).pings, 1);
 }
 
+/// Property: from `kill` to `restart`, and from `cut_all` to `restore_all`, a dial to each listener of the network is
+/// refused and no other socket of the host binds its port: not the local end of a connect, which takes a freed port
+/// with no `SO_REUSEADDR` (the red gate of #1386: `restore_all` met `AddrInUse`); then each listener serves again on
+/// its address. The listeners: an own one, the shared one of a `Paths` network, both of `TwoPorts`. Source of truth:
+/// the bind and connect results of the operating system, and the corpus.
+#[test]
+fn killed_ports_stay_held() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(3);
+    let mut cfg = config(corpus.clone(), 2, Rate::off());
+    cfg.hostile = vec![Hostile::TwoPorts(Pair::Same)];
+    let ports = vec![vec![(At::Exact("/a".to_owned()), 0)]];
+    let handle = rt.block_on(Server::spawn_with_paths(cfg, ports)).unwrap();
+    let listeners = [
+        (handle.addr(0), "/a"),
+        (handle.addr(1), "/"),
+        (handle.addr(2), "/"),
+        (handle.second_addr(2).unwrap(), "/"),
+    ];
+    let held = || {
+        for (addr, _) in listeners {
+            let refused = TcpStream::connect(addr).unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                std::io::ErrorKind::ConnectionRefused,
+                "{addr}"
+            );
+            let stranger = tokio::net::TcpSocket::new_v4().unwrap();
+            let taken = stranger.bind(addr).unwrap_err();
+            assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse, "{addr}");
+        }
+    };
+    let serve = || {
+        for (addr, path) in listeners {
+            let mut ws = connect_at(addr, path);
+            assert_eq!(
+                req(&mut ws, "all", &[json!({})]).len(),
+                corpus.len(),
+                "{addr}{path}"
+            );
+        }
+    };
+    for relay in 0..3 {
+        rt.block_on(handle.kill(relay));
+    }
+    held();
+    for relay in 0..3 {
+        rt.block_on(handle.restart(relay)).unwrap();
+    }
+    serve();
+    rt.block_on(handle.cut_all());
+    held();
+    rt.block_on(handle.restore_all()).unwrap();
+    serve();
+    // A restart of a relay that serves changes nothing: its listener stays the one that serves.
+    rt.block_on(handle.restart(1)).unwrap();
+    serve();
+}
+
 /// Property: `NOTICE` and `CLOSED` carry the chosen text; a closed subscription gets no live event; a filter
 /// field replay does not serve, or a message it does not read, is refused, never answered broader. Source of
 /// truth: the texts and the messages sent here.
@@ -1761,14 +1820,6 @@ fn spawn_on_every_listener() {
             free_on_localhost(addr.port())
         })
     };
-    // A port freed by `kill` or `cut_all` can be taken by another test before the rebind: the same chance case.
-    let rebound = |bound: std::io::Result<()>| match bound {
-        Ok(()) => true,
-        Err(e) => {
-            assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse);
-            false
-        }
-    };
     on_free_ports(|| {
         let mut cfg = config(corpus.clone(), 2, Rate::off());
         cfg.hostile = vec![Hostile::TwoPorts(Pair::Same)];
@@ -1781,15 +1832,14 @@ fn spawn_on_every_listener() {
         }
         let before = handle.addr(1);
         rt.block_on(handle.kill(1));
-        if !rebound(rt.block_on(handle.restart(1))) {
-            return false;
-        }
+        rt.block_on(handle.restart(1)).unwrap();
         assert_eq!(handle.addr(1), before);
         if !check(&handle) {
             return false;
         }
         rt.block_on(handle.cut_all());
-        rebound(rt.block_on(handle.restore_all())) && check(&handle)
+        rt.block_on(handle.restore_all()).unwrap();
+        check(&handle)
     });
 }
 

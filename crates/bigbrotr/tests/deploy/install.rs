@@ -1,7 +1,7 @@
 //! deploy/staging/install and a run on the staging stack (docs/EXIT.md, "Runs": the run's build replaces the soak
 //! for the time of the run). Each test runs the real script on a staging folder of its own under CARGO_TARGET_TMPDIR,
-//! with the run folder of tests/acceptance/v0.1-collect.sh in it; the switch test starts a real Compose project of
-//! its own, never bigbrotr-staging.
+//! with the run folders of the 65-minute runs in it; the switch test starts a real Compose project of its own, never
+//! bigbrotr-staging.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -88,34 +88,61 @@ fn install_refuses_during_a_run() {
         ("1797252117008x".to_owned(), "not a Unix time"),
         ("9".repeat(30), "not a Unix time"),
     ];
-    for (value, want) in young {
-        let (dir, _) = staging("refuse");
-        let run = dir.join("run65m");
-        std::fs::create_dir_all(run.join("oracle")).unwrap();
-        std::fs::write(run.join("RUN_START"), &value).unwrap();
-        let out = install(&dir);
-        assert_eq!(
-            out.status.code(),
-            Some(1),
-            "RUN_START {value:?}: {}",
-            stderr(&out)
-        );
-        let err = stderr(&out);
-        assert!(
-            err.contains(want) && err.contains("RUN_START") && err.lines().count() == 1,
-            "RUN_START {value:?}: {err}"
-        );
-        assert_eq!(
-            names(&dir),
-            [".install.lock", "run65m"],
-            "RUN_START {value:?}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(run.join("RUN_START")).unwrap(),
-            value
-        );
-        assert_eq!(names(&run), ["RUN_START", "oracle"]);
+    // The run folders of v0.1-collect.sh and v0.2-run.sh: a run of either holds the stack.
+    for folder in ["run65m", "run-v0.2"] {
+        for (value, want) in &young {
+            let (dir, _) = staging("refuse");
+            let run = dir.join(folder);
+            std::fs::create_dir_all(run.join("oracle")).unwrap();
+            std::fs::write(run.join("RUN_START"), value).unwrap();
+            let out = install(&dir);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{folder} RUN_START {value:?}: {}",
+                stderr(&out)
+            );
+            let err = stderr(&out);
+            assert!(
+                err.contains(want)
+                    && err.contains(&format!("{folder}/RUN_START"))
+                    && err.lines().count() == 1,
+                "{folder} RUN_START {value:?}: {err}"
+            );
+            assert_eq!(
+                names(&dir),
+                [".install.lock", folder],
+                "{folder} RUN_START {value:?}"
+            );
+            assert_eq!(
+                &std::fs::read_to_string(run.join("RUN_START")).unwrap(),
+                value
+            );
+            assert_eq!(names(&run), ["RUN_START", "oracle"]);
+        }
     }
+}
+
+// Property: a v0.2 run that started while an earlier v0.1 run is over still holds the stack: install reads every run
+// folder, not only the first, so a stale RUN_START of 4,000 s beside a young one refuses, names the young one and
+// touches neither. Source of truth: docs/EXIT.md "Runs" (the run's build holds the stack for the time of the run).
+#[test]
+fn install_refuses_while_a_second_run_holds() {
+    let (dir, _) = staging("second");
+    let now = now_ms();
+    for (folder, start) in [("run65m", now - 4_000_000), ("run-v0.2", now - 60_000)] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        std::fs::write(dir.join(folder).join("RUN_START"), start.to_string()).unwrap();
+    }
+    let out = install(&dir);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("run-v0.2/RUN_START"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(names(&dir), [".install.lock", "run-v0.2", "run65m"]);
+    assert_eq!(names(&dir.join("run65m")), ["RUN_START"]);
 }
 
 // Property: a second install while one holds $STAGING/.install.lock exits 1 with one line and touches nothing.
@@ -151,9 +178,9 @@ fn build(dir: &Path, project: &str, services: &str) {
 
 // Property: with no run (no run folder; a run folder with no RUN_START, as the start mode leaves it before its first
 // write) or with a run that is over (RUN_START 4,000 s old), install switches the build: exit 0, `current` names the
-// new build, the folder of the old build is gone, and the old RUN_START is removed, so the check of that run fails
-// and cannot count the rows of two builds; the oracle folder stays. Source of truth: docs/EXIT.md "Runs" (a run counts
-// the rows of one build since RUN_START) and docs/spec/deploy.md#staging (a new build replaces the old one).
+// new build, the folder of the old build is gone, and every old RUN_START (v0.1 and v0.2) is removed, so the check of
+// a run fails and cannot count the rows of two builds; the oracle folder stays. Source of truth: docs/EXIT.md "Runs"
+// (a run counts the rows of one build since RUN_START) and docs/spec/deploy.md#staging (a new build replaces the old one).
 #[test]
 fn install_switch_ends_the_run() {
     let (dir, project) = staging("switch");
@@ -162,7 +189,7 @@ fn install_switch_ends_the_run() {
     let service =
         "{probe: {image: 'postgres:18', entrypoint: [sleep, infinity], stop_signal: SIGKILL}}";
     build(&dir.join(&sha), &project, service);
-    let run = dir.join("run65m");
+    let (run, run2) = (dir.join("run65m"), dir.join("run-v0.2"));
     let start = (now_ms() - 4_000_000).to_string();
     let cases: [(&str, Option<&str>); 3] = [
         ("no run folder", None),
@@ -174,8 +201,10 @@ fn install_switch_ends_the_run() {
         std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
         if let Some(v) = run_start {
             std::fs::create_dir_all(run.join("oracle")).unwrap();
+            std::fs::create_dir_all(&run2).unwrap();
             if !v.is_empty() {
                 std::fs::write(run.join("RUN_START"), v).unwrap();
+                std::fs::write(run2.join("RUN_START"), v).unwrap();
             }
         }
         let out = install(&dir);
@@ -187,6 +216,10 @@ fn install_switch_ends_the_run() {
         );
         assert!(!dir.join("old").exists(), "{case}: the old build folder");
         assert!(!run.join("RUN_START").exists(), "{case}: RUN_START");
+        assert!(
+            !run2.join("RUN_START").exists(),
+            "{case}: RUN_START of v0.2"
+        );
         if run_start.is_some() {
             assert_eq!(names(&run), ["oracle"], "{case}");
         }

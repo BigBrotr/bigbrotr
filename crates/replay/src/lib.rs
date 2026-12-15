@@ -321,11 +321,12 @@ impl Server {
         let mut shared_ports = Vec::with_capacity(ports.len());
         let mut port_listeners = Vec::with_capacity(ports.len());
         for paths in ports {
-            let listener = TcpListener::bind((ip, 0)).await?;
+            let listener = listen_on((ip, 0).into())?;
             shared_ports.push(PathPort {
                 addr: listener.local_addr()?,
                 paths: Arc::new(paths),
                 task: Mutex::new(None),
+                held: Mutex::new(None),
             });
             port_listeners.push(listener);
         }
@@ -342,16 +343,16 @@ impl Server {
                 Some((p, _)) => shared_ports[*p].addr,
                 None => {
                     let first = if mode == Some(Hostile::BrokenAaaa) {
-                        let (listener, closed) = bind_v4_beside_closed_v6().await?;
+                        let (listener, closed) = bind_v4_beside_closed_v6()?;
                         v6 = Some(closed);
                         listener
                     } else {
-                        TcpListener::bind((ip, 0)).await?
+                        listen_on((ip, 0).into())?
                     };
                     let addr = first.local_addr()?;
                     ports.push(first);
                     if let Some(Hostile::TwoPorts(_)) = mode {
-                        ports.push(TcpListener::bind((ip, 0)).await?);
+                        ports.push(listen_on((ip, 0).into())?);
                     }
                     addr
                 }
@@ -386,6 +387,7 @@ impl Server {
                 next_streamed: 0,
                 counters: Counters::default(),
                 tasks: Vec::new(),
+                held: Vec::new(),
             }));
             listeners.push(ports);
         }
@@ -497,14 +499,28 @@ impl Handle {
 
     /// Stops the relay: its listener and its connections close, and its live pushes stop. Returns when the
     /// listener is closed, so a dial after it fails. A relay on a shared listener stops with every relay of it.
+    /// The ports stay held (`hold`) until `restart`, so no other socket of the host takes them in between.
     pub async fn kill(&self, relay: usize) {
         let port = self.port_of(relay);
         let mut tasks = Vec::new();
         for r in self.group(relay) {
-            tasks.append(&mut lock(&self.shared.relays[r]).tasks);
+            let mut r = lock(&self.shared.relays[r]);
+            if !r.tasks.is_empty() && port.is_none() {
+                r.held = [Some(r.addr), r.second]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(hold)
+                    .collect();
+            }
+            tasks.append(&mut r.tasks);
         }
         if let Some(p) = port {
-            tasks.extend(lock(&self.shared.ports[p].task).take());
+            let shared = &self.shared.ports[p];
+            let task = lock(&shared.task).take();
+            if task.is_some() {
+                *lock(&shared.held) = hold(shared.addr);
+            }
+            tasks.extend(task);
         }
         for task in tasks {
             task.abort();
@@ -517,23 +533,29 @@ impl Handle {
     }
 
     /// Starts a killed relay again on the same addresses, with the same stored events. A relay on a shared listener
-    /// starts with every relay of it; when the listener serves already, nothing changes.
+    /// starts with every relay of it; when the listener serves already, nothing changes, and so for a relay that
+    /// serves on its own listener.
     pub async fn restart(&self, relay: usize) -> io::Result<()> {
         if let Some(p) = self.port_of(relay) {
             if lock(&self.shared.ports[p].task).is_some() {
                 return Ok(());
             }
-            let listener = TcpListener::bind(self.shared.ports[p].addr).await?;
+            let listener = listen_on(self.shared.ports[p].addr)?;
+            lock(&self.shared.ports[p].held).take();
             for r in self.group(relay) {
                 start(&self.shared, r, Vec::new());
             }
             start_port(&self.shared, p, listener);
             return Ok(());
         }
-        let mut ports = vec![TcpListener::bind(self.addr(relay)).await?];
-        if let Some(second) = self.second_addr(relay) {
-            ports.push(TcpListener::bind(second).await?);
+        if !lock(&self.shared.relays[relay]).tasks.is_empty() {
+            return Ok(());
         }
+        let mut ports = vec![listen_on(self.addr(relay))?];
+        if let Some(second) = self.second_addr(relay) {
+            ports.push(listen_on(second)?);
+        }
+        lock(&self.shared.relays[relay]).held.clear();
         start(&self.shared, relay, ports);
         Ok(())
     }
@@ -668,10 +690,10 @@ fn needs_own_listener(mode: &Hostile) -> Option<&'static str> {
 
 /// A listener on `127.0.0.1` and a socket bound, not listening, on the same port of `::1`: a connection to it is
 /// refused. Another process may hold that IPv6 port, so a few ports are tried.
-async fn bind_v4_beside_closed_v6() -> io::Result<(TcpListener, (SocketAddr, TcpSocket))> {
+fn bind_v4_beside_closed_v6() -> io::Result<(TcpListener, (SocketAddr, TcpSocket))> {
     let mut last = io::Error::from(io::ErrorKind::AddrInUse);
     for _ in 0..16 {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let listener = listen_on((Ipv4Addr::LOCALHOST, 0).into())?;
         let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, listener.local_addr()?.port()));
         let socket = TcpSocket::new_v6()?;
         match socket.bind(v6) {
@@ -680,6 +702,33 @@ async fn bind_v4_beside_closed_v6() -> io::Result<(TcpListener, (SocketAddr, Tcp
         }
     }
     Err(last)
+}
+
+/// A socket bound to `addr` with `SO_REUSEADDR` and `SO_REUSEPORT`. Each listener is one, so `kill` can bind a second
+/// one beside it (`hold`) before the listener closes, and `restart` can listen again beside that one.
+fn bound(addr: SocketAddr) -> io::Result<TcpSocket> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.set_reuseport(true)?;
+    socket.bind(addr)?;
+    Ok(socket)
+}
+
+/// A listener on `addr`; port 0 takes a free port. The backlog of `TcpListener::bind`.
+fn listen_on(addr: SocketAddr) -> io::Result<TcpListener> {
+    bound(addr)?.listen(1024)
+}
+
+/// A socket bound to the port of a killed listener, not listening: a dial is refused, and while it lives no other
+/// socket of the host takes the port. Without it the listener of another test, bound to port 0, or the local end of
+/// a connect can take the freed port, and `restart` fails with `AddrInUse` (#1386). `None` when the bind fails:
+/// `restart` then binds as without it.
+fn hold(addr: SocketAddr) -> Option<TcpSocket> {
+    bound(addr).ok()
 }
 
 impl Drop for Handle {
@@ -713,6 +762,8 @@ struct PathPort {
     paths: Arc<Paths>,
     /// The accept loop, which owns the connection tasks; `None` after `Handle::kill`.
     task: Mutex<Option<JoinHandle<()>>>,
+    /// The port while killed (`hold`).
+    held: Mutex<Option<TcpSocket>>,
 }
 
 struct Relay {
@@ -752,6 +803,8 @@ struct Relay {
     counters: Counters,
     /// The accept loop, which owns the connection tasks, and the live pusher.
     tasks: Vec<JoinHandle<()>>,
+    /// The ports of the own listeners while killed (`hold`).
+    held: Vec<TcpSocket>,
 }
 
 struct Conn {

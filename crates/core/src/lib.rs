@@ -14,6 +14,9 @@ pub mod verify;
 
 pub use event::{Parsed, parse};
 pub use policy::KindPolicy;
+// The permit gauges of #1030 register in core's own metrics.rs (docs/spec/code.md#metrics); until they do, this keeps
+// the lint `unused_dependencies` of Cargo.toml quiet (#1283). The line goes when metrics.rs uses the crate.
+use prometheus_client as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -103,13 +106,16 @@ impl Window {
     }
 }
 
-/// One message as a relay sent it: the event object, its bytes untouched. The byte permit joins it at v0.2
-/// (docs/spec/flow.md#permits).
-#[derive(Clone, Debug)]
+/// One message as a relay sent it: the event object, its bytes untouched, and the permit taken for those bytes. The
+/// permit travels with the copy from the socket read to the acknowledged epoch (docs/spec/flow.md#permits): a live
+/// copy takes it from the live pool, a history copy splits it off its request reservation (`Permit::split`).
+/// Not `Clone`: two copies of one message would hold its bytes once.
+#[derive(Debug)]
 pub struct Received {
     pub relay: RelayId,
     pub session: SessionId,
     pub method: Method,
     pub raw: bytes::Bytes,
     pub recv_ms: i64,
+    pub permit: permit::Permit,
 }

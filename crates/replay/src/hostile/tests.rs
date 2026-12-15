@@ -8,6 +8,7 @@
 
 use std::net::TcpStream;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Reject, admit};
 use std::collections::BTreeSet;
 
@@ -125,12 +126,15 @@ fn verdict_up_to(
     known: &[(EventId, [u8; 8])],
     max_event_size: usize,
 ) -> Result<bigbrotr_core::verify::Admitted, Reject> {
+    let raw = raw.as_bytes().to_vec();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay: RelayId(0),
         session: SessionId(0),
         method: Method::Req,
-        raw: raw.as_bytes().to_vec().into(),
+        raw: raw.into(),
         recv_ms: 0,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let policy = KindPolicy::all(Level::Full);
     let max = u32::try_from(max_event_size).unwrap();
