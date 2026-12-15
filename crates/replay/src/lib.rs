@@ -22,7 +22,7 @@ use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::handshake::server::Request;
@@ -142,12 +142,84 @@ pub struct Counters {
     pub upgrades: Vec<Instant>,
     /// The time of each `REQ`, `COUNT` and `NEG-OPEN` that parsed, the refused ones too.
     pub requests: Vec<Instant>,
-    /// Live events a `Hostile::DropWhenUnread` relay did not send because the connection had its buffer full.
+    /// Live events the relay did not send: a `Hostile::DropWhenUnread` connection had its buffer full, or the
+    /// `LiveBudget` of `Handle::feed` had no room.
     pub skipped: u64,
     /// Frames that left but whose served-log lines failed to write: each one makes the log short.
     pub served_log_failures: u64,
     /// Every HTTP request, the upgrades too, with its path and headers, on every listener.
     pub http: Vec<HttpRequest>,
+}
+
+/// The bytes of live frames that relays hold unsent, over every connection that `Handle::feed` reaches with it: a
+/// copy that does not fit is skipped (`Counters::skipped`). The bytes are shared, so a connection of a busy relay
+/// holds as many as the others leave. A frame counts from the feed until its line is in the served log, or until
+/// its connection ends.
+#[derive(Clone, Debug)]
+pub struct LiveBudget(Arc<Unsent>);
+
+#[derive(Debug)]
+struct Unsent {
+    limit: usize,
+    bytes: AtomicUsize,
+    /// Woken each time `bytes` comes back to 0.
+    empty: Notify,
+}
+
+impl LiveBudget {
+    pub fn new(bytes: usize) -> LiveBudget {
+        LiveBudget(Arc::new(Unsent {
+            limit: bytes,
+            bytes: AtomicUsize::new(0),
+            empty: Notify::new(),
+        }))
+    }
+
+    /// The bytes held now. At 0, every copy fed so far was skipped, or has its line in the served log, or ended
+    /// with its connection.
+    pub fn unsent(&self) -> usize {
+        self.0.bytes.load(Ordering::SeqCst)
+    }
+
+    /// Returns when `unsent` is 0.
+    pub async fn drained(&self) {
+        loop {
+            let mut empty = std::pin::pin!(self.0.empty.notified());
+            // Waiting from here on: a frame that leaves after the read of `unsent` still wakes this.
+            empty.as_mut().enable();
+            if self.unsent() == 0 {
+                return;
+            }
+            empty.await;
+        }
+    }
+
+    /// Takes `bytes` of the budget; `None` when they do not fit.
+    fn reserve(&self, bytes: usize) -> Option<Reserved> {
+        let fits = |held: usize| held.checked_add(bytes).filter(|sum| *sum <= self.0.limit);
+        self.0
+            .bytes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, fits)
+            .ok()?;
+        Some(Reserved {
+            of: Arc::clone(&self.0),
+            bytes,
+        })
+    }
+}
+
+/// The bytes of one frame in a `LiveBudget`; dropping it gives them back.
+struct Reserved {
+    of: Arc<Unsent>,
+    bytes: usize,
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        if self.of.bytes.fetch_sub(self.bytes, Ordering::SeqCst) == self.bytes {
+            self.of.empty.notify_waiters();
+        }
+    }
 }
 
 pub struct Server;
@@ -380,7 +452,7 @@ impl Handle {
     pub fn publish(&self, relay: usize, event: Event) {
         let mut r = lock(&self.shared.relays[relay]);
         r.store(&event);
-        r.push_live(&event, true);
+        r.push_live(&event, true, None);
         lock(&self.shared.pushed).push(Pushed {
             relay,
             id: event.id,
@@ -390,24 +462,10 @@ impl Handle {
 
     /// Sends the event to every open subscription of the relay that matches, and keeps nothing: no stored copy and
     /// no line of `pushed`. The load test feeds millions of copies this way, so neither grows with the run; its
-    /// relays answer a `REQ` for the past with nothing (docs/spec/code.md#load-test).
-    pub fn feed(&self, relay: usize, event: &Event) {
-        lock(&self.shared.relays[relay]).push_live(event, true);
-    }
-
-    /// The live copies queued on every connection of every relay and not yet taken by their writers.
-    pub fn queued(&self) -> usize {
-        self.shared
-            .relays
-            .iter()
-            .map(|r| {
-                let r = lock(r);
-                r.conns
-                    .values()
-                    .map(|c| c.queued.load(Ordering::Relaxed))
-                    .sum::<usize>()
-            })
-            .sum()
+    /// relays answer a `REQ` for the past with nothing (docs/spec/code.md#load-test). The unsent frames count in
+    /// `budget`, and a copy that does not fit is skipped: the only bound of these copies, whatever the mode.
+    pub fn feed(&self, relay: usize, event: &Event, budget: &LiveBudget) {
+        lock(&self.shared.relays[relay]).push_live(event, true, Some(budget));
     }
 
     /// Every live push so far, in order.
@@ -718,6 +776,8 @@ enum Out {
     Copies(Vec<u8>, Method, Vec<EventId>),
     /// A live copy: counted in `Conn::queued` until the writer takes it.
     Live(Vec<u8>, EventId),
+    /// A live copy of `Handle::feed`: its bytes stay reserved until its served-log line is written.
+    Fed(Vec<u8>, EventId, Reserved),
     Close,
 }
 
@@ -769,8 +829,8 @@ impl Relay {
     }
 
     /// Sends the event to every subscription that matches; an invalid event is no copy, so it has no served-log
-    /// line.
-    fn push_live(&mut self, event: &Event, valid: bool) {
+    /// line. With `budget`, a copy is sent only while its frame fits in it.
+    fn push_live(&mut self, event: &Event, valid: bool, budget: Option<&LiveBudget>) {
         for conn in self.conns.values() {
             let buffer = match conn.mode {
                 Some(Hostile::DropWhenUnread { buffer }) => buffer,
@@ -786,7 +846,14 @@ impl Relay {
                 if !filters.iter().any(|f| view.shows(f, event, Access::Req)) {
                     continue;
                 }
-                if conn.queued.load(Ordering::Relaxed) >= buffer {
+                if let Some(budget) = budget {
+                    let frame = wire::text_frame(&wire::event_msg(sub, event));
+                    match budget.reserve(frame.len()) {
+                        // An error means the connection is ending: the frame is dropped, and its bytes come back.
+                        Some(reserved) => drop(conn.tx.send(Out::Fed(frame, event.id, reserved))),
+                        None => self.counters.skipped += 1,
+                    }
+                } else if conn.queued.load(Ordering::Relaxed) >= buffer {
                     self.counters.skipped += 1;
                 } else if valid {
                     conn.queued.fetch_add(1, Ordering::Relaxed);
@@ -870,7 +937,7 @@ impl Relay {
         };
         let _ = tx.send(Out::Frame(wire::text_frame(&ok)));
         if let Some(e) = fresh {
-            self.push_live(&e, true);
+            self.push_live(&e, true, None);
         }
     }
 
@@ -1149,7 +1216,7 @@ async fn live(shared: Arc<Shared>, relay: usize, period: Duration) {
         let mut r = lock(&shared.relays[relay]);
         let event = &shared.corpus[r.next_live % shared.corpus.len()];
         r.next_live = r.next_live.wrapping_add(1);
-        r.push_live(event, true);
+        r.push_live(event, true, None);
         lock(&shared.pushed).push(Pushed {
             relay,
             id: event.id,
@@ -1171,7 +1238,7 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32,
         };
         // Signed outside the lock: a Flood relay signs thousands of events a second.
         let event = hostile::streamed(&keys, n, per_s, valid);
-        lock(&shared.relays[relay]).push_live(&event, valid);
+        lock(&shared.relays[relay]).push_live(&event, valid, None);
         lock(&shared.pushed).push(Pushed {
             relay,
             id: event.id,
@@ -1356,16 +1423,20 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
         // When a `Slow` relay may write its next bytes.
         let mut next = Instant::now();
         while let Some(out) = rx.recv().await {
-            let (bytes, copies, last) = match out {
-                Out::Frame(bytes) => (bytes, None, false),
-                Out::Copies(bytes, method, ids) => (bytes, Some((method, ids)), false),
+            // `_reserved` lives to the end of this turn of the loop: past the write and the served-log line.
+            let (bytes, copies, last, _reserved) = match out {
+                Out::Frame(bytes) => (bytes, None, false, None),
+                Out::Copies(bytes, method, ids) => (bytes, Some((method, ids)), false, None),
                 Out::Live(bytes, id) => {
                     queued.fetch_sub(1, Ordering::Relaxed);
-                    (bytes, Some((Method::Live, vec![id])), false)
+                    (bytes, Some((Method::Live, vec![id])), false, None)
+                }
+                Out::Fed(bytes, id, reserved) => {
+                    (bytes, Some((Method::Live, vec![id])), false, Some(reserved))
                 }
                 Out::Close => {
                     drop(counted.take());
-                    (wire::close_frame(), None, true)
+                    (wire::close_frame(), None, true, None)
                 }
             };
             let written = match slow {
