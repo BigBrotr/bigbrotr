@@ -1,0 +1,1467 @@
+//! Load test L (docs/spec/flow.md#load-test, docs/spec/code.md#load-test): the Compose stack of tests/load with the
+//! test-dial build of collect, the replay server serving the test corpus (or generated events, `--quick`) as 2,000
+//! relays, steps of live load, and the report of rows 0 to 3, judged by the pass values of docs/EXIT.md#load-test.
+//!
+//! Rows 0, 1 and 2 run on the live path. Row 3 needs history in collect and replay relays that hold history; until
+//! both exist it prints `not run` with the mechanism, as do rows 4 and 5 (their own issue).
+
+pub mod ch;
+pub mod feed;
+pub mod pass;
+pub mod report;
+pub mod row0;
+mod sample;
+pub mod stack;
+
+use std::fmt::Write as _;
+use std::io::{self, Write as _};
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+use crate::{Config, Handle, LiveBudget, Rate, ServedLog, Server};
+use ch::Ch;
+use feed::Source;
+use pass::{ROWS, Verdict};
+use report::{Measure, thousands};
+use row0::{Completeness, LogCursor};
+use sample::Sampler;
+use stack::{Container, PG_FROM_CH, RELAYS_AT, Shape, Stack};
+
+/// 1 × live: 10 M events a day (docs/spec/flow.md#load-test).
+pub const LIVE_EVENTS_PER_S: f64 = 10_000_000.0 / 86_400.0;
+/// The database of the record in the stack, and the one of the harness tables.
+const RECORD: &str = "bigbrotr";
+const HARNESS: &str = "harness";
+/// After the feed of a step ends, collect has this long to acknowledge an epoch past the last copy.
+const QUIESCE_LIMIT: Duration = Duration::from_secs(300);
+/// The shortest epoch of the chain (`EPOCH_MIN` of the store, docs/spec/flow.md#epoch), in ms.
+const EPOCH_MS: u64 = 2000;
+/// The served log is loaded in pieces of this many bytes.
+const LOAD_PIECE: u64 = 64 << 20;
+/// The `--quick` profile: two steps of 4 minutes on generated events, about 10 minutes with the start.
+const QUICK_STEPS: [u32; 2] = [1, 10];
+const QUICK_MINUTES: u64 = 4;
+/// The memory of the DuckDB export; past it DuckDB spills to the run's folder. The scope of the `tools/longrun` job
+/// holds 8,000,000 KiB for every process of the job: this limit leaves about half of it to cargo, the harness (its
+/// 2,000 listeners are up before the export), the allocations of DuckDB outside its buffer manager and the dirty
+/// pages of the file it writes.
+const EXPORT_MEMORY: &str = "4GB";
+/// Events of the test corpus in one Parquet file of `events/` (about 2.6 M, measured): the export reads enough files.
+const EVENTS_PER_FILE: u64 = 2_500_000;
+/// The replay relays that serve the corpus (docs/spec/flow.md#load-test).
+const RELAYS: usize = 2000;
+/// Mean sightings per event of the test corpus with aliases merged (docs/spec/code.md#load-test).
+const CORPUS_R: f64 = 9.69;
+
+/// `bigbrotr-replay`: the replay server's tools.
+#[derive(clap::Parser, Debug)]
+#[command(name = "bigbrotr-replay", version)]
+pub enum Cli {
+    /// Load test L against a Compose stack (docs/spec/code.md#load-test); prints `rows_passed <n>` last.
+    Loadtest(Args),
+}
+
+#[derive(clap::Args, Clone, Debug)]
+pub struct Args {
+    /// The Compose file of the stack.
+    #[arg(long, default_value = "tests/load/compose.yaml")]
+    pub compose: PathBuf,
+    /// The test corpus: a folder with `events/*.parquet`, read only.
+    #[arg(long, required_unless_present = "quick")]
+    pub corpus: Option<PathBuf>,
+    /// The steps, in × live.
+    #[arg(long, value_delimiter = ',', default_value = "1,10,50,100")]
+    pub steps: Vec<u32>,
+    /// Load test rows to judge: `0-5`, `0,1,3`. Row 0 runs after every step whatever the list.
+    #[arg(long, default_value = "0-5")]
+    pub rows: String,
+    /// `memory` of the bigbrotr.toml of the stack.
+    #[arg(long, default_value = "24GB")]
+    pub memory: String,
+    /// Minutes of each step.
+    #[arg(long, default_value_t = 20)]
+    pub minutes: u64,
+    /// 10 minutes on generated events: steps 1 and 10 of 4 minutes.
+    #[arg(long)]
+    pub quick: bool,
+}
+
+/// The rows of `--rows`: a list of numbers and ranges.
+pub fn rows_of(text: &str) -> io::Result<Vec<u8>> {
+    let mut rows = Vec::new();
+    for part in text.split(',').map(str::trim) {
+        let bad = || io::Error::new(io::ErrorKind::InvalidInput, format!("--rows: {part}"));
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b): (u8, u8) = (a.parse().map_err(|_| bad())?, b.parse().map_err(|_| bad())?);
+        if a > b || b > 7 {
+            return Err(bad());
+        }
+        rows.extend(a..=b);
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    Ok(rows)
+}
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// `v` as a float, exact up to 2^53.
+pub(crate) fn float(v: u64) -> f64 {
+    let hi = u32::try_from(v >> 32).unwrap_or(u32::MAX);
+    let lo = u32::try_from(v & 0xffff_ffff).unwrap_or(0);
+    f64::from(hi) * 4_294_967_296.0 + f64::from(lo)
+}
+
+/// `2026-12-09T1042Z` for a time in ms.
+pub fn utc_name(ms: u64) -> String {
+    let s = ms / 1000;
+    let (days, rest) = (s / 86_400, s % 86_400);
+    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+    let z = i64::try_from(days).unwrap_or(0) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60
+    )
+}
+
+fn git(args: &[&str]) -> io::Result<String> {
+    let out = Command::new("git")
+        .args(args)
+        .stderr(Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!("git {}", args.join(" "))));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// The flags of the run as the report keeps them, so a held-out script finds the report of its test
+/// (tests/acceptance/lib.sh, `report`): `--rows` with its value, given or not, then every other argument after
+/// `loadtest` but the stack and the corpus, which name places, not the test.
+fn flags(rows: &str) -> String {
+    let args: Vec<String> = std::env::args()
+        .skip_while(|a| a != "loadtest")
+        .skip(1)
+        .collect();
+    let mut kept = vec!["--rows".to_owned(), rows.to_owned()];
+    let mut skip_value = false;
+    for a in args {
+        let named = |flag: &str| a == flag || a.starts_with(&format!("{flag}="));
+        if skip_value {
+            skip_value = false;
+        } else if named("--compose") || named("--corpus") || named("--rows") {
+            skip_value = !a.contains('=');
+        } else {
+            kept.push(a);
+        }
+    }
+    kept.join(" ")
+}
+
+/// The bytes of live frames that the replay relays hold unsent, over all their connections (`LiveBudget`). With no
+/// room left a relay skips copies and counts them, as nostr-rs-relay does past 16,384 events of one subscriber
+/// (docs/spec/flow.md, "Stopping is safe"). It bounds the memory of the harness when collect reads less than a step
+/// feeds: the frames, and about a tenth more for the queue around each. The bytes are shared, not split by connection, because the relays of the corpus are far from equal: an
+/// equal part is 1.3 MB, which the first relay of the export sends in 0.7 s at 100 × live.
+///
+/// Measured on the export of a full run (`tests::EXPORT_COPIES_PER_EVENT`): 16.73 copies an event, a frame of
+/// 1,000 B on average by copy, the first relay on 16.3 % of the events. So at 100 × live the relays send 194 MB/s
+/// together. The budget holds 13.4 s of all of them, and more than 20 minutes of the first one alone: more than the
+/// 10 s without a read after which collect ends a live session (docs/spec/collect.md#live). A relay skips only when
+/// collect is further behind than the budget over all its sockets; then every relay skips.
+const LIVE_BUDGET: usize = 2_600_000_000;
+
+/// Live sockets of collect per address (docs/spec/collect.md#limits): the relays of one loopback address.
+const RELAYS_PER_ADDRESS: usize = 32;
+
+/// The replay relays of a run: `RELAYS_PER_ADDRESS` on each loopback address from `RELAYS_AT` on, one server each,
+/// all logging to one served log. Their unsent copies share `budget`; a skipped copy has no line in the served log,
+/// so row 0 does not wait for it, and `skipped` counts it.
+pub struct Relays {
+    servers: Vec<Handle>,
+    budget: LiveBudget,
+}
+
+impl Relays {
+    async fn spawn(relays: usize, served_log: &Path, budget: usize) -> io::Result<Relays> {
+        let mut servers = Vec::new();
+        let [a, b, c, d] = RELAYS_AT.octets();
+        for (k, first) in (0..relays).step_by(RELAYS_PER_ADDRESS).enumerate() {
+            let ip = Ipv4Addr::new(
+                a,
+                b,
+                c,
+                d.saturating_add(u8::try_from(k).unwrap_or(u8::MAX)),
+            );
+            let config = Config {
+                corpus: Vec::new(),
+                relays: RELAYS_PER_ADDRESS.min(relays - first),
+                rate: Rate::off(),
+                hostile: Vec::new(),
+                classes: Vec::new(),
+                served_log: Some(ServedLog::append_to(served_log)?),
+            };
+            servers.push(Server::spawn_on(ip, config).await?);
+        }
+        Ok(Relays {
+            servers,
+            budget: LiveBudget::new(budget),
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.servers.iter().map(|s| s.urls().len()).sum()
+    }
+
+    /// The copies skipped so far because the budget had no room.
+    fn skipped(&self) -> u64 {
+        self.servers
+            .iter()
+            .flat_map(|s| (0..s.urls().len()).map(|r| s.counters(r).skipped))
+            .sum()
+    }
+
+    fn at(&self, relay: usize) -> (&Handle, usize) {
+        (
+            &self.servers[relay / RELAYS_PER_ADDRESS],
+            relay % RELAYS_PER_ADDRESS,
+        )
+    }
+
+    fn feed(&self, relay: usize, event: &bigbrotr_core::Event) {
+        let (server, r) = self.at(relay);
+        server.feed(r, event, &self.budget);
+    }
+
+    /// The URL of the served log of relay `relay`.
+    fn served_url(&self, relay: usize) -> String {
+        let (server, r) = self.at(relay);
+        server.url(r)
+    }
+
+    /// The URL of relay `relay` in the registry of collect: a name of `BB_TEST_HOSTS` on the port of the relay.
+    fn registry_url(&self, relay: usize) -> String {
+        let (server, r) = self.at(relay);
+        stack::relay_url(relay, server.addr(r).port())
+    }
+
+    /// The address of relay `relay`, for `BB_TEST_HOSTS`.
+    fn ip(&self, relay: usize) -> std::net::IpAddr {
+        let (server, r) = self.at(relay);
+        server.addr(r).ip()
+    }
+}
+
+/// The measures of one step, beside its row 0 result.
+#[derive(Clone, Debug, Default)]
+struct Step {
+    x: u32,
+    target_events_per_s: f64,
+    fed: feed::Fed,
+    /// Copies that the replay relays skipped because collect did not read them (`LIVE_BUDGET`): no served-log
+    /// line, so row 0 does not cover them.
+    skipped: u64,
+    seconds: f64,
+    served_per_s: f64,
+    events_per_s: f64,
+    sightings_per_s: f64,
+    live_p95_s: Option<f64>,
+    chain_epoch_max: Option<f64>,
+    parts_max: Option<f64>,
+    read_pauses: Option<f64>,
+    collector_cores: Option<f64>,
+    clickhouse_cores: Option<f64>,
+    collector_memory: f64,
+    clickhouse_memory: f64,
+    completeness: Completeness,
+    quiesced: bool,
+}
+
+/// Runs the test and prints the report; returns the rows that passed.
+pub async fn run(args: Args) -> io::Result<u32> {
+    let started_ms = now_ms();
+    let common = PathBuf::from(git(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+    ])?);
+    let folder = common.join("loadtest").join(utc_name(started_ms));
+    let work = folder.join("work");
+    std::fs::create_dir_all(&work)?;
+    let result = run_in(&args, started_ms, &folder, &work).await;
+    // The served log and the corpus export are large and rebuilt by each run, a failed one too.
+    let removed = std::fs::remove_dir_all(&work);
+    let passed = result?;
+    removed?;
+    Ok(passed)
+}
+
+async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io::Result<u32> {
+    let wanted = rows_of(&args.rows)?;
+    let (steps, minutes) = if args.quick {
+        (QUICK_STEPS.to_vec(), QUICK_MINUTES)
+    } else {
+        (args.steps.clone(), args.minutes)
+    };
+    let compose = std::fs::canonicalize(&args.compose)?;
+    let step_s = minutes * 60;
+    let needed = steps
+        .iter()
+        .map(|x| f64::from(*x) * LIVE_EVENTS_PER_S * float(step_s))
+        .sum::<f64>()
+        * 1.05;
+    let needed_events = format!("{needed:.0}").parse::<u64>().unwrap_or(0);
+
+    let net = Relays::spawn(RELAYS, &work.join("served.log"), LIVE_BUDGET).await?;
+    let urls: Vec<String> = (0..RELAYS).map(|i| net.registry_url(i)).collect();
+    let ips: Vec<_> = (0..RELAYS).map(|i| net.ip(i)).collect();
+    let share = CORPUS_R / float(u64::try_from(RELAYS.max(1)).unwrap_or(1));
+    let mut stack = Stack::prepare(&compose, work, &urls, &ips, &args.memory, share)?;
+    let shape = stack.shape()?;
+    let max_event_size = usize::try_from(shape.max_event_size).unwrap_or(usize::MAX);
+
+    let (mut source, corpus_line) = match &args.corpus {
+        Some(dir) if !args.quick => {
+            let (file, line) = export(dir, work, needed_events, RELAYS)?;
+            (Source::file(&file, RELAYS, max_event_size, 6)?, line)
+        }
+        _ => {
+            let n = usize::try_from(needed_events).unwrap_or(usize::MAX);
+            let line = format!("synthetic ({} generated events)", thousands(needed_events));
+            (Source::synthetic(n, started_ms / 1000, RELAYS), line)
+        }
+    };
+
+    if let Err(e) = stack.up(&shape) {
+        let _ = stack.down();
+        return Err(e);
+    }
+    let first = stack.containers();
+    let result = measure(&stack, &net, &mut source, &steps, step_s).await;
+    let ended_ms = now_ms();
+    let last = stack.containers();
+    let down = stack.down();
+    let (steps_done, samples_parquet, row3_missing, oom) = result?;
+    let (first, last) = (first?, last?);
+    down?;
+    std::fs::write(folder.join("metrics.parquet"), samples_parquet)?;
+    let report = Report {
+        args,
+        minutes,
+        started_ms,
+        ended_ms,
+        corpus_line: &corpus_line,
+        shape: &shape,
+        steps: &steps_done,
+        row3_missing: &row3_missing,
+        oom,
+        first: &first,
+        last: &last,
+        corpus_skipped: source.skipped.counts(),
+        folder,
+    };
+    let (doc, md, passed) = render(&report, &wanted);
+    let text = serde_json::to_string_pretty(&doc).map_err(io::Error::other)?;
+    std::fs::write(folder.join("report.json"), text)?;
+    std::fs::write(folder.join("report.md"), &md)?;
+    let mut out = io::stdout().lock();
+    out.write_all(md.as_bytes())?;
+    writeln!(out, "rows_passed {passed}")?;
+    Ok(passed)
+}
+
+/// What a run measured, as its report takes it.
+struct Report<'a> {
+    args: &'a Args,
+    minutes: u64,
+    started_ms: u64,
+    ended_ms: u64,
+    corpus_line: &'a str,
+    shape: &'a Shape,
+    steps: &'a [Step],
+    row3_missing: &'a str,
+    /// `oom_kill` of the cgroups of collect and ClickHouse.
+    oom: (f64, f64),
+    /// The containers at the start and at the end of the run.
+    first: &'a [Container],
+    last: &'a [Container],
+    corpus_skipped: Vec<(&'static str, u64)>,
+    folder: &'a Path,
+}
+
+/// `report.json`, `report.md` with the verdict of each row of `wanted`, and the rows that passed.
+fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
+    let Report {
+        args,
+        minutes,
+        started_ms,
+        ended_ms,
+        corpus_line,
+        shape,
+        steps: steps_done,
+        row3_missing,
+        oom,
+        first,
+        last,
+        corpus_skipped,
+        folder,
+    } = run;
+    let errors = stack::memory_errors(first, last);
+    let stopped = f64::from(u32::try_from(errors.len()).unwrap_or(u32::MAX));
+
+    let mut measures = Vec::new();
+    for s in *steps_done {
+        let step = Some(s.x);
+        measures.push(Measure::new(
+            0,
+            step,
+            "missing",
+            json!(s.completeness.missing),
+        ));
+        measures.push(Measure::new(0, step, "extra", json!(s.completeness.extra)));
+        measures.push(Measure::new(0, step, "skipped", json!(s.skipped)));
+        if s.x == 1 {
+            for (name, v) in [
+                ("collector_cores", s.collector_cores),
+                ("clickhouse_cores", s.clickhouse_cores),
+            ] {
+                if let Some(v) = v {
+                    measures.push(Measure::new(1, step, name, json!(round(v, 3))));
+                }
+            }
+        }
+        if s.x == 10 {
+            for (name, v) in [
+                ("live_p95_s", s.live_p95_s),
+                ("chain_epoch_max", s.chain_epoch_max),
+                ("parts_max", s.parts_max),
+                ("read_pauses", s.read_pauses),
+            ] {
+                if let Some(v) = v {
+                    measures.push(Measure::new(1, step, name, json!(round(v, 3))));
+                }
+            }
+        }
+    }
+    let gives_way = gives_way(steps_done);
+    if !steps_done.is_empty() {
+        let max = |f: fn(&Step) -> f64| steps_done.iter().map(f).fold(0.0, f64::max);
+        measures.push(Measure::new(
+            2,
+            None,
+            "events_per_s",
+            json!(round(max(|s| s.events_per_s), 1)),
+        ));
+        measures.push(Measure::new(
+            2,
+            None,
+            "sightings_per_s",
+            json!(round(max(|s| s.sightings_per_s), 1)),
+        ));
+        measures.push(Measure::new(
+            2,
+            None,
+            "memory_errors",
+            json!(oom.0 + oom.1 + stopped),
+        ));
+        measures.push(Measure::new(2, None, "gives_way", json!(gives_way.clone())));
+    }
+
+    let mut md = String::new();
+    let _ = writeln!(
+        md,
+        "replay {} · corpus {corpus_line}",
+        env!("CARGO_PKG_VERSION")
+    );
+    let _ = writeln!(
+        md,
+        "stack  {} · memory = \"{}\" · {} relays · sockets {} live + {} history · clickhouse 26.8 · postgres 18",
+        args.compose.display(),
+        args.memory,
+        thousands(u64::try_from(RELAYS).unwrap_or(0)),
+        thousands(shape.live),
+        thousands(shape.sockets.saturating_sub(shape.live)),
+    );
+    let _ = writeln!(
+        md,
+        "units  1 x live = {LIVE_EVENTS_PER_S:.1} events/s · {minutes} min per step · live only (no history in this run)"
+    );
+    let _ = writeln!(
+        md,
+        "step   events/s  copies/s  live p95  chain  parts  pauses  missing     skipped  collector  clickhouse"
+    );
+    for s in *steps_done {
+        let opt = |v: Option<f64>, f: &dyn Fn(f64) -> String| v.map_or("—".to_owned(), f);
+        let _ = writeln!(
+            md,
+            "{:<6} {:>8}  {:>8}  {:>8}  {:>5}  {:>5}  {:>6}  {:>7}  {:>10}  {:>9}  {:>10}",
+            format!("{} x", s.x),
+            thousands(whole(s.events_per_s)),
+            thousands(whole(s.served_per_s)),
+            opt(s.live_p95_s, &|v| format!("{v:.1} s")),
+            opt(s.chain_epoch_max, &|v| format!("{:.0}%", v * 100.0)),
+            opt(s.parts_max, &|v| format!("{v:.0}")),
+            opt(s.read_pauses, &|v| format!("{v:.0}")),
+            thousands(s.completeness.missing),
+            thousands(s.skipped),
+            gb(s.collector_memory),
+            gb(s.clickhouse_memory),
+        );
+    }
+    let _ = writeln!(md, "first stage to saturate: {gives_way}");
+    let _ = writeln!(md, "row  test                               result");
+    let mut passed = 0;
+    for &row in wanted {
+        let (test, verdict) = match ROWS.iter().find(|r| r.row == row) {
+            Some(r) => {
+                let missing = match row {
+                    1 if !steps_done.iter().any(|s| s.x == 1) || !steps_done.iter().any(|s| s.x == 10) => {
+                        Some("steps 1 and 10 not in --steps".to_owned())
+                    }
+                    1 if steps_done.iter().any(|s| s.x == 10 && s.read_pauses.is_none()) => {
+                        Some("read pauses: this build of collect has no bb_net_read_pause_seconds_total".to_owned())
+                    }
+                    3 => Some((*row3_missing).to_owned()),
+                    _ => None,
+                };
+                (r.test, pass::judge(r, &measures, missing.as_deref()))
+            }
+            None => (
+                match row {
+                    4 => "clickhouse stopped 60 s",
+                    5 => "hostile relays",
+                    _ => "v0.3 row",
+                },
+                Verdict::NotRun(
+                    "its harness is the issue of the row (rows 4 and 5: #604; 6 and 7: #665)"
+                        .into(),
+                ),
+            ),
+        };
+        let text = match &verdict {
+            Verdict::Pass => {
+                passed += 1;
+                format!("PASS   {}", row_detail(row, steps_done, &measures))
+            }
+            // A failed load row names the stage that gave way first; a row 0 failure names its steps.
+            Verdict::Fail(why) if row == 0 => {
+                format!("FAIL   {} · {}", why.join(" · "), not_covered(steps_done))
+            }
+            Verdict::Fail(why) => format!("FAIL   {} · gives way: {gives_way}", why.join(" · ")),
+            Verdict::NotRun(why) => format!("not run: {why}"),
+        };
+        let _ = writeln!(md, "{row:<4} {test:<34} {text}");
+    }
+    let skipped: Vec<String> = corpus_skipped
+        .iter()
+        .map(|(r, n)| format!("{r} {}", thousands(*n)))
+        .collect();
+    if !skipped.is_empty() {
+        let _ = writeln!(md, "corpus lines not fed: {}", skipped.join(" · "));
+    }
+    let _ = writeln!(
+        md,
+        "oom_kill collect {} · clickhouse {} · stopped or restarted: {}",
+        oom.0,
+        oom.1,
+        if errors.is_empty() {
+            "none".to_owned()
+        } else {
+            errors.join(", ")
+        }
+    );
+    let _ = writeln!(
+        md,
+        "report {} · metrics.parquet",
+        folder.join("report.md").display()
+    );
+
+    let doc = json!({
+        "format": "loadtest/1",
+        "commit": git(&["rev-parse", "HEAD"]).unwrap_or_default(),
+        "build": format!("dev-{}", git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_default()),
+        "flags": flags(&args.rows),
+        "started_ms": started_ms,
+        "ended_ms": ended_ms,
+        "setup": {
+            "memory": args.memory,
+            "relays": RELAYS,
+            "live_sockets": shape.live,
+            "connections": shape.sockets,
+            "bandwidth_bytes_s": 20_000_000,
+        },
+        "measures": measures.iter().map(Measure::to_json).collect::<Vec<Value>>(),
+        "oom_kill": { "collect": oom.0, "clickhouse": oom.1 },
+        // memory_errors counts a service stopped or started again too: its cgroup's oom_kill can miss the kill.
+        "containers": first.iter().map(|a| {
+            let b = last.iter().find(|b| b.service == a.service);
+            (a.service.to_owned(), json!({
+                "start": { "id": a.id, "started_at": a.started_at },
+                "end": b.map(|b| json!({
+                    "id": b.id, "started_at": b.started_at, "status": b.status, "oom_killed": b.oom_killed,
+                })),
+            }))
+        }).collect::<serde_json::Map<String, Value>>(),
+        "corpus_skipped": corpus_skipped.iter().map(|(r, n)| ((*r).to_owned(), json!(n)))
+            .collect::<serde_json::Map<String, Value>>(),
+    });
+    (doc, md, passed)
+}
+
+fn round(v: f64, places: i32) -> f64 {
+    let f = 10f64.powi(places);
+    (v * f).round() / f
+}
+
+fn whole(v: f64) -> u64 {
+    format!("{:.0}", v.max(0.0)).parse().unwrap_or(0)
+}
+
+fn gb(bytes: f64) -> String {
+    format!("{:.2} GB", bytes / 1e9)
+}
+
+/// The detail of a passed row: what it measured.
+fn row_detail(row: u8, steps: &[Step], measures: &[Measure]) -> String {
+    let m = |name: &str, step: Option<u32>| {
+        measures
+            .iter()
+            .find(|m| {
+                m.row == row.to_string() && m.name == name && (step.is_none() || m.step == step)
+            })
+            .map_or("—".to_owned(), |m| {
+                m.value.to_string().trim_matches('"').to_owned()
+            })
+    };
+    match row {
+        0 => format!(
+            "{} · {}",
+            row0::summary(&steps.iter().map(|s| s.completeness).collect::<Vec<_>>()),
+            not_covered(steps)
+        ),
+        1 => format!(
+            "1 x: collector {} core, clickhouse {} · 10 x: p95 {} s, chain {}, parts {}, {} pauses",
+            m("collector_cores", Some(1)),
+            m("clickhouse_cores", Some(1)),
+            m("live_p95_s", Some(10)),
+            m("chain_epoch_max", Some(10)),
+            m("parts_max", Some(10)),
+            m("read_pauses", Some(10)),
+        ),
+        2 => format!(
+            "{} events/s · {} sightings/s · memory errors {}",
+            m("events_per_s", None),
+            m("sightings_per_s", None),
+            m("memory_errors", None)
+        ),
+        _ => String::new(),
+    }
+}
+
+/// What row 0 did not judge: a copy that a replay relay skipped has no served-log line, so it is neither missing nor
+/// recorded.
+fn not_covered(steps: &[Step]) -> String {
+    let n: u64 = steps.iter().map(|s| s.skipped).sum();
+    let copies = if n == 1 { "copy" } else { "copies" };
+    format!(
+        "{} {copies} skipped by the relays, not covered",
+        thousands(n)
+    )
+}
+
+/// The first stage that gives way, in the order of the steps: the replay side that could not feed the rate, the
+/// chain over its epoch, copies left unread or read pauses, live lag over 5 s, then copies served and not recorded.
+fn gives_way(steps: &[Step]) -> String {
+    for s in steps {
+        let at = |stage: &str, why: String| format!("{stage} at {} x live ({why})", s.x);
+        if s.fed.behind_max_s > 1.0 || s.fed.ran_out {
+            let why = format!(
+                "the harness fed {} of {} events/s",
+                whole(float(s.fed.events) / s.seconds),
+                whole(s.target_events_per_s)
+            );
+            return at("replay", why);
+        }
+        if s.chain_epoch_max.is_some_and(|c| c >= 1.0) {
+            return at(
+                "chain",
+                format!(
+                    "{:.0}% of the epoch",
+                    s.chain_epoch_max.unwrap_or(0.0) * 100.0
+                ),
+            );
+        }
+        if s.skipped > 0 {
+            let why = format!(
+                "the replay relays skipped {} copies that collect did not read",
+                thousands(s.skipped)
+            );
+            return at("sockets", why);
+        }
+        if s.read_pauses.is_some_and(|p| p > 0.0) {
+            return at(
+                "sockets",
+                format!("{:.0} s of read pauses", s.read_pauses.unwrap_or(0.0)),
+            );
+        }
+        if s.live_p95_s.is_some_and(|p| p > 5.0) {
+            return at(
+                "record",
+                format!("live p95 {:.1} s", s.live_p95_s.unwrap_or(0.0)),
+            );
+        }
+        if !s.quiesced || s.sightings_per_s < 0.95 * s.served_per_s {
+            let why = format!(
+                "{} of {} copies/s recorded",
+                whole(s.sightings_per_s),
+                whole(s.served_per_s)
+            );
+            return at("admission", why);
+        }
+    }
+    let top = steps.iter().map(|s| s.x).max().unwrap_or(0);
+    format!("none up to {top} x live")
+}
+
+/// Exports `needed` events of the Parquet files of `dir/events` with their relays among the `relays` relays with
+/// the most sightings in those files, as `relays TAB event JSON` lines, by DuckDB. Returns the file and the corpus
+/// line of the report. The events are the newest of those files: a live copy carries a recent `created_at`, so an
+/// epoch of live rows touches the newest partitions, as on the network; events drawn from every year would make each
+/// epoch write to dozens of old partitions, a load of history, not of live. The relays are ranked on those events.
+/// The rows stream from the files to the output: the newest `needed` events are those at or after one `created_at`
+/// (a tie at it adds a few), and the relays of each row are looked up in a map of the `relays` relays, so no step holds
+/// a table per event. One query over the whole rows took 58 GB, and one with a table of the ids and a relay list per
+/// id ran out of a 4 GB limit (both measured); this one runs within `EXPORT_MEMORY`.
+fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(PathBuf, String)> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("events"))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "parquet"))
+        .collect();
+    files.sort();
+    let take = usize::try_from(needed.div_ceil(EVENTS_PER_FILE))
+        .unwrap_or(usize::MAX)
+        .clamp(1, files.len().max(1));
+    let all = files.len();
+    files.truncate(take);
+    let list: Vec<String> = files.iter().map(|p| format!("'{}'", p.display())).collect();
+    let out = work.join("corpus.tsv");
+    let sql = format!(
+        "SET memory_limit = '{EXPORT_MEMORY}'; SET threads = 8; SET preserve_insertion_order = false;
+SET temp_directory = '{spill}';
+SET VARIABLE cutoff = (SELECT min(created_at) FROM
+  (SELECT created_at FROM {files} ORDER BY created_at DESC LIMIT {needed}));
+SET VARIABLE top = (SELECT map(list(relay), list(r)) FROM
+  (SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1)::INTEGER AS r FROM
+    (SELECT s.relay AS relay, count(*) AS n FROM
+      (SELECT unnest(seen_on) AS s FROM {files} WHERE created_at >= getvariable('cutoff')) GROUP BY 1)
+    QUALIFY r < {relays}));
+COPY (SELECT concat(rs, chr(9), event) FROM (SELECT array_to_string(list_sort(list_filter(
+    list_transform(f.seen_on, lambda s: getvariable('top')[s.relay]), lambda r: r IS NOT NULL)), ',') AS rs,
+  to_json(struct_pack(id := lower(hex(f.id)), pubkey := lower(hex(f.pubkey)), created_at := f.created_at,
+    kind := f.kind, tags := json(f.tags), content := f.content, sig := lower(hex(f.sig)))) AS event
+  FROM {files} f WHERE f.created_at >= getvariable('cutoff')) WHERE rs <> ''
+) TO '{out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');",
+        files = format!("read_parquet([{}])", list.join(", ")),
+        out = out.display(),
+        spill = work.join("duckdb.tmp").display()
+    );
+    // The COPY writes the file; the progress lines of duckdb are no part of the report.
+    let status = Command::new("duckdb")
+        .arg("-c")
+        .arg(&sql)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "duckdb export of {} failed",
+            dir.display()
+        )));
+    }
+    let line = format!(
+        "{} (Parquet, {take} of {all} files, {} events asked)",
+        dir.display(),
+        thousands(needed)
+    );
+    Ok((out, line))
+}
+
+/// Waits until every copy that the replay relays did not skip is on its socket and in the served log, or ended with
+/// its connection; false at `deadline`.
+async fn drain(net: &Relays, deadline: tokio::time::Instant) -> bool {
+    tokio::time::timeout_at(deadline, net.budget.drained())
+        .await
+        .is_ok()
+}
+
+/// Waits until collect acknowledged an epoch whose W is past `ms`; false at `deadline`.
+async fn quiesce(ch: &Ch, ms: u64, deadline: tokio::time::Instant) -> bool {
+    while tokio::time::Instant::now() < deadline {
+        let w = ch
+            .number(&format!(
+                "SELECT max(toUnixTimestamp64Milli(toDateTime64(w, 3))) FROM {PG_FROM_CH} WHERE writer = 'collect'"
+            ))
+            .unwrap_or(0.0);
+        if w >= float(ms) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    false
+}
+
+/// The p95 of the CPU cores of a cgroup over 10 s windows, from the samples of its `usage_usec`.
+fn cores_p95(usec: &[(u64, f64)]) -> Option<f64> {
+    let mut cores: Vec<f64> = usec
+        .iter()
+        .zip(usec.iter().skip(10))
+        .map(|(a, b)| (b.1 - a.1) / 1e6 / (float(b.0 - a.0) / 1000.0))
+        .collect();
+    if cores.is_empty() {
+        return None;
+    }
+    cores.sort_by(f64::total_cmp);
+    let at = (cores.len() * 95).div_ceil(100).saturating_sub(1);
+    cores.get(at).copied()
+}
+
+/// The steps on the running stack; returns their measures, the samples as Parquet and the reason row 3 does not run.
+async fn measure(
+    stack: &Stack,
+    net: &Relays,
+    source: &mut Source,
+    steps: &[u32],
+    step_s: u64,
+) -> io::Result<(Vec<Step>, Vec<u8>, String, (f64, f64))> {
+    let ch = Ch::parse(&stack.ch_url())?;
+    ch.query(&format!("CREATE DATABASE IF NOT EXISTS {HARNESS}"))?;
+    row0::create(&ch, HARNESS)?;
+    ch.query(&format!(
+        "CREATE TABLE IF NOT EXISTS {HARNESS}.metrics (ms UInt64, series LowCardinality(String), value Float64) \
+         ENGINE = MergeTree ORDER BY (series, ms)"
+    ))?;
+    let names: Vec<(String, String)> = (0..RELAYS)
+        .map(|i| (net.served_url(i), net.registry_url(i)))
+        .collect();
+    row0::map_relays(&ch, stack::REGISTRY, HARNESS, &names)?;
+    let mapped = ch.number(&format!("SELECT count() FROM {HARNESS}.relay_map"))?;
+    if mapped < float(u64::try_from(RELAYS).unwrap_or(0)) {
+        return Err(io::Error::other(format!(
+            "the registry holds {mapped} of {} relays",
+            RELAYS
+        )));
+    }
+    let sampler = Sampler::start(
+        stack.cgroup("collect")?,
+        stack.cgroup("clickhouse")?,
+        ch.clone(),
+        RECORD.into(),
+        stack.metrics_addr(),
+    );
+    let mut cursor = LogCursor::new(&stack.dir().join("served.log"));
+    let mut done = Vec::new();
+    for &x in steps {
+        let target = f64::from(x) * LIVE_EVENTS_PER_S;
+        let t0 = now_ms();
+        let skipped_before = net.skipped();
+        let fed = feed::feed(net, source, target, Duration::from_secs(step_s)).await;
+        let t1 = now_ms();
+        // Row 0 waits for the copies served after the feed: the queues of the relays empty first, then an epoch
+        // whose W is past that instant is acknowledged. A copy that a paused socket of collect still holds in its
+        // kernel buffers is logged as served and read later, so a missing count over 0 is taken again after each
+        // newer epoch until it is 0 or the limit ends; a copy that never arrives stays missing.
+        let deadline = tokio::time::Instant::now() + QUIESCE_LIMIT;
+        let quiesced =
+            drain(net, deadline).await && quiesce(&ch, now_ms() + EPOCH_MS, deadline).await;
+        let (completeness, t2, quiesced) = row0::recount(
+            quiesced,
+            || {
+                loop {
+                    let piece = cursor.take(LOAD_PIECE)?;
+                    if piece.is_empty() {
+                        break;
+                    }
+                    row0::load(&ch, HARNESS, x, &piece)?;
+                }
+                let t2 = now_ms();
+                Ok((row0::check(&ch, RECORD, HARNESS, x, t0, t2)?, t2))
+            },
+            async || quiesce(&ch, now_ms() + EPOCH_MS, deadline).await,
+        )
+        .await?;
+        let seconds = float(t1 - t0) / 1000.0;
+        let window = format!(
+            "first_seen >= fromUnixTimestamp64Milli({t0}) AND first_seen < fromUnixTimestamp64Milli({t1})"
+        );
+        let served = ch.number(&format!(
+            "SELECT count() FROM {HARNESS}.served WHERE step = {x}"
+        ))?;
+        let counts = ch.query(&format!(
+            "SELECT count(), uniqExact(id) FROM {RECORD}.sightings FINAL WHERE src = 0 AND {window}"
+        ))?;
+        let mut counts = counts
+            .split_whitespace()
+            .map(|v| v.parse::<f64>().unwrap_or(0.0));
+        let (sightings, events) = (counts.next().unwrap_or(0.0), counts.next().unwrap_or(0.0));
+        // Live lag: from the arrival of a copy (`first_seen`) to the commit of the first epoch whose W covers it.
+        let live_p95 = ch.number(&format!(
+            "SELECT quantile(0.95)(b.ack - s.fs) / 1000 FROM \
+             (SELECT 1 AS k, toUnixTimestamp64Milli(first_seen) AS fs FROM {RECORD}.sightings \
+              WHERE src = 0 AND method = 'live' AND {window}) AS s \
+             ASOF JOIN (SELECT 1 AS k, toUnixTimestamp64Milli(toDateTime64(w, 3)) AS wms, \
+              toUnixTimestamp64Milli(toDateTime64(acked, 3)) AS ack \
+              FROM {PG_FROM_CH} WHERE writer = 'collect') AS b ON s.k = b.k AND s.fs <= b.wms"
+        ))?;
+        // The chain over its epoch: an epoch is sealed `chain_ms` before its commit, and lasts from the seal before
+        // it, at least EPOCH_MIN (2 s, docs/spec/flow.md#epoch). W is no seal time: it is the arrival watermark.
+        let chain = ch.number(&format!(
+            "SELECT max(chain_ms / greatest({EPOCH_MS}, seal - prev)) FROM (SELECT seal, chain_ms, ack, \
+             lagInFrame(seal, 1, 0) OVER (ORDER BY epoch ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) \
+             AS prev FROM (SELECT epoch, chain_ms, toUnixTimestamp64Milli(toDateTime64(acked, 3)) AS ack, \
+             ack - chain_ms AS seal FROM {PG_FROM_CH} WHERE writer = 'collect')) \
+             WHERE prev > 0 AND ack >= {t0} AND ack < {t2}"
+        ))?;
+        let peak = |series: &str| {
+            sampler
+                .series(series, t0, t2)
+                .iter()
+                .map(|s| s.1)
+                .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
+        };
+        let pauses = sampler.series(sample::METRICS[0], t0, t2);
+        let read_pauses = match (pauses.first(), pauses.last()) {
+            (Some(a), Some(b)) => Some(b.1 - a.1),
+            _ => None,
+        };
+        done.push(Step {
+            x,
+            target_events_per_s: target,
+            fed,
+            skipped: net.skipped() - skipped_before,
+            seconds,
+            served_per_s: served / seconds,
+            events_per_s: events / seconds,
+            sightings_per_s: sightings / seconds,
+            live_p95_s: (sightings > 0.0).then_some(live_p95),
+            chain_epoch_max: Some(chain),
+            parts_max: peak("parts_max"),
+            read_pauses,
+            collector_cores: cores_p95(&sampler.series("collect_cpu_usec", t0, t1)),
+            clickhouse_cores: cores_p95(&sampler.series("clickhouse_cpu_usec", t0, t1)),
+            collector_memory: peak("collect_memory").unwrap_or(0.0),
+            clickhouse_memory: peak("clickhouse_memory").unwrap_or(0.0),
+            completeness,
+            quiesced,
+        });
+    }
+    // Row 3 needs both: collect walks no history before its history issue (it asks only the gap of its live
+    // sessions), and the relays of this harness hold none (`Handle::feed` keeps no copy).
+    let row3 =
+        "history: collect of this build walks none, and the harness's relays hold none".to_owned();
+    let samples = sampler.finish();
+    // oom_kill counts since the container started: the largest sample is the count of the run.
+    let oom = |series: &str| {
+        samples
+            .iter()
+            .filter(|s| s.series == series)
+            .map(|s| s.value)
+            .fold(0.0, f64::max)
+    };
+    let oom = (oom("collect_oom_kill"), oom("clickhouse_oom_kill"));
+    let mut tsv = String::new();
+    for s in &samples {
+        let _ = writeln!(tsv, "{}\t{}\t{}", s.ms, s.series, s.value);
+    }
+    ch.insert(
+        &format!("INSERT INTO {HARNESS}.metrics FORMAT TSV"),
+        tsv.as_bytes(),
+    )?;
+    let parquet = ch.query_bytes(&format!(
+        "SELECT * FROM {HARNESS}.metrics ORDER BY series, ms FORMAT Parquet"
+    ))?;
+    Ok((done, parquet, row3, oom))
+}
+
+#[cfg(test)]
+mod tests {
+    // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::collections::BTreeSet;
+    use std::net::TcpStream;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use bigbrotr_core::{Event, Kind};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::{self, Message};
+
+    use super::*;
+
+    type Client = tungstenite::WebSocket<TcpStream>;
+
+    fn text(ws: &mut Client) -> Value {
+        loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    fn temp_log(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "loadtest-{name}-{}-{}.log",
+            std::process::id(),
+            now_ms()
+        ))
+    }
+
+    /// A client of relay `relay` with one live subscription, read up to its `EOSE`.
+    fn subscribed(net: &Relays, relay: usize) -> Client {
+        let (server, r) = net.at(relay);
+        let tcp = TcpStream::connect(server.addr(r)).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(120)))
+            .unwrap();
+        let (mut ws, _) = tungstenite::client::client(server.url(r), tcp).unwrap();
+        ws.send(Message::text(json!(["REQ", "l", {"limit": 0}]).to_string()))
+            .unwrap();
+        assert_eq!(text(&mut ws), json!(["EOSE", "l"]));
+        ws
+    }
+
+    /// Tells the clients of relay `relay` that the feed ended. The relay writes the notice after every copy it queued
+    /// before, and each of those has its served-log line by then.
+    fn end(net: &Relays, relay: usize) {
+        let (server, r) = net.at(relay);
+        server.notice(r, "end");
+    }
+
+    /// The ids of the copies the client gets up to the notice of `end`.
+    fn read_to_end(ws: &mut Client) -> Vec<String> {
+        let mut ids = Vec::new();
+        loop {
+            let msg = text(ws);
+            if msg == json!(["NOTICE", "end"]) {
+                return ids;
+            }
+            assert_eq!(msg[0], "EVENT");
+            ids.push(msg[2]["id"].as_str().unwrap().to_owned());
+        }
+    }
+
+    /// `base` under an id of its own for each `n`. The relay does not verify what it is fed.
+    fn copy(base: &Event, n: u64) -> Event {
+        let mut e = base.clone();
+        e.id.0[..8].copy_from_slice(&n.to_be_bytes());
+        e
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The `(url, id)` of each line of the served log.
+    fn served(log: &Path) -> Vec<(String, String)> {
+        let text = std::fs::read_to_string(log).unwrap();
+        std::fs::remove_file(log).unwrap();
+        text.lines()
+            .map(|l| {
+                let mut cells = l.split('\t');
+                (
+                    cells.next().unwrap().to_owned(),
+                    cells.next().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// The report of a run of `steps` on a stack made by hand, with the verdict of row 0.
+    fn rendered(steps: &[Step]) -> (Value, String, u32) {
+        let args = Args {
+            compose: "tests/load/compose.yaml".into(),
+            corpus: None,
+            steps: steps.iter().map(|s| s.x).collect(),
+            rows: "0".into(),
+            memory: "24GB".into(),
+            minutes: 20,
+            quick: true,
+        };
+        let shape = Shape {
+            clickhouse_bytes: 0,
+            collect_bytes: 0,
+            postgres_bytes: 0,
+            sockets: 3600,
+            live: 2000,
+            max_event_size: 524_288,
+        };
+        let report = Report {
+            args: &args,
+            minutes: 20,
+            started_ms: 0,
+            ended_ms: 0,
+            corpus_line: "synthetic",
+            shape: &shape,
+            steps,
+            row3_missing: "",
+            oom: (0.0, 0.0),
+            first: &[],
+            last: &[],
+            corpus_skipped: Vec::new(),
+            folder: Path::new("."),
+        };
+        render(&report, &[0])
+    }
+
+    // Property: a copy that a load test relay skips, because the unsent copies fill the budget, is counted, has no
+    // served-log line, and is in the report: a `skipped` measure of row 0 for its step in report.json, the `skipped`
+    // column of the step in report.md, and the line of row 0, passed or failed, says that it did not cover it. Every
+    // fed copy is either skipped or sent once with one line, and the unsent bytes never pass the budget. Source of
+    // truth: the copies fed here, counted, and the messages that the client reads with tungstenite, which shares no
+    // code with replay.
+    #[test]
+    fn a_skipped_copy_has_no_served_line_and_is_in_the_report() {
+        const FED: u64 = 100_000;
+        const BUDGET: usize = 1 << 20;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = temp_log("skip");
+        let net = rt.block_on(Relays::spawn(1, &log, BUDGET)).unwrap();
+        let mut ws = subscribed(&net, 0);
+
+        // The client reads nothing while every copy is fed.
+        let base = crate::fixtures::synthetic(1).remove(0);
+        for n in 0..FED {
+            net.feed(0, &copy(&base, n));
+            assert!(
+                net.budget.unsent() <= BUDGET,
+                "unsent {}",
+                net.budget.unsent()
+            );
+        }
+        let skipped = net.skipped();
+        assert!(skipped > 0);
+
+        end(&net, 0);
+        let got = read_to_end(&mut ws);
+        assert_eq!(u64::try_from(got.len()).unwrap() + skipped, FED);
+        assert_eq!(net.budget.unsent(), 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        assert!(rt.block_on(drain(&net, deadline)));
+        let lines: Vec<String> = served(&log).into_iter().map(|(_, id)| id).collect();
+        assert_eq!(lines, got, "one line per copy sent, none for a skipped one");
+
+        let step = |missing| Step {
+            x: 10,
+            skipped,
+            completeness: Completeness { missing, extra: 0 },
+            ..Step::default()
+        };
+        let not_covered = format!(
+            "{} copies skipped by the relays, not covered",
+            thousands(skipped)
+        );
+        let (doc, md, passed) = rendered(&[step(0)]);
+        let measure = json!({ "row": "0", "step": 10, "name": "skipped", "value": skipped });
+        assert!(
+            doc["measures"].as_array().unwrap().contains(&measure),
+            "{doc}"
+        );
+        let column = |line: &str| line.split_whitespace().nth(9).map(str::to_owned);
+        let head = md.lines().find(|l| l.starts_with("step ")).unwrap();
+        let row = md.lines().find(|l| l.starts_with("10 x ")).unwrap();
+        assert_eq!(column(head).as_deref(), Some("skipped"));
+        assert_eq!(column(row), Some(thousands(skipped)));
+        let row0 = md.lines().find(|l| l.starts_with("0 ")).unwrap();
+        assert!(
+            row0.contains("PASS") && row0.ends_with(&not_covered),
+            "{row0}"
+        );
+        assert_eq!(passed, 1);
+
+        let (_, md, passed) = rendered(&[step(1)]);
+        let row0 = md.lines().find(|l| l.starts_with("0 ")).unwrap();
+        assert!(
+            row0.contains("FAIL") && row0.ends_with(&not_covered),
+            "{row0}"
+        );
+        assert_eq!(passed, 0);
+    }
+
+    /// Measured on the export of a full run with DuckDB (the newest 23,479,167 events of the first 10 files of the
+    /// test corpus; 22,514,675 of them are on one of the 2,000 relays, with 376,763,866 copies): the copies per
+    /// event fed, the bytes of a frame on average by copy (970 B of event JSON, and the envelope), and the share
+    /// of the fed events that the first relay holds (3,676,198 copies).
+    const EXPORT_COPIES_PER_EVENT: f64 = 16.73;
+    const EXPORT_FRAME_BYTES: usize = 1000;
+    const EXPORT_TOP_RELAY_SHARE: f64 = 0.1633;
+    /// The live pause limit (docs/spec/collect.md#live): collect ends a live session that it did not read for longer.
+    const PAUSE_LIMIT_S: f64 = 10.0;
+    /// The top step of the load test (docs/spec/flow.md#load-test).
+    const TOP_STEP: f64 = 100.0;
+
+    // Property: no load test relay skips a copy before the live pause limit of collect, at the top step. When
+    // collect reads no socket at all for the limit, the copies of all 2,000 relays fit in `LIVE_BUDGET`; and one
+    // connection alone, that of the first relay of the export, holds its copies of the limit with none skipped, and
+    // sends each one once the client reads. With a bound of 1,024 copies a connection, this relay skipped after
+    // 0.5 s. Source of truth: the rates measured on the corpus export (above) and the pause limit of the spec, and
+    // the messages the client reads with tungstenite.
+    #[test]
+    fn no_relay_skips_within_the_pause_limit_at_100x() {
+        let events = PAUSE_LIMIT_S * TOP_STEP * LIVE_EVENTS_PER_S;
+        let all =
+            events * EXPORT_COPIES_PER_EVENT * float(u64::try_from(EXPORT_FRAME_BYTES).unwrap());
+        assert!(
+            all < float(u64::try_from(LIVE_BUDGET).unwrap()),
+            "{all} B of all relays"
+        );
+
+        let fed = whole((events * EXPORT_TOP_RELAY_SHARE).ceil());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = temp_log("pause");
+        let net = rt.block_on(Relays::spawn(1, &log, LIVE_BUDGET)).unwrap();
+        let mut ws = subscribed(&net, 0);
+        let mut base = crate::fixtures::synthetic(1).remove(0);
+        base.content = "c".repeat(EXPORT_FRAME_BYTES);
+        // The client stalls: it reads nothing for the copies of the pause limit.
+        for n in 0..fed {
+            net.feed(0, &copy(&base, n));
+        }
+        assert_eq!(net.skipped(), 0);
+        assert!(net.budget.unsent() <= LIVE_BUDGET);
+
+        end(&net, 0);
+        let got = read_to_end(&mut ws);
+        let ids: Vec<String> = (0..fed).map(|n| hex(&copy(&base, n).id.0)).collect();
+        assert_eq!(got, ids, "every copy, in the order fed");
+        assert_eq!(net.budget.unsent(), 0);
+        assert_eq!(served(&log).len(), ids.len());
+    }
+
+    // Property: while several threads feed the relays, clients read and the budget is full, every fed copy is
+    // either skipped and counted, or sent once with one served-log line; the unsent bytes never pass the budget; and
+    // when they are back at 0 no line is still to come. So the count of row 0 after `drain`, and each count again,
+    // reads one fixed set of served copies beside one fixed count of skipped ones. Source of truth: the copies fed,
+    // counted per relay, and the ids that each client reads with tungstenite.
+    #[test]
+    fn concurrent_feeds_and_reads_leave_each_copy_skipped_or_served_once() {
+        const RELAYS: usize = 4;
+        const FEEDERS: u64 = 4;
+        const EACH: u64 = 5_000;
+        const BUDGET: usize = 256 << 10;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = temp_log("race");
+        let net = rt.block_on(Relays::spawn(RELAYS, &log, BUDGET)).unwrap();
+        let mut clients: Vec<Client> = (0..RELAYS).map(|r| subscribed(&net, r)).collect();
+        let mut base = crate::fixtures::synthetic(1).remove(0);
+        base.content = "c".repeat(1000);
+
+        // No client reads yet: relay 0 fills the budget, and skips.
+        let mut filled = 0;
+        while net.skipped() == 0 {
+            net.feed(0, &copy(&base, u64::MAX - filled));
+            filled += 1;
+        }
+        // Now every client reads, and gives bytes back, while the feeders take them.
+        let over = AtomicU64::new(0);
+        let got: Vec<Vec<String>> = std::thread::scope(|scope| {
+            let readers: Vec<_> = clients
+                .iter_mut()
+                .map(|ws| scope.spawn(move || read_to_end(ws)))
+                .collect();
+            let feeders: Vec<_> = (0..FEEDERS)
+                .map(|f| {
+                    let (net, base, over) = (&net, &base, &over);
+                    scope.spawn(move || {
+                        for n in 0..EACH {
+                            for r in 0..RELAYS {
+                                net.feed(r, &copy(base, f * EACH + n));
+                                if net.budget.unsent() > BUDGET {
+                                    over.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    })
+                })
+                .collect();
+            for f in feeders {
+                f.join().unwrap();
+            }
+            for r in 0..RELAYS {
+                end(&net, r);
+            }
+            readers.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        assert_eq!(
+            over.load(Ordering::Relaxed),
+            0,
+            "the unsent bytes passed the budget"
+        );
+        assert_eq!(net.budget.unsent(), 0);
+
+        let fed = filled + FEEDERS * EACH * u64::try_from(RELAYS).unwrap();
+        let sent: usize = got.iter().map(Vec::len).sum();
+        assert_eq!(u64::try_from(sent).unwrap() + net.skipped(), fed);
+        let mut lines = served(&log);
+        lines.sort();
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for (r, ids) in got.iter().enumerate() {
+            let once: BTreeSet<&String> = ids.iter().collect();
+            assert_eq!(once.len(), ids.len(), "relay {r} sent a copy twice");
+            pairs.extend(ids.iter().map(|id| (net.served_url(r), id.clone())));
+        }
+        pairs.sort();
+        assert_eq!(lines, pairs, "one served-log line per copy sent");
+    }
+
+    // Property: the budget is one over the servers of a run: with its bytes held by two connections of two servers,
+    // a copy for any relay is skipped. Source of truth: the frames fed here, of one size, to two relays that write
+    // 64 bytes a second (`Hostile::Slow`), so each holds its frame for the whole test.
+    #[test]
+    fn one_budget_holds_the_copies_of_every_server() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = temp_log("shared");
+        let mut base = crate::fixtures::synthetic(1).remove(0);
+        base.content = "c".repeat(60_000);
+        let frame = crate::wire::text_frame(&crate::wire::event_msg("l", &base)).len();
+        // Relay 0 is on the first server and relay RELAYS_PER_ADDRESS on the second one.
+        let other = RELAYS_PER_ADDRESS;
+        let net = rt
+            .block_on(Relays::spawn(other + 1, &log, 2 * frame))
+            .unwrap();
+        let slow = Some(crate::Hostile::Slow { bytes_per_s: 64 });
+        let _clients: Vec<Client> = [0, other]
+            .into_iter()
+            .map(|relay| {
+                let (server, r) = net.at(relay);
+                server.set_hostile(r, slow.clone()).unwrap();
+                subscribed(&net, relay)
+            })
+            .collect();
+
+        net.feed(0, &copy(&base, 0));
+        assert_eq!(net.budget.unsent(), frame);
+        net.feed(other, &copy(&base, 1));
+        assert_eq!(net.budget.unsent(), 2 * frame);
+        assert_eq!(net.skipped(), 0);
+        for (n, relay) in [0, other].into_iter().enumerate() {
+            net.feed(relay, &copy(&base, 2));
+            assert_eq!(net.skipped(), u64::try_from(n).unwrap() + 1);
+        }
+        assert_eq!(net.budget.unsent(), 2 * frame);
+        let _ = std::fs::remove_file(&log);
+    }
+
+    // Property: a connection that ends gives the bytes of its unsent copies back, so the budget does not shrink over
+    // a run and `drain` ends: after a client that never read is gone, the unsent bytes are 0, and the next copy is
+    // sent, not skipped. Source of truth: the copy that a second client reads with tungstenite.
+    #[test]
+    fn a_connection_that_ends_gives_its_bytes_back() {
+        const BUDGET: usize = 256 << 10;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = temp_log("close");
+        let net = rt.block_on(Relays::spawn(1, &log, BUDGET)).unwrap();
+        let unread = subscribed(&net, 0);
+        let mut base = crate::fixtures::synthetic(1).remove(0);
+        base.content = "c".repeat(1000);
+        let mut fed = 0;
+        while net.skipped() == 0 {
+            net.feed(0, &copy(&base, fed));
+            fed += 1;
+        }
+        drop(unread);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        assert!(rt.block_on(drain(&net, deadline)));
+        assert_eq!(net.budget.unsent(), 0);
+
+        let mut ws = subscribed(&net, 0);
+        let last = copy(&base, fed);
+        net.feed(0, &last);
+        assert_eq!(net.skipped(), 1);
+        end(&net, 0);
+        assert_eq!(read_to_end(&mut ws), vec![hex(&last.id.0)]);
+        let lines = u64::try_from(served(&log).len()).unwrap();
+        assert!(
+            lines <= fed,
+            "{lines} lines for {fed} copies fed, 1 of them skipped"
+        );
+    }
+
+    // Property: the report of a run holds no byte of an event, also of a restricted kind (4 and 1059) and also of a
+    // copy that a relay skipped: only counts. Source of truth: the ids, keys, signatures, tags and contents of the
+    // events fed here, searched in report.json and report.md.
+    #[test]
+    fn the_report_holds_no_byte_of_a_fed_or_skipped_event() {
+        const BUDGET: usize = 64 << 10;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = temp_log("restricted");
+        let net = rt.block_on(Relays::spawn(1, &log, BUDGET)).unwrap();
+        let mut ws = subscribed(&net, 0);
+        let key = &crate::fixtures::keys()[0];
+        let party = vec![vec!["p".to_owned(), "7e".repeat(32)]];
+        let bases = [Kind(4), Kind(1059)].map(|kind| {
+            let content = format!("words for one reader, kind {}", kind.0);
+            crate::fixtures::signed(key, 1_700_000_000, kind, party.clone(), content)
+        });
+        let mut fed = Vec::new();
+        while net.skipped() < 2 {
+            let n = u64::try_from(fed.len()).unwrap();
+            fed.push(copy(&bases[fed.len() % 2], n));
+            net.feed(0, &fed[fed.len() - 1]);
+        }
+        let skipped = net.skipped();
+        end(&net, 0);
+        let sent = read_to_end(&mut ws).len();
+        assert_eq!(
+            u64::try_from(sent).unwrap() + skipped,
+            u64::try_from(fed.len()).unwrap()
+        );
+        std::fs::remove_file(&log).unwrap();
+
+        let step = Step {
+            x: 1,
+            skipped,
+            fed: feed::Fed {
+                events: u64::try_from(fed.len()).unwrap(),
+                copies: u64::try_from(fed.len()).unwrap(),
+                ..feed::Fed::default()
+            },
+            seconds: 1.0,
+            served_per_s: float(u64::try_from(sent).unwrap()),
+            ..Step::default()
+        };
+        let (doc, md, _) = rendered(&[step]);
+        let report = format!("{doc}\n{md}");
+        assert!(report.contains("skipped"));
+        for e in &fed {
+            let bytes = [
+                hex(&e.id.0),
+                hex(&e.pubkey.0),
+                hex(&e.sig),
+                e.content.clone(),
+                e.tags[0][1].clone(),
+            ];
+            for b in bytes {
+                assert!(
+                    !report.contains(&b),
+                    "the report holds a byte of a fed event"
+                );
+            }
+        }
+    }
+}

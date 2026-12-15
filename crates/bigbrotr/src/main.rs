@@ -77,8 +77,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Store(cmd) => store(cmd, out),
         // collect counts into the handles with #1286 (lane collect).
-        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |_handles| {
-            collect::role(&global.config, out)
+        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
+            collect::role(&global.config, out, handles)
         }),
         Command::Health {
             role: Role::Collect,
@@ -269,6 +269,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "another collect holds this database".into(),
             503,
             "docker compose ps collect",
+        ),
+        Error::EpochInFlight { .. } => (
+            "epoch-in-flight",
+            "an epoch of collect is still in flight".into(),
+            503,
+            "run bigbrotr doctor again; if the same epoch stays in flight: docker compose logs collect --tail 50",
         ),
         Error::NoRelay { .. } => (
             "internal",

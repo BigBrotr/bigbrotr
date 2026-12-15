@@ -5,8 +5,8 @@
 # secrets/ch_admin) and runs the product through its wrapper (bb). Two modes:
 #   sh tests/acceptance/v1.0-run72h.sh start   when collect starts, under tmux or systemd-run. It writes RUN_COMMIT (the
 #                                              label org.opencontainers.image.revision of the image that collect runs,
-#                                              docs/spec/code.md#acceptance), RUN_START (Unix ms) and the RestartCount of
-#                                              collect and clickhouse (run_marks) into $RUN_LOG. Then for 72 h, each
+#                                              docs/spec/code.md#acceptance), RUN_START (Unix ms) and the container Id and
+#                                              raw StartedAt of collect and clickhouse (run_marks) into $RUN_LOG. Then for 72 h, each
 #                                              minute from RUN_START: the collect cgroup memory (memory.tsv: memory.current
 #                                              read from the host, /sys/fs/cgroup/system.slice/docker-<id>.scope/, as
 #                                              no_oom does; the image has no shell and no cat; the container id is looked
@@ -29,11 +29,11 @@
 #   stored day results, cli.md#doctor);
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample, one each minute from
 #   RUN_START to the end of the run;
-# - oom_kill 0 for collect and clickhouse (no_oom: cgroup memory.events, docker `oom` events, the same container and
-#   RestartCount as at RUN_START);
-#   Note: `docker events --since RUN_START` replays only the recent events that the daemon keeps in memory (moby keeps
-#   256), so over a long run the docker `oom` events clause of no_oom covers only about the last hour; the cgroup
-#   oom_kill count, the same container and the same RestartCount still catch every OOM kill;
+# - oom_kill 0 for collect and clickhouse (no_oom: oom_kill 0 in the cgroup memory.events, then the same container
+#   Id and raw StartedAt as at RUN_START, and running);
+#   RestartCount is no mark: Docker sets it to 0 on `docker restart`, on a stop and start and on a daemon restart, and
+#   the cgroup of a start after an OOM kill of the main process reads 0 again; the run does not read `docker events`
+#   either (the daemon keeps only its last 256 events). The marks of docs/EXIT.md#runs see every OOM kill;
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (hours 1 and 2 are the warm-up);
 # - the live oracle of the sampled hour as v0.1 row 2: its log started at or after RUN_START; each relay it listened to
 #   (the first 4 of config/tracer-relays.txt; done.relays holds 4) is in the [collect] relays list; 0 missing, 0 found

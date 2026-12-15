@@ -19,6 +19,8 @@ use bigbrotr_store::testkit::TempDb;
 #[path = "collect/admit.rs"]
 mod admit;
 mod common;
+#[path = "collect/served.rs"]
+mod served;
 #[path = "collect/start.rs"]
 mod start;
 

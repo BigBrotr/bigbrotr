@@ -82,6 +82,9 @@ pub enum Error {
     NoRelay { relay: u32 },
     /// The PostgreSQL transaction of an epoch did not answer in 5 s (docs/spec/flow.md#epoch).
     Timeout { at: String },
+    /// Collect holds this database and acknowledged no epoch after `after` in `waited_s` seconds, so `doctor` cannot
+    /// tell the bodies of the epoch in flight from a fault (docs/spec/data.md#write-chain).
+    EpochInFlight { after: i64, waited_s: u64 },
 }
 
 impl Error {
@@ -93,7 +96,8 @@ impl Error {
             | Error::Postgres { .. }
             | Error::CollectLocked
             | Error::NoRelay { .. }
-            | Error::Timeout { .. } => 1,
+            | Error::Timeout { .. }
+            | Error::EpochInFlight { .. } => 1,
         }
     }
 }
@@ -123,6 +127,11 @@ impl fmt::Display for Error {
             Error::CollectLocked => f.write_str("another collect holds this database"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
             Error::Timeout { at } => write!(f, "postgres: {at}: no answer in 5 s"),
+            Error::EpochInFlight { after, waited_s } => write!(
+                f,
+                "collect acknowledged no epoch after epoch {after} in {waited_s} s: the epoch in flight can have its \
+                 events written and its sightings not yet, so the events without sighting cannot be counted now"
+            ),
         }
     }
 }
@@ -137,7 +146,8 @@ impl std::error::Error for Error {
             | Error::Newer { .. }
             | Error::CollectLocked
             | Error::NoRelay { .. }
-            | Error::Timeout { .. } => None,
+            | Error::Timeout { .. }
+            | Error::EpochInFlight { .. } => None,
         }
     }
 }

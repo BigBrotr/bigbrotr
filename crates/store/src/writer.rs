@@ -429,7 +429,13 @@ impl Writer {
         mut connection: pg::Connection,
     ) -> Result<Writer, Error> {
         // Each insert is acknowledged after its part is on disk, never from a buffer (docs/spec/flow.md#epoch).
-        let ch = ch.with_setting("async_insert", "0");
+        // ClickHouse refuses an insert into more than 100 partitions by default, and an epoch has no bound on its
+        // months: one relay can send valid events of every month in one epoch, and the chain would send it again for
+        // ever. The limit saves no part: one insert per partition makes the same parts. `sightings` and `events`
+        // have at most 242 partitions (docs/spec/data.md#partitions).
+        let ch = ch
+            .with_setting("async_insert", "0")
+            .with_setting("max_partitions_per_insert_block", "0");
         let copied: Vec<u32> = ch
             .query("SELECT DISTINCT id FROM relays")
             .fetch_all()

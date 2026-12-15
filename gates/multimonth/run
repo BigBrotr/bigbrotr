@@ -1,0 +1,882 @@
+#!/usr/bin/env bash
+# The multi-month test (docs/spec/code.md#load-test, row "Many months"; EXIT v1.0 row 7; the study #950). No product
+# code: the record tables of `bigbrotr migrate`, the month generator of gates/density/month.sh.
+#
+# usage: gates/multimonth/run [--quick] [--self-test] [--sync-rows N]
+#   --quick         2 months at 1/1,000 density (10 M sightings each) from one file of the bucket, in place of 6 at 10 G
+#   --self-test     --quick, then the checks of the harness: the sync wrote a new part into every month partition of
+#                   events and sightings, and the scratch database DDL equals a database built again by migrate
+#   --sync-rows N   the sightings of the history sync (default: the sightings of one month)
+# Each flag is for a check of the harness: the test of the row is the run with no flag.
+#
+# Steps, on engines of their own (gates/multimonth/compose.yaml: cores 16-23, 24 GB, own volumes, removed at the end):
+#   migrate   `bigbrotr migrate` builds the database bigbrotr (and the views of bb, the user reader) on them
+#   profile   bucket 00 of the test corpus, its four files (one with --quick): profile_build of gates/density/month.sh;
+#             the relays of the profile go to relays, and one closed req session per relay and month to sessions
+#   fill      months 1 to N (2026-06 to 2026-11), each until its sightings: epoch-sized inserts (the events of 2 s at
+#             the sync rate) of events, sightings and the locators id_index, tags, by_time and by_author, fsync off for
+#             the bulk as the import rule of docs/spec/data.md#import, no new insert while a partition holds over 300
+#             parts (the governor)
+#   settle    until no merge has run for 60 s (at most 6 h): the part count of each month partition, "before"
+#   sync      the history sync: epochs of 2 s at 300,000 sightings/s (the peak need of a history sync,
+#             docs/spec/flow.md#load-test), each the chain of docs/spec/flow.md#epoch with fsync on: step 2, one events
+#             INSERT per month in parallel; step 3, the sightings INSERT and the four locator INSERTs in parallel (each
+#             locator row is written: no deadline and no skip, so the chain does no less than the product's). The
+#             created_at of each event falls in one of the N months by a hash of its id, so every epoch writes into
+#             every month
+#   backlog   the merges of the engine until no merge has run for 60 s, then the forced merge of each month, as the
+#             engine does once a month is 30 days quiet and maintain does on harm (docs/spec/data.md#compaction):
+#             OPTIMIZE TABLE ... PARTITION ... FINAL, one partition at a time, events then sightings of each month.
+#             Cleared when every month partition is back to its part count before the sync; at most 48 h of the time
+#             the engine ran (the pass value: the report then says the backlog did not clear)
+# From the start of the sync to the end of the backlog, every 10 s (every 1 s during a forced merge): the free disk,
+# the bytes of the folders of the database (du: the parts in flight and the outdated parts with the rest;
+# system.columns says 0 for a compact part), the parts per partition and the merges. The peak disk need is the largest
+# of those bytes less the active parts at the end (du less the outdated parts). And every READ_EVERY s a round of the
+# reads of docs/spec/api.md#read-paths that v0.3 has (bb.event_by_id, bb.sightings_of, bb.presence_of) as the user
+# reader, warm, then cold (the engine caches dropped, the page cache of the parts the read touches dropped). Keys: ids
+# of each month, some of them of the restricted kinds (4, 1059, 78, 30078); a key is never printed. A read that fails
+# counts in the p99 at the time limit of the reader profile (READ_LIMIT_MS), and the failed reads are counted.
+#
+# A full gate pauses these engines (tools/longrun, PAUSE): a watcher reads the freeze of the ClickHouse container from
+# its cgroup; an epoch or a read that saw the freeze is not measured, and the backlog time counts only the time the
+# engine ran. The daemon refuses an exec into a paused container, so each exec (ex) waits until it runs again.
+#
+# It prints "months N" once, at the end (N: the months filled; the count of the tools/longrun job, which takes the
+# first match of "months (\d+)": no other line may match it). The report (docs/spec/code.md#load-report), measured
+# values and no pass mark: report.json and report.md in /work/scratch/multimonth/<UTC time>/, beside the run log, the
+# series and the read keys. The held-out check of EXIT v1.0 row 7 takes the newest report of the row in
+# <git common directory>/loadtest/ and reads neither its flags nor its partial mark. So only the test of the row
+# copies its report there, into loadtest/<UTC time>/: a run with no flag whose report is not partial (publish).
+set -euo pipefail
+
+ARGS=$*
+QUICK=0
+SELF_TEST=0
+SYNC_ROWS=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --quick) QUICK=1; shift;;
+    --self-test) QUICK=1; SELF_TEST=1; shift;;
+    --sync-rows) SYNC_ROWS=$2; shift 2;;
+    *) sed -n '4,10p' "$0" >&2; exit 2;;
+  esac
+done
+case "$SYNC_ROWS" in *[!0-9]*) echo "multimonth: --sync-rows takes a whole number" >&2; exit 2;; esac
+
+# tools/longrun sets COMPOSE_PROJECT_NAME to the project whose containers a full gate pauses. Any other value names
+# engines of someone else (bigbrotr-dev, bigbrotr-staging) that "down --volumes" would remove.
+PROJECT=bigbrotr-multimonth
+case ${COMPOSE_PROJECT_NAME:-$PROJECT} in
+  "$PROJECT") ;;
+  *) echo "multimonth: COMPOSE_PROJECT_NAME is $COMPOSE_PROJECT_NAME, not $PROJECT: no run" >&2; exit 2;;
+esac
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+URL=http://127.0.0.1:18423/            # the ports of gates/multimonth/compose.yaml
+PG_URL=postgres://bigbrotr:bigbrotr@127.0.0.1:15632/bigbrotr
+AUTH=bigbrotr:bigbrotr                 # the development value of compose.yaml
+READER=reader:bigbrotr                 # migrate gives reader the password of its engine URL
+DB=bigbrotr                            # the database of an installation: its views are in bb
+PROF=mm_profile
+BUCKET=00
+RATIO=9.69                             # sightings per event after the alias merge (docs/spec/data.md#engines)
+SEED=bigbrotr-multimonth
+EPOCH_S=2
+SYNC_RATE=300000                       # sightings per second of the sync
+GOVERNOR=300                           # parts per partition
+RESTRICTED="4, 1059, 78, 30078"        # docs/spec/collect.md#restricted
+READ_LIMIT_MS=600000                   # max_execution_time of the profile of reader (0006_reader.sql): a read that fails
+PAUSE_MAX=21600                        # the longest wait for the engines to run again after a pause, s
+if [ "$QUICK" = 1 ]; then
+  MONTHS="2026-10 2026-11"; ROWS=10000000; FILES=0
+  READ_EVERY=10; N_WARM=10; N_COLD=3; SETTLE_MAX=600; BACKLOG_MAX=3600
+else
+  MONTHS="2026-06 2026-07 2026-08 2026-09 2026-10 2026-11"; ROWS=10000000000; FILES=0,1,2,3
+  READ_EVERY=600; N_WARM=20; N_COLD=5; SETTLE_MAX=21600; BACKLOG_MAX=172800
+fi
+SYNC_ROWS=${SYNC_ROWS:-$ROWS}
+read -r -a MONTH <<< "$MONTHS"
+N=${#MONTH[@]}
+START=(); LEN=(); PART=()
+for m in "${MONTH[@]}"; do
+  s=$(date -u -d "$m-01" +%s)
+  START+=("$s"); LEN+=($(( $(date -u -d "$m-01 + 1 month" +%s) - s ))); PART+=("${m/-/}")
+done
+
+STARTED_MS=$(($(date +%s%N) / 1000000))
+STAMP=$(date -u +%Y-%m-%dT%H%M%SZ)
+OUT=/work/scratch/multimonth/$STAMP
+LOADTEST=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/loadtest
+mkdir -p "$OUT"
+: > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"; : > "$OUT/pauses.log"; : > "$OUT/reads-issued.tsv"
+for s in fill epochs samples reads optimize; do : > "$OUT/$s.jsonl"; done
+log() { echo "multimonth: $*" >&2; echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
+cut() { log "partial: $*"; echo "$*" >> "$OUT/partial.txt"; }
+compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.yaml" -f "$ROOT/gates/multimonth/compose.yaml" "$@"; }
+# unpaused SERVICE: wait until the container of SERVICE is not paused (tools/longrun pauses it while a full gate runs);
+# 1 after PAUSE_MAX s, or when the container is gone.
+unpaused() {
+  local c=$PROJECT-$1-1 i=0 st
+  while st=$(docker inspect -f '{{.State.Paused}}' "$c") && [ "$st" = true ]; do
+    i=$((i + 1)); [ "$i" -le "$PAUSE_MAX" ] || { log "$c paused for over $PAUSE_MAX s"; return 1; }
+    sleep 1
+  done
+  [ "$st" = false ]
+}
+# ex [-i FILE] SERVICE CMD...: CMD in the container of SERVICE, stdin from FILE (default none). The daemon refuses an
+# exec into a paused container ("is paused, unpause the container before exec"), and the pause can come between the
+# wait and the exec: then it waits and runs CMD again. Any other failure is CMD's own and is returned with its stderr.
+ex() {
+  local in=/dev/null svc rc err n=0
+  if [ "$1" = -i ]; then in=$2; shift 2; fi
+  svc=$1; shift
+  err=$(mktemp "$OUT/.ex.XXXXXX")
+  while :; do
+    unpaused "$svc" || { rm -f "$err"; return 1; }
+    rc=0; docker exec -i "$PROJECT-$svc-1" "$@" < "$in" 2> "$err" || rc=$?
+    [ "$rc" != 0 ] && grep -q 'is paused, unpause the container before exec' "$err" || break
+    n=$((n + 1)); [ "$n" -lt 100 ] || break   # a refusal that does not end with the pause is returned
+    log "exec into $svc refused by a pause: it waits and runs again"
+  done
+  cat "$err" >&2; rm -f "$err"
+  return "$rc"
+}
+now_ns() { date +%s%N; }
+ms() { awk -v d="$1" 'BEGIN { printf "%.3f", d / 1000000 }'; }     # nanoseconds to milliseconds
+secs() { awk -v d="$1" 'BEGIN { printf "%.3f", d / 1000000000 }'; }  # nanoseconds to seconds
+
+# q SQL [SETTINGS]: one statement over HTTP as the admin; SETTINGS is a URL query string (k=v&k=v).
+q() { curl -sS --fail-with-body -u "$AUTH" "$URL?${2:-}" --data-binary "$1"; }
+qt() { q "$@"; }   # month.sh bounds a long statement by the time left; this run is bound by its job timeout
+# qw SQL ID [SETTINGS]: an INSERT that answers its written rows (the summary header, sent at the end of the query).
+qw() {
+  local h
+  h=$(curl -sS --fail-with-body -o /dev/null -D - -u "$AUTH" "$URL?query_id=$2&wait_end_of_query=1&${3:-}" --data-binary "$1") || return 1
+  printf '%s' "$h" | tr -d '\r' | sed -n 's/^X-ClickHouse-Summary: .*"written_rows":"\([0-9]*\)".*/\1/p'
+}
+# measure NAME VALUE [KEY=VALUE ...]: one measure of the row "multimonth" (docs/spec/code.md#load-report).
+measure() {
+  local n=$1 v=$2; shift 2
+  local a=() kv
+  for kv in "$@"; do a+=(--arg "${kv%%=*}" "${kv#*=}"); done
+  jq -nc --arg n "$n" --argjson v "$v" "${a[@]}" \
+    '{row: "multimonth", name: $n} + ($ARGS.named | del(.n, .v) | map_values(tonumber? // .)) + {value: $v}' >> "$OUT/measures.jsonl"
+}
+series() { jq -nc "$2" "${@:3}" >> "$OUT/$1.jsonl"; }
+# shellcheck source=gates/density/month.sh
+. "$ROOT/gates/density/month.sh"   # profile_build, month_ca, insert_events, insert_sightings
+
+# One run at a time: the lock is the open file, so a run killed by KILL holds none.
+mkdir -p /work/scratch/multimonth
+exec 9> /work/scratch/multimonth/run.lock
+flock -n 9 || { echo "multimonth: another run holds the engines of $PROJECT" >&2; exit 2; }
+
+REPORTED=0
+BG=()            # the watcher, the sampler and the reader
+OPT=             # the curl of a forced merge that runs (merge_month)
+MONTHS_DONE=0
+finish() {
+  local code=$?
+  trap - EXIT
+  local p; for p in "${BG[@]}" $OPT; do kill "$p" 2> /dev/null || true; done
+  if [ "$REPORTED" = 0 ]; then
+    [ "$code" = 0 ] || cut "stopped by an error (exit $code), see $OUT/run.log"
+    report || log "no report: $?"
+  fi
+  compose down -v > /dev/null 2>&1 || true
+  exit "$code"
+}
+trap finish EXIT
+trap 'exit 143' TERM INT HUP
+
+# ---------------------------------------------------------------------------------------------------- the report
+cgroup_file() {  # SERVICE FILE: a file of the cgroup of the container (cgroup v2), empty when there is none
+  local pid
+  pid=$(docker inspect -f '{{.State.Pid}}' "$PROJECT-$1-1" 2> /dev/null) || return 0
+  [ "$pid" -gt 0 ] 2> /dev/null || return 0
+  echo "/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$pid/cgroup")/$2"
+}
+report() {
+  REPORTED=1
+  local oom_ch oom_pg peak_ch peak_pg f commit
+  oom_ch=$(docker inspect -f '{{if .State.OOMKilled}}1{{else}}0{{end}}' "$PROJECT-clickhouse-1" 2> /dev/null || echo 0)
+  oom_pg=$(docker inspect -f '{{if .State.OOMKilled}}1{{else}}0{{end}}' "$PROJECT-postgres-1" 2> /dev/null || echo 0)
+  f=$(cgroup_file clickhouse memory.peak); peak_ch=$(cat "$f" 2> /dev/null || echo null)
+  f=$(cgroup_file postgres memory.peak); peak_pg=$(cat "$f" 2> /dev/null || echo null)
+  commit=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null || echo unknown)
+  jq -n --arg commit "$commit" --arg flags "$([ "$QUICK" = 1 ] && echo "--quick ")--sync-rows $SYNC_ROWS" \
+    --argjson started "$STARTED_MS" --argjson ended "$(($(date +%s%N) / 1000000))" \
+    --argjson oom_ch "$oom_ch" --argjson oom_pg "$oom_pg" --argjson peak_ch "$peak_ch" --argjson peak_pg "$peak_pg" \
+    --argjson rows "$ROWS" --argjson sync_rows "$SYNC_ROWS" --arg months "$MONTHS" --arg files "$FILES" \
+    --argjson rate "$SYNC_RATE" --argjson read_limit "$READ_LIMIT_MS" --rawfile partial "$OUT/partial.txt" \
+    --slurpfile measures "$OUT/measures.jsonl" --slurpfile fill "$OUT/fill.jsonl" \
+    --slurpfile epochs "$OUT/epochs.jsonl" --slurpfile samples "$OUT/samples.jsonl" --slurpfile reads "$OUT/reads.jsonl" \
+    --slurpfile optimize "$OUT/optimize.jsonl" '
+    { format: "loadtest/1", commit: $commit, build: ("dev-" + $commit[0:7]), flags: $flags,
+      started_ms: $started, ended_ms: $ended,
+      partial: ($partial | length > 0), partial_reasons: ($partial | split("\n") | map(select(length > 0))),
+      setup: { months: ($months | split(" ")), sightings_per_month: $rows, sync_rows: $sync_rows,
+               sync_sightings_per_s: $rate, epoch_s: 2, bucket: "00", files: $files, sightings_per_event: 9.69,
+               cpus: "16-23", memory: "24g", read_limit_ms: $read_limit },
+      measures: $measures,
+      series: { fill: $fill, epochs: $epochs, samples: $samples, reads: $reads, optimize: $optimize },
+      oom_kill: { clickhouse: $oom_ch, postgres: $oom_pg },
+      memory_peak_bytes: { clickhouse: $peak_ch, postgres: $peak_pg } }' > "$OUT/report.json"
+  jq -r '
+    def m($n): [.measures[] | select(.name == $n)];
+    def v($n): (m($n) | if length > 0 then (.[0].value | tostring) else "not measured" end);
+    "# Multi-month test, \(.started_ms / 1000 | todate)",
+    "",
+    "Commit \(.commit), flags `\(.flags)`, months \(.setup.months | join(", ")). Partial: \(.partial).",
+    (.partial_reasons[] | "- \(.)"),
+    "",
+    "| Measure | Value |", "|---|---|",
+    "| months filled | \(v("months")) |",
+    "| events, sightings at the end | \(v("events")), \(v("sightings")) |",
+    "| events of the restricted kinds | \(v("restricted_events")) |",
+    "| corpus rows skipped as no Nostr event | \(v("profile_skipped")) |",
+    "| sync: sightings, s | \(v("sync_rows")), \(v("sync_s")) |",
+    "| backlog cleared after the sync (every month partition back to its part count before), s of the time the engine ran | \(v("backlog_cleared_s")) |",
+    "| merges of the engine after the sync, to the end of the last one, s | \(v("merge_quiet_s")) |",
+    "| parts above the part count before the sync, after the merges of the engine | \(v("parts_above_before_merge")) |",
+    "| forced merges of the months (OPTIMIZE FINAL, one at a time), s | \(v("month_merge_s")) |",
+    (.series.optimize[] | "| OPTIMIZE FINAL \(.table) \(.partition), s | \(.s) |"),
+    "| peak disk need (largest bytes of the database during sync and backlog less its active parts at the end), bytes | \(v("peak_disk_need_bytes")) |",
+    (m("largest_partition_bytes")[] | "| largest partition (\(.table) \(.partition)), bytes | \(.value) |"),
+    "| free disk, low point, bytes | \(v("free_bytes_low")) |",
+    "| chain, largest time over the epoch | \(v("chain_epoch_max")) |",
+    "| chain p50 / p99, ms | \(v("chain_p50_ms")) / \(v("chain_p99_ms")) |",
+    "| epochs not measured (engine paused) | \(v("epochs_paused")) |",
+    "| memory peak, ClickHouse / PostgreSQL, bytes | \(.memory_peak_bytes.clickhouse) / \(.memory_peak_bytes.postgres) |",
+    "| oom_kill, ClickHouse / PostgreSQL | \(.oom_kill.clickhouse) / \(.oom_kill.postgres) |",
+    "",
+    "Reads during the sync and the backlog, as reader, ms (a failed read counts at the limit, \(.setup.read_limit_ms) ms):",
+    "",
+    "| path | mode | reads | failed | not measured (paused) | p50 | p99 |", "|---|---|---|---|---|---|---|",
+    (. as $r | [m("reads")[] | {path, mode}] | unique[] | . as $k |
+      [$r.measures[] | select(.path == $k.path and .mode == $k.mode)] as $v |
+      def f($n): ($v | map(select(.name == $n))[0].value // "-");
+      "| \($k.path) | \($k.mode) | \(f("reads")) | \(f("reads_failed")) | \(f("reads_paused")) | \(f("read_by_mode_p50_ms")) | \(f("read_by_mode_ms")) |"),
+    (m("read_ms")[] as $p | "| \($p.path) | both | | | | \([m("read_p50_ms")[] | select(.path == $p.path)][0].value) | \($p.value) |")
+  ' "$OUT/report.json" > "$OUT/report.md"
+  log "report: $OUT/report.json"
+  publish
+}
+publish() {  # the report of the test of the row, whole, goes where the held-out check reads; no other report does
+  if [ -n "$ARGS" ] || [ "$(jq .partial "$OUT/report.json")" != false ]; then return 0; fi
+  local to=$LOADTEST/$STAMP
+  mkdir -p "$to"
+  cp "$OUT/report.md" "$to/report.md"
+  cp "$OUT/report.json" "$to/.report.json"
+  mv "$to/.report.json" "$to/report.json"   # the check takes the newest report.json: it is there whole or not at all
+  log "report of the row: $to/report.json"
+}
+
+# ---------------------------------------------------------------------------------------------------- the steps
+LOCATORS="id_index tags by_time by_author"   # the derived locators of step 3 of the chain (v0.3)
+parts_max() {  # the most active parts of one partition of the tables the inserts write
+  q "SELECT max(c) FROM (SELECT count() AS c FROM system.parts WHERE database = '$DB' AND active
+       AND table IN ('events', 'sightings', 'id_index', 'tags', 'by_time', 'by_author') GROUP BY table, partition_id)"
+}
+part_counts() {  # "<table> <partition> <active parts>" of each month partition
+  q "SELECT table, partition_id, count() FROM system.parts WHERE database = '$DB' AND active
+       AND table IN ('events', 'sightings') GROUP BY table, partition_id ORDER BY table, partition_id FORMAT TSV"
+}
+free_bytes() { q "SELECT free_space FROM system.disks WHERE name = 'default'"; }
+engine_bytes() {  # the folders of the tables of the database: every part, active, outdated or in flight
+  local f=$OUT/.paths-$BASHPID
+  q "SELECT arrayJoin(data_paths) FROM system.tables WHERE database = '$DB' FORMAT TSV" > "$f"
+  # du says 1 when a part goes while it walks the folder; the total is still printed
+  ex -i "$f" clickhouse sh -c 'xargs du -sbc 2> /dev/null | tail -n 1; true' | awk '{ print $1 }'
+}
+epoch_ca() {  # K: the created_at of the sync, in month 1 + cityHash64(id) % N
+  local s l
+  s=$(IFS=,; echo "${START[*]}"); l=$(IFS=,; echo "${LEN[*]}")
+  echo "toUInt64(arrayElement([$s], 1 + cityHash64(id) % $N) + (created_at + $1 * 1000003) % arrayElement([$l], 1 + cityHash64(id) % $N))"
+}
+insert_locator() {  # TABLE K LO HI CA: the rows of the locator TABLE for the events of insert_events, as the
+  # writer derives them (crates/store/src/writer.rs; tags: the single-letter names with a value, docs/spec/data.md#locators)
+  local src="(SELECT $5 AS ca, SHA256(concat(id, '$SEED', '$2')) AS nid, SHA256(concat(pubkey, '$2')) AS npk, kind, tags
+              FROM $PROF.raw WHERE n >= $3 AND n < $4)"
+  case $1 in
+    id_index) echo "INSERT INTO $DB.id_index (id8, created_at, kind, pk4)
+                SELECT substring(nid, 1, 8), ca, kind, substring(npk, 1, 4) FROM $src";;
+    tags) echo "INSERT INTO $DB.tags (name, value, created_at, kind, pk4, id4, ins)
+            SELECT t[1], t[2], ca, kind, substring(npk, 1, 4), substring(nid, 1, 4), toUInt16(today())
+            FROM $src ARRAY JOIN tags AS t WHERE length(t) >= 2 AND match(t[1], '^[A-Za-z]\$')";;
+    by_time) echo "INSERT INTO $DB.by_time (kind, created_at, id8, pk4)
+               SELECT kind, ca, substring(nid, 1, 8), substring(npk, 1, 4) FROM $src";;
+    by_author) echo "INSERT INTO $DB.by_author (pk8, created_at, kind, id8)
+                 SELECT substring(npk, 1, 8), ca, kind, substring(nid, 1, 8) FROM $src";;
+  esac
+}
+locators() {  # K LO HI CA QUERY_ID SETTINGS: the four locator INSERTs in parallel; prints the rows written
+  local tb p pids=() f=$OUT/.loc-$BASHPID
+  for tb in $LOCATORS; do
+    qw "$(insert_locator "$tb" "$1" "$2" "$3" "$4")" "$5-$tb" "$6" > "$f-$tb" & pids+=($!)
+  done
+  for p in "${pids[@]}"; do wait "$p"; done
+  cat "$f"-* | awk '{ s += $1 } END { print s + 0 }'
+  rm -f "$f"-*
+}
+
+# The freeze of the ClickHouse container: "1 <ns>" when tools/longrun paused it, "0 <ns>" when it runs again.
+watch_pauses() {
+  local f was=0 k v st
+  f=$(cgroup_file clickhouse cgroup.events)
+  [ -r "$f" ] || { log "no cgroup.events: pauses are not seen"; return 0; }
+  while :; do
+    st=0
+    while read -r k v; do [ "$k" = frozen ] && st=$v; done < "$f"
+    if [ "$st" != "$was" ]; then echo "$st $(now_ns)" >> "$OUT/pauses.log"; was=$st; fi
+    sleep 0.1
+  done
+}
+paused_ns() {  # T0 T1 (ns): the paused nanoseconds inside [T0, T1]; a pause still open runs to T1
+  awk -v a="$1" -v b="$2" '
+    $1 == 1 { s = $2 } $1 == 0 && s { e = $2; if (e > a && s < b) t += (e < b ? e : b) - (s > a ? s : a); s = 0 }
+    END { if (s && s < b) t += b - (s > a ? s : a); printf "%d", t }' "$OUT/pauses.log"
+}
+
+step_migrate() {
+  log "build bigbrotr for migrate"
+  CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/work/cache/target-multimonth} cargo build --quiet --locked -j 4 -p bigbrotr \
+    --manifest-path "$ROOT/Cargo.toml" 2>> "$OUT/run.log"
+  BIN=${CARGO_TARGET_DIR:-/work/cache/target-multimonth}/debug/bigbrotr
+  log "engines"
+  compose down -v > /dev/null 2>&1 || true   # a run that was killed left its engines and their data
+  # Not "up --wait": a full gate can pause the engines while they start (gates/wait-healthy).
+  compose up -d clickhouse postgres > /dev/null 2>> "$OUT/run.log"
+  # shellcheck disable=SC2046 # one argument per container id
+  "$ROOT/gates/wait-healthy" $(compose ps -q --all clickhouse postgres) 2>> "$OUT/run.log"
+  # On a new volume the entrypoint of postgres first runs a server on its socket only, and the health check
+  # (pg_isready on the socket) passes on it: migrate then found no server on the port (measured). Wait for TCP.
+  local i=0
+  until ex postgres pg_isready -q -h 127.0.0.1 -U bigbrotr 2> /dev/null; do
+    i=$((i + 1)); [ "$i" -lt 600 ] || { log "postgres does not answer on its port"; return 1; }
+    sleep 1
+  done
+  watch_pauses & BG+=($!)
+  migrate
+}
+migrate() {
+  BIGBROTR_CLICKHOUSE_URL="http://$AUTH@127.0.0.1:18423/$DB" BIGBROTR_POSTGRES_URL=$PG_URL \
+    "$BIN" migrate >> "$OUT/run.log" 2>&1
+  # the source user of the dictionary canon, which an installation defines in deploy/clickhouse/users.d
+  # (docs/spec/security.md#secrets), as the schema tests create it
+  q "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'" > /dev/null
+  q "GRANT SELECT ON $DB.relay_canon TO canon_loader" > /dev/null
+  log "migrated"
+}
+
+step_profile() {
+  profile_build "$FILES"
+  [ "$PROFILE" = ok ] || return 0
+  measure profile_skipped "$PROFILE_SKIPPED"
+  q "INSERT INTO $DB.relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source)
+     SELECT rid, url, 'clearnet', 0, 1, 0, now64(3), 'multimonth' FROM $PROF.rank" > /dev/null
+  # one closed req session per relay and month, so bb.presence_of reads sessions as on an installation
+  local i
+  for i in $(seq 0 $((N - 1))); do
+    q "INSERT INTO $DB.sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing,
+         remote_ids, bytes, messages, pages, rejected, unserved, tls, status)
+       SELECT toUInt64($i * 10000000 + rid), rid, 'anon', 'req',
+              concat('{\"since\":', toString(${START[$i]}), ',\"until\":', toString(${START[$i]} + ${LEN[$i]} - 1), '}'),
+              ${START[$i]}, ${START[$i]} + ${LEN[$i]}, fromUnixTimestamp64Milli(toInt64(${START[$i]} + ${LEN[$i]}) * 1000),
+              fromUnixTimestamp64Milli(toInt64(${START[$i]} + ${LEN[$i]}) * 1000 + 60000), 0, 0, 0, 0, 0, 1, map(), [],
+              'verified', 'ok'
+       FROM $PROF.rank" > /dev/null
+  done
+  EVENTS=$(q "SELECT count() FROM $PROF.sets")
+  PER_EVENT=$(q "SELECT sum(length(relays)) / count() FROM $PROF.sets")
+  E=$(awk -v r="$SYNC_RATE" -v e="$EPOCH_S" -v p="$PER_EVENT" 'BEGIN { printf "%d", r * e / p + 0.5 }')
+  log "relays $(q "SELECT count() FROM $PROF.rank"), epoch of $E events"
+}
+
+fill_month() {  # I: month I (0-based) until ROWS sightings; copy c is K = 1000 (I + 1) + c
+  local i=$1 written=0 c=0 lo hi k ca block=0 t0 t1 ev si lx p
+  local st="max_threads=4&max_insert_threads=2&max_memory_usage=4000000000"
+  log "fill ${MONTH[$i]}: $ROWS sightings"
+  HI0[i]=0
+  while [ "$written" -lt "$ROWS" ]; do
+    k=$((1000 * (i + 1) + c)); ca=$(month_ca "$k" "${START[$i]}" "${LEN[$i]}")
+    for lo in $(seq 0 "$E" $((EVENTS - 1))); do
+      [ "$written" -lt "$ROWS" ] || break
+      hi=$((lo + E)); [ "$hi" -gt "$EVENTS" ] && hi=$EVENTS
+      while p=$(parts_max); [ "${p:-0}" -gt "$GOVERNOR" ]; do sleep 10; done
+      t0=$(now_ns)
+      qw "$(insert_events "$k" "$lo" "$hi" "$ca")" "mm-fill-$i-$block-ev" "$st" > "$OUT/.fill-ev" & local pe=$!
+      locators "$k" "$lo" "$hi" "$ca" "mm-fill-$i-$block" "$st" > "$OUT/.fill-lx" & local px=$!
+      si=$(qw "$(insert_sightings "$k" "$lo" "$hi" "$ca")" "mm-fill-$i-$block-si" "$st")
+      wait "$pe"; wait "$px"
+      t1=$(now_ns)
+      ev=$(cat "$OUT/.fill-ev"); lx=$(cat "$OUT/.fill-lx")
+      written=$((written + si))
+      if [ "$c" = 0 ]; then HI0[i]=$hi; fi
+      series fill '{month: $m, block: $b, copy: $c, events: $e, sightings: $s, locators: $x, ms: $ms, parts_max: $p}' \
+        --arg m "${MONTH[$i]}" --argjson b "$block" --argjson c "$c" --argjson e "$ev" --argjson s "$si" \
+        --argjson x "$lx" --argjson ms "$(ms $((t1 - t0)))" --argjson p "${p:-0}"
+      block=$((block + 1))
+      if [ $((block % 100)) = 0 ]; then log "fill ${MONTH[$i]}: block $block, $written sightings, parts $p"; fi
+    done
+    c=$((c + 1))
+  done
+  log "fill ${MONTH[$i]}: $written sightings in $block blocks"
+}
+
+step_fill() {
+  local tb i t0
+  for tb in events sightings; do  # the bulk follows the import rule (docs/spec/data.md#import): fsync off, one sync at the end
+    q "ALTER TABLE $DB.$tb MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0" > /dev/null
+  done
+  t0=$(date +%s)
+  for i in $(seq 0 $((N - 1))); do fill_month "$i"; MONTHS_DONE=$((i + 1)); done
+  for tb in events sightings; do
+    q "ALTER TABLE $DB.$tb MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1" > /dev/null
+  done
+  ex clickhouse sync
+  measure fill_s $(($(date +%s) - t0))
+}
+
+quiet() {  # MAX: until no merge of the database has run for 60 s, at most MAX s of the time the engine ran
+  local t0 now quiet=0
+  t0=$(now_ns)
+  while :; do
+    if [ "$(q "SELECT count() FROM system.merges WHERE database = '$DB'")" = 0 ]; then quiet=$((quiet + 1)); else quiet=0; fi
+    [ "$quiet" -lt 7 ] || return 0   # 0 merges at 7 samples 10 s apart
+    now=$(now_ns)
+    [ $(( (now - t0 - $(paused_ns "$t0" "$now")) / 1000000000 )) -lt "$1" ] || return 1
+    sleep 10
+  done
+}
+
+step_settle() {  # the merges of the fill, at most SETTLE_MAX s; then the part counts "before" the sync
+  log "settle: waiting for the merges, at most $SETTLE_MAX s"
+  quiet "$SETTLE_MAX" || cut "settle: still merging after $SETTLE_MAX s; before = the part counts then"
+  part_counts > "$OUT/before.tsv"
+  # the newest block of each month partition, so the self-test sees a part the sync wrote
+  q "SELECT table, partition_id, max(max_block_number) FROM system.parts WHERE database = '$DB' AND active
+       AND table IN ('events', 'sightings') GROUP BY table, partition_id ORDER BY table, partition_id FORMAT TSV" \
+    > "$OUT/blocks-before.tsv"
+  log "before the sync: $(awk '{ s += $3 } END { print s }' "$OUT/before.tsv") parts in $(wc -l < "$OUT/before.tsv") partitions"
+}
+
+keys() {  # the read keys: per month, ids of copy 0 among the profile rows it wrote, some of the restricted kinds
+  local i k per=$(( (N_WARM + N_COLD) * 4 / N + 1 )) r
+  r=$(( per / 4 + 1 ))
+  : > "$OUT/keys.tsv"
+  for i in $(seq 0 $((N - 1))); do
+    k=$((1000 * (i + 1)))
+    q "SELECT lower(hex(SHA256(concat(id, '$SEED', '$k')))), '${PART[$i]}' FROM (
+         (SELECT id FROM $PROF.raw WHERE n < ${HI0[$i]} AND kind NOT IN ($RESTRICTED) ORDER BY cityHash64(n) LIMIT $per)
+         UNION ALL
+         (SELECT id FROM $PROF.raw WHERE n < ${HI0[$i]} AND kind IN ($RESTRICTED) ORDER BY cityHash64(n) LIMIT $r))
+       FORMAT TSV" >> "$OUT/keys.tsv"
+  done
+  shuf --random-source=<(yes 2> /dev/null) "$OUT/keys.tsv" -o "$OUT/keys.tsv"
+  log "read keys: $(wc -l < "$OUT/keys.tsv"), $(q "SELECT count() FROM $PROF.raw WHERE kind IN ($RESTRICTED)") profile events of the restricted kinds"
+}
+
+CACHES="MARK CACHE,UNCOMPRESSED CACHE,PRIMARY INDEX CACHE,QUERY CONDITION CACHE,MMAP CACHE,PAGE CACHE,INDEX MARK CACHE,INDEX UNCOMPRESSED CACHE,QUERY CACHE"
+cold() {  # PARTITION: every engine cache, then the page cache of the parts a read of a key of PARTITION touches
+  local c f=$OUT/.cold-$BASHPID caches
+  IFS=, read -r -a caches <<< "$CACHES"
+  for c in "${caches[@]}"; do q "SYSTEM DROP $c" > /dev/null; done
+  # only the active parts: the engine removes outdated parts while find walks them (their files then are gone)
+  q "SELECT path FROM system.parts WHERE database = '$DB' AND active
+       AND (table NOT IN ('events', 'sightings') OR partition_id = '$1') FORMAT TSV" > "$f"
+  ex -i "$f" clickhouse sh -c 'xargs -I @ find @ -type f \( -name "*.bin" -o -name "*mrk*" -o -name "*.cidx" \
+      -o -name "*.idx" \) -exec dd if={} iflag=nocache count=0 status=none \;'
+}
+read_sql() {  # PATH ID
+  case "$1" in
+    event_by_id) echo "SELECT * FROM bb.event_by_id(id = '$2') FORMAT Null";;
+    sightings_of) echo "SELECT * FROM bb.sightings_of(id = '$2') FORMAT Null";;
+    presence_of) echo "SELECT * FROM bb.presence_of(id = '$2', at = '2030-01-01 00:00:00.000') FORMAT Null";;
+  esac
+}
+rq() {  # SQL PATH MODE QUERY_ID: one read as reader. A read that fails is an outcome, not an error of the run: its
+  # line in reads-issued.tsv (query id, path, mode, client start and end in ns, curl exit) counts it (step_measures)
+  local t0 rc=0
+  t0=$(now_ns)
+  curl -sS --fail-with-body -u "$READER" "$URL?query_id=$4" --data-binary "$1" > /dev/null 2>> "$OUT/run.log" || rc=$?
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$4" "$2" "$3" "$t0" "$(now_ns)" "$rc" >> "$OUT/reads-issued.tsv"
+  [ "$rc" = 0 ] || log "read $4 failed: curl exit $rc"
+}
+reads_loop() {  # a round every READ_EVERY s until killed: per path N_WARM warm reads, then N_COLD cold reads
+  local round=0 path i id part next
+  mapfile -t KEYS < "$OUT/keys.tsv"
+  local nk=${#KEYS[@]} at=0
+  [ "$nk" -gt 0 ] || { cut "reads: no read keys"; return 1; }
+  while :; do
+    next=$(($(date +%s) + READ_EVERY))
+    round=$((round + 1))
+    for path in event_by_id sightings_of presence_of; do
+      read -r id part <<< "${KEYS[$((at % nk))]}"
+      curl -sS -u "$READER" "$URL?query_id=mm-warmup-$round-$path" --data-binary "$(read_sql "$path" "$id")" \
+        > /dev/null 2>> "$OUT/run.log" || true   # not measured
+      for i in $(seq 1 "$N_WARM"); do
+        read -r id part <<< "${KEYS[$(((at + i) % nk))]}"
+        rq "$(read_sql "$path" "$id")" "$path" warm "mm-read-$round-$path-warm-$i-$part"
+      done
+      for i in $(seq 1 "$N_COLD"); do
+        read -r id part <<< "${KEYS[$(((at + N_WARM + i) % nk))]}"
+        # an exec refused by a pause waits in ex; any other failure ends the reads, and the run fails (bg_ended)
+        cold "$part" || { cut "reads: the cache drop of a cold read failed, see run.log; the reads stopped"; exit 1; }
+        rq "$(read_sql "$path" "$id")" "$path" cold "mm-read-$round-$path-cold-$i-$part"
+      done
+    done
+    at=$((at + N_WARM + N_COLD))
+    [ "$(date +%s)" -ge "$next" ] || sleep $((next - $(date +%s)))
+  done
+}
+sample_loop() {  # every 10 s (1 s while the file .fast is there) until killed: free disk, engine bytes, parts, merges.
+  # A failed sample ends the loop, and the run fails (bg_ended): a gap in the samples could hide the peak.
+  local t0 f b p mg
+  t0=$(date +%s)
+  while :; do
+    f=$(free_bytes); b=$(engine_bytes); p=$(parts_max)
+    mg=$(q "SELECT count() FROM system.merges WHERE database = '$DB'")
+    series samples '{s: $s, at_ns: $at, free_bytes: $f, engine_bytes: $b, parts_max: $p, merges: $m}' \
+      --argjson s $(($(date +%s) - t0)) --argjson at "$(now_ns)" --argjson f "$f" \
+      --argjson b "$b" --argjson p "$p" --argjson m "$mg"
+    if [ -e "$OUT/.fast" ]; then sleep 1; else sleep 10; fi
+  done
+}
+bg_ended() {  # NAME PID: the sampler and the reader run until killed: one that ended before is a failed run
+  local code=0
+  if kill -0 "$2" 2> /dev/null; then return 0; fi
+  wait "$2" || code=$?
+  cut "the $1 loop (pid $2) ended early, exit $code"
+  RUN_FAILED=1
+}
+
+step_sync() {
+  local written=0 c=0 lo=0 k ca epoch=0 tick t0 t1 t2 t3 now si m pids ev lx paused ss sl relays
+  local st="max_threads=2&max_insert_threads=1&max_memory_usage=2000000000"
+  ss=$(IFS=,; echo "${START[*]}"); sl=$(IFS=,; echo "${LEN[*]}")
+  relays=$(q "SELECT count() FROM $PROF.rank")
+  SYNC_START=$(now_ns)
+  log "sync: $SYNC_ROWS sightings, epochs of $E events into ${N} months"
+  tick=$SYNC_START
+  while [ "$written" -lt "$SYNC_ROWS" ]; do
+    [ $((lo + E)) -le "$EVENTS" ] || { lo=0; c=$((c + 1)); }
+    k=$((900000 + c)); ca=$(epoch_ca "$k")
+    epoch=$((epoch + 1))
+    t0=$(now_ns)
+    pids=()
+    for m in $(seq 0 $((N - 1))); do  # the events: one INSERT per month partition (docs/spec/flow.md#epoch, step 2)
+      qw "$(insert_events "$k" "$lo" $((lo + E)) "$ca" "cityHash64(id) % $N = $m")" "mm-sync-$epoch-ev-$m" "$st" \
+        > "$OUT/.sync-ev$m" & pids+=($!)
+    done
+    for m in "${pids[@]}"; do wait "$m"; done
+    t1=$(now_ns)
+    # step 3: sightings and the locators in parallel
+    locators "$k" "$lo" $((lo + E)) "$ca" "mm-sync-$epoch" "$st" > "$OUT/.sync-lx" & local px=$!
+    si=$(qw "$(insert_sightings "$k" "$lo" $((lo + E)) "$ca")" "mm-sync-$epoch-si" "$st")
+    wait "$px"
+    t2=$(now_ns)
+    # step 4: the sessions the epoch closes, one req session of a month window per month (few rows, synced)
+    qw "INSERT INTO $DB.sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing,
+          remote_ids, bytes, messages, pages, rejected, unserved, tls, status)
+        SELECT toUInt64(1000000000 + $epoch * $N + number), toUInt32(1 + ($epoch * $N + number) % $relays), 'anon', 'req',
+               concat('{\"since\":', toString(f), ',\"until\":', toString(f + l - 1), '}'), f, f + l, now64(3), now64(3),
+               0, 0, 0, 0, 0, 1, map(), [], 'verified', 'ok'
+        FROM (SELECT number, arrayElement([$ss], number + 1) AS f, arrayElement([$sl], number + 1) AS l FROM numbers($N))" \
+      "mm-sync-$epoch-se" "$st" > /dev/null
+    # step 5: the PostgreSQL transaction of the epoch, its batch row
+    psql "$PG_URL" -q -v ON_ERROR_STOP=1 -c "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms)
+      VALUES ($epoch, 'multimonth', now(), $(($(date +%s) / 86400)), $si, $(( ($(now_ns) - t0) / 1000000 )))" > /dev/null
+    t3=$(now_ns)
+    ev=$(cat "$OUT"/.sync-ev* | awk '{ s += $1 } END { print s + 0 }'); lx=$(cat "$OUT/.sync-lx")
+    paused=$([ "$(paused_ns "$t0" "$t3")" -gt 0 ] && echo true || echo false)
+    series epochs '{epoch: $i, events: $e, sightings: $s, locators: $x, events_ms: $a, step3_ms: $b, chain_ms: $c,
+                    paused: $p}' \
+      --argjson i "$epoch" --argjson e "$ev" --argjson s "$si" --argjson x "$lx" --argjson a "$(ms $((t1 - t0)))" \
+      --argjson b "$(ms $((t2 - t1)))" --argjson c "$(ms $((t3 - t0)))" --argjson p "$paused"
+    written=$((written + si))
+    lo=$((lo + E))
+    if [ $((epoch % 300)) = 0 ]; then log "sync: epoch $epoch, $written sightings, parts $(parts_max)"; fi
+    tick=$((tick + EPOCH_S * 1000000000))
+    now=$(now_ns)
+    if [ "$now" -lt "$tick" ]; then sleep "$(secs $((tick - now)))"
+    else tick=$now; fi            # the chain was late: the next epoch starts at once
+  done
+  SYNC_END=$(now_ns)
+  measure sync_rows "$written"
+  measure sync_s "$(secs $((SYNC_END - SYNC_START)))"
+  jq -s '[.[] | select(.paused | not) | .chain_ms] | sort |
+      {max: .[-1], p50: .[(length * 0.5 | floor)], p99: .[((length - 1) * 0.99 | ceil)]}' "$OUT/epochs.jsonl" > "$OUT/.chain"
+  if [ "$(jq '.max != null' "$OUT/.chain")" = true ]; then
+    measure chain_epoch_max "$(jq --argjson e "$EPOCH_S" '.max / ($e * 1000) | . * 1000 | round / 1000' "$OUT/.chain")"
+    measure chain_p50_ms "$(jq .p50 "$OUT/.chain")"
+    measure chain_p99_ms "$(jq .p99 "$OUT/.chain")"
+  else
+    cut "sync: every epoch saw the engine paused"
+  fi
+  measure epochs_paused "$(jq -s '[.[] | select(.paused)] | length' "$OUT/epochs.jsonl")"
+  log "sync: $written sightings in $epoch epochs"
+}
+
+self_test_pause() {  # a pause of both engines as tools/longrun makes it (docker pause), over one sample of 10 s:
+  # an exec sent while they are paused waits and then runs, and no loop ends (bg_ended at the end of the backlog)
+  local svc p r n0 rc=0
+  log "self-test: both engines paused for 12 s"
+  n0=$(grep -c 'refused by a pause' "$OUT/run.log" || true)
+  for svc in clickhouse postgres; do docker pause "$PROJECT-$svc-1" > /dev/null; done
+  ex clickhouse true & p=$!
+  # The pause that comes between the wait and the exec: the first wait of this exec says "runs" and does not look,
+  # so the exec goes to the paused container, and the daemon itself refuses it.
+  (eval "unpaused_now() $(declare -f unpaused | tail -n +2)"; looked=0
+   unpaused() { if [ "$looked" = 0 ]; then looked=1; return 0; fi; unpaused_now "$@"; }
+   ex clickhouse true) & r=$!
+  sleep 12
+  if ! kill -0 "$p" 2> /dev/null; then log "self-test: an exec into the paused engine did not wait"; rc=1; fi
+  if ! kill -0 "$r" 2> /dev/null; then log "self-test: an exec that the daemon refused did not wait"; rc=1; fi
+  for svc in clickhouse postgres; do docker unpause "$PROJECT-$svc-1" > /dev/null; done
+  wait "$p" || { log "self-test: the exec sent during the pause failed"; rc=1; }
+  wait "$r" || { log "self-test: the exec that the daemon refused failed after the pause"; rc=1; }
+  [ "$(grep -c 'refused by a pause' "$OUT/run.log" || true)" -gt "$n0" ] \
+    || { log "self-test: the daemon did not refuse the exec into the paused engine"; rc=1; }
+  return "$rc"
+}
+self_test_fail_read() {  # a read that throws in the engine, as path failcheck: it must count as failed, at the limit
+  rq "SELECT throwIf(1, 'multimonth self-test') FORMAT Null" failcheck warm "mm-read-0-failcheck-warm-1-0"
+}
+self_test_measures() {  # after step_measures: the measures the held-out check reads, and the failed read
+  local f=$OUT/measures.jsonl bad=0 path n
+  for path in event_by_id sightings_of presence_of; do
+    n=$(jq -s --arg p "$path" '[.[] | select(.name == "read_ms" and .path == $p)] | length' "$f")
+    [ "$n" = 1 ] || { log "self-test: $n measures read_ms of path $path, want 1"; bad=1; }
+  done
+  n=$(jq -s '[.[] | select(.name == "reads_failed" and .path == "failcheck") | .value] | add // 0' "$f")
+  [ "$n" = 1 ] || { log "self-test: the read that throws counted $n failed, want 1"; bad=1; }
+  n=$(jq -s '[.[] | select(.name == "read_ms" and .path == "failcheck") | .value] | first' "$f")
+  [ "$n" = "$READ_LIMIT_MS" ] || { log "self-test: the read that throws has read_ms $n, want $READ_LIMIT_MS"; bad=1; }
+  n=$(jq -s '[.[] | select(.name == "backlog_cleared_s")] | length' "$f")
+  [ "$n" = 1 ] || { log "self-test: no backlog_cleared_s: the month merges did not bring the parts back"; bad=1; }
+  # the locators against the events they derive from (the source of truth: the events table), as distinct keys
+  n=$(q "SELECT
+           (SELECT uniqExact(substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)) FROM $DB.events)
+             = (SELECT count() FROM $DB.id_index FINAL)
+           AND (SELECT uniqExact(kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)) FROM $DB.events)
+             = (SELECT count() FROM $DB.by_time FINAL)
+           AND (SELECT uniqExact(substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8)) FROM $DB.events)
+             = (SELECT count() FROM $DB.by_author FINAL)
+           AND (SELECT uniqExact(t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4))
+                FROM $DB.events ARRAY JOIN tags AS t WHERE length(t) >= 2 AND match(t[1], '^[A-Za-z]\$'))
+             = (SELECT count() FROM $DB.tags FINAL)
+           AND (SELECT count() FROM $DB.tags) > 0")
+  [ "$n" = 1 ] || { log "self-test: the locators do not match the events"; bad=1; }
+  return "$bad"
+}
+self_test_place() {  # the place of the report. Three runs of report on copies of the files of this run, each with a
+  # loadtest folder of its own: no flag and no cut (the control: it must leave its report there), --sync-rows alone,
+  # and no flag with a cut. The cut is a real one: one query of the sampler fails (no engine on the port), the sampler
+  # ends, and the run sees it. And this run, which has a flag, left nothing in LOADTEST.
+  # Never called under "||": the sampler must end by errexit, as it does in a run.
+  local d=$OUT/place c i p
+  for c in full sync-rows cut; do
+    mkdir -p "$d/$c"
+    cp "$OUT"/{measures,fill,epochs,samples,reads,optimize}.jsonl "$d/$c/"
+    : > "$d/$c/partial.txt"
+  done
+  (OUT=$d/full; LOADTEST=$d/loadtest-full; ARGS=; report)
+  (OUT=$d/sync-rows; LOADTEST=$d/loadtest-sync-rows; ARGS="--sync-rows $SYNC_ROWS"; report)
+  (OUT=$d/cut; LOADTEST=$d/loadtest-cut; ARGS=
+   (URL=http://127.0.0.1:1/; sample_loop) 2> "$OUT/sampler.err" & p=$!
+   i=0; while kill -0 "$p" 2> /dev/null && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+   bg_ended sampler "$p"
+   [ -s "$OUT/partial.txt" ] || kill "$p"   # it runs on: no cut, and the checks below fail
+   report)
+  if [ "$(jq .partial "$d/loadtest-full/$STAMP/report.json" 2> /dev/null)" != false ] \
+    || ! [ -s "$d/loadtest-full/$STAMP/report.md" ]; then
+    log "self-test: a run with no flag and no cut left no report in its loadtest folder"; SELF_OK=0
+  fi
+  if [ -e "$d/loadtest-sync-rows" ]; then log "self-test: a run with --sync-rows left a report in loadtest"; SELF_OK=0; fi
+  if [ "$(jq '.partial and (.partial_reasons | any(test("the sampler loop")))' "$d/cut/report.json")" != true ]; then
+    log "self-test: the sampler ended at a failed query and the report is not partial"; SELF_OK=0
+  fi
+  if [ -e "$d/loadtest-cut" ]; then log "self-test: a partial run left a report in loadtest"; SELF_OK=0; fi
+  if [ -e "$LOADTEST/$STAMP" ]; then log "self-test: this run (a flag) left a report in $LOADTEST/$STAMP"; SELF_OK=0; fi
+}
+self_test_parts() {  # after the sync: a part with a newer block in every month partition of events and sightings
+  local tb i b0 b1 bad=0
+  for tb in events sightings; do
+    for i in $(seq 0 $((N - 1))); do
+      b0=$(awk -v t="$tb" -v p="${PART[$i]}" '$1 == t && $2 == p { print $3 }' "$OUT/blocks-before.tsv")
+      b1=$(q "SELECT max(max_block_number) FROM system.parts WHERE database = '$DB' AND active AND table = '$tb'
+                AND partition_id = '${PART[$i]}'")
+      if [ -z "$b0" ] || [ "$b1" -le "$b0" ]; then log "self-test: no new part in $tb ${PART[$i]}"; bad=1; fi
+    done
+  done
+  return "$bad"
+}
+
+run_s() {  # T0 (ns): the seconds since T0 in the time the engine ran
+  local now
+  now=$(now_ns)
+  echo $(( (now - $1 - $(paused_ns "$1" "$now")) / 1000000000 ))
+}
+merge_month() {  # TABLE PARTITION: one OPTIMIZE ... FINAL of the partition, as maintain runs it; samples every 1 s
+  local t0 opt rc=0
+  log "backlog: OPTIMIZE FINAL $1 $2, $(q "SELECT count() FROM system.parts WHERE database = '$DB' AND active
+    AND table = '$1' AND partition_id = '$2'") parts"
+  : > "$OUT/.fast"
+  t0=$(now_ns)
+  # exec: OPT is the curl itself, so finish can stop it (a curl left behind holds the pipes of tools/longrun)
+  (exec curl -sS --fail-with-body -u "$AUTH" "$URL?query_id=mm-merge-$1-$2&alter_sync=2&optimize_throw_if_noop=0" \
+    --data-binary "OPTIMIZE TABLE $DB.$1 PARTITION ID '$2' FINAL" > /dev/null) &
+  OPT=$!
+  opt=$OPT
+  wait "$opt" || rc=$?
+  OPT=
+  rm -f "$OUT/.fast"
+  [ "$rc" = 0 ] || { log "backlog: OPTIMIZE FINAL $1 $2 failed: curl exit $rc"; return "$rc"; }
+  series optimize '{table: $t, partition: $p, s: $s}' --arg t "$1" --arg p "$2" --argjson s "$(run_s "$t0")"
+}
+step_backlog() {  # the merges after the sync, then the forced merge of each month; at most BACKLOG_MAX s of run time
+  local last i tb above
+  log "backlog: the merges of the engine, then the forced merge of each month, at most $BACKLOG_MAX s"
+  if ! quiet "$BACKLOG_MAX"; then cut "backlog: still merging after $BACKLOG_MAX s of run time"; return 0; fi
+  # the merges of the engine end at the end of its last merge, from the end of the sync in the time the engine ran
+  last=$(q "SELECT toUnixTimestamp64Nano(max(event_time_microseconds)) FROM system.part_log
+            WHERE database = '$DB' AND event_type = 'MergeParts'")
+  if [ "$last" -gt "$SYNC_END" ]; then
+    measure merge_quiet_s $(( (last - SYNC_END - $(paused_ns "$SYNC_END" "$last")) / 1000000000 ))
+  else
+    measure merge_quiet_s 0
+  fi
+  measure parts_above_before_merge "$(parts_above)"
+  # The engine merges the small parts of the sync into the parts of a month only by its forced merge, 30 days after
+  # the last insert, or maintain does on harm (data.md#compaction): so the backlog is that merge of each month.
+  for i in $(seq 0 $((N - 1))); do
+    for tb in events sightings; do
+      [ "$(run_s "$SYNC_END")" -lt "$BACKLOG_MAX" ] || { cut "backlog: not cleared after $BACKLOG_MAX s of run time"; return 0; }
+      [ "$(q "SELECT count() FROM system.parts WHERE database = '$DB' AND active AND table = '$tb'
+              AND partition_id = '${PART[$i]}'")" -gt 1 ] || continue
+      merge_month "$tb" "${PART[$i]}"
+    done
+  done
+  measure month_merge_s "$(jq -s '[.[].s] | add // 0' "$OUT/optimize.jsonl")"
+  above=$(parts_above)
+  if [ "$above" = 0 ]; then
+    measure backlog_cleared_s "$(run_s "$SYNC_END")"
+  else
+    cut "backlog: $above parts above the part counts before the sync after the forced merges"
+  fi
+}
+parts_above() {  # the parts of the month partitions of events and sightings above their count before the sync
+  part_counts | awk 'NR == FNR { b[$1 " " $2] = $3; next } $3 > b[$1 " " $2] { n += $3 - b[$1 " " $2] }
+                     END { print n + 0 }' "$OUT/before.tsv" -
+}
+
+step_measures() {  # the disk and the read measures, from the series
+  local end
+  # at the end: the bytes of the active parts; the outdated parts, read after du, go after old_parts_lifetime
+  end=$(( $(engine_bytes) - $(q "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = '$DB' AND NOT active") ))
+  measure peak_disk_need_bytes "$(jq -s --argjson end "$end" '[.[] | .engine_bytes] | (max // $end) - $end' "$OUT/samples.jsonl")"
+  measure free_bytes_low "$(jq -s '[.[] | .free_bytes] | min // null' "$OUT/samples.jsonl")"
+  q "SELECT table, partition_id, sum(bytes_on_disk) AS b FROM system.parts WHERE database = '$DB' AND active
+       AND table IN ('events', 'sightings') GROUP BY table, partition_id ORDER BY b DESC LIMIT 1 FORMAT TSV" |
+    while read -r tb part b; do measure largest_partition_bytes "$b" table="$tb" partition="$part"; done
+  measure events "$(q "SELECT count() FROM $DB.events")"
+  measure sightings "$(q "SELECT count() FROM $DB.sightings")"
+  measure restricted_events "$(q "SELECT count() FROM $DB.events WHERE kind IN ($RESTRICTED)")"
+  # Each read the client sent (reads-issued.tsv) with its outcome in the query log: a read is ok when curl ended 0
+  # and the log has its QueryFinish (ms: the engine's time); any other read failed (an exception in the log, or
+  # none: it never reached the engine) and counts at READ_LIMIT_MS. A read whose client time overlaps a pause is
+  # not measured, failed or not: its count is reads_paused.
+  q "SYSTEM FLUSH LOGS" > /dev/null
+  q "SELECT query_id, toString(type) AS type,
+            (toUnixTimestamp64Micro(event_time_microseconds) - toUnixTimestamp64Micro(query_start_time_microseconds)) / 1000 AS ms
+     FROM system.query_log WHERE type != 'QueryStart' AND query_id LIKE 'mm-read-%' FORMAT JSONEachRow" > "$OUT/.qlog.jsonl"
+  awk 'FILENAME == ARGV[1] { if ($1 == 1) s = $2; else if (s) { a[++n] = s; b[n] = $2; s = 0 }; next }
+       FNR == 1 && s { a[++n] = s; b[n] = 1e30; s = 0 }
+       { p = 0; for (i = 1; i <= n; i++) if (a[i] < $5 && b[i] > $4) p = 1; print $0 "\t" p }' \
+    "$OUT/pauses.log" FS='\t' "$OUT/reads-issued.tsv" |
+    jq -n -R -c --slurpfile log "$OUT/.qlog.jsonl" --argjson lim "$READ_LIMIT_MS" '
+      (reduce $log[] as $q ({}; .[$q.query_id] = $q)) as $l | inputs
+      | split("\t") | {query_id: .[0], path: .[1], mode: .[2], t0: (.[3] | tonumber), t1: (.[4] | tonumber),
+                       curl: (.[5] | tonumber), paused: (.[6] == "1")} as $r
+      | $l[$r.query_id] as $q
+      | $r + {log: ($q.type // null), ok: ($r.curl == 0 and $q.type == "QueryFinish")}
+      | . + {ms: (if .ok then $q.ms else $lim end)}' > "$OUT/reads.jsonl"
+  jq -s -c '
+    def p50: sort | .[(length * 0.5 | floor)];
+    def p99: sort | .[((length - 1) * 0.99 | ceil)];
+    def m($n; $v): {row: "multimonth", name: $n, value: $v};
+    [.[] | select(.paused | not)] as $r
+    | ($r | group_by(.path)[] | {path: .[0].path} as $k
+        | ($k + m("read_ms"; map(.ms) | p99)), ($k + m("read_p50_ms"; map(.ms) | p50))),
+      ($r | group_by(.path + " " + .mode)[] | {path: .[0].path, mode: .[0].mode} as $k
+        | ($k + m("read_by_mode_ms"; map(.ms) | p99)), ($k + m("read_by_mode_p50_ms"; map(.ms) | p50))),
+      (group_by(.path + " " + .mode)[] | {path: .[0].path, mode: .[0].mode} as $k
+        | ($k + m("reads"; map(select(.paused | not)) | length)),
+          ($k + m("reads_failed"; map(select((.paused | not) and (.ok | not))) | length)),
+          ($k + m("reads_paused"; map(select(.paused)) | length)))' "$OUT/reads.jsonl" >> "$OUT/measures.jsonl"
+  local failed
+  failed=$(jq -s '[.[] | select((.paused | not) and (.ok | not))] | length' "$OUT/reads.jsonl")
+  [ "$failed" = 0 ] || log "reads: $failed reads failed, each counted at $READ_LIMIT_MS ms in the p99 (reads.jsonl)"
+}
+
+ddl() {  # the DDL of the databases bigbrotr and bb, one object per line
+  q "SELECT database, name, replaceRegexpAll(create_table_query, '\\n', ' ') FROM system.tables
+     WHERE database IN ('$DB', 'bb') ORDER BY database, name FORMAT TSVRaw"
+}
+self_test_ddl() {  # the scratch database against one built again by migrate on empty databases
+  ddl > "$OUT/ddl-run.tsv"
+  q "DROP DATABASE bb SYNC" > /dev/null
+  q "DROP DATABASE $DB SYNC" > /dev/null
+  q "CREATE DATABASE $DB" > /dev/null
+  ex postgres psql -q -U bigbrotr -d postgres -c "DROP DATABASE $DB WITH (FORCE)" -c "CREATE DATABASE $DB" \
+    >> "$OUT/run.log"
+  migrate
+  ddl > "$OUT/ddl-migrate.tsv"
+  if ! diff "$OUT/ddl-migrate.tsv" "$OUT/ddl-run.tsv" > "$OUT/ddl.diff"; then
+    log "self-test: the DDL differs from migrate, see $OUT/ddl.diff"; return 1
+  fi
+  log "self-test: the DDL of $(wc -l < "$OUT/ddl-run.tsv") objects equals migrate"
+}
+
+# ---------------------------------------------------------------------------------------------------- the run
+log "run: $N months of $ROWS sightings, sync of $SYNC_ROWS, report in $OUT"
+T_RUN=$(date +%s)
+step_migrate
+PROFILE=
+step_profile
+[ "$PROFILE" = ok ] || { echo "months 0"; exit 0; }
+declare -a HI0
+step_fill
+measure months "$MONTHS_DONE"
+step_settle
+keys
+sample_loop & SAMPLER=$!; BG+=("$SAMPLER")
+reads_loop & READER_PID=$!; BG+=("$READER_PID")
+RUN_FAILED=0
+step_sync
+SELF_OK=1
+if [ "$SELF_TEST" = 1 ]; then
+  self_test_parts || SELF_OK=0
+  self_test_pause || SELF_OK=0
+  self_test_fail_read
+fi
+step_backlog
+bg_ended sampler "$SAMPLER"
+bg_ended reads "$READER_PID"
+kill "$SAMPLER" "$READER_PID" 2> /dev/null || true   # the watcher runs on
+wait "$SAMPLER" "$READER_PID" 2> /dev/null || true
+step_measures
+report
+if [ "$SELF_TEST" = 1 ]; then self_test_measures || SELF_OK=0; self_test_place; self_test_ddl || SELF_OK=0; fi
+log "run: $(($(date +%s) - T_RUN)) s"
+echo "months $MONTHS_DONE"
+[ "$RUN_FAILED" = 0 ] || { echo "multimonth: a background loop failed, see $OUT/partial.txt" >&2; exit 1; }
+if [ "$SELF_TEST" = 1 ]; then
+  [ "$SELF_OK" = 1 ] || { echo "self-test FAILED, see $OUT/run.log" >&2; exit 1; }
+  echo "self-test ok: a new part in each of the $((2 * N)) month partitions after the sync; an exec during a pause waited, so"
+  echo "  did one that the daemon refused, and no loop ended; a read that throws counted failed at $READ_LIMIT_MS ms; one"
+  echo "  read_ms per path; the backlog cleared after the month merges; the locators equal the events; only a run with no"
+  echo "  flag and no cut left its report in loadtest; the DDL equals migrate"
+fi

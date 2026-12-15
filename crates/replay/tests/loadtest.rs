@@ -1,0 +1,387 @@
+//! The load test harness against its sources of truth: the table of docs/EXIT.md#load-test, read by a parser of
+//! this file, and the record tables of the migrations on the ClickHouse of compose.yaml.
+
+// clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bigbrotr_replay::loadtest::ch::Ch;
+use bigbrotr_replay::loadtest::pass::{Item, ROWS};
+use bigbrotr_replay::loadtest::{row0, stack};
+
+const EXIT: &str = include_str!("../../../docs/EXIT.md");
+const RECORD_DDL: &str = include_str!("../../../migrations/clickhouse/0001_record.sql");
+
+/// The cells of the rows of the table under `<a id="load-test"></a>`: `(row, stage, cell)`.
+fn exit_rows() -> Vec<(u8, String, String)> {
+    let table = EXIT
+        .split("<a id=\"load-test\"></a>")
+        .nth(1)
+        .expect("docs/EXIT.md has the anchor load-test");
+    table
+        .lines()
+        .skip_while(|l| !l.starts_with('|'))
+        .take_while(|l| l.starts_with('|'))
+        .filter_map(|l| {
+            let cells: Vec<&str> = l.trim_matches('|').split('|').map(str::trim).collect();
+            let row = cells.first()?.parse().ok()?;
+            Some((row, cells.get(1)?.to_string(), cells.get(2)?.to_string()))
+        })
+        .collect()
+}
+
+/// The numbers of a cell in their order: `3,858` is one number, `1.1` one, `50%` is 50.
+fn numbers(cell: &str) -> Vec<f64> {
+    let chars: Vec<char> = cell.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        // Digits inside a word (`p95`, `NIP-77` is not one) name something; they are no value.
+        if i > 0 && chars[i - 1].is_ascii_alphabetic() {
+            while i < chars.len() && chars[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            continue;
+        }
+        let mut text = String::new();
+        while i < chars.len() {
+            let c = chars[i];
+            let next_digit = chars.get(i + 1).is_some_and(char::is_ascii_digit);
+            if c.is_ascii_digit() {
+                text.push(c);
+            } else if c == ',' && next_digit && chars.get(i + 4).is_none_or(|c| !c.is_ascii_digit())
+            {
+                // A thousands separator: three digits follow, then no digit.
+            } else if c == '.' && next_digit {
+                text.push(c);
+            } else {
+                break;
+            }
+            i += 1;
+        }
+        out.push(text.parse().unwrap());
+    }
+    out
+}
+
+// Property: every pass value and setup number the harness uses for rows 0 to 3 is the number of the cell of
+// docs/EXIT.md#load-test at the same place, and the stage is the cell's. Source of truth: the table, read here by a
+// parser that shares no code with the harness.
+#[test]
+fn pass_values_match_exit_md() {
+    let exit = exit_rows();
+    assert_eq!(exit.len(), 8, "rows 0 to 7 of the table");
+    assert_eq!(
+        numbers("at least 3,858 events/s, live p95 ≤ 1.1 ×, 50%"),
+        vec![3858.0, 1.1, 50.0]
+    );
+    for row in &ROWS {
+        let (_, stage, cell) = exit
+            .iter()
+            .find(|(r, _, _)| *r == row.row)
+            .unwrap_or_else(|| panic!("row {} in docs/EXIT.md", row.row));
+        assert_eq!(stage, row.stage, "stage of row {}", row.row);
+        let ours: Vec<f64> = row
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::Setup(n) => *n,
+                Item::Pass { exit, .. } => *exit,
+            })
+            .collect();
+        assert_eq!(ours, numbers(cell), "row {}: {cell}", row.row);
+    }
+}
+
+/// A database of its own on the ClickHouse of compose.yaml, removed at the end.
+struct TempCh {
+    ch: Ch,
+    name: String,
+}
+
+impl TempCh {
+    fn new() -> TempCh {
+        let url = std::env::var("BB_TEST_CLICKHOUSE")
+            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+        let ch = Ch::parse(&url).unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let name = format!("t_{}_{}", now.as_secs(), now.subsec_nanos());
+        ch.query(&format!("CREATE DATABASE {name}")).unwrap();
+        TempCh { ch, name }
+    }
+
+    /// The `CREATE TABLE` of `table` from the migration, in this database.
+    fn table(&self, table: &str) {
+        let head = format!("CREATE TABLE IF NOT EXISTS {table} (");
+        let code: String = RECORD_DDL
+            .lines()
+            .map(|l| l.split("--").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let ddl = code
+            .split(';')
+            .find(|s| s.contains(&head))
+            .unwrap_or_else(|| panic!("{table} in 0001_record.sql"));
+        let ddl = ddl.replace(&head, &format!("CREATE TABLE {}.{table} (", self.name));
+        self.ch.query(&ddl).unwrap();
+    }
+}
+
+impl Drop for TempCh {
+    fn drop(&mut self) {
+        let _ = self
+            .ch
+            .query(&format!("DROP DATABASE IF EXISTS {}", self.name));
+    }
+}
+
+const T0: u64 = 1_800_000_000_000;
+
+fn sighting(db: &str, relay: u32, id: u8, method: &str, ms: u64) -> String {
+    format!(
+        "INSERT INTO {db}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         VALUES (1700000000, unhex('{}'), {relay}, '{method}', 0, fromUnixTimestamp64Milli({ms}), 1, 1)",
+        format!("{id:02x}").repeat(32)
+    )
+}
+
+// Property: row 0 counts a copy of the served log with no sighting for its relay as missing, and a sighting of a
+// pair that no step served as extra, and nothing when the record holds exactly the served pairs; a served URL that
+// is no relay of the registry is missing, never dropped. Source of truth: the rows planted and deleted by hand in the
+// tables of the migration.
+#[test]
+fn row0_finds_a_missing_copy() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    db.table("relays");
+    row0::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relays (id, url, network, host, norm_version, secret_path, discovered_at, \
+         discovered_source) VALUES (1, 'ws://r0.replay.test:4000', 'clearnet', 1, 1, 0, now64(3), 'config'), \
+         (2, 'ws://r1.replay.test:4000', 'clearnet', 1, 1, 0, now64(3), 'config')"
+    ))
+    .unwrap();
+    let names = [
+        (
+            "ws://127.0.2.1:4000".to_owned(),
+            "ws://r0.replay.test:4000".to_owned(),
+        ),
+        // Another address on the same port: the map holds the address, not only the port.
+        (
+            "ws://127.0.2.2:4000".to_owned(),
+            "ws://r1.replay.test:4000".to_owned(),
+        ),
+    ];
+    row0::map_relays(
+        ch,
+        &format!("(SELECT id, url FROM {name}.relays FINAL)"),
+        name,
+        &names,
+    )
+    .unwrap();
+    // Step 1 served id 01 on both relays (live), id 02 on relay 2 (req).
+    let id = |b: u8| format!("{b:02x}").repeat(32);
+    let log = format!(
+        "ws://127.0.2.1:4000\t{a}\tlive\t{t}\nws://127.0.2.2:4000\t{a}\tlive\t{t}\nws://127.0.2.2:4000\t{b}\treq\t{t}\n",
+        a = id(1),
+        b = id(2),
+        t = T0 + 10
+    );
+    row0::load(ch, name, 1, log.as_bytes()).unwrap();
+    for (relay, i, method) in [(1, 1, "live"), (2, 1, "live"), (2, 2, "req")] {
+        ch.query(&sighting(name, relay, i, method, T0 + 20))
+            .unwrap();
+    }
+    let check = || row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
+    let whole = check();
+    assert_eq!((whole.missing, whole.extra), (0, 0));
+    assert_eq!(row0::summary(&[whole]), "0 missing · 0 extra over 1 step");
+
+    // A sighting deleted by hand after the step.
+    ch.query(&format!(
+        "ALTER TABLE {name}.sightings DELETE WHERE relay = 2 AND id = unhex('{}') SETTINGS mutations_sync = 2",
+        id(2)
+    ))
+    .unwrap();
+    let lost = check();
+    assert_eq!((lost.missing, lost.extra), (1, 0));
+    assert_eq!(row0::summary(&[lost]), "1 missing · 0 extra over 1 step");
+
+    // A planted sighting of a pair never served: id 01 on relay 1 by req is served (as live), id 03 is not.
+    ch.query(&sighting(name, 1, 1, "req", T0 + 30)).unwrap();
+    ch.query(&sighting(name, 1, 3, "live", T0 + 30)).unwrap();
+    let planted = check();
+    assert_eq!((planted.missing, planted.extra), (1, 1));
+    assert_eq!(row0::summary(&[planted]), "1 missing · 1 extra over 1 step");
+    // Outside the window of the step it is no extra of that step.
+    assert_eq!(
+        row0::check(ch, name, name, 1, T0 + 31, T0 + 60_000)
+            .unwrap()
+            .extra,
+        0
+    );
+
+    // A copy served under a URL that no relay of the registry has.
+    row0::load(
+        ch,
+        name,
+        2,
+        format!("ws://127.0.2.3:4000\t{}\tlive\t{}\n", id(4), T0).as_bytes(),
+    )
+    .unwrap();
+    let unknown = row0::check(ch, name, name, 2, T0 + 60_000, T0 + 120_000).unwrap();
+    assert_eq!((unknown.missing, unknown.extra), (1, 0));
+}
+
+// Property: a copy that was served before the step quiesced and is recorded only after the first count (it waited in
+// the socket buffers of a relay whose reads collect paused) is late, not missing: row 0 counts again after each newer
+// epoch and ends at 0; a copy that never arrives is still missing when the wait for an epoch ends at its limit.
+// Source of truth: the served line and the sighting planted by hand, the second one only at the first newer epoch.
+#[test]
+fn row0_counts_a_late_copy_again() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_map VALUES ('ws://127.0.2.1:4000', 1)"
+    ))
+    .unwrap();
+    let id = |b: u8| format!("{b:02x}").repeat(32);
+    let line = |step: u32, b: u8| {
+        let log = format!("ws://127.0.2.1:4000\t{}\tlive\t{}\n", id(b), T0 + 10);
+        row0::load(ch, name, step, log.as_bytes()).unwrap();
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let count =
+        |step: u32| move || row0::check(ch, name, name, step, T0, T0 + 60_000).map(|c| (c, ()));
+
+    // Step 1: the copy arrives at the first newer epoch.
+    line(1, 1);
+    let (mut epochs, mut first) = (0, None);
+    let (late, (), quiesced) = rt
+        .block_on(row0::recount(
+            true,
+            || {
+                let c = count(1)()?;
+                first.get_or_insert(c.0.missing);
+                Ok(c)
+            },
+            async || {
+                epochs += 1;
+                ch.query(&sighting(name, 1, 1, "live", T0 + 20_000))
+                    .unwrap();
+                true
+            },
+        ))
+        .unwrap();
+    assert_eq!(
+        first,
+        Some(1),
+        "the first count runs before the copy is recorded"
+    );
+    assert_eq!(
+        (late.missing, late.extra, quiesced, epochs),
+        (0, 0, true, 1)
+    );
+
+    // Step 2: the copy never arrives; the third wait ends at its limit.
+    line(2, 2);
+    let mut waits = 0;
+    let (lost, (), quiesced) = rt
+        .block_on(row0::recount(true, count(2), async || {
+            waits += 1;
+            waits < 3
+        }))
+        .unwrap();
+    assert_eq!((lost.missing, quiesced, waits), (1, false, 3));
+
+    // A step that did not quiesce keeps its first count and waits for no epoch.
+    let (once, (), _) = rt
+        .block_on(row0::recount(false, count(2), async || panic!("no wait")))
+        .unwrap();
+    assert_eq!(once.missing, 1);
+}
+
+/// A container of its own, removed at the end.
+struct TempContainer(String);
+
+impl Drop for TempContainer {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &self.0])
+            .output();
+    }
+}
+
+fn docker(args: &[&str]) -> String {
+    let out = std::process::Command::new("docker")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "docker {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+// Property: a service whose main process the OOM killer ends during a step, with no restart policy (as in
+// tests/load/compose.yaml), keeps its Id and start time and loses its cgroup; it still counts as a memory error,
+// and the same container running and unchanged does not. Source of truth: a real container of the PostgreSQL 18
+// image of compose.yaml with a memory limit of 32 MiB, whose process then reads /dev/zero as one line.
+#[test]
+fn an_oom_killed_service_is_a_memory_error() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let name = format!("t_{}_{}", now.as_secs(), now.subsec_nanos());
+    // The process waits for the file /dev/shm/go, then holds a line of /dev/zero that never ends.
+    let script = "while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exec tail /dev/zero";
+    let id = docker(&[
+        "run",
+        "-d",
+        "--name",
+        &name,
+        "--restart",
+        "no",
+        "--memory",
+        "32m",
+        "--memory-swap",
+        "32m",
+        "--entrypoint",
+        "sh",
+        "postgres:18",
+        "-c",
+        script,
+    ]);
+    let _container = TempContainer(id.clone());
+    let start = stack::inspect("collect", &id).unwrap();
+    assert_eq!(
+        (start.status.as_str(), start.oom_killed),
+        ("running", false)
+    );
+    assert!(
+        stack::memory_errors(std::slice::from_ref(&start), std::slice::from_ref(&start)).is_empty()
+    );
+
+    // The step: the process takes memory until the kernel kills it; `docker wait` returns when it has ended.
+    docker(&["exec", &id, "touch", "/dev/shm/go"]);
+    docker(&["wait", &id]);
+    let end = stack::inspect("collect", &id).unwrap();
+    assert_eq!(
+        (end.id.as_str(), end.started_at.as_str()),
+        (start.id.as_str(), start.started_at.as_str()),
+        "the same container, not started again"
+    );
+    assert_eq!((end.status.as_str(), end.oom_killed), ("exited", true));
+    assert_eq!(stack::memory_errors(&[start], &[end]), vec!["collect"]);
+}

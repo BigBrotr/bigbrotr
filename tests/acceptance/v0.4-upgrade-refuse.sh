@@ -13,7 +13,7 @@
 #   mutations; every PostgreSQL relation with kind and columns, every table with exact rows and
 #   n_tup_ins + n_tup_upd + n_tup_del). Both snapshots are taken after lib.sh quiesce (merges stopped, none running);
 #   the second one when no session of migrate is left in pg_stat_activity, and 2 s later, so its statistics are in;
-#   the container of each engine and its RestartCount are the same before and after migrate (a restarted ClickHouse
+#   the container Id of each engine and its raw StartedAt are the same before and after migrate (a restarted ClickHouse
 #   starts its merges again, so the snapshots would not compare the same state);
 # - one line of the message of migrate names the rebuild with both words BIGBROTR_DATA and delete
 #   (docs/spec/deploy.md#upgrade).
@@ -50,10 +50,12 @@ rm -rf "$t"
 bb "$a" config env > /dev/null || acc_fail "config env of this build on its own bigbrotr.toml failed"
 (cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1) \
   || acc_fail "the engines did not start on the compose.yaml of this build"
-engines() {  # engines: "<container id>:<RestartCount>" of each engine (a restart inside the container counts)
+# engines: "<container id>:<raw StartedAt>" of each engine. A restart inside the container gives a new StartedAt;
+# RestartCount is no mark (Docker sets it to 0 on `docker restart` and on a stop and start).
+engines() {
   for e in clickhouse postgres; do
     c=$(cd "$a" && docker compose ps -q "$e" | head -n 1)
-    [ -z "$c" ] || docker inspect -f '{{.Id}}:{{.RestartCount}}' "$c"
+    [ -z "$c" ] || docker inspect -f '{{.Id}}:{{.State.StartedAt}}' "$c"
   done | paste -sd ' ' -
 }
 ids=$(engines)
