@@ -9,6 +9,8 @@
 mod admit;
 mod health;
 pub(crate) mod metrics;
+#[cfg(test)]
+mod neg;
 #[cfg_attr(
     not(test),
     expect(

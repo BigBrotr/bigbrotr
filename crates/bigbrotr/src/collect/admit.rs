@@ -473,14 +473,15 @@ impl Stage {
             started_ms: e.started_ms,
             ended_ms: e.ended_ms,
             found: e.found.saturating_sub(u64::from(dropped)),
-            // Ids announced and never served, the size of the relay's set and the pages come with history (v0.2).
-            missing: 0,
+            // The unserved ids of a `neg` row, as `scheduler::unserved` ended it. The size of the relay's set and the
+            // pages come with history (v0.2).
+            missing: e.missing,
             remote_ids: 0,
             bytes: e.bytes,
             messages: e.messages,
             pages: 0,
             rejected: rejected.into_iter().collect(),
-            unserved: Vec::new(),
+            unserved: e.unserved,
             tls: self.tls(e.relay),
             status: e.status,
         })

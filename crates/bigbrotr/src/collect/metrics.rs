@@ -1,5 +1,5 @@
-//! The admission metrics of collect, prefix `bb_bigbrotr_`, on the registry of the process
-//! (docs/spec/flow.md#metrics, the row "admission"; docs/spec/code.md#metrics). No metric has a relay label: the
+//! The metrics of collect, prefix `bb_bigbrotr_`, on the registry of the process (docs/spec/flow.md#metrics, the rows
+//! "admission" and `bb_bigbrotr_unserved_ids_total`; docs/spec/code.md#metrics). No metric has a relay label: the
 //! per-relay counts are in the session rows.
 
 use std::sync::atomic::AtomicU64;
@@ -25,6 +25,9 @@ pub(crate) struct AdmitMetrics {
     pub(crate) dedupe_hit_ratio: Gauge<f64, AtomicU64>,
     /// The ids that wait for the answer of the fallback read, the one in flight included.
     pub(crate) fallback_queue: Gauge,
+    /// The `missing` of each final `neg` row: ids announced by NIP-77 and not served after 3 attempts
+    /// (`scheduler::unserved`).
+    pub(crate) unserved_ids: Counter,
 }
 
 impl AdmitMetrics {
@@ -40,7 +43,7 @@ impl AdmitMetrics {
     }
 }
 
-/// Registers the admission metrics under `bb_bigbrotr_` and returns the handles. One call per registry.
+/// Registers the metrics of collect under `bb_bigbrotr_` and returns the handles. One call per registry.
 pub(crate) fn register(r: &mut Registry) -> AdmitMetrics {
     let m = AdmitMetrics::default();
     let r = r.sub_registry_with_prefix("bb_bigbrotr");
@@ -59,6 +62,11 @@ pub(crate) fn register(r: &mut Registry) -> AdmitMetrics {
         "fallback_queue",
         "Ids that wait for the batched fallback read of the events key, the read in flight included",
         m.fallback_queue.clone(),
+    );
+    r.register(
+        "unserved_ids",
+        "Ids that a relay announced by NIP-77 and did not serve after the 3 attempts of wanted: the sum of missing over the final neg rows",
+        m.unserved_ids.clone(),
     );
     m
 }
