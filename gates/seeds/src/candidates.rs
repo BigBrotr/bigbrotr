@@ -166,7 +166,7 @@ async fn read_feed(relay: &str, since: u64) -> Result<Vec<String>, String> {
             .await
             .map_err(|e| format!("send: {}", kind_of(&e)))?;
         let deadline = Instant::now() + PAGE_TIMEOUT;
-        let (mut oldest, mut new) = (None::<u64>, 0usize);
+        let (mut oldest, mut new, mut got) = (None::<u64>, 0usize, 0u64);
         loop {
             let text = match timeout_at(deadline, ws.next()).await {
                 Err(_) => {
@@ -192,6 +192,11 @@ async fn read_feed(relay: &str, since: u64) -> Result<Vec<String>, String> {
                 v.get(1).and_then(Value::as_str),
             ) {
                 (Some("EVENT"), Some("seeds")) => {
+                    // A relay that sends more than the limit asked is hostile: the memory of a page stays bounded.
+                    got += 1;
+                    if got > PAGE {
+                        return Err(format!("more than {PAGE} events in page {}", page + 1));
+                    }
                     let e = &v[2];
                     let (Some(id), Some(at)) = (e["id"].as_str(), e["created_at"].as_u64()) else {
                         continue;
@@ -255,7 +260,7 @@ fn kind_of(e: &tokio_tungstenite::tungstenite::Error) -> &'static str {
 
 /// The offline self-test: the fixture lists and a fake feed relay on 127.0.0.1 give each URL once in canonical form
 /// and drop what the URL rules v1 refuse; a feed relay that sends a message over the size limit fails the run, and
-/// the old file stays whole.
+/// the old file stays whole; so does one that sends more events in one page than the limit asks.
 async fn self_test() -> Result<String, String> {
     let dir = file::scratch("candidates")?;
     let list = dir.join("list.txt");
@@ -300,7 +305,7 @@ async fn self_test() -> Result<String, String> {
         ),
         event("06", 50, 30166, &["wss://too-old.example"]),
     ];
-    let (feed, _server) = fake_relay(events, false).await?;
+    let (feed, _server) = fake_relay(events, Fake::Pages).await?;
     let raw = {
         let mut r = read_feed(&feed, 100).await?;
         r.extend(read_list(&list)?);
@@ -328,12 +333,22 @@ async fn self_test() -> Result<String, String> {
     }
 
     // A feed relay that sends a message over the size limit: the run fails and writes nothing.
-    let (big, _server) = fake_relay(Vec::new(), true).await?;
+    let (big, _server) = fake_relay(Vec::new(), Fake::Big).await?;
     match read_feed(&big, 0).await {
         Err(e) if e.contains("size limit") => {}
         other => {
             return Err(format!(
                 "candidates self-test: an oversized message gave {other:?}"
+            ));
+        }
+    }
+    // A feed relay that streams distinct events past the limit of the page: the run fails and writes nothing.
+    let (flood, _server) = fake_relay(Vec::new(), Fake::Flood).await?;
+    match read_feed(&flood, 0).await {
+        Err(e) if e.contains(&format!("more than {PAGE} events in page 1")) => {}
+        other => {
+            return Err(format!(
+                "candidates self-test: a flood of events gave {other:?}"
             ));
         }
     }
@@ -354,12 +369,22 @@ fn event(id: &str, at: u64, kind: u64, d: &[&str]) -> Value {
     json!({"id": id, "created_at": at, "kind": kind, "tags": tags, "pubkey": "00", "content": "", "sig": "00"})
 }
 
-/// A relay on 127.0.0.1 that answers each REQ with at most 2 of `events` from its `since` to its `until`, newest
-/// first, after a NOTICE, a text that is not JSON and an EVENT of another subscription. `big`: it
-/// answers with one message over the size limit instead.
+/// What the fake feed relay sends.
+#[derive(Clone, Copy, PartialEq)]
+enum Fake {
+    /// At most 2 of its events per REQ, from its `since` to its `until`, newest first, after a NOTICE, a text that
+    /// is not JSON and an EVENT of another subscription.
+    Pages,
+    /// One message over the size limit.
+    Big,
+    /// Distinct kind 30166 events, one more than the limit of the page, and no EOSE.
+    Flood,
+}
+
+/// A relay on 127.0.0.1 that answers each REQ as `mode` says.
 async fn fake_relay(
     mut events: Vec<Value>,
-    big: bool,
+    mode: Fake,
 ) -> Result<(String, tokio::task::JoinHandle<()>), String> {
     events.sort_by_key(|e| std::cmp::Reverse(e["created_at"].as_u64()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -380,7 +405,20 @@ async fn fake_relay(
             if v[0] != "REQ" {
                 continue;
             }
-            if big {
+            if mode == Fake::Flood {
+                for n in 0..=PAGE {
+                    let e = event(&format!("{n:x}"), 200, 30166, &["wss://flood.example"]);
+                    if ws
+                        .send(Message::text(json!(["EVENT", "seeds", e]).to_string()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                return;
+            }
+            if mode == Fake::Big {
                 let _ = ws
                     .send(Message::text(format!(
                         "[\"NOTICE\",\"{}\"]",

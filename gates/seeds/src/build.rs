@@ -38,6 +38,9 @@ use crate::greedy::{self, Relay};
 pub(crate) const CRITERIA: &str = "open+read answered >= 0.90 · history sessions ok, never violation or inconsistent · a verified \
                         event in the last 7 days · read without AUTH or payment · not an alias · one URL per host";
 const WEEK_S: u64 = 7 * 86_400;
+/// The sighting methods of an event that the relay served. A `neg` sighting is an id the relay announced, not an
+/// event it served (collect.md#nip77, data.md#presence); `import` rows have a `src` other than 0.
+const SERVED: &str = "'live', 'req', 'live_auth', 'req_auth'";
 /// The `read` reasons that come from a `CLOSED` prefix and answer NIP-01 (census.md#check-result): every relay
 /// answer but `rate-limited`, which is `refused`.
 const CLOSED_ANSWERS: &str = "'auth-required', 'payment-required', 'pow', 'restricted', 'blocked', 'invalid', \
@@ -277,8 +280,8 @@ pub(crate) async fn build(
     .map_err(err("history sessions"))?;
     let served: Vec<Served> = q(&format!(
         "SELECT relay, toUInt8(max(first_seen >= toDateTime64({{c:UInt64}}, 3, 'UTC'))) AS recent, \
-                toUInt8(max(method IN ('live', 'req', 'neg'))) AS anon \
-         FROM sightings WHERE src = 0 AND {} GROUP BY relay",
+                toUInt8(max(method IN ('live', 'req'))) AS anon \
+         FROM sightings WHERE src = 0 AND method IN ({SERVED}) AND {} GROUP BY relay",
         within("first_seen")
     ))
     .param("c", from.max(to.saturating_sub(WEEK_S)))
@@ -396,7 +399,7 @@ pub(crate) async fn build(
          INNER JOIN (SELECT DISTINCT created_at, id, pubkey FROM events WHERE kind = 0 \
                      AND pubkey NOT IN (SELECT pubkey FROM events WHERE kind = 10002)) AS e \
            ON s.created_at = e.created_at AND s.id = e.id \
-         WHERE s.kind = 0 AND s.src = 0 AND {}",
+         WHERE s.kind = 0 AND s.src = 0 AND s.method IN ({SERVED}) AND {}",
         within("s.first_seen")
     ))
     .fetch_all()
@@ -470,7 +473,7 @@ pub(crate) async fn build(
     let listed_events: Vec<u64> = list.iter().map(|&i| input[i].events).collect();
     let numbers = greedy::lines(&firsts, &listed_events, events);
 
-    let bytes = bytes(ch, now).await?;
+    let bytes = bytes(ch).await?;
 
     let days = (to - from) as f64 / 86_400.0;
     let mut text = String::new();
@@ -529,13 +532,13 @@ struct Bytes {
 /// Each group's rows copied into a scratch table with the DDL of `events` (`CREATE TABLE … AS`, in wide parts),
 /// merged with `OPTIMIZE FINAL`, and the bytes on disk of its active parts over its rows. The scratch database is dropped at
 /// the end, also after an error.
-async fn bytes(ch: &Client, now: u64) -> Result<Bytes, String> {
+async fn bytes(ch: &Client) -> Result<Bytes, String> {
     let db: String = ch
         .query("SELECT currentDatabase()")
         .fetch_one()
         .await
         .map_err(|e| format!("database: {e}"))?;
-    let scratch = format!("seeds_{now}_{:x}", std::process::id());
+    let scratch = scratch_db();
     ch.query(&format!("CREATE DATABASE {scratch}"))
         .execute()
         .await
@@ -552,6 +555,14 @@ async fn bytes(ch: &Client, now: u64) -> Result<Bytes, String> {
     let measured = result?;
     dropped.map_err(|e| format!("drop the scratch database {scratch}: {e}"))?;
     Ok(measured)
+}
+
+/// The scratch database of this process: `t_<unix>_<hex>`, the form that the prune of `tools/gate` drops after
+/// 24 h, so one that a killed run leaves goes too. The stamp is the start of the process; the hex is its pid.
+pub(crate) fn scratch_db() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| format!("t_{}_{:x}", file::now_s(), std::process::id()))
+        .clone()
 }
 
 async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> {

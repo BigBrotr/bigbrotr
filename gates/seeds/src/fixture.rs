@@ -44,7 +44,7 @@ const RELAYS: [(u32, &str, u32, u8); 17] = [
         1,
     ), // secret path
     (12, "wss://k.example", 11, 0), // answers every read with auth-required
-    (13, "wss://l.example", 12, 0), // no event in the last 7 days of the window
+    (13, "wss://l.example", 12, 0), // no event served in the last 7 days of the window, one announced
     (14, "wss://m.example", 13, 0),
     (15, "wss://n.example", 14, 0), // no history session ended ok
     (16, "wss://q.example", 15, 0),
@@ -303,8 +303,8 @@ pub async fn run() -> Result<String, String> {
         hx(0x12, 2),
         &[&["p", &pk(1)]],
     ));
-    // Kind 0 of K1, K2 and K3; K3 also has a kind 10002, so it is no kind 0 author.
-    for k in 101..=103 {
+    // Kind 0 of K1 to K4; K3 also has a kind 10002, so it is no kind 0 author; K4's kind 0 is only announced.
+    for k in 101..=104 {
         events.push(ev(0, pk(k), f - 10 * day, hx(0x13, k), &[]));
     }
     // Kind 10002 versions: (author, created_at, id, r tags).
@@ -459,8 +459,9 @@ pub async fn run() -> Result<String, String> {
     ))
     .await?;
 
-    // Sightings: relay -> the events it served. All `live`, but r only after AUTH. l served x0 only, in the window
-    // and before its last 7 days.
+    // Sightings: relay -> the events it has a sighting of. All `live`, but r only after AUTH and l's x1 by `neg`:
+    // l served x0 only, in the window and before its last 7 days, and in them only announced x1, which is not
+    // served (collect.md#nip77).
     let x = |ns: &[u32]| ns.iter().map(|&n| hx(0x11, n)).collect::<Vec<_>>();
     let mut served: HashMap<u32, Vec<String>> = HashMap::new();
     served.insert(1, x(&[1, 2, 3, 4, 5]));
@@ -477,13 +478,12 @@ pub async fn run() -> Result<String, String> {
     served.insert(12, x(&[25]));
     served.insert(14, x(&[7, 8, 9]));
     served.insert(15, x(&[26]));
-    served.insert(13, x(&[0]));
+    served.insert(13, x(&[0, 1]));
     served.insert(16, x(&[14]));
     served.insert(17, x(&[27]));
     let by_id: HashMap<&str, &Event> = events.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut rows = Vec::new();
-    let mut sighting = |relay: u32, e: &Event, first_seen: u64| {
-        let method = if relay == 17 { "req_auth" } else { "live" };
+    let mut sighting = |relay: u32, e: &Event, first_seen: u64, method: &str| {
         rows.push(format!(
             "({}, unhex('{}'), {relay}, '{method}', 0, {}, {ins}, {})",
             e.created_at,
@@ -495,15 +495,27 @@ pub async fn run() -> Result<String, String> {
     for (&relay, ids) in &served {
         for id in ids {
             let e = by_id[id.as_str()];
-            sighting(relay, e, e.created_at + 1);
+            let method = match relay {
+                17 => "req_auth",
+                13 if *id == hx(0x11, 1) => "neg",
+                _ => "live",
+            };
+            sighting(relay, e, e.created_at + 1, method);
         }
     }
-    // g served the kind 0 of K1 and K2, h of K1 and K3.
-    for (relay, k) in [(8, 101), (8, 102), (9, 101), (9, 103)] {
-        sighting(relay, by_id[hx(0x13, k).as_str()], b + 4000);
+    // g served the kind 0 of K1 and K2, h of K1 and K3. h only announced the kind 0 of K4: if it counted, h would
+    // add an author and come before i.
+    for (relay, k, method) in [
+        (8, 101, "live"),
+        (8, 102, "live"),
+        (9, 101, "live"),
+        (9, 103, "live"),
+        (9, 104, "neg"),
+    ] {
+        sighting(relay, by_id[hx(0x13, k).as_str()], b + 4000, method);
     }
     // The 10002 of P11 that does not compete arrived three days before the window.
-    sighting(4, by_id[hx(0x22, 11).as_str()], f - 3 * day);
+    sighting(4, by_id[hx(0x22, 11).as_str()], f - 3 * day, "live");
     exec(format!(
         "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
         rows.join(", ")
@@ -535,23 +547,43 @@ pub async fn run() -> Result<String, String> {
         return Err("build self-test: the old file changed".to_owned());
     }
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    leftover(ch, now).await?;
+    leftover(ch).await?;
     Ok(format!("build self-test ok: {summary}"))
 }
 
-/// No scratch database of a run stays behind.
-async fn leftover(ch: &Client, now: u64) -> Result<(), String> {
-    let n: u64 = ch
-        .query("SELECT count() FROM system.databases WHERE startsWith(name, {p:String})")
-        .param("p", format!("seeds_{now}_"))
+/// The scratch database of this run did not stay, and one that a kill leaves has a name that the prune of
+/// `tools/gate` drops: the pattern of that prune, read from the file, matches it.
+async fn leftover(ch: &Client) -> Result<(), String> {
+    let gate = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/gate"))
+        .map_err(|e| format!("read tools/gate: {e}"))?;
+    let pattern = gate
+        .split("FROM system.databases WHERE match(name, '")
+        .nth(1)
+        .and_then(|s| s.split('\'').next())
+        .ok_or("build self-test: no prune pattern in tools/gate")?
+        .replace("\\$", "$");
+    let name = build::scratch_db();
+    let (left, pruned): (u64, u8) = ch
+        .query(
+            "SELECT countIf(name = {n:String}), any(match({n:String}, {p:String})) \
+             FROM system.databases",
+        )
+        .param("n", name.as_str())
+        .param("p", pattern)
         .fetch_one()
         .await
         .map_err(|e| e.to_string())?;
-    if n == 0 {
-        Ok(())
-    } else {
-        Err("build self-test: a scratch database stayed".to_owned())
+    if left != 0 {
+        return Err(format!(
+            "build self-test: the scratch database {name} stayed"
+        ));
     }
+    if pruned != 1 {
+        return Err(format!(
+            "build self-test: the prune of tools/gate does not drop {name}"
+        ));
+    }
+    Ok(())
 }
 
 /// The file against the hand-computed list and against numbers computed here from the fixture alone.
