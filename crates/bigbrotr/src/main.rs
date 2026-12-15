@@ -11,13 +11,14 @@ mod render;
 
 use std::process::ExitCode;
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
 
 use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, Role, SchemaCmd};
-use doc::{ConfigCheckDoc, ProblemDoc};
+use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {

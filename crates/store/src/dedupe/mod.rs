@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Event, EventId, Kind, RelayId};
 
+use crate::{Error, Store};
+
 pub use window::Window;
 
 /// An id that arrived holds 48 h: the live stream and the recovery after a reconnection.
@@ -64,8 +66,8 @@ impl KnownId {
 struct Entry {
     created_at: u64,
     sig8: Option<[u8; 8]>,
-    /// The Unix second up to which a time rule holds the entry (48 h after arrival or after a skipped copy, 1 h after
-    /// a stray was found); 0 when only an open window holds it.
+    /// The Unix second up to which a time rule holds the entry (48 h after arrival or after a skipped copy, the hold of
+    /// the start load, 1 h after a stray was found); 0 when only an open window holds it.
     until_s: u32,
     kind: u16,
     /// Only copies of a kind at `skip` brought the id: no body of it is stored or in an epoch.
@@ -208,6 +210,43 @@ impl Map {
         self.next_window += 1;
         self.windows.insert(handle, w);
         handle
+    }
+
+    /// The start load (docs/spec/collect.md#start-stop-crash, step 4): every id of the record with a `created_at` from
+    /// `from` on enters as an id of the arrival rule, held to the second of `until_ms` (fill rule 1), and leaves at the
+    /// first `expire` from that second on, unless another rule holds it. No window keeps these ids: no sorted list
+    /// and no local set. The rows go one by one into the map, whose table is sized first from a count of the same
+    /// ids, so the load costs the entries alone, never a list beside them or the old table of a growth. They have no
+    /// fingerprint yet, and a skipped id that the record holds is known from now on, as with `load_window`. With
+    /// provenance `off` the ids come from `events`. Returns the ids read.
+    pub async fn load_held(
+        &mut self,
+        store: &Store,
+        from: u64,
+        until_ms: i64,
+        provenance: bool,
+    ) -> Result<u64, Error> {
+        let count = window::count_ids(store, provenance, from, u64::MAX).await?;
+        // A hint only: an id written after the count grows the table, and a table that cannot be had at once grows.
+        let _ = self
+            .entries
+            .try_reserve(usize::try_from(count).unwrap_or(usize::MAX));
+        let until_s = second(until_ms);
+        let mut read = 0;
+        window::each_id(store, provenance, from, u64::MAX, |created_at, id, kind| {
+            read += 1;
+            let e = self.entries.entry(id).or_insert(Entry {
+                created_at,
+                sig8: None,
+                until_s,
+                kind: kind.0,
+                skipped: false,
+            });
+            e.until_s = e.until_s.max(until_s);
+            e.skipped = false;
+        })
+        .await?;
+        Ok(read)
     }
 
     /// The scheduler closed the window: its ids leave at the next `expire`, unless another rule holds them.

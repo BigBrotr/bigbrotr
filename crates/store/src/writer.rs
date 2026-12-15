@@ -27,7 +27,7 @@ pub use cold::{Cold, ColdBytes, Hot};
 use crate::chain::Inputs;
 use crate::dedupe::{KnownId, Seen};
 use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
-use crate::pg::rows::marked_day::Locator;
+use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, ch_error, pg, pg_error};
 
 /// An epoch is sealed at 128 MB of `events` rows (docs/spec/flow.md#epoch).
@@ -611,12 +611,7 @@ impl Writer {
         let w = pg::w_ms(pg).await.map_err(pg_error("read W"))?.unwrap_or(0);
         let (relays, times): (Vec<u32>, Vec<i64>) =
             pinned(pg).await?.into_iter().map(|(r, t)| (r.0, t)).unzip();
-        let open: u64 = self
-            .ch
-            .query("SELECT count() FROM sessions FINAL WHERE status = 'open'")
-            .fetch_one()
-            .await
-            .map_err(ch_error("count the open sessions"))?;
+        let open = self.open_sessions().await?;
         if open == 0 {
             return Ok(0);
         }
@@ -639,6 +634,54 @@ impl Writer {
             .await
             .map_err(ch_error("close the open sessions"))?;
         Ok(open)
+    }
+
+    /// The number of `open` sessions, with no write: the sign of an unclean stop (docs/spec/collect.md#start-stop-crash,
+    /// step 3). The start repair reads it before it marks the locator days, because `close_open_sessions` takes the
+    /// sign away and goes last.
+    pub async fn open_sessions(&self) -> Result<u64, Error> {
+        self.ch
+            .query("SELECT count() FROM sessions FINAL WHERE status = 'open'")
+            .fetch_one()
+            .await
+            .map_err(ch_error("count the open sessions"))
+    }
+
+    /// Marks each insert day of `[from_ms, to_ms)` of each locator of `tables` at `since`, in one PostgreSQL
+    /// transaction: the locator rows of those days may be lost (docs/spec/collect.md#start-stop-crash, step 3.2). A
+    /// day already marked keeps its first `since`, from which its rows are missing. The days are those of `ins`, from
+    /// the clock that seals the epochs, so a clock ahead of real time marks the days that it also gave the rows. An
+    /// empty range or no table writes nothing. Returns the marks added.
+    pub async fn mark_days(
+        &mut self,
+        tables: &[Locator],
+        from_ms: i64,
+        to_ms: i64,
+        since: SystemTime,
+    ) -> Result<u64, Error> {
+        if tables.is_empty() || to_ms <= from_ms {
+            return Ok(0);
+        }
+        // One order of the row locks for every caller: an epoch transaction that marks the same day waits for this
+        // one, never in a cycle with it.
+        let mut tables = tables.to_vec();
+        tables.sort_unstable_by_key(|t| t.as_str());
+        tables.dedup();
+        let days = i32::from(day(from_ms))..=i32::from(day(to_ms - 1));
+        let at = "mark the insert days";
+        let tx = connection(&mut self.pg, &self.pg_config)
+            .await?
+            .transaction()
+            .await
+            .map_err(pg_error(at))?;
+        let mut added = 0;
+        for ins in days {
+            for &table in &tables {
+                added += u64::from(marked_day::mark(&tx, table, ins, since).await?);
+            }
+        }
+        tx.commit().await.map_err(pg_error(at))?;
+        Ok(added)
     }
 
     /// Step 1: the copy of each relay that the epoch cites and that has none yet, from the registry. Each step
