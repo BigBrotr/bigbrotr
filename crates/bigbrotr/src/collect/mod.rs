@@ -9,8 +9,6 @@
 mod admit;
 mod health;
 pub(crate) mod metrics;
-#[cfg(test)]
-mod neg;
 #[cfg_attr(
     not(test),
     expect(
@@ -558,6 +556,9 @@ impl Signals {
         }
     }
 }
+
+#[cfg(test)]
+mod neg;
 
 #[cfg(test)]
 mod tests {
