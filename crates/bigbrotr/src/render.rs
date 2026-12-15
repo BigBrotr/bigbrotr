@@ -28,7 +28,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         kind_table(&mut s, doc, style);
     } else if !style.quiet {
         let relays = doc.collect.as_ref().map_or(0, |c| c.relays);
-        let rows: Vec<(&str, String, &str)> = doc
+        let rows: Vec<(&str, String, String)> = doc
             .values
             .iter()
             .map(|v| {
@@ -38,7 +38,11 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                 } else {
                     bare(&v.value)
                 };
-                (v.key.as_str(), value, v.origin.as_str())
+                let origin = match &v.not_applied {
+                    Some(why) => format!("{} · not applied in this build: {why}", v.origin),
+                    None => v.origin.clone(),
+                };
+                (v.key.as_str(), value, origin)
             })
             .collect();
         let width = rows
@@ -201,7 +205,12 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         if !doc.errors.is_empty() {
             count.push_str(" in ");
             count.push_str(&doc.file);
-            if doc.errors.iter().any(|f| f.rule != "collect-share") {
+            // `collect-share` comes from the checks across keys and `this-build` after them: both mean they ran.
+            if doc
+                .errors
+                .iter()
+                .any(|f| f.rule != "collect-share" && f.rule != "this-build")
+            {
                 count.push_str(". Checks across keys did not run");
             }
             count.push_str(". Nothing was started.");

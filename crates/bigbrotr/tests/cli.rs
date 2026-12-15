@@ -365,6 +365,56 @@ async fn doctor_and_scrub_exit_0_then_3() {
     }
 }
 
+/// Property: `scrub` and `reconcile` before `migrate` run nothing and fail as every command fails: exit 3, with
+/// `--json` the problem `schema-mismatch` alone on stdout and the text for people on stderr, without `--json` nothing on
+/// stdout and the same text on stderr. Source of truth: docs/spec/cli.md#json-contract (a failed command: the problem
+/// on stdout, the text on stderr), the `scrub` and `reconcile` rows of docs/spec/cli.md#short-commands (exit 3, the
+/// problem of `doctor`), and `doctor` on the same empty pair.
+#[tokio::test]
+async fn scrub_and_reconcile_before_migrate_are_problems() {
+    let db = TempDb::unmigrated().await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let doctor = bigbrotr(&["doctor", "--json"], &env);
+    assert_eq!(doctor.status.code(), Some(3));
+    let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let details: Vec<&str> = doctor["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["detail"].as_str().unwrap())
+        .collect();
+    assert_eq!(details.len(), 2, "{doctor}");
+    let detail = format!("{}; nothing was changed", details.join("; "));
+    let text =
+        format!("error: the schema is older than this binary\n{detail}\n  bigbrotr migrate\n");
+    for command in [&["scrub"][..], &["scrub", "--sample", "1"], &["reconcile"]] {
+        let out = bigbrotr(&[command, &["--json"][..]].concat(), &env);
+        assert_eq!(out.status.code(), Some(3), "{command:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1, "{command:?}: {stdout}");
+        let doc: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(doc["format"], "bigbrotr.problem/1", "{command:?}");
+        assert_eq!(doc["type"], "/docs/problems#schema-mismatch", "{command:?}");
+        assert_eq!(doc["detail"], detail.as_str(), "{command:?}");
+        assert_eq!(
+            doc["fix"],
+            serde_json::json!(["bigbrotr migrate"]),
+            "{command:?}"
+        );
+        assert!(doc.get("ok").is_none(), "{command:?}: {stdout}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), text, "{command:?}");
+
+        let out = bigbrotr(command, &env);
+        assert_eq!(out.status.code(), Some(3), "{command:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "", "{command:?}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), text, "{command:?}");
+    }
+}
+
 /// Property: `status`, `relay probe` and `relay sync` print the flags of their row of the command tree, and each
 /// accepted `--window` form parses while a malformed or reversed one is a usage error (exit 2). Source of truth: the
 /// rows of docs/spec/cli.md#command-tree (v0.2: `--why credit|disk`; `relays` and `backup` are v0.3) and the time

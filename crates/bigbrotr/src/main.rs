@@ -282,6 +282,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             500,
             "bigbrotr doctor",
         ),
+        Error::Behind { .. } => (
+            "schema-mismatch",
+            "the schema is older than this binary".into(),
+            409,
+            "bigbrotr migrate",
+        ),
         Error::Changed { .. } | Error::Newer { .. } => (
             "schema-mismatch",
             "the schema does not match this binary".into(),
