@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{EventId, RelayId, SessionId};
+use bigbrotr_core::{Class, EventId, RelayId, SessionId};
 use tokio::sync::Mutex;
 use tokio_postgres::Client;
 
 use crate::writer::{Ack, Epoch, Pinned, Stream};
 use crate::{Error, Store, pg_error};
 use rows::marked_day::{self, Locator};
-use rows::wanted;
+use rows::{relay_status, text_enum, wanted};
 
 /// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
 const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
@@ -116,6 +116,266 @@ impl Store {
         }
         Ok(added)
     }
+
+    /// Every relay of the registry, in id order: collect reads it every 30 s and gives an actor only to the relays
+    /// that its rules admit (docs/spec/collect.md#relays). The URL is the stored text: the caller reads it with the
+    /// URL rules, so a row that they refuse costs that relay only. A row with an id below 0 has no relay id (no
+    /// `relays` copy can name it) and is left out.
+    pub async fn relays(&self) -> Result<Vec<Registered>, Error> {
+        let at = "read the registry";
+        let rows = self
+            .postgres()
+            .query(
+                "SELECT id, url, network, state FROM relay WHERE id >= 0 ORDER BY id",
+                &[],
+            )
+            .await
+            .map_err(pg_error(at))?;
+        rows.iter()
+            .map(|r| {
+                let id: i32 = r.try_get(0).map_err(pg_error(at))?;
+                Ok(Registered {
+                    id: RelayId(u32::try_from(id).unwrap_or(0)),
+                    url: r.try_get(1).map_err(pg_error(at))?,
+                    network: r.try_get(2).map_err(pg_error(at))?,
+                    state: r.try_get(3).map_err(pg_error(at))?,
+                })
+            })
+            .collect()
+    }
+
+    /// The probe fields and the depth limit of each relay of `relays` that has a `relay_status` row, in relay order
+    /// (docs/spec/collect.md#class). A relay with no row has never been probed.
+    pub async fn probes(&self, relays: &[RelayId]) -> Result<Vec<Probed>, Error> {
+        let at = "read the probe fields";
+        let keys = relays
+            .iter()
+            .map(|r| relay_key(*r))
+            .collect::<Result<Vec<i32>, Error>>()?;
+        let rows = self
+            .postgres()
+            .query(
+                "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit \
+                 FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
+                &[&keys],
+            )
+            .await
+            .map_err(pg_error(at))?;
+        rows.iter()
+            .map(|r| {
+                let get = |e| pg_error(at)(e);
+                let relay: i32 = r.try_get(0).map_err(get)?;
+                let class: Option<relay_status::Class> = r.try_get(1).map_err(get)?;
+                Ok(Probed {
+                    relay: RelayId(u32::try_from(relay).unwrap_or(0)),
+                    probe: Probe {
+                        class: class.map(|c| match c {
+                            relay_status::Class::Nip77 => Class::Nip77,
+                            relay_status::Class::Paged => Class::Paged,
+                            relay_status::Class::Live => Class::Live,
+                        }),
+                        probed_at: r.try_get(2).map_err(get)?,
+                        page: r.try_get(3).map_err(get)?,
+                        auth_required: r.try_get(4).map_err(get)?,
+                        broad_filters_refused: r.try_get(5).map_err(get)?,
+                    },
+                    depth_limit: r.try_get(6).map_err(get)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Writes the result of a probe of `relay` into its `relay_status` row and clears its depth limit: a new probe
+    /// lets history ask below it again (docs/spec/collect.md#class). Every other column keeps its value; a relay with
+    /// no row gets the row of `Tick::new`, at `at`, with the probe fields. One statement: a count or a pause of another
+    /// role at the same time keeps its own columns.
+    pub async fn write_probe(
+        &self,
+        relay: RelayId,
+        at: SystemTime,
+        probe: &Probe,
+    ) -> Result<(), Error> {
+        let new = relay_status::Tick::new(relay_key(relay)?);
+        let class = probe.class.map(|c| match c {
+            Class::Nip77 => relay_status::Class::Nip77.as_str(),
+            Class::Paged => relay_status::Class::Paged.as_str(),
+            Class::Live => relay_status::Class::Live.as_str(),
+        });
+        self.postgres()
+            .execute(
+                "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, class, probed_at, page, \
+                   auth_required, broad_filters_refused, depth_limit) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL) \
+                 ON CONFLICT (relay) DO UPDATE SET class = EXCLUDED.class, probed_at = EXCLUDED.probed_at, \
+                   page = EXCLUDED.page, auth_required = EXCLUDED.auth_required, \
+                   broad_filters_refused = EXCLUDED.broad_filters_refused, depth_limit = NULL",
+                &[
+                    &new.relay,
+                    &at,
+                    &new.socket.as_str(),
+                    &new.attempts,
+                    &new.failed_run,
+                    &class,
+                    &probe.probed_at,
+                    &probe.page,
+                    &probe.auth_required,
+                    &probe.broad_filters_refused,
+                ],
+            )
+            .await
+            .map_err(pg_error("write the probe fields"))?;
+        Ok(())
+    }
+
+    /// The `wanted` rows of `relay`, in id order: after a restart, the ids that it announced and that no body
+    /// answered yet (docs/spec/collect.md#nip77). A row whose id is not 32 bytes (no door writes one) fails the read.
+    pub async fn wanted(&self, relay: RelayId) -> Result<Vec<wanted::Wanted>, Error> {
+        wanted::list_relay(self.postgres(), relay_key(relay)?).await
+    }
+
+    /// The relays that announced each id of `ids` and still want its body, in (id, relay) order: the body fetch
+    /// chooses among them (docs/spec/collect.md#nip77).
+    pub async fn announcers(&self, ids: &[EventId]) -> Result<Vec<(EventId, RelayId)>, Error> {
+        let at = "read the announcers of wanted ids";
+        let mut out = Vec::new();
+        for part in ids.chunks(WANT_STATEMENT_IDS) {
+            let part: Vec<&[u8]> = part.iter().map(|id| &id.0[..]).collect();
+            let rows = self
+                .postgres()
+                .query(
+                    "SELECT id, relay FROM wanted WHERE id = ANY($1) AND relay >= 0 ORDER BY id, relay",
+                    &[&part],
+                )
+                .await
+                .map_err(pg_error(at))?;
+            for r in &rows {
+                let id: Vec<u8> = r.try_get(0).map_err(pg_error(at))?;
+                let relay: i32 = r.try_get(1).map_err(pg_error(at))?;
+                // `id = ANY` of ids of 32 bytes matches only rows of 32 bytes.
+                if let Ok(id) = <[u8; 32]>::try_from(id) {
+                    out.push((EventId(id), RelayId(u32::try_from(relay).unwrap_or(0))));
+                }
+            }
+        }
+        // An id named in two statements comes back from each.
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
+    }
+
+    /// Counts one failed fetch of each id of `ids` on every relay that wants it (docs/spec/collect.md#nip77): the
+    /// third failure is a fact of the id, so when one key of an id reaches `wanted::ATTEMPTS`, every row of the id
+    /// leaves, also one that a relay added after the first failure. Returns those ids, in id order: the sessions that
+    /// hold them count them in `missing`. One transaction: its rows are locked in (id, relay) order before the
+    /// count, so a fetch that fails at the same time in another process waits and then counts on the rows as this
+    /// one left them. A row at or above `ATTEMPTS` (no row stays there: one written by hand) leaves at once.
+    pub async fn fetch_failed(&self, ids: &[EventId]) -> Result<Vec<EventId>, Error> {
+        let at = "count a failed fetch";
+        let mut ids: Vec<&[u8]> = ids.iter().map(|id| &id.0[..]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut slot = self.pg_tx.lock().await;
+        let mut client = slot.take_client().await?;
+        let tx = client.transaction().await.map_err(pg_error(at))?;
+        let rows = tx
+            .query(
+                "SELECT id, relay, attempts FROM wanted WHERE id = ANY($1) ORDER BY id, relay FOR UPDATE",
+                &[&ids],
+            )
+            .await
+            .map_err(pg_error(at))?;
+        let mut keys = Vec::new();
+        let mut gone = Vec::new();
+        for r in &rows {
+            let id: Vec<u8> = r.try_get(0).map_err(pg_error(at))?;
+            let relay: i32 = r.try_get(1).map_err(pg_error(at))?;
+            let attempts: i16 = r.try_get(2).map_err(pg_error(at))?;
+            let Ok(id) = <[u8; 32]>::try_from(id) else {
+                continue;
+            };
+            if attempts >= wanted::ATTEMPTS {
+                gone.push(id);
+            } else {
+                keys.push(wanted::Key { id, relay });
+            }
+        }
+        gone.extend(wanted::attempt(&tx, &keys).await?.into_iter().map(|k| k.id));
+        gone.sort_unstable();
+        gone.dedup();
+        let left: Vec<&[u8]> = gone.iter().map(|id| &id[..]).collect();
+        tx.execute("DELETE FROM wanted WHERE id = ANY($1)", &[&left])
+            .await
+            .map_err(pg_error(at))?;
+        tx.commit().await.map_err(pg_error(at))?;
+        slot.put_client(client);
+        Ok(gone.into_iter().map(EventId).collect())
+    }
+
+    /// Whether a process holds the collect lock of this database: `relay probe` writes the class of a relay only
+    /// while no collect uses it (docs/spec/collect.md#class). Any holder of the key counts, also a shared one: a
+    /// collect could not take the lock then either.
+    pub async fn collect_locked(&self) -> Result<bool, Error> {
+        self.postgres()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                   AND ((classid::bigint << 32) | objid::bigint) = $1)",
+                &[&COLLECT_LOCK],
+            )
+            .await
+            .map(|r| r.get(0))
+            .map_err(pg_error("read the holder of the collect lock"))
+    }
+}
+
+/// One relay of the registry (docs/spec/data.md#postgresql, `relay`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registered {
+    pub id: RelayId,
+    /// The stored URL, as written.
+    pub url: String,
+    pub network: Network,
+    pub state: State,
+}
+
+text_enum! {
+    /// The network of a registry row: `import` is the placeholder relay of imported data.
+    Network {
+        Clearnet = "clearnet",
+        Tor = "tor",
+        I2p = "i2p",
+        Loki = "loki",
+        Import = "import",
+    }
+}
+
+text_enum! {
+    /// The registry state (docs/spec/census.md#life-cycle).
+    State {
+        Active = "active",
+        Dormant = "dormant",
+        Alias = "alias",
+        Blocked = "blocked",
+    }
+}
+
+/// The result of a probe in `relay_status` (docs/spec/collect.md#class): `None` is a NULL, a field not known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Probe {
+    pub class: Option<Class>,
+    pub probed_at: Option<SystemTime>,
+    pub page: Option<i32>,
+    pub auth_required: Option<bool>,
+    pub broad_filters_refused: Option<bool>,
+}
+
+/// The probe fields of one relay as stored, with its depth limit, the `created_at` below which history asks nothing
+/// until the next probe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Probed {
+    pub relay: RelayId,
+    pub probe: Probe,
+    pub depth_limit: Option<i64>,
 }
 
 /// The highest `w` of the `batch` rows of collect, not the `w` of its newest row: the first epoch after a restart
@@ -209,16 +469,26 @@ impl Connection {
 
     /// The open connection, or a new one.
     pub(crate) async fn client(&mut self) -> Result<&mut Client, Error> {
-        let client = match self.client.take() {
-            Some(c) if !c.is_closed() => c,
-            _ => self.open().await?,
-        };
+        let client = self.take_client().await?;
         Ok(self.client.insert(client))
     }
 
     /// Closes the connection after a failed or timed-out request: the next request opens a new one.
     pub(crate) fn reset(&mut self) {
         self.client = None;
+    }
+
+    /// The open connection, or a new one, taken out for one transaction. A caller that drops it before `put` (an
+    /// error, a cancel) closes it, and PostgreSQL rolls its transaction back: no later request runs inside it.
+    async fn take_client(&mut self) -> Result<Client, Error> {
+        match self.client.take() {
+            Some(c) if !c.is_closed() => Ok(c),
+            _ => self.open().await,
+        }
+    }
+
+    fn put_client(&mut self, client: Client) {
+        self.client = Some(client);
     }
 
     async fn open(&mut self) -> Result<Client, Error> {
