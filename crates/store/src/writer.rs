@@ -971,10 +971,11 @@ struct SessionRecord {
 impl From<SessionRow> for SessionRecord {
     fn from(s: SessionRow) -> SessionRecord {
         // The written window is what the session covers: nothing for a refusal, a violation, an inconsistency, and
-        // for a `neg` session that is not complete with `missing` 0, which is all or nothing.
+        // for a `neg` session that did not end `ok`, which is all or nothing. Unserved ids do not take an `ok` window:
+        // collect already made a session with too many of them a `violation` (docs/spec/collect.md#nip77).
         let nothing = s.status != Status::Open
             && (s.status.covers_nothing()
-                || (s.method == SessionMethod::Neg && (s.status != Status::Ok || s.missing > 0)));
+                || (s.method == SessionMethod::Neg && s.status != Status::Ok));
         SessionRecord {
             id: s.id.0,
             relay: s.relay.0,
