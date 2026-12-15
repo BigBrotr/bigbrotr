@@ -215,7 +215,7 @@ async fn unserved_id_covers_window() {
     }
     until(&mut acks, "the bodies of the newest month", || async {
         let n: u64 = ch
-            .query("SELECT count() FROM events")
+            .query("SELECT count() FROM events FINAL")
             .fetch_one()
             .await
             .unwrap();
@@ -478,7 +478,7 @@ async fn unserved_id_covers_window() {
     // Every body of the older month came by the fetch.
     let older_stored: u64 = db
         .clickhouse()
-        .query("SELECT count() FROM events WHERE created_at >= ? AND created_at < ?")
+        .query("SELECT count() FROM events FINAL WHERE created_at >= ? AND created_at < ?")
         .bind(OCT_1)
         .bind(NOV_1)
         .fetch_one()
