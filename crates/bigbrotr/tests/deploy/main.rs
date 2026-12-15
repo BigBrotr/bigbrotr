@@ -1,9 +1,9 @@
 //! The files of the dev Compose stack, the v0.1 tracer and the staging stack (docs/spec/deploy.md#services,
 //! #staging, docs/EXIT.md#v0.1): the relay lists agree, the configurations are valid, the memory limits are the
-//! shares, the dev ClickHouse has the storage policies, the healthcheck of collect is the release form, staging binds
-//! 127.0.0.1 on its own cores, its size is the size rule, its install builds on those cores and leaves a run alone,
-//! the image toolchain is the pinned one. Each file is read as text here; the sources of truth are
-//! the spec rules each test names.
+//! shares, the dev ClickHouse has the storage policies and is healthy only on its real server, the healthcheck of
+//! collect is the release form, staging binds 127.0.0.1 on its own cores, its size is the size rule, its install
+//! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
+//! here; the sources of truth are the spec rules each test names.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -367,56 +367,72 @@ fn staging_limits_are_its_shares() {
     );
 }
 
-/// Stops a Compose project of a test and removes its volumes, also when the test fails.
-struct Down(String);
+/// A Compose project of a test: compose.yaml with an override file of the test (no published port), its own name
+/// (docs/spec/code.md#isolation), stopped with its volumes on drop, also when the test fails.
+struct Project {
+    name: String,
+    overrides: PathBuf,
+}
 
-impl Drop for Down {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["compose", "-p", &self.0, "down", "-v", "--remove-orphans"])
+impl Project {
+    fn new(overrides: &str) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let name = format!(
+            "t_{}_{}{}",
+            now.as_secs(),
+            std::process::id(),
+            now.subsec_nanos()
+        );
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("overrides.yaml");
+        std::fs::write(&path, overrides).unwrap();
+        Project {
+            name,
+            overrides: path,
+        }
+    }
+
+    fn compose(&self, args: &[&str]) -> std::process::Output {
+        Command::new("docker")
+            .args(["compose", "-p", &self.name, "-f", "compose.yaml", "-f"])
+            .arg(&self.overrides)
+            .args(args)
             .current_dir(root())
-            .output();
+            .output()
+            .unwrap()
+    }
+
+    fn up_clickhouse(&self) {
+        let up = self.compose(&["up", "-d", "--wait", "clickhouse"]);
+        assert!(
+            up.status.success(),
+            "up: {}",
+            String::from_utf8_lossy(&up.stderr)
+        );
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
     }
 }
 
 // Property: the ClickHouse of the dev compose.yaml, started as Compose starts it (a project of its own here, with no
 // published port), has the storage policies record and derived, and a MergeTree table on each takes an insert and
-// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). Source of
-// truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both) and ClickHouse's
-// own system.storage_policies.
+// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). The first
+// query comes right after up --wait, on a new volume, so the server that answered the healthcheck is the one that
+// stays. Source of truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both)
+// and ClickHouse's own system.storage_policies.
 #[test]
 fn dev_clickhouse_has_the_storage_policies() {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    let project = format!(
-        "t_{}_{}{}",
-        now.as_secs(),
-        std::process::id(),
-        now.subsec_nanos()
-    );
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
-    std::fs::create_dir_all(&dir).unwrap();
-    let ports = dir.join("ports.yaml");
-    std::fs::write(&ports, "services: {clickhouse: {ports: !override []}}\n").unwrap();
-    let _down = Down(project.clone());
-    let compose = |args: &[&str]| {
-        Command::new("docker")
-            .args(["compose", "-p", &project, "-f", "compose.yaml", "-f"])
-            .arg(&ports)
-            .args(args)
-            .current_dir(root())
-            .output()
-            .unwrap()
-    };
-    let up = compose(&["up", "-d", "--wait", "clickhouse"]);
-    assert!(
-        up.status.success(),
-        "up: {}",
-        String::from_utf8_lossy(&up.stderr)
-    );
+    let project = Project::new("services: {clickhouse: {ports: !override []}}\n");
+    project.up_clickhouse();
     let query = |sql: &str| {
-        let out = compose(&[
+        let out = project.compose(&[
             "exec",
             "-T",
             "clickhouse",
@@ -448,4 +464,50 @@ fn dev_clickhouse_has_the_storage_policies() {
          WHERE database = currentDatabase() ORDER BY name",
     );
     assert_eq!(got, "d\tderived\t41\t42\nr\trecord\t41\t42\n");
+}
+
+// Property: the healthcheck of ClickHouse in the dev compose.yaml fails on a server that answers only on 127.0.0.1,
+// as the entrypoint's first server does on a new volume (CLICKHOUSE_DB), and a SELECT on localhost as the same user
+// passes on that server; so up --wait never returns on the first server, which then stops. Source of truth: the
+// entrypoint of clickhouse/clickhouse-server:26.8 (it runs that server with --listen_host=127.0.0.1) and the
+// connection refusal of the server (code 210).
+#[test]
+fn dev_clickhouse_health_needs_the_container_address() {
+    let config = Command::new("docker")
+        .args([
+            "compose",
+            "-f",
+            "compose.yaml",
+            "config",
+            "--format",
+            "json",
+        ])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(config.status.success());
+    let doc: serde_json::Value = serde_json::from_slice(&config.stdout).unwrap();
+    let test = &doc["services"]["clickhouse"]["healthcheck"]["test"];
+    assert_eq!(test[0], "CMD-SHELL", "a shell form, to read HOSTNAME");
+    // Compose prints a literal $ as $$; Docker runs the command with one.
+    let health = test[1].as_str().unwrap().replace("$$", "$");
+    // The server of the entrypoint's first start, kept: loopback only, no init, healthy on a SELECT on localhost.
+    let project = Project::new(
+        "services:
+  clickhouse:
+    ports: !override []
+    command: [\"--\", \"--listen_host=127.0.0.1\"]
+    environment: {CLICKHOUSE_DB: \"\"}
+    healthcheck:
+      test: [\"CMD\", \"clickhouse-client\", \"--user\", \"bigbrotr\", \"--password\", \"bigbrotr\", \"-q\", \"SELECT 1\"]
+",
+    );
+    project.up_clickhouse();
+    let out = project.compose(&["exec", "-T", "clickhouse", "sh", "-c", &health]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "healthy on a loopback-only server");
+    assert!(
+        stderr.contains("Code: 210") && stderr.contains("Connection refused"),
+        "the check fails by a refused connection, not another error: {stderr}"
+    );
 }
