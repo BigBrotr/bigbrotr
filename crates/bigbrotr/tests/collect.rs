@@ -467,10 +467,11 @@ async fn second_collect_in_the_gap_one_holds() {
     assert_eq!(lock_holder(&db).await, None);
 }
 
-// Property: another process that takes the collect lock in the gap after the lock's connection of collect ended: collect
-// exits 1 with the line of collect.md#role, with no clean stop, and the other process keeps the lock. When collect
-// takes it first, the other one is refused and collect goes on.
-// Source of truth: docs/spec/collect.md#role; `pg_locks`; `pg_try_advisory_lock` on the test's own connection.
+// Property: another process that takes the collect lock in the gap after the connection of the collect writer ended:
+// collect exits 1 with the line of collect.md#role, with no clean stop and no `batch` row after the take, and the other
+// process keeps the lock. When collect takes it first, the other one is refused and collect goes on.
+// Source of truth: docs/spec/collect.md#role; `pg_locks`; `pg_try_advisory_lock` on the test's own connection; the
+// `batch` rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lock_taken_in_the_gap_ends_collect() {
     let db = TempDb::new().await;
@@ -502,6 +503,7 @@ async fn lock_taken_in_the_gap_ends_collect() {
         }
     };
     if rival_won {
+        let before = epochs(&db).await;
         let first = Instant::now();
         while !c.ended() {
             assert!(
@@ -519,6 +521,7 @@ async fn lock_taken_in_the_gap_ends_collect() {
         );
         assert!(!log.contains("collect stopped"), "log:\n{log}");
         assert_eq!(lock_holder(&db).await, Some(rival_pid));
+        assert_eq!(epochs(&db).await, before);
     } else {
         assert!(
             !rival
@@ -530,6 +533,74 @@ async fn lock_taken_in_the_gap_ends_collect() {
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
     }
+}
+
+// Property: while another backend holds the collect lock and PostgreSQL refuses new connections, collect commits no
+// epoch: it sends its epoch again and again, and `batch` gets no row. A SIGTERM then runs no clean stop without the
+// lock: once PostgreSQL takes connections again, collect finds the lock held, exits 1 with the line of
+// collect.md#role, writes no `batch` row and no "collect stopped" line, and the other backend keeps the lock.
+// Source of truth: the `batch` rows (an epoch is acknowledged by its row, docs/spec/data.md#write-chain);
+// docs/spec/collect.md#role; `pg_try_advisory_lock` on the test's own connection, open before the end;
+// `ALLOW_CONNECTIONS` of the PostgreSQL manual (no new connection to the database), on the test database only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_epoch_while_another_holds_the_lock() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let c = Collect::start(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    let old = lock_holder(&db).await.unwrap();
+    let own: i32 = db
+        .postgres()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    db.allow_connections(false).await;
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&old])
+        .await
+        .unwrap();
+    let try_lock = "SELECT pg_try_advisory_lock(x'6262636f6c6c6563'::bigint)";
+    while !db
+        .postgres()
+        .query_one(try_lock, &[])
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {}
+    let before = epochs(&db).await;
+    let refused = c.count("epoch not acknowledged");
+    // Either collect sends its epoch again twice, or it wrote a `batch` row without the lock.
+    wait_until("collect sends its epoch again, twice", &c, || async {
+        c.count("epoch not acknowledged") >= refused + 2 || epochs(&db).await > before
+    })
+    .await;
+    assert_eq!(epochs(&db).await, before);
+
+    let sent = Command::new("kill")
+        .args(["-TERM", &c.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    db.allow_connections(true).await;
+    let first = Instant::now();
+    while !c.ended() {
+        assert!(
+            first.elapsed() < DEADLINE,
+            "collect did not end; log:\n{}",
+            c.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert!(
+        log.contains("another collect holds this database"),
+        "log:\n{log}"
+    );
+    assert!(!log.contains("collect stopped"), "log:\n{log}");
+    assert_eq!(epochs(&db).await, before);
+    assert_eq!(lock_holder(&db).await, Some(own));
 }
 
 // Property: SIGTERM while every relay floods ends collect with exit 0, no open session, and every session closed at

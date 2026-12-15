@@ -155,8 +155,7 @@ pub(crate) fn pg_error(at: impl Into<String>) -> impl FnOnce(tokio_postgres::Err
 /// One installation: the ClickHouse database of the record and the PostgreSQL database of coordination.
 pub struct Store {
     ch: clickhouse::Client,
-    /// One connection: `migrate` holds its advisory lock and its transactions on it. Nothing opens it again when it
-    /// ends: the collect lock and the session ids of collect have a connection of their own (`pg::CollectLock`).
+    /// One connection: `migrate` holds its advisory lock and its transactions on it.
     pg: tokio_postgres::Client,
     /// The PostgreSQL URL: the writer opens its own connection with it, for its transactions.
     pg_config: tokio_postgres::Config,
@@ -203,7 +202,14 @@ impl Store {
 
     /// The writer of the record, with the ClickHouse user of this store and a PostgreSQL connection of its own.
     pub async fn writer(&self) -> Result<writer::Writer, Error> {
-        writer::Writer::open(self.ch.clone(), self.pg_config.clone()).await
+        let pg = pg::Connection::new(self.pg_config.clone(), false);
+        writer::Writer::open(self.ch.clone(), pg).await
+    }
+
+    /// The writer of collect: its connection holds the collect lock of `lock` and takes it again on each new connection
+    /// (`Store::collect_lock`, docs/spec/collect.md#role).
+    pub async fn collect_writer(&self, lock: pg::CollectLock) -> Result<writer::Writer, Error> {
+        writer::Writer::open(self.ch.clone(), lock.0).await
     }
 
     pub(crate) fn clickhouse(&self) -> &clickhouse::Client {

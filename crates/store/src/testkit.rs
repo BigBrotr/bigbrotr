@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use crate::chain::Clock;
 
 use crate::migrations::{Mode, migrate};
+use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
 use crate::writer::{Epoch, Writer};
 use crate::{Store, clickhouse_client};
@@ -128,6 +129,26 @@ impl TempDb {
         self.store.postgres()
     }
 
+    /// Lets new connections into the PostgreSQL database of this pair, or refuses them (`ALTER DATABASE …
+    /// ALLOW_CONNECTIONS`, on an admin connection: PostgreSQL refuses it on the database itself). The open connections
+    /// stay: a PostgreSQL that takes no new connection, for this database only.
+    pub async fn allow_connections(&self, on: bool) {
+        let (pg, connection) = self
+            .pg_admin
+            .connect(tokio_postgres::NoTls)
+            .await
+            .expect("PostgreSQL of BB_TEST_POSTGRES");
+        let connection = tokio::spawn(connection);
+        pg.batch_execute(&format!(
+            "ALTER DATABASE {} ALLOW_CONNECTIONS {on}",
+            self.name
+        ))
+        .await
+        .expect("ALTER DATABASE ALLOW_CONNECTIONS");
+        drop(pg);
+        let _ = connection.await;
+    }
+
     /// The password of the ClickHouse URL: the parameter `{password:String}` of a migration statement run by hand.
     pub fn clickhouse_password(&self) -> &str {
         &self.ch_admin.password
@@ -159,7 +180,8 @@ impl TempDb {
     /// The writer as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
     /// connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
-        match Writer::open(self.clickhouse_as("collect"), self.store.pg_config.clone()).await {
+        let pg = Connection::new(self.store.pg_config.clone(), false);
+        match Writer::open(self.clickhouse_as("collect"), pg).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
         }
@@ -167,7 +189,8 @@ impl TempDb {
 
     /// The writer as the user `census`, the user of the census role, with its own PostgreSQL connection.
     pub async fn census_writer(&self) -> Writer {
-        match Writer::open(self.clickhouse_as("census"), self.store.pg_config.clone()).await {
+        let pg = Connection::new(self.store.pg_config.clone(), false);
+        match Writer::open(self.clickhouse_as("census"), pg).await {
             Ok(w) => w,
             Err(e) => panic!("census writer of {}: {e}", self.name),
         }

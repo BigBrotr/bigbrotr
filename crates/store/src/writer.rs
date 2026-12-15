@@ -9,13 +9,14 @@ mod cold;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, EventId, Level, Method, RelayId, SessionId};
 use serde::{Serialize, Serializer};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tracing::Instrument;
 
 pub use census::{
@@ -391,9 +392,8 @@ pub struct Ack {
 /// The writer of one process: a ClickHouse client and a PostgreSQL connection of its own.
 pub struct Writer {
     ch: clickhouse::Client,
-    pg_config: tokio_postgres::Config,
-    /// None after a failed or timed-out transaction: the next one opens a new connection.
-    pg: Option<tokio_postgres::Client>,
+    /// Shared with the `SessionIds` of the writer; the one of collect holds the collect lock.
+    pg: Arc<Mutex<pg::Connection>>,
     /// The relays that have their `relays` copy.
     copied: HashSet<u32>,
     /// The hosts that have their `hosts` copy.
@@ -426,7 +426,7 @@ struct Written {
 impl Writer {
     pub(crate) async fn open(
         ch: clickhouse::Client,
-        pg_config: tokio_postgres::Config,
+        mut connection: pg::Connection,
     ) -> Result<Writer, Error> {
         // Each insert is acknowledged after its part is on disk, never from a buffer (docs/spec/flow.md#epoch).
         let ch = ch.with_setting("async_insert", "0");
@@ -440,29 +440,31 @@ impl Writer {
             .fetch_all()
             .await
             .map_err(ch_error("read the hosts copies"))?;
-        let mut w = Writer {
-            ch,
-            pg_config,
-            pg: None,
-            copied: copied.into_iter().collect(),
-            hosts: hosts.into_iter().collect(),
-            written: None,
-            sent: None,
-            next_epoch: 1,
-            metrics: StoreMetrics::default(),
-            inputs: Inputs::default(),
-            cold: watch::Sender::new(ColdBytes::default()),
-            pinned: Vec::new(),
-        };
-        let pg = connection(&mut w.pg, &w.pg_config).await?;
+        let pg = connection.client().await?;
         let last: i64 = pg
             .query_one("SELECT coalesce(max(epoch), 0) FROM batch", &[])
             .await
             .map_err(pg_error("read the last epoch"))?
             .get(0);
-        w.next_epoch = u64::try_from(last).unwrap_or(0) + 1;
-        w.pinned = pinned(pg).await?.into_iter().collect();
-        Ok(w)
+        let pinned = pinned(pg).await?.into_iter().collect();
+        Ok(Writer {
+            ch,
+            pg: Arc::new(Mutex::new(connection)),
+            copied: copied.into_iter().collect(),
+            hosts: hosts.into_iter().collect(),
+            written: None,
+            sent: None,
+            next_epoch: u64::try_from(last).unwrap_or(0) + 1,
+            metrics: StoreMetrics::default(),
+            inputs: Inputs::default(),
+            cold: watch::Sender::new(ColdBytes::default()),
+            pinned,
+        })
+    }
+
+    /// The session ids of this writer, taken on its connection: those of collect only under the collect lock.
+    pub fn session_ids(&self) -> pg::SessionIds {
+        pg::SessionIds::new(Arc::clone(&self.pg))
     }
 
     /// The writer with the handles of the store metrics of a registry (`metrics::register`); without it they count
@@ -509,6 +511,8 @@ impl Writer {
         let m = self.metrics.clone();
         if self.written.as_ref().map(|w| w.epoch) != Some(epoch.number) {
             self.written = None;
+            // Before any row of the epoch: the writer of collect holds the collect lock on its connection now.
+            self.pg.lock().await.client().await?;
             let relays = timed(&m, "relays", self.copy_relays(epoch)).await?;
             let events = timed(&m, "events", self.insert_events(epoch)).await?;
             let (sightings, id_index, tags) = tokio::join!(
@@ -558,7 +562,8 @@ impl Writer {
             rows: epoch.rows(),
             chain_ms,
         };
-        let client = connection(&mut self.pg, &self.pg_config).await?;
+        let mut connection = self.pg.lock().await;
+        let client = connection.client().await?;
         let done = timed(
             &m,
             "postgres",
@@ -573,11 +578,11 @@ impl Writer {
             Ok(Err(e)) => {
                 // A failed transaction or a lost backend: the retry opens a new connection, and the close of this
                 // one ends a transaction that is still open.
-                self.pg = None;
+                connection.reset();
                 return Err(e);
             }
             Err(_) => {
-                self.pg = None;
+                connection.reset();
                 return Err(Error::Timeout {
                     at: "epoch transaction".to_owned(),
                 });
@@ -607,10 +612,15 @@ impl Writer {
     /// the cold rows of the relay from `pinned` on were lost (docs/spec/collect.md#start-stop-crash). A `req` or `neg`
     /// session then covers nothing; a live one covers `[started, end)`. Returns the number of sessions closed.
     pub async fn close_open_sessions(&mut self) -> Result<u64, Error> {
-        let pg = connection(&mut self.pg, &self.pg_config).await?;
-        let w = pg::w_ms(pg).await.map_err(pg_error("read W"))?.unwrap_or(0);
-        let (relays, times): (Vec<u32>, Vec<i64>) =
-            pinned(pg).await?.into_iter().map(|(r, t)| (r.0, t)).unzip();
+        let (w, (relays, times)): (i64, (Vec<u32>, Vec<i64>)) = {
+            let mut connection = self.pg.lock().await;
+            let pg = connection.client().await?;
+            let w = pg::w_ms(pg).await.map_err(pg_error("read W"))?.unwrap_or(0);
+            (
+                w,
+                pinned(pg).await?.into_iter().map(|(r, t)| (r.0, t)).unzip(),
+            )
+        };
         let open = self.open_sessions().await?;
         if open == 0 {
             return Ok(0);
@@ -669,7 +679,9 @@ impl Writer {
         tables.dedup();
         let days = i32::from(day(from_ms))..=i32::from(day(to_ms - 1));
         let at = "mark the insert days";
-        let tx = connection(&mut self.pg, &self.pg_config)
+        let mut connection = self.pg.lock().await;
+        let tx = connection
+            .client()
             .await?
             .transaction()
             .await
@@ -696,7 +708,11 @@ impl Writer {
             .iter()
             .filter_map(|r| i32::try_from(*r).ok())
             .collect();
-        let rows = connection(&mut self.pg, &self.pg_config)
+        let rows = self
+            .pg
+            .lock()
+            .await
+            .client()
             .await?
             .query(
                 "SELECT r.id, r.url, r.network, coalesce(r.host, 0), r.norm_version, r.secret_path, \
@@ -799,30 +815,6 @@ impl Writer {
     async fn insert_sessions(&self, epoch: &Epoch) -> Result<u64, Error> {
         insert_all(&self.ch, "sessions", epoch.sessions.iter()).await
     }
-}
-
-/// The connection of the writer in `slot`, opened again when it closed or timed out. A function of the two fields,
-/// not of the writer, so the epoch transaction can borrow the connection and `Writer::sent` at once.
-async fn connection<'a>(
-    slot: &'a mut Option<tokio_postgres::Client>,
-    config: &tokio_postgres::Config,
-) -> Result<&'a mut tokio_postgres::Client, Error> {
-    let client = match slot.take() {
-        Some(c) if !c.is_closed() => c,
-        _ => {
-            let (client, connection) = config
-                .connect(tokio_postgres::NoTls)
-                .await
-                .map_err(pg_error("connect the writer"))?;
-            tokio::spawn(async move {
-                if let Err(e) = connection.await {
-                    tracing::warn!(error = %e, "writer postgres connection ended");
-                }
-            });
-            client
-        }
-    };
-    Ok(slot.insert(client))
 }
 
 /// One INSERT of all `rows` into `table`; none when there is no row. Returns the rows inserted.

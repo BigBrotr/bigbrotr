@@ -36,13 +36,13 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
 use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::ops::reconcile;
-use bigbrotr_store::pg::{CollectLock, LockIds};
+use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::writer::Writer;
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use prometheus_client::registry::Registry;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 use crate::cli::Out;
@@ -164,12 +164,11 @@ pub(crate) fn role(path: &Path, out: &Out) -> u8 {
     }
 }
 
-/// What the start path leaves for the run: the store, the collect lock, the writer, the relays with their ids, the
+/// What the start path leaves for the run: the store that holds the lock, the writer, the relays with their ids, the
 /// start of the live gap that every relay asks first, and the dedupe map with the window of its load and the time at
 /// which that window closes.
 struct Started {
     store: Store,
-    lock: CollectLock,
     writer: Writer,
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
     gap_from_ms: Option<i64>,
@@ -199,7 +198,6 @@ async fn run(
     };
     let Started {
         store,
-        mut lock,
         writer,
         relays,
         gap_from_ms,
@@ -214,7 +212,7 @@ async fn run(
         table: Table::new(Arc::clone(&clock), &NetMetrics::default()),
         clock,
         ids: Arc::new(StoreIds {
-            block: Mutex::new(lock.ids()),
+            block: Mutex::new(writer.session_ids()),
         }),
         limits,
         policy: Arc::new(KindPolicy::all(Level::Full)),
@@ -225,7 +223,7 @@ async fn run(
     let (items, items_rx) = mpsc::channel(QUEUE);
     // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
     let (acks, acks_rx) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(items_rx, writer, acks));
+    let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
     // `/metrics` serves this registry from its issue on (docs/spec/code.md#metrics).
     let mut registry = Registry::default();
     let admission = admit::Admission {
@@ -261,11 +259,11 @@ async fn run(
         stopping_rx,
     ));
 
-    // A lost lock ends the role at once, also during the clean stop: a clean stop would write without the lock
-    // (docs/spec/collect.md#role).
+    // The chain ends before the stage only when another process holds the collect lock: collect exits 1 at once, also
+    // during the clean stop, which cannot write its last epoch then (docs/spec/collect.md#role).
     let how = tokio::select! {
         how = signals.next() => how,
-        cause = lock.lost() => return Err(cause.into()),
+        ended = &mut chain => return Err(lost(ended)),
     };
     // The clean stop (docs/spec/collect.md#start-stop-crash): stop reading, close every session, write the last epoch.
     // The stage ends when the last actor has sent its last row; the chain ends after it commits the last epoch.
@@ -278,12 +276,12 @@ async fn run(
             a.join().await;
         }
         joined(stage).await;
-        joined(chain).await;
     };
     tokio::select! {
         () = stopped => {}
-        cause = lock.lost() => return Err(cause.into()),
+        ended = &mut chain => return Err(lost(ended)),
     }
+    chain_ended(chain.await)?;
     tracing::info!("collect stopped: the last epoch is acknowledged");
     Ok(how)
 }
@@ -301,7 +299,7 @@ async fn start(
     let store = connect(ch, pg).await?;
     let lock = store.collect_lock().await?;
     schema(&store).await?;
-    let mut writer = store.writer().await?;
+    let mut writer = store.collect_writer(lock).await?;
     repair(&store, &mut writer).await?;
     let (map, loaded) = load_map(&store, admit::now_ms(), provenance).await?;
     // After the repair, which closes the open sessions at this W. No `batch` row of collect, or a W of 0, is a first
@@ -315,7 +313,6 @@ async fn start(
     }
     Ok(Started {
         store,
-        lock,
         writer,
         relays,
         gap_from_ms,
@@ -426,10 +423,27 @@ async fn joined(task: JoinHandle<()>) {
     }
 }
 
-/// The session ids of the actors: blocks of 1,000 from the sequence `session_id`, through the connection of the collect
-/// lock (docs/spec/collect.md#sessions).
+/// The end of the chain: `Err(CollectLocked)` when another process holds the collect lock; a panic goes on.
+fn chain_ended(ended: Result<Result<(), Error>, JoinError>) -> Result<(), Error> {
+    match ended {
+        Ok(end) => end,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The chain ended before the stage: while rows can still come, only `CollectLocked` ends it (`chain::run`).
+fn lost(ended: Result<Result<(), Error>, JoinError>) -> Failure {
+    chain_ended(ended)
+        .err()
+        .unwrap_or(Error::CollectLocked)
+        .into()
+}
+
+/// The session ids of the actors: blocks of 1,000 from the sequence `session_id`, taken on the connection of the
+/// writer, under the collect lock (docs/spec/collect.md#sessions).
 struct StoreIds {
-    block: Mutex<LockIds>,
+    block: Mutex<SessionIds>,
 }
 
 impl Ids for StoreIds {

@@ -5,13 +5,11 @@
 pub mod rows;
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId, SessionId};
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
-use tokio::time::Instant;
+use tokio::sync::Mutex;
 use tokio_postgres::Client;
 
 use crate::writer::{Ack, Epoch, Pinned, Stream};
@@ -22,28 +20,24 @@ use rows::wanted;
 /// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql). Public: `doctor`
 /// reads its holder in `pg_locks`.
 pub const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
-/// A collect lock whose connection ended is taken again on a new connection, tried every `RETAKE_RETRY` for this
-/// long; then it is lost (docs/spec/collect.md#role). The start waits as long for an engine that does not answer.
-const RETAKE_WAIT: Duration = Duration::from_secs(60);
-const RETAKE_RETRY: Duration = Duration::from_secs(1);
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
+/// The longest wait for the last backend of the writer of collect to release the collect lock as it ends: the
+/// `statement_timeout` of an epoch transaction (`commit_epoch`).
+const LOCK_WAIT_MS: u32 = 5_000;
 /// The need ids of one INSERT of `Store::want`: 360 kB of parameters. A session brings up to 1,000,000
 /// (`net::neg::SET_MAX`), and one statement of them would hold the one connection of the store for seconds.
 const WANT_STATEMENT_IDS: usize = 10_000;
 
 impl Store {
-    /// Takes the collect lock on a PostgreSQL connection of its own, which holds it until the `CollectLock` drops.
-    /// When that connection ends (a PostgreSQL restart, a terminated backend), a new one takes the lock again at once.
+    /// Takes the collect lock on a new PostgreSQL connection: the connection of the writer of collect
+    /// (`Store::collect_writer`). That connection holds the lock while it lives, and each new connection of that writer
+    /// takes the lock again before its first request, so the writer of collect writes nothing without the lock.
     /// `Err(CollectLocked)` when another process holds it: collect exits 1 (docs/spec/collect.md#role).
     pub async fn collect_lock(&self) -> Result<CollectLock, Error> {
-        let (client, holder) = match take(&self.pg_config).await? {
-            Take::Held(client, holder) => (client, holder),
-            Take::By(_) => return Err(Error::CollectLocked),
-        };
-        let (tx, held) = watch::channel(Some(client));
-        let task = tokio::spawn(hold(self.pg_config.clone(), holder, Clear(tx)));
-        Ok(CollectLock { held, task })
+        let mut pg = Connection::new(self.pg_config.clone(), true);
+        pg.client().await?;
+        Ok(CollectLock(pg))
     }
 
     /// The registry id of `url`: the `host` and `relay` rows are inserted when missing, with `source` as the
@@ -138,231 +132,165 @@ pub(crate) async fn w_ms(
     .map(|r| r.get(0))
 }
 
-/// The collect lock of this process (`Store::collect_lock`), held by a task that takes it again after its connection
-/// ends. Dropped, it is released.
-#[must_use = "the collect lock is released when it drops"]
-pub struct CollectLock {
-    /// The connection that holds the lock; `None` while the lock is taken again, and after it is lost.
-    held: watch::Receiver<Option<Arc<Client>>>,
-    task: JoinHandle<Error>,
-}
-
-impl CollectLock {
-    /// The session ids of this process, taken through the connection of the lock: no block of ids is taken while
-    /// the lock is not held.
-    pub fn ids(&self) -> LockIds {
-        LockIds {
-            held: self.held.clone(),
-            block: SessionIds::default(),
-        }
-    }
-
-    /// Ends when the lock is lost, with the cause: another process holds it (`CollectLocked`), or PostgreSQL gave no
-    /// connection that holds it for 60 s. The process then exits 1 (docs/spec/collect.md#role). Once it has ended,
-    /// it is not called again.
-    pub async fn lost(&mut self) -> Error {
-        match (&mut self.task).await {
-            Ok(cause) => cause,
-            Err(e) => match e.try_into_panic() {
-                Ok(panic) => std::panic::resume_unwind(panic),
-                // Cancelled: only `drop` aborts the task, and it cannot run while this borrow lives.
-                Err(_) => Error::CollectLocked,
-            },
-        }
-    }
-}
-
-impl Drop for CollectLock {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-/// The connection of a new holder of the lock: the task that drives it, which ends when the connection ends, and the
-/// pid of its backend.
-struct Holder {
-    driver: JoinHandle<()>,
-    pid: i32,
-}
-
-enum Take {
-    Held(Arc<Client>, Holder),
-    /// Another backend holds the lock: its pid, `None` when it was released between the two reads.
-    By(Option<i32>),
-}
-
-/// Opens a connection and tries the collect lock on it.
-async fn take(config: &tokio_postgres::Config) -> Result<Take, Error> {
-    let at = "take the collect lock";
-    let (client, connection) = config
-        .connect(tokio_postgres::NoTls)
-        .await
-        .map_err(pg_error(at))?;
-    let driver = tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            tracing::warn!(error = %e, "collect lock connection ended");
-        }
-    });
-    let row = client
-        .query_one(
-            "SELECT pg_try_advisory_lock($1), pg_backend_pid()",
-            &[&COLLECT_LOCK],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    if row.get(0) {
-        return Ok(Take::Held(
-            Arc::new(client),
-            Holder {
-                driver,
-                pid: row.get(1),
-            },
-        ));
-    }
-    // A bigint advisory key is in `pg_locks` as two halves: `classid` the high one, `objid` the low one.
-    let by = client
-        .query_opt(
-            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-             AND ((classid::bigint << 32) | objid::bigint) = $1",
-            &[&COLLECT_LOCK],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    Ok(Take::By(by.map(|r| r.get(0))))
-}
-
-/// Sets the connection of the lock to `None` when the holding task ends or is aborted, so no `LockIds` keeps the
-/// connection, and so the lock, open after that.
-struct Clear(watch::Sender<Option<Arc<Client>>>);
-
-impl Drop for Clear {
-    fn drop(&mut self) {
-        self.0.send_replace(None);
-    }
-}
-
-/// Holds the lock: each time its connection ends, takes it again on a new one. Returns the cause when it cannot.
-async fn hold(config: tokio_postgres::Config, mut holder: Holder, held: Clear) -> Error {
-    loop {
-        // An `Err` is a panic of the driver: the connection is gone all the same.
-        let _ = (&mut holder.driver).await;
-        held.0.send_replace(None);
-        let (client, next) = match retake(&config, holder.pid).await {
-            Ok(new) => new,
-            Err(cause) => return cause,
-        };
-        holder = next;
-        held.0.send_replace(Some(client));
-        tracing::info!("the collect lock is held again, on a new connection");
-    }
-}
-
-/// Takes the lock again, as soon as PostgreSQL lets it, for `RETAKE_WAIT`. `own` is the backend of the ended
-/// connection: it can still hold the lock while it exits, so its hold is waited out, never read as another collect.
-async fn retake(config: &tokio_postgres::Config, own: i32) -> Result<(Arc<Client>, Holder), Error> {
-    let first = Instant::now();
-    loop {
-        let failed = match take(config).await {
-            Ok(Take::Held(client, holder)) => return Ok((client, holder)),
-            Ok(Take::By(Some(pid))) if pid != own => return Err(Error::CollectLocked),
-            Ok(Take::By(_)) => None,
-            Err(e) => Some(e),
-        };
-        if first.elapsed() >= RETAKE_WAIT {
-            return Err(failed.unwrap_or(Error::CollectLocked));
-        }
-        if let Some(e) = failed {
-            tracing::warn!(error = %e, "the collect lock is not held; collect takes it again");
-        }
-        tokio::time::sleep(RETAKE_RETRY).await;
-    }
-}
-
-/// The session ids of the holder of the collect lock (`CollectLock::ids`).
-pub struct LockIds {
-    held: watch::Receiver<Option<Arc<Client>>>,
-    block: SessionIds,
-}
-
-impl LockIds {
-    /// The next id. A new block waits while the lock is taken again. `Err(CollectLocked)` once the lock is lost:
-    /// `CollectLock::lost` gives the cause.
-    pub async fn next(&mut self) -> Result<SessionId, Error> {
-        // A connection that ended under a request: the block comes through the next one.
-        let mut ended: Option<Arc<Client>> = None;
-        while self.block.used() {
-            let client = self
-                .held
-                .wait_for(|c| {
-                    c.as_ref().is_some_and(|c| {
-                        !c.is_closed() && !ended.as_ref().is_some_and(|e| Arc::ptr_eq(e, c))
-                    })
-                })
-                .await
-                .map_err(|_| Error::CollectLocked)?
-                .clone();
-            let Some(client) = client else { continue };
-            match self.block.fill(&client).await {
-                Ok(()) => {}
-                Err(e) if client.is_closed() || session_ended(&e) => ended = Some(client),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(self.block.take())
-    }
-}
-
-/// The error ends the session: the connection is closed, or PostgreSQL sent a FATAL error, which it sends before it
-/// closes the connection (a terminated backend, a shutdown).
-fn session_ended(e: &Error) -> bool {
-    match e {
-        Error::Postgres { source, .. } => {
-            source.is_closed()
-                || source
-                    .as_db_error()
-                    .is_some_and(|db| matches!(db.severity(), "FATAL" | "PANIC"))
-        }
-        _ => false,
-    }
-}
-
-/// The session ids of one process: blocks of 1,000 from the sequence `session_id`. The value `n` of the sequence
-/// gives the ids `1000 n` to `1000 n + 999`, so ids are never reused while the sequence only grows.
-#[derive(Debug, Default)]
+/// The session ids of one writer: blocks of 1,000 from the sequence `session_id`, taken on the connection of the
+/// writer (`Writer::session_ids`), so those of collect are taken only under the collect lock. The value `n` of the
+/// sequence gives the ids `1000 n` to `1000 n + 999`, so ids are never reused while the sequence only grows.
 pub struct SessionIds {
+    pg: Arc<Mutex<Connection>>,
     next: u64,
     end: u64,
 }
 
 impl SessionIds {
-    pub async fn next(&mut self, store: &Store) -> Result<SessionId, Error> {
-        if self.used() {
-            self.fill(store.postgres()).await?;
+    pub(crate) fn new(pg: Arc<Mutex<Connection>>) -> SessionIds {
+        SessionIds {
+            pg,
+            next: 0,
+            end: 0,
         }
-        Ok(self.take())
     }
 
-    fn used(&self) -> bool {
-        self.next == self.end
-    }
-
-    async fn fill(&mut self, pg: &Client) -> Result<(), Error> {
-        let n: i64 = pg
-            .query_one("SELECT nextval('session_id')", &[])
-            .await
-            .map_err(pg_error("take a block of session ids"))?
-            .get(0);
-        self.next = u64::try_from(n).unwrap_or(0).saturating_mul(SESSION_BLOCK);
-        self.end = self.next.saturating_add(SESSION_BLOCK);
-        Ok(())
-    }
-
-    fn take(&mut self) -> SessionId {
+    pub async fn next(&mut self) -> Result<SessionId, Error> {
+        if self.next == self.end {
+            let mut pg = self.pg.lock().await;
+            let taken = pg
+                .client()
+                .await?
+                .query_one("SELECT nextval('session_id')", &[])
+                .await;
+            let n: i64 = match taken {
+                Ok(row) => row.get(0),
+                Err(e) => {
+                    // The backend can be gone before the client sees the end: the next block opens a new connection.
+                    pg.reset();
+                    return Err(pg_error("take a block of session ids")(e));
+                }
+            };
+            self.next = u64::try_from(n).unwrap_or(0).saturating_mul(SESSION_BLOCK);
+            self.end = self.next.saturating_add(SESSION_BLOCK);
+        }
         let id = SessionId(self.next);
         self.next += 1;
-        id
+        Ok(id)
     }
+}
+
+/// The collect lock, held by the connection that `Store::collect_writer` makes the writer of collect.
+#[must_use = "the collect lock is released when it drops"]
+pub struct CollectLock(pub(crate) Connection);
+
+/// A PostgreSQL connection of its own, opened again on the first request after it ended or after `reset`. With the
+/// collect lock, each new connection takes the lock before it serves a request: no request runs on a connection
+/// without the lock, and an epoch transaction commits only while its session holds the lock
+/// (docs/spec/collect.md#role).
+pub(crate) struct Connection {
+    config: tokio_postgres::Config,
+    client: Option<Client>,
+    /// `Some` with the collect lock: the backend that took it last, `None` before the first take.
+    lock: Option<Option<Backend>>,
+}
+
+/// One backend of PostgreSQL. The pid alone is not enough: after a restart, the pids are given again from the start.
+/// `start` is `None` for a backend of another user: `pg_stat_activity` hides it, and such a backend is never this
+/// writer's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Backend {
+    pid: i32,
+    start: Option<SystemTime>,
+}
+
+impl Connection {
+    pub(crate) fn new(config: tokio_postgres::Config, collect_lock: bool) -> Connection {
+        Connection {
+            config,
+            client: None,
+            lock: collect_lock.then_some(None),
+        }
+    }
+
+    /// The open connection, or a new one.
+    pub(crate) async fn client(&mut self) -> Result<&mut Client, Error> {
+        let client = match self.client.take() {
+            Some(c) if !c.is_closed() => c,
+            _ => self.open().await?,
+        };
+        Ok(self.client.insert(client))
+    }
+
+    /// Closes the connection after a failed or timed-out request: the next request opens a new one.
+    pub(crate) fn reset(&mut self) {
+        self.client = None;
+    }
+
+    async fn open(&mut self) -> Result<Client, Error> {
+        let (client, connection) = self
+            .config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .map_err(pg_error("connect the writer"))?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::warn!(error = %e, "writer postgres connection ended");
+            }
+        });
+        if let Some(last) = &mut self.lock {
+            let taken = take(&client, *last).await?;
+            if last.is_some() {
+                tracing::info!("the collect lock is held again, on a new connection");
+            }
+            *last = Some(taken);
+        }
+        Ok(client)
+    }
+}
+
+/// Takes the collect lock on `client`; `last` is the backend that held it for this writer before. That backend can
+/// still hold it while it ends (it ends at the latest when a statement of it reaches `statement_timeout`): its end is
+/// waited for, up to `LOCK_WAIT_MS`, in PostgreSQL. A hold by any other backend is `CollectLocked`.
+async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> {
+    let at = "take the collect lock";
+    let row = client
+        .query_one(
+            "SELECT pg_try_advisory_lock($1), pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+            &[&COLLECT_LOCK],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let own = Backend {
+        pid: row.get(1),
+        start: row.get(2),
+    };
+    if row.get(0) {
+        return Ok(own);
+    }
+    // A bigint advisory key is in `pg_locks` as two halves: `classid` the high one, `objid` the low one.
+    let holder = client
+        .query_opt(
+            "SELECT a.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((l.classid::bigint << 32) | l.objid::bigint) = $1",
+            &[&COLLECT_LOCK],
+        )
+        .await
+        .map_err(pg_error(at))?
+        .map(|r| Backend {
+            pid: r.get(0),
+            start: r.get(1),
+        });
+    if holder.is_some() && holder != last {
+        return Err(Error::CollectLocked);
+    }
+    // The last backend of this writer, or none (released between the two reads). A lock taken in a transaction is
+    // held by the session after the COMMIT. Another process that takes the lock first makes this wait end with the
+    // lock timeout: the next try names that holder.
+    client
+        .batch_execute(&format!(
+            "BEGIN; SET LOCAL lock_timeout = {LOCK_WAIT_MS}; SELECT pg_advisory_lock({COLLECT_LOCK}); COMMIT"
+        ))
+        .await
+        .map_err(pg_error(at))?;
+    Ok(own)
 }
 
 /// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, the
@@ -478,41 +406,87 @@ mod tests {
     use super::*;
     use crate::testkit::TempDb;
 
-    // Property: when the lock is taken again, a hold by the backend of the ended connection is waited out for the
-    // whole RETAKE_WAIT, never read as another collect; a hold by any other backend is `CollectLocked` at once; a free
-    // lock is taken at the first try. The tokio clock is paused after the setup. Source of truth: the pid of the test
-    // connection that holds the lock (`pg_advisory_lock`), docs/spec/collect.md#role (60 s).
-    #[tokio::test]
-    async fn own_ended_backend_is_waited_out() {
+    async fn connect(db: &TempDb) -> Client {
+        let (client, connection) = db
+            .store()
+            .pg_config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    }
+
+    // Property: a new connection of the writer of collect finds the lock held. By the last backend of this writer
+    // (same pid and same start), the take waits for its release and then holds the lock; by a backend with the same
+    // pid and another start (a pid given again after a PostgreSQL restart), or with no last backend, it is
+    // `CollectLocked` at once. Source of truth: the pid and `backend_start` of the test connection that holds the lock
+    // (`pg_advisory_lock`), and `pg_locks`, where the waiting take is an advisory lock not granted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn take_waits_only_for_its_last_backend() {
         let db = TempDb::new().await;
         let pg = db.postgres();
         pg.execute("SELECT pg_advisory_lock($1)", &[&COLLECT_LOCK])
             .await
             .unwrap();
-        let pid: i32 = pg
-            .query_one("SELECT pg_backend_pid()", &[])
+        let row = pg
+            .query_one(
+                "SELECT pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap();
+        let last = Backend {
+            pid: row.get(0),
+            start: row.get(1),
+        };
+        let reused = Backend {
+            start: last
+                .start
+                .map(|t| t - std::time::Duration::from_secs(3_600)),
+            ..last
+        };
+        let client = connect(&db).await;
+        assert!(matches!(
+            take(&client, Some(reused)).await,
+            Err(Error::CollectLocked)
+        ));
+        assert!(matches!(
+            take(&client, None).await,
+            Err(Error::CollectLocked)
+        ));
+
+        // The task gives the client back: the lock lives as long as its connection.
+        let waiting = tokio::spawn(async move {
+            let taken = take(&client, Some(last)).await.map(|b| b.pid);
+            (taken, client)
+        });
+        let not_granted = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        while pg
+            .query_one(not_granted, &[])
             .await
             .unwrap()
-            .get(0);
-        let config = &db.store().pg_config;
-        tokio::time::pause();
-        let first = Instant::now();
-        assert!(matches!(
-            retake(config, pid + 1).await,
-            Err(Error::CollectLocked)
-        ));
-        assert_eq!(first.elapsed(), Duration::ZERO);
-        assert!(matches!(
-            retake(config, pid).await,
-            Err(Error::CollectLocked)
-        ));
-        assert!(first.elapsed() >= RETAKE_WAIT);
+            .get::<_, i64>(0)
+            == 0
+        {
+            assert!(!waiting.is_finished(), "{:?}", waiting.await.unwrap().0);
+        }
         pg.execute("SELECT pg_advisory_unlock($1)", &[&COLLECT_LOCK])
             .await
             .unwrap();
-        let second = Instant::now();
-        let (_client, holder) = retake(config, pid).await.unwrap();
-        assert_eq!(second.elapsed(), Duration::ZERO);
-        assert_ne!(holder.pid, pid);
+        let (taken, _client) = waiting.await.unwrap();
+        let taker = taken.unwrap();
+        assert_ne!(taker, last.pid);
+        let holder: i32 = pg
+            .query_one(
+                "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(holder, taker);
     }
 }
