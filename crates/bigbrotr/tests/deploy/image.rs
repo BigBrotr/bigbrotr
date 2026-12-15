@@ -1,14 +1,15 @@
 //! The release image and the static binary that the Dockerfile builds (docs/spec/deploy.md#static-binary,
-//! #platforms, docs/spec/security.md#containers). Each test builds both targets of the Dockerfile of this checkout
-//! with a tag and a folder of its own; BuildKit's layer cache, keyed on the content of the inputs, makes every build
-//! after the first a cache hit.
+//! #platforms, docs/spec/security.md#containers). The tests that need them are release tests
+//! (docs/spec/code.md#release-build-tests): they build nothing and read the image of `RELEASE_IMAGE` and the binary
+//! of the target `binary` at `RELEASE_BINARY`, which the `release-build` job of ci.yml builds.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{read, root};
+use super::read;
+use super::release::{BINARY, IMAGE, var};
 
 fn run(cmd: &mut Command) -> Output {
     let out = cmd.output().unwrap();
@@ -24,52 +25,15 @@ fn docker(args: &[&str]) -> Output {
     run(Command::new("docker").args(args))
 }
 
-/// The image (a tag of its own) and the folder with the binary of the target `binary`; both go when the test ends.
-struct Built {
-    tag: String,
-    dir: PathBuf,
-}
-
-impl Built {
-    fn new() -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let name = format!(
-            "t_{}_{}{}",
-            now.as_secs(),
-            std::process::id(),
-            now.subsec_nanos()
-        );
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join("image")
-            .join(&name);
-        std::fs::create_dir_all(&dir).unwrap();
-        let built = Built {
-            tag: format!("bigbrotr-test:{name}"),
-            dir,
-        };
-        run(Command::new("docker")
-            .args(["build", "-q", "-t", &built.tag, "."])
-            .current_dir(root()));
-        let out = format!("type=local,dest={}", built.dir.join("out").display());
-        run(Command::new("docker")
-            .args(["build", "-q", "--target", "binary", "--output", &out, "."])
-            .current_dir(root()));
-        built
-    }
-
-    /// The binary of the target `binary`.
-    fn binary(&self) -> PathBuf {
-        self.dir.join("out/bigbrotr")
-    }
-}
-
-impl Drop for Built {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["image", "rm", &self.tag])
-            .output();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+/// A name of this test run: seconds, process id and nanoseconds.
+fn unique() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    format!(
+        "t_{}_{}{}",
+        now.as_secs(),
+        std::process::id(),
+        now.subsec_nanos()
+    )
 }
 
 /// A created (never started) container of `image`, removed when it goes.
@@ -125,9 +89,10 @@ fn workspace_version() -> String {
 // release Compose starts it (docs/spec/deploy.md#hardening). Source of truth: the version of the workspace Cargo.toml
 // and docker image inspect.
 #[test]
+#[ignore = "release build: ci.yml release-build"]
 fn image_runs_as_non_root() {
-    let built = Built::new();
-    let out = docker(&["run", "--rm", &built.tag, "--version"]);
+    let image = var(IMAGE);
+    let out = docker(&["run", "--rm", &image, "--version"]);
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
         format!("bigbrotr {}\n", workspace_version())
@@ -137,7 +102,7 @@ fn image_runs_as_non_root() {
         "inspect",
         "--format",
         "{{.Config.User}} {{json .Config.Entrypoint}}",
-        &built.tag,
+        &image,
     ]);
     let inspect = String::from_utf8(inspect.stdout).unwrap();
     let (user, entrypoint) = inspect.trim().split_once(' ').unwrap();
@@ -159,7 +124,7 @@ fn image_runs_as_non_root() {
         "ALL",
         "--security-opt",
         "no-new-privileges:true",
-        &built.tag,
+        &image,
         "--version",
     ]);
     assert_eq!(
@@ -169,28 +134,27 @@ fn image_runs_as_non_root() {
 }
 
 // Property: a container of the image holds the binary and folders, and nothing else of its own: every path that a
-// container of an empty image (FROM scratch) does not also hold is a folder or /usr/local/bin/bigbrotr. No shell,
+// container of an empty image (no file) does not also hold is a folder or /usr/local/bin/bigbrotr. No shell,
 // so `--entrypoint sh` finds no executable. The user of the image writes nowhere: every folder belongs to root and
 // is writable only by its owner, so a role writes only to the volumes that Compose mounts. Source of truth: the
 // export of a container of an empty image, which holds only what Docker adds to every container (/.dockerenv, the
 // mount points of /etc/hosts, /etc/resolv.conf and /dev).
 #[test]
+#[ignore = "release build: ci.yml release-build"]
 fn image_holds_only_the_binary() {
-    let built = Built::new();
-    let empty_tag = format!("{}-empty", built.tag);
-    let mut build = Command::new("docker")
-        .args(["build", "-q", "-t", &empty_tag, "-"])
+    let image = var(IMAGE);
+    // An empty image from an empty file system, imported, not built.
+    let empty_tag = format!("bigbrotr-test:{}-empty", unique());
+    let mut import = Command::new("docker")
+        .args(["import", "-c", r#"CMD ["none"]"#, "-", &empty_tag])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    std::io::Write::write_all(
-        &mut build.stdin.take().unwrap(),
-        b"FROM scratch\nCMD [\"none\"]\n",
-    )
-    .unwrap();
-    let out = build.wait_with_output().unwrap();
+    // An empty tar archive: two blocks of 512 zero bytes.
+    std::io::Write::write_all(&mut import.stdin.take().unwrap(), &[0; 1024]).unwrap();
+    let out = import.wait_with_output().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -200,7 +164,7 @@ fn image_holds_only_the_binary() {
     let _ = Command::new("docker")
         .args(["image", "rm", &empty_tag])
         .output();
-    let export = Created::new(&built.tag).export();
+    let export = Created::new(&image).export();
 
     let mut own: Vec<(&String, &String)> = export
         .iter()
@@ -226,7 +190,7 @@ fn image_holds_only_the_binary() {
     }
 
     let sh = Command::new("docker")
-        .args(["run", "--rm", "--entrypoint", "sh", &built.tag])
+        .args(["run", "--rm", "--entrypoint", "sh", &image])
         .output()
         .unwrap();
     assert!(!sh.status.success());
@@ -261,10 +225,11 @@ fn file(path: &Path) -> String {
 // random address; a dynamic one names its loader ("interpreter") and has a PT_INTERP header. Source of truth: file(1)
 // and the ELF program headers, checked here on /bin/sh of this host as the dynamic case.
 #[test]
+#[ignore = "release build: ci.yml release-build"]
 fn static_binary() {
-    let built = Built::new();
-    let binary = std::fs::read(built.binary()).unwrap();
-    let said = file(&built.binary());
+    let (image, path) = (var(IMAGE), PathBuf::from(var(BINARY)));
+    let binary = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let said = file(&path);
     assert!(said.contains("x86-64"), "{said}");
     assert!(
         said.contains("static-pie linked") || said.contains("statically linked"),
@@ -275,19 +240,23 @@ fn static_binary() {
     assert!(file(&sh).contains("interpreter"));
     assert_eq!(interpreters(&std::fs::read(&sh).unwrap()), 1);
 
-    let created = Created::new(&built.tag);
-    let copy = built.dir.join("from-image");
+    let created = Created::new(&image);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("image-{}", unique()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("from-image");
     docker(&[
         "cp",
         &format!("{}:/usr/local/bin/bigbrotr", created.0),
         copy.to_str().unwrap(),
     ]);
+    let same = std::fs::read(&copy).unwrap() == binary;
+    std::fs::remove_dir_all(&dir).unwrap();
     assert!(
-        std::fs::read(&copy).unwrap() == binary,
+        same,
         "the binary of the target binary is not the binary of the image"
     );
 
-    let out = run(Command::new(built.binary()).arg("--version").env_clear());
+    let out = run(Command::new(&path).arg("--version").env_clear());
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
         format!("bigbrotr {}\n", workspace_version())

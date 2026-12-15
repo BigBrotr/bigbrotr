@@ -4,7 +4,7 @@
 //! collect is the release form, staging binds 127.0.0.1 on its own cores, its size is the size rule, its install
 //! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
 //! here; the sources of truth are the spec rules each test names. The image and the static binary that the
-//! Dockerfile builds: image.rs.
+//! Dockerfile builds: image.rs; the guard of its release tests: release.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -15,6 +15,7 @@ use bigbrotr_core::url::canonical;
 
 mod image;
 mod install;
+mod release;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
