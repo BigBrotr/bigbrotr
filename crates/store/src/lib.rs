@@ -212,7 +212,14 @@ impl Store {
 
     /// The writer of the record, with the ClickHouse user of this store and a PostgreSQL connection of its own.
     pub async fn writer(&self) -> Result<writer::Writer, Error> {
-        writer::Writer::open(self.ch.clone(), self.pg_config.clone()).await
+        let pg = pg::Connection::new(self.pg_config.clone(), false);
+        writer::Writer::open(self.ch.clone(), pg).await
+    }
+
+    /// The writer of collect: its connection holds the collect lock of `lock` and takes it again on each new connection
+    /// (`Store::collect_lock`, docs/spec/collect.md#role).
+    pub async fn collect_writer(&self, lock: pg::CollectLock) -> Result<writer::Writer, Error> {
+        writer::Writer::open(self.ch.clone(), lock.0).await
     }
 
     pub(crate) fn clickhouse(&self) -> &clickhouse::Client {

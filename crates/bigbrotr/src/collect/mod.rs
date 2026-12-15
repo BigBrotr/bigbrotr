@@ -43,7 +43,7 @@ use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use prometheus_client::registry::Registry;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 use crate::cli::Out;
@@ -216,8 +216,7 @@ async fn run(
         table: Table::new(Arc::clone(&clock), &handles.net),
         clock,
         ids: Arc::new(StoreIds {
-            store: Arc::clone(&store),
-            block: Mutex::new(SessionIds::default()),
+            block: Mutex::new(writer.session_ids()),
         }),
         limits,
         policy: Arc::new(KindPolicy::all(Level::Full)),
@@ -228,7 +227,7 @@ async fn run(
     let (items, items_rx) = mpsc::channel(QUEUE);
     // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
     let (acks, acks_rx) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(items_rx, writer, acks));
+    let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
     // No endpoint serves this registry: the admission metrics count on it until the served registry registers them
     // (#1329, then #1396).
     let mut registry = Registry::default();
@@ -265,18 +264,29 @@ async fn run(
         stopping_rx,
     ));
 
-    let how = signals.next().await;
+    // The chain ends before the stage only when another process holds the collect lock: collect exits 1 at once, also
+    // during the clean stop, which cannot write its last epoch then (docs/spec/collect.md#role).
+    let how = tokio::select! {
+        how = signals.next() => how,
+        ended = &mut chain => return Err(lost(ended)),
+    };
     // The clean stop (docs/spec/collect.md#start-stop-crash): stop reading, close every session, write the last epoch.
     // The stage ends when the last actor has sent its last row; the chain ends after it commits the last epoch.
     let _ = stopping.send(());
     for a in &actors {
         a.stop(actor::Stop::Clean);
     }
-    for a in actors {
-        a.join().await;
+    let stopped = async {
+        for a in actors {
+            a.join().await;
+        }
+        joined(stage).await;
+    };
+    tokio::select! {
+        () = stopped => {}
+        ended = &mut chain => return Err(lost(ended)),
     }
-    joined(stage).await;
-    joined(chain).await;
+    chain_ended(chain.await)?;
     tracing::info!("collect stopped: the last epoch is acknowledged");
     Ok(how)
 }
@@ -293,9 +303,12 @@ async fn start(
     metrics: &StoreMetrics,
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
-    store.collect_lock().await?;
+    let lock = store.collect_lock().await?;
     schema(&store).await?;
-    let mut writer = store.writer().await?.with_metrics(metrics.clone());
+    let mut writer = store
+        .collect_writer(lock)
+        .await?
+        .with_metrics(metrics.clone());
     repair(&store, &mut writer).await?;
     let (map, loaded) = load_map(&store, admit::now_ms(), provenance).await?;
     // After the repair, which closes the open sessions at this W. No `batch` row of collect, or a W of 0, is a first
@@ -419,9 +432,26 @@ async fn joined(task: JoinHandle<()>) {
     }
 }
 
-/// The session ids of the actors: blocks of 1,000 from the sequence `session_id` (docs/spec/collect.md#sessions).
+/// The end of the chain: `Err(CollectLocked)` when another process holds the collect lock; a panic goes on.
+fn chain_ended(ended: Result<Result<(), Error>, JoinError>) -> Result<(), Error> {
+    match ended {
+        Ok(end) => end,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The chain ended before the stage: while rows can still come, only `CollectLocked` ends it (`chain::run`).
+fn lost(ended: Result<Result<(), Error>, JoinError>) -> Failure {
+    chain_ended(ended)
+        .err()
+        .unwrap_or(Error::CollectLocked)
+        .into()
+}
+
+/// The session ids of the actors: blocks of 1,000 from the sequence `session_id`, taken on the connection of the
+/// writer, under the collect lock (docs/spec/collect.md#sessions).
 struct StoreIds {
-    store: Arc<Store>,
     block: Mutex<SessionIds>,
 }
 
@@ -430,7 +460,7 @@ impl Ids for StoreIds {
         Box::pin(async move {
             let mut block = self.block.lock().await;
             loop {
-                match block.next(&self.store).await {
+                match block.next().await {
                     Ok(id) => return id,
                     // PostgreSQL down: the actor waits, as the epochs do (docs/spec/collect.md#start-stop-crash).
                     Err(e) => {

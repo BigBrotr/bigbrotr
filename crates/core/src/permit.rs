@@ -1,10 +1,14 @@
 //! Byte permits (docs/spec/flow.md#permits): every byte between a socket and a confirmed epoch holds a permit from a
 //! pool, and a dropped permit gives its bytes back. Three pools: live (reserved, history never takes from it), history
 //! (its level is the credit, between 0 and its cap) and the shared message pool for live frames above the socket
-//! reserve. No I/O and no async runtime: a waiting caller registers a `std::task::Waker`.
+//! reserve. No I/O and no async runtime: a waiting caller registers a `std::task::Waker`. A pool built with the
+//! handle of `metrics::register` keeps `bb_core_permits_bytes{pool}` equal to its bytes in use
+//! (docs/spec/flow.md#metrics).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
+
+use crate::metrics::{BytesGauge, PermitMetrics, PoolLabel};
 
 /// The pool a permit comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,19 +36,36 @@ struct State {
 #[derive(Debug)]
 struct Room {
     size: u64,
+    /// Changed only by `set_used`, which sets `gauge` with it.
     used: u64,
+    /// `bb_core_permits_bytes` of this pool. Set under the lock of the pool, so a scrape reads a count that the pool
+    /// held, and no second counter can drift from `used`.
+    gauge: BytesGauge,
     /// The tasks that wait for bytes of this pool. All are woken when bytes come back: each polls again and takes
     /// what fits, so no waiter depends on the order of the others.
     waiters: Vec<Waker>,
 }
 
 impl Room {
-    fn new(size: u64) -> Self {
+    fn new(kind: PoolKind, size: u64, metrics: &PermitMetrics) -> Self {
+        let label = PoolLabel { pool: kind };
+        metrics
+            .permits_capacity_bytes
+            .get_or_create(&label)
+            .set(size);
+        let gauge = metrics.permits_bytes.get_or_create(&label).clone();
+        gauge.set(0);
         Self {
             size,
             used: 0,
+            gauge,
             waiters: Vec::new(),
         }
+    }
+
+    fn set_used(&mut self, used: u64) {
+        self.used = used;
+        self.gauge.set(used);
     }
 }
 
@@ -71,7 +92,7 @@ impl State {
         let room = self.room(kind);
         match room.used.checked_add(bytes) {
             Some(used) if used <= limit => {
-                room.used = used;
+                room.set_used(used);
                 true
             }
             _ => false,
@@ -82,7 +103,7 @@ impl State {
     fn give_back(&mut self, kind: PoolKind, bytes: u64) -> Vec<Waker> {
         let room = self.room(kind);
         // A permit gives back at most what it took, so `used` never goes below zero.
-        room.used = room.used.saturating_sub(bytes);
+        room.set_used(room.used.saturating_sub(bytes));
         if bytes == 0 {
             return Vec::new();
         }
@@ -97,12 +118,24 @@ fn wake(waiters: Vec<Waker>) {
 }
 
 impl Pool {
-    /// The three pools, in bytes. The history credit starts at 0 (docs/spec/flow.md#permits).
+    /// The three pools, in bytes, with gauges that no registry serves. The history credit starts at 0
+    /// (docs/spec/flow.md#permits).
     pub fn new(live: u64, history_cap: u64, message: u64) -> Self {
+        Self::with_metrics(live, history_cap, message, &PermitMetrics::default())
+    }
+
+    /// As `new`, with the gauges of `metrics`: the capacity of each pool is set here once (for history: its cap), and
+    /// the bytes of each pool at each change of its count.
+    pub fn with_metrics(
+        live: u64,
+        history_cap: u64,
+        message: u64,
+        metrics: &PermitMetrics,
+    ) -> Self {
         let state = State {
-            live: Room::new(live),
-            history: Room::new(history_cap),
-            message: Room::new(message),
+            live: Room::new(PoolKind::Live, live, metrics),
+            history: Room::new(PoolKind::History, history_cap, metrics),
+            message: Room::new(PoolKind::Message, message, metrics),
             credit: 0,
         };
         Self {

@@ -14,6 +14,7 @@ use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId};
 use tokio::sync::{mpsc, watch};
 
+use crate::Error;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{Ack, Cold, CursorMove, Epoch, Hot, SessionRow, Writer};
 
@@ -95,16 +96,18 @@ impl Default for Inputs {
     }
 }
 
-type InFlight = Pin<Box<dyn Future<Output = (Writer, Ack)> + Send>>;
+type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send>>;
 
 /// Runs until `items` closes, then writes every cold and held row in the epochs that follow, commits the last one and
 /// returns. A failed commit is sent again with growing waits: collect waits, because no row of the next epoch is read
 /// while that one is due. Each epoch opens with the length on the governor's channel at that moment.
+/// `Err(CollectLocked)` at once when another process holds the collect lock: collect exits 1
+/// (docs/spec/collect.md#role).
 pub async fn run(
     mut items: mpsc::Receiver<Item>,
     writer: Writer,
     acks: watch::Sender<Option<Ack>>,
-) {
+) -> Result<(), Error> {
     let Inputs {
         epoch: length,
         mut hot,
@@ -143,7 +146,7 @@ pub async fn run(
             done = closed && cold.is_empty();
         }
         if done && chain.is_none() {
-            return;
+            return Ok(());
         }
         tokio::select! {
             item = items.recv(), if !closed && !due && !open.full() => {
@@ -168,7 +171,7 @@ pub async fn run(
                 if chain.is_some() => {
                 chain = None;
                 idle = Some(w);
-                acks.send_replace(Some(ack));
+                acks.send_replace(Some(ack?));
             }
         }
     }
@@ -179,11 +182,13 @@ fn epoch_ms(length: Duration) -> i64 {
     i64::try_from(length.max(EPOCH_MIN).as_millis()).unwrap_or(i64::MAX)
 }
 
-async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Ack {
+/// The ack of `epoch`, or `CollectLocked`: the one error that a retry cannot clear.
+async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
     loop {
         match w.commit(epoch).await {
-            Ok(ack) => return ack,
+            Ok(ack) => return Ok(ack),
+            Err(Error::CollectLocked) => return Err(Error::CollectLocked),
             Err(e) => {
                 tracing::warn!(epoch = epoch.number(), error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
                 tokio::time::sleep(wait).await;

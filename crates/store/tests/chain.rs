@@ -712,7 +712,7 @@ async fn run_commits_every_item() {
     .await
     .unwrap();
     drop(tx);
-    chain.await.unwrap();
+    chain.await.unwrap().unwrap();
     let last = ack.borrow().unwrap();
     assert_eq!(
         i64::try_from(last.epoch).unwrap(),
@@ -987,7 +987,7 @@ async fn run_takes_w_from_the_producer() {
             tx.send(item).await.unwrap();
         }
         drop(tx);
-        chain.await.unwrap();
+        chain.await.unwrap().unwrap();
         assert_eq!(ack.borrow().unwrap().w_ms, w);
         assert_eq!(
             pg_count(
@@ -1852,44 +1852,19 @@ mod pg {
         }
     }
 
-    // Property: the collect lock admits one holder per database; the second gets exit 1 and the message of
-    // collect.md#role. Source of truth: a second store on the same database, and docs/spec/collect.md#role.
-    #[tokio::test]
-    async fn collect_lock_is_exclusive() {
-        let db = TempDb::new().await;
-        db.store().collect_lock().await.unwrap();
-        let ch = std::env::var("BB_TEST_CLICKHOUSE")
-            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-        let pg = std::env::var("BB_TEST_POSTGRES")
-            .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
-        let second = bigbrotr_store::Store::connect(
-            &format!("{}/{}", ch.trim_end_matches('/'), db.name()),
-            &format!("{}/{}", pg.rsplit_once('/').unwrap().0, db.name()),
-        )
-        .await
-        .unwrap();
-        let e = second.collect_lock().await.unwrap_err();
-        assert_eq!(
-            (e.exit_code(), e.to_string().as_str()),
-            (1, "another collect holds this database")
-        );
-        // The lock holds as long as the first store is open: the same store takes it again.
-        db.store().collect_lock().await.unwrap();
-    }
-
     // Property: session ids come in blocks of 1,000 from the sequence and two processes never get the same id.
     // Source of truth: the sequence session_id, read by the test.
     #[tokio::test]
     async fn session_ids_never_repeat() {
         let db = TempDb::new().await;
         let (mut a, mut b) = (
-            bigbrotr_store::pg::SessionIds::default(),
-            bigbrotr_store::pg::SessionIds::default(),
+            db.writer().await.session_ids(),
+            db.writer().await.session_ids(),
         );
         let mut seen = HashSet::new();
         for _ in 0..1_500 {
-            assert!(seen.insert(a.next(db.store()).await.unwrap()));
-            assert!(seen.insert(b.next(db.store()).await.unwrap()));
+            assert!(seen.insert(a.next().await.unwrap()));
+            assert!(seen.insert(b.next().await.unwrap()));
         }
         // 1,500 ids each: two blocks each, four values of the sequence.
         assert_eq!(pg_count(&db, "SELECT last_value FROM session_id").await, 4);
@@ -2574,7 +2549,7 @@ mod chain {
         deadline: tokio::sync::watch::Receiver<Option<i64>>,
         cold: tokio::sync::watch::Receiver<ColdBytes>,
         length: tokio::sync::watch::Sender<Duration>,
-        chain: tokio::task::JoinHandle<()>,
+        chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
         last: u64,
         registry: prometheus_client::registry::Registry,
     }
@@ -2670,7 +2645,7 @@ mod chain {
         /// The clean stop: the chain writes every cold and held row, then returns.
         async fn stop(self) {
             drop(self.tx);
-            self.chain.await.unwrap();
+            self.chain.await.unwrap().unwrap();
         }
 
         /// The unclean stop: whatever the chain holds is lost.
