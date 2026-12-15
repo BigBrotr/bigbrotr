@@ -665,7 +665,10 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `dedupe::stored_without_sighting_is_known` | [collect.md#dedupe-map](collect.md#dedupe-map) |
 | v0.2 | `session::written_window_is_read_window`, `session::pause_never_covered`, `session::nothing_covered_by_failed_check` | [collect.md#sessions](collect.md#sessions) |
 | v0.2 | `addr::table_matches_spec` | [collect.md#limits](collect.md#limits) |
-| v0.2 | `start::repair_after_unclean_stop` | [collect.md#start-stop-crash](collect.md#start-stop-crash) |
+| v0.2 | `start::repair_after_unclean_stop`, `start::cut_epoch_completed_at_start`, `start::replace_refused_stops_the_start` | [collect.md#start-stop-crash](collect.md#start-stop-crash) |
+| v0.2 | `chain::journal_row_until_acknowledged`, `chain::complete_journal_writes_stored_bodies_only`, `chain::epoch_number_above_journal`, `chain::completion_waits_for_a_running_insert`, `chain::earlier_insert_cancelled_at_start`, `chain::skipped_locator_runs_beside_next_epoch`, `chain::foreign_query_holds_no_chain_id`, `chain::replace_refused_names_the_table` | [flow.md#epoch](flow.md#epoch), [data.md#writer-stopped](data.md#writer-stopped) |
+| v0.2 | `doctor::journaled_cut_epoch_is_no_fault`, `doctor::waits_for_a_running_chain_insert`, `doctor::foreign_query_is_no_chain_insert`, `doctor::no_processes_read_is_an_error` | [cli.md#doctor](cli.md#doctor) |
+| v0.3 | `doctor::journal_keeps_day_open` | [statistics.md#day-job](statistics.md#day-job) |
 | v0.3 | `relays::live_budget_order`, `relays::no_rotation` | [collect.md#relays](collect.md#relays) |
 | v0.3 | `net::user_agent_on_every_request` | [collect.md#user-agent](collect.md#user-agent) |
 | v0.3 | `retry::pause_shared_by_roles` | [collect.md#backoff](collect.md#backoff) |
@@ -928,7 +931,7 @@ Release: v0.2 (rows 0 to 5); v0.3 (rows 6 and 7, one step of scale, smallest sup
 
 The chain promises that an acknowledged epoch is on disk. `kill -9` does not prove it, because the page cache survives the process. The drill mounts the ClickHouse data on LazyFS, which drops unsynced writes, and runs 20 cycles at 10 × live. The writer logs epoch ids and row counts outside the store. After each cycle the drill checks, by release (pass values: [docs/EXIT.md](../EXIT.md) v0.2 row 3 and v0.3 row 13):
 
-- v0.2: every acknowledged epoch is present, and `doctor` shows 0 in every invariant; every locator gap (an acknowledged event with no `id_index` row) is inside an insert day of `marked_day`, the day that `collect` marks at start after an unclean stop ([collect.md#start-stop-crash](collect.md#start-stop-crash)). Nothing rebuilds a marked day at v0.2: `maintain` and the locator rebuild are v0.3.
+- v0.2: every acknowledged epoch is present, and `doctor`, read after the next start of collect with `epoch_journal` empty, shows 0 in every invariant (so its `epoch-cut` exception cannot pass a cycle without step 3.0 of the start); every locator gap (an acknowledged event with no `id_index` row) is inside an insert day of `marked_day`, the day that `collect` marks at start after an unclean stop ([collect.md#start-stop-crash](collect.md#start-stop-crash)). Nothing rebuilds a marked day at v0.2: `maintain` and the locator rebuild are v0.3.
 - v0.3: also, after `maintain` has run its repair after an unclean stop (it rebuilds the marked insert days of each locator, [data.md#unclean-stop](data.md#unclean-stop)), `id_index` has a row for every acknowledged event: 0 locator gaps.
 - v0.4: also, with the job per insert day active, every statistics table equals a rebuild from the record (the statistics tables and `derived_state` are written with `fsync_after_insert` and `fsync_part_directory`, so a checkpoint is never newer than its rows); `author_kind` and `current`, which the repair rebuilds after an unclean stop of the host, equal their rebuild; `by_arrival` has a row for every acknowledged body row.
 
