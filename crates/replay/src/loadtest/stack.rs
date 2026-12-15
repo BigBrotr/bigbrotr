@@ -1,0 +1,419 @@
+//! The Compose stack of a run (tests/load/compose.yaml): its files, its start and removal, the shares of `memory`
+//! from `bigbrotr config check`, and the cgroup files of its containers.
+
+use std::fmt::Write as _;
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use serde_json::Value;
+
+/// The project name of the load test stack when `COMPOSE_PROJECT_NAME` names none (tools/longrun names
+/// `bigbrotr-loadtest`, the project whose containers a full gate pauses). Its ports are free ports of 127.0.0.1 taken
+/// at each run, so they are never those of the development engines, of staging or of another stack on the host.
+const PROJECT: &str = "bigbrotr-loadtest";
+/// The replay relays listen here; the engines are on 127.0.0.1, which the dial guard of collect refuses for a relay.
+pub const RELAYS_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 2, 1);
+/// The `batch` rows with the commit time of each (`acked`), and the table `relay`, of PostgreSQL as ClickHouse reaches
+/// them on the network of the stack. The view is the harness's, in a schema of its own (`Stack::up`).
+pub const PG_FROM_CH: &str =
+    "postgresql('postgres:5432', 'bigbrotr', 'batch', 'bigbrotr', 'bigbrotr', 'harness')";
+/// The view of `PG_FROM_CH`: an epoch is confirmed when its `batch` row commits (docs/spec/flow.md#epoch), so its
+/// commit time (`track_commit_timestamp`, set in tests/load/compose.yaml) is the confirmation time.
+const BATCH_VIEW: &str = "CREATE SCHEMA IF NOT EXISTS harness; CREATE OR REPLACE VIEW harness.batch AS \
+    SELECT epoch, writer, w, chain_ms, pg_xact_commit_timestamp(xmin) AS acked FROM public.batch";
+pub const REGISTRY: &str =
+    "postgresql('postgres:5432', 'bigbrotr', 'relay', 'bigbrotr', 'bigbrotr')";
+
+/// The name of replay relay `i` on port `port`, which `BB_TEST_HOSTS` points at the address of the relay.
+pub fn relay_url(i: usize, port: u16) -> String {
+    format!("ws://r{i}.replay.test:{port}")
+}
+
+/// The stack of one run: the compose file, the folder of its files and its ports.
+pub struct Stack {
+    compose: PathBuf,
+    dir: PathBuf,
+    env: Vec<(&'static str, String)>,
+    ch_port: u16,
+    metrics_port: u16,
+}
+
+/// A port of 127.0.0.1 that is free now.
+fn free_port() -> io::Result<u16> {
+    Ok(
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port(),
+    )
+}
+
+/// The shape of the stack that `config check` derived from `memory`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub clickhouse_bytes: u64,
+    pub collect_bytes: u64,
+    pub postgres_bytes: u64,
+    pub sockets: u64,
+    pub live: u64,
+    pub max_event_size: u64,
+}
+
+fn failed(what: &str, detail: impl std::fmt::Display) -> io::Error {
+    io::Error::other(format!("{what}: {detail}"))
+}
+
+impl Stack {
+    /// Writes `bigbrotr.toml`, `seeds.txt` and `collect.env` into `dir` for the relays `urls` (the names of
+    /// `relay_url`), whose names `BB_TEST_HOSTS` gives the addresses `ips`. `share` is the share of the network
+    /// events of each relay, for the seed lines.
+    pub fn prepare(
+        compose: &Path,
+        dir: &Path,
+        urls: &[String],
+        ips: &[std::net::IpAddr],
+        memory: &str,
+        share: f64,
+    ) -> io::Result<Stack> {
+        std::fs::create_dir_all(dir)?;
+        let (ch_port, pg_port, metrics_port) = (free_port()?, free_port()?, free_port()?);
+        let mut toml = String::from("[collect]\nrelays = [\n");
+        for u in urls {
+            let _ = writeln!(toml, "  \"{u}\",");
+        }
+        let _ = write!(
+            toml,
+            "]\n\n[resources]\nmemory = \"{memory}\"\nbandwidth = \"20MB/s\"\nconnections = \"auto\"\n"
+        );
+        std::fs::write(dir.join("bigbrotr.toml"), toml)?;
+        // 1 × live is 10 M events a day (docs/spec/flow.md#load-test); r of the test corpus is 9.69.
+        let mut seeds = String::from(
+            "# date: 2026-12-15\n# staging: loadtest\n# criteria: loadtest\n\
+             # window: 2026-12-15T00:00Z/2026-12-15T06:00Z\n# network_rate: 10000000\n\
+             # relays_per_event: 9.69\n# bytes: total 1 478\n",
+        );
+        for u in urls {
+            let _ = writeln!(seeds, "{u}  # {share:.6} 9.69");
+        }
+        std::fs::write(dir.join("seeds.txt"), seeds)?;
+        let hosts: Vec<String> = urls
+            .iter()
+            .zip(ips)
+            .filter_map(|(u, ip)| Some((u.strip_prefix("ws://")?.split(':').next()?, ip)))
+            .map(|(h, ip)| format!("{h}={ip}"))
+            .collect();
+        let env = format!(
+            "BIGBROTR_POSTGRES_URL=postgres://bigbrotr:bigbrotr@127.0.0.1:{pg_port}/bigbrotr\n\
+             BIGBROTR_SEEDS=/etc/bigbrotr/seeds.txt\nBIGBROTR_METRICS_LISTEN=127.0.0.1:{metrics_port}\n\
+             BB_TEST_HOSTS={}\n",
+            hosts.join(",")
+        );
+        std::fs::write(dir.join("collect.env"), env)?;
+        Ok(Stack {
+            compose: compose.to_owned(),
+            dir: dir.to_owned(),
+            env: vec![
+                ("BB_LOAD_DIR", dir.display().to_string()),
+                ("BB_LOAD_CH_PORT", ch_port.to_string()),
+                ("BB_LOAD_PG_PORT", pg_port.to_string()),
+            ],
+            ch_port,
+            metrics_port,
+        })
+    }
+
+    fn compose(&self, args: &[&str]) -> Command {
+        let project = std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| PROJECT.to_owned());
+        let mut c = Command::new("docker");
+        c.args(["compose", "-p", &project, "-f"])
+            .arg(&self.compose)
+            .args(args)
+            .envs(self.env.iter().map(|(k, v)| (*k, v)))
+            .stdin(Stdio::null());
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> io::Result<String> {
+        let out = self.compose(args).stderr(Stdio::piped()).output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(failed(
+                &format!("docker compose {}", args.join(" ")),
+                err.trim(),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Builds the collect image and reads the shares of `memory` with `config check` of that build.
+    pub fn shape(&self) -> io::Result<Shape> {
+        self.run(&["build", "collect"])?;
+        let text = self.run(&[
+            "run",
+            "--rm",
+            "--no-deps",
+            "collect",
+            "config",
+            "check",
+            "--json",
+            "/etc/bigbrotr/bigbrotr.toml",
+        ])?;
+        let doc: Value =
+            serde_json::from_str(&text).map_err(|e| failed("config check --json", e))?;
+        if doc["ok"] != Value::Bool(true) {
+            return Err(failed("config check", &doc["errors"]));
+        }
+        let n = |section: &str, key: &str| {
+            doc[section][key]
+                .as_u64()
+                .ok_or_else(|| failed("config check --json", format!("no {section}.{key}")))
+        };
+        Ok(Shape {
+            clickhouse_bytes: n("memory", "clickhouse_bytes")?,
+            collect_bytes: n("memory", "collect_bytes")?,
+            postgres_bytes: n("memory", "postgres_bytes")?,
+            sockets: n("collect", "sockets")?,
+            live: n("collect", "live")?,
+            max_event_size: n("collect", "max_event_size_bytes")?,
+        })
+    }
+
+    /// Removes any stack of an earlier run with its volumes, then starts this one with the memory limits of `shape`
+    /// and waits until collect is healthy: its first epoch is acknowledged.
+    pub fn up(&mut self, shape: &Shape) -> io::Result<()> {
+        self.down()?;
+        self.env
+            .push(("BB_LOAD_CH_MEM", shape.clickhouse_bytes.to_string()));
+        self.env
+            .push(("BB_LOAD_COLLECT_MEM", shape.collect_bytes.to_string()));
+        self.env
+            .push(("BB_LOAD_PG_MEM", shape.postgres_bytes.to_string()));
+        self.run(&["up", "-d", "--wait", "--wait-timeout", "600"])
+            .map_err(|e| {
+                let logs = self
+                    .run(&["logs", "--no-color", "--tail", "20", "migrate", "collect"])
+                    .unwrap_or_default();
+                failed(&e.to_string(), logs)
+            })?;
+        self.run(&[
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "bigbrotr",
+            "-d",
+            "bigbrotr",
+            "-c",
+            BATCH_VIEW,
+        ])
+        .map(drop)
+    }
+
+    /// Stops the stack and removes its containers and volumes; the folder of the run stays.
+    pub fn down(&self) -> io::Result<()> {
+        self.run(&["down", "-v", "--remove-orphans", "--timeout", "40"])
+            .map(drop)
+    }
+
+    /// The cgroup folder of the container of `service` (cgroup v2, the systemd driver of Docker).
+    pub fn cgroup(&self, service: &str) -> io::Result<PathBuf> {
+        let id = self.run(&["ps", "-q", "--no-trunc", service])?;
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(failed(
+                "docker compose ps",
+                format!("no container of {service}"),
+            ));
+        }
+        Ok(PathBuf::from(format!(
+            "/sys/fs/cgroup/system.slice/docker-{id}.scope"
+        )))
+    }
+
+    /// The container of each service of `SERVICES` as `inspect` reads it.
+    pub fn containers(&self) -> io::Result<Vec<Container>> {
+        let mut out = Vec::new();
+        for service in SERVICES {
+            let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
+            out.push(inspect(service, id.trim())?);
+        }
+        Ok(out)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The ClickHouse of the stack as its admin user.
+    pub fn ch_url(&self) -> String {
+        format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", self.ch_port)
+    }
+
+    /// The address of the metrics endpoints of collect.
+    pub fn metrics_addr(&self) -> String {
+        format!("127.0.0.1:{}", self.metrics_port)
+    }
+}
+
+/// The services whose memory errors a run counts.
+pub const SERVICES: [&str; 3] = ["collect", "clickhouse", "postgres"];
+
+/// One container of a service at one instant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Container {
+    pub service: &'static str,
+    pub id: String,
+    /// The raw `State.StartedAt`.
+    pub started_at: String,
+    /// `State.Status`: `running`, `exited`, ...
+    pub status: String,
+    /// `State.OOMKilled`: the OOM killer ended the main process of the container.
+    pub oom_killed: bool,
+}
+
+/// The `Id`, `State.StartedAt`, `State.Status` and `State.OOMKilled` of the container `id` of `service`.
+pub fn inspect(service: &'static str, id: &str) -> io::Result<Container> {
+    let out = Command::new("docker")
+        .args([
+            "inspect",
+            "-f",
+            "{{.Id}} {{.State.StartedAt}} {{.State.Status}} {{.State.OOMKilled}}",
+            id,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    match (out.status.success() && !id.is_empty(), fields.as_slice()) {
+        (true, [id, started_at, status, oom_killed]) => Ok(Container {
+            service,
+            id: (*id).to_owned(),
+            started_at: (*started_at).to_owned(),
+            status: (*status).to_owned(),
+            oom_killed: *oom_killed == "true",
+        }),
+        _ => Err(failed(
+            "docker inspect",
+            format!("no container of {service}"),
+        )),
+    }
+}
+
+/// The services whose container counts as a memory error of row 2: at `end` another container than at `start`, or
+/// the same one started again (its new cgroup reads `oom_kill` 0 after an OOM kill, #1368); or at `end` not
+/// running, or ended by the OOM killer. A container that stays stopped keeps its `Id` and start time and loses its
+/// cgroup, so the 1 s samples of `oom_kill` can miss the kill: its state names it.
+pub fn memory_errors(start: &[Container], end: &[Container]) -> Vec<&'static str> {
+    start
+        .iter()
+        .filter(|a| {
+            end.iter().find(|b| b.service == a.service).is_none_or(|b| {
+                (&b.id, &b.started_at) != (&a.id, &a.started_at)
+                    || b.status != "running"
+                    || b.oom_killed
+            })
+        })
+        .map(|a| a.service)
+        .collect()
+}
+
+/// What one read of a cgroup gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cgroup {
+    pub memory: u64,
+    pub cpu_usec: u64,
+    pub oom_kill: u64,
+}
+
+/// `memory.current`, `usage_usec` of `cpu.stat` and `oom_kill` of `memory.events`; a missing file reads as 0.
+pub fn read_cgroup(dir: &Path) -> Cgroup {
+    let file = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let key = |text: &str, key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    Cgroup {
+        memory: file("memory.current").trim().parse().unwrap_or(0),
+        cpu_usec: key(&file("cpu.stat"), "usage_usec "),
+        oom_kill: key(&file("memory.events"), "oom_kill "),
+    }
+}
+
+/// The `/metrics` text of collect, or `None` when it does not answer.
+pub fn scrape(addr: &str) -> Option<String> {
+    let mut tcp = TcpStream::connect(addr).ok()?;
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    tcp.write_all(b"GET /metrics HTTP/1.0\r\nHost: collect\r\n\r\n")
+        .ok()?;
+    let mut text = String::new();
+    tcp.read_to_string(&mut text).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    (head.split(' ').nth(1) == Some("200")).then(|| body.to_owned())
+}
+
+/// The sum over every label set of the metric `name` in a `/metrics` text; `None` when it has no sample.
+pub fn metric(text: &str, name: &str) -> Option<f64> {
+    let mut found = None;
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let Some(rest) = line.strip_prefix(name) else {
+            continue;
+        };
+        if !(rest.starts_with(' ') || rest.starts_with('{')) {
+            continue;
+        }
+        if let Some(v) = rest.rsplit(' ').next().and_then(|v| v.parse::<f64>().ok()) {
+            found = Some(found.unwrap_or(0.0) + v);
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(service: &'static str, id: &str, started_at: &str) -> Container {
+        Container {
+            service,
+            id: id.into(),
+            started_at: started_at.into(),
+            status: "running".into(),
+            oom_killed: false,
+        }
+    }
+
+    // Property: a container started again (same Id, a new StartedAt, as `docker restart` or a restart after an OOM
+    // kill leaves it) or replaced (a new Id) is a memory error, so its cgroup's oom_kill of 0 cannot pass as none
+    // (#1368); so is one that is no longer running, or that the OOM killer ended, or that is gone; an unchanged
+    // running container is not. Source of truth: the pairs written here.
+    #[test]
+    fn a_restart_or_a_stop_is_a_memory_error() {
+        let start = [
+            at("collect", "a", "2026-12-15T00:00:00.1Z"),
+            at("clickhouse", "b", "2026-12-15T00:00:00.2Z"),
+            at("postgres", "c", "2026-12-15T00:00:00.3Z"),
+        ];
+        assert!(memory_errors(&start, &start).is_empty());
+        let end = [
+            at("collect", "a", "2026-12-15T00:09:00.0Z"),
+            at("clickhouse", "b2", "2026-12-15T00:00:00.2Z"),
+            at("postgres", "c", "2026-12-15T00:00:00.3Z"),
+        ];
+        assert_eq!(memory_errors(&start, &end), vec!["collect", "clickhouse"]);
+        let mut stopped = start.clone();
+        stopped[1].status = "exited".into();
+        stopped[2].oom_killed = true;
+        assert_eq!(
+            memory_errors(&start, &stopped),
+            vec!["clickhouse", "postgres"]
+        );
+        assert_eq!(memory_errors(&start, &start[..2]), vec!["postgres"]);
+    }
+}
