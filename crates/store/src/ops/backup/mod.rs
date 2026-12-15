@@ -574,14 +574,7 @@ async fn backup(
     lock: &Lock,
 ) -> Result<RunDoc, Error> {
     let ch = store.clickhouse();
-    if let Some(statements) = target.collection() {
-        for sql in statements {
-            ch.query(&sql)
-                .execute()
-                .await
-                .map_err(ch_error("write the named collection bb_backup"))?;
-        }
-    }
+    target.write_collection(ch).await?;
     drain(store, target).await?;
     let expiry_before = expire(target, cutoff).await?;
     let (existing, _) = manifests(target).await?;

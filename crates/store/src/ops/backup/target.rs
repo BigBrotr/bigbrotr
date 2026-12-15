@@ -3,6 +3,7 @@
 //! writes the PostgreSQL copies, the config files and the manifest, lists and deletes. Paths are relative to the target
 //! and use `/`.
 
+use std::fmt::Write as _;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +27,9 @@ pub const FILE_MOUNT: &str = "/backups";
 /// The named collection that holds the S3 credentials; every `BACKUP` and `RESTORE` names it.
 pub const COLLECTION: &str = "bb_backup";
 
+/// The three keys of the collection; the write deletes every other key.
+const KEYS: [&str; 3] = ["url", "access_key_id", "secret_access_key"];
+
 /// A signed request is valid this long; the request goes at once.
 const SIGNED_FOR: Duration = Duration::from_secs(3_600);
 
@@ -47,6 +51,9 @@ pub struct S3 {
     prefix: String,
     /// `s3://bucket/prefix`, without the query: the form that a document prints.
     shown: String,
+    /// The named collection that the write fills and every `BACKUP` and `RESTORE` names: `COLLECTION`, or the
+    /// collection of a test step that needs another content (`Target::in_collection`).
+    collection: String,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
 }
 
@@ -154,6 +161,7 @@ impl Target {
                 path.split('/').next().unwrap_or_default(),
                 if prefix.is_empty() { "" } else { "/" }
             ),
+            collection: COLLECTION.to_owned(),
             client: Client::builder(hyper_util::rt::TokioExecutor::new()).build(https),
         })))
     }
@@ -170,29 +178,82 @@ impl Target {
     pub fn clickhouse(&self, rel: &str) -> String {
         match self {
             Target::File { .. } => format!("Disk('backups', '{rel}')"),
-            Target::S3(s3) => format!("S3({COLLECTION}, '{}{rel}')", s3.prefix),
+            Target::S3(s3) => format!("S3({}, '{}{rel}')", s3.collection, s3.prefix),
         }
     }
 
-    /// The statements that write the named collection of an `s3://` target, as the admin user, before ClickHouse reads
-    /// or writes it. `CREATE ... IF NOT EXISTS` then `ALTER ... SET`: the collection exists at every instant, so a
-    /// `BACKUP` of another command never meets it missing. ClickHouse shows the values as `[HIDDEN]` in
-    /// `system.query_log` and `system.named_collections`. None for a `file://` target.
-    pub fn collection(&self) -> Option<[String; 2]> {
-        let Target::S3(s3) = self else {
-            return None;
-        };
-        let url = s3.bucket.base_url().as_str();
-        let values = format!(
-            "url = '{}', access_key_id = '{}', secret_access_key = '{}'",
-            sql_quote(url),
-            sql_quote(s3.credentials.key()),
-            sql_quote(s3.credentials.secret())
+    /// This target through the named collection `name` in place of `bb_backup`, for the write and for every
+    /// destination. Only a test names another collection: one that puts another content into it than the test values
+    /// that every test writes into `bb_backup` (docs/spec/deploy.md#test-s3). `name` is `[a-z0-9_]`.
+    pub fn in_collection(self, name: &str) -> Target {
+        assert!(
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "a collection name is [a-z0-9_]"
         );
-        Some([
-            format!("CREATE NAMED COLLECTION IF NOT EXISTS {COLLECTION} AS {values}"),
-            format!("ALTER NAMED COLLECTION {COLLECTION} SET {values}"),
-        ])
+        match self {
+            Target::S3(mut s3) => {
+                name.clone_into(&mut s3.collection);
+                Target::S3(s3)
+            }
+            file => file,
+        }
+    }
+
+    /// Writes the named collection of an `s3://` target, as the admin user, before ClickHouse reads or writes the
+    /// target; nothing for a `file://` target. `CREATE ... IF NOT EXISTS`, then one `ALTER ... SET` of the three keys that
+    /// also `DELETE`s every other key: the collection exists at every instant, so a `BACKUP` of another command never
+    /// meets it missing, and a key that a hand or an older version added stops acting. When the `ALTER` fails, the keys
+    /// are read again and it runs once more: of two writers that delete the same key, one fails (`BAD_ARGUMENTS`).
+    /// ClickHouse shows the values as `[HIDDEN]` in `system.query_log` and `system.named_collections`.
+    pub async fn write_collection(&self, ch: &clickhouse::Client) -> Result<(), Error> {
+        let Target::S3(s3) = self else {
+            return Ok(());
+        };
+        let name = &s3.collection;
+        let at = format!("write the named collection {name}");
+        ch.query(&format!(
+            "CREATE NAMED COLLECTION IF NOT EXISTS {name} AS {}",
+            s3.values()
+        ))
+        .execute()
+        .await
+        .map_err(crate::ch_error(at.clone()))?;
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let keys: Vec<String> = ch
+                .query(
+                    "SELECT arrayMap(k -> hex(k), mapKeys(collection)) FROM system.named_collections WHERE name = ?",
+                )
+                .bind(name.as_str())
+                .fetch_optional()
+                .await
+                .map_err(crate::ch_error(at.clone()))?
+                .unwrap_or_default();
+            let keys: Vec<Vec<u8>> = keys
+                .iter()
+                .map(|k| {
+                    hex::decode(k).map_err(|e| failed(format!("{at}: a key name is not hex: {e}")))
+                })
+                .collect::<Result<_, _>>()?;
+            let result = ch.query(&s3.alter(keys)).execute().await;
+            match result {
+                Ok(()) => return Ok(()),
+                Err(_) if tries < 2 => {}
+                Err(source) if source.to_string().contains("(BAD_ARGUMENTS)") => {
+                    return Err(Error::BackupFailed {
+                        detail: format!("clickhouse: {at}, twice: {source}; nothing was written"),
+                        fix: format!(
+                            "run the command again; when it fails each time, the collection holds a key that no \
+                             ALTER removes, such as url[0] beside url: run DROP NAMED COLLECTION {name} as the admin \
+                             user, and the next command creates it again (docs/spec/deploy.md#backup)"
+                        ),
+                    });
+                }
+                Err(source) => return Err(Error::ClickHouse { at, source }),
+            }
+        }
     }
 
     /// Writes `bytes` at `rel`, whole or not at all: a reader never sees a part of the file. On a `file://` target the
@@ -360,6 +421,39 @@ impl S3 {
         format!("{}{rel}", self.prefix)
     }
 
+    /// The three keys and their values, as `CREATE` and `ALTER` take them.
+    fn values(&self) -> String {
+        format!(
+            "url = '{}', access_key_id = '{}', secret_access_key = '{}'",
+            sql_quote(self.bucket.base_url().as_str()),
+            sql_quote(self.credentials.key()),
+            sql_quote(self.credentials.secret())
+        )
+    }
+
+    /// The `ALTER` of the collection: `SET` of the three keys, and a `DELETE` of every other key of `keys` (the names
+    /// as ClickHouse holds them, any bytes). Each name is a backquoted identifier with every byte as `\xHH`, so the
+    /// statement is ASCII and no name needs another rule. Descending byte order: ClickHouse reads `.` and `[n]` in a
+    /// name as a path, and deletes `a.b` before `a` and `k[1]` before `k` only in that order (measured on 26.8.59.11).
+    fn alter(&self, mut keys: Vec<Vec<u8>>) -> String {
+        keys.retain(|k| !KEYS.iter().any(|known| known.as_bytes() == k.as_slice()));
+        keys.sort_unstable_by(|a, b| b.cmp(a));
+        let mut sql = format!(
+            "ALTER NAMED COLLECTION {} SET {}",
+            self.collection,
+            self.values()
+        );
+        for (i, key) in keys.iter().enumerate() {
+            sql.push_str(if i == 0 { " DELETE `" } else { ", `" });
+            for b in key {
+                // Writing to a String cannot fail.
+                let _ = write!(sql, "\\x{b:02X}");
+            }
+            sql.push('`');
+        }
+        sql
+    }
+
     /// Every object under `folder` (a key prefix ending in `/`), page after page; with `one_level`, the objects and
     /// the folders directly in it.
     async fn list(&self, folder: &str, one_level: bool) -> Result<ListObjectsV2Response, Error> {
@@ -525,16 +619,24 @@ mod tests {
             t.clickhouse("pieces/e/1/i"),
             "S3(bb_backup, 'a/b/pieces/e/1/i')"
         );
-        let [create, alter] = t.collection().unwrap();
+        let Target::S3(s3) = &t else { unreachable!() };
         assert!(
-            create.contains("url = 'http://127.0.0.1:18333/bucket/'"),
-            "{create}"
+            s3.values()
+                .starts_with("url = 'http://127.0.0.1:18333/bucket/'"),
+            "{}",
+            s3.values()
         );
-        assert!(alter.starts_with("ALTER NAMED COLLECTION bb_backup SET"));
+        let t = t.in_collection("bb_backup_t_1");
+        assert_eq!(
+            t.clickhouse("pieces/e/1/i"),
+            "S3(bb_backup_t_1, 'a/b/pieces/e/1/i')"
+        );
         let t = Target::parse("s3://bucket", creds).unwrap();
         assert_eq!(t.shown(), "s3://bucket");
+        let Target::S3(s3) = &t else { unreachable!() };
         assert!(
-            t.collection().unwrap()[0].contains("'https://s3.us-east-1.amazonaws.com/bucket/'")
+            s3.values()
+                .contains("'https://s3.us-east-1.amazonaws.com/bucket/'")
         );
     }
 
@@ -570,8 +672,32 @@ mod tests {
     #[test]
     fn collection_escapes_quotes() {
         let t = Target::parse("s3://bucket", || Ok("k' x\\'y".to_owned())).unwrap();
-        let [create, _] = t.collection().unwrap();
-        assert!(create.contains(r"access_key_id = 'k\''"), "{create}");
-        assert!(create.contains(r"secret_access_key = 'x\\\'y'"), "{create}");
+        let Target::S3(s3) = &t else { unreachable!() };
+        let values = s3.values();
+        assert!(values.contains(r"access_key_id = 'k\''"), "{values}");
+        assert!(values.contains(r"secret_access_key = 'x\\\'y'"), "{values}");
+    }
+
+    // Property: the ALTER sets the three keys and deletes every other key, each name a backquoted identifier of `\xHH`
+    // bytes (ASCII, whatever the name holds), in descending byte order so that `a.b` goes before `a` and `k[1]` before
+    // `k`. Source of truth: the names written out by hand, and the byte values of ASCII.
+    #[test]
+    fn alter_deletes_other_keys_as_hex() {
+        let t = Target::parse("s3://bucket", creds).unwrap();
+        let Target::S3(s3) = &t else { unreachable!() };
+        let set = format!("ALTER NAMED COLLECTION bb_backup SET {}", s3.values());
+        let known: Vec<Vec<u8>> = KEYS.iter().map(|k| k.as_bytes().to_vec()).collect();
+        assert_eq!(s3.alter(known.clone()), set);
+        let mut keys = known;
+        keys.extend([
+            b"a".to_vec(),
+            b"a.b".to_vec(),
+            vec![0xFF, b'`'],
+            b"k[1]".to_vec(),
+        ]);
+        assert_eq!(
+            s3.alter(keys),
+            format!(r"{set} DELETE `\xFF\x60`, `\x6B\x5B\x31\x5D`, `\x61\x2E\x62`, `\x61`")
+        );
     }
 }

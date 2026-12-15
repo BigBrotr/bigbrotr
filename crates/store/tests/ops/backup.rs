@@ -1,7 +1,10 @@
 //! `backup run` against the service s3 of compose.yaml and the engines (docs/spec/deploy.md#backup). Each test writes
-//! under a folder of its own, named as its database, in one bucket. Every test writes the same named collection
-//! `bb_backup` (it is global to the ClickHouse server), so tests and gates that run at once never change it for another.
-//! The truths: row counts written here, and partitions restored from the pieces with ClickHouse's own `RESTORE`.
+//! under a folder of its own, named as its database, in one bucket. The named collection `bb_backup` is global to the
+//! ClickHouse server, and the tests and gates that run at once share it: every test writes the same test values into it
+//! (`KEY`, `SECRET`, the endpoint), and no test puts another content into it. A step that needs another content (a
+//! wrong secret, a stale key) writes a collection of its own, `bb_backup_<its database>` (`Target::in_collection`), and
+//! drops it at its end (`OwnCollection`). The truths: row counts written here, and partitions restored from the pieces
+//! with ClickHouse's own `RESTORE`.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -117,6 +120,101 @@ async fn target(db: &TempDb) -> Target {
     s3_up(db).await;
     let url = format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint());
     Target::parse(&url, || Ok(format!("{KEY} {SECRET}\n"))).unwrap()
+}
+
+/// The collection of a test of its own, `bb_backup_<its database>`, dropped when the test ends, passed or failed, as
+/// `TempDb` drops its database.
+struct OwnCollection {
+    name: String,
+    ch: clickhouse::Client,
+}
+
+impl OwnCollection {
+    fn new(db: &TempDb) -> OwnCollection {
+        OwnCollection {
+            name: format!("bb_backup_{}", db.name()),
+            ch: db.clickhouse().clone(),
+        }
+    }
+
+    /// The target of `db` through this collection, with the test key and `secret`.
+    async fn target(&self, db: &TempDb, secret: &str) -> Target {
+        s3_up(db).await;
+        let url = format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint());
+        Target::parse(&url, || Ok(format!("{KEY} {secret}\n")))
+            .unwrap()
+            .in_collection(&self.name)
+    }
+
+    /// The key names of the collection, read as hex by ClickHouse and sorted; `None` when there is no collection.
+    async fn keys(&self) -> Option<Vec<Vec<u8>>> {
+        let keys: Option<Vec<String>> = self
+            .ch
+            .query("SELECT arrayMap(k -> hex(k), mapKeys(collection)) FROM system.named_collections WHERE name = ?")
+            .bind(&self.name)
+            .fetch_optional()
+            .await
+            .unwrap();
+        keys.map(|keys| {
+            let mut keys: Vec<Vec<u8>> = keys.iter().map(|k| hex::decode(k).unwrap()).collect();
+            keys.sort();
+            keys
+        })
+    }
+
+    async fn set(&self, keys: &str) {
+        self.ch
+            .query(&format!("ALTER NAMED COLLECTION {} SET {keys}", self.name))
+            .execute()
+            .await
+            .unwrap();
+    }
+}
+
+impl Drop for OwnCollection {
+    fn drop(&mut self) {
+        let (name, ch) = (self.name.clone(), self.ch.clone());
+        // Drop cannot await: the DROP runs on a thread with a runtime of its own.
+        let dropped = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(
+                    ch.query(&format!("DROP NAMED COLLECTION IF EXISTS {name}"))
+                        .execute(),
+                )
+        })
+        .join();
+        if !matches!(dropped, Ok(Ok(()))) {
+            eprintln!("named collection {}: not dropped", self.name);
+        }
+    }
+}
+
+/// The three keys that the write leaves, sorted.
+fn three_keys() -> Vec<Vec<u8>> {
+    let mut keys: Vec<Vec<u8>> = ["url", "access_key_id", "secret_access_key"]
+        .iter()
+        .map(|k| k.as_bytes().to_vec())
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// A `BACKUP` of the test's `events` to `target` at a new folder of its own: the result as ClickHouse gives it.
+async fn backup_through(
+    db: &TempDb,
+    target: &Target,
+    n: usize,
+) -> Result<(), clickhouse::error::Error> {
+    db.clickhouse()
+        .query(&format!(
+            "BACKUP TABLE events TO {}",
+            target.clickhouse(&format!("pieces/probe/{n}"))
+        ))
+        .execute()
+        .await
 }
 
 /// A start time one hour ahead, so every part written by the test is older than the first backup's minute; each later
@@ -766,4 +864,154 @@ async fn unwritable_folder_fails() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(e.exit_code(), 1, "{e}");
     assert!(e.to_string().contains("write backups/x/BACKUP.json"), "{e}");
+}
+
+// Property (docs/spec/deploy.md#backup, the write of the named collection): after the product's write the collection
+// has exactly the keys url, access_key_id and secret_access_key, with the values of the secret file; two writers at once
+// both succeed; the next BACKUP uses the values with no restart; a collection that no ALTER repairs makes the write
+// fail, loudly, after its second try; and `backup run` makes this write for `bb_backup`. Sources of truth: the key names
+// of system.named_collections read as hex, the test S3 (it refuses a wrong secret with 403), and system.query_log. Steps
+// a to f work on a collection of their own; g writes only the test values into `bb_backup`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collection_follows_the_secret_file() {
+    let db = TempDb::new().await;
+    insert(&db, DEC, 3, 0).await;
+    let own = OwnCollection::new(&db);
+    let right = own.target(&db, SECRET).await;
+    let ch = db.clickhouse();
+
+    // a. No collection yet: the write creates it, with the three keys, and a BACKUP through it passes.
+    assert_eq!(own.keys().await, None);
+    right.write_collection(ch).await.unwrap();
+    assert_eq!(own.keys().await, Some(three_keys()));
+    backup_through(&db, &right, 0).await.unwrap();
+
+    // b. Stale keys, one of them not UTF-8, and `a.b` beside `a`, which ClickHouse deletes only before `a`: the write
+    // deletes them.
+    own.set(r"region = 'x', `my-key` = 'y', `\xFF` = 'z', `a` = '1', `a.b` = '2'")
+        .await;
+    assert_eq!(own.keys().await.unwrap().len(), 8);
+    right.write_collection(ch).await.unwrap();
+    assert_eq!(own.keys().await, Some(three_keys()));
+
+    // c. Two writers at once, each deleting the same stale key: the one that loses reads the keys again and passes.
+    for round in 0..20 {
+        own.set("region = 'x'").await;
+        let (one, two) = tokio::join!(right.write_collection(ch), right.write_collection(ch));
+        one.unwrap();
+        two.unwrap();
+        assert_eq!(own.keys().await, Some(three_keys()), "round {round}");
+    }
+
+    // d. A wrong secret: ClickHouse takes it, and the next BACKUP gets 403 from the target. Code 499 (S3_ERROR) with
+    // the type ACCESS_DENIED, never `(ACCESS_DENIED)`, code 497, a missing grant. The binary's own client is refused
+    // too: there a `backup run` with this secret ends, exit 1.
+    let wrong = own.target(&db, "wrong-secret").await;
+    wrong.write_collection(ch).await.unwrap();
+    let e = backup_through(&db, &wrong, 1)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("S3_ERROR") && e.contains("ACCESS_DENIED") && !e.contains("(ACCESS_DENIED)"),
+        "{e}"
+    );
+    let e = wrong.children("backups").await.unwrap_err();
+    assert!(matches!(e, Error::BackupFailed { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+
+    // e. The right secret again: the next BACKUP uses it, with no restart.
+    right.write_collection(ch).await.unwrap();
+    backup_through(&db, &right, 2).await.unwrap();
+
+    // f. A key that no ALTER removes: `url[0]` beside `url`. The write fails after its second try, exit 1, and names
+    // the DROP that repairs it.
+    let since: String = ch
+        .query("SELECT toString(now64(6))")
+        .fetch_one()
+        .await
+        .unwrap();
+    own.set("`url[0]` = 'x'").await;
+    let e = right.write_collection(ch).await.unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let Error::BackupFailed { detail, fix } = &e else {
+        panic!("{e}")
+    };
+    assert!(detail.contains("(BAD_ARGUMENTS)"), "{detail}");
+    assert!(
+        fix.contains(&format!("DROP NAMED COLLECTION {}", own.name)),
+        "{fix}"
+    );
+    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let tries: u64 = ch
+        .query(
+            "SELECT count() FROM system.query_log WHERE event_time_microseconds >= toDateTime64(?, 6) \
+             AND exception_code = 36 AND startsWith(query, ?)",
+        )
+        .bind(&since)
+        .bind(format!("ALTER NAMED COLLECTION {} SET", own.name))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(tries, 2, "the ALTER runs twice");
+    ch.query(&format!("DROP NAMED COLLECTION {}", own.name))
+        .execute()
+        .await
+        .unwrap();
+
+    // g. `backup run` writes `bb_backup`, with the test values: its ALTER is in the query log of the test database.
+    let shared = target(&db).await;
+    run(db.store(), &shared, plan(start())).await.unwrap();
+    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let writes: u64 = ch
+        .query(
+            "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND startsWith(query, 'ALTER NAMED COLLECTION bb_backup SET')",
+        )
+        .bind(db.name())
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(writes, 1);
+    clean(&shared).await;
+}
+
+// Property (docs/spec/deploy.md#backup: the collection stays in place at every instant): a write of the collection never
+// takes it away from a BACKUP that runs at the same time. Source of truth: the result of each BACKUP, as ClickHouse
+// gives it. With DROP then CREATE, 40 to 45 % of such BACKUPs failed (measured), so 20 catch that form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn collection_write_under_backup() {
+    let db = TempDb::new().await;
+    insert(&db, DEC, 3, 0).await;
+    let own = OwnCollection::new(&db);
+    let target = own.target(&db, SECRET).await;
+    let ch = db.clickhouse();
+    target.write_collection(ch).await.unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let writes = async {
+        let mut n = 0_u32;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            target.write_collection(ch).await.unwrap();
+            n += 1;
+        }
+        n
+    };
+    let backups = async {
+        let results =
+            futures_util::future::join_all((0..20).map(|n| backup_through(&db, &target, n))).await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        results
+    };
+    let (writes, results) = tokio::join!(writes, backups);
+    let failed: Vec<String> = results
+        .into_iter()
+        .filter_map(|r| r.err().map(|e| e.to_string()))
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} of 20 failed: {failed:?}",
+        failed.len()
+    );
+    assert!(writes >= 2, "{writes} writes ran beside the BACKUPs");
+    clean(&target).await;
 }
