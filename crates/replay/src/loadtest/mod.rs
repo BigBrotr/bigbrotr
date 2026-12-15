@@ -38,6 +38,8 @@ const RECORD: &str = "bigbrotr";
 const HARNESS: &str = "harness";
 /// After the feed of a step ends, collect has this long to acknowledge an epoch past the last copy.
 const QUIESCE_LIMIT: Duration = Duration::from_secs(300);
+/// The shortest epoch of the chain (`EPOCH_MIN` of the store, docs/spec/flow.md#epoch), in ms.
+const EPOCH_MS: u64 = 2000;
 /// The served log is loaded in pieces of this many bytes.
 const LOAD_PIECE: u64 = 64 << 20;
 /// The `--quick` profile: two steps of 4 minutes on generated events, about 10 minutes with the start.
@@ -451,7 +453,9 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
                 passed += 1;
                 format!("PASS   {}", row_detail(row, &steps_done, &measures))
             }
-            Verdict::Fail(why) => format!("FAIL   {}", why.join(" · ")),
+            // A failed load row names the stage that gave way first; a row 0 failure names its steps.
+            Verdict::Fail(why) if row == 0 => format!("FAIL   {}", why.join(" · ")),
+            Verdict::Fail(why) => format!("FAIL   {} · gives way: {gives_way}", why.join(" · ")),
             Verdict::NotRun(why) => format!("not run: {why}"),
         };
         let _ = writeln!(md, "{row:<4} {test:<34} {text}");
@@ -741,18 +745,23 @@ async fn measure(
             .split_whitespace()
             .map(|v| v.parse::<f64>().unwrap_or(0.0));
         let (sightings, events) = (counts.next().unwrap_or(0.0), counts.next().unwrap_or(0.0));
+        // Live lag: from the arrival of a copy (`first_seen`) to the commit of the first epoch whose W covers it.
         let live_p95 = ch.number(&format!(
             "SELECT quantile(0.95)(b.ack - s.fs) / 1000 FROM \
              (SELECT 1 AS k, toUnixTimestamp64Milli(first_seen) AS fs FROM {RECORD}.sightings \
               WHERE src = 0 AND method = 'live' AND {window}) AS s \
-             ASOF JOIN (SELECT 1 AS k, toUnixTimestamp64Milli(toDateTime64(w, 3)) AS wms, wms + chain_ms AS ack \
+             ASOF JOIN (SELECT 1 AS k, toUnixTimestamp64Milli(toDateTime64(w, 3)) AS wms, \
+              toUnixTimestamp64Milli(toDateTime64(acked, 3)) AS ack \
               FROM {PG_FROM_CH} WHERE writer = 'collect') AS b ON s.k = b.k AND s.fs <= b.wms"
         ))?;
+        // The chain over its epoch: an epoch is sealed `chain_ms` before its commit, and lasts from the seal before
+        // it, at least EPOCH_MIN (2 s, docs/spec/flow.md#epoch). W is no seal time: it is the arrival watermark.
         let chain = ch.number(&format!(
-            "SELECT max(chain_ms / (wms - prev)) FROM (SELECT wms, chain_ms, \
-             lagInFrame(wms, 1, 0) OVER (ORDER BY wms ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS prev \
-             FROM (SELECT toUnixTimestamp64Milli(toDateTime64(w, 3)) AS wms, chain_ms FROM {PG_FROM_CH} \
-             WHERE writer = 'collect')) WHERE prev > 0 AND wms >= {t0} AND wms < {t2}"
+            "SELECT max(chain_ms / greatest({EPOCH_MS}, seal - prev)) FROM (SELECT seal, chain_ms, ack, \
+             lagInFrame(seal, 1, 0) OVER (ORDER BY epoch ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) \
+             AS prev FROM (SELECT epoch, chain_ms, toUnixTimestamp64Milli(toDateTime64(acked, 3)) AS ack, \
+             ack - chain_ms AS seal FROM {PG_FROM_CH} WHERE writer = 'collect')) \
+             WHERE prev > 0 AND ack >= {t0} AND ack < {t2}"
         ))?;
         let peak = |series: &str| {
             sampler

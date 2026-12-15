@@ -48,6 +48,9 @@ services:
 
   postgres:
     image: postgres:18
+    # The commit time of each `batch` row is when its epoch was confirmed: the harness reads live lag and the epoch
+    # length from it (the view harness.batch), not from the product's own clock.
+    command: ["postgres", "-c", "track_commit_timestamp=on"]
     cpuset: ${BB_LOAD_CPUS:-}
     ports: ["127.0.0.1:${BB_LOAD_PG_PORT:?}:5432"]
     environment:

@@ -16,9 +16,14 @@ use serde_json::Value;
 const PROJECT: &str = "bigbrotr-loadtest";
 /// The replay relays listen here; the engines are on 127.0.0.1, which the dial guard of collect refuses for a relay.
 pub const RELAYS_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 2, 1);
-/// The tables `batch` and `relay` of PostgreSQL as ClickHouse reaches them on the network of the stack.
+/// The `batch` rows with the commit time of each (`acked`), and the table `relay`, of PostgreSQL as ClickHouse reaches
+/// them on the network of the stack. The view is the harness's, in a schema of its own (`Stack::up`).
 pub const PG_FROM_CH: &str =
-    "postgresql('postgres:5432', 'bigbrotr', 'batch', 'bigbrotr', 'bigbrotr')";
+    "postgresql('postgres:5432', 'bigbrotr', 'batch', 'bigbrotr', 'bigbrotr', 'harness')";
+/// The view of `PG_FROM_CH`: an epoch is confirmed when its `batch` row commits (docs/spec/flow.md#epoch), so its
+/// commit time (`track_commit_timestamp`, set in tests/load/compose.yaml) is the confirmation time.
+const BATCH_VIEW: &str = "CREATE SCHEMA IF NOT EXISTS harness; CREATE OR REPLACE VIEW harness.batch AS \
+    SELECT epoch, writer, w, chain_ms, pg_xact_commit_timestamp(xmin) AS acked FROM public.batch";
 pub const REGISTRY: &str =
     "postgresql('postgres:5432', 'bigbrotr', 'relay', 'bigbrotr', 'bigbrotr')";
 
@@ -186,13 +191,17 @@ impl Stack {
         self.env
             .push(("BB_LOAD_PG_MEM", shape.postgres_bytes.to_string()));
         self.run(&["up", "-d", "--wait", "--wait-timeout", "600"])
-            .map(drop)
             .map_err(|e| {
                 let logs = self
                     .run(&["logs", "--no-color", "--tail", "20", "migrate", "collect"])
                     .unwrap_or_default();
                 failed(&e.to_string(), logs)
-            })
+            })?;
+        self.run(&[
+            "exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-U", "bigbrotr", "-d", "bigbrotr", "-c",
+            BATCH_VIEW,
+        ])
+        .map(drop)
     }
 
     /// Stops the stack and removes its containers and volumes; the folder of the run stays.
