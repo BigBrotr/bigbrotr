@@ -1,7 +1,10 @@
 //! What collect of this build does with the file (docs/spec/config.md#config-check): the keys it reads but does not
 //! apply yet, and the value it refuses. The file is read with the keys of `RELEASE`, while collect applies them one
 //! issue at a time; `config check` and the start of collect run this one check, so neither states a rule that the
-//! record does not follow. An issue that makes collect apply a key removes its row here.
+//! record does not follow. A row goes in an app issue that waits for the collect issue that applies it: ephemeral
+//! kinds #1455, `since` #1459, `bandwidth` and `connections` #1460, `disk_free_min` #1461, `canary` #1462,
+//! `provenance` and `encrypted` #1458. `default`, the other kind rules and `transfer_per_month` have no such issue
+//! yet (#599).
 
 use serde_json::Value;
 
