@@ -90,6 +90,10 @@ pub enum Error {
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
+    /// A query with the chain id of `table` still runs (ClickHouse code 216): an insert of an earlier process that the
+    /// engine did not stop in 60 s, an earlier insert of this writer after a lost connection, or a query of another
+    /// user. It holds no engine text, which holds the id and so the token (docs/spec/data.md#writer-stopped).
+    ChainHeld { table: &'static str },
 }
 
 impl Error {
@@ -103,7 +107,8 @@ impl Error {
             | Error::CollectLocked
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
-            | Error::EpochInFlight { .. } => 1,
+            | Error::EpochInFlight { .. }
+            | Error::ChainHeld { .. } => 1,
             Error::Behind { .. } => 3,
         }
     }
@@ -140,6 +145,10 @@ impl fmt::Display for Error {
                  events written and its sightings not yet, so the events without sighting cannot be counted now"
             ),
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
+            Error::ChainHeld { table } => write!(
+                f,
+                "clickhouse: a query with the chain id of {table} still runs and was not stopped"
+            ),
         }
     }
 }
@@ -156,7 +165,8 @@ impl std::error::Error for Error {
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
-            | Error::Behind { .. } => None,
+            | Error::Behind { .. }
+            | Error::ChainHeld { .. } => None,
         }
     }
 }
@@ -224,6 +234,16 @@ impl Store {
     /// (`Store::collect_lock`, docs/spec/collect.md#role).
     pub async fn collect_writer(&self, lock: pg::CollectLock) -> Result<writer::Writer, Error> {
         writer::Writer::open(self.ch.clone(), lock.0).await
+    }
+
+    /// The queries with a chain id of this installation that run now: the writer of collect has stopped only when this
+    /// is 0 and nobody holds the collect lock (docs/spec/data.md#writer-stopped). It needs the column `query_id` of
+    /// `system.processes`; a user without it gets the engine's `ACCESS_DENIED`, never 0.
+    pub async fn chain_inserts_running(&self) -> Result<u64, Error> {
+        writer::ChainIds::read(&self.ch, &self.pg)
+            .await?
+            .running(&self.ch)
+            .await
     }
 
     pub(crate) fn clickhouse(&self) -> &clickhouse::Client {
