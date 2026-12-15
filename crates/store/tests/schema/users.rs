@@ -113,6 +113,87 @@ async fn collect_never_writes_relay_state() {
     grants("collect", &["relay_state_log"], &["checks"]).await;
 }
 
+/// `table: <role> <privilege>` of each grant on a table of the schema `public` to a role that does not own the
+/// table, `PUBLIC` included.
+async fn pg_grants(db: &TempDb) -> Vec<String> {
+    db.postgres()
+        .query(
+            "SELECT format('%s: %s %s', c.relname, coalesce(r.rolname::text, 'PUBLIC'), x.privilege_type) \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(c.relacl) x \
+             LEFT JOIN pg_roles r ON r.oid = x.grantee \
+             WHERE n.nspname = 'public' AND x.grantee <> c.relowner ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+// Property: the coordination tables are read and written by the one PostgreSQL role only: each table of the schema is
+// owned by the role of the engine URL and grants nothing to another role or to PUBLIC, and the ClickHouse users
+// collect, census and reader can neither read nor write a PostgreSQL table through the engine. Source of truth:
+// docs/spec/code.md#isolation ("PostgreSQL has one role, bigbrotr"; a migration creates no PostgreSQL role) and the
+// catalog and the access check of each engine. A planted grant to PUBLIC is found.
+#[tokio::test]
+async fn coordination_tables_only_bigbrotr() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let owners: Vec<String> = pg
+        .query(
+            "SELECT DISTINCT pg_get_userbyid(c.relowner)::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let me: String = pg
+        .query_one("SELECT current_user::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(owners, [me]);
+    assert_eq!(pg_grants(&db).await, Vec::<String>::new());
+
+    pg.batch_execute("GRANT SELECT ON candidate TO PUBLIC")
+        .await
+        .unwrap();
+    assert_eq!(pg_grants(&db).await, ["candidate: PUBLIC SELECT"]);
+    pg.batch_execute("REVOKE SELECT ON candidate FROM PUBLIC")
+        .await
+        .unwrap();
+
+    // The engine checks the grant before it connects: the address and the password are never used.
+    let source = format!(
+        "postgresql('postgres:5432', '{}', 'candidate', 'bigbrotr', 'unused')",
+        db.name()
+    );
+    for user in ["collect", "census", "reader"] {
+        for sql in [
+            format!("SELECT count() FROM {source}"),
+            format!("INSERT INTO FUNCTION {source} (url) VALUES ('wss://relay.example')"),
+        ] {
+            let error = db
+                .clickhouse_as(user)
+                .query(&sql)
+                .execute()
+                .await
+                .err()
+                .map(|e| e.to_string());
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("ACCESS_DENIED")),
+                "{user}: {sql}: {error:?}"
+            );
+        }
+    }
+}
+
 /// A folder of its own for the secret files of one test.
 fn secrets(db: &TempDb) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("secrets_{}", db.name()));
