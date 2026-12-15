@@ -7,8 +7,15 @@
 //! session that asked, so it fails in every session that holds it. Only a `missed` id is a failed attempt. An
 //! `unsent` id counts nothing and ends its session (docs/spec/collect.md#backoff, rule 3): no new request goes out,
 //! so no id waits for a relay that cannot be asked.
+//!
+//! The connections are shared: a relay has at most one open request, and the free connections go round the relays in
+//! turn, and round the sessions of a relay in turn. So a relay with a backlog of 1,000,000 ids holds one connection
+//! and the other relays are asked beside it (docs/spec/collect.md#limits: only the relay at its limit waits). An id
+//! takes its relay when it is free (new, back from a request, or left by a session), so a step costs the freed ids
+//! and the relays with a queue, not every open id.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use bigbrotr_core::{EventId, RelayId, SessionId};
 
@@ -21,7 +28,8 @@ pub(crate) const IDS_PER_REQUEST: usize = 500;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub(crate) id: EventId,
-    /// The relays with a `wanted` row of the id. The session's own relay is one, also when the list omits it.
+    /// The relays with a `wanted` row of the id. The session's own relay is one, also when the list omits it. Rows
+    /// outlive their relay's actor (blocked, dormant, alias), so only the relays in the `actors` of a step are asked.
     pub(crate) holders: Vec<RelayId>,
     /// `wanted.attempts`: the failed attempts so far, of any session.
     pub(crate) attempts: u8,
@@ -65,6 +73,12 @@ pub(crate) struct Fetch {
     sessions: BTreeMap<SessionId, Session>,
     ids: BTreeMap<EventId, Id>,
     open: BTreeMap<u64, Request>,
+    /// The ids that take their relay at the next step.
+    pending: Vec<EventId>,
+    /// The ids that wait for a free request of their relay.
+    queues: BTreeMap<RelayId, Queue>,
+    /// The relay of the last request: the next step starts after it.
+    last_relay: Option<RelayId>,
     next_no: u64,
     failed: Vec<(SessionId, EventId)>,
 }
@@ -79,6 +93,13 @@ struct Session {
 }
 
 #[derive(Debug, Default)]
+struct Queue {
+    by_session: BTreeMap<SessionId, BTreeSet<EventId>>,
+    /// The session of the last request to this relay: the next one starts after it.
+    last: Option<SessionId>,
+}
+
+#[derive(Debug, Default)]
 struct Id {
     holders: BTreeSet<RelayId>,
     attempts: u8,
@@ -86,13 +107,26 @@ struct Id {
     asked: BTreeMap<RelayId, u32>,
     /// The running sessions that hold it.
     sessions: BTreeSet<SessionId>,
+    place: Place,
+}
+
+/// Where an id waits. Each place has one owner: `pending`, one queue, or one open request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Place {
+    /// No session that can still ask holds it.
+    #[default]
+    Idle,
+    /// In `pending`.
+    Pending,
+    /// In the queue of a relay, for a session.
+    Queued(RelayId, SessionId),
     /// In an open request: never in two.
-    sent: bool,
+    Sent,
 }
 
 impl Fetch {
     /// A NEG session of `relay` starts to wait on `wanted`. An id at `ATTEMPTS` already has failed: it is reported at
-    /// the next `step` and not asked.
+    /// the next `step` and not asked. An id that waits for a relay takes its relay again, with this session too.
     pub(crate) fn add(&mut self, session: SessionId, relay: RelayId, wanted: &[Wanted]) {
         let s = self.sessions.entry(session).or_insert_with(|| Session {
             relay,
@@ -100,6 +134,7 @@ impl Fetch {
             stop: None,
             requests: 0,
         });
+        let mut taken = Vec::new();
         for w in wanted {
             if w.attempts >= ATTEMPTS {
                 self.failed.push((session, w.id));
@@ -111,72 +146,60 @@ impl Fetch {
             id.attempts = id.attempts.max(w.attempts);
             id.sessions.insert(session);
             s.ids.insert(w.id);
+            if id.place != Place::Sent {
+                taken.push(w.id);
+            }
+        }
+        for id in taken {
+            self.unqueue(&id);
+            self.release(id);
         }
     }
 
     /// The next requests, at most `slots` (the free fetch connections), the failed ids and the ended sessions.
-    /// `served`: bytes each relay served in the last 24 h; a relay not in it served none.
-    pub(crate) fn step(&mut self, served: &BTreeMap<RelayId, u64>, slots: usize) -> Step {
-        let bytes = |r: &RelayId| served.get(r).copied().unwrap_or(0);
-        let mut buckets: BTreeMap<(SessionId, RelayId), Vec<EventId>> = BTreeMap::new();
-        for (id, e) in &self.ids {
-            if e.sent {
-                continue;
-            }
-            let live: Vec<(SessionId, RelayId)> = e
-                .sessions
-                .iter()
-                .filter_map(|n| self.sessions.get(n).map(|s| (*n, s)))
-                .filter(|(_, s)| s.stop.is_none())
-                .map(|(n, s)| (n, s.relay))
-                .collect();
-            let Some(&(first, _)) = live.first() else {
-                continue;
-            };
-            let times = |r: &RelayId| e.asked.get(r).copied().unwrap_or(0);
-            // A session asks its own relay first; then each holder not yet asked, fewest bytes first, ties by relay
-            // id; then the one asked fewest times. So a sole holder is asked `ATTEMPTS` times.
-            let own = live
-                .iter()
-                .filter(|(_, r)| e.holders.contains(r) && times(r) == 0)
-                .min_by_key(|(_, r)| (bytes(r), *r))
-                .copied();
-            // The own relay of a live session is always a holder, so the second pick always finds one.
-            let pick = own.or_else(|| {
-                e.holders
-                    .iter()
-                    .min_by_key(|r| (times(r), bytes(r), **r))
-                    .map(|r| (first, *r))
-            });
-            let Some((session, relay)) = pick else {
-                continue;
-            };
-            buckets.entry((session, relay)).or_default().push(*id);
+    /// `served`: bytes each relay served in the last 24 h; a relay not in it served none. `actors`: the relays with a
+    /// running actor; no other relay is asked (docs/spec/collect.md#relays). A relay with an open request gets none.
+    pub(crate) fn step(
+        &mut self,
+        served: &BTreeMap<RelayId, u64>,
+        actors: &BTreeSet<RelayId>,
+        slots: usize,
+    ) -> Step {
+        self.place(served, actors);
+        let busy: BTreeSet<RelayId> = self.open.values().map(|r| r.relay).collect();
+        let mut relays: Vec<RelayId> = self
+            .queues
+            .keys()
+            .copied()
+            .filter(|r| !busy.contains(r))
+            .collect();
+        if let Some(last) = self.last_relay {
+            let after = relays.partition_point(|r| *r <= last);
+            relays.rotate_left(after);
         }
         let mut requests = Vec::new();
-        'all: for ((session, relay), ids) in buckets {
-            for chunk in ids.chunks(IDS_PER_REQUEST) {
-                if requests.len() == slots {
-                    break 'all;
+        for relay in relays.into_iter().take(slots) {
+            let Some((session, ids)) = self.take(relay) else {
+                continue;
+            };
+            for id in &ids {
+                if let Some(e) = self.ids.get_mut(id) {
+                    e.place = Place::Sent;
                 }
-                for id in chunk {
-                    if let Some(e) = self.ids.get_mut(id) {
-                        e.sent = true;
-                    }
-                }
-                if let Some(s) = self.sessions.get_mut(&session) {
-                    s.requests += 1;
-                }
-                let r = Request {
-                    no: self.next_no,
-                    session,
-                    relay,
-                    ids: chunk.to_vec(),
-                };
-                self.next_no += 1;
-                self.open.insert(r.no, r.clone());
-                requests.push(r);
             }
+            if let Some(s) = self.sessions.get_mut(&session) {
+                s.requests += 1;
+            }
+            let r = Request {
+                no: self.next_no,
+                session,
+                relay,
+                ids,
+            };
+            self.next_no += 1;
+            self.last_relay = Some(relay);
+            self.open.insert(r.no, r.clone());
+            requests.push(r);
         }
         let ended: Vec<(SessionId, End)> = self
             .sessions
@@ -219,23 +242,18 @@ impl Fetch {
         for id in &req.ids {
             if unsent.contains(id) {
                 stopped = true;
-                if let Some(e) = self.ids.get_mut(id) {
-                    e.sent = false;
-                    if e.sessions.is_empty() {
-                        self.ids.remove(id);
-                    }
-                }
+                self.release(*id);
             } else if missed.contains(id) {
                 let Some(e) = self.ids.get_mut(id) else {
                     continue;
                 };
-                e.sent = false;
                 e.attempts = e.attempts.saturating_add(1);
                 *e.asked.entry(req.relay).or_default() += 1;
                 counted.push((*id, e.attempts));
-                let (failed, unheld) = (e.attempts >= ATTEMPTS, e.sessions.is_empty());
-                if failed || unheld {
-                    self.close(id, failed);
+                if e.attempts >= ATTEMPTS {
+                    self.close(id, true);
+                } else {
+                    self.release(*id);
                 }
             } else {
                 self.close(id, false);
@@ -251,14 +269,18 @@ impl Fetch {
                     End::Interrupted
                 };
                 s.stop = Some(s.stop.map_or(end, |e| e.max(end)));
+                // Its queued ids go to a session that can still ask, or wait idle for its end.
+                for id in self.dequeue_session(req.session) {
+                    self.release(id);
+                }
             }
         }
         counted
     }
 
     /// The registry stopped the actor of `relay` (`registry::stops`): its sessions are ended there, its open
-    /// requests will get no `Fetched`, and no id is asked of it again. The ids of those requests count nothing and
-    /// can be asked of another holder.
+    /// requests will get no `Fetched`, and the ids of those requests and of its queue count nothing and take a relay
+    /// again. The caller leaves `relay` out of `actors` from then on, so no id is asked of it again.
     pub(crate) fn stop_relay(&mut self, relay: RelayId) {
         let ended: Vec<SessionId> = self
             .sessions
@@ -277,22 +299,150 @@ impl Fetch {
             .collect();
         for no in gone {
             if let Some(req) = self.open.remove(&no) {
-                for id in &req.ids {
-                    if let Some(e) = self.ids.get_mut(id) {
-                        e.sent = false;
-                        if e.sessions.is_empty() {
-                            self.ids.remove(id);
-                        }
-                    }
+                for id in req.ids {
+                    self.release(id);
                 }
                 if let Some(s) = self.sessions.get_mut(&req.session) {
                     s.requests -= 1;
                 }
             }
         }
-        for e in self.ids.values_mut() {
-            e.holders.remove(&relay);
+        if let Some(q) = self.queues.remove(&relay) {
+            for id in q.by_session.into_values().flatten() {
+                self.release(id);
+            }
         }
+    }
+
+    /// Each pending id takes its relay and the session that asks: a session asks its own relay first; then each
+    /// holder not yet asked, fewest bytes first, ties by relay id; then the one asked fewest times. So a sole holder
+    /// is asked `ATTEMPTS` times. An id that no session can still ask waits idle.
+    fn place(&mut self, served: &BTreeMap<RelayId, u64>, actors: &BTreeSet<RelayId>) {
+        let bytes = |r: &RelayId| served.get(r).copied().unwrap_or(0);
+        for id in std::mem::take(&mut self.pending) {
+            let Some(e) = self.ids.get_mut(&id) else {
+                continue;
+            };
+            if e.place != Place::Pending {
+                continue;
+            }
+            let sessions = &self.sessions;
+            let live = || {
+                e.sessions.iter().filter_map(|n| {
+                    sessions
+                        .get(n)
+                        .filter(|s| s.stop.is_none())
+                        .map(|s| (*n, s.relay))
+                })
+            };
+            let times = |r: &RelayId| e.asked.get(r).copied().unwrap_or(0);
+            let own = live()
+                .filter(|(_, r)| times(r) == 0)
+                .min_by_key(|(_, r)| (bytes(r), *r));
+            // The own relay of a live session has an actor: `stop_relay` ends the sessions of a stopped one.
+            let pick = own.or_else(|| {
+                let (first, _) = live().next()?;
+                e.holders
+                    .iter()
+                    .filter(|r| actors.contains(r) || live().any(|(_, o)| o == **r))
+                    .min_by_key(|r| (times(r), bytes(r), **r))
+                    .map(|r| (first, *r))
+            });
+            e.place = match pick {
+                Some((session, relay)) => {
+                    self.queues
+                        .entry(relay)
+                        .or_default()
+                        .by_session
+                        .entry(session)
+                        .or_default()
+                        .insert(id);
+                    Place::Queued(relay, session)
+                }
+                None => Place::Idle,
+            };
+        }
+    }
+
+    /// The ids of the next request to `relay`: at most `IDS_PER_REQUEST` of the session after the last one asked.
+    fn take(&mut self, relay: RelayId) -> Option<(SessionId, Vec<EventId>)> {
+        let q = self.queues.get_mut(&relay)?;
+        let after = q.last.map_or(Bound::Unbounded, Bound::Excluded);
+        let session = q
+            .by_session
+            .range((after, Bound::Unbounded))
+            .chain(q.by_session.iter())
+            .map(|(n, _)| *n)
+            .next()?;
+        let set = q.by_session.get_mut(&session)?;
+        let mut ids = Vec::with_capacity(set.len().min(IDS_PER_REQUEST));
+        while ids.len() < IDS_PER_REQUEST {
+            let Some(id) = set.pop_first() else {
+                break;
+            };
+            ids.push(id);
+        }
+        if set.is_empty() {
+            q.by_session.remove(&session);
+        }
+        q.last = Some(session);
+        if q.by_session.is_empty() {
+            self.queues.remove(&relay);
+        }
+        Some((session, ids))
+    }
+
+    /// The id left its queue or its request: it takes a relay at the next step, or goes when no session holds it.
+    fn release(&mut self, id: EventId) {
+        let Some(e) = self.ids.get_mut(&id) else {
+            return;
+        };
+        if e.sessions.is_empty() {
+            self.ids.remove(&id);
+        } else if e.place != Place::Pending {
+            e.place = Place::Pending;
+            self.pending.push(id);
+        }
+    }
+
+    /// The id leaves its queue, if it is in one.
+    fn unqueue(&mut self, id: &EventId) {
+        let Some(e) = self.ids.get_mut(id) else {
+            return;
+        };
+        let Place::Queued(relay, session) = e.place else {
+            return;
+        };
+        e.place = Place::Idle;
+        let Some(q) = self.queues.get_mut(&relay) else {
+            return;
+        };
+        if let Some(set) = q.by_session.get_mut(&session) {
+            set.remove(id);
+            if set.is_empty() {
+                q.by_session.remove(&session);
+            }
+        }
+        if q.by_session.is_empty() {
+            self.queues.remove(&relay);
+        }
+    }
+
+    /// Every queued id of the session leaves its queue; returns them.
+    fn dequeue_session(&mut self, session: SessionId) -> Vec<EventId> {
+        let mut ids = Vec::new();
+        self.queues.retain(|_, q| {
+            if let Some(set) = q.by_session.remove(&session) {
+                ids.extend(set);
+            }
+            !q.by_session.is_empty()
+        });
+        for id in &ids {
+            if let Some(e) = self.ids.get_mut(id) {
+                e.place = Place::Idle;
+            }
+        }
+        ids
     }
 
     /// The id arrived or failed: it leaves every session that holds it.
@@ -311,18 +461,21 @@ impl Fetch {
     }
 
     /// The session leaves. An id that no session holds and no request carries goes too: its count lives on in its
-    /// `wanted` row.
+    /// `wanted` row. An id it queued takes a relay again for the sessions left.
     fn forget(&mut self, session: SessionId) {
         let Some(s) = self.sessions.remove(&session) else {
             return;
         };
-        for id in s.ids {
-            if let Some(e) = self.ids.get_mut(&id) {
+        for id in &s.ids {
+            if let Some(e) = self.ids.get_mut(id) {
                 e.sessions.remove(&session);
-                if e.sessions.is_empty() && !e.sent {
-                    self.ids.remove(&id);
+                if e.sessions.is_empty() && matches!(e.place, Place::Idle | Place::Pending) {
+                    self.ids.remove(id);
                 }
             }
+        }
+        for id in self.dequeue_session(session) {
+            self.release(id);
         }
     }
 }
@@ -340,8 +493,10 @@ mod tests {
     const A: RelayId = RelayId(1);
     const B: RelayId = RelayId(2);
     const C: RelayId = RelayId(3);
+    const D: RelayId = RelayId(4);
     const S1: SessionId = SessionId(10);
     const S2: SessionId = SessionId(11);
+    const S3: SessionId = SessionId(12);
 
     fn id(n: u32) -> EventId {
         let mut b = [0; 32];
@@ -361,6 +516,15 @@ mod tests {
         BTreeMap::new()
     }
 
+    fn actors(relays: &[RelayId]) -> BTreeSet<RelayId> {
+        relays.iter().copied().collect()
+    }
+
+    /// Relays 1 to 40 have an actor.
+    fn all() -> BTreeSet<RelayId> {
+        (1..=40).map(RelayId).collect()
+    }
+
     /// One request of the step, asserted to be the only one.
     fn only(requests: &[Request]) -> &Request {
         assert_eq!(requests.len(), 1, "{requests:?}");
@@ -368,11 +532,12 @@ mod tests {
     }
 
     /// The model of the order, written from the text of the rule (issue #1436), apart from the sort key of the code:
-    /// the session's own relay first; then the holder not yet asked with the fewest bytes, ties by relay id; then
-    /// the holder asked fewest times, ties as before.
+    /// the session's own relay first; then, of the holders with an actor, the one not yet asked with the fewest
+    /// bytes, ties by relay id; then the one asked fewest times, ties as before.
     fn model_pick(
         own: RelayId,
         holders: &BTreeSet<RelayId>,
+        actors: &BTreeSet<RelayId>,
         asked: &HashMap<RelayId, u32>,
         served: &BTreeMap<RelayId, u64>,
     ) -> RelayId {
@@ -380,6 +545,7 @@ mod tests {
         if asked.get(&own).copied().unwrap_or(0) == 0 {
             return own;
         }
+        let holders: BTreeSet<RelayId> = holders.intersection(actors).copied().collect();
         let not_asked: Vec<RelayId> = holders
             .iter()
             .copied()
@@ -439,15 +605,20 @@ mod tests {
         /// fetch::order_and_missing. Each request follows the rule of the model; each id is reported failed once,
         /// at its third failed attempt counted from its `wanted` row, also with 1 holder; after an `unsent` the
         /// session sends nothing more and ends `refused` or `interrupted` by the flag once its requests are back.
+        /// Requests come back in the step they went out or in the next one; a relay never has two open requests
+        /// and an id is never in two. Relay 6 holds wanted rows and has no actor (blocked since): it is never asked.
         #[test]
         fn order_and_missing(
             ids in proptest::collection::vec((holders(), 0u8..ATTEMPTS), 1..12),
             served in proptest::collection::btree_map((1u32..=6).prop_map(RelayId), 0u64..3, 0..6),
             outcomes in proptest::collection::vec((outcome(), any::<bool>()), 1..200),
+            late in proptest::collection::vec(any::<bool>(), 1..20),
             slots in 1usize..4,
         ) {
             // The own relay is the first holder of the first id; it announced every id of its session.
             let own = ids[0].0[0];
+            let mut actors: BTreeSet<RelayId> = (1..=5).map(RelayId).collect();
+            actors.insert(own);
             let wanted: Vec<Wanted> = ids
                 .iter()
                 .enumerate()
@@ -469,8 +640,10 @@ mod tests {
             let mut stop: Option<End> = None;
             let mut ended = None;
             let mut next = outcomes.iter().cycle();
+            let mut is_late = late.iter().cycle();
+            let mut held: Vec<Request> = Vec::new();
             for _ in 0..400 {
-                let step = fetch.step(&served, slots);
+                let step = fetch.step(&served, &actors, slots);
                 for (s, f) in &step.failed {
                     prop_assert_eq!(*s, S1);
                     prop_assert!(failed.insert(*f), "an id is reported failed twice");
@@ -482,19 +655,41 @@ mod tests {
                 }
                 prop_assert!(step.requests.len() <= slots);
                 if ended.is_some() {
-                    prop_assert!(step.requests.is_empty());
+                    prop_assert!(step.requests.is_empty() && held.is_empty());
                     break;
                 }
                 if stop.is_some() {
                     prop_assert!(step.requests.is_empty(), "a request after an unsent");
                 }
-                for r in &step.requests {
+                let mut relays = BTreeSet::new();
+                let mut sent = BTreeSet::new();
+                for r in held.iter().chain(&step.requests) {
+                    prop_assert!(relays.insert(r.relay), "two open requests to one relay");
                     for i in &r.ids {
-                        let pick = model_pick(own, &holders[i], &asked.get(i).cloned().unwrap_or_default(), &served);
-                        prop_assert_eq!(r.relay, pick);
+                        prop_assert!(sent.insert(*i), "an id in two open requests");
                     }
                 }
                 for r in &step.requests {
+                    for i in &r.ids {
+                        let pick = model_pick(
+                            own,
+                            &holders[i],
+                            &actors,
+                            &asked.get(i).cloned().unwrap_or_default(),
+                            &served,
+                        );
+                        prop_assert_eq!(r.relay, pick);
+                    }
+                }
+                let mut back = std::mem::take(&mut held);
+                for r in step.requests {
+                    if *is_late.next().unwrap() {
+                        held.push(r);
+                    } else {
+                        back.push(r);
+                    }
+                }
+                for r in &back {
                     let (mut missed, mut unsent) = (Vec::new(), Vec::new());
                     let mut refused = false;
                     for i in &r.ids {
@@ -536,21 +731,32 @@ mod tests {
             if ended.is_some() {
                 // Nothing of the session stays in RAM: its open ids live on in their `wanted` rows.
                 prop_assert!(fetch.sessions.is_empty() && fetch.ids.is_empty() && fetch.open.is_empty());
+                prop_assert!(fetch.queues.is_empty());
             }
         }
     }
 
     #[test]
     fn unsent_ends_session() {
-        let served = none();
-        // 600 ids of A: two open requests. The first comes back with one unsent id: no new request, no end while
-        // the second is open, even with holders not yet asked.
+        let (served, actors) = (none(), all());
+        // 600 ids of A, also held by B and C. The first 500 go to A and come back missed; then two requests are
+        // open, to B (those 500) and to A (the other 100). The one to B comes back with one unsent id: no new
+        // request and no end while the one to A is open, also with holders not yet asked.
         let ids: Vec<Wanted> = (0..600).map(|n| wanted(n, &[A, B, C], 0)).collect();
         for (refused, end) in [(true, End::Refused), (false, End::Interrupted)] {
             let mut fetch = Fetch::default();
             fetch.add(S1, A, &ids);
-            let step = fetch.step(&served, 16);
-            assert_eq!(step.requests.len(), 2);
+            let r0 = only(&fetch.step(&served, &actors, 16).requests).clone();
+            assert_eq!((r0.relay, r0.ids.len()), (A, 500));
+            assert_eq!(fetch.report(r0.no, &r0.ids, &[], false).len(), 500);
+            let step = fetch.step(&served, &actors, 16);
+            assert_eq!(
+                step.requests
+                    .iter()
+                    .map(|r| (r.relay, r.ids.len()))
+                    .collect::<Vec<_>>(),
+                [(B, 500), (A, 100)]
+            );
             let (r1, r2) = (&step.requests[0], &step.requests[1]);
             let counted = fetch.report(r1.no, &r1.ids[1..], &r1.ids[..1], refused);
             assert_eq!(
@@ -558,7 +764,7 @@ mod tests {
                 r1.ids.len() - 1,
                 "the missed ids count, the unsent one does not"
             );
-            let step = fetch.step(&served, 16);
+            let step = fetch.step(&served, &actors, 16);
             assert!(
                 step.requests.is_empty() && step.ended.is_empty(),
                 "{step:?}"
@@ -566,10 +772,11 @@ mod tests {
             // A second report of the same request counts nothing.
             assert!(fetch.report(r1.no, &r1.ids, &[], false).is_empty());
             fetch.report(r2.no, &r2.ids, &[], false);
-            let step = fetch.step(&served, 16);
+            let step = fetch.step(&served, &actors, 16);
             assert!(step.requests.is_empty());
             assert_eq!(step.ended, vec![(S1, end)]);
             assert!(step.failed.is_empty());
+            assert!(fetch.ids.is_empty() && fetch.queues.is_empty());
         }
 
         // A sole holder's id, 10 sessions ended by `unsent`: the attempts that the caller writes stay 0, and the
@@ -579,21 +786,21 @@ mod tests {
         for n in 0..10 {
             let session = SessionId(100 + n);
             fetch.add(session, A, &[wanted(7, &[A], attempts)]);
-            let r = only(&fetch.step(&served, 16).requests).clone();
+            let r = only(&fetch.step(&served, &actors, 16).requests).clone();
             assert_eq!(r.relay, A);
             let counted = fetch.report(r.no, &[], &r.ids, n % 2 == 0);
             assert!(counted.is_empty());
-            let step = fetch.step(&served, 16);
+            let step = fetch.step(&served, &actors, 16);
             assert!(step.failed.is_empty());
             assert_eq!(step.ended.len(), 1);
         }
         fetch.add(S2, A, &[wanted(7, &[A], attempts)]);
-        let mut r = only(&fetch.step(&served, 16).requests).clone();
+        let mut r = only(&fetch.step(&served, &actors, 16).requests).clone();
         for third in [false, false, true] {
             assert_eq!(r.relay, A);
             let counted = fetch.report(r.no, &r.ids, &[], false);
             attempts = counted[0].1;
-            let step = fetch.step(&served, 16);
+            let step = fetch.step(&served, &actors, 16);
             if third {
                 assert!(step.requests.is_empty());
                 assert_eq!(step.failed, vec![(S2, id(7))]);
@@ -606,70 +813,175 @@ mod tests {
         assert_eq!(attempts, ATTEMPTS);
     }
 
+    /// fetch::requests_bounded. 1,200 open ids of A, also held by B and C, none ever served: requests of at most
+    /// 500 ids, one relay each, never two open to one relay, and no id in two open requests. Each id is asked of A,
+    /// B and C in turn, then fails once, and the session ends `Done`.
     #[test]
     fn requests_bounded() {
-        let served = none();
-        let ids: Vec<Wanted> = (0..1_200).map(|n| wanted(n, &[A], 0)).collect();
+        let (served, actors) = (none(), all());
+        let ids: Vec<Wanted> = (0..1_200).map(|n| wanted(n, &[A, B, C], 0)).collect();
         let mut fetch = Fetch::default();
         fetch.add(S1, A, &ids);
-        // At the cap of one free connection: one request of 500; the next step sends the rest and nothing twice.
-        let first = fetch.step(&served, 1).requests;
-        let rest = fetch.step(&served, 16).requests;
-        assert!(
-            fetch.step(&served, 16).requests.is_empty(),
-            "every id is in an open request"
-        );
-        let all: Vec<&Request> = first.iter().chain(&rest).collect();
-        assert_eq!(
-            all.iter().map(|r| r.ids.len()).collect::<Vec<_>>(),
-            [500, 500, 200]
-        );
-        let mut seen = BTreeSet::new();
-        for r in &all {
-            assert_eq!(r.relay, A);
-            assert!(r.ids.len() <= IDS_PER_REQUEST);
-            for i in &r.ids {
-                assert!(seen.insert(*i), "an id in two open requests");
+        let mut sizes = Vec::new();
+        let mut asks: BTreeMap<EventId, Vec<RelayId>> = BTreeMap::new();
+        let (mut failed, mut ended) = (BTreeSet::new(), Vec::new());
+        for _ in 0..10 {
+            let step = fetch.step(&served, &actors, 16);
+            for f in step.failed {
+                assert!(failed.insert(f), "an id failed twice");
             }
-        }
-        assert_eq!(seen.len(), 1_200);
-        // A relay that never serves: each id is asked 3 times of its sole holder, then fails once.
-        let mut failed = 0;
-        let mut ended = Vec::new();
-        let mut open: Vec<Request> = all.into_iter().cloned().collect();
-        for _ in 0..ATTEMPTS {
-            for r in &open {
-                assert_eq!(r.relay, A);
+            ended.extend(step.ended);
+            let mut relays = BTreeSet::new();
+            let mut seen = BTreeSet::new();
+            for r in &step.requests {
+                assert!(relays.insert(r.relay), "two open requests to one relay");
+                assert!(r.ids.len() <= IDS_PER_REQUEST);
+                for i in &r.ids {
+                    assert!(seen.insert(*i), "an id in two open requests");
+                }
+            }
+            // While every relay with ids left has its request open, a step sends nothing.
+            assert!(fetch.step(&served, &actors, 16).requests.is_empty());
+            sizes.push(
+                step.requests
+                    .iter()
+                    .map(|r| (r.relay, r.ids.len()))
+                    .collect::<Vec<_>>(),
+            );
+            for r in step.requests {
+                for i in &r.ids {
+                    asks.entry(*i).or_default().push(r.relay);
+                }
                 fetch.report(r.no, &r.ids, &[], false);
             }
-            let step = fetch.step(&served, 16);
-            failed += step.failed.len();
-            ended.extend(step.ended);
-            open = step.requests;
         }
-        assert_eq!(failed, 1_200);
-        assert!(open.is_empty());
+        assert_eq!(
+            sizes[..6],
+            [
+                vec![(A, 500)],
+                vec![(B, 500), (A, 500)],
+                vec![(B, 500), (C, 500), (A, 200)],
+                vec![(B, 200), (C, 500)],
+                vec![(C, 200)],
+                vec![],
+            ]
+        );
+        assert_eq!(asks.len(), 1_200);
+        assert!(asks.values().all(|v| *v == [A, B, C]));
+        assert_eq!(failed.len(), 1_200);
         assert_eq!(ended, vec![(S1, End::Done)]);
-        assert!(fetch.ids.is_empty() && fetch.open.is_empty());
+        assert!(fetch.ids.is_empty() && fetch.open.is_empty() && fetch.queues.is_empty());
+    }
 
-        // At the cap of `wanted` rows of one relay and of the fetch connections: 16 requests of 500 distinct ids.
+    /// Relays take turns. A never serves and holds the cap of wanted ids; B holds 1 id and C 1,000. The cap is
+    /// placed once: later steps place only the ids that come back. With A's request open, free connections go to B
+    /// and C; with one connection, the turn goes A, B, C, so B's id fails at its third ask while A still has
+    /// 999,000 ids. At 16 connections and 20 more relays, A takes one connection, not 16.
+    #[test]
+    fn relays_take_turns() {
+        let (served, actors) = (none(), all());
         let cap = u32::try_from(WANTED_CAP).unwrap();
-        let ids: Vec<Wanted> = (0..cap).map(|n| wanted(n, &[A], 0)).collect();
+        let backlog: Vec<Wanted> = (0..cap).map(|n| wanted(n, &[A], 0)).collect();
         let mut fetch = Fetch::default();
-        fetch.add(S1, A, &ids);
-        let step = fetch.step(&served, 16);
-        assert_eq!(step.requests.len(), 16);
-        let distinct: BTreeSet<EventId> = step
+        fetch.add(S1, A, &backlog);
+        fetch.add(S2, B, &[wanted(cap, &[B], 0)]);
+        let c_ids: Vec<Wanted> = (cap + 1..cap + 1_001).map(|n| wanted(n, &[C], 0)).collect();
+        fetch.add(S3, C, &c_ids);
+        let a = only(&fetch.step(&served, &actors, 1).requests).clone();
+        assert_eq!((a.relay, a.ids.len()), (A, IDS_PER_REQUEST));
+        assert!(
+            fetch.pending.is_empty(),
+            "each id took its relay at the first step"
+        );
+        let b = only(&fetch.step(&served, &actors, 1).requests).clone();
+        let c = only(&fetch.step(&served, &actors, 1).requests).clone();
+        assert_eq!((b.relay, c.relay), (B, C));
+        assert!(fetch.step(&served, &actors, 16).requests.is_empty());
+        let mut order = Vec::new();
+        let (mut failed, mut ended) = (Vec::new(), Vec::new());
+        let mut r = a;
+        for open in [b, c] {
+            fetch.report(r.no, &r.ids, &[], false);
+            r = open;
+        }
+        for _ in 0..6 {
+            fetch.report(r.no, &r.ids, &[], false);
+            assert!(
+                fetch.pending.len() <= 2 * IDS_PER_REQUEST + 1,
+                "only the ids that came back wait to be placed"
+            );
+            let step = fetch.step(&served, &actors, 1);
+            assert!(fetch.pending.is_empty());
+            failed.extend(step.failed);
+            ended.extend(step.ended);
+            r = only(&step.requests).clone();
+            order.push(r.relay);
+        }
+        assert_eq!(order, [A, B, C, A, B, C]);
+        // A's first 500 ids were asked 3 times too: they fail with B's id.
+        let want: Vec<(SessionId, EventId)> = (0..500)
+            .map(|n| (S1, id(n)))
+            .chain([(S2, id(cap))])
+            .collect();
+        assert_eq!(failed, want);
+        assert_eq!(ended, vec![(S2, End::Done)]);
+
+        // The restricted case: the cap at A, 16 connections, 20 relays more with 1 id each.
+        let mut fetch = Fetch::default();
+        fetch.add(S1, A, &backlog);
+        for n in 0..20 {
+            fetch.add(
+                SessionId(100 + u64::from(n)),
+                RelayId(10 + n),
+                &[wanted(cap + n, &[], 0)],
+            );
+        }
+        let step = fetch.step(&served, &actors, 16);
+        let relays: Vec<RelayId> = step.requests.iter().map(|r| r.relay).collect();
+        let want: Vec<RelayId> = [A].into_iter().chain((10..25).map(RelayId)).collect();
+        assert_eq!(relays, want);
+        assert_eq!(step.requests[0].ids.len(), IDS_PER_REQUEST);
+        for r in &step.requests {
+            fetch.report(r.no, &[], &[], false);
+        }
+        let relays: Vec<RelayId> = fetch
+            .step(&served, &actors, 16)
             .requests
             .iter()
-            .flat_map(|r| r.ids.iter().copied())
+            .map(|r| r.relay)
             .collect();
-        assert_eq!(distinct.len(), 16 * IDS_PER_REQUEST);
+        let want: Vec<RelayId> = (25..30).map(RelayId).chain([A]).collect();
+        assert_eq!(relays, want);
+    }
+
+    /// The sessions of one relay take turns: a request for S2 to A does not wait behind S1's backlog there.
+    #[test]
+    fn sessions_take_turns() {
+        let (served, actors) = (none(), all());
+        let backlog: Vec<Wanted> = (0..1_000).map(|n| wanted(n, &[A], 0)).collect();
+        let mut fetch = Fetch::default();
+        fetch.add(S1, A, &backlog);
+        fetch.add(S2, B, &[wanted(5_000, &[B, A], 0)]);
+        let step = fetch.step(&served, &actors, 16);
+        let (to_a, to_b) = (step.requests[0].clone(), step.requests[1].clone());
+        assert_eq!(
+            (to_a.relay, to_a.session, to_b.relay, to_b.session),
+            (A, S1, B, S2)
+        );
+        fetch.report(to_b.no, &to_b.ids, &[], false);
+        assert!(
+            fetch.step(&served, &actors, 16).requests.is_empty(),
+            "A is busy"
+        );
+        fetch.report(to_a.no, &to_a.ids, &[], false);
+        let r = only(&fetch.step(&served, &actors, 16).requests).clone();
+        assert_eq!((r.relay, r.session, r.ids), (A, S2, vec![id(5_000)]));
     }
 
     /// Three holders and a relay that never serves: own relay, then the others by bytes and ties by relay id.
     #[test]
     fn never_served_goes_round_the_holders() {
+        let actors = all();
         for (served, order) in [
             (BTreeMap::from([(B, 5), (C, 1)]), [A, C, B]),
             (BTreeMap::from([(B, 1), (C, 1)]), [A, B, C]),
@@ -678,13 +990,13 @@ mod tests {
             let mut fetch = Fetch::default();
             fetch.add(S1, A, &[wanted(1, &[C, B], 0)]);
             for (n, relay) in order.iter().enumerate() {
-                let step = fetch.step(&served, 16);
+                let step = fetch.step(&served, &actors, 16);
                 let r = only(&step.requests);
                 assert_eq!(r.relay, *relay);
                 let counted = fetch.report(r.no, &r.ids, &[], false);
                 assert_eq!(counted, vec![(id(1), u8::try_from(n + 1).unwrap())]);
             }
-            let step = fetch.step(&served, 16);
+            let step = fetch.step(&served, &actors, 16);
             assert_eq!(step.failed, vec![(S1, id(1))]);
             assert_eq!(step.ended, vec![(S1, End::Done)]);
         }
@@ -694,7 +1006,7 @@ mod tests {
     /// without the own relay still asks it first; two sessions of one id share its count and both see it fail.
     #[test]
     fn odd_entries() {
-        let served = none();
+        let (served, actors) = (none(), all());
         let mut fetch = Fetch::default();
         fetch.add(
             S1,
@@ -706,19 +1018,54 @@ mod tests {
             ],
         );
         fetch.add(S2, B, &[wanted(2, &[A, B], 1)]);
-        let step = fetch.step(&served, 16);
+        let step = fetch.step(&served, &actors, 16);
         assert_eq!(step.failed, vec![(S1, id(1))]);
         let r = only(&step.requests).clone();
         assert_eq!((r.session, r.relay, r.ids.clone()), (S1, A, vec![id(2)]));
         assert_eq!(fetch.report(r.no, &r.ids, &[], false), vec![(id(2), 2)]);
         // The second attempt goes to B, the own relay of S2, not yet asked.
-        let step = fetch.step(&served, 16);
+        let step = fetch.step(&served, &actors, 16);
         let r = only(&step.requests).clone();
         assert_eq!((r.session, r.relay), (S2, B));
         assert_eq!(fetch.report(r.no, &r.ids, &[], false), vec![(id(2), 3)]);
-        let step = fetch.step(&served, 16);
+        let step = fetch.step(&served, &actors, 16);
         assert_eq!(step.failed, vec![(S1, id(2)), (S2, id(2))]);
         assert_eq!(step.ended, vec![(S1, End::Done), (S2, End::Done)]);
+    }
+
+    /// A relay whose actor stopped, or that never had one, keeps its wanted rows but is never asked: also when a
+    /// later session names it again (the sequence of the review of PR #1475). D is a holder that never had an actor.
+    #[test]
+    fn stopped_relay_not_asked_again() {
+        let served = none();
+        let mut fetch = Fetch::default();
+        fetch.add(S1, B, &[wanted(1, &[A, B, D], 0)]);
+        let r = only(&fetch.step(&served, &actors(&[A, B, C]), 16).requests).clone();
+        assert_eq!(r.relay, B);
+        fetch.report(r.no, &r.ids, &[], false);
+        fetch.stop_relay(A);
+        let live = actors(&[B, C]);
+        fetch.add(S2, C, &[wanted(1, &[A, B, C, D], 1)]);
+        let r = only(&fetch.step(&served, &live, 16).requests).clone();
+        assert_eq!((r.relay, r.session), (C, S2));
+        assert_eq!(fetch.report(r.no, &r.ids, &[], false), vec![(id(1), 2)]);
+        let r = only(&fetch.step(&served, &live, 16).requests).clone();
+        assert_eq!((r.relay, r.session), (B, S1));
+        assert_eq!(fetch.report(r.no, &r.ids, &[], false), vec![(id(1), 3)]);
+        let step = fetch.step(&served, &live, 16);
+        assert_eq!(step.failed, vec![(S1, id(1)), (S2, id(1))]);
+
+        // A sole holder with an actor and a holder without one: the id is asked 3 times of its own relay and fails.
+        let mut fetch = Fetch::default();
+        fetch.add(S1, B, &[wanted(2, &[D], 0)]);
+        for n in 1..=ATTEMPTS {
+            let r = only(&fetch.step(&served, &live, 16).requests).clone();
+            assert_eq!(r.relay, B);
+            assert_eq!(fetch.report(r.no, &r.ids, &[], false), vec![(id(2), n)]);
+        }
+        let step = fetch.step(&served, &live, 16);
+        assert_eq!(step.failed, vec![(S1, id(2))]);
+        assert_eq!(step.ended, vec![(S1, End::Done)]);
     }
 
     /// A registry change during a fetch: the stopped relays' open requests get no `Fetched`; their ids count
@@ -728,16 +1075,17 @@ mod tests {
         let served = none();
         let mut fetch = Fetch::default();
         fetch.add(S1, B, &[wanted(1, &[A, B], 0), wanted(2, &[C], 0)]);
-        let r = only(&fetch.step(&served, 16).requests).clone();
+        let r = only(&fetch.step(&served, &all(), 16).requests).clone();
         assert_eq!(fetch.report(r.no, &r.ids, &[], false).len(), 2);
-        let step = fetch.step(&served, 16);
+        let step = fetch.step(&served, &all(), 16);
         let to_a = step.requests.iter().find(|q| q.relay == A).unwrap().clone();
         let to_c = step.requests.iter().find(|q| q.relay == C).unwrap().clone();
         fetch.stop_relay(A);
         fetch.stop_relay(C);
+        let live = actors(&[B]);
         assert!(fetch.report(to_a.no, &to_a.ids, &[], false).is_empty());
         assert!(fetch.report(to_c.no, &to_c.ids, &[], false).is_empty());
-        let step = fetch.step(&served, 16);
+        let step = fetch.step(&served, &live, 16);
         let r = only(&step.requests).clone();
         assert_eq!(
             (r.session, r.relay, r.ids.clone()),
@@ -748,18 +1096,57 @@ mod tests {
             vec![(id(1), 2), (id(2), 2)]
         );
 
+        // A stops with a request open and ids queued behind it: both go back to B, the one holder left.
+        let mut fetch = Fetch::default();
+        let ids: Vec<Wanted> = (0..1_100).map(|n| wanted(n, &[A, B], 0)).collect();
+        fetch.add(S1, B, &ids);
+        let r = only(&fetch.step(&served, &all(), 16).requests).clone();
+        assert_eq!((r.relay, r.ids.len()), (B, 500));
+        fetch.report(r.no, &r.ids, &[], false);
+        let step = fetch.step(&served, &all(), 16);
+        let to_a = step.requests.iter().find(|q| q.relay == A).unwrap().clone();
+        let to_b = step.requests.iter().find(|q| q.relay == B).unwrap().clone();
+        assert_eq!((to_a.ids.len(), to_b.ids.len()), (500, 500));
+        fetch.report(to_b.no, &to_b.ids, &[], false);
+        let to_b = only(&fetch.step(&served, &all(), 16).requests).clone();
+        assert_eq!((to_b.relay, to_b.ids.len()), (B, 100));
+        assert_eq!(
+            fetch.queues[&A].by_session[&S1].len(),
+            500,
+            "queued behind A"
+        );
+        fetch.stop_relay(A);
+        assert!(fetch.report(to_a.no, &to_a.ids, &[], false).is_empty());
+        fetch.report(to_b.no, &to_b.ids, &[], false);
+        let mut asked = 0;
+        for _ in 0..20 {
+            for r in fetch.step(&served, &live, 16).requests {
+                assert_eq!(r.relay, B);
+                asked += r.ids.len();
+                fetch.report(r.no, &[], &[], false);
+            }
+        }
+        assert_eq!(
+            asked, 1_100,
+            "the 500 open at A, the 500 queued there, the 100 back from B"
+        );
+        assert!(fetch.sessions.is_empty() && fetch.ids.is_empty() && fetch.queues.is_empty());
+
         // The session's own relay stops while its request to another relay is open: the session is gone with no end
         // of its own (the registry ended it), and the request still counts when it comes back.
         let mut fetch = Fetch::default();
         fetch.add(S1, A, &[wanted(1, &[A, B], 1)]);
-        let r = only(&fetch.step(&served, 16).requests).clone();
+        let r = only(&fetch.step(&served, &all(), 16).requests).clone();
         assert_eq!(r.relay, A);
         fetch.report(r.no, &r.ids, &[], false);
-        let r = only(&fetch.step(&served, 16).requests).clone();
+        let r = only(&fetch.step(&served, &all(), 16).requests).clone();
         assert_eq!(r.relay, B);
         fetch.stop_relay(A);
         assert_eq!(fetch.report(r.no, &r.ids, &[], false), vec![(id(1), 3)]);
-        assert_eq!(fetch.step(&served, 16), super::Step::default());
+        assert_eq!(
+            fetch.step(&served, &actors(&[B]), 16),
+            super::Step::default()
+        );
         assert!(fetch.ids.is_empty() && fetch.open.is_empty());
     }
 }
