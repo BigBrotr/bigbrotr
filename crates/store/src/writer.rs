@@ -387,6 +387,9 @@ pub struct Ack {
     pub w_ms: i64,
     pub rows: u64,
     pub chain_ms: u32,
+    /// The slower of the `id_index` and `tags` steps, in milliseconds: the lag of the read indexes
+    /// (docs/spec/flow.md#status). A skipped step counts the time it waited, so a deadline that passed counts whole.
+    pub locators_ms: u32,
 }
 
 /// The writer of one process: a ClickHouse client and a PostgreSQL connection of its own.
@@ -416,11 +419,14 @@ pub struct Writer {
     pub(crate) pinned: Vec<(RelayId, i64)>,
 }
 
-/// The ClickHouse steps of an epoch are done: the rows each table took, and the locators it skipped.
+/// The ClickHouse steps of an epoch are done: the rows each table took, the locators it skipped, and the time of the
+/// steps and of the slower locator.
 struct Written {
     epoch: u64,
     rows: [(&'static str, u64); 6],
     skipped: Vec<Locator>,
+    steps: Duration,
+    locators: Duration,
 }
 
 impl Writer {
@@ -515,21 +521,35 @@ impl Writer {
     async fn commit_steps(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let start = Instant::now();
         let m = self.metrics.clone();
-        if self.written.as_ref().map(|w| w.epoch) != Some(epoch.number) {
+        let ran = self.written.as_ref().map(|w| w.epoch) != Some(epoch.number);
+        if ran {
             self.written = None;
             // Before any row of the epoch: the writer of collect holds the collect lock on its connection now.
             self.pg.lock().await.client().await?;
             let relays = timed(&m, "relays", self.copy_relays(epoch)).await?;
             let events = timed(&m, "events", self.insert_events(epoch)).await?;
-            let (sightings, id_index, tags) = tokio::join!(
-                timed(&m, "sightings", self.insert_sightings(epoch)),
-                timed(
-                    &m,
-                    "id_index",
-                    self.locator(Locator::IdIndex, id_index_rows(epoch))
-                ),
-                timed(&m, "tags", self.locator(Locator::Tags, tag_rows(epoch)))
-            );
+            let ((sightings, id_index, tags), locators) = {
+                let locators = Instant::now();
+                let id_index = async {
+                    let out = timed(
+                        &m,
+                        "id_index",
+                        self.locator(Locator::IdIndex, id_index_rows(epoch)),
+                    )
+                    .await;
+                    (out, locators.elapsed())
+                };
+                let tags = async {
+                    let out = timed(&m, "tags", self.locator(Locator::Tags, tag_rows(epoch))).await;
+                    (out, locators.elapsed())
+                };
+                let (sightings, (id_index, id_ms), (tags, tags_ms)) = tokio::join!(
+                    timed(&m, "sightings", self.insert_sightings(epoch)),
+                    id_index,
+                    tags
+                );
+                ((sightings, id_index, tags), id_ms.max(tags_ms))
+            };
             let (sightings, id_index, tags) = (sightings?, id_index?, tags?);
             let sessions = timed(&m, "sessions", self.insert_sessions(epoch)).await?;
             let skipped: Vec<Locator> = [(Locator::IdIndex, id_index), (Locator::Tags, tags)]
@@ -554,19 +574,25 @@ impl Writer {
                     ("sessions", sessions),
                 ],
                 skipped,
+                steps: start.elapsed(),
+                locators,
             });
         }
-        let skipped = self
+        let (skipped, steps, locators) = self
             .written
             .as_ref()
-            .map(|w| w.skipped.clone())
+            .map(|w| (w.skipped.clone(), w.steps, w.locators))
             .unwrap_or_default();
-        let chain_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        // A retry of the transaction alone: the ClickHouse steps of the epoch ran in an earlier call, and their time
+        // is in the chain of this epoch, so `locators_ms` stays within `chain_ms`.
+        let earlier = if ran { Duration::ZERO } else { steps };
+        let ms = |d: Duration| u32::try_from(d.as_millis()).unwrap_or(u32::MAX);
         let ack = Ack {
             epoch: epoch.number,
             w_ms: epoch.w_ms,
             rows: epoch.rows(),
-            chain_ms,
+            chain_ms: ms(earlier + start.elapsed()),
+            locators_ms: ms(locators),
         };
         let mut connection = self.pg.lock().await;
         let client = connection.client().await?;

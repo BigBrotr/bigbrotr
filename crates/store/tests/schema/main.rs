@@ -7,6 +7,7 @@ mod layout;
 mod pg;
 mod presence;
 mod reader;
+mod relay_status;
 mod rows;
 mod settled;
 mod users;

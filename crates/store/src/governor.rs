@@ -327,7 +327,7 @@ impl Clock for mpsc::Receiver<SystemTime> {
 
 /// What one tick reads from both engines.
 struct Reading {
-    /// The active partitions of the database: P per table, and the sizes of `"auto"`.
+    /// The active partitions of the database: P per table, the sizes of `"auto"` and the bytes of the record.
     partitions: Vec<PartitionSize>,
     merge_tasks: i64,
     merge_size: i64,
@@ -455,16 +455,23 @@ pub struct Governor {
     state: State,
     pressed: bool,
     reason: String,
-    /// The last signals read; a tick that cannot read the engines writes these. `None` before the first read: no row
-    /// is written then, as the row would give an unread disk and `wanted` as facts.
-    last: Option<Signals>,
+    /// The last signals and sizes read; a tick that cannot read the engines writes these. `None` before the first
+    /// read: no row is written then, as the row would give an unread disk and `wanted` as facts.
+    last: Option<(Signals, Sizes)>,
+    /// The `collect` part of the row: the summary that collect builds at its own tick (docs/spec/flow.md#status).
+    collect: watch::Receiver<serde_json::Value>,
     /// The engine counters at the last read; `None` before the first.
     counters: Option<Counters>,
 }
 
 impl Governor {
     /// A governor that no writer feeds (the tick of a job while collect is stopped) gets the two chain receivers of
-    /// senders it dropped: no chain is in flight, so L is 0.
+    /// senders it dropped: no chain is in flight, so L is 0. `collect` gives the `collect` part of the row; a governor
+    /// that no collect feeds gets the receiver of a dropped sender of `null`, and its row keeps the part as it was.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one handle per input of the governor, each from another owner"
+    )]
     pub fn new(
         credit: Credit,
         limits: Limits,
@@ -472,6 +479,7 @@ impl Governor {
         chain_times: mpsc::Receiver<Duration>,
         chain_running: watch::Receiver<Option<SystemTime>>,
         epoch_tx: watch::Sender<Duration>,
+        collect: watch::Receiver<serde_json::Value>,
         metrics: StoreMetrics,
     ) -> Governor {
         credit.set(State::START.credit);
@@ -489,6 +497,7 @@ impl Governor {
             pressed: false,
             reason: "start".to_owned(),
             last: None,
+            collect,
             counters: None,
         }
     }
@@ -517,9 +526,18 @@ impl Governor {
         }
         let running = *self.chain_running.borrow();
         let chain = chain_ratio(ended, running, at, self.state.epoch);
-        let (next, pressed, reason, signals) = match read(store).await {
+        let (next, pressed, reason, read) = match read(store).await {
             Ok(r) => {
                 let s = self.signals(&r, chain);
+                let sizes = Sizes {
+                    record: r
+                        .partitions
+                        .iter()
+                        .filter(|p| p.record_policy)
+                        .map(|p| p.bytes)
+                        .sum(),
+                    volume: r.volume.total,
+                };
                 let step = step(
                     &s,
                     &self.state,
@@ -528,7 +546,7 @@ impl Governor {
                     &self.guards(r.volume, &r.partitions),
                     spent,
                 );
-                (step.state, step.pressed, step.reason, Some(s))
+                (step.state, step.pressed, step.reason, Some((s, sizes)))
             }
             Err(e) => {
                 tracing::warn!(error = %e, "governor: the engines cannot be read");
@@ -559,20 +577,27 @@ impl Governor {
         }
         self.state = next;
         self.pressed = pressed;
-        if signals.is_some() {
-            self.last = signals;
+        let known = read.is_some();
+        if known {
+            self.last = read;
         }
         self.metrics
             .governor_credit_ratio
             .set(ratio(next.credit, max));
         self.metrics.epoch_seconds.set(next.epoch.as_secs_f64());
-        let Some(s) = &self.last else {
+        let Some((s, sizes)) = &self.last else {
             return Ok(next);
         };
         let Counters {
             delayed, rejected, ..
         } = self.counters.unwrap_or_default();
-        let known = signals.is_some();
+        let mut stages = serde_json::json!({
+            "transfer": month,
+            "store": { "record_bytes": sizes.record, "volume_bytes": sizes.volume },
+        });
+        if let Some(part) = self.collect_part() {
+            stages["collect"] = part;
+        }
         let g = row::Governor {
             at,
             credit: int(next.credit),
@@ -589,10 +614,17 @@ impl Governor {
             disk_free: int(s.disk_free),
             wanted: int(s.wanted),
             reason: self.reason.clone(),
-            stages: serde_json::json!({ "transfer": month }),
+            stages,
         };
         row::upsert(store.postgres(), &g).await?;
         Ok(next)
+    }
+
+    /// The last value of collect, also after its sender dropped; `None` for `null` (no value yet): no key, so the
+    /// upsert keeps the part of the row (a JSON `null` would replace it).
+    fn collect_part(&self) -> Option<serde_json::Value> {
+        let part = self.collect.borrow().clone();
+        (!part.is_null()).then_some(part)
     }
 
     /// The thresholds on the volume and the partitions of this tick, so `"auto"` follows a partition that grows; sets
@@ -667,6 +699,15 @@ fn chain_ratio(
         .and_then(|taken| at.duration_since(taken).ok())
         .unwrap_or_default();
     median.max(age).as_secs_f64() / epoch.as_secs_f64()
+}
+
+/// The sizes of the `store` part of the row, bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sizes {
+    /// The active parts of the tables of the storage policy `record`; the derived tables are not the record.
+    record: u64,
+    /// The disk of the storage policies with the lowest free space.
+    volume: u64,
 }
 
 /// The engine counters `DelayedInserts` and `RejectedInserts`, counted since the server start, and the server uptime.
