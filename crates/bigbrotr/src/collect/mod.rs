@@ -36,7 +36,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
 use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::ops::reconcile;
-use bigbrotr_store::pg::SessionIds;
+use bigbrotr_store::pg::{CollectLock, LockIds};
 use bigbrotr_store::writer::Writer;
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use prometheus_client::registry::Registry;
@@ -164,11 +164,12 @@ pub(crate) fn role(path: &Path, out: &Out) -> u8 {
     }
 }
 
-/// What the start path leaves for the run: the store that holds the lock, the writer, the relays with their ids, the
+/// What the start path leaves for the run: the store, the collect lock, the writer, the relays with their ids, the
 /// start of the live gap that every relay asks first, and the dedupe map with the window of its load and the time at
 /// which that window closes.
 struct Started {
     store: Store,
+    lock: CollectLock,
     writer: Writer,
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
     gap_from_ms: Option<i64>,
@@ -198,6 +199,7 @@ async fn run(
     };
     let Started {
         store,
+        mut lock,
         writer,
         relays,
         gap_from_ms,
@@ -212,8 +214,7 @@ async fn run(
         table: Table::new(Arc::clone(&clock), &NetMetrics::default()),
         clock,
         ids: Arc::new(StoreIds {
-            store: Arc::clone(&store),
-            block: Mutex::new(SessionIds::default()),
+            block: Mutex::new(lock.ids()),
         }),
         limits,
         policy: Arc::new(KindPolicy::all(Level::Full)),
@@ -260,18 +261,29 @@ async fn run(
         stopping_rx,
     ));
 
-    let how = signals.next().await;
+    // A lost lock ends the role at once, also during the clean stop: a clean stop would write without the lock
+    // (docs/spec/collect.md#role).
+    let how = tokio::select! {
+        how = signals.next() => how,
+        cause = lock.lost() => return Err(cause.into()),
+    };
     // The clean stop (docs/spec/collect.md#start-stop-crash): stop reading, close every session, write the last epoch.
     // The stage ends when the last actor has sent its last row; the chain ends after it commits the last epoch.
     let _ = stopping.send(());
     for a in &actors {
         a.stop(actor::Stop::Clean);
     }
-    for a in actors {
-        a.join().await;
+    let stopped = async {
+        for a in actors {
+            a.join().await;
+        }
+        joined(stage).await;
+        joined(chain).await;
+    };
+    tokio::select! {
+        () = stopped => {}
+        cause = lock.lost() => return Err(cause.into()),
     }
-    joined(stage).await;
-    joined(chain).await;
     tracing::info!("collect stopped: the last epoch is acknowledged");
     Ok(how)
 }
@@ -287,7 +299,7 @@ async fn start(
     provenance: bool,
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
-    store.collect_lock().await?;
+    let lock = store.collect_lock().await?;
     schema(&store).await?;
     let mut writer = store.writer().await?;
     repair(&store, &mut writer).await?;
@@ -303,6 +315,7 @@ async fn start(
     }
     Ok(Started {
         store,
+        lock,
         writer,
         relays,
         gap_from_ms,
@@ -413,10 +426,10 @@ async fn joined(task: JoinHandle<()>) {
     }
 }
 
-/// The session ids of the actors: blocks of 1,000 from the sequence `session_id` (docs/spec/collect.md#sessions).
+/// The session ids of the actors: blocks of 1,000 from the sequence `session_id`, through the connection of the collect
+/// lock (docs/spec/collect.md#sessions).
 struct StoreIds {
-    store: Arc<Store>,
-    block: Mutex<SessionIds>,
+    block: Mutex<LockIds>,
 }
 
 impl Ids for StoreIds {
@@ -424,7 +437,7 @@ impl Ids for StoreIds {
         Box::pin(async move {
             let mut block = self.block.lock().await;
             loop {
-                match block.next(&self.store).await {
+                match block.next().await {
                     Ok(id) => return id,
                     // PostgreSQL down: the actor waits, as the epochs do (docs/spec/collect.md#start-stop-crash).
                     Err(e) => {

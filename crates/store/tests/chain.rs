@@ -1852,31 +1852,6 @@ mod pg {
         }
     }
 
-    // Property: the collect lock admits one holder per database; the second gets exit 1 and the message of
-    // collect.md#role. Source of truth: a second store on the same database, and docs/spec/collect.md#role.
-    #[tokio::test]
-    async fn collect_lock_is_exclusive() {
-        let db = TempDb::new().await;
-        db.store().collect_lock().await.unwrap();
-        let ch = std::env::var("BB_TEST_CLICKHOUSE")
-            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-        let pg = std::env::var("BB_TEST_POSTGRES")
-            .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
-        let second = bigbrotr_store::Store::connect(
-            &format!("{}/{}", ch.trim_end_matches('/'), db.name()),
-            &format!("{}/{}", pg.rsplit_once('/').unwrap().0, db.name()),
-        )
-        .await
-        .unwrap();
-        let e = second.collect_lock().await.unwrap_err();
-        assert_eq!(
-            (e.exit_code(), e.to_string().as_str()),
-            (1, "another collect holds this database")
-        );
-        // The lock holds as long as the first store is open: the same store takes it again.
-        db.store().collect_lock().await.unwrap();
-    }
-
     // Property: session ids come in blocks of 1,000 from the sequence and two processes never get the same id.
     // Source of truth: the sequence session_id, read by the test.
     #[tokio::test]

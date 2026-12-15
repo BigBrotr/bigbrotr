@@ -155,7 +155,8 @@ pub(crate) fn pg_error(at: impl Into<String>) -> impl FnOnce(tokio_postgres::Err
 /// One installation: the ClickHouse database of the record and the PostgreSQL database of coordination.
 pub struct Store {
     ch: clickhouse::Client,
-    /// One connection: `migrate` holds its advisory lock and its transactions on it.
+    /// One connection: `migrate` holds its advisory lock and its transactions on it. Nothing opens it again when it
+    /// ends: the collect lock and the session ids of collect have a connection of their own (`pg::CollectLock`).
     pg: tokio_postgres::Client,
     /// The PostgreSQL URL: the writer opens its own connection with it, for its transactions.
     pg_config: tokio_postgres::Config,
