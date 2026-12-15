@@ -4,6 +4,7 @@
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
 pub mod chain;
+pub mod coordination;
 pub mod coverage;
 pub mod dedupe;
 pub mod disk;
@@ -94,6 +95,10 @@ pub enum Error {
     BackupRefused { reason: String, fix: String },
     /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
     BackupFailed { detail: String, fix: String },
+    /// A query with the chain id of `table` still runs (ClickHouse code 216): an insert of an earlier process that the
+    /// engine did not stop in 60 s, an earlier insert of this writer after a lost connection, or a query of another
+    /// user. It holds no engine text, which holds the id and so the token (docs/spec/data.md#writer-stopped).
+    ChainHeld { table: &'static str },
 }
 
 impl Error {
@@ -111,7 +116,8 @@ impl Error {
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
-            | Error::BackupFailed { .. } => 1,
+            | Error::BackupFailed { .. }
+            | Error::ChainHeld { .. } => 1,
             Error::Behind { .. } => 3,
         }
     }
@@ -150,6 +156,10 @@ impl fmt::Display for Error {
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
             Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
             Error::BackupFailed { detail, .. } => f.write_str(detail),
+            Error::ChainHeld { table } => write!(
+                f,
+                "clickhouse: a query with the chain id of {table} still runs and was not stopped"
+            ),
         }
     }
 }
@@ -168,7 +178,8 @@ impl std::error::Error for Error {
             | Error::EpochInFlight { .. }
             | Error::Behind { .. }
             | Error::BackupRefused { .. }
-            | Error::BackupFailed { .. } => None,
+            | Error::BackupFailed { .. }
+            | Error::ChainHeld { .. } => None,
         }
     }
 }
@@ -217,18 +228,9 @@ impl Store {
             .execute()
             .await
             .map_err(ch_error("connect"))?;
-        let (pg_client, connection) = pg
-            .connect(tokio_postgres::NoTls)
-            .await
-            .map_err(pg_error("connect"))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "postgres connection ended");
-            }
-        });
         Ok(Store {
             ch: client,
-            pg: pg_client,
+            pg: postgres_client(pg).await?,
             pg_config: pg.clone(),
             pg_tx: tokio::sync::Mutex::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
@@ -245,6 +247,16 @@ impl Store {
     /// (`Store::collect_lock`, docs/spec/collect.md#role).
     pub async fn collect_writer(&self, lock: pg::CollectLock) -> Result<writer::Writer, Error> {
         writer::Writer::open(self.ch.clone(), lock.0).await
+    }
+
+    /// The queries with a chain id of this installation that run now: the writer of collect has stopped only when this
+    /// is 0 and nobody holds the collect lock (docs/spec/data.md#writer-stopped). It needs the column `query_id` of
+    /// `system.processes`; a user without it gets the engine's `ACCESS_DENIED`, never 0.
+    pub async fn chain_inserts_running(&self) -> Result<u64, Error> {
+        writer::ChainIds::read(&self.ch, &self.pg)
+            .await?
+            .running(&self.ch)
+            .await
     }
 
     pub(crate) fn clickhouse(&self) -> &clickhouse::Client {
@@ -265,13 +277,32 @@ fn parse_urls(
         engine: Engine::ClickHouse,
         reason,
     })?;
-    let pg = postgres_url
-        .parse::<tokio_postgres::Config>()
+    Ok((ch, postgres_config(postgres_url)?))
+}
+
+/// A libpq URL, before any I/O.
+pub(crate) fn postgres_config(url: &str) -> Result<tokio_postgres::Config, Error> {
+    url.parse::<tokio_postgres::Config>()
         .map_err(|_| Error::Url {
             engine: Engine::Postgres,
             reason: "not a PostgreSQL URL",
-        })?;
-    Ok((ch, pg))
+        })
+}
+
+/// The client of one PostgreSQL connection, whose connection task runs until the client drops or the server ends it.
+pub(crate) async fn postgres_client(
+    config: &tokio_postgres::Config,
+) -> Result<tokio_postgres::Client, Error> {
+    let (client, connection) = config
+        .connect(tokio_postgres::NoTls)
+        .await
+        .map_err(pg_error("connect"))?;
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            tracing::warn!(error = %e, "postgres connection ended");
+        }
+    });
+    Ok(client)
 }
 
 /// The hosts of the two engine URLs, for the dial guard, which refuses an engine address on every port

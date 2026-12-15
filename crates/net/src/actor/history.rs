@@ -9,6 +9,7 @@ mod probe;
 mod sync;
 
 use std::collections::HashSet;
+use std::task::Poll;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
@@ -100,6 +101,29 @@ enum Answer {
     Refused { open: bool },
     /// The pause of the host began before the request went out: nothing was sent.
     Paused,
+    /// At credit 0 a message came that the rest of the reservation does not cover (`AtZero::End`): it is dropped,
+    /// and the request ends there. The socket drops with it: the rest of the answer would come before the answer
+    /// of the next request on it.
+    Budget,
+}
+
+/// What a read does with a message that the rest of its reservation does not cover, at credit 0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AtZero {
+    /// It waits for credit: a NIP-77 round, a fetch of bodies, a probe step.
+    Wait,
+    /// It ends the request with `Answer::Budget`: the governor removed the credit, and a REQ walk closes `budget` at
+    /// the point reached (docs/spec/collect.md#scheduler, "Budget").
+    End,
+}
+
+/// The permit of one message read, out of `Ctx::carve`.
+enum Carved {
+    Permit(Permit),
+    /// Larger than the whole history pool: it can never be held, like a message above the limit.
+    TooLarge,
+    /// `AtZero::End` at credit 0, with a reservation that does not cover the message.
+    NoCredit,
 }
 
 impl Answer {
@@ -110,6 +134,7 @@ impl Answer {
             Self::Paused => None,
             Self::Eose | Self::Refused { open: true } => Some(true),
             Self::Closed(_)
+            | Self::Budget
             | Self::Lost
             | Self::Unsent
             | Self::Violation
@@ -218,18 +243,25 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         filter,
                     };
                     let answer = self
-                        .ask(msg, &sub, &mut s, &mut reserve, |copy| match copy {
-                            Some(copy) => {
-                                let e = copy.event();
-                                walk.on_page(&[(e.id, e.created_at, e.kind)], false)
-                                    .pop()
-                                    .unwrap_or(Fate::Out)
-                            }
-                            None => {
-                                walk.on_rejected();
-                                Fate::Out
-                            }
-                        })
+                        .ask(
+                            msg,
+                            &sub,
+                            &mut s,
+                            &mut reserve,
+                            AtZero::End,
+                            |copy| match copy {
+                                Some(copy) => {
+                                    let e = copy.event();
+                                    walk.on_page(&[(e.id, e.created_at, e.kind)], false)
+                                        .pop()
+                                        .unwrap_or(Fate::Out)
+                                }
+                                None => {
+                                    walk.on_rejected();
+                                    Fate::Out
+                                }
+                            },
+                        )
                         .await;
                     if let Some(still) = answer.open() {
                         open = still;
@@ -243,6 +275,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
                         Answer::Refused { .. } | Answer::Paused => walk.on_closed("rate-limited"),
+                        // The reservation of the page is spent at credit 0: a check would hold none (rule 7).
+                        Answer::Budget => walk.on_spent(),
                     }
                 }
                 Step::Check { stretch, saturated } => {
@@ -273,7 +307,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let ended = self.ctx.shared.clock.unix_ms();
         drop(reserve);
         // After `stop` the socket closes with no `CLOSE`.
-        if open && self.stopped.borrow().is_none() {
+        if open && !self.stopping() {
             self.unsubscribe(&sub).await;
         }
         if let Some(page) = outcome.page {
@@ -307,12 +341,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 walk.on_closed("rate-limited");
                 return open;
             }
+            if reserve.is_none() && self.ctx.pool.credit().get() == 0 {
+                // No permit for its answer: it does not go out (docs/spec/collect.md#req-walk, rule 7).
+                walk.on_spent();
+                return open;
+            }
             let msg = ClientMsg::ReqIds {
                 sub: sub.to_owned(),
                 ids: chunk.to_vec(),
             };
             let answer = self
-                .ask(msg, sub, s, reserve, |copy| match copy {
+                .ask(msg, sub, s, reserve, AtZero::End, |copy| match copy {
                     Some(copy) if chunk.contains(&copy.event().id) => {
                         served = true;
                         Fate::New
@@ -343,6 +382,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Answer::Refused { .. } | Answer::Paused => {
                     walk.on_closed("rate-limited");
+                    return open;
+                }
+                // The answer does not fit the reservation at credit 0: the stretch stays unproved.
+                Answer::Budget => {
+                    walk.on_spent();
                     return open;
                 }
             }
@@ -409,7 +453,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             let mut answered = vec![false; chunk.len()];
             let answer = self
-                .ask(msg, &sub, &mut s, &mut reserve, |copy| {
+                .ask(msg, &sub, &mut s, &mut reserve, AtZero::Wait, |copy| {
                     let Some(copy) = copy else {
                         return Fate::Out;
                     };
@@ -434,7 +478,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match answer {
                 // The relay answered the request: the next one goes on the same socket.
                 Answer::Eose | Answer::Closed(_) => missed.extend(rest),
-                Answer::Lost | Answer::Violation => {
+                // `Budget` does not come: the fetch waits for credit.
+                Answer::Lost | Answer::Violation | Answer::Budget => {
                     missed.extend(rest);
                     break;
                 }
@@ -473,7 +518,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// `stop`, the end of the `Handle`, or the end of collect.
     fn stopping(&self) -> bool {
-        self.stopped.borrow().is_some() || self.ctx.sink.is_closed()
+        // A dropped `Handle` leaves no `Stop` in the channel, only the channel closed.
+        self.stopped.borrow().is_some()
+            || self.stopped.has_changed().is_err()
+            || self.ctx.sink.is_closed()
     }
 
     /// The id of a new subscription.
@@ -498,13 +546,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// One request on the subscription `sub`, read to its `EOSE` or its `CLOSED`. `fate` decides each `EVENT` of
-    /// `sub`: an admitted copy, or `None` for one that failed admission; only a `New` copy goes to collect.
+    /// `sub`: an admitted copy, or `None` for one that failed admission; only a `New` copy goes to collect. `at_zero`:
+    /// what a message past the reservation does at credit 0.
     async fn ask(
         &mut self,
         msg: ClientMsg,
         sub: &str,
         s: &mut Running,
         reserve: &mut Option<Permit>,
+        at_zero: AtZero,
         mut fate: impl FnMut(Option<&Admitted>) -> Fate,
     ) -> Answer {
         let clock = self.ctx.shared.clock.clone();
@@ -570,12 +620,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let permit = tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return Answer::Lost,
-                p = self.ctx.carve(reserve, text.len()) => p,
+                p = self.ctx.carve(reserve, text.len(), at_zero) => p,
             };
-            let Some(permit) = permit else {
-                // Larger than the whole history pool: it can never be held, like a message above the limit.
-                s.message_limit = true;
-                return Answer::Lost;
+            let permit = match permit {
+                Carved::Permit(permit) => permit,
+                Carved::TooLarge => {
+                    s.message_limit = true;
+                    return Answer::Lost;
+                }
+                Carved::NoCredit => {
+                    s.frame(text.len());
+                    return Answer::Budget;
+                }
             };
             s.frame(text.len());
             match RelayMsg::parse(&text) {
@@ -698,18 +754,27 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 }
 
 impl<R> Ctx<R> {
-    /// The permit of a message of `len` bytes, out of the reservation of its request: the bytes go back from the
-    /// reservation and are taken again at once (`Pool` has no split of a permit). Past the reservation it is a
-    /// top-up from the pool, and without room the socket is not read (docs/spec/flow.md#permits, item 3). The
-    /// take again is checked against the credit, so a credit below the bytes in use stops also a message inside the
-    /// reservation: the page waits for credit with its reservation held (#1209, and the spot check of #1207; both
-    /// need a split of a permit).
-    async fn carve(&self, reserve: &mut Option<Permit>, len: usize) -> Option<Permit> {
-        if let Some(r) = reserve.as_mut() {
-            let len = u64::try_from(len).unwrap_or(u64::MAX);
-            r.shrink_to(r.bytes().saturating_sub(len));
+    /// The permit of a message of `len` bytes, moved out of the reservation of its request: no take, so it needs no
+    /// credit, and a page in flight or a spot check is read at credit 0 as far as its reservation goes. A message that
+    /// the rest of the reservation does not cover gives that rest back and waits for a take of its whole size, the
+    /// top-up: without room the socket is not read (docs/spec/flow.md#permits, item 3). With `AtZero::End` the wait
+    /// ends at credit 0, which only the governor raises; a credit that drops to 0 during the wait is seen at the next
+    /// wake, when bytes come back.
+    async fn carve(&self, reserve: &mut Option<Permit>, len: usize, at_zero: AtZero) -> Carved {
+        let bytes = u64::try_from(len).unwrap_or(u64::MAX);
+        if let Some(permit) = reserve.as_mut().and_then(|r| r.split(bytes)) {
+            return Carved::Permit(permit);
         }
-        self.permit(PoolKind::History, len).await
+        drop(reserve.take());
+        std::future::poll_fn(|cx| {
+            if at_zero == AtZero::End && self.pool.credit().get() == 0 {
+                return Poll::Ready(Carved::NoCredit);
+            }
+            self.pool
+                .poll_take(PoolKind::History, bytes, cx)
+                .map(|p| p.map_or(Carved::TooLarge, Carved::Permit))
+        })
+        .await
     }
 }
 

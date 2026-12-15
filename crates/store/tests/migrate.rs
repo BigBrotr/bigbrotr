@@ -2,7 +2,7 @@
 //! Each test finds a migration by its name part, never by its number (docs/spec/cli.md#migrate).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_store::migrations::{CLICKHOUSE, Mode, Target, migrate, statements};
+use bigbrotr_store::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, migrate, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
@@ -314,4 +314,66 @@ async fn stopped_file_finishes() {
             assert_eq!(ch_schema(&db).await, whole, "{at}");
         }
     }
+}
+
+// Property: migrate writes one `chain_token` row, and neither a second migrate nor the insert of its file run again
+// changes the token. `collect` reads the column `query_id` of `system.processes` and nothing else of it (its `user`
+// and `KILL QUERY` are ACCESS_DENIED); `census` cannot read it, so its `chain_inserts_running` is the engine's
+// ACCESS_DENIED, never a count. Source of truth: docs/spec/data.md#writer-stopped and #postgresql, the rows read by
+// SQL, and the answers of the engine to each user.
+#[tokio::test]
+async fn chain_token_once_and_query_id_only() {
+    let db = TempDb::new().await;
+    let tokens = async || -> Vec<String> {
+        db.postgres()
+            .query("SELECT token::text FROM chain_token", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    };
+    let first = tokens().await;
+    assert_eq!(first.len(), 1);
+    assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
+    let file = POSTGRES.iter().find(|m| m.name == "chain_token").unwrap();
+    let insert = statements(file.sql)
+        .into_iter()
+        .filter(|s| s.starts_with("INSERT"))
+        .collect::<Vec<_>>();
+    assert_eq!(insert.len(), 1);
+    db.postgres().batch_execute(insert[0]).await.unwrap();
+    assert_eq!(tokens().await, first);
+
+    let collect = db.clickhouse_as("collect");
+    collect
+        .query("SELECT query_id FROM system.processes")
+        .fetch_all::<String>()
+        .await
+        .unwrap();
+    for sql in [
+        "SELECT user FROM system.processes",
+        "KILL QUERY WHERE query_id = 'none' SYNC",
+    ] {
+        let e = collect.query(sql).execute().await.unwrap_err().to_string();
+        assert!(e.contains("(ACCESS_DENIED)"), "{sql}: {e}");
+    }
+    assert_eq!(
+        db.store_as("collect")
+            .await
+            .chain_inserts_running()
+            .await
+            .unwrap(),
+        0
+    );
+    let e = db
+        .store_as("census")
+        .await
+        .chain_inserts_running()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, bigbrotr_store::Error::ClickHouse { source, .. } if source.to_string().contains("(ACCESS_DENIED)")),
+        "{e}"
+    );
 }

@@ -12,8 +12,8 @@
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
-use tokio_postgres::GenericClient;
 use tokio_postgres::types::ToSql;
+use tokio_postgres::{GenericClient, Row};
 
 use super::{get, json, json_text, text_enum};
 use crate::{Error, pg_error};
@@ -308,67 +308,108 @@ pub async fn upsert_changed(
     Ok(written)
 }
 
+/// A row with the URL of its relay, as `list` gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    /// The stored text of the registry.
+    pub url: String,
+    pub row: RelayStatus,
+}
+
+/// The one read of the rows: the columns of `decode`, with the URL of each relay, in relay order. `filter` is the
+/// `WHERE` clause of the caller, empty for every row.
+fn select_sql(filter: &str) -> String {
+    let tick: Vec<String> = TICK.iter().map(|c| format!("s.{c}")).collect();
+    format!(
+        "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.hour_start, s.conns_hour, \
+           s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, s.refused_after_success, {} \
+         FROM relay_status s JOIN relay r ON r.id = s.relay {filter} ORDER BY s.relay",
+        tick.join(", ")
+    )
+}
+
+/// A row of `select_sql`.
+fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
+    // The tick columns start after the 12 others, in the order of TICK.
+    let t = |i: usize| 12 + i;
+    let tick = Tick {
+        relay: get(r, 0, at)?,
+        socket: get(r, t(0), at)?,
+        class: get(r, t(1), at)?,
+        probed_at: get(r, t(2), at)?,
+        page: get(r, t(3), at)?,
+        depth_limit: get(r, t(4), at)?,
+        auth_required: get(r, t(5), at)?,
+        refused_since: get(r, t(6), at)?,
+        outcome: get(r, t(7), at)?,
+        outcome_reason: get(r, t(8), at)?,
+        outcome_at: get(r, t(9), at)?,
+        failed_run: get(r, t(10), at)?,
+        spot_checks_day: json(r, t(11), at)?,
+        broad_filters_refused: get(r, t(12), at)?,
+        attempts: get(r, t(13), at)?,
+        next_attempt: get(r, t(14), at)?,
+        last_error: get(r, t(15), at)?,
+        live_rate: get(r, t(16), at)?,
+        live_event_at: get(r, t(17), at)?,
+        bucket: get(r, t(18), at)?,
+        read_pause_ms: get(r, t(19), at)?,
+        credit_bytes: get(r, t(20), at)?,
+        served_today: get(r, t(21), at)?,
+        cold_bytes: get(r, t(22), at)?,
+        pinned: get(r, t(23), at)?,
+        wanted: get(r, t(24), at)?,
+        invalid: json(r, t(25), at)?,
+        silence_closes: get(r, t(26), at)?,
+        sole_source: get(r, t(27), at)?,
+    };
+    Ok(Listed {
+        url: get(r, 1, at)?,
+        row: RelayStatus {
+            at: get(r, 2, at)?,
+            tick,
+            refused_until: get(r, 3, at)?,
+            refused_wait: get(r, 4, at)?,
+            hour_start: get(r, 5, at)?,
+            conns_hour: get(r, 6, at)?,
+            day: get(r, 7, at)?,
+            conns_day: get(r, 8, at)?,
+            requests_day: get(r, 9, at)?,
+            refusals_day: json(r, 10, at)?,
+            refused_after_success: get(r, 11, at)?,
+        },
+    })
+}
+
 /// The row of `relay`, or `None` before its first write.
 pub async fn read(c: &impl GenericClient, relay: i32) -> Result<Option<RelayStatus>, Error> {
     let at = "read a relay status row";
-    let sql = format!(
-        "SELECT at, refused_until, refused_wait, hour_start, conns_hour, day - DATE '1970-01-01', conns_day, \
-           requests_day, refusals_day, refused_after_success, {} FROM relay_status WHERE relay = $1",
-        TICK.join(", ")
-    );
-    let Some(r) = c
-        .query_opt(sql.as_str(), &[&relay])
+    let row = c
+        .query_opt(select_sql("WHERE s.relay = $1").as_str(), &[&relay])
         .await
-        .map_err(pg_error(at))?
-    else {
-        return Ok(None);
-    };
-    // The tick columns start after the 10 others, in the order of TICK.
-    let t = |i: usize| 10 + i;
-    let tick = Tick {
-        relay,
-        socket: get(&r, t(0), at)?,
-        class: get(&r, t(1), at)?,
-        probed_at: get(&r, t(2), at)?,
-        page: get(&r, t(3), at)?,
-        depth_limit: get(&r, t(4), at)?,
-        auth_required: get(&r, t(5), at)?,
-        refused_since: get(&r, t(6), at)?,
-        outcome: get(&r, t(7), at)?,
-        outcome_reason: get(&r, t(8), at)?,
-        outcome_at: get(&r, t(9), at)?,
-        failed_run: get(&r, t(10), at)?,
-        spot_checks_day: json(&r, t(11), at)?,
-        broad_filters_refused: get(&r, t(12), at)?,
-        attempts: get(&r, t(13), at)?,
-        next_attempt: get(&r, t(14), at)?,
-        last_error: get(&r, t(15), at)?,
-        live_rate: get(&r, t(16), at)?,
-        live_event_at: get(&r, t(17), at)?,
-        bucket: get(&r, t(18), at)?,
-        read_pause_ms: get(&r, t(19), at)?,
-        credit_bytes: get(&r, t(20), at)?,
-        served_today: get(&r, t(21), at)?,
-        cold_bytes: get(&r, t(22), at)?,
-        pinned: get(&r, t(23), at)?,
-        wanted: get(&r, t(24), at)?,
-        invalid: json(&r, t(25), at)?,
-        silence_closes: get(&r, t(26), at)?,
-        sole_source: get(&r, t(27), at)?,
-    };
-    Ok(Some(RelayStatus {
-        at: get(&r, 0, at)?,
-        tick,
-        refused_until: get(&r, 1, at)?,
-        refused_wait: get(&r, 2, at)?,
-        hour_start: get(&r, 3, at)?,
-        conns_hour: get(&r, 4, at)?,
-        day: get(&r, 5, at)?,
-        conns_day: get(&r, 6, at)?,
-        requests_day: get(&r, 7, at)?,
-        refusals_day: json(&r, 8, at)?,
-        refused_after_success: get(&r, 9, at)?,
-    }))
+        .map_err(pg_error(at))?;
+    row.map(|r| decode(&r, at).map(|l| l.row)).transpose()
+}
+
+/// The row of the relay whose stored URL is `url`, or `None`: no such relay, or no row yet.
+pub async fn read_url(c: &impl GenericClient, url: &str) -> Result<Option<RelayStatus>, Error> {
+    let at = "read a relay status row";
+    let row = c
+        .query_opt(select_sql("WHERE r.url = $1").as_str(), &[&url])
+        .await
+        .map_err(pg_error(at))?;
+    row.map(|r| decode(&r, at).map(|l| l.row)).transpose()
+}
+
+/// Every row, with the URL of its relay, in relay order, in one statement: one snapshot, so the rows that one
+/// transaction wrote are all in it or none.
+pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
+    let at = "read the relay status rows";
+    let rows = c
+        .query(select_sql("").as_str(), &[])
+        .await
+        .map_err(pg_error(at))?;
+    rows.iter().map(|r| decode(r, at)).collect()
 }
 
 /// The counts and the pause of `host` at `at`, in one statement. A row whose hour or day is not the one of `at`

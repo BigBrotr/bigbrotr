@@ -58,11 +58,16 @@ pub struct Governor {
     pub wanted: i64,
     /// The reason of the last change.
     pub reason: String,
-    /// The stage summary of `status --stages`.
+    /// The stage summary of `status --stages`: `transfer` and `store` from the governor, `collect` from the tick of
+    /// collect.
     pub stages: serde_json::Value,
 }
 
-/// Writes the row: the first call inserts it, every later call replaces every column.
+/// Writes the row: the first call inserts it, every later call replaces every column, but for the `collect` part of
+/// `stages`: a `stages` without that key keeps the part of the row, so the tick of a governor that no collect feeds
+/// leaves the last state of collect (docs/spec/flow.md#status). One statement: no reader sees the row without it. When
+/// the new or the stored `stages` is no JSON object, the new one replaces the column whole, so the column is never
+/// NULL.
 pub async fn upsert(c: &impl GenericClient, g: &Governor) -> Result<(), Error> {
     let stages = json_text(Some(&g.stages));
     c.execute(
@@ -73,7 +78,11 @@ pub async fn upsert(c: &impl GenericClient, g: &Governor) -> Result<(), Error> {
            epoch_ms = EXCLUDED.epoch_ms, live = EXCLUDED.live, bulk = EXCLUDED.bulk, guard = EXCLUDED.guard, \
            p = EXCLUDED.p, m = EXCLUDED.m, l = EXCLUDED.l, delayed = EXCLUDED.delayed, \
            rejected = EXCLUDED.rejected, disk_free = EXCLUDED.disk_free, wanted = EXCLUDED.wanted, \
-           reason = EXCLUDED.reason, stages = EXCLUDED.stages",
+           reason = EXCLUDED.reason, \
+           stages = CASE WHEN jsonb_typeof(EXCLUDED.stages) = 'object' AND NOT EXCLUDED.stages ? 'collect' \
+                      AND jsonb_typeof(governor.stages) = 'object' AND governor.stages ? 'collect' \
+                    THEN EXCLUDED.stages || jsonb_build_object('collect', governor.stages -> 'collect') \
+                    ELSE EXCLUDED.stages END",
         &[
             &g.at,
             &g.credit,

@@ -61,6 +61,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
         with:
+          shared-key: workspace               # release-build restores this entry for the release tests
           cache-on-failure: false
       - name: The full gate of the development host, on a clean runner, with no status
         env:
@@ -69,27 +70,38 @@ jobs:
           git config --global user.name ci && git config --global user.email ci@example.com
           tools/gate full --no-status
 
-  # One release build: the image. Its static musl binary is the artefact, so the artefact and the image are the
-  # same bytes. No cache: what this job builds is what a release builds.
+  # One release build: the image, and in the same builder the target binary, the artefact (the release test
+  # static_binary holds the two the same bytes). No Docker cache: what this job builds is what a release builds. The
+  # cargo cache of the gate job serves only the test binary of the release tests (docs/spec/code.md#release-build-tests).
   release-build:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 7                        # slowest of the first ten push runs after #511: 278 s
+    # 1.5 x an estimate of the slowest run: 300 s (the slowest push run without the release tests) + 250 s (the
+    # test step after a key change: cache restore, toolchain, the cold test build, the tests); no run measured yet.
+    timeout-minutes: 14
     env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
-      - name: Build the release image, with no cache; its binary is the artefact
+      - name: Build the release image and its binary, with no cache; the binary is the artefact
         run: |
           docker build --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE" .
-          id=$(docker create "$IMAGE")
-          docker cp "$id":/usr/local/bin/bigbrotr bigbrotr && docker rm "$id"
-          ./bigbrotr --version
+          docker build --target binary --output type=local,dest=release .
+          release/bigbrotr --version
       - uses: actions/upload-artifact@v7
         with:
           name: bigbrotr-linux-amd64
-          path: bigbrotr
+          path: release/bigbrotr
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: workspace
+          save-if: false
+      - name: The release tests, against this image and binary
+        env:
+          RELEASE_IMAGE: ${{ env.IMAGE }}
+          RELEASE_BINARY: ${{ github.workspace }}/release/bigbrotr
+        run: cargo test --locked --workspace --test deploy -- --ignored
       # docs/spec/collect.md#dial-guard: the release guard refuses a host name that resolves to loopback with
       # blocked-address, at dial time, and writes no session; URL rule R10 refuses a literal loopback URL before.
       # A build with the feature test-dial dials loopback and fails this step. collect runs on the Compose network and

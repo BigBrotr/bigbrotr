@@ -409,7 +409,7 @@ async fn host_pause_reaches_every_relay() {
     );
 }
 
-fn full_tick(relay: i32) -> Tick {
+pub(crate) fn full_tick(relay: i32) -> Tick {
     Tick {
         relay,
         socket: Socket::Connected,
