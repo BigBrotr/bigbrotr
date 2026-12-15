@@ -1,0 +1,654 @@
+//! `build`: `config/seeds.txt` from the record of a window of the staging instance (docs/spec/census.md#seeds).
+//!
+//! It reads the ClickHouse record only: the registry copies `relays` and `relay_state_log`, `rounds`, `checks`,
+//! `sessions`, `sightings` and `events`. The one write is the scratch database of the bytes per kind group
+//! (docs/spec/data.md#kind-group-ids), which it drops at the end; so it needs a user that may create a database,
+//! never `reader`. The file is written whole after every read, or not at all.
+//!
+//! How each criterion of census.md#seeds is read, in the window [FROM, TO):
+//! - answered: of the census rounds (`checks` rows of a round whose `rounds.status` is `ok`; a row of collect has
+//!   round 0, which is no round) with an `open` of status `ok` or `fail`, those whose `read` answered as the life cycle
+//!   says (census.md#health-evidence: `ok`, an AUTH challenge, or a `CLOSED` prefix other than `rate-limited`), at
+//!   least 90%. A `refused` answer (census.md#refused) and a `read` of status `unknown` are no attempt.
+//! - history sessions: of the `req` and `neg` sessions that started in the window, at least one ended `ok` and none
+//!   `violation` or `inconsistent`.
+//! - a verified event: a sighting of this installation (`src` 0) first seen in the last 7 days of the window, or in
+//!   the whole window when it is shorter. Collect stores only events whose id and signature it verified.
+//! - read without AUTH or payment: a sighting of an anonymous method (`live`, `req`, `neg`) in the window, and no
+//!   `read` row of the window with reason `auth-required` or `payment-required`.
+//! - not an alias: the newest `relay_state_log` row is not `alias`; a `blocked` relay, which nothing contacts, is
+//!   left out too. A URL with a secret path (URL rule R11) is never published, so it is never listed.
+//! - one URL per host: the order takes the first relay of each host (greedy.rs).
+//!
+//! The distinct events of the window are the events with `created_at` in the window that this installation saw: the
+//! tie of the order, the two numbers of each line, `network_rate` and `relays_per_event` all count them. Authors:
+//! a declaring author has a kind 10002 version and a kind 0 author a kind 0, so neither is a gift-wrap key, whose
+//! every stored event is a kind 1059 (docs/spec/README.md#vocabulary).
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use clickhouse::Client;
+use serde::Deserialize;
+
+use crate::file;
+use crate::greedy::{self, Relay};
+
+/// The criteria line: the text of census.md#seeds.
+pub(crate) const CRITERIA: &str = "open+read answered >= 0.90 · history sessions ok, never violation or inconsistent · a verified \
+                        event in the last 7 days · read without AUTH or payment · not an alias · one URL per host";
+const WEEK_S: u64 = 7 * 86_400;
+/// The `read` reasons that come from a `CLOSED` prefix and answer NIP-01 (census.md#check-result): every relay
+/// answer but `rate-limited`, which is `refused`.
+const CLOSED_ANSWERS: &str = "'auth-required', 'payment-required', 'pow', 'restricted', 'blocked', 'invalid', \
+                              'unsupported', 'duplicate', 'mute', 'error'";
+/// The kind groups of docs/spec/data.md#kind-group-ids. `encrypted` is the list of docs/spec/config.md#encrypted
+/// (crates/bigbrotr/src/config/kinds.rs, a binary crate that this tool cannot link); ephemeral kinds are in none.
+const GROUPS: [(&str, &str); 4] = [
+    (
+        "encrypted",
+        "kind IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234)",
+    ),
+    ("app", "kind IN (30078, 1000, 334)"),
+    ("social", "kind IN (0, 1, 3, 5, 6, 7, 9735, 10002)"),
+    (
+        "other",
+        "kind NOT IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234, 30078, 1000, 334, \
+         0, 1, 3, 5, 6, 7, 9735, 10002) AND NOT (kind >= 20000 AND kind < 30000)",
+    ),
+];
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// The record: http://user:password@host:port/database (a user that may create a database)
+    #[arg(
+        long,
+        env = "BIGBROTR_CLICKHOUSE_URL",
+        hide_env_values = true,
+        required_unless_present = "self_test"
+    )]
+    clickhouse: Option<String>,
+    /// The window FROM..TO, each YYYY-MM-DD or YYYY-MM-DDTHH:MMZ (UTC), TO excluded
+    #[arg(long, value_parser = parse_window, required_unless_present = "self_test")]
+    window: Option<(u64, u64)>,
+    /// The file to write
+    #[arg(long, required_unless_present = "self_test")]
+    out: Option<PathBuf>,
+    /// The install folder of the staging instance, for the header
+    #[arg(long, default_value = "/work/staging")]
+    staging: String,
+    /// The bigbrotr version that staging runs, for the header
+    #[arg(long = "bigbrotr-version", required_unless_present = "self_test")]
+    version: Option<String>,
+    /// The commit that staging runs (40 hex), for the header
+    #[arg(long, required_unless_present = "self_test")]
+    commit: Option<String>,
+    /// Run the self-test on a fixture record in a database of its own (BB_TEST_CLICKHOUSE, BB_TEST_POSTGRES)
+    #[arg(long)]
+    self_test: bool,
+}
+
+pub(crate) fn parse_window(text: &str) -> Result<(u64, u64), String> {
+    let (f, t) = text.split_once("..").ok_or("the window is FROM..TO")?;
+    let from =
+        file::parse_time(f).ok_or_else(|| format!("{f} is not YYYY-MM-DD or YYYY-MM-DDTHH:MMZ"))?;
+    let to =
+        file::parse_time(t).ok_or_else(|| format!("{t} is not YYYY-MM-DD or YYYY-MM-DDTHH:MMZ"))?;
+    if from >= to {
+        return Err("the window ends before it starts".to_owned());
+    }
+    Ok((from, to))
+}
+
+pub async fn run(args: Args) -> Result<String, String> {
+    if args.self_test {
+        return self_test().await;
+    }
+    let (Some(url), Some(window), Some(out), Some(version), Some(commit)) = (
+        args.clickhouse,
+        args.window,
+        args.out,
+        args.version,
+        args.commit,
+    ) else {
+        return Err(
+            "--clickhouse, --window, --out, --bigbrotr-version and --commit are needed".to_owned(),
+        );
+    };
+    let semver =
+        version.split('.').count() == 3 && version.split('.').all(|p| p.parse::<u32>().is_ok());
+    if !semver {
+        return Err(format!(
+            "--bigbrotr-version {version} is not MAJOR.MINOR.PATCH"
+        ));
+    }
+    if commit.len() != 40
+        || !commit
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("--commit is not 40 lower-case hex characters".to_owned());
+    }
+    let staging = format!("{} · bigbrotr {version} · commit {commit}", args.staging);
+    let ch = client(&url)?;
+    let (text, summary) = build(&ch, window, &staging, file::now_s()).await?;
+    file::replace_text(&out, &text)?;
+    Ok(summary)
+}
+
+/// A client of `http://[user[:password]@]host[:port]/database`. Errors never repeat the URL: it holds a password.
+fn client(url: &str) -> Result<Client, String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or("the ClickHouse URL is not http://")?;
+    let (authority, db) = rest
+        .split_once('/')
+        .ok_or("the ClickHouse URL names no database")?;
+    let (user, host) = authority.rsplit_once('@').unwrap_or(("default", authority));
+    let (user, password) = user.split_once(':').unwrap_or((user, ""));
+    let db = db.trim_end_matches('/');
+    if db.is_empty() || db.contains(['/', '?', '#']) {
+        return Err("the path of the ClickHouse URL is not one database name".to_owned());
+    }
+    Ok(Client::default()
+        .with_url(format!("http://{host}"))
+        .with_user(user)
+        .with_password(password)
+        .with_database(db))
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct RelayRow {
+    id: u32,
+    url: String,
+    host: u32,
+    secret_path: u8,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Answered {
+    relay: u32,
+    attempts: u64,
+    answered: u64,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct History {
+    relay: u32,
+    ok: u64,
+    bad: u64,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Served {
+    relay: u32,
+    recent: u8,
+    anon: u8,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Count {
+    relay: u32,
+    n: u64,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Pair {
+    pubkey: String,
+    url: String,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Kind0 {
+    relay: u32,
+    pubkey: String,
+}
+
+/// Why relays are not on the list, counted per criterion; a relay counts under each criterion it fails.
+#[derive(Default)]
+struct Out {
+    answered: usize,
+    history: usize,
+    event: usize,
+    auth: usize,
+    state: usize,
+    secret: usize,
+}
+
+/// Reads the record of the window and returns the file and the summary line.
+pub(crate) async fn build(
+    ch: &Client,
+    (from, to): (u64, u64),
+    staging: &str,
+    now: u64,
+) -> Result<(String, String), String> {
+    let q = |sql: &str| ch.query(sql).param("f", from).param("t", to);
+    let err = |what: &'static str| move |e: clickhouse::error::Error| format!("{what}: {e}");
+    // A DateTime64 column in the window.
+    let within = |col: &str| {
+        format!(
+            "{col} >= toDateTime64({{f:UInt64}}, 3, 'UTC') AND {col} < toDateTime64({{t:UInt64}}, 3, 'UTC')"
+        )
+    };
+
+    let relays: Vec<RelayRow> = ch
+        .query("SELECT id, url, host, secret_path FROM relays FINAL WHERE network != 'import' ORDER BY id")
+        .fetch_all()
+        .await
+        .map_err(err("relays"))?;
+    let states: Vec<u32> = ch
+        .query(
+            "SELECT relay FROM relay_state_log GROUP BY relay \
+             HAVING argMax(to_state, at) IN ('alias', 'blocked')",
+        )
+        .fetch_all()
+        .await
+        .map_err(err("relay_state_log"))?;
+    let answered: Vec<Answered> = q(&format!(
+        "SELECT o.relay AS relay, toUInt64(countIf(ifNull(r.void, 0) = 0)) AS attempts, \
+                toUInt64(countIf(ifNull(r.void, 0) = 0 AND o.status = 'ok' AND ifNull(r.answered, 0) = 1)) AS answered \
+         FROM (SELECT relay, round, status FROM checks \
+               WHERE type = 'open' AND status IN ('ok', 'fail') \
+                 AND {open_at} \
+                 AND NOT (status = 'fail' AND reason = 'http' \
+                          AND (http_status IN (429, 403) OR (http_status = 503 AND retry_after IS NOT NULL))) \
+                 AND round IN (SELECT round FROM rounds WHERE status = 'ok')) AS o \
+         LEFT JOIN (SELECT relay, round, \
+                           toUInt8(max(status = 'ok' OR auth_challenge = 1 \
+                                       OR (status = 'fail' AND reason IN ({CLOSED_ANSWERS})))) AS answered, \
+                           toUInt8(max(status = 'unknown' OR (status = 'fail' AND reason = 'rate-limited'))) AS void \
+                    FROM checks WHERE type = 'read' \
+                      AND at >= toDateTime64({{f:UInt64}}, 3, 'UTC') \
+                    GROUP BY relay, round) AS r ON o.relay = r.relay AND o.round = r.round \
+         GROUP BY o.relay SETTINGS join_use_nulls = 1",
+        open_at = within("at"),
+    ))
+    .fetch_all()
+    .await
+    .map_err(err("answered rounds"))?;
+    let history: Vec<History> = q(&format!(
+        "SELECT relay, toUInt64(countIf(status = 'ok')) AS ok, \
+                toUInt64(countIf(status IN ('violation', 'inconsistent'))) AS bad \
+         FROM sessions FINAL WHERE method IN ('req', 'neg') AND {} GROUP BY relay",
+        within("started")
+    ))
+    .fetch_all()
+    .await
+    .map_err(err("history sessions"))?;
+    let served: Vec<Served> = q(&format!(
+        "SELECT relay, toUInt8(max(first_seen >= toDateTime64({{c:UInt64}}, 3, 'UTC'))) AS recent, \
+                toUInt8(max(method IN ('live', 'req', 'neg'))) AS anon \
+         FROM sightings WHERE src = 0 AND {} GROUP BY relay",
+        within("first_seen")
+    ))
+    .param("c", from.max(to.saturating_sub(WEEK_S)))
+    .fetch_all()
+    .await
+    .map_err(err("sightings of the window"))?;
+    let auth: Vec<u32> = q(&format!(
+        "SELECT DISTINCT relay FROM checks WHERE type = 'read' \
+           AND reason IN ('auth-required', 'payment-required') AND {}",
+        within("at")
+    ))
+    .fetch_all()
+    .await
+    .map_err(err("read checks"))?;
+
+    let pass = |rows: &[u32]| rows.iter().copied().collect::<HashSet<u32>>();
+    let answered_ok = pass(
+        &answered
+            .iter()
+            .filter(|a| a.attempts > 0 && a.answered * 10 >= a.attempts * 9)
+            .map(|a| a.relay)
+            .collect::<Vec<_>>(),
+    );
+    let history_ok = pass(
+        &history
+            .iter()
+            .filter(|h| h.ok > 0 && h.bad == 0)
+            .map(|h| h.relay)
+            .collect::<Vec<_>>(),
+    );
+    let event_ok = pass(
+        &served
+            .iter()
+            .filter(|s| s.recent == 1)
+            .map(|s| s.relay)
+            .collect::<Vec<_>>(),
+    );
+    let anon_ok = pass(
+        &served
+            .iter()
+            .filter(|s| s.anon == 1)
+            .map(|s| s.relay)
+            .collect::<Vec<_>>(),
+    );
+    let (auth, states) = (pass(&auth), pass(&states));
+    let mut out = Out::default();
+    let mut eligible: Vec<&RelayRow> = Vec::new();
+    for r in &relays {
+        let fails = [
+            (!answered_ok.contains(&r.id), &mut out.answered),
+            (!history_ok.contains(&r.id), &mut out.history),
+            (!event_ok.contains(&r.id), &mut out.event),
+            (
+                !anon_ok.contains(&r.id) || auth.contains(&r.id),
+                &mut out.auth,
+            ),
+            (states.contains(&r.id), &mut out.state),
+            (r.secret_path != 0, &mut out.secret),
+        ];
+        let mut ok = true;
+        for (fail, n) in fails {
+            if fail {
+                *n += 1;
+                ok = false;
+            }
+        }
+        if ok {
+            eligible.push(r);
+        }
+    }
+
+    // The distinct events of the window: per relay, in all, and the (event, relay) pairs.
+    let per_relay: Vec<Count> = q("SELECT relay, toUInt64(uniqExact(id)) AS n FROM sightings \
+         WHERE src = 0 AND created_at >= {f:UInt64} AND created_at < {t:UInt64} GROUP BY relay")
+    .fetch_all()
+    .await
+    .map_err(err("events per relay"))?;
+    let (events, pairs): (u64, u64) = q(
+        "SELECT toUInt64(uniqExact(id)), toUInt64(uniqExact(id, relay)) FROM sightings \
+         WHERE src = 0 AND created_at >= {f:UInt64} AND created_at < {t:UInt64}",
+    )
+    .fetch_one()
+    .await
+    .map_err(err("events of the window"))?;
+    let per_relay: HashMap<u32, u64> = per_relay.into_iter().map(|c| (c.relay, c.n)).collect();
+
+    // Declaring authors: the input of write_relay_span (docs/spec/statistics.md#write-relay-span), its future rule
+    // and its order at equal created_at, then the spans that overlap the window.
+    let declared: Vec<Pair> = q(
+        "WITH v AS ( \
+           SELECT e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, argMax(e.tags, e.level) AS tags, \
+                  max(e.level) AS level, min(e.ins) AS ins \
+           FROM events AS e WHERE e.kind = 10002 GROUP BY e.pubkey, e.created_at, e.id), \
+         a AS ( \
+           SELECT created_at, id, min(first_seen) AS fs FROM sightings \
+           WHERE (created_at, id) IN (SELECT created_at, id FROM v) GROUP BY created_at, id), \
+         c AS ( \
+           SELECT v.pubkey AS pubkey, v.created_at AS created_at, v.tags AS tags, v.level AS level, \
+                  leadInFrame(v.created_at, 1, toUInt64(18446744073709551615)) \
+                    OVER (PARTITION BY v.pubkey ORDER BY v.created_at ASC, v.id DESC \
+                          ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS t_to \
+           FROM v LEFT JOIN a ON a.created_at = v.created_at AND a.id = v.id \
+           WHERE v.created_at <= toUInt64(toUnixTimestamp(ifNull(a.fs, toDateTime64(toDate(v.ins) + 1, 3, 'UTC')))) + 86400) \
+         SELECT DISTINCT hex(pubkey) AS pubkey, t[2] AS url FROM c ARRAY JOIN tags AS t \
+         WHERE level != 'meta' AND t[1] = 'r' AND length(t) >= 2 AND (length(t) = 2 OR t[3] IN ('', 'write')) \
+           AND created_at < {t:UInt64} AND t_to > {f:UInt64} AND t_to > created_at \
+         SETTINGS join_use_nulls = 1",
+    )
+    .fetch_all()
+    .await
+    .map_err(err("kind 10002 versions"))?;
+    // Kind 0 authors: authors with no stored kind 10002 whose kind 0 a relay served in the window.
+    let kind0: Vec<Kind0> = q(&format!(
+        "SELECT DISTINCT s.relay AS relay, hex(e.pubkey) AS pubkey FROM sightings AS s \
+         INNER JOIN (SELECT DISTINCT created_at, id, pubkey FROM events WHERE kind = 0 \
+                     AND pubkey NOT IN (SELECT pubkey FROM events WHERE kind = 10002)) AS e \
+           ON s.created_at = e.created_at AND s.id = e.id \
+         WHERE s.kind = 0 AND s.src = 0 AND {}",
+        within("s.first_seen")
+    ))
+    .fetch_all()
+    .await
+    .map_err(err("kind 0 authors"))?;
+
+    // The input of the order. A declared URL counts in its canonical form (URL rules v1), as write_relay_span
+    // stores it; a URL that the rules refuse names no relay.
+    let index: HashMap<&str, usize> = eligible
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.url.as_str(), i))
+        .collect();
+    let by_id: HashMap<u32, usize> = eligible
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id, i))
+        .collect();
+    let mut authors: HashMap<String, u32> = HashMap::new();
+    let mut number = |pk: String| {
+        let n = u32::try_from(authors.len()).unwrap_or(u32::MAX);
+        *authors.entry(pk).or_insert(n)
+    };
+    let mut input: Vec<Relay> = eligible
+        .iter()
+        .map(|r| Relay {
+            url: r.url.clone(),
+            host: r.host,
+            events: per_relay.get(&r.id).copied().unwrap_or(0),
+            declarers: Vec::new(),
+            kind0: Vec::new(),
+        })
+        .collect();
+    for p in declared {
+        let Ok(u) = bigbrotr_core::url::canonical(&p.url) else {
+            continue;
+        };
+        if let Some(&i) = index.get(u.as_str()) {
+            input[i].declarers.push(number(p.pubkey));
+        }
+    }
+    for k in kind0 {
+        if let Some(&i) = by_id.get(&k.relay) {
+            input[i].kind0.push(number(k.pubkey));
+        }
+    }
+    let list = greedy::order(&input);
+
+    // The two numbers of each line: the events whose first listed relay is line k, from one read.
+    let ids: Vec<u32> = list.iter().map(|&i| eligible[i].id).collect();
+    let ranks: Vec<u32> = (1..=u32::try_from(ids.len()).unwrap_or(u32::MAX)).collect();
+    let first: Vec<Count> = q(
+        "SELECT r AS relay, toUInt64(count()) AS n FROM ( \
+           SELECT min(transform(relay, {ids:Array(UInt32)}, {ranks:Array(UInt32)}, toUInt32(0))) AS r FROM ( \
+             SELECT created_at, id, relay FROM sightings \
+             WHERE src = 0 AND created_at >= {f:UInt64} AND created_at < {t:UInt64} \
+               AND has({ids:Array(UInt32)}, relay)) \
+           GROUP BY created_at, id) \
+         GROUP BY r",
+    )
+    .param("ids", &ids)
+    .param("ranks", &ranks)
+    .fetch_all()
+    .await
+    .map_err(err("events of the listed relays"))?;
+    let first: HashMap<u32, u64> = first.into_iter().map(|c| (c.relay, c.n)).collect();
+    let firsts: Vec<u64> = ranks
+        .iter()
+        .map(|r| first.get(r).copied().unwrap_or(0))
+        .collect();
+    let listed_events: Vec<u64> = list.iter().map(|&i| input[i].events).collect();
+    let numbers = greedy::lines(&firsts, &listed_events, events);
+
+    let bytes = bytes(ch, now).await?;
+
+    let days = (to - from) as f64 / 86_400.0;
+    let mut text = String::new();
+    let mut line = |k: &str, v: String| text.push_str(&format!("# {k}: {v}\n"));
+    line("date", file::date(now));
+    line("staging", staging.to_owned());
+    line("criteria", CRITERIA.to_owned());
+    line(
+        "window",
+        format!("{}/{}", file::minute(from), file::minute(to)),
+    );
+    line("network_rate", format!("{:.0}", events as f64 / days));
+    line("relays_per_event", format!("{:.2}", ratio(pairs, events)));
+    for (name, share, per_event) in &bytes.groups {
+        line("bytes", format!("{name} {share:.3} {per_event:.0}"));
+    }
+    line("bytes", format!("total 1 {:.0}", bytes.total));
+    line("text", format!("{:.0} {:.0}", bytes.text.0, bytes.text.1));
+    for (&i, (share, mean)) in list.iter().zip(&numbers) {
+        text.push_str(&format!("{}  # {share:.3} {mean:.2}\n", input[i].url));
+    }
+
+    let summary = format!(
+        "build: {} lines; {} relays, {} pass every criterion; not passed: answered {}, history {}, event {}, \
+         AUTH or payment {}, alias or blocked {}, secret path {}; {} left out as a second URL of a listed host; \
+         {} distinct events in the window",
+        list.len(),
+        relays.len(),
+        eligible.len(),
+        out.answered,
+        out.history,
+        out.event,
+        out.auth,
+        out.state,
+        out.secret,
+        eligible.len() - list.len(),
+        events
+    );
+    Ok((text, summary))
+}
+
+fn ratio(a: u64, b: u64) -> f64 {
+    if b == 0 { 0.0 } else { a as f64 / b as f64 }
+}
+
+/// The bytes lines of the header (docs/spec/data.md#kind-group-ids).
+struct Bytes {
+    /// Per group: its share of the stored events and the bytes of its `events` rows per event.
+    groups: Vec<(&'static str, f64, f64)>,
+    /// The bytes of every table of the database per stored event.
+    total: f64,
+    /// The `content` column per stored event of the groups, uncompressed and compressed.
+    text: (f64, f64),
+}
+
+/// Each group's rows copied into a scratch table with the DDL of `events` (`CREATE TABLE … AS`, in wide parts),
+/// merged with `OPTIMIZE FINAL`, and the bytes on disk of its active parts over its rows. The scratch database is dropped at
+/// the end, also after an error.
+async fn bytes(ch: &Client, now: u64) -> Result<Bytes, String> {
+    let db: String = ch
+        .query("SELECT currentDatabase()")
+        .fetch_one()
+        .await
+        .map_err(|e| format!("database: {e}"))?;
+    let scratch = format!("seeds_{now}_{:x}", std::process::id());
+    ch.query(&format!("CREATE DATABASE {scratch}"))
+        .execute()
+        .await
+        .map_err(|e| {
+            format!(
+                "the scratch database of the bytes per kind group (a user that may create one): {e}"
+            )
+        })?;
+    let result = measure(ch, &db, &scratch).await;
+    let dropped = ch
+        .query(&format!("DROP DATABASE IF EXISTS {scratch} SYNC"))
+        .execute()
+        .await;
+    let measured = result?;
+    dropped.map_err(|e| format!("drop the scratch database {scratch}: {e}"))?;
+    Ok(measured)
+}
+
+async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> {
+    let err = |what: &'static str| {
+        move |e: clickhouse::error::Error| format!("bytes per kind group, {what}: {e}")
+    };
+    let stored: u64 = ch
+        .query("SELECT toUInt64(count()) FROM events FINAL")
+        .fetch_one()
+        .await
+        .map_err(err("count"))?;
+    let mut groups = Vec::new();
+    let (mut rows_all, mut text) = (0u64, (0u64, 0u64));
+    for (name, kinds) in GROUPS {
+        let table = format!("{scratch}.{name}");
+        let run = |sql: String| async move { ch.query(&sql).execute().await };
+        run(format!("CREATE TABLE {table} AS {db}.events"))
+            .await
+            .map_err(err("create"))?;
+        // Wide parts: the engine counts the bytes of each column only there, and the text line needs `content`.
+        // A part of the record over 10 MB (min_bytes_for_wide_part) is wide already.
+        run(format!(
+            "ALTER TABLE {table} MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0"
+        ))
+        .await
+        .map_err(err("wide parts"))?;
+        run(format!(
+            "INSERT INTO {table} SELECT * FROM {db}.events WHERE {kinds}"
+        ))
+        .await
+        .map_err(err("copy"))?;
+        run(format!("OPTIMIZE TABLE {table} FINAL"))
+            .await
+            .map_err(err("merge"))?;
+        let rows: u64 = ch
+            .query(&format!("SELECT toUInt64(count()) FROM {table}"))
+            .fetch_one()
+            .await
+            .map_err(err("rows"))?;
+        let (bytes, raw, packed): (u64, u64, u64) = ch
+            .query(
+                "SELECT toUInt64(sum(bytes_on_disk)), \
+                        toUInt64(ifNull((SELECT sum(column_data_uncompressed_bytes) FROM system.parts_columns \
+                                  WHERE database = {d:String} AND table = {n:String} AND active AND column = 'content'), 0)), \
+                        toUInt64(ifNull((SELECT sum(column_data_compressed_bytes) FROM system.parts_columns \
+                                  WHERE database = {d:String} AND table = {n:String} AND active AND column = 'content'), 0)) \
+                 FROM system.parts WHERE database = {d:String} AND table = {n:String} AND active",
+            )
+            .param("d", scratch)
+            .param("n", name)
+            .fetch_one()
+            .await
+            .map_err(err("parts"))?;
+        run(format!("DROP TABLE {table} SYNC"))
+            .await
+            .map_err(err("drop"))?;
+        groups.push((name, ratio(rows, stored), ratio(bytes, rows)));
+        rows_all += rows;
+        text = (text.0 + raw, text.1 + packed);
+    }
+    let all: u64 = ch
+        .query("SELECT toUInt64(sum(bytes_on_disk)) FROM system.parts WHERE database = currentDatabase() AND active")
+        .fetch_one()
+        .await
+        .map_err(err("parts of the record"))?;
+    Ok(Bytes {
+        groups,
+        total: ratio(all, stored),
+        text: (ratio(text.0, rows_all), ratio(text.1, rows_all)),
+    })
+}
+
+/// The self-test: the atomic write, the order against a full scan, and a fixture record whose list is computed by
+/// hand, in a database of its own with every migration and the real users (store's TempDb).
+async fn self_test() -> Result<String, String> {
+    // The file module and the order are pure; their self-tests run first.
+    crate::file::self_test()?;
+    crate::greedy::self_test()?;
+    crate::fixture::run().await
+}
+
+/// The URL lines of a file: URL, share, mean.
+pub(crate) fn url_lines(text: &str) -> Vec<(String, f64, f64)> {
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let (url, nums) = l.split_once("  # ")?;
+            let (a, b) = nums.split_once(' ')?;
+            Some((url.to_owned(), a.parse().ok()?, b.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The header lines of a file, in order: key, value.
+pub(crate) fn header(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("# ")?.split_once(": "))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
