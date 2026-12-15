@@ -45,6 +45,9 @@ const LOAD_PIECE: u64 = 64 << 20;
 /// The `--quick` profile: two steps of 4 minutes on generated events, about 10 minutes with the start.
 const QUICK_STEPS: [u32; 2] = [1, 10];
 const QUICK_MINUTES: u64 = 4;
+/// The memory of the DuckDB export; past it DuckDB spills to the run's folder. Unbounded, the export of the ten
+/// files of a full run took 58 GB of the host (measured, then killed by the OOM killer).
+const EXPORT_MEMORY: &str = "8GB";
 /// Events of the test corpus in one Parquet file of `events/` (about 2.6 M, measured): the export reads enough files.
 const EVENTS_PER_FILE: u64 = 2_500_000;
 /// The replay relays that serve the corpus (docs/spec/flow.md#load-test).
@@ -645,7 +648,9 @@ fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(Pa
     let list: Vec<String> = files.iter().map(|p| format!("'{}'", p.display())).collect();
     let out = work.join("corpus.tsv");
     let sql = format!(
-        "COPY (
+        "SET memory_limit = '{EXPORT_MEMORY}'; SET threads = 8; SET preserve_insertion_order = false;
+SET temp_directory = '{spill}';
+COPY (
 WITH files AS (SELECT * FROM read_parquet([{list}])),
 counts AS (SELECT s.relay AS relay, count(*) AS n FROM (SELECT unnest(seen_on) AS s FROM files) GROUP BY 1),
 top AS (SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1) AS r FROM counts QUALIFY r < {relays}),
@@ -657,7 +662,8 @@ SELECT concat(agg.rs, chr(9), to_json(struct_pack(id := lower(hex(ev.id)), pubke
 FROM ev JOIN agg ON agg.id = ev.id ORDER BY ev.created_at, ev.id
 ) TO '{out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');",
         list = list.join(", "),
-        out = out.display()
+        out = out.display(),
+        spill = work.join("duckdb.tmp").display()
     );
     // The COPY writes the file; the progress lines of duckdb are no part of the report.
     let status = Command::new("duckdb")
