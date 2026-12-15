@@ -1652,7 +1652,9 @@ mod tests {
     // No `neg` sighting goes to the chain.
     // Source of truth: docs/spec/collect.md#nip77 ("need"), #dedupe-map (a skipped id: no `neg` sighting, no wanted
     // row), docs/spec/code.md#interfaces (`KnownId`), the `wanted` rows read back, and the ids this test sends.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    // One thread: a write that the stage starts and does not await cannot end before `report` returns, so the flag
+    // that the end of the write sets tells "on disk before the next report" from "on disk later".
+    #[tokio::test]
     async fn need_split() {
         let db = TempDb::new().await;
         let a = relay(&db, "wss://a.example").await;
@@ -1681,12 +1683,22 @@ mod tests {
         // No chain takes the rows: the epoch of `fresh` is never acknowledged. With no room in the fallback queue its
         // live copy is written at once, so the map knows it before the next report.
         let (items, mut rows) = mpsc::channel(64);
+        let written = Arc::new(AtomicU64::new(0));
+        let write = want_of(Arc::clone(&store));
+        let ended = Arc::clone(&written);
+        let want: Want = Arc::new(move |relay, ids| {
+            let (write, ended) = (Arc::clone(&write), Arc::clone(&ended));
+            Box::pin(async move {
+                write(relay, ids).await;
+                ended.fetch_add(1, Ordering::SeqCst);
+            })
+        });
         let mut s = Stage::new(
             items,
             HashMap::new(),
             Admission {
                 read: read_of(Arc::clone(&store)),
-                want: want_of(Arc::clone(&store)),
+                want,
                 metrics: AdmitMetrics::default(),
                 queue_max: 0,
                 map: Arc::new(RwLock::new(map)),
@@ -1700,14 +1712,20 @@ mod tests {
             open(2, a, Method::Live, "{}", now),
             copy(fresh, a, 2, Method::Live, now),
             open(3, a, Method::Neg, "{}", now),
-            Report::Need {
-                session: SessionId(3),
-                ids: vec![stored.id, unknown, fresh.id, skipped.id, made_up, unknown],
-            },
         ];
         for r in reports {
             assert!(s.report(r).await.is_ok());
         }
+        let need = Report::Need {
+            session: SessionId(3),
+            ids: vec![stored.id, unknown, fresh.id, skipped.id, made_up, unknown],
+        };
+        assert!(s.report(need).await.is_ok());
+        assert_eq!(
+            written.load(Ordering::SeqCst),
+            1,
+            "one write, ended when report returns"
+        );
         let mut wanted: Vec<(EventId, i16)> = store
             .wanted(a)
             .await

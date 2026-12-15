@@ -129,21 +129,16 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     // v0.2 (docs/spec/collect.md#verification): every kind `full`, and the ephemeral kinds `skip`, the level that
     // docs/spec/config.md#kinds gives an ephemeral kind that no rule names; the rules of `[collect.kinds]` apply from
-    // v0.3. With no rule, no `PolicyError` can come.
-    let policy = match KindPolicy::new(&[], Level::Full) {
-        Ok(p) => p,
-        Err(e) => {
-            return out.problem(
-                &ProblemDoc::new(
-                    "internal",
-                    "the kind policy does not build".into(),
-                    500,
-                    format!("{e:?}"),
-                    Vec::new(),
-                ),
-                1,
-            );
-        }
+    // v0.3. Each error of `KindPolicy::new` names a rule, so with none the `else` never runs.
+    let Ok(policy) = KindPolicy::new(&[], Level::Full) else {
+        let doc = ProblemDoc::new(
+            "internal",
+            "the kind policy does not build".into(),
+            500,
+            String::new(),
+            Vec::new(),
+        );
+        return out.problem(&doc, 1);
     };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
