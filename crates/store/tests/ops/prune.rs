@@ -576,9 +576,7 @@ async fn lock_session_lost() {
     })
     .await
     .unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }), "{e}");
-    assert_eq!(e.exit_code(), 1);
-    assert!(e.to_string().contains("prove the prune lock"), "{e}");
+    assert_lock_lost(&e);
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("running", 2));
     assert_eq!(before_m(&db).await, (11, 0));
@@ -633,6 +631,130 @@ async fn lock_session_lost() {
     assert_eq!(doc.id, Some(1));
     assert_eq!(record_rows(&db).await, want);
     assert_eq!(log(&db).await[0].3, "done");
+}
+
+/// The error of a run that found its lock session ended: exit 1, and it names the proof.
+fn assert_lock_lost(e: &Error) {
+    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(e.to_string().contains("prove the prune lock"), "{e}");
+}
+
+// Property: a prune with only `samples` months proves its lock before its one drop. Hostile: the store holds a sample
+// of 2024-11 and no event before 2025-01; the backend of the lock ends after the plan and before the drop, and another
+// session takes the free lock as a second prune would: the prune exits 1, the `samples` partition is still there and no
+// row is written; with the lock free again the next prune drops it. Source of truth:
+// docs/spec/data.md#prune-restart ("the action proves its lock": before each statement that changes the record),
+// `pg_terminate_backend` called here, the partitions read from `system.parts`.
+#[tokio::test]
+async fn lock_lost_before_samples_drop() {
+    let db = TempDb::new().await;
+    sample(&db, month("2024-11").start_s() + 3_600).await;
+    record(&db, &synthetic_at(1, m_start() + 1_000)).await;
+    let all = partitions(&db).await;
+    assert!(all.contains(&("samples".to_owned(), "202411".to_owned())));
+    let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 0, async {
+        end_prune_holder(&db).await;
+        let take = "SELECT pg_advisory_lock(hashtext('prune'))";
+        db.postgres().query_one(take, &[]).await.unwrap();
+    })
+    .await
+    .unwrap_err();
+    assert_lock_lost(&e);
+    assert_eq!(partitions(&db).await, all);
+    assert!(log(&db).await.is_empty());
+    let free = "SELECT pg_advisory_unlock(hashtext('prune'))";
+    db.postgres().query_one(free, &[]).await.unwrap();
+
+    let doc = prune_m(db.store()).await.unwrap();
+    assert_eq!((doc.samples_months, doc.id), (vec![202_411], None));
+    assert!(!partitions(&db).await.iter().any(|(t, _)| t == "samples"));
+}
+
+/// Returns when a session waits for a lock on the table `job`: read from `pg_locks`, which a transaction does not
+/// freeze as it does `pg_stat_activity`.
+async fn waits_on_job(db: &TempDb) {
+    loop {
+        let n: i64 = db
+            .postgres()
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'relation' \
+                 AND relation = 'job'::regclass \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if n > 0 {
+            return;
+        }
+    }
+}
+
+// Property: each statement of the end has its own proof of the lock. The backend of the lock ends once step 3 is
+// logged. With a sighting whose body step 3 dropped, the run exits 1 before the delete: the sighting stays. With
+// none, it exits 1 before the rebuild jobs: no job. When the backend ends while the statement that queues the jobs
+// waits for the table `job`, that statement ends (4 jobs) and the run exits 1 before `done`. In all three the row
+// stays `running` at step 3 with no later version, and maintain's start finishes it: `done`, no row before the month,
+// 4 jobs. Source of truth: docs/spec/data.md#prune-restart ("the action proves its lock": "with no answer the action
+// exits 1 and changes nothing more"), `pg_terminate_backend` and `LOCK TABLE` called here, the rows read with SQL.
+#[tokio::test]
+async fn lock_lost_at_the_end() {
+    for torn in [true, false] {
+        let (db, events, relays) = setup().await;
+        let mut at_step_3 = 0;
+        let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 3, async {
+            if torn {
+                let mut writer = db.writer().await;
+                let known = Seen::Known { sig8: None };
+                commit(&mut writer, 2, &[(&events[0], relays[1], known)]).await;
+            }
+            at_step_3 = last_version(&db, 1).await;
+            end_prune_holder(&db).await;
+        })
+        .await
+        .unwrap_err();
+        assert_lock_lost(&e);
+        assert_eq!(before_m(&db).await, (0, u64::from(torn)), "torn {torn}");
+        assert!(jobs(&db).await.is_empty(), "torn {torn}");
+        let row = &log(&db).await[0];
+        assert_eq!((row.3.as_str(), row.4), ("running", 3), "torn {torn}");
+        assert_eq!(last_version(&db, 1).await, at_step_3, "torn {torn}");
+
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+        assert_eq!(before_m(&db).await, (0, 0), "torn {torn}");
+        assert_eq!(log(&db).await[0].3, "done", "torn {torn}");
+        assert_eq!(jobs(&db).await.len(), 4, "torn {torn}");
+    }
+
+    let (db, _, _) = setup().await;
+    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 3)
+        .await
+        .unwrap();
+    let at_step_3 = last_version(&db, 1).await;
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE job IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let store = another_store(&db).await;
+    let mut run = tokio::spawn(async move { prune::finish_running(&store).await });
+    tokio::select! {
+        () = within("the run queues its rebuild jobs", waits_on_job(&db)) => {}
+        r = &mut run => panic!("the run ended before it queued its jobs: {r:?}"),
+    }
+    end_prune_holder(&db).await;
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    assert_lock_lost(&run.await.unwrap().unwrap_err());
+    assert_eq!(jobs(&db).await.len(), 4);
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("running", 3));
+    assert_eq!(last_version(&db, 1).await, at_step_3);
+
+    // The jobs are still queued, so the finish queues no second set.
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(log(&db).await[0].3, "done");
+    assert_eq!(jobs(&db).await.len(), 4);
 }
 
 /// An epoch of `writer` with the copies `(event, relay, seen)`, sealed after the record.

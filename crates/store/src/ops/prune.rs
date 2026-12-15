@@ -237,6 +237,7 @@ pub async fn before_killed_after(
 }
 
 /// `before`, which awaits `then` once step `step` is logged and then goes on: the test acts in the middle of a run.
+/// With only `samples` months no row is logged: step 0 is then the point before the drop.
 #[cfg(feature = "testkit")]
 pub async fn before_awaiting_after(
     store: &Store,
@@ -259,11 +260,11 @@ enum Halt<'a> {
     Await(u8, Pin<Box<dyn Future<Output = ()> + Send + 'a>>),
 }
 
-/// True when the run stops here as by a kill; awaits the future of `Await` once its step is logged.
-async fn halted(run: &Run, halt: &mut Option<Halt<'_>>) -> bool {
+/// True when the run stops here, with `step` logged, as by a kill; awaits the future of `Await` once at its step.
+async fn halted(step: u8, halt: &mut Option<Halt<'_>>) -> bool {
     match halt {
-        Some(Halt::Kill(s)) => run.step >= *s,
-        Some(Halt::Await(s, _)) if run.step >= *s => {
+        Some(Halt::Kill(s)) => step >= *s,
+        Some(Halt::Await(s, _)) if step >= *s => {
             if let Some(Halt::Await(_, then)) = halt.take() {
                 then.await;
             }
@@ -293,7 +294,9 @@ async fn act(
     if plan.months.is_empty() {
         // Only `samples` months, or nothing: a drop of `samples` needs no row, and a run that stops before it is
         // done again whole by the next prune.
-        drop_partitions(store, "samples", &plan.samples_months).await?;
+        if !halted(0, &mut halt).await {
+            drop_partitions(store, &lock, "samples", &plan.samples_months).await?;
+        }
         lock.release().await?;
         let free = if plan.samples_months.is_empty() {
             None
@@ -495,7 +498,8 @@ async fn parts(store: &Store, tables: &[&str]) -> Result<Vec<Part>, Error> {
 
 /// The advisory lock `prune`, on a PostgreSQL session of its own that holds it until `release`; a crash or an error
 /// ends the session and frees it. So do a PostgreSQL restart and a terminated backend while the action runs: then a
-/// second action can take it, and this one must stop (`prove`).
+/// second action can take it, and this one must stop: each function that changes the record, the row or the job
+/// queue takes the lock and calls `prove` before its statement, so no caller can leave the proof out.
 struct Lock(tokio_postgres::Client);
 
 impl Lock {
@@ -527,11 +531,10 @@ impl Lock {
         Err(Error::PruneRunning { detail })
     }
 
-    /// Proves that the lock is still held, before each statement that changes the record or the `prune_log` row
-    /// (docs/spec/data.md#prune-restart). The client never connects again and only `release` frees the lock on its
-    /// session, so an answer proves that the session has held the lock since `take`. With no answer (a PostgreSQL
-    /// restart, a terminated backend) another action can hold the lock now, so this one stops with exit 1 and leaves
-    /// the row as logged: the next start finishes it.
+    /// Proves that the lock is still held (docs/spec/data.md#prune-restart). The client never connects again and
+    /// only `release` frees the lock on its session, so an answer proves that the session has held the lock since
+    /// `take`. With no answer (a PostgreSQL restart, a terminated backend) another action can hold the lock now, so
+    /// this one stops with exit 1 and leaves the row as logged: the next start finishes it.
     async fn prove(&self) -> Result<(), Error> {
         self.0.query_one("SELECT 1", &[]).await.map_err(pg_error(
             "prove the prune lock: its session ended, so another action can run; this one stopped",
@@ -635,7 +638,6 @@ impl Run {
     /// Step 0: a new id, one above every id of `prune_log` (one action at a time, under the lock), and the row
     /// `running`, step 0: from here the months read `removed`.
     async fn start(store: &Store, lock: &Lock, months: &[u32]) -> Result<Run, Error> {
-        lock.prove().await?;
         let last: u64 = store
             .clickhouse()
             .query("SELECT max(id) FROM prune_log")
@@ -651,12 +653,14 @@ impl Run {
             rows: 0,
             updated_ms: now - 1,
         };
-        run.log(store, "running").await?;
+        run.log(store, lock, "running").await?;
         Ok(run)
     }
 
-    /// A new version of the row: `updated` is the version, so each write is later than the one before.
-    async fn log(&mut self, store: &Store, state: &str) -> Result<(), Error> {
+    /// A new version of the row, under a proof of the lock: `updated` is the version, so each write is later than the
+    /// one before.
+    async fn log(&mut self, store: &Store, lock: &Lock, state: &str) -> Result<(), Error> {
+        lock.prove().await?;
         self.updated_ms = now_ms().max(self.updated_ms + 1);
         let arg = serde_json::to_string(&self.months).unwrap_or_default();
         store
@@ -703,7 +707,7 @@ async fn steps(
     halt: &mut Option<Halt<'_>>,
 ) -> Result<Vec<String>, Error> {
     let kept = kept_from(&run.months).unwrap_or(FIRST);
-    if halted(run, halt).await {
+    if halted(run.step, halt).await {
         return Ok(Vec::new());
     }
     if run.step < 2 {
@@ -713,38 +717,38 @@ async fn steps(
             .map(|p| p.value)
             .filter(|v| *v < kept.value())
             .collect();
-        lock.prove().await?;
-        run.rows += drop_partitions(store, "sightings", &run.months).await?;
-        run.rows += drop_partitions(store, "samples", &samples).await?;
+        run.rows += drop_partitions(store, lock, "sightings", &run.months).await?;
+        run.rows += drop_partitions(store, lock, "samples", &samples).await?;
         run.step = 2;
-        lock.prove().await?;
-        run.log(store, "running").await?;
-        if halted(run, halt).await {
+        run.log(store, lock, "running").await?;
+        if halted(run.step, halt).await {
             return Ok(Vec::new());
         }
     }
     if run.step < 3 {
         // The row says step 3 right after the drop, before the wait of `torn`: a restart from step 3 does not drop
         // the partitions again, so it keeps the rows that collect wrote into them since.
-        lock.prove().await?;
-        run.rows += drop_partitions(store, "events", &run.months).await?;
+        run.rows += drop_partitions(store, lock, "events", &run.months).await?;
         run.step = 3;
-        lock.prove().await?;
-        run.log(store, "running").await?;
-        if halted(run, halt).await {
+        run.log(store, lock, "running").await?;
+        if halted(run.step, halt).await {
             return Ok(Vec::new());
         }
     }
     run.rows += torn(store, lock, run, kept).await?;
-    lock.prove().await?;
-    let rebuilds = queue_rebuilds(store, run).await?;
-    lock.prove().await?;
-    run.log(store, "done").await?;
+    let rebuilds = queue_rebuilds(store, lock, run).await?;
+    run.log(store, lock, "done").await?;
     Ok(rebuilds)
 }
 
-/// Drops the partitions `values` of `table`; returns the rows they held. A partition already dropped is no error.
-async fn drop_partitions(store: &Store, table: &str, values: &[u32]) -> Result<u64, Error> {
+/// Drops the partitions `values` of `table`, under a proof of the lock; returns the rows they held. A partition
+/// already dropped is no error.
+async fn drop_partitions(
+    store: &Store,
+    lock: &Lock,
+    table: &str,
+    values: &[u32],
+) -> Result<u64, Error> {
     if values.is_empty() {
         return Ok(0);
     }
@@ -758,6 +762,7 @@ async fn drop_partitions(store: &Store, table: &str, values: &[u32]) -> Result<u
         .iter()
         .map(|v| format!("DROP PARTITION ID '{v}'"))
         .collect();
+    lock.prove().await?;
     store
         .clickhouse()
         .query(&format!(
@@ -805,7 +810,8 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
         .execute()
         .await
         .map_err(ch_error("delete the sightings whose event was dropped"))?;
-    // A lightweight delete frees its space when maintain compacts the partition (docs/spec/data.md#prune).
+    // A lightweight delete frees its space when maintain compacts the partition (docs/spec/data.md#prune). The marks
+    // follow their delete with no proof of their own: they name only the partitions that this delete touched.
     let at = SystemTime::now();
     for (partition, _) in &per_partition {
         if let Ok(part) = partition.parse::<i32>() {
@@ -816,23 +822,21 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
 }
 
 /// One `rebuild:<locator>` job per locator, unless one is already queued: a queued rebuild has not started, so it
-/// reads the record after this drop.
-async fn queue_rebuilds(store: &Store, run: &Run) -> Result<Vec<String>, Error> {
+/// reads the record after this drop. One statement, under a proof of the lock.
+async fn queue_rebuilds(store: &Store, lock: &Lock, run: &Run) -> Result<Vec<String>, Error> {
     let args = serde_json::json!({ "prune": run.id, "months": run.months }).to_string();
-    let mut names = Vec::new();
-    for locator in LOCATORS {
-        let name = format!("rebuild:{locator}");
-        store
-            .postgres()
-            .execute(
-                "INSERT INTO job (name, args, state) SELECT $1, $2::text::jsonb, 'queued' \
-                 WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1 AND state = 'queued')",
-                &[&name, &args],
-            )
-            .await
-            .map_err(pg_error("queue a locator rebuild"))?;
-        names.push(name);
-    }
+    let names: Vec<String> = LOCATORS.iter().map(|l| format!("rebuild:{l}")).collect();
+    lock.prove().await?;
+    store
+        .postgres()
+        .execute(
+            "INSERT INTO job (name, args, state) SELECT want.name, $2::text::jsonb, 'queued' \
+             FROM unnest($1::text[]) AS want (name) \
+             WHERE NOT EXISTS (SELECT 1 FROM job WHERE job.name = want.name AND state = 'queued')",
+            &[&names, &args],
+        )
+        .await
+        .map_err(pg_error("queue the locator rebuilds"))?;
     Ok(names)
 }
 
