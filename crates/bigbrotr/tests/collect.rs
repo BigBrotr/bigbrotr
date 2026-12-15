@@ -19,6 +19,8 @@ use bigbrotr_store::testkit::TempDb;
 #[path = "collect/admit.rs"]
 mod admit;
 mod common;
+#[path = "collect/start.rs"]
+mod start;
 
 use common::role::{
     Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, env, epochs, hosts, live_open,
