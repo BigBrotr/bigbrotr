@@ -49,10 +49,19 @@ impl<'a> FromSql<'a> for Url {
     }
 }
 
-/// Writes `c`: a new URL gets the row; a URL that has a row keeps its discovery columns (the facts of its first
-/// discovery), takes the later of the two `last_mentioned_at`, and takes the attempt columns and `status` of `c`.
-/// Returns whether the row is new. Two writers of one new URL at once give one row: the second waits on the first
-/// and updates its row.
+/// The result of one validation attempt, as the census decided it (docs/spec/census.md#validation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    pub attempts: i16,
+    pub next_attempt_at: Option<SystemTime>,
+    pub last_reason: Option<String>,
+    pub status: Status,
+}
+
+/// A mention of `cand.url`: a new URL gets the whole row of `cand`; a URL that has a row only moves its
+/// `last_mentioned_at` to the later of the two (docs/spec/census.md#sources), so a mention never changes the attempt
+/// schedule or the status. Returns whether the row is new. Two writers of one new URL at once give one row: the second
+/// waits on the first and moves only its mention.
 pub async fn upsert(c: &impl GenericClient, cand: &Candidate) -> Result<bool, Error> {
     let at = "upsert a candidate";
     let from = cand.discovered_from.as_ref().map(|id| &id[..]);
@@ -62,9 +71,7 @@ pub async fn upsert(c: &impl GenericClient, cand: &Candidate) -> Result<bool, Er
                last_mentioned_at, attempts, next_attempt_at, last_reason, status) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              ON CONFLICT (url) DO UPDATE SET \
-               last_mentioned_at = greatest(c.last_mentioned_at, EXCLUDED.last_mentioned_at), \
-               attempts = EXCLUDED.attempts, next_attempt_at = EXCLUDED.next_attempt_at, \
-               last_reason = EXCLUDED.last_reason, status = EXCLUDED.status \
+               last_mentioned_at = greatest(c.last_mentioned_at, EXCLUDED.last_mentioned_at) \
              RETURNING old.url IS NULL",
             &[
                 &cand.url.as_str(),
@@ -82,6 +89,25 @@ pub async fn upsert(c: &impl GenericClient, cand: &Candidate) -> Result<bool, Er
         .await
         .map_err(pg_error(at))?;
     get(&row, 0, at)
+}
+
+/// Writes the result `a` of an attempt into the row of `url`: its attempt columns and status, nothing else. Returns
+/// whether the row exists: `false` for an unknown URL, which writes nothing.
+pub async fn attempt(c: &impl GenericClient, url: &RelayUrl, a: &Attempt) -> Result<bool, Error> {
+    let changed = c
+        .execute(
+            "UPDATE candidate SET attempts = $2, next_attempt_at = $3, last_reason = $4, status = $5 WHERE url = $1",
+            &[
+                &url.as_str(),
+                &a.attempts,
+                &a.next_attempt_at,
+                &a.last_reason,
+                &a.status.as_str(),
+            ],
+        )
+        .await
+        .map_err(pg_error("write a candidate attempt"))?;
+    Ok(changed == 1)
 }
 
 /// The `waiting` rows whose next attempt is due at `now`, the oldest first, at most `limit`. A row with no

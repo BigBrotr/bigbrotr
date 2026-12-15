@@ -12,7 +12,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::Error;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::backup_proof::{self, Proof};
-use bigbrotr_store::pg::rows::candidate::{self, Candidate, Status};
+use bigbrotr_store::pg::rows::candidate::{self, Attempt, Candidate, Status};
 use bigbrotr_store::pg::rows::derived::{self, Derived};
 use bigbrotr_store::pg::rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
@@ -523,32 +523,53 @@ async fn cand_rows(pg: &tokio_postgres::Client) -> Vec<CandRow> {
     .collect()
 }
 
-// Property: a candidate URL has one row. Its first write sets the discovery columns for good; a later write keeps
-// them, keeps the later mention and takes the attempt columns and the status. `due` gives the waiting rows whose
-// attempt is due, oldest first, and never an expired row or one with no attempt planned; `expire` changes only a
-// waiting row. Two first writes of one URL at once give one row. A NUL byte in a reason fails typed and changes
-// nothing; a stored URL that is not canonical fails the read. Source of truth: docs/spec/census.md#validation and
-// #sources ("a URL already in the candidate table only updates last_mentioned_at"), the DDL of
-// docs/spec/data.md#postgresql, and the rows read here with SQL.
+/// The row of `url` in `rows`.
+fn cand_row<'a>(rows: &'a [CandRow], url: &str) -> &'a CandRow {
+    rows.iter().find(|r| r.0 == url).unwrap()
+}
+
+/// The attempt columns and status of a row: (attempts, next_attempt_at, last_reason, status).
+fn attempt_cols(r: &CandRow) -> (i16, Option<SystemTime>, Option<String>, String) {
+    (r.6, r.7, r.8.clone(), r.9.clone())
+}
+
+// Property: a candidate URL has one row. Its first write sets the discovery columns for good. A later mention moves
+// only last_mentioned_at, to the later of the two: it never changes the attempt columns or the status, also of an
+// expired row. `attempt` writes only the attempt columns and the status, and writes nothing for an unknown URL. `due`
+// gives the waiting rows whose attempt is due, oldest first, and never an expired row or one with no attempt planned;
+// `expire` changes only a waiting row. Two first writes of one URL at once give one row, and a mention racing an
+// attempt on one row keeps both, in either order. A NUL byte in a reason fails typed and changes nothing; a stored URL
+// that is not canonical fails the read. Source of truth: docs/spec/census.md#sources ("a URL already in the
+// candidate table only updates last_mentioned_at") and #validation (the attempt ladder, expired after the fifth
+// failure), the DDL of docs/spec/data.md#postgresql, and the rows read here with SQL.
 #[tokio::test]
 async fn candidate_rows() {
     let db = TempDb::new().await;
     let pg = db.postgres();
-    let a = cand("wss://a.example.com", DAY_START + 100);
+    const A: &str = "wss://a.example.com";
+    let a = cand(A, DAY_START + 100);
     assert!(candidate::upsert(pg, &a).await.unwrap());
-    let retry = Candidate {
+    let failed = Attempt {
+        attempts: 1,
+        next_attempt_at: Some(t(DAY_START + 600)),
+        last_reason: Some(s("timeout")),
+        status: Status::Waiting,
+    };
+    assert!(candidate::attempt(pg, &a.url, &failed).await.unwrap());
+    let none = canonical("wss://none.example.com").unwrap();
+    assert!(!candidate::attempt(pg, &none, &failed).await.unwrap());
+
+    // A mention from another source, older than the stored one, with the columns of a fresh candidate: nothing moves.
+    let mention = Candidate {
         discovered_at: t(DAY_START + 50),
         discovered_source: s("nip66"),
         discovered_from: None,
         last_mentioned_at: t(DAY_START + 10),
-        attempts: 1,
-        next_attempt_at: Some(t(DAY_START + 600)),
-        last_reason: Some(s("timeout")),
-        ..a.clone()
+        ..cand(A, DAY_START)
     };
-    assert!(!candidate::upsert(pg, &retry).await.unwrap());
+    assert!(!candidate::upsert(pg, &mention).await.unwrap());
     let a_row = (
-        s("wss://a.example.com"),
+        s(A),
         s("clearnet"),
         t(DAY_START),
         s("event"),
@@ -559,7 +580,28 @@ async fn candidate_rows() {
         Some(s("timeout")),
         s("waiting"),
     );
-    assert_eq!(cand_rows(pg).await, [a_row]);
+    assert_eq!(cand_rows(pg).await, std::slice::from_ref(&a_row));
+    // A newer mention moves last_mentioned_at alone.
+    let newer = Candidate {
+        last_mentioned_at: t(DAY_START + 200),
+        ..mention.clone()
+    };
+    assert!(!candidate::upsert(pg, &newer).await.unwrap());
+    assert_eq!(
+        cand_rows(pg).await,
+        [(
+            s(A),
+            s("clearnet"),
+            t(DAY_START),
+            s("event"),
+            Some(vec![7; 32]),
+            t(DAY_START + 200),
+            1,
+            Some(t(DAY_START + 600)),
+            Some(s("timeout")),
+            s("waiting"),
+        )]
+    );
 
     let b = Candidate {
         next_attempt_at: Some(t(DAY_START + 300)),
@@ -580,47 +622,55 @@ async fn candidate_rows() {
             .collect::<Vec<_>>()
     };
     assert_eq!(due(DAY_START + 299, 10).await, Vec::<String>::new());
-    assert_eq!(due(DAY_START + 600, 10).await, [B, "wss://a.example.com"]);
+    assert_eq!(due(DAY_START + 600, 10).await, [B, A]);
     assert_eq!(due(DAY_START + 600, 1).await, [B]);
     let read = candidate::due(pg, t(DAY_START + 600), 10).await.unwrap();
-    assert_eq!(read[1], retry_read(&retry));
     assert_eq!(
-        (
-            cand_rows(pg).await[0].0.as_str(),
-            cand_rows(pg).await[0].1.as_str()
-        ),
-        (B, "tor")
+        read[1],
+        Candidate {
+            last_mentioned_at: t(DAY_START + 200),
+            attempts: 1,
+            next_attempt_at: Some(t(DAY_START + 600)),
+            last_reason: Some(s("timeout")),
+            ..a.clone()
+        }
     );
+    assert_eq!(cand_row(&cand_rows(pg).await, B).1, "tor");
 
+    // An expired row stays expired when it is mentioned again: only the census makes it waiting.
     assert!(candidate::expire(pg, &b.url).await.unwrap());
     assert!(!candidate::expire(pg, &b.url).await.unwrap());
-    assert!(
-        !candidate::expire(pg, &canonical("wss://none.example.com").unwrap())
-            .await
-            .unwrap()
-    );
-    assert_eq!(due(DAY_START + 600, 10).await, ["wss://a.example.com"]);
-    assert_eq!(
-        (
-            cand_rows(pg).await[0].0.as_str(),
-            cand_rows(pg).await[0].9.as_str()
-        ),
-        (B, "expired")
-    );
+    assert!(!candidate::expire(pg, &none).await.unwrap());
+    let b_again = Candidate {
+        last_mentioned_at: t(DAY_START + 500),
+        ..b.clone()
+    };
+    assert!(!candidate::upsert(pg, &b_again).await.unwrap());
+    let b_row = cand_row(&cand_rows(pg).await, B).clone();
+    assert_eq!((b_row.5, b_row.9.as_str()), (t(DAY_START + 500), "expired"));
+    assert_eq!(due(DAY_START + 600, 10).await, [A]);
 
-    // Hostile: a NUL byte from a relay's answer in the reason.
+    // Hostile: a NUL byte from a relay's answer in the reason of an attempt, and of a new row.
     let before = cand_rows(pg).await;
-    let nul = Candidate {
+    let nul = Attempt {
         last_reason: Some(s("CLOSED\0")),
-        ..retry.clone()
+        ..failed.clone()
     };
     assert_eq!(
-        sqlstate(&candidate::upsert(pg, &nul).await),
+        sqlstate(&candidate::attempt(pg, &a.url, &nul).await),
+        Some(s("22021"))
+    );
+    let nul_new = Candidate {
+        last_reason: Some(s("CLOSED\0")),
+        ..cand("wss://nul.example.com", DAY_START)
+    };
+    assert_eq!(
+        sqlstate(&candidate::upsert(pg, &nul_new).await),
         Some(s("22021"))
     );
     assert_eq!(cand_rows(pg).await, before);
 
-    // Two first writes of one URL at once: the second waits on the first and updates its row.
+    // Two first writes of one URL at once: the second waits on the first and moves only the mention.
     let other = second(&db).await;
     pg.batch_execute("BEGIN").await.unwrap();
     let d = cand("wss://d.example.com", DAY_START + 5);
@@ -634,16 +684,65 @@ async fn candidate_rows() {
     until_blocked(pg, &mut call).await;
     pg.batch_execute("COMMIT").await.unwrap();
     assert!(!call.await.unwrap());
-    let d_rows: Vec<CandRow> = cand_rows(pg)
-        .await
-        .into_iter()
-        .filter(|r| r.0 == "wss://d.example.com")
-        .collect();
-    assert_eq!(d_rows.len(), 1);
+    let rows = cand_rows(pg).await;
     assert_eq!(
-        (&d_rows[0].3, d_rows[0].5, d_rows[0].6),
-        (&s("event"), t(DAY_START + 9), 2)
+        rows.iter().filter(|r| r.0 == "wss://d.example.com").count(),
+        1
     );
+    let d_row = cand_row(&rows, "wss://d.example.com");
+    assert_eq!(
+        (&d_row.3, d_row.5, d_row.6),
+        (&s("event"), t(DAY_START + 9), 0)
+    );
+
+    // A mention racing an attempt on one row, in both orders: the second waits on the row lock of the first, and the
+    // row keeps the attempt of one and the mention of the other.
+    let second_try = Attempt {
+        attempts: 2,
+        next_attempt_at: Some(t(DAY_START + 3_600)),
+        last_reason: Some(s("dns")),
+        status: Status::Waiting,
+    };
+    pg.batch_execute("BEGIN").await.unwrap();
+    assert!(candidate::attempt(pg, &a.url, &second_try).await.unwrap());
+    let at_300 = Candidate {
+        last_mentioned_at: t(DAY_START + 300),
+        ..mention.clone()
+    };
+    let mut call = pin!(candidate::upsert(&other, &at_300));
+    until_blocked(pg, &mut call).await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    assert!(!call.await.unwrap());
+    let a_now = cand_row(&cand_rows(pg).await, A).clone();
+    assert_eq!(a_now.5, t(DAY_START + 300));
+    assert_eq!(
+        attempt_cols(&a_now),
+        (2, Some(t(DAY_START + 3_600)), Some(s("dns")), s("waiting"))
+    );
+
+    let third_try = Attempt {
+        attempts: 3,
+        next_attempt_at: Some(t(DAY_START + 86_400)),
+        last_reason: Some(s("tls")),
+        status: Status::Waiting,
+    };
+    pg.batch_execute("BEGIN").await.unwrap();
+    let at_400 = Candidate {
+        last_mentioned_at: t(DAY_START + 400),
+        ..mention.clone()
+    };
+    assert!(!candidate::upsert(pg, &at_400).await.unwrap());
+    let mut call = pin!(candidate::attempt(&other, &a.url, &third_try));
+    until_blocked(pg, &mut call).await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    assert!(call.await.unwrap());
+    let a_now = cand_row(&cand_rows(pg).await, A).clone();
+    assert_eq!(a_now.5, t(DAY_START + 400));
+    assert_eq!(
+        attempt_cols(&a_now),
+        (3, Some(t(DAY_START + 86_400)), Some(s("tls")), s("waiting"))
+    );
+    assert_eq!((a_now.2, &a_now.3), (a_row.2, &a_row.3));
 
     // A row that is no canonical URL, written by hand, fails the read.
     pg.execute(
@@ -657,17 +756,6 @@ async fn candidate_rows() {
         candidate::due(pg, t(DAY_START + 600), 10).await,
         Err(Error::Postgres { .. })
     ));
-}
-
-/// What `due` gives back for `c` after it was written over the row of `cand("wss://a.example.com", ...)`.
-fn retry_read(c: &Candidate) -> Candidate {
-    Candidate {
-        discovered_at: t(DAY_START),
-        discovered_source: s("event"),
-        discovered_from: Some([7; 32]),
-        last_mentioned_at: t(DAY_START + 100),
-        ..c.clone()
-    }
 }
 
 // Property: an endpoint row holds the result of step 1 and only a catch-all endpoint holds the answers of its random
