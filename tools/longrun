@@ -6,6 +6,9 @@ usage: tools/longrun start        queue each job that is due, then start the run
        tools/longrun status       the last result of each job and the queue
        tools/longrun late         "late <job> <hours> h" for each job queued for over twice its cadence
        tools/longrun --self-test
+A file <git common dir>/longrun/stop holds the queue (the owner, for example while a release is measured on staging):
+"start" queues and starts nothing and the runner takes no job. The job that runs goes on: stop it with TERM to its
+runner. Remove the file and the next "start" goes on as before.
 
 tools/merge-train runs "start" after tools/promote; no agent waits on a run. A job is due when its cadence has passed
 since its last result and origin/dev moved since then, its REQUIRES path exists in origin/dev, and one of its PATHS
@@ -380,7 +383,7 @@ def runner(jobs, gh="gh"):
     except FileExistsError:
         return
     try:
-        while True:
+        while not os.path.exists(os.path.join(home(), "stop")):
             queued = [l.split()[1] for l in lines("queue") if l.split()[1] in jobs]
             if not queued or run_one(queued[0], jobs, gh) == "waiting":
                 return
@@ -426,6 +429,10 @@ def self_test():
             queue_add(j)
         queue_add("fuzz")
         assert len(lines("queue")) == 3, "a job is queued once"
+        open(os.path.join(home(), "stop"), "w").close()
+        runner(jobs, fake)
+        assert lines("results") == [] and len(lines("queue")) == 3, "the stop file: the runner takes no job"
+        os.remove(os.path.join(home(), "stop"))
         runner(jobs, fake)
         got = {f[1]: f[2] for f in (l.split() for l in lines("results"))}
         assert got == {"fuzz": "ok", "soak": "empty", "crash": "failed"} and lines("queue") == [], got
@@ -647,7 +654,9 @@ def main():
     bad = declared(JOBS, MEM_KB, STACK_KB, PAUSE)
     if bad:
         sys.exit("tools/longrun: wrong memory declaration: " + "; ".join(bad))
-    if opt.what == "start":
+    if opt.what == "start" and os.path.exists(os.path.join(home(), "stop")):
+        print("tools/longrun: stopped by %s: nothing queued or started" % os.path.join(home(), "stop"))
+    elif opt.what == "start":
         git("fetch", "--quiet", "origin", "dev")
         for job in due(JOBS, git("rev-parse", "--verify", "--quiet", "origin/dev"), now()):
             queue_add(job)
@@ -662,6 +671,8 @@ def main():
         queue_add(opt.job)
     elif opt.what == "status":
         done = last(JOBS)
+        if os.path.exists(os.path.join(home(), "stop")):
+            print("stopped by %s" % os.path.join(home(), "stop"))
         print("\n".join(["%s %s" % (j, " ".join(done[j][2:]) + " at " + done[j][0] if j in done else "no result yet") for j in JOBS]
                         + [("queued %s since %s " % (j, t) + waits(j)).strip() for t, j in (l.split() for l in lines("queue"))]))
     elif opt.what == "late":
