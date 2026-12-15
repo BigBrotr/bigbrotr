@@ -195,18 +195,22 @@ impl Target {
         ])
     }
 
-    /// Writes `bytes` at `rel`, whole or not at all: a reader never sees a part of the file.
+    /// Writes `bytes` at `rel`, whole or not at all: a reader never sees a part of the file. On a `file://` target the
+    /// file and its folder are synced before the call returns, so a power loss after it never leaves `BACKUP.json`
+    /// empty beside the files it names.
     pub async fn put(&self, rel: &str, bytes: Vec<u8>) -> Result<(), Error> {
         match self {
             Target::File { root, .. } => {
                 let path = root.join(rel);
                 let tmp = root.join(format!("{rel}.tmp"));
                 let write = async {
-                    if let Some(parent) = path.parent() {
-                        tokio::fs::create_dir_all(parent).await?;
-                    }
+                    let parent = path.parent().unwrap_or(root);
+                    tokio::fs::create_dir_all(parent).await?;
                     tokio::fs::write(&tmp, &bytes).await?;
-                    tokio::fs::rename(&tmp, &path).await
+                    // fsync of a read-only descriptor flushes the file's data too (Linux).
+                    tokio::fs::File::open(&tmp).await?.sync_all().await?;
+                    tokio::fs::rename(&tmp, &path).await?;
+                    tokio::fs::File::open(parent).await?.sync_all().await
                 };
                 write.await.map_err(|e| failed(format!("write {rel}: {e}")))
             }

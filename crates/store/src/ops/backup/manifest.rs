@@ -57,7 +57,8 @@ pub struct TableEntry {
     pub table: String,
     /// The `partition_id` of `system.parts`; `all` for a table with no `PARTITION BY`.
     pub partition: String,
-    /// The active rows of the partition when its piece was chosen.
+    /// `count()` of the partition when its piece was chosen: the rows that a restore of the piece gives, without the
+    /// rows that a lightweight `DELETE` hides.
     pub rows: u64,
     pub piece: String,
     pub chain: Vec<String>,

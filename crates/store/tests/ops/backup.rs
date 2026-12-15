@@ -33,27 +33,28 @@ fn endpoint() -> String {
 }
 
 /// The service s3, started once per test process (`docker compose up --no-recreate s3`, unless `BB_TEST_S3` names
-/// another server), and the bucket of the tests.
-async fn s3_up() {
+/// another server), reachable from ClickHouse, and the bucket of the tests.
+async fn s3_up(db: &TempDb) {
     static UP: OnceCell<()> = OnceCell::const_new();
     UP.get_or_init(|| async {
         if std::env::var("BB_TEST_S3").is_err() {
-            let compose = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
-            let status = std::process::Command::new("docker")
-                .args([
-                    "compose",
-                    "-f",
-                    compose,
-                    "up",
-                    "-d",
-                    "--wait",
-                    "--no-recreate",
-                    "s3",
-                ])
-                .status()
-                .unwrap();
-            assert!(status.success(), "docker compose up s3: {status}");
+            compose(&["up", "-d", "--wait", "--no-recreate", "s3"]);
+            if !reachable(db).await {
+                // s3 runs in the network of clickhouse: after a recreate of clickhouse it keeps the old network, stays
+                // healthy, and nothing reaches it. One test process repairs it; the others find it repaired.
+                let lock = std::fs::File::create(std::env::temp_dir().join("bigbrotr-test-s3.lock")).unwrap();
+                lock.lock().unwrap();
+                if !reachable(db).await {
+                    compose(&["up", "-d", "--wait", "--no-deps", "--force-recreate", "s3"]);
+                }
+            }
         }
+        assert!(
+            reachable(db).await,
+            "ClickHouse cannot reach the test S3 at {}; after a recreate of clickhouse: docker compose up -d --wait \
+             --no-deps --force-recreate s3 (docs/spec/deploy.md#test-s3)",
+            endpoint()
+        );
         let bucket = Bucket::new(
             url::Url::parse(&endpoint()).unwrap(),
             UrlStyle::Path,
@@ -78,9 +79,42 @@ async fn s3_up() {
     .await;
 }
 
+/// `docker compose` on the compose.yaml of this checkout.
+fn compose(args: &[&str]) {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
+    let status = std::process::Command::new("docker")
+        .args(["compose", "-f", file])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "docker compose {args:?}: {status}");
+}
+
+/// ClickHouse reaches the S3 server: the answer of its health URL, read by ClickHouse. The body is read, because
+/// `count()` of a `RawBLOB` URL is 1 without a connection (measured on 26.8.59.11).
+async fn reachable(db: &TempDb) -> bool {
+    db.clickhouse()
+        .query(&format!(
+            "SELECT length(raw_blob) FROM url('{}/healthz', RawBLOB) \
+             SETTINGS http_max_tries = 1, http_connection_timeout = 2, max_execution_time = 10",
+            endpoint()
+        ))
+        .fetch_all::<u64>()
+        .await
+        .is_ok()
+}
+
+/// Deletes the folder of `db` at the target, as `TempDb` drops its database: the test S3 keeps its data in memory.
+async fn clean(target: &Target) {
+    for folder in ["backups", "pieces"] {
+        target.remove(folder).await.unwrap();
+    }
+    assert!(files(target).await.is_empty());
+}
+
 /// The target of `db`: its own folder in the test bucket.
 async fn target(db: &TempDb) -> Target {
-    s3_up().await;
+    s3_up(db).await;
     let url = format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint());
     Target::parse(&url, || Ok(format!("{KEY} {SECRET}\n"))).unwrap()
 }
@@ -300,6 +334,78 @@ async fn chains_on_manifest() {
         restored(&db, &entry(&m4, "events", "202412").piece, "r_dec2").await,
         9
     );
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup: `rows` is `count()` of the partition): after a lightweight DELETE, whose rows
+// stay in the parts until a merge, the manifest names the rows that a query sees and that the restore of the piece
+// gives. Source of truth: the rows inserted and deleted here, count() of the table, and RESTORE of the piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_are_count_after_lightweight_delete() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 10, 0).await;
+    db.clickhouse()
+        .query(&format!(
+            "DELETE FROM events WHERE created_at < {}",
+            DEC + 3
+        ))
+        .execute()
+        .await
+        .unwrap();
+    let parts: u64 = db
+        .clickhouse()
+        .query("SELECT sum(rows) FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(parts, 10, "the deleted rows are still in the parts");
+    let doc = run(db.store(), &target, plan(start())).await.unwrap();
+    let dec = entry(&manifest(&target, &doc.id).await, "events", "202412").clone();
+    assert_eq!(dec.rows, 7);
+    assert_eq!(rows(&db, "202412").await, 7);
+    assert_eq!(restored(&db, &dec.piece, "r_deleted").await, 7);
+    clean(&target).await;
+}
+
+// Property (race): a BACKUP of a killed run that ClickHouse still writes when the next run starts ends before expiry
+// deletes its piece, so expiry removes the whole piece and ClickHouse writes no file after it. Source of truth:
+// system.backups, where that BACKUP ends BACKUP_CREATED, and the listing of the target. The BACKUP is slowed by
+// max_backup_bandwidth, so it still runs when the next run starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expiry_waits_for_a_running_backup() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 1_000, 0).await;
+    let t0 = start();
+    let killed = id_of(&db, t0).await;
+    let name = format!(
+        "S3(bb_backup, '{}/pieces/events/202412/{killed}')",
+        db.name()
+    );
+    db.clickhouse()
+        .query(&format!(
+            "BACKUP TABLE events PARTITION ID '202412' TO {name} SETTINGS max_backup_bandwidth = 20000 ASYNC"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    let status = "SELECT toString(status) FROM system.backups WHERE name = ?";
+    let ch = db.clickhouse();
+    let before: String = ch.query(status).bind(&name).fetch_one().await.unwrap();
+    assert_eq!(before, "CREATING_BACKUP");
+    let next = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let ended: String = ch.query(status).bind(&name).fetch_one().await.unwrap();
+    assert_eq!(ended, "BACKUP_CREATED");
+    assert_eq!(next.expiry_before.pieces, 1, "{next:?}");
+    let left: Vec<String> = files(&target)
+        .await
+        .into_iter()
+        .map(|(p, _)| p)
+        .filter(|p| p.contains(&format!("/{killed}")))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    clean(&target).await;
 }
 
 // Property (docs/spec/deploy.md#backup, test `backup_after_killed_piece`): a backup killed inside a piece, and killed
@@ -366,6 +472,7 @@ async fn backup_after_killed_piece() {
         .filter(|p| p.contains(&format!("/{killed}/")))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+    clean(&target).await;
 }
 
 // Property (test `backup_lock_single_writer`): while another process holds the job lock `backup`, `backup run` waits,
@@ -433,18 +540,36 @@ async fn backup_lock_single_writer() {
         .collect();
     // The dead holder's row, the refused run's row (it never took the lock: no row), the run that waited.
     assert_eq!(states, ["failed", "done"]);
+    clean(&target).await;
 }
 
 // Property (test `backup::refuses_same_file_system`): a file:// target whose disk `backups` is on the file system of
-// the ClickHouse data exits 2 with "this is not a backup", before the lock and before any write. Source of truth: the
-// test ClickHouse of compose.yaml, whose disk `backups` is a folder of its data volume.
-#[tokio::test]
+// the ClickHouse data exits 2 with "this is not a backup", before the lock and before any write, also while inserts
+// change the free bytes between the reads of the two disks. Source of truth: the test ClickHouse of compose.yaml,
+// whose disk `backups` is a folder of its data volume.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_same_file_system() {
     let db = TempDb::new().await;
     let target = Target::parse("file:///mnt/usb/bigbrotr-backups", || unreachable!()).unwrap();
-    let e = run(db.store(), &target, plan(start())).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
-    assert!(e.to_string().starts_with("this is not a backup"), "{e}");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let writes = async {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            insert(&db, DEC, 100, 0).await;
+        }
+    };
+    let refusals = async {
+        let mut out = Vec::new();
+        for _ in 0..20 {
+            out.push(run(db.store(), &target, plan(start())).await.unwrap_err());
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        out
+    };
+    let ((), refusals) = tokio::join!(writes, refusals);
+    for e in refusals {
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert!(e.to_string().starts_with("this is not a backup"), "{e}");
+    }
     let jobs: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM job WHERE name = 'backup'", &[])
@@ -495,29 +620,43 @@ async fn backup_has_no_keys() {
         }
     }
     assert!(!serde_json::to_string(&doc).unwrap().contains(SECRET));
+    clean(&target).await;
 }
 
 // Property (`s3_credentials_not_in_query_log`, docs/spec/security.md#secrets): after a backup to S3, no query in
-// `system.query_log` holds the secret, and `system.named_collections` shows it hidden. Source of truth: the logs of
-// the ClickHouse server, read as admin.
+// `system.query_log` and no line of the server log (`system.text_log`, every level) since the test started holds the
+// secret, and `system.named_collections` shows it hidden. Source of truth: the logs of the ClickHouse server, read as
+// admin. Each check compares hex with hex: a literal secret in a check would be folded into a log line of the server
+// ("Query condition cache ... position(query, _CAST('<secret>' ...))", measured), so the check would make the leak.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_credentials_not_in_query_log() {
     let db = TempDb::new().await;
-    let target = target(&db).await;
-    insert(&db, DEC, 2, 0).await;
-    run(db.store(), &target, plan(start())).await.unwrap();
     let ch = db.clickhouse();
-    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
-    // The secret goes into the check in hex, so the check itself never logs it.
-    let leaks: u64 = ch
-        .query(&format!(
-            "SELECT count() FROM system.query_log WHERE position(query, unhex('{}')) > 0",
-            hex::encode(SECRET)
-        ))
+    let since: u32 = ch
+        .query("SELECT toUnixTimestamp(now())")
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!(leaks, 0);
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    run(db.store(), &target, plan(start())).await.unwrap();
+    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let hex = hex::encode_upper(SECRET);
+    for (log, column) in [
+        ("query_log", "query"),
+        ("query_log", "exception"),
+        ("text_log", "message"),
+    ] {
+        let leaks: u64 = ch
+            .query(&format!(
+                "SELECT count() FROM system.{log} WHERE event_time >= toDateTime({since}) \
+                 AND position(hex({column}), '{hex}') > 0"
+            ))
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(leaks, 0, "system.{log}.{column} holds the secret");
+    }
     let shown: String = ch
         .query("SELECT toString(collection) FROM system.named_collections WHERE name = 'bb_backup'")
         .fetch_one()
@@ -527,6 +666,7 @@ async fn s3_credentials_not_in_query_log() {
         shown.contains("[HIDDEN]") && !shown.contains(SECRET),
         "{shown}"
     );
+    clean(&target).await;
 }
 
 // Property (hostile): a manifest that names a piece the target lost makes that partition a new base, so the backup
@@ -572,6 +712,7 @@ async fn damaged_target() {
     );
     let after: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
     assert_eq!(before, after);
+    clean(&target).await;
 }
 
 // Property (restricted): the SQL users of the roles cannot back up: `collect` and `census` get ACCESS_DENIED from
@@ -598,6 +739,7 @@ async fn role_users_cannot_back_up() {
             "{user}"
         );
     }
+    clean(&target).await;
 }
 
 // Property (restricted): a target folder that this process cannot write ends the run with exit 1 and names the file,

@@ -66,6 +66,9 @@ services:
   # The tests start it: docker compose up -d --wait --no-recreate s3. It runs in the network of clickhouse, so
   # ClickHouse (BACKUP to S3) and a test on this host (the files of the binary) reach it at one address,
   # http://127.0.0.1:18333. Its data is in memory; the tests make one bucket, and each writes in a folder of its own.
+  # After any recreate of clickhouse, s3 keeps the old network: healthy, but nothing reaches it. The repair (the tests
+  # run it when ClickHouse cannot reach it):
+  #   docker compose up -d --wait --no-deps --force-recreate s3
   s3:
     profiles: [test]   # out of every other command; up names it
     image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f

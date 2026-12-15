@@ -22,6 +22,10 @@ use crate::{Error, Store, ch_error, pg_error};
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
 
+/// The longest wait for a `BACKUP` of a killed run to end before expiry (start value), and the time between two reads.
+const DRAIN_WAIT: Duration = Duration::from_secs(3_600);
+const DRAIN_POLL: Duration = Duration::from_secs(1);
+
 /// The record tables in the reverse order of the write chain: a restored backup has no sighting without its event and
 /// no session beyond the data. The other record tables follow in name order.
 const ORDER: [&str; 5] = ["sessions", "samples", "sightings", "transitions", "events"];
@@ -291,31 +295,52 @@ pub async fn run(store: &Store, target: &Target, run: Run) -> Result<RunDoc, Err
     Ok(doc)
 }
 
-/// The disks `backups` and `default` as ClickHouse sees them: the same total and free bytes in one read is one file
-/// system (docs/spec/deploy.md#backup).
+/// The reads of `system.disks` that the same-file-system check takes. One read is not enough: ClickHouse reads the
+/// two disks one after the other, and a write between them makes one file system look like two.
+const DISK_READS: usize = 3;
+
+/// Two disks with the same total bytes whose free bytes differ by at most this are one file system. The writes of
+/// ClickHouse between the two reads of one query stay far below it (docs/spec/deploy.md#backup); a false refusal is
+/// safe, a false pass writes the backup next to the data.
+const SAME_FS_SLACK: u64 = 64 << 20;
+
+/// `(total, free)` of the disks `backups` and `default`: one file system, within the writes of one read.
+fn one_file_system(backups: (u64, u64), default: (u64, u64)) -> bool {
+    backups.0 == default.0 && backups.1.abs_diff(default.1) <= SAME_FS_SLACK
+}
+
+/// The disks `backups` and `default` as ClickHouse sees them (docs/spec/deploy.md#backup): refused when any of
+/// `DISK_READS` reads shows one file system.
 async fn refuse_same_file_system(store: &Store) -> Result<(), Error> {
-    let disks: Vec<(String, u64, u64)> = store
-        .clickhouse()
-        .query(
-            "SELECT name, total_space, free_space FROM system.disks WHERE name IN ('backups', 'default') \
-             ORDER BY name",
-        )
-        .fetch_all()
-        .await
-        .map_err(ch_error("read system.disks"))?;
-    match disks.as_slice() {
-        [(_, bt, bf), (_, dt, df)] if (bt, bf) != (dt, df) => Ok(()),
-        [_, _] => Err(Error::BackupRefused {
-            reason: "this is not a backup: the folder of BIGBROTR_BACKUP_URL is on the file system of the ClickHouse \
-                     data"
-                .to_owned(),
-            fix: "set BIGBROTR_BACKUP_URL to a folder on another disk, then bigbrotr config env".to_owned(),
-        }),
-        _ => Err(Error::BackupRefused {
-            reason: "ClickHouse has no disk backups for the file:// target".to_owned(),
-            fix: "bigbrotr config env, then docker compose up -d".to_owned(),
-        }),
+    for _ in 0..DISK_READS {
+        let disks: Vec<(String, u64, u64)> = store
+            .clickhouse()
+            .query(
+                "SELECT name, total_space, free_space FROM system.disks WHERE name IN ('backups', 'default') \
+                 ORDER BY name",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error("read system.disks"))?;
+        match disks.as_slice() {
+            [(_, bt, bf), (_, dt, df)] if !one_file_system((*bt, *bf), (*dt, *df)) => {}
+            [_, _] => {
+                return Err(Error::BackupRefused {
+                    reason: "this is not a backup: the folder of BIGBROTR_BACKUP_URL is on the file system of the \
+                             ClickHouse data"
+                        .to_owned(),
+                    fix: "set BIGBROTR_BACKUP_URL to a folder on another disk, then bigbrotr config env".to_owned(),
+                });
+            }
+            _ => {
+                return Err(Error::BackupRefused {
+                    reason: "ClickHouse has no disk backups for the file:// target".to_owned(),
+                    fix: "bigbrotr config env, then docker compose up -d".to_owned(),
+                });
+            }
+        }
     }
+    Ok(())
 }
 
 /// The backup id of `at` and the id of 35 days before it, by the clock of the caller.
@@ -468,6 +493,39 @@ async fn manifests(target: &Target) -> Result<(Vec<Manifest>, Vec<String>), Erro
     Ok((complete, incomplete))
 }
 
+/// A `BACKUP` of a killed run goes on in ClickHouse after its process and its job lock ended (measured on 26.8.59.11);
+/// expiry waits until no `BACKUP` writes to the target, so it never deletes the files of a piece that ClickHouse still
+/// writes. At `DRAIN_WAIT` the run stops before any write or delete.
+async fn drain(store: &Store, target: &Target) -> Result<(), Error> {
+    // `system.backups.name` is the destination as the statement wrote it: `S3(bb_backup, '<prefix>pieces/...')`.
+    let head = target.clickhouse("");
+    let head = head.trim_end_matches("')");
+    let started = Instant::now();
+    loop {
+        let writing: u64 = store
+            .clickhouse()
+            .query("SELECT count() FROM system.backups WHERE status = 'CREATING_BACKUP' AND startsWith(name, ?)")
+            .bind(head)
+            .fetch_one()
+            .await
+            .map_err(ch_error("read system.backups"))?;
+        if writing == 0 {
+            return Ok(());
+        }
+        if started.elapsed() >= DRAIN_WAIT {
+            return Err(Error::BackupFailed {
+                detail: format!(
+                    "{writing} BACKUP statements of an earlier run still write to the target after {} s; nothing was \
+                     written or deleted",
+                    DRAIN_WAIT.as_secs()
+                ),
+                fix: "retry when it ends: SELECT name, status FROM system.backups".to_owned(),
+            });
+        }
+        tokio::time::sleep(DRAIN_POLL).await;
+    }
+}
+
 /// Retention (docs/spec/deploy.md#backup): the manifests outside the kept set first, then the folders of backups that
 /// never wrote their manifest, then every piece that no kept manifest names.
 async fn expire(target: &Target, cutoff: &str) -> Result<Expired, Error> {
@@ -524,6 +582,7 @@ async fn backup(
                 .map_err(ch_error("write the named collection bb_backup"))?;
         }
     }
+    drain(store, target).await?;
     let expiry_before = expire(target, cutoff).await?;
     let (existing, _) = manifests(target).await?;
     if existing.iter().any(|m| m.id == id) {
@@ -690,7 +749,6 @@ async fn copy_postgres(
 struct Partition {
     table: String,
     partition_id: String,
-    rows: u64,
     /// A part was written at or after the start minute of the newest complete manifest.
     changed: u8,
 }
@@ -714,7 +772,7 @@ async fn copy_clickhouse(
     // The record tables are those on the storage policy record, and the ledger, so a restore brings its migrations.
     let partitions: Vec<Partition> = ch
         .query(&format!(
-            "SELECT table, partition_id, sum(rows) AS rows, toUInt8(max(modification_time) >= {since}) AS changed \
+            "SELECT table, partition_id, toUInt8(max(modification_time) >= {since}) AS changed \
              FROM system.parts \
              WHERE database = currentDatabase() AND active AND table IN ( \
                  SELECT name FROM system.tables WHERE database = currentDatabase() \
@@ -757,6 +815,7 @@ async fn copy_clickhouse(
     let mut rebased = Vec::new();
     for table in order {
         let parts = by_table.remove(&table).unwrap_or_default();
+        let counts = counts(store, &table).await?;
         let mut done = TableDone {
             table: table.clone(),
             partitions: u64::try_from(parts.len()).unwrap_or(u64::MAX),
@@ -773,7 +832,8 @@ async fn copy_clickhouse(
             let key = (p.table.clone(), p.partition_id.clone());
             let chain_bad = bad.contains(&key);
             let piece = manifest::piece_path(&p.table, &p.partition_id, id);
-            let choice = manifest::choose(last.get(&key), p.rows, p.changed != 0, chain_bad);
+            let rows = counts.get(&p.partition_id).copied().unwrap_or(0);
+            let choice = manifest::choose(last.get(&key), rows, p.changed != 0, chain_bad);
             let (piece, chain) = match choice {
                 Choice::Same { piece, chain } => (piece, chain),
                 Choice::Increment { base, chain } => {
@@ -806,7 +866,7 @@ async fn copy_clickhouse(
             entries.push(TableEntry {
                 table: p.table,
                 partition: p.partition_id,
-                rows: p.rows,
+                rows,
                 piece,
                 chain,
             });
@@ -814,6 +874,25 @@ async fn copy_clickhouse(
         tables.push(done);
     }
     Ok((tables, entries, rebased))
+}
+
+/// `count()` of each partition of `table`: the rows a restore of its piece gives. `sum(rows)` of `system.parts` also
+/// counts the rows that a lightweight `DELETE` hides until a merge (docs/spec/deploy.md#backup).
+async fn counts(store: &Store, table: &str) -> Result<BTreeMap<String, u64>, Error> {
+    if !safe_segment(table) {
+        return Err(failed(format!(
+            "the table {table:?} has a name no folder can take"
+        )));
+    }
+    let rows: Vec<(String, u64)> = store
+        .clickhouse()
+        .query(&format!(
+            "SELECT _partition_id, count() FROM {table} GROUP BY _partition_id"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error(format!("count the rows of {table}")))?;
+    Ok(rows.into_iter().collect())
 }
 
 async fn backup_piece(
@@ -844,7 +923,35 @@ async fn backup_piece(
 
 #[cfg(test)]
 mod tests {
-    use super::env_lines;
+    use super::{SAME_FS_SLACK, env_lines, one_file_system};
+
+    // Property: one file system is found although a write between the two disk reads moved its free bytes, and two
+    // file systems of different size are never one. Source of truth: the reads of system.disks measured on one file
+    // system under a loop of inserts (equal totals, free bytes up to 624 KiB apart; docs/spec/deploy.md#backup).
+    #[test]
+    fn one_file_system_within_the_writes_of_a_read() {
+        let total = 1_000_000_000_000;
+        assert!(one_file_system(
+            (total, 500_000_000_000),
+            (total, 500_000_000_000)
+        ));
+        assert!(one_file_system(
+            (total, 500_000_000_000),
+            (total, 499_999_000_000)
+        ));
+        assert!(one_file_system(
+            (total, 500_000_000_000),
+            (total, 500_000_000_000 + SAME_FS_SLACK)
+        ));
+        assert!(!one_file_system(
+            (total, 500_000_000_000),
+            (total, 500_000_000_000 + SAME_FS_SLACK + 1)
+        ));
+        assert!(!one_file_system(
+            (total, 500_000_000_000),
+            (total + 4096, 500_000_000_000)
+        ));
+    }
 
     // Property: the copy of .env holds the operator's lines and none of the block that config env writes. Source of
     // truth: the example .env of docs/spec/deploy.md#compose.
