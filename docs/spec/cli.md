@@ -372,7 +372,7 @@ these answers do not fit this machine
 ? How many of the seed list?                                                           [20]
   → 20 relays, about 65 % of events (seed list) · live traffic about 0.23 TB a month · memory need 5.9 GB
 ? 2/4 What to store of each event?                                                          [1]
-  → full · 425 B per event · 25 GB a month · encrypted content not stored
+  → full · 424 B per event · 25 GB a month · encrypted content not stored
 ? 3/4 How far back should history go?                                                 [all] 180d
   → about 148 GB once · history stops at 33 GB free · this disk reaches it in about 11 months
 ? 4/4 Memory for the whole installation (computed need for these answers: 5.9 GB)        [6GB]
