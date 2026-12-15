@@ -21,7 +21,7 @@ use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Status, St
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
 use common::actor::{Counter, Run, replay, spawn, spawn_at, spawn_with};
-use common::tap::{Play, Tap, Up};
+use common::tap::{Frame, Play, Tap, Up};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::prelude::*;
 
@@ -1566,6 +1566,188 @@ async fn stop_during_check_at_credit_zero() {
     let rest = run.stop(bigbrotr_net::actor::Stop::Clean).await;
     drop((copies, rest));
     assert_eq!(pool.in_use(PoolKind::History), 0);
+}
+
+/// The setting of the review of a977202: `fixtures::synthetic(10)` at full credit. The tap passes page 1; on page 2,
+/// the rule-2 page, it sets the credit to 0 and answers in place of the relay with `flood`, past the reservation,
+/// then the page's `EOSE`. Returns the tap and the actor, the history session asked.
+async fn page_cut() -> (bigbrotr_replay::Handle, Tap, Run) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let net = replay(config_replay(fixtures::synthetic(10), Vec::new())).await;
+    let pool = Pool::new(
+        common::actor::POOL_BYTES,
+        common::actor::POOL_BYTES,
+        common::actor::POOL_BYTES,
+    );
+    pool.credit().set(common::actor::POOL_BYTES);
+    let gov = pool.clone();
+    let pages = AtomicUsize::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            let sub = text.split('"').nth(3).unwrap_or_default();
+            let page = text.starts_with(r#"["REQ""#)
+                && sub.starts_with('h')
+                && !text.contains(r#""ids":["#);
+            if page && pages.fetch_add(1, Ordering::SeqCst) == 1 {
+                gov.credit().set(0);
+                return Up::Later(flood(sub, Duration::ZERO));
+            }
+            Up::Pass(text.to_owned())
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_with(tap.addr, pool, Arc::new(Counter::default()));
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    (net, tap, run)
+}
+
+/// Hostile and race, the failing input of the review of a977202: page 2 is cut at credit 0 by a message past its
+/// reservation, with the rest of its answer, and its own `EOSE`, unread on the socket. A check of the stretch walked
+/// before it would hold no reservation (docs/spec/collect.md#req-walk, rule 7) and, on that socket, would read the
+/// page's `EOSE` as its own answer. So no check goes out: the walk ends `budget` at its last passed check, here with
+/// nothing covered, even though the credit comes back at once and the relay serves by id an event of the walked
+/// stretch. Source of truth: the tap's log of the requests, and the replay corpus, which holds `held`.
+#[tokio::test(start_paused = true)]
+async fn page_cut_sends_no_check() {
+    let corpus = fixtures::synthetic(10);
+    let oldest = corpus.iter().map(|e| e.created_at).min().unwrap();
+    let held = corpus.iter().find(|e| e.created_at > oldest).unwrap().id;
+    let (_net, tap, mut run) = page_cut().await;
+    // A checkpoint gets the credit back and asks `held`: on the old path the check passed on the page's `EOSE`.
+    let (copies, checkpoints, end) =
+        walk_101(&mut run, Some(common::actor::POOL_BYTES), &[held]).await;
+    assert!(checkpoints.is_empty(), "{checkpoints:?}");
+    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(TEN)));
+    assert_eq!(sorted(&copies), ids_of(&corpus), "page 1 came in full");
+    let history = tap.history();
+    let reqs = history.iter().filter(|f| f.out && f.head().0 == "REQ");
+    assert_eq!(reqs.count(), 2, "the two pages, no check");
+    assert!(history.iter().all(|f| !f.text.contains(r#""ids":["#)));
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Hostile and restricted: a relay that answers a page after a passed spot check with its events, then with a
+/// `NOTICE` of 64 KiB in place of its `EOSE`, past the rest of the reservation, as the credit drops to 0. The walk
+/// ends `budget` at its last passed check: the events of the cut page come as copies, but no check of the stretch
+/// walked since goes out, so the row does not cover it. Pages of 10 (the tap lowers each `limit`) put the first
+/// checkpoint at page 100 (`CHECK_EVERY`). Source of truth: the replay corpus and the tap's log.
+#[tokio::test(start_paused = true)]
+async fn page_flood_after_events() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // The page whose `EOSE` the tap replaces: past the first checkpoint, whose `EOSE` is one more.
+    const CUT: usize = 110;
+    let corpus = fixtures::synthetic(2_000);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let pool = Pool::new(
+        common::actor::POOL_BYTES,
+        common::actor::POOL_BYTES,
+        common::actor::POOL_BYTES,
+    );
+    pool.credit().set(common::actor::POOL_BYTES);
+    let gov = pool.clone();
+    let eoses = AtomicUsize::new(0);
+    let play = Play {
+        up: Box::new(|text| Up::Pass(common::tap::lower_limit(text, 10))),
+        down: Box::new(move |text| {
+            if text.starts_with(r#"["EOSE","h"#) && eoses.fetch_add(1, Ordering::SeqCst) + 1 == CUT
+            {
+                gov.credit().set(0);
+                return Some(format!(r#"["NOTICE","{}"]"#, "x".repeat(64 << 10)));
+            }
+            Some(text.to_owned())
+        }),
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_with(tap.addr, pool, Arc::new(Counter::default()));
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 2_000,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let unknown = EventId([0xee; 32]);
+    let (copies, checkpoints, end) = walk_101(&mut run, None, &[unknown]).await;
+
+    assert_eq!(checkpoints.len(), 1, "{checkpoints:?}");
+    let checked = bigbrotr_core::Window {
+        t_from: checkpoints[0].t_from,
+        t_to: w.t_to,
+    };
+    assert_eq!((end.status, end.window), (RowStatus::Budget, checked));
+    let got: BTreeSet<EventId> = copies.iter().map(|c| c.0).collect();
+    assert!(
+        corpus
+            .iter()
+            .filter(|e| e.created_at >= checked.t_from)
+            .all(|e| got.contains(&e.id)),
+        "every event of the covered stretch came"
+    );
+    let below = corpus
+        .iter()
+        .filter(|e| e.created_at < checked.t_from && got.contains(&e.id))
+        .count();
+    assert!(below > 0, "the walk read past its last check");
+    let history = tap.history();
+    let cut = history
+        .iter()
+        .position(|f| !f.out && f.head().0 == "NOTICE")
+        .expect("the flood came");
+    assert!(
+        history[cut..].iter().all(|f| !f.out),
+        "no request after the cut"
+    );
+    let checks = history
+        .iter()
+        .filter(|f| f.out && f.text.contains(r#""ids":["#))
+        .count();
+    assert_eq!(checks, 1, "the check at the checkpoint only");
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Race: a NIP-77 session of the same relay comes after a walk whose page was cut at credit 0, once the credit is
+/// back. The cut socket dropped with the rest of the page's answer, so the session reads no frame of the walk's
+/// subscription: it dials a new history socket and ends `ok` over its window. Source of truth: the tap's log, per
+/// connection.
+#[tokio::test(start_paused = true)]
+async fn sync_after_page_cut() {
+    let (_net, tap, mut run) = page_cut().await;
+    let (copies, _, end) = walk_101(&mut run, None, &[]).await;
+    assert_eq!(end.status, RowStatus::Budget);
+    drop(copies);
+    run.pool.credit().set(common::actor::POOL_BYTES);
+    run.actor.history(TEN, Class::Nip77, SessionId(102), None);
+    let open = run.open().await;
+    assert_eq!((open.session, open.method), (SessionId(102), Method::Neg));
+    let (_, end) = run.until_end().await;
+    assert_eq!(
+        (end.session, end.status, end.window),
+        (SessionId(102), RowStatus::Ok, TEN)
+    );
+
+    let history = tap.history();
+    let first = |kind: &str| {
+        history
+            .iter()
+            .find(|f| f.out && f.head().0 == kind)
+            .unwrap()
+    };
+    let (walk, sync) = (first("REQ"), first("NEG-OPEN").conn);
+    assert_ne!(walk.conn, sync, "the cut socket dropped");
+    let late: Vec<(&str, &str)> = history
+        .iter()
+        .filter(|f| f.conn == sync && !f.out)
+        .map(Frame::head)
+        .filter(|&(kind, sub)| kind == "NOTICE" || sub == walk.head().1)
+        .collect();
+    assert!(
+        late.is_empty(),
+        "frames of the walk on the socket of the session: {late:?}"
+    );
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
 /// The most of `times` in any 60 s: a sliding window, as the relay and the ceiling count.

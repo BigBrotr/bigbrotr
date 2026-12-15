@@ -297,10 +297,9 @@ impl Walk {
         });
     }
 
-    /// The governor removed the credit, or the monthly cap: the next page cannot go out, or the reservation does not
-    /// cover the rest of an answer. A stretch walked since the last spot check gets its check first, which goes out
-    /// at credit 0 (docs/spec/collect.md#spot-checks); the walk then ends `budget` with it. During a check, its answer
-    /// cannot be read: the walk ends `budget` at its last passed check.
+    /// The governor removed the credit, or the monthly cap: the next page cannot go out. A stretch walked since the
+    /// last spot check gets its check first, which goes out at credit 0 from the reservation of the last page
+    /// (docs/spec/collect.md#spot-checks); the walk then ends `budget` with it.
     pub fn on_budget(&mut self) {
         // Every second above the one that the next request asks is read: rule 2 asks the `until` second again, and
         // a split asks its second kind by kind.
@@ -319,6 +318,13 @@ impl Walk {
             },
             after: After::Budget,
         };
+    }
+
+    /// At credit 0 the reservation does not cover the rest of an answer, of a page or of a check: the walk ends
+    /// `budget` at its last passed check, with no check of what it walked since. A check would hold no reservation
+    /// (docs/spec/collect.md#req-walk, rule 7).
+    pub fn on_spent(&mut self) {
+        self.stop(Status::Budget);
     }
 
     /// Invalid ids or signatures above 1% of the copies (docs/spec/collect.md#verification): the session covers

@@ -354,8 +354,8 @@ stateDiagram-v2
     Request --> Interrupted: 30 s silence / socket closed
     Request --> Refused: CLOSED rate-limited / host paused
     Request --> RefusedAuth: CLOSED auth-required / restricted
-    Request --> Budget: credit removed / monthly cap, or at credit 0 a message past the reservation, nothing walked since the last check
-    Request --> Check: credit removed / monthly cap, or at credit 0 a message past the reservation, a stretch walked since the last check
+    Request --> Budget: credit removed / monthly cap, nothing walked since the last check; or at credit 0 a message past the reservation, at the last passed check, socket dropped
+    Request --> Check: credit removed / monthly cap, a stretch walked since the last check
     Page --> Check: empty page, until below since, or 100 pages since the last check
     Page --> Saturated: full page, one second
     Page --> Violation: out of filter > 1% or invalid > 1%
@@ -364,7 +364,7 @@ stateDiagram-v2
     Check --> Inconsistent: a missing known id is served by id
     Check --> Request: checkpoint passed, the walk goes on
     Check --> Done: end of the walk, check passed
-    Check --> Budget: credit removed / monthly cap, check passed, or at credit 0 a message past the reservation, unproved
+    Check --> Budget: credit removed / monthly cap, check passed; or at credit 0 a message past the reservation, unproved, socket dropped
     Done --> [*]: status ok
     Interrupted --> [*]
     Refused --> [*]
@@ -396,7 +396,7 @@ Messages on the wire (window of November 2026, page 500):
 → ["CLOSE","h7"]
 ```
 
-Tests that fix these rules: `walk::boundary_second_not_lost`, `walk::saturated_second`, `walk::no_infinite_loop`, `walk::short_page_is_not_end`, `walk::out_of_filter_counted`, `walk::one_request_in_flight`, `walk::host_ceiling` (a replay host counts requests per minute: never above the budget; after a `rate-limited:` the rate halves), `walk::refused_ends_at_point_reached`, `walk::budget_checks_the_walked_stretch`, `walk::budget_in_a_split_second`, `walk::check_at_credit_zero` and `walk::page_at_credit_drop` (a check goes out at credit 0, from the reservation), `walk::check_after_spent_reservation`, `walk::budget_check_flooded` and `walk::page_past_reservation_ends_budget` (at credit 0 nothing waits for credit), `walk::absence_spot_check` ([#spot-checks](#spot-checks)).
+Tests that fix these rules: `walk::boundary_second_not_lost`, `walk::saturated_second`, `walk::no_infinite_loop`, `walk::short_page_is_not_end`, `walk::out_of_filter_counted`, `walk::one_request_in_flight`, `walk::host_ceiling` (a replay host counts requests per minute: never above the budget; after a `rate-limited:` the rate halves), `walk::refused_ends_at_point_reached`, `walk::budget_checks_the_walked_stretch`, `walk::budget_in_a_split_second`, `walk::check_at_credit_zero` and `walk::page_at_credit_drop` (a check goes out at credit 0, from the reservation), `walk::check_after_spent_reservation`, `walk::budget_check_flooded` and `walk::page_past_reservation_ends_budget` (at credit 0 nothing waits for credit), `walk::page_cut_sends_no_check`, `walk::page_flood_after_events` and `walk::sync_after_page_cut` (a page cut at credit 0 ends the walk with no check, on a socket that drops), `walk::absence_spot_check` ([#spot-checks](#spot-checks)).
 
 Release: v0.2.
 
@@ -488,7 +488,7 @@ Rules for every check:
 
 - **Not checkable.** No id of a kind in the [restricted set](#restricted) is sampled, in any session, anonymous or authenticated. An id refused with `CLOSED auth-required:` or `restricted:` counts as "not checkable", never as served or not served.
 - Every served body passes the full verification. A served id whose body fails verification counts as not served, and in the 1% rule.
-- A check request counts in the host's request budget and takes its permit from the session's reservation. It goes out even at credit 0, so a session that already walked can still prove its stretch: a walk that the credit stops checks the stretch walked since its last check, then ends `budget` with it. At credit 0 the check reads only what is left of the reservation: a message of its answer past it ends the check unproved, and the walk ends `budget` at its last passed check, with no wait for credit ([#scheduler](#scheduler), "Budget"). It does not go out during a host pause.
+- A check request counts in the host's request budget and takes its permit from the session's reservation. It goes out even at credit 0, so a session that already walked can still prove its stretch: a walk that the credit stops before its next page checks the stretch walked since its last check, then ends `budget` with it. At credit 0 a request reads only what is left of the reservation: a message of its answer past it ends the request, and the walk ends `budget` at its last passed check, with no wait for credit and no check of what it walked since (a check would hold no reservation, [#req-walk](#req-walk) rule 7). The socket drops with the request: the rest of its answer would come before the answer of the next request on it ([#scheduler](#scheduler), "Budget"). It does not go out during a host pause.
 - With 20 samples, a relay that hides or fakes 15% of its claims is caught with probability 96% (arithmetic: 1 − 0.85^20).
 - A stretch with no missing known ids needs no check: there is nothing to test, and the check passes. An empty answer over a stretch where this installation knows no id of that relay is accepted: it is the one absence a check cannot test. A later sighting of that relay in that stretch then answers `served` from its first-seen time on ([data.md#presence](data.md#presence)).
 - Why missing known ids are sampled and not all required: relays delete events (NIP-09 deletions, limited retention), so a known id that a walk does not return is most often truly gone. The check asks whether the relay still serves it by id; only then is the walk's empty answer false.

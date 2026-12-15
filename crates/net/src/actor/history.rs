@@ -102,7 +102,8 @@ enum Answer {
     /// The pause of the host began before the request went out: nothing was sent.
     Paused,
     /// At credit 0 a message came that the rest of the reservation does not cover (`AtZero::End`): it is dropped,
-    /// and the request ends there. The subscription stays open on the relay.
+    /// and the request ends there. The socket drops with it: the rest of the answer would come before the answer
+    /// of the next request on it.
     Budget,
 }
 
@@ -131,8 +132,9 @@ impl Answer {
     fn open(&self) -> Option<bool> {
         match self {
             Self::Paused => None,
-            Self::Eose | Self::Refused { open: true } | Self::Budget => Some(true),
+            Self::Eose | Self::Refused { open: true } => Some(true),
             Self::Closed(_)
+            | Self::Budget
             | Self::Lost
             | Self::Unsent
             | Self::Violation
@@ -273,9 +275,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
                         Answer::Refused { .. } | Answer::Paused => walk.on_closed("rate-limited"),
-                        // The reservation of the page is spent: the check of the stretch walked before it goes out
-                        // with none, and its first message ends it unproved.
-                        Answer::Budget => walk.on_budget(),
+                        // The reservation of the page is spent at credit 0: a check would hold none (rule 7).
+                        Answer::Budget => walk.on_spent(),
                     }
                 }
                 Step::Check { stretch, saturated } => {
@@ -378,10 +379,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     walk.on_closed("rate-limited");
                     return open;
                 }
-                // The answer does not fit the reservation at credit 0: the stretch stays unproved, and the walk
-                // ends `budget` at its last passed check.
+                // The answer does not fit the reservation at credit 0: the stretch stays unproved.
                 Answer::Budget => {
-                    walk.on_budget();
+                    walk.on_spent();
                     return open;
                 }
             }
@@ -622,7 +622,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Carved::NoCredit => {
                     s.frame(text.len());
-                    self.socket = Some(socket);
                     return Answer::Budget;
                 }
             };
