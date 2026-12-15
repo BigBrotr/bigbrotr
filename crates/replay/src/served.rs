@@ -67,3 +67,49 @@ impl ServedLog {
         lock(&self.file).write_all(lines.as_bytes())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: two logs opened with `append_to` on one file, written from two threads at once (two replay servers
+    // of the load test), leave every frame's lines whole and nothing lost: each line has its four fields and its
+    // relay's id, and the count is the sum of both. Source of truth: the frames the two writers sent, counted here.
+    #[test]
+    fn two_servers_append_whole_lines_to_one_file() {
+        let path = std::env::temp_dir().join(format!(
+            "served-two-{}-{}.log",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let writers: Vec<_> = [1u8, 2]
+            .into_iter()
+            .map(|b| {
+                let log = ServedLog::append_to(&path).unwrap();
+                std::thread::spawn(move || {
+                    let ids = vec![EventId([b; 32]); 3];
+                    for _ in 0..5_000 {
+                        log.append(&format!("ws://127.0.2.{b}:4000"), Method::Live, &ids)
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut count = [0u32; 2];
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            assert_eq!(fields.len(), 4, "a whole line: {line}");
+            let b: u8 = fields[0][13..14].parse().unwrap();
+            assert_eq!(fields[1], wire::hex(&[b; 32]), "the id of its relay");
+            count[usize::from(b - 1)] += 1;
+        }
+        assert_eq!(count, [15_000, 15_000]);
+    }
+}
