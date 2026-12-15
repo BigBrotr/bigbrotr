@@ -652,7 +652,7 @@ The range goes up to the start of the relay's first history session, also when t
 
 The windows below such a point stay `unknown`: no session claims them. A new probe ([#class](#class)) clears the depth limit and lets history ask the window of the last two points once more. "Since the relay's last probe" is read from stored values: the start of the session against `probed_at` of the relay's status row. So a point holds at every step of the plan and after a restart, and a refused window costs the relay one request for each probe, not one for each step. A window that ended `refused_age` is not asked again after a probe.
 
-A relay with no second left to ask is done. So a relay with no closed history session is not done. One `ok` session does not make a relay done while an older month waits. A relay whose older windows are refused is done, and history asks it nothing until its next probe.
+A relay with no second left to ask is done. So a relay with no closed history session is not done. One `ok` session does not make a relay done while an older month waits. A relay whose older windows are refused is done: history asks it nothing more. Its next probe reopens only a window that ended `refused_auth` or `refused_size`.
 
 **Revisits and audit.**
 
