@@ -10,6 +10,8 @@
 //!   failed sessions (docs/spec/collect.md#spot-checks, #restricted).
 //! - `fetch`: which relay each wanted body is asked of, when an id has failed, and when a session that waits on its
 //!   wanted ids ends (docs/spec/collect.md#nip77).
+//! - `unserved`: how a NIP-77 session ends by the ids that its relay announced and never served
+//!   (docs/spec/collect.md#nip77, "Unserved ids").
 //! - `registry`: the actors that a read of the registry stops (docs/spec/collect.md#relays).
 
 pub(crate) mod fetch;
@@ -17,3 +19,4 @@ pub(crate) mod ladder;
 pub(crate) mod plan;
 pub(crate) mod registry;
 pub(crate) mod samples;
+pub(crate) mod unserved;

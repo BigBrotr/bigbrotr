@@ -266,7 +266,7 @@ async fn forward(
 }
 
 /// The `REQ` with its `"limit":N` lowered to at most `cut`; any other text as it is.
-fn lower_limit(text: &str, cut: u64) -> String {
+pub(crate) fn lower_limit(text: &str, cut: u64) -> String {
     const KEY: &str = r#""limit":"#;
     let Some(at) = text.find(KEY).filter(|_| text.starts_with(r#"["REQ""#)) else {
         return text.to_owned();

@@ -575,6 +575,9 @@ impl Signals {
 }
 
 #[cfg(test)]
+mod neg;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 

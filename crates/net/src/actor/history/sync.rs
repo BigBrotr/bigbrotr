@@ -19,7 +19,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, History, send};
+use super::{Answer, AtZero, Carved, History, send};
 use crate::actor::{LocalSet, Report, Running, stop_signal};
 use crate::dial::{Resolve, Socket};
 use crate::limit::Mark;
@@ -594,11 +594,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let permit = tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => return Read::Stopped,
-            p = self.ctx.carve(reserve, text.len()) => p,
+            p = self.ctx.carve(reserve, text.len(), AtZero::Wait) => p,
         };
         match permit {
-            Some(permit) => Read::Text(text, permit),
-            None => Read::Limit,
+            Carved::Permit(permit) => Read::Text(text, permit),
+            // `NoCredit` does not come: a round waits for credit.
+            Carved::TooLarge | Carved::NoCredit => Read::Limit,
         }
     }
 
