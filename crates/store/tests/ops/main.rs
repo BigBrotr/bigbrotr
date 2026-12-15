@@ -6,6 +6,7 @@
 mod doctor;
 mod reconcile;
 mod scrub;
+mod unmigrated;
 
 use std::sync::OnceLock;
 

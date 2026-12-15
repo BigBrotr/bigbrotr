@@ -155,6 +155,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             OpsReport::Doctor(doc) => render::doctor(doc, style),
             OpsReport::Scrub(doc) => render::scrub(doc, style),
             OpsReport::Reconcile(doc) => doc.text(),
+            OpsReport::Unmigrated(problem) => render::problem(problem, style),
         }) {
             0 => report.exit_code(),
             failed => failed,

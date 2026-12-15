@@ -159,10 +159,7 @@ pub async fn run_waiting(store: &Store, wait: Duration) -> Result<DoctorDoc, Err
 async fn check(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
     let engines = engines(store).await?;
     let pending = migrations::migrate(store, Mode::Check).await?;
-    let schema = Schemas {
-        clickhouse: schema_state(Engine::ClickHouse, &pending),
-        postgres: schema_state(Engine::Postgres, &pending),
-    };
+    let schema = Schemas::of(&pending);
     let (data, invariants) = if pending.is_empty() {
         (
             Some(data(store).await?),
@@ -192,23 +189,7 @@ impl DoctorDoc {
         invariants: Option<Invariants>,
         disk: DiskFree,
     ) -> DoctorDoc {
-        let mut findings = Vec::new();
-        for (engine, s) in [
-            (Engine::ClickHouse, schema.clickhouse),
-            (Engine::Postgres, schema.postgres),
-        ] {
-            if s.applied < s.expected {
-                findings.push(Finding {
-                    key: format!("schema.{engine}"),
-                    severity: Severity::Problem,
-                    detail: format!(
-                        "the {engine} schema is at {:04} and this binary expects {:04}: the record is not checked",
-                        s.applied, s.expected
-                    ),
-                    fix: vec!["bigbrotr migrate".to_owned()],
-                });
-            }
-        }
+        let mut findings = schema.findings();
         let mut checks = 4;
         if let Some(inv) = &invariants {
             checks += 6;
@@ -406,6 +387,40 @@ async fn engines(store: &Store) -> Result<Engines, Error> {
         },
     })
 }
+
+impl Schemas {
+    /// The schema of each engine, from the migrations that `migrate` in `Mode::Check` found pending.
+    pub(crate) fn of(pending: &[Step]) -> Schemas {
+        Schemas {
+            clickhouse: schema_state(Engine::ClickHouse, pending),
+            postgres: schema_state(Engine::Postgres, pending),
+        }
+    }
+
+    /// One problem per engine whose schema is behind this binary. `scrub` and `reconcile` give the same and run
+    /// nothing (docs/spec/cli.md#short-commands).
+    pub(crate) fn findings(&self) -> Vec<Finding> {
+        [
+            (Engine::ClickHouse, self.clickhouse),
+            (Engine::Postgres, self.postgres),
+        ]
+        .into_iter()
+        .filter(|(_, s)| s.applied < s.expected)
+        .map(|(engine, s)| Finding {
+            key: format!("schema.{engine}"),
+            severity: Severity::Problem,
+            detail: format!(
+                "the {engine} schema is at {:04} and this binary expects {:04}: the record is not checked",
+                s.applied, s.expected
+            ),
+            fix: vec![MIGRATE.to_owned()],
+        })
+        .collect()
+    }
+}
+
+/// The fix of a schema behind this binary.
+pub(crate) const MIGRATE: &str = "bigbrotr migrate";
 
 /// `pending` came from a ledger that matched every file, so the hashes match.
 fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
