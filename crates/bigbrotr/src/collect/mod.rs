@@ -2,8 +2,9 @@
 //! chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
 //!
 //! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map,
-//! loaded at the start, and the admission metrics in the stage; the cursor check of the start repair; the scheduler
-//! and the governor come with their issues.
+//! loaded at the start, and the admission metrics in the stage; the cursor check of the start repair; the net and
+//! store counts on the handles of the registry that `/metrics` serves; the scheduler and the governor come with their
+//! issues.
 
 mod admit;
 mod health;
@@ -32,8 +33,8 @@ use bigbrotr_core::{KindPolicy, Level, SessionId};
 use bigbrotr_net::actor::{self, Handle, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
-use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
+use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::ops::reconcile;
 use bigbrotr_store::pg::SessionIds;
@@ -48,6 +49,7 @@ use tokio::time::Instant;
 use crate::cli::Out;
 use crate::config::{self, Relays, seeds::Seeds};
 use crate::date::Date;
+use crate::metrics::Handles;
 
 pub(crate) use health::health;
 
@@ -90,7 +92,8 @@ impl From<Error> for Failure {
 
 /// `bigbrotr collect`: exit 0 after SIGTERM once the last epoch is acknowledged; 2 with a file or a schema that is not
 /// valid for it; 1 when the database has another collect or an engine stays unreachable (docs/spec/cli.md#short-commands).
-pub(crate) fn role(path: &Path, out: &Out) -> u8 {
+/// The net and store parts count on `handles`, the handles of the registry that `/metrics` serves.
+pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let checked = config::check(path, Date::today(), Seeds::load());
     let Some((config, derived)) = checked.valid else {
         let detail: Vec<String> = checked.errors.iter().map(|f| f.message.clone()).collect();
@@ -136,7 +139,7 @@ pub(crate) fn role(path: &Path, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    match runtime.block_on(run(&ch, &pg, urls, limits, pool, config.provenance)) {
+    match runtime.block_on(run(&ch, &pg, urls, limits, pool, config.provenance, &handles)) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Failure::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -183,12 +186,13 @@ async fn run(
     limits: Limits,
     pool: Pool,
     provenance: bool,
+    handles: &Handles,
 ) -> Result<Stopped, Failure> {
     // Before any step: a SIGTERM during the start ends the role with nothing written.
     let mut signals = Signals::new()?;
     let resolver = Resolver::new().map_err(|e| Failure::Host("the DNS resolver", e))?;
     let begun = async {
-        let started = start(ch, pg, urls, provenance).await?;
+        let started = start(ch, pg, urls, provenance, &handles.store).await?;
         // After `start`: the engines answered, so a name of the Compose network has its address now.
         Ok::<_, Failure>((started, engines(ch, pg, &resolver).await?))
     };
@@ -209,7 +213,7 @@ async fn run(
     let shared = Shared {
         guard: Guard::default().with_engines(engines),
         resolver: Arc::new(resolver),
-        table: Table::new(Arc::clone(&clock), &NetMetrics::default()),
+        table: Table::new(Arc::clone(&clock), &handles.net),
         clock,
         ids: Arc::new(StoreIds {
             store: Arc::clone(&store),
@@ -225,7 +229,8 @@ async fn run(
     // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
     let (acks, acks_rx) = watch::channel(None);
     let chain = tokio::spawn(chain::run(items_rx, writer, acks));
-    // `/metrics` serves this registry from its issue on (docs/spec/code.md#metrics).
+    // No endpoint serves this registry: the admission metrics count on it until the served registry registers them
+    // (#1329, then #1396).
     let mut registry = Registry::default();
     let admission = admit::Admission {
         read: admit::read_of(Arc::clone(&store)),
@@ -285,11 +290,12 @@ async fn start(
     pg: &str,
     urls: Vec<RelayUrl>,
     provenance: bool,
+    metrics: &StoreMetrics,
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
     store.collect_lock().await?;
     schema(&store).await?;
-    let mut writer = store.writer().await?;
+    let mut writer = store.writer().await?.with_metrics(metrics.clone());
     repair(&store, &mut writer).await?;
     let (map, loaded) = load_map(&store, admit::now_ms(), provenance).await?;
     // After the repair, which closes the open sessions at this W. No `batch` row of collect, or a W of 0, is a first
