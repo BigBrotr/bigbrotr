@@ -299,9 +299,14 @@ pub struct Limits { pub max_event_size: u32, pub live_per_s: u32, pub burst: u32
                     pub neg_message_max: usize, pub silent_s: u32, pub invalid_permille: u32 }
 /// Where an actor takes each new session id: collect takes them from the sequence `session_id`, in blocks.
 pub trait Ids: Send + Sync { fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>>; }
-/// What the actors of a process share: what `dial` needs, the clock of the table, the session ids.
+/// The dedupe map lookup that collect gives its actors: the fingerprint of the verified signature of a known id
+/// (collect.md#verification, step 8); `None` gets the full check. It runs on the actor's task once per copy: RAM only.
+pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
+/// What the actors of a process share: what `dial` needs, the clock of the table, the session ids, and what `admit`
+/// takes: the kind policy, fixed for the life of the process (config.md#reload), and the fingerprints (v0.2).
 pub struct Shared<R: dial::Resolve> { pub guard: dial::Guard, pub resolver: Arc<R>, pub table: addr::Table,
-                                      pub clock: Arc<dyn addr::Clock>, pub ids: Arc<dyn Ids>, pub limits: Limits }
+                                      pub clock: Arc<dyn addr::Clock>, pub ids: Arc<dyn Ids>, pub limits: Limits,
+                                      pub policy: Arc<KindPolicy>, pub fingerprints: Fingerprints }
 /// One actor per relay: live REQ, then history (NIP-77 or a paged REQ walk) when the scheduler gives it a window.
 /// Without a permit it stops reading its socket; a pause longer than the live pause limit ends the live session
 /// at the instant reading stopped, and recovery asks the gap again ([collect.md#live](collect.md#live)).

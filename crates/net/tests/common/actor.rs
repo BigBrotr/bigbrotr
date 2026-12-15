@@ -13,10 +13,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bigbrotr_core::SessionId;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_net::actor::{self, Handle, Ids, Limits, Report, SessionEnd, SessionOpen, Shared};
+use bigbrotr_core::{KindPolicy, Level, SessionId};
+use bigbrotr_net::actor::{
+    self, Fingerprints, Handle, Ids, Limits, Report, SessionEnd, SessionOpen, Shared,
+};
 use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -159,6 +161,24 @@ pub(crate) fn spawn_limits(
         "ws://replay.test",
         Guard::default(),
         roomy(),
+        full(),
+    )
+}
+
+/// The actor of the relay at `at` that admits each copy with `policy` and `fingerprints`, as collect gives them.
+pub(crate) fn spawn_admitting(
+    at: SocketAddr,
+    policy: KindPolicy,
+    fingerprints: Fingerprints,
+) -> Run {
+    spawn_url(
+        Some(at),
+        None,
+        limits(),
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        (Arc::new(policy), fingerprints),
     )
 }
 
@@ -173,6 +193,7 @@ pub(crate) fn spawn_wss(front: SocketAddr, limits: Limits) -> Run {
         "wss://relay.test",
         guard,
         roomy(),
+        full(),
     )
 }
 
@@ -186,6 +207,7 @@ pub(crate) fn spawn_with(at: SocketAddr, pool: Pool, ids: Arc<dyn Ids>) -> Run {
         "ws://replay.test",
         Guard::default(),
         (pool, ids),
+        full(),
     )
 }
 
@@ -196,6 +218,11 @@ fn roomy() -> (Pool, Arc<dyn Ids>) {
     (pool, Arc::new(Counter::default()))
 }
 
+/// Every kind at `full` and no known id: every copy gets the full check, as before collect gives its map.
+fn full() -> (Arc<KindPolicy>, Fingerprints) {
+    (Arc::new(KindPolicy::all(Level::Full)), Arc::new(|_| None))
+}
+
 /// The actor of `origin` (scheme and host), on the port of `at`.
 fn spawn_url(
     at: Option<SocketAddr>,
@@ -204,6 +231,7 @@ fn spawn_url(
     origin: &str,
     guard: Guard,
     (pool, ids): (Pool, Arc<dyn Ids>),
+    (policy, fingerprints): (Arc<KindPolicy>, Fingerprints),
 ) -> Run {
     // Before the actor exists: a thread that is at a callsite of the actor while another thread installs the
     // subscriber can keep that callsite off for the whole process (`common::log`).
@@ -224,6 +252,8 @@ fn spawn_url(
         clock: clock.clone(),
         ids,
         limits,
+        policy,
+        fingerprints,
     };
     let url = canonical(&format!("{origin}:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
@@ -317,6 +347,7 @@ impl Run {
     /// name (`replay.test`), on the same per-address table and clock; its own resolver, session ids, pool and reports.
     pub(crate) fn beside(&self, at: SocketAddr, relay: bigbrotr_core::RelayId) -> Run {
         let (pool, ids) = roomy();
+        let (policy, fingerprints) = full();
         let (tx, lookups) = mpsc::unbounded_channel();
         let address = Arc::new(Mutex::new(Some(at.ip())));
         let shared = Shared {
@@ -329,6 +360,8 @@ impl Run {
             clock: self.clock.clone(),
             ids,
             limits: limits(),
+            policy,
+            fingerprints,
         };
         let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
         let (sink, reports) = mpsc::channel(64);
