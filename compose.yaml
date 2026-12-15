@@ -35,8 +35,11 @@ services:
     configs: [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     mem_limit: 8g
+    # Healthy when the server answers on the address of the container, as migrate and collect reach it. On a new
+    # volume the entrypoint first runs a server on 127.0.0.1 only (CLICKHOUSE_DB), stops it, then starts the real
+    # one; a check on localhost passes on that first server and up --wait returns before the real one listens.
     healthcheck:
-      test: ["CMD", "clickhouse-client", "--user", "bigbrotr", "--password", "bigbrotr", "-q", "SELECT 1"]
+      test: ["CMD-SHELL", "clickhouse-client --host \"$$HOSTNAME\" --user bigbrotr --password bigbrotr -q 'SELECT 1'"]
       interval: 2s
       retries: 60
 

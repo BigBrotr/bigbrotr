@@ -520,7 +520,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         recv_ms: at,
                         permit,
                     };
-                    match s.admit(&r, &self.ctx.shared.limits) {
+                    match s.admit(&r, &self.ctx.shared) {
                         Ok(Some(copy)) => match fate(Some(&copy)) {
                             Fate::New => {
                                 s.found += 1;

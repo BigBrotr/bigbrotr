@@ -197,16 +197,16 @@ The `encrypted` shares agree with the 9.8% of events and 43.5% of raw content by
 
 <a id="kind-group-ids"></a>**The groups that the estimate uses.** Every stored kind is in one group: `encrypted` (the list of [config.md#encrypted](config.md#encrypted)), `app` (30078, 1000, 334), `social` (0, 1, 3, 5, 6, 7, 9735, 10002), `other` (every other kind). Ephemeral kinds are `skip` at the default levels and in no group. The bytes per event of a group are the bytes on disk of its `events` rows over its events: the rows of the group's kinds copied into a scratch table with the DDL of `events`, merged with `OPTIMIZE FINAL`, and `sum(bytes_on_disk)` of its active parts over its rows. The bytes per event in total are `sum(bytes_on_disk)` of the active parts of every table of the database `bigbrotr` over the distinct events. The header of the seed list ([census.md#seeds](census.md#seeds)), the `init` estimate ([cli.md#init](cli.md#init)) and the check of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 4 all use this definition.
 
-Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 64 B (52.1 measured plus about 12 B for millisecond times), locators and statistics 117 B (80 B at `meta`, no `tags` rows), other record rows 15 B:
+Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 67 B (52.1 measured plus about 15 B for millisecond times: 9.69 × 1.53 B, [#codecs](#codecs)), locators and statistics 117 B (80 B at `meta`, no `tags` rows), other record rows 15 B:
 
 | What is kept | `events` per event | Total per event |
 |---|---|---|
-| every kind `full` | 447 (measured) | 643 |
-| the defaults: `encrypted = "lean"`, all else `full` | 447 − 278 × 0.595 = 282 | 478 |
-| no content anywhere (`lean`) | 169 | 365 |
-| index only (`meta`) | 42 | 201 |
+| every kind `full` | 447 (measured) | 646 |
+| the defaults: `encrypted = "lean"`, all else `full` | 447 − 278 × 0.595 = 282 | 481 |
+| no content anywhere (`lean`) | 169 | 368 |
+| index only (`meta`) | 42 | 204 |
 
-Provenance `off` removes the 64 B of sightings: 10% of the first total, 13% at the defaults, 32% at `meta` (estimate).
+Provenance `off` removes the 67 B of sightings: 10% of the first total, 14% at the defaults, 33% at `meta` (estimate).
 
 A slow volume for old data needs no kind list: whole months move by age with `TTL ... TO VOLUME` or `MOVE PARTITION` (a later row; trigger: a user with a second disk class asks).
 
@@ -263,7 +263,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
 
 **Provenance `off`.** No sighting row is written and no relay link is kept ([config.md#provenance](config.md#provenance)). Provenance can be turned off and on again; `config_log` records each period. A period without provenance reads "not recorded", never "zero relays" ([#views](#views)). Without sightings, a NIP-77 session compares the relay's set against the global id set from `events` for the window (no per-relay local set), and the dedupe map loads its windows from `events` and `id_index` ([collect.md#dedupe-map](collect.md#dedupe-map)).
 
-Bytes per row (measured): 3.00 B per address row on the whole test corpus (23.08 rows per event, 69.3 B per event); 5.38 B per row when the rows of one canonical relay are merged (9.69 rows per event, 52.1 B per event: the id repeats less). The `id` column costs 3.4 B of the 5.38. Live collection never connects an address already known as an alias, so live rows are close to one per canonical relay; an import keeps the address rows of its source ([#import](#import)). The `first_seen` of the test corpus is a crawl time in whole seconds; live times in milliseconds cost about 1.25 B more per row (estimate; the full-density month measured 2.57 B for `first_seen` in milliseconds against 1.26 B in seconds). On that month (synthetic, 23.08 address rows per event, merged into one part) a row took 5.23 B, not the 4.25 B of 3.00 + 1.25: `relay` 0.90 B against 0.48, and `method` 0.22 B because the generator draws it at random (measured; without `method` about 5.0 B, estimate).
+Bytes per row (measured): 3.00 B per address row on the whole test corpus (23.08 rows per event, 69.3 B per event); 5.38 B per row when the rows of one canonical relay are merged (9.69 rows per event, 52.1 B per event: the id repeats less). The `id` column costs 3.4 B of the 5.38. Live collection never connects an address already known as an alias, so live rows are close to one per canonical relay; an import keeps the address rows of its source ([#import](#import)). The `first_seen` of the test corpus is a crawl time in whole seconds; live times in milliseconds cost 1.53 B more per row (measured on the live staging record, 19 relays, [#codecs](#codecs); the full-density month measured 2.57 B for `first_seen` in milliseconds against 1.26 B in seconds). On that month (synthetic, 23.08 address rows per event, merged into one part) a row took 5.23 B, not the 4.53 B of 3.00 + 1.53: `relay` 0.90 B against 0.48, and `method` 0.22 B because the generator draws it at random (measured; without `method` about 5.0 B, estimate).
 
 Release: v0.1. The columns, types, key, `method` values and `src` meaning are settled at the v0.2 close; the partition granularity, codecs and fsync settings at the v0.3 close; all frozen at v1.0 ([#freeze](#freeze)).
 
@@ -438,7 +438,7 @@ Every answer carries its proof: the sighting (method, `src`, `first_seen`), the 
 
 Absence holds for one access class only. No session proves absence of a kind of the `restricted` set (kinds 4, 1059, 78, 30078, [collect.md#restricted](collect.md#restricted)), anonymous or authenticated: relays serve those kinds only to a party of the event (NIP-17, NIP-78, and common relay software for kind 4), and the installation's keys are never a party. The set is part of the logical model ([#freeze](#freeze)). The `encrypted` group of [config.md#encrypted](config.md#encrypted) is a storage group only and plays no part here.
 
-**Removed data.** When `prune` or `keep` removed the sightings or the body of E for a window, the answer for that window is `unknown` with the reason `removed` and the `prune_log` row as its proof, never `absent` ([#prune](#prune)). Sessions are never pruned, so without this rule a pruned month would read "covered, not seen". A sighting of E on R written after the prune (its `ins` is after the day of the `prune_log` row) wins over the marker: the answer is `served` or `announced`, with that sighting as its proof.
+**Removed data.** When `prune` or `keep` removed the sightings or the body of E for a window, the answer for that window is `unknown` with the reason `removed` and the `prune_log` row as its proof, never `absent` ([#prune](#prune)). Sessions are never pruned, so without this rule a pruned month would read "covered, not seen". A sighting of E on R written after the prune (its `ins` is after the day of the `prune_log` row) wins over the marker: the answer is `served` or `announced`, with that sighting as its proof. A row of the form `months` names its months in `arg` as a JSON array of `mon(created_at)` values, for example `[202410, 202411]`; a row is a marker from its step 0, so a `running` row counts.
 
 **Known limit before v0.5.** An event that a paged relay served and later deleted stays `served` there: absence from a session holds only when R has no sighting of E before `ended`, and only from v0.5 does a spot check that finds a known id not served write its `gone` row ([#transitions](#transitions)).
 
@@ -1308,7 +1308,7 @@ SELECT max(b) FROM (
 | `sightings` 2026-03, one row per canonical relay / per address | 157,073,217 / 210,230,949 | 738 MiB / 831 MiB (measured, same) |
 | `events`, a month of 300 M events at the default levels | 300 M | about 85 GB (estimate: 282 B × 300 M) |
 | `events`, a month of 300 M events, heavy bodies, every kind `full` | 300 M | about 345 GB (estimate: 1,150 B × 300 M) |
-| `sightings`, a month of 300 M events | 2.9 G to 6.9 G | about 19 to 46 GB (estimate: 64.2 to 153 B × 300 M) |
+| `sightings`, a month of 300 M events | 2.9 G to 6.9 G | about 20 to 48 GB (estimate: 67.0 to 159.5 B × 300 M) |
 | `events`, the full-density month: 434 M events, every kind `full`, test corpus bodies | 434,401,737 | 195.9 GB = 182.4 GiB in one part after `OPTIMIZE` (measured, merged); 191.7 GiB in 54 parts before (measured) |
 | `sightings`, the same month, one row per address, live millisecond times | 10,026,331,550 | 52.5 GB = 48.9 GiB (measured, merged) |
 
@@ -1341,7 +1341,7 @@ Bytes per row after `OPTIMIZE FINAL`, compressed, with marks and primary key (me
 | `sightings` column | Codec | B/row, bucket 00, per address | Alternatives measured (B/row) |
 |---|---|---|---|
 | `id` | ZSTD(3) | 1.440 | ZSTD(1) 1.454, ZSTD(19) 1.447, LZ4 1.663, NONE 32.0 |
-| `first_seen` | ZSTD(3) | 1.263 | Delta+ZSTD 1.733; seconds 0.896 (live data needs milliseconds) |
+| `first_seen` | ZSTD(3) | 1.263 | Delta+ZSTD 1.733; seconds 0.896 (live data needs milliseconds). Live staging record, 19.0 M rows, 2.43 rows per event (#524): ZSTD(3) 2.075, Delta+ZSTD 2.237, DoubleDelta+ZSTD 2.249, seconds 0.541 |
 | `relay` | Delta, ZSTD(3) | 0.479 | ZSTD(3) 0.482, T64+ZSTD 0.550, T64 1.734 |
 | `created_at` | Delta, ZSTD(3) | 0.101 | DoubleDelta 0.110, T64 0.176 |
 | `kind` | ZSTD(1) | 0.057 | T64+ZSTD 0.134 |
@@ -1425,10 +1425,10 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.coverage(relay_url, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a removed window is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there) |
 | `bb.relay_check_latest` | scan | `relay_url, type, at, status, reason, ms, health` | from `relay_latest`; host checks joined to each relay of the host |
 | `bb.relay_health_day` | scan | `relay_url`, then the columns of `relay_health_day` after `relay` | from `relay_health_day`, the relay as canonical URL (v0.5) |
-| `bb.event_by_id(id)` | lookup | as `bb.event` | through `id_index`, then the `events` key |
+| `bb.event_by_id(id)` | lookup | as `bb.event` | through `id_index` (up to 8 rows of one 8-byte prefix), then the `events` key range of each row (kind, `pk4` as the pubkey prefix, `created_at`); the full id decides |
 | `bb.sightings_of(id)` | lookup | `id, relay_url, method, access, src, first_seen, delay_ms` (`delay_ms` for local live sightings only, else NULL) | through `id_index`, then the `sightings` key; 0 rows when provenance was off: the caller tells "not recorded" from "no relay" with `config_log` |
 | `bb.events_of(author, kinds)` | lookup | as `bb.event` | `events` key per kind; `kinds = []` goes through `by_author` |
-| `bb.feed(kind)` | lookup | as `bb.event` | through `by_time`, newest first |
+| `bb.feed(kind)` | lookup | as `bb.event` | the newest 100 events of the kind, newest first: the newest 100 `by_time` rows, each counted once however many times unmerged parts hold it (the read goes in key order from the end of each part and stops at row 100, so it reads the copies of those rows and about 2 granules of each part: 8,192 rows on one part of 3 M rows, 446,084 on 302 parts with the newest rows 100 times, measured; test `views::feed_exact_at_any_copy_count`), each read on its own `events` key range (kind, `pk4` as the pubkey prefix, `created_at`), and the full row decides; the rows read do not grow with the kind (test `views::lookups_do_not_grow_with_the_kind`). Older events of a kind: `bb.event` with the kind and a `created_at` range |
 | `bb.tagged(name, value)` | lookup | `id, kind, pubkey, created_at` | through `tags` |
 | `bb.presence(relay_url, id, at)` | lookup | `id, relay_url, presence, reason, absent_as_of, cause, proof` | the presence rule ([#presence](#presence)); `presence` is `served`, `announced`, `absent` or `unknown` (the column is not named `state`: that word is the relay state); `reason` is one of the five reasons of `unknown`, else `''`; `absent_as_of` is the end of the proving session for `absent`, else NULL; `cause` is the removal cause of a removal proof, computed at read time with the rule of [statistics.md#removal-causes](statistics.md#removal-causes), else `''` |
 | `bb.presence_of(id, at)` | lookup | `id, relay_url, presence, reason, absent_as_of, cause, proof` | the presence of one event on every collected canonical relay at once, one row per relay: the sightings through `id_index` and the `sightings` key, the sessions through `coverage_span` (v0.4) or the `sessions` key per relay (v0.3); the `event` summary reads it |
@@ -1577,7 +1577,7 @@ Test `prune::restart_after_crash` (the gate, from v0.3; [code.md#release-tests](
 
 **Rewrites under a full disk.** The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal ([flow.md#disk](flow.md#disk)). Large lightweight deletes slow reads until the next merge (engine documentation), so each rewrite of a partition with deleted rows follows its delete under the governor.
 
-**What a prune does not remove.** Statistics count what was observed. The forms that remove whole months (`--before`, `--provenance`, `keep`) remove rows from the record and the locators, never from the statistics tables: a small disk keeps years of counts (the statistics take 40.8 B per event, measured, against 361 B for the record at the default levels, estimate, [#projection](#projection)). A rebuild copies the rows of those months unchanged ([statistics.md#rebuild](statistics.md#rebuild)). `prune` prints "statistics keep these rows; `bigbrotr maintain rebuild <table> --drop-removed` removes them". The partial forms (`--kind`, `--author`, `--id`, `--to`) leave the month in the record, so the counts stay until the next rebuild, which computes the touched months again from the record; `prune` prints "statistics keep these rows until the next rebuild". An import is not an observation: `prune --import N` starts a rebuild of every statistics table at once, and that rebuild has no row of import N ([statistics.md#rules](statistics.md#rules)).
+**What a prune does not remove.** Statistics count what was observed. The forms that remove whole months (`--before`, `--provenance`, `keep`) remove rows from the record and the locators, never from the statistics tables: a small disk keeps years of counts (the statistics take 40.8 B per event, measured, against 364 B for the record at the default levels, estimate, [#projection](#projection)). A rebuild copies the rows of those months unchanged ([statistics.md#rebuild](statistics.md#rebuild)). `prune` prints "statistics keep these rows; `bigbrotr maintain rebuild <table> --drop-removed` removes them". The partial forms (`--kind`, `--author`, `--id`, `--to`) leave the month in the record, so the counts stay until the next rebuild, which computes the touched months again from the record; `prune` prints "statistics keep these rows until the next rebuild". An import is not an observation: `prune --import N` starts a rebuild of every statistics table at once, and that rebuild has no row of import N ([statistics.md#rules](statistics.md#rules)).
 
 **Re-added rows of a removed month.** A month removed as a whole stays removed for the statistics. A body or a pair whose `created_at` month was removed (`prune_log`), and that arrives again later (a client sends an old kind 0 again, a history sync of a new relay), counts only in the `readded` column of `kind_day` and `relay_day`, never a second time on top of the kept count ([statistics.md#day-job](statistics.md#day-job)). The presence rule answers `served` from such a sighting ([#presence](#presence)).
 
@@ -1780,21 +1780,21 @@ Release: v0.1
 <a id="projection"></a>
 ## Projection to 10 G events
 
-Arithmetic from the measured bytes per event; every result is an estimate. Three cases: **base** = the default levels (`encrypted = "lean"`, every other kind `full`) on test corpus bodies (282 B, [#kind-groups](#kind-groups)), and 9.69 relays per event (live collection does not connect known aliases); **all full** = the same with every kind `full` (447.1 B); **heavy** = larger bodies at `full` (1,150 B, the earlier estimate from samples of late 2026) and 23.08 rows per event. Live `first_seen` in milliseconds adds 1.25 B per sighting (estimate) in every case. `sessions`, `samples`, `transitions`, `retention`, `relays` and the census are 15 B per event (estimate; `samples` about 4 B of it, [#samples](#samples)).
+Arithmetic from the measured bytes per event; every result is an estimate. Three cases: **base** = the default levels (`encrypted = "lean"`, every other kind `full`) on test corpus bodies (282 B, [#kind-groups](#kind-groups)), and 9.69 relays per event (live collection does not connect known aliases); **all full** = the same with every kind `full` (447.1 B); **heavy** = larger bodies at `full` (1,150 B, the earlier estimate from samples of late 2026) and 23.08 rows per event. Live `first_seen` in milliseconds adds 1.53 B per sighting in every case (measured on the live staging record, [#codecs](#codecs)). `sessions`, `samples`, `transitions`, `retention`, `relays` and the census are 15 B per event (estimate; `samples` about 4 B of it, [#samples](#samples)).
 
 | Part | Base, per event | Base at 10 G | All full, per event | All full at 10 G | Heavy, per event | Heavy at 10 G |
 |---|---|---|---|---|---|---|
 | `events` | 282 | 2.82 TB | 447.1 | 4.47 TB | 1,150 | 11.50 TB |
-| `sightings` | 9.69 × (5.38 + 1.25) = 64.2 | 0.64 TB | 64.2 | 0.64 TB | 23.08 × 6.63 = 153.0 | 1.53 TB |
+| `sightings` | 9.69 × (5.38 + 1.53) = 67.0 | 0.67 TB | 67.0 | 0.67 TB | 23.08 × 6.91 = 159.5 | 1.59 TB |
 | other record | 15 | 0.15 TB | 15 | 0.15 TB | 15 | 0.15 TB |
 | locators | 16.3 + 37 + 11.2 + 11.3 = 75.8 | 0.76 TB | 75.8 | 0.76 TB | 75.8 | 0.76 TB |
 | statistics | 40.8 (both sets: 6.82 GB on the test corpus) | 0.41 TB | 40.8 | 0.41 TB | 40.8 | 0.41 TB |
-| **total** | **478** | **4.78 TB** | **643** | **6.43 TB** | **1,435** | **14.35 TB** |
-| record only | 361 | 3.61 TB | 526 | 5.26 TB | 1,318 | 13.18 TB |
+| **total** | **481** | **4.81 TB** | **646** | **6.46 TB** | **1,441** | **14.41 TB** |
+| record only | 364 | 3.64 TB | 529 | 5.29 TB | 1,324 | 13.24 TB |
 
-Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.25 B of 3.00 + 1.25, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 3% above 478 and inside the ±30% of the estimate check ([#kind-groups](#kind-groups)). The planning numbers stay at 478 B until the next refresh of the seed header, which carries the measured bytes per kind.
+Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.53 B of 3.00 + 1.53, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 2.5% above 481 and inside the ±30% of the estimate check ([#kind-groups](#kind-groups)). The planning numbers stay at 481 B until the next refresh of the seed header, which carries the measured bytes per kind.
 
-At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 19 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 46 GB in the heavy case (estimates); 196 GB and 52 GB for the full-density month of 433 M events with every kind `full` (measured, merged, [#partitions](#partitions)).
+At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 20 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 48 GB in the heavy case (estimates); 196 GB and 52 GB for the full-density month of 433 M events with every kind `full` (measured, merged, [#partitions](#partitions)).
 
 Release: v0.1
 
@@ -1828,7 +1828,7 @@ Release: v0.3
 ## Not verified
 
 - Production disks, a production-size store and live data. Every time above is on the development disk; every figure at 10 G events is a linear estimate.
-- Live `first_seen` in milliseconds: its bytes per row (the test corpus has crawl times in whole seconds).
+- Live `first_seen` in milliseconds at every relay of the registry: its bytes per row and the best codec (measured on 19 relays of staging, [#codecs](#codecs); the study of v0.3 measures the full relay set).
 - The bytes of `sessions`, `transitions` and the census tables.
 - `sig` with `ZSTD(1)` (measured with `NONE`); the bytes of a table of only `lean` or `meta` rows.
 - Reads of `by_time` and `by_author` under write load.
