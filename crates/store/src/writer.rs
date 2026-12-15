@@ -19,8 +19,8 @@ use tokio::sync::watch;
 use tracing::Instrument;
 
 pub use census::{
-    CensusAck, CensusEpoch, CheckKind, CheckRow, Families, Family, HostCopy, ProbeSlot, Refused,
-    RelayCopy, RoundRow, StateLogRow, Tcp, Verify,
+    CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, Families, Family, HostCopy, ProbeSlot,
+    Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 pub use cold::{Cold, ColdBytes, Hot};
 

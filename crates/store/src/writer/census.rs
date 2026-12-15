@@ -102,6 +102,7 @@ pub struct CheckRow {
     /// The start of the check, in milliseconds.
     pub at_ms: i64,
     pub port: u16,
+    /// A census check takes `round` and `monitor` from its `Round` (`CensusEpoch::push_check`).
     pub round: u32,
     pub monitor: u16,
     /// The census from 1, collect from 128.
@@ -204,11 +205,48 @@ impl CheckRow {
     }
 }
 
-/// One `rounds` row.
+/// An open census round: each check of the round is pushed with it, and `CensusEpoch::push_round` takes it. So no
+/// check of a round can be pushed after its `rounds` row (docs/spec/census.md#storage: a round row never without its
+/// checks). It is not `Clone`: the census opens one per round.
+#[derive(Debug)]
+pub struct Round {
+    number: u32,
+    monitor: u16,
+}
+
+impl Round {
+    pub fn open(number: u32, monitor: u16) -> Round {
+        Round { number, monitor }
+    }
+}
+
+/// A check that `CensusEpoch::push_check` took: the key and the values of its `relay_latest` row. Only `push_check`
+/// makes one, so `push_latest` cannot name a check that was not pushed, or a check changed after its push.
+///
+/// ```compile_fail,E0308
+/// # use bigbrotr_core::doc::{CheckStatus, Health};
+/// # use bigbrotr_store::writer::{CensusEpoch, CheckKind, CheckRow};
+/// let row = CheckRow::new(CheckKind::Open, 1, 10, 0, CheckStatus::Ok);
+/// CensusEpoch::new().push_latest(&row, Some(Health::Up));
+/// ```
+///
+/// A check of a round after its round row does not compile either:
+///
+/// ```compile_fail,E0382
+/// # use bigbrotr_core::doc::CheckStatus;
+/// # use bigbrotr_store::writer::{CensusEpoch, CheckKind, CheckRow, Round, RoundRow};
+/// # fn row() -> RoundRow { unimplemented!() }
+/// let mut e = CensusEpoch::new();
+/// let round = Round::open(1, 1);
+/// e.push_round(round, row());
+/// let _ = e.push_check(&round, CheckRow::new(CheckKind::Open, 1, 0, 0, CheckStatus::Ok));
+/// ```
+#[derive(Debug)]
+pub struct Checked(LatestRecord);
+
+/// One `rounds` row; its number and monitor are those of its `Round`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoundRow {
-    pub round: u32,
-    pub monitor: u16,
     pub started_ms: i64,
     pub finished_ms: i64,
     pub canary_ok: bool,
@@ -375,22 +413,25 @@ impl CensusEpoch {
         Ok(())
     }
 
-    /// A check of the census, after the copies of its host and relay. The writer keeps the first 200 characters of
-    /// `reason_text` and the first 64 of each kept header.
-    pub fn push_check(&mut self, c: CheckRow) -> Result<(), Refused> {
+    /// A check of the census in `round`, after the copies of its host and relay. Its `round` and `monitor` are those
+    /// of `round`. The writer keeps the first 200 characters of `reason_text` and the first 64 of each kept header.
+    /// Returns the check for its `relay_latest` row (`push_latest`).
+    pub fn push_check(&mut self, round: &Round, mut c: CheckRow) -> Result<Checked, Refused> {
         self.census_row(&c)?;
+        c.round = round.number;
+        c.monitor = round.monitor;
+        let latest = LatestRecord::of(&c);
         self.checks.push(CheckRecord::from(c));
-        Ok(())
+        Ok(Checked(latest))
     }
 
-    /// The `relay_latest` row of `check`, a check of this epoch or of an epoch this writer committed before, and the
-    /// health of its relay (`None` for a host or address check). The row has the key and the values of the check,
-    /// so it never names a check that is not stored: step 4 runs after the `checks` step of this epoch and of every
-    /// epoch before it.
-    pub fn push_latest(&mut self, check: &CheckRow, health: Option<Health>) -> Result<(), Refused> {
-        self.census_row(check)?;
-        self.latest.push(LatestRecord::of(check, health));
-        Ok(())
+    /// The `relay_latest` row of `check`, with the health of its relay (`None` for a host or address check). The
+    /// check is in this epoch or in an epoch sent to the census chain before this one: step 4 runs after the
+    /// `checks` step of this epoch and of every epoch before it, so the row never names a check that is not stored.
+    pub fn push_latest(&mut self, check: Checked, health: Option<Health>) {
+        let Checked(mut row) = check;
+        row.health = health_value(health);
+        self.latest.push(row);
     }
 
     /// A row of the `relay_state_log` copy, after the copy of its relay. The census writes it after the PostgreSQL row
@@ -403,9 +444,10 @@ impl CensusEpoch {
         Ok(())
     }
 
-    /// The `rounds` row of a round, after its checks: it is written after the `checks` step of its epoch.
-    pub fn push_round(&mut self, r: RoundRow) {
-        self.rounds.push(RoundRecord::from(r));
+    /// The `rounds` row of `round`, which it closes: no check of the round can come after it. It is written after
+    /// the `checks` step of its epoch, and the checks pushed before it are in this epoch or in an earlier one.
+    pub fn push_round(&mut self, round: Round, r: RoundRow) {
+        self.rounds.push(RoundRecord::of(&round, r));
     }
 
     /// A census row whose host and relay have their copies in this epoch, the relay on that host.
@@ -501,12 +543,18 @@ impl Writer {
         self.copied.extend(relays.iter().map(|r| r.id));
 
         let done = epoch.done;
+        // `checks` is partitioned by month, and ClickHouse refuses an insert over more than 100 partitions
+        // (TOO_MANY_PARTS): the chain would retry such an epoch for ever. An epoch has no bound on its months.
+        let checks_ch = self
+            .ch
+            .clone()
+            .with_setting("max_partitions_per_insert_block", "0");
         let (checks, state_log) = tokio::join!(
             step(
                 &m,
                 done.checks,
                 "checks",
-                insert_all(&self.ch, "checks", epoch.checks.iter())
+                insert_all(&checks_ch, "checks", epoch.checks.iter())
             ),
             step(
                 &m,
@@ -607,11 +655,11 @@ struct RoundRecord {
     vantage_asn: Option<u32>,
 }
 
-impl From<RoundRow> for RoundRecord {
-    fn from(r: RoundRow) -> RoundRecord {
+impl RoundRecord {
+    fn of(round: &Round, r: RoundRow) -> RoundRecord {
         RoundRecord {
-            round: r.round,
-            monitor: r.monitor,
+            round: round.number,
+            monitor: round.monitor,
             started: r.started_ms,
             finished: r.finished_ms,
             canary: if r.canary_ok { 1 } else { 2 },
@@ -682,8 +730,8 @@ struct LatestRecord {
 }
 
 impl LatestRecord {
-    /// The row of a census check, which is never `live`: the census refuses that type before.
-    fn of(c: &CheckRow, health: Option<Health>) -> LatestRecord {
+    /// The row of a census check, which is never `live`: the census refuses that type before. `push_latest` sets the health.
+    fn of(c: &CheckRow) -> LatestRecord {
         LatestRecord {
             host: c.host,
             relay: c.relay,
@@ -695,7 +743,7 @@ impl LatestRecord {
             ms: c.ms,
             doc: c.doc,
             cert: c.cert,
-            health: health_value(health),
+            health: health_value(None),
         }
     }
 }

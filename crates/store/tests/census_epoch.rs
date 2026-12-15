@@ -13,8 +13,8 @@ use bigbrotr_core::{Access, RelayId, SessionId};
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
-    CensusEpoch, CheckKind, CheckRow, Families, Family, HostCopy, ProbeSlot, Refused, RelayCopy,
-    RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp, Verify,
+    CensusEpoch, CheckKind, CheckRow, Checked, Families, Family, HostCopy, ProbeSlot, Refused,
+    RelayCopy, Round, RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp, Verify,
 };
 
 /// 2026-12-09 22:13:20 UTC: the time of the measured rows.
@@ -52,20 +52,16 @@ fn relay(id: u32, host: u32) -> RelayCopy {
     }
 }
 
-/// A census check of `round`, `census-v1`.
-fn check(kind: CheckKind, host: u32, relay: u32, at_ms: i64, round: u32) -> CheckRow {
+/// A census check, `census-v1`; its round and monitor come from the `Round` it is pushed with.
+fn check(kind: CheckKind, host: u32, relay: u32, at_ms: i64) -> CheckRow {
     let mut c = CheckRow::new(kind, host, relay, at_ms, CheckStatus::Ok);
-    c.round = round;
-    c.monitor = 1;
     c.method = 1;
     c.ms = Some(120);
     c
 }
 
-fn round(n: u32, subjects: u32) -> RoundRow {
+fn round(subjects: u32) -> RoundRow {
     RoundRow {
-        round: n,
-        monitor: 1,
         started_ms: T0,
         finished_ms: T0 + 60_000,
         canary_ok: true,
@@ -100,18 +96,20 @@ fn fixture() -> CensusEpoch {
     e.push_relay_copy(relay(10, 1)).unwrap();
     e.push_relay_copy(relay(11, 1)).unwrap();
     e.push_relay_copy(relay(12, 2)).unwrap();
+    let one = Round::open(1, 1);
     let mut checks = Vec::new();
     for (i, (r, h)) in [(10, 1), (11, 1), (12, 2)].into_iter().enumerate() {
         let at = T0 + i64::try_from(i).unwrap() * 1_000;
-        checks.push(check(CheckKind::Open, h, r, at, 1));
-        checks.push(check(CheckKind::Read, h, r, at + 300, 1));
+        checks.push(check(CheckKind::Open, h, r, at));
+        checks.push(check(CheckKind::Read, h, r, at + 300));
     }
     checks[4].status = CheckStatus::Fail;
     checks[4].reason = Some(CheckReason::Timeout);
     checks[4].reason_text = "connect timed out".to_owned();
-    for c in &checks {
-        e.push_check(c.clone()).unwrap();
-    }
+    let checked: Vec<_> = checks
+        .into_iter()
+        .map(|c| e.push_check(&one, c).unwrap())
+        .collect();
     e.push_state_log(change(10, T0 + 60_000, 1)).unwrap();
     e.push_state_log(StateLogRow {
         from_state: None,
@@ -122,9 +120,9 @@ fn fixture() -> CensusEpoch {
         ..change(12, T0 - 1_000, 0)
     })
     .unwrap();
-    e.push_round(round(1, 3));
-    for c in &checks {
-        e.push_latest(c, Some(Health::Up)).unwrap();
+    e.push_round(one, round(3));
+    for c in checked {
+        e.push_latest(c, Some(Health::Up));
     }
     e
 }
@@ -252,7 +250,8 @@ impl Random {
 
 // Property: over 200 random epochs, each with a random step refused, every host and relay that `checks`,
 // `relay_state_log` and the relay copies cite has its copy, every `relay_latest` row its check, and every round its
-// checks: after each refused commit and after each acknowledged one. At the end each row is stored once. Source of
+// checks, also when the `relay_latest` row or the round row comes in the epoch after its checks: after each refused
+// commit and after each acknowledged one. At the end each row is stored once. Source of
 // truth: the invariant queries of `orphans`, and the rows the test pushed.
 #[tokio::test]
 async fn copy_before_first_row() {
@@ -267,8 +266,8 @@ async fn copy_before_first_row() {
     assert!(refused > 100, "{refused} refused commits of 200");
 }
 
-/// `epochs` random epochs of the seed `seed` on a pair of its own, each refused at a random step or at none and then
-/// sent again; checks the order after each commit and the rows at the end. Returns the refused commits.
+/// `epochs` random epochs of the seed `seed` on a pair of its own, and one more for the rows carried from the last,
+/// each refused at a random step or at none and then sent again; checks the order after each commit and the rows at the end. Returns the refused commits.
 async fn random_epochs(seed: u64, epochs: u32) -> u32 {
     let db = TempDb::new().await;
     let mut w = db.census_writer().await;
@@ -278,57 +277,75 @@ async fn random_epochs(seed: u64, epochs: u32) -> u32 {
     let (mut checks, mut changes, mut refused) = (0, 0, 0);
     // `relay_latest` keeps one row per key after a merge: the test counts keys.
     let mut latest = std::collections::HashSet::new();
-    for n in 1..=epochs {
+    // The census writes a round's `relay_latest` rows and its round row at the end of the round, often in the epoch
+    // after its checks: such rows are carried to the next epoch. The last epoch only takes what is carried.
+    let mut carried: Vec<(Checked, Option<Health>)> = Vec::new();
+    let mut carried_round: Option<(Round, RoundRow)> = None;
+    for n in 1..=epochs + 1 {
         let mut e = CensusEpoch::new();
-        for _ in 0..rng.below(2) {
-            next_host += 1;
+        for (c, health) in carried.drain(..) {
+            e.push_latest(c, health);
         }
-        for _ in 0..rng.below(3) {
-            next_relay += 1;
-            relays.push((
-                next_relay,
-                1 + u32::try_from(rng.below(u64::from(next_host))).unwrap(),
+        if let Some((r, row)) = carried_round.take() {
+            e.push_round(r, row);
+        }
+        if n <= epochs {
+            for _ in 0..rng.below(2) {
+                next_host += 1;
+            }
+            for _ in 0..rng.below(3) {
+                next_relay += 1;
+                relays.push((
+                    next_relay,
+                    1 + u32::try_from(rng.below(u64::from(next_host))).unwrap(),
+                ));
+            }
+            // The census pushes the copies of what its rows cite, in each epoch.
+            let cited: Vec<(u32, u32)> = (0..rng.below(4))
+                .filter(|_| !relays.is_empty())
+                .map(|_| rng.pick(&relays))
+                .collect();
+            let host_only = 1 + u32::try_from(rng.below(u64::from(next_host))).unwrap();
+            e.push_host_copy(host(host_only)).unwrap();
+            for &(r, h) in &cited {
+                e.push_host_copy(host(h)).unwrap();
+                e.push_relay_copy(relay(r, h)).unwrap();
+            }
+            let this = Round::open(n, 1);
+            let mut round_checks = 0;
+            let mut rows: Vec<(CheckRow, Option<Health>, (u32, u32))> = Vec::new();
+            for (i, &(r, h)) in cited.iter().enumerate() {
+                let at = T0 + i64::from(n) * 60_000 + i64::try_from(i).unwrap();
+                rows.push((check(CheckKind::Open, h, r, at), Some(Health::Up), (r, h)));
+                if rng.below(3) == 0 {
+                    e.push_state_log(change(r, at, n)).unwrap();
+                    changes += 1;
+                }
+            }
+            let dns_at = T0 + i64::from(n) * 60_000 + 50;
+            rows.push((
+                check(CheckKind::Dns, host_only, 0, dns_at),
+                None,
+                (0, host_only),
             ));
-        }
-        // The census pushes the copies of what its rows cite, in each epoch.
-        let cited: Vec<(u32, u32)> = (0..rng.below(4))
-            .filter(|_| !relays.is_empty())
-            .map(|_| rng.pick(&relays))
-            .collect();
-        let host_only = 1 + u32::try_from(rng.below(u64::from(next_host))).unwrap();
-        e.push_host_copy(host(host_only)).unwrap();
-        for &(r, h) in &cited {
-            e.push_host_copy(host(h)).unwrap();
-            e.push_relay_copy(relay(r, h)).unwrap();
-        }
-        let mut round_checks = 0;
-        for (i, &(r, h)) in cited.iter().enumerate() {
-            let at = T0 + i64::from(n) * 60_000 + i64::try_from(i).unwrap();
-            let c = check(CheckKind::Open, h, r, at, n);
-            e.push_check(c.clone()).unwrap();
-            round_checks += 1;
+            for (c, health, key) in rows {
+                let checked = e.push_check(&this, c).unwrap();
+                round_checks += 1;
+                // Its latest row now, in the next epoch, or none.
+                match rng.below(3) {
+                    0 => e.push_latest(checked, health),
+                    1 => carried.push((checked, health)),
+                    _ => continue,
+                }
+                latest.insert(key);
+            }
+            checks += u64::from(round_checks);
             if rng.below(2) == 0 {
-                e.push_latest(&c, Some(Health::Up)).unwrap();
-                latest.insert((r, h));
-            }
-            if rng.below(3) == 0 {
-                e.push_state_log(change(r, at, n)).unwrap();
-                changes += 1;
+                e.push_round(this, round(round_checks));
+            } else {
+                carried_round = Some((this, round(round_checks)));
             }
         }
-        let dns = check(
-            CheckKind::Dns,
-            host_only,
-            0,
-            T0 + i64::from(n) * 60_000 + 50,
-            n,
-        );
-        e.push_check(dns.clone()).unwrap();
-        e.push_latest(&dns, None).unwrap();
-        round_checks += 1;
-        latest.insert((0, host_only));
-        checks += u64::from(round_checks);
-        e.push_round(round(n, round_checks));
         let fault = rng.below(7);
         if let Some(&(table, _)) = STEPS.get(usize::try_from(fault).unwrap()) {
             db.revoke_insert_from("census", table).await;
@@ -481,9 +498,10 @@ async fn full_chain_waits() {
     let mut second = CensusEpoch::new();
     second.push_host_copy(host(1)).unwrap();
     second.push_relay_copy(relay(10, 1)).unwrap();
+    let two = Round::open(2, 1);
     for at in measured {
         second
-            .push_check(check(CheckKind::Open, 1, 10, at, 2))
+            .push_check(&two, check(CheckKind::Open, 1, 10, at))
             .unwrap();
     }
     tx.send(second).await.unwrap();
@@ -512,6 +530,99 @@ async fn full_chain_waits() {
         .await
         .unwrap();
     assert_eq!(at, measured);
+}
+
+// Property: a check pushed in one epoch, with its `relay_latest` row and its round row in the next epoch, is stored
+// before them: while the epoch of the check is refused at `checks`, the next epoch is held, and its rows come after
+// the check. Source of truth: the query log of ClickHouse; the anti-join of `orphans`.
+#[tokio::test]
+async fn latest_in_a_later_epoch() {
+    let db = TempDb::new().await;
+    let clock = Manual::new(T0);
+    let mut deadline = clock.deadline();
+    let writer = db.census_writer().await.with_inputs(Inputs {
+        clock: Arc::new(clock.clone()),
+        ..Inputs::default()
+    });
+    db.revoke_insert_from("census", "checks").await;
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let (acks, mut ack) = tokio::sync::watch::channel(None);
+    let chain = tokio::spawn(chain::census::run(rx, writer, acks));
+    let epoch_ms = chain::census::EPOCH_MS;
+    deadline
+        .wait_for(|d| *d == Some(T0 + epoch_ms))
+        .await
+        .unwrap();
+
+    let mut first = CensusEpoch::new();
+    first.push_host_copy(host(1)).unwrap();
+    first.push_relay_copy(relay(10, 1)).unwrap();
+    let one = Round::open(1, 1);
+    let checked = first
+        .push_check(&one, check(CheckKind::Open, 1, 10, T0 + 5))
+        .unwrap();
+    tx.send(first).await.unwrap();
+    drop(tx.reserve().await.unwrap());
+    clock.set(T0 + epoch_ms);
+    deadline
+        .wait_for(|d| *d == Some(T0 + 2 * epoch_ms))
+        .await
+        .unwrap();
+
+    // The next epoch holds only the derived rows of the check: no copy, no check.
+    let mut second = CensusEpoch::new();
+    second.push_latest(checked, Some(Health::Up));
+    second.push_round(one, round(1));
+    tx.send(second).await.unwrap();
+    drop(tx.reserve().await.unwrap());
+    clock.set(T0 + 2 * epoch_ms);
+    db.grant_insert_to("census", "checks").await;
+    ack.wait_for(|a| a.is_some_and(|a| a.epoch == 2))
+        .await
+        .unwrap();
+    drop(tx);
+    chain.await.unwrap();
+
+    let log = census_inserts(&db).await;
+    let end_of = |table: &str| log.iter().find(|(t, ..)| t == table).unwrap().2;
+    let start_of = |table: &str| log.iter().find(|(t, ..)| t == table).unwrap().1;
+    assert!(end_of("checks") <= start_of("rounds"), "{log:?}");
+    assert!(end_of("checks") <= start_of("relay_latest"), "{log:?}");
+    assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 1);
+    assert_eq!(count(&db, "SELECT count() FROM rounds").await, 1);
+    assert_eq!(orphans(&db).await, []);
+}
+
+// Property: an epoch whose checks fall in 101 months is acknowledged at its first commit. ClickHouse refuses an
+// insert over more than 100 partitions by default, and the census chain would send such an epoch again for ever.
+// Source of truth: the rows and the active parts of `checks`, counted by SQL.
+#[tokio::test]
+async fn checks_of_101_months() {
+    let db = TempDb::new().await;
+    let mut e = CensusEpoch::new();
+    e.push_host_copy(host(1)).unwrap();
+    e.push_relay_copy(relay(10, 1)).unwrap();
+    let one = Round::open(1, 1);
+    // 31 days apart: each check is in a later month than the one before.
+    for m in 0..101 {
+        e.push_check(
+            &one,
+            check(CheckKind::Open, 1, 10, T0 + m * 31 * 86_400_000),
+        )
+        .unwrap();
+    }
+    e.push_round(one, round(101));
+    db.census_writer()
+        .await
+        .commit_census(&mut e)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT uniqExact(toYYYYMM(at)) FROM checks").await,
+        101
+    );
+    assert_eq!(count(&db, "SELECT count() FROM checks").await, 101);
+    assert_eq!(orphans(&db).await, []);
 }
 
 /// The registry row of `url` in `db`, as its copies: the relay and its host.
@@ -565,9 +676,13 @@ async fn census_and_collect_write_at_once() {
         let mut ours = CensusEpoch::new();
         ours.push_host_copy(h.clone()).unwrap();
         ours.push_relay_copy(r.clone()).unwrap();
-        ours.push_check(check(CheckKind::Open, h.id, r.id.0, T0 + i64::from(n), n))
-            .unwrap();
-        ours.push_round(round(n, 1));
+        let this = Round::open(n, 1);
+        ours.push_check(
+            &this,
+            check(CheckKind::Open, h.id, r.id.0, T0 + i64::from(n)),
+        )
+        .unwrap();
+        ours.push_round(this, round(1));
         let mut theirs = testkit::epoch(u64::from(n));
         theirs.push_session(SessionRow {
             id: SessionId(u64::from(n)),
@@ -688,7 +803,7 @@ async fn hostile_text_stored_as_sent() {
     let mut e = CensusEpoch::new();
     e.push_host_copy(host(1)).unwrap();
     e.push_relay_copy(relay(10, 1)).unwrap();
-    let mut c = check(CheckKind::Open, 1, 10, T0, 1);
+    let mut c = check(CheckKind::Open, 1, 10, T0);
     c.status = CheckStatus::Fail;
     c.reason = Some(CheckReason::Error);
     c.reason_text = long.clone();
@@ -697,7 +812,7 @@ async fn hostile_text_stored_as_sent() {
     c.cf_mitigated = Some(hostile.to_owned());
     c.via = Some(long.clone());
     c.ns = vec![hostile.to_owned()];
-    e.push_check(c).unwrap();
+    e.push_check(&Round::open(1, 1), c).unwrap();
     db.census_writer()
         .await
         .commit_census(&mut e)
@@ -743,42 +858,47 @@ async fn collect_rows_and_missing_copies_refused() {
     e.push_host_copy(host(2)).unwrap();
     assert_eq!(e.push_relay_copy(relay(0, 1)), Err(Refused::ZeroId));
     e.push_relay_copy(relay(10, 1)).unwrap();
-    let live = check(CheckKind::Live, 1, 10, T0, 0);
-    assert_eq!(e.push_check(live.clone()), Err(Refused::NotCensus));
+    let one = Round::open(1, 1);
+    // A refused check gives no `Checked`, so it can have no `relay_latest` row either.
+    let refused = |e: &mut CensusEpoch, c: CheckRow| e.push_check(&one, c).map(drop);
     assert_eq!(
-        e.push_latest(&live, Some(Health::Up)),
+        refused(&mut e, check(CheckKind::Live, 1, 10, T0)),
         Err(Refused::NotCensus)
     );
     for method in [0, 128, 255] {
-        let mut c = check(CheckKind::Open, 1, 10, T0, 1);
+        let mut c = check(CheckKind::Open, 1, 10, T0);
         c.method = method;
-        assert_eq!(e.push_check(c), Err(Refused::NotCensus), "method {method}");
+        assert_eq!(
+            refused(&mut e, c),
+            Err(Refused::NotCensus),
+            "method {method}"
+        );
     }
     assert_eq!(
-        e.push_check(check(CheckKind::Open, 1, 11, T0, 1)),
+        refused(&mut e, check(CheckKind::Open, 1, 11, T0)),
         Err(Refused::NoRelayCopy(11))
     );
     assert_eq!(
-        e.push_check(check(CheckKind::Open, 2, 10, T0, 1)),
+        refused(&mut e, check(CheckKind::Open, 2, 10, T0)),
         Err(Refused::WrongHost { relay: 10, host: 2 })
     );
     assert_eq!(
-        e.push_check(check(CheckKind::Dns, 3, 0, T0, 1)),
+        refused(&mut e, check(CheckKind::Dns, 3, 0, T0)),
         Err(Refused::NoHostCopy(3))
     );
     assert_eq!(
-        e.push_check(check(CheckKind::Dns, 0, 0, T0, 1)),
+        refused(&mut e, check(CheckKind::Dns, 0, 0, T0)),
         Err(Refused::ZeroId)
     );
     assert_eq!(
         e.push_state_log(change(11, T0, 1)),
         Err(Refused::NoRelayCopy(11))
     );
-    let mut restricted = check(CheckKind::Read, 1, 10, T0, 1);
+    let mut restricted = check(CheckKind::Read, 1, 10, T0);
     restricted.status = CheckStatus::Fail;
     restricted.reason = Some(CheckReason::Restricted);
-    e.push_check(restricted.clone()).unwrap();
-    e.push_latest(&restricted, Some(Health::Up)).unwrap();
+    let checked = e.push_check(&one, restricted).unwrap();
+    e.push_latest(checked, Some(Health::Up));
     assert_eq!(e.rows(), 2 + 1 + 1 + 1);
     db.census_writer()
         .await
@@ -820,9 +940,8 @@ async fn check_columns_read_back() {
     let mut e = CensusEpoch::new();
     e.push_host_copy(host(1)).unwrap();
     e.push_relay_copy(relay(10, 1)).unwrap();
-    let mut c = check(CheckKind::Ssl, 1, 10, T0, 7);
+    let mut c = check(CheckKind::Ssl, 1, 10, T0);
     c.port = 443;
-    c.monitor = 3;
     c.status = CheckStatus::Unknown;
     c.reason = Some(CheckReason::Monitor);
     c.http_status = Some(503);
@@ -853,8 +972,9 @@ async fn check_columns_read_back() {
     c.probe_event = Some([0x01; 32]);
     c.probe_slot = Some(ProbeSlot::D);
     c.probe_age_s = Some(3_600);
-    e.push_check(c.clone()).unwrap();
-    e.push_latest(&c, Some(Health::Flaky)).unwrap();
+    let checked = e.push_check(&Round::open(7, 3), c).unwrap();
+    e.push_latest(checked, Some(Health::Flaky));
+    let eight = Round::open(8, 1);
     let reasons = [
         CheckReason::Timeout,
         CheckReason::Dns,
@@ -893,12 +1013,11 @@ async fn check_columns_read_back() {
             1,
             id,
             T0 + 1_000 + i64::try_from(i).unwrap(),
-            8,
         );
         x.status = CheckStatus::Fail;
         x.reason = Some(*r);
-        e.push_check(x.clone()).unwrap();
-        e.push_latest(&x, Some(Health::Down)).unwrap();
+        let checked = e.push_check(&eight, x).unwrap();
+        e.push_latest(checked, Some(Health::Down));
     }
     db.census_writer()
         .await
