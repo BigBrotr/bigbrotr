@@ -56,7 +56,7 @@ pub(super) enum Work {
     },
     Probe {
         ids: Vec<EventId>,
-        reply: oneshot::Sender<crate::probe::Probe>,
+        reply: oneshot::Sender<crate::probe::Probed>,
     },
 }
 
@@ -527,6 +527,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if send(&mut socket, msg.encode()).await.is_err() {
             return Answer::Unsent;
         }
+        s.sent = Some(clock.now());
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;
         let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));

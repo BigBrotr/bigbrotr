@@ -17,9 +17,11 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, Event, EventId, Method, SessionId, Window};
 use bigbrotr_net::actor::{Report, Stop};
 use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
-use bigbrotr_net::probe::{Answers, History, Live, PAGE_START, Probe};
+use bigbrotr_net::probe::{
+    Answers, End, History, Live, PAGE_START, Probe, Probed, Reconciliation, Step,
+};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
-use bigbrotr_replay::{Class as ReplayClass, Hostile, Refusal as Mode};
+use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77, Refusal as Mode};
 use common::actor::{
     BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_at, spawn_with,
 };
@@ -41,13 +43,18 @@ fn old_events(n: usize) -> Vec<Event> {
     fixtures::synthetic_at(n, now_s() - 2 * HOUR)
 }
 
-/// The probe of `run`; `None` when it gave no result.
-async fn probe(run: &Run, ids: Vec<EventId>) -> Option<Probe> {
+/// The probe of `run` with its steps; `None` when it gave no result.
+async fn probed(run: &Run, ids: Vec<EventId>) -> Option<Probed> {
     let result = run.actor.probe(ids);
     let Ok(got) = tokio::time::timeout(LOST, result).await else {
         panic!("the probe never ended");
     };
     got.ok()
+}
+
+/// The result of the probe of `run`; `None` when it gave none.
+async fn probe(run: &Run, ids: Vec<EventId>) -> Option<Probe> {
+    probed(run, ids).await.map(|p| p.probe)
 }
 
 /// Step 5 (docs/spec/collect.md#class): step 2 passes → `nip77`; else step 3 passes → `paged`; else `live`; step 4,
@@ -153,10 +160,26 @@ async fn until_ignored_is_not_paged() {
     for (relay, class) in [(0, Class::Paged), (1, Class::Live)] {
         let mut run = spawn(Some((&net, relay)), None);
         assert_eq!(run.open().await.method, Method::Live);
-        let got = probe(&run, vec![known]).await.unwrap();
+        let Probed { probe: got, steps } = probed(&run, vec![known]).await.unwrap();
         assert_eq!(
             (got.class, got.broad_filters_refused),
             (class, false),
+            "relay {relay}"
+        );
+        // Step 3 got one event: at or below `until` from the relay that obeys it, above it from the other.
+        let Step::History {
+            events,
+            below,
+            above,
+            ..
+        } = steps[2]
+        else {
+            panic!("{steps:?}");
+        };
+        let obeys = u32::from(relay == 0);
+        assert_eq!(
+            (events, below, above),
+            (1, obeys, 1 - obeys),
             "relay {relay}"
         );
         // Step 3 asked `until` = now − 1 h and `limit` 1; no step 4 asked an id.
@@ -173,6 +196,170 @@ async fn until_ignored_is_not_paged() {
             .unwrap();
         assert_eq!(step3.filters[0].until, Some(now_s() - HOUR));
         assert_eq!(step3.filters[0].limit, Some(1));
+    }
+}
+
+/// The number of each step: 1 to 4.
+fn numbers(steps: &[Step]) -> Vec<usize> {
+    steps
+        .iter()
+        .map(|step| match step {
+            Step::Live { .. } => 1,
+            Step::Nip77 { .. } => 2,
+            Step::History { .. } => 3,
+            Step::Ids { .. } => 4,
+        })
+        .collect()
+}
+
+/// The steps of the probe equal the request log of the replay relay: one step per request sent and none for a step
+/// not sent, in the order of the wire, each with its answer. Four relays: class `nip77` with 2,000 events in the last
+/// hour and relay frames of at most 4,096 B, so step 2 takes more than one round; class `paged` with the same events;
+/// class `live` (no event older than 1 h) with no id to ask, so no step 4; and `EmptyAnswer` with a known id, which is
+/// served at step 4. Source of truth: the replay's counters (`requests`, `reqs`) and its corpus, which gives the
+/// NIP-77 set of the last hour and the event of step 3, and the tap's log of the relay's `NEG-MSG`s.
+#[tokio::test(start_paused = true)]
+async fn reports_steps() {
+    let now = now_s();
+    let old = old_events(5);
+    let known = old[0].id;
+    let recent = fixtures::synthetic_at(2_000, now - 3_000);
+    let both: Vec<Event> = old.iter().chain(&recent).cloned().collect();
+    let small = ReplayClass::Nip77(Nip77 {
+        frame_max: 4_096,
+        ..Nip77::default()
+    });
+    let cases = [
+        ("nip77", both.clone(), small, None, Vec::new()),
+        ("paged", both.clone(), ReplayClass::Paged, None, Vec::new()),
+        ("live", recent.clone(), ReplayClass::Paged, None, Vec::new()),
+        (
+            "empty answer",
+            both,
+            small,
+            Some(Hostile::EmptyAnswer),
+            vec![known],
+        ),
+    ];
+    for (name, corpus, class, hostile, ids) in cases {
+        let until = now - HOUR;
+        // The replay's NIP-77 set of the last hour, and the event that step 3 gets: the newest at or below `until`.
+        // `EmptyAnswer` matches nothing to a filter without ids.
+        let broad: &[Event] = if hostile.is_some() { &[] } else { &corpus };
+        let set = broad
+            .iter()
+            .filter(|e| (now - HOUR..now).contains(&e.created_at))
+            .count();
+        let below = broad
+            .iter()
+            .map(|e| e.created_at)
+            .filter(|&at| at <= until)
+            .max();
+        let mut cfg = config(
+            corpus,
+            usize::from(hostile.is_none()),
+            hostile.into_iter().collect(),
+        );
+        cfg.classes = vec![class];
+        let net = replay(cfg).await;
+        let tap = Tap::spawn(net.addr(0), None).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let before = net.counters(0);
+        let Probed { probe: got, steps } = probed(&run, ids.clone()).await.unwrap();
+        let after = net.counters(0);
+
+        // One step per request that the relay received, in the order of the wire.
+        assert_eq!(
+            after.requests.len() - before.requests.len(),
+            steps.len(),
+            "{name}: {steps:?}"
+        );
+        assert_eq!(numbers(&steps), steps_sent(&tap), "{name}");
+        let reqs = &after.reqs[before.reqs.len()..];
+        let neg_opens = after.requests.len() - before.requests.len() - reqs.len();
+        let mut reqs = reqs.iter();
+        let (mut nip77s, mut flagged) = (0, false);
+        for step in &steps {
+            let filter = match step {
+                Step::Nip77 { .. } => None,
+                _ => Some(&reqs.next().unwrap().filters[0]),
+            };
+            match (*step, filter) {
+                (Step::Live { end, .. }, Some(f)) => {
+                    assert_eq!((f.limit, f.until, f.ids.is_none()), (Some(0), None, true));
+                    assert_eq!(end, End::Eose, "{name}");
+                }
+                (Step::Nip77 { done, .. }, None) => {
+                    nip77s += 1;
+                    let sub = tap
+                        .log()
+                        .iter()
+                        .find(|f| f.out && f.text.starts_with(r#"["NEG-OPEN""#))
+                        .map(|f| sub_of(&f.text).to_owned())
+                        .unwrap();
+                    let rounds = tap
+                        .log()
+                        .iter()
+                        .filter(|f| !f.out && f.head() == ("NEG-MSG", sub.as_str()))
+                        .count();
+                    match class {
+                        ReplayClass::Paged => assert_eq!(done, None, "{name}"),
+                        ReplayClass::Nip77(_) => {
+                            let done = done.unwrap();
+                            // 2,000 ids of 32 B do not fit in one frame of 4,096 B.
+                            assert_eq!(rounds > 1, set > 0, "{name}: {rounds} rounds");
+                            assert_eq!(
+                                (done.rounds, done.ids),
+                                (u32::try_from(rounds).unwrap(), u64::try_from(set).unwrap()),
+                                "{name}"
+                            );
+                        }
+                    }
+                }
+                (
+                    Step::History {
+                        end,
+                        events,
+                        below: under,
+                        above,
+                        created_at,
+                        ..
+                    },
+                    Some(f),
+                ) => {
+                    assert_eq!((f.until, f.limit), (Some(until), Some(1)), "{name}");
+                    let n = u32::from(below.is_some());
+                    assert_eq!(
+                        (end, events, under, above, created_at),
+                        (End::Eose, n, n, 0, below),
+                        "{name}"
+                    );
+                }
+                (
+                    Step::Ids {
+                        asked, end, served, ..
+                    },
+                    Some(f),
+                ) => {
+                    assert_eq!(f.ids.as_deref(), Some(ids.as_slice()), "{name}");
+                    assert_eq!((asked, end, served), (1, End::Eose, 1), "{name}");
+                    flagged = true;
+                }
+                (step, filter) => panic!("{name}: {step:?} against {filter:?}"),
+            }
+        }
+        assert!(reqs.next().is_none(), "{name}: a request with no step");
+        assert_eq!((neg_opens, nip77s), (1, 1), "{name}");
+        // Step 4 goes out only after an empty step 3 and with an id: here only on the flagged relay.
+        assert_eq!(steps.len(), if flagged { 4 } else { 3 }, "{name}");
+        assert_eq!(got.broad_filters_refused, flagged, "{name}");
+        let want = match (class, below) {
+            (ReplayClass::Nip77(_), _) => Class::Nip77,
+            (ReplayClass::Paged, Some(_)) => Class::Paged,
+            (ReplayClass::Paged, None) => Class::Live,
+        };
+        assert_eq!(got.class, want, "{name}");
     }
 }
 
@@ -300,11 +487,61 @@ fn play(case: [A; 4]) -> Play {
     play
 }
 
+/// How the tap answered a step that the probe gives, read from the step: its number and the answer. A step with no
+/// answer ends at its silence limit, so a step 2 that took `SILENT` got none.
+fn read(step: &Step) -> (usize, A) {
+    let silent = u64::try_from(SILENT.as_millis()).unwrap();
+    match *step {
+        Step::Live { end: End::Eose, .. } => (1, A::Pass),
+        Step::Live {
+            end: End::Closed { access: false },
+            ..
+        } => (1, A::Fail),
+        Step::Live { end: End::Lost, .. } => (1, A::Silent),
+        // The replay relay has nothing in the last hour.
+        Step::Nip77 {
+            done: Some(Reconciliation { ids: 0, .. }),
+            ..
+        } => (2, A::Pass),
+        Step::Nip77 { done: None, ms } if ms == silent => (2, A::Silent),
+        Step::Nip77 { done: None, .. } => (2, A::Fail),
+        Step::History {
+            end: End::Eose,
+            events: 1,
+            below: 1,
+            above: 0,
+            created_at: Some(_),
+            ..
+        } => (3, A::Pass),
+        Step::History {
+            end,
+            events: 0,
+            below: 0,
+            above: 0,
+            created_at: None,
+            ..
+        } => (3, if end == End::Eose { A::Fail } else { A::Silent }),
+        Step::Ids {
+            asked: 1,
+            end,
+            served,
+            ..
+        } => match (end, served) {
+            (End::Eose, 1) => (4, A::Pass),
+            (End::Eose, 0) => (4, A::Fail),
+            (End::Lost, 0) => (4, A::Silent),
+            _ => panic!("step 4: {step:?}"),
+        },
+        _ => panic!("{step:?}"),
+    }
+}
+
 /// Every order of answers: each of the four steps passes, fails, stays silent or refuses (256 cases). The probe sends
 /// at most four requests, each with a slot of the host ceiling; step 4 only after an empty step 3 (`Fail`), so a
 /// silent or refused step 3 has none; nothing after a refusal, which gives no result and pauses the host; else the
-/// class and the flag of step 5. Source of truth: the tap log, the
-/// table counters, and step 5 applied by hand to the case.
+/// class and the flag of step 5, and one step per request on the wire with the answer of the case and its time: none
+/// on the paused clock for an answer, the silence limit for silence. Source of truth: the tap log, the table
+/// counters, and step 5 applied by hand to the case.
 #[tokio::test(start_paused = true)]
 async fn four_requests_at_most() {
     let corpus = old_events(10);
@@ -317,7 +554,7 @@ async fn four_requests_at_most() {
         let mut run = spawn_at(Some(tap.addr), None);
         assert_eq!(run.open().await.method, Method::Live);
         let before = run.metrics.requests.get();
-        let got = probe(&run, vec![known]).await;
+        let got = probed(&run, vec![known]).await;
 
         let mut want_steps = Vec::new();
         let mut refused = false;
@@ -352,7 +589,22 @@ async fn four_requests_at_most() {
         } else {
             Class::Live
         };
-        let got = got.unwrap_or_else(|| panic!("{case:?}: no result"));
+        let Probed { probe: got, steps } = got.unwrap_or_else(|| panic!("{case:?}: no result"));
+        let answered: Vec<(usize, A)> = steps.iter().map(read).collect();
+        let want: Vec<(usize, A)> = sent.iter().map(|&k| (k, case[k - 1])).collect();
+        assert_eq!(answered, want, "{case:?}");
+        for step in &steps {
+            let ms = if read(step).1 == A::Silent {
+                SILENT
+            } else {
+                Duration::ZERO
+            };
+            assert_eq!(
+                step.ms(),
+                u64::try_from(ms.as_millis()).unwrap(),
+                "{case:?}: {step:?}"
+            );
+        }
         assert_eq!(got.class, class, "{case:?}");
         assert_eq!(
             got.broad_filters_refused,
@@ -366,7 +618,8 @@ async fn four_requests_at_most() {
 }
 
 /// The steps wait for the host ceiling: with the 18 slots of the minute taken, the first step goes out only when the
-/// minute has passed. Source of truth: the time the replay relay counted the request.
+/// minute has passed, and its time does not hold that wait. Source of truth: the time the replay relay counted the
+/// request.
 #[tokio::test(start_paused = true)]
 async fn steps_wait_for_the_ceiling() {
     let net = replay(config(old_events(3), 1, Vec::new())).await;
@@ -376,11 +629,13 @@ async fn steps_wait_for_the_ceiling() {
     for _ in 0..REQUESTS_PER_MINUTE {
         let _slot = run.table.request(&run.url).await.unwrap();
     }
-    let got = probe(&run, Vec::new()).await.unwrap();
+    let Probed { probe: got, steps } = probed(&run, Vec::new()).await.unwrap();
     assert_eq!(got.class, Class::Nip77);
     let times = net.counters(0).requests;
     assert_eq!(times.len(), 1 + 3, "the live REQ and three steps");
     assert!(times[1] >= full + Duration::from_secs(60), "{times:?}");
+    // The time of a step runs from its send: the wait for the ceiling is not in it.
+    assert_eq!(steps.iter().map(Step::ms).collect::<Vec<_>>(), [0, 0, 0]);
 }
 
 /// A relay flagged `broad filters refused` (replay `EmptyAnswer` with a known id: every broad filter gets an empty
@@ -587,6 +842,135 @@ async fn silence_fails_each_step() {
     );
     assert_eq!(steps_sent(&tap), [1, 2, 3]);
     assert!(tokio::time::Instant::now() - start >= SILENT * 3);
+}
+
+/// Late and partial answers: each step's time runs from its send to the end of its answer on the paused clock. First
+/// relay: `EOSE` after 212 ms at step 1, `NEG-ERR` after 1.4 s at step 2, and at step 3 one event two hours old after
+/// 5 ms, then nothing, so the step ends at its silence limit after that event (a pass with no end: `paged`, and no
+/// step 4). Second relay: an empty step 3, then at step 4 one of the 20 ids after 50 ms and `CLOSED` at 110 ms (the
+/// flag). Source of truth: the waits that the tap plays, the replay corpus, and the tap log.
+#[tokio::test(start_paused = true)]
+async fn late_and_partial_answers() {
+    let corpus = old_events(3);
+    let known = corpus[0].id;
+    let old = corpus[0].created_at;
+    let event = String::from_utf8(corpus[0].to_json()).unwrap();
+    let net = replay(config(corpus, 1, Vec::new())).await;
+    let ms = |n| Duration::from_millis(n);
+    let silent = u64::try_from(SILENT.as_millis()).unwrap();
+    for empty in [false, true] {
+        let event = event.clone();
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| {
+            let sub = sub_of(text);
+            let eose = format!(r#"["EOSE","{sub}"]"#);
+            match step_of(text) {
+                Some(1) if !empty => Up::Later(vec![(ms(212), eose)]),
+                Some(2) if !empty => Up::Later(vec![(
+                    ms(1_400),
+                    format!(r#"["NEG-ERR","{sub}","error: not served"]"#),
+                )]),
+                Some(3) if !empty => {
+                    Up::Later(vec![(ms(5), format!(r#"["EVENT","{sub}",{event}]"#))])
+                }
+                Some(3) => Up::Answer(eose),
+                Some(4) => Up::Later(vec![
+                    (ms(50), format!(r#"["EVENT","{sub}",{event}]"#)),
+                    (ms(110), format!(r#"["CLOSED","{sub}","error: enough"]"#)),
+                ]),
+                _ => Up::Pass(text.to_owned()),
+            }
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let Probed { probe: got, steps } = probed(&run, ids_with(known, 20)).await.unwrap();
+        assert_eq!(numbers(&steps), steps_sent(&tap));
+        if empty {
+            assert_eq!((got.class, got.broad_filters_refused), (Class::Nip77, true));
+            assert!(
+                matches!(
+                    steps[1],
+                    Step::Nip77 {
+                        done: Some(_),
+                        ms: 0
+                    }
+                ),
+                "{steps:?}"
+            );
+            assert_eq!(
+                steps[2],
+                Step::History {
+                    end: End::Eose,
+                    events: 0,
+                    below: 0,
+                    above: 0,
+                    created_at: None,
+                    ms: 0
+                }
+            );
+            assert_eq!(
+                steps[3],
+                Step::Ids {
+                    asked: 20,
+                    end: End::Closed { access: false },
+                    served: 1,
+                    ms: 110
+                }
+            );
+        } else {
+            assert_eq!(
+                (got.class, got.broad_filters_refused),
+                (Class::Paged, false)
+            );
+            assert_eq!(
+                steps,
+                [
+                    Step::Live {
+                        end: End::Eose,
+                        ms: 212
+                    },
+                    Step::Nip77 {
+                        done: None,
+                        ms: 1_400
+                    },
+                    Step::History {
+                        end: End::Lost,
+                        events: 1,
+                        below: 1,
+                        above: 0,
+                        created_at: Some(old),
+                        ms: 5 + silent
+                    },
+                ]
+            );
+        }
+    }
+}
+
+/// The caller stops waiting while step 2 is held (its deadline drops the receiver): the actor ends that probe, and
+/// the next probe gives only its own steps. Source of truth: the tap log.
+#[tokio::test(start_paused = true)]
+async fn dropped_receiver_keeps_the_actor() {
+    let net = replay(config(old_events(3), 1, Vec::new())).await;
+    let (tap, seen) = hold_step(&net, 2).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let result = run.actor.probe(Vec::new());
+    until_seen(&seen, 2).await;
+    drop(result);
+    let Probed { probe: got, steps } = probed(&run, Vec::new()).await.unwrap();
+    assert_eq!(got.class, Class::Paged);
+    assert_eq!(numbers(&steps), [1, 2, 3]);
+    assert_eq!(steps_sent(&tap), [1, 2, 3, 1, 2, 3]);
+    let silent = u64::try_from(SILENT.as_millis()).unwrap();
+    assert_eq!(
+        steps[1],
+        Step::Nip77 {
+            done: None,
+            ms: silent
+        }
+    );
 }
 
 /// A tap that holds every request of probe step `held` unanswered and counts the probe steps it sees.
@@ -899,7 +1283,11 @@ async fn credit_too_small_waits_for_room() {
                 pool.credit().set(POOL_BYTES);
             }
         }
-        let got = tokio::time::timeout(LOST, result).await.unwrap().ok();
+        let got = tokio::time::timeout(LOST, result)
+            .await
+            .unwrap()
+            .ok()
+            .map(|p| p.probe);
         if then == "room" {
             let got = got.unwrap();
             assert!(got.broad_filters_refused);
