@@ -772,6 +772,177 @@ async fn open_sessions_close_at_w() {
     assert_eq!(w.close_open_sessions().await.unwrap(), 0);
 }
 
+// Property: `open_sessions` counts the sessions whose final row is `open`, as the user `collect`, and writes nothing:
+// a session with a later closed row is not counted, and the rows of both engines are the same before and after.
+// Source of truth: the session rows the test committed, and raw counts read with SQL written here.
+#[tokio::test]
+async fn open_sessions_count_without_a_write() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 2).await;
+    let w = db.store_as("collect").await.writer().await.unwrap();
+    assert_eq!(w.open_sessions().await.unwrap(), 0);
+    let mut epoch = testkit::epoch(1);
+    epoch.push_session(session(1, relays[0], 100, 200, Status::Open));
+    epoch.push_session(session(2, relays[1], 100, 200, Status::Ok));
+    epoch.push_session(session(3, relays[1], 100, 200, Status::Open));
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    db.writer().await.commit(&epoch).await.unwrap();
+    // The final row of session 3, in a later epoch, as the actor writes it.
+    let mut epoch = testkit::epoch(2);
+    epoch.push_session(session(3, relays[1], 100, 200, Status::Interrupted));
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    db.writer().await.commit(&epoch).await.unwrap();
+    let rows = || async {
+        (
+            ch_count(&db, "SELECT count() FROM sessions").await,
+            pg_count(&db, "SELECT count(*) FROM batch").await,
+            pg_count(&db, "SELECT count(*) FROM marked_day").await,
+        )
+    };
+    let before = rows().await;
+    assert_eq!(before, (4, 2, 0));
+    assert_eq!(w.open_sessions().await.unwrap(), 1);
+    assert_eq!(w.open_sessions().await.unwrap(), 1);
+    assert_eq!(rows().await, before);
+}
+
+/// The marks of `marked_day`: table, insert day, `since` in Unix milliseconds.
+async fn marks(db: &TempDb) -> Vec<(String, i32, i64)> {
+    db.postgres()
+        .query(
+            "SELECT tbl, ins, (extract(epoch FROM since) * 1000)::bigint FROM marked_day ORDER BY tbl, ins",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+// Property: `mark_days` marks each UTC insert day of `[from, to)` for each given locator in one transaction, through
+// the store of the user `collect`: a day already marked keeps its first `since`, the end of the range is open, an
+// empty range or no locator writes nothing, a day beyond the `UInt16` days of `ins` is the last one (the day the
+// writer gives a row sealed then), a refused row rolls back every mark of the call, and two calls at once on the same
+// days leave one row per day and locator. Source of truth: docs/spec/data.md#postgresql (`marked_day`, key `(tbl,
+// ins)`), and the UTC days computed here from the ranges.
+#[tokio::test]
+async fn mark_days_marks_each_day_once() {
+    use bigbrotr_store::pg::rows::marked_day::Locator;
+    use std::time::{Duration, UNIX_EPOCH};
+    const DAY: i64 = 86_400_000;
+    let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap());
+    let d = i32::from(SEAL_DAY);
+    let t0 = i64::from(d) * DAY;
+    let (since_1, since_2) = (t0 + 1_000, t0 + 2_000);
+    let db = TempDb::new().await;
+    let mut w = db.store_as("collect").await.writer().await.unwrap();
+
+    // Two days of two locators, given out of order and once twice.
+    let both = [Locator::Tags, Locator::IdIndex, Locator::Tags];
+    assert_eq!(
+        w.mark_days(&both, t0 + DAY / 2, t0 + DAY + DAY / 2, at(since_1))
+            .await
+            .unwrap(),
+        4
+    );
+    // Days d + 1 and d + 2 of three locators: d + 1 keeps its first `since` for the two it had.
+    let three = [Locator::IdIndex, Locator::Tags, Locator::ByTime];
+    assert_eq!(
+        w.mark_days(&three, t0 + DAY + 1, t0 + 3 * DAY, at(since_2))
+            .await
+            .unwrap(),
+        4
+    );
+    // The last millisecond of day d + 2 is in it; the range ends before day d + 3.
+    assert_eq!(
+        w.mark_days(
+            &[Locator::ByAuthor],
+            t0 + 3 * DAY - 1,
+            t0 + 3 * DAY,
+            at(since_2)
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    for (from, to, tables) in [
+        (t0, t0, &both[..]),
+        (t0 + DAY, t0, &both[..]),
+        (t0, t0 + 5 * DAY, &[][..]),
+    ] {
+        assert_eq!(w.mark_days(tables, from, to, at(since_2)).await.unwrap(), 0);
+    }
+    let s = |t: &str, day: i32, since: i64| (t.to_owned(), day, since);
+    assert_eq!(
+        marks(&db).await,
+        [
+            s("by_author", d + 2, since_2),
+            s("by_time", d + 1, since_2),
+            s("by_time", d + 2, since_2),
+            s("id_index", d, since_1),
+            s("id_index", d + 1, since_1),
+            s("id_index", d + 2, since_2),
+            s("tags", d, since_1),
+            s("tags", d + 1, since_1),
+            s("tags", d + 2, since_2),
+        ]
+    );
+
+    // A clock past 2149: the day of `ins` is the last of UInt16, as the writer seals a row then.
+    let far = 7_000_000_000_000;
+    assert_eq!(
+        w.mark_days(&[Locator::ByAuthor], far, far + DAY, at(since_2))
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(marks(&db).await.contains(&s("by_author", 65_535, since_2)));
+
+    // The row of `tags` on day d + 6 is refused: no mark of the call stays, and the next call works.
+    db.postgres()
+        .batch_execute(&format!(
+            "CREATE FUNCTION refuse_mark() RETURNS trigger LANGUAGE plpgsql AS \
+             $$BEGIN IF NEW.tbl = 'tags' AND NEW.ins = {} THEN RAISE EXCEPTION 'refused by the test'; END IF; \
+             RETURN NEW; END$$; \
+             CREATE TRIGGER refuse_mark BEFORE INSERT ON marked_day FOR EACH ROW EXECUTE FUNCTION refuse_mark()",
+            d + 6
+        ))
+        .await
+        .unwrap();
+    let before = marks(&db).await;
+    assert!(
+        w.mark_days(&both, t0 + 5 * DAY, t0 + 7 * DAY, at(since_2))
+            .await
+            .is_err()
+    );
+    assert_eq!(marks(&db).await, before);
+    db.postgres()
+        .batch_execute("DROP TRIGGER refuse_mark ON marked_day")
+        .await
+        .unwrap();
+    assert_eq!(
+        w.mark_days(&both, t0 + 5 * DAY, t0 + 7 * DAY, at(since_2))
+            .await
+            .unwrap(),
+        4
+    );
+
+    // Two writers at once on the same four marks: each mark is added once.
+    let mut other = db.store_as("collect").await.writer().await.unwrap();
+    let (a, b) = tokio::join!(
+        w.mark_days(&both, t0 + 10 * DAY, t0 + 12 * DAY, at(since_1)),
+        other.mark_days(&both, t0 + 10 * DAY, t0 + 12 * DAY, at(since_2)),
+    );
+    assert_eq!(a.unwrap() + b.unwrap(), 4);
+    let late: Vec<_> = marks(&db)
+        .await
+        .into_iter()
+        .filter(|m| m.1 >= d + 10 && m.1 < d + 12)
+        .collect();
+    assert_eq!(late.len(), 4);
+}
+
 // Property: W is the watermark of the producer, never the time of the seal: each epoch takes the highest
 // `Item::Watermark` received before its seal, 0 before any, and an open live session closes at that W, so its window
 // never claims a copy received after it. Source of truth: the watermarks the test sends, and docs/spec/collect.md

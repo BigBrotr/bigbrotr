@@ -25,6 +25,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, Level, SessionId};
@@ -47,7 +48,6 @@ use tokio::time::Instant;
 use crate::cli::Out;
 use crate::config::{self, Relays, seeds::Seeds};
 use crate::date::Date;
-use crate::doc::ProblemDoc;
 
 pub(crate) use health::health;
 
