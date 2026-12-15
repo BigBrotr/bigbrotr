@@ -4,12 +4,12 @@
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::StoreCmd;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::date::Date;
-use crate::doc::ProblemDoc;
 use crate::render;
 
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
