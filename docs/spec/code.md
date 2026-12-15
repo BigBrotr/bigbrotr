@@ -665,8 +665,8 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `session::written_window_is_read_window`, `session::pause_never_covered`, `session::nothing_covered_by_failed_check` | [collect.md#sessions](collect.md#sessions) |
 | v0.2 | `addr::table_matches_spec` | [collect.md#limits](collect.md#limits) |
 | v0.2 | `start::repair_after_unclean_stop`, `start::cut_epoch_completed_at_start`, `start::replace_refused_stops_the_start` | [collect.md#start-stop-crash](collect.md#start-stop-crash) |
-| v0.2 | `chain::journal_row_until_acknowledged`, `chain::complete_journal_writes_stored_bodies_only`, `chain::epoch_number_above_journal`, `chain::earlier_insert_cancelled_at_start`, `chain::skipped_locator_runs_beside_next_epoch` | [flow.md#epoch](flow.md#epoch), [data.md#writer-stopped](data.md#writer-stopped) |
-| v0.2 | `doctor::journaled_cut_epoch_is_no_fault`, `doctor::waits_for_a_running_chain_insert`, `doctor::no_processes_read_is_an_error` | [cli.md#doctor](cli.md#doctor) |
+| v0.2 | `chain::journal_row_until_acknowledged`, `chain::complete_journal_writes_stored_bodies_only`, `chain::epoch_number_above_journal`, `chain::completion_waits_for_a_running_insert`, `chain::earlier_insert_cancelled_at_start`, `chain::skipped_locator_runs_beside_next_epoch`, `chain::foreign_query_holds_no_chain_id`, `chain::replace_refused_names_the_table` | [flow.md#epoch](flow.md#epoch), [data.md#writer-stopped](data.md#writer-stopped) |
+| v0.2 | `doctor::journaled_cut_epoch_is_no_fault`, `doctor::waits_for_a_running_chain_insert`, `doctor::foreign_query_is_no_chain_insert`, `doctor::no_processes_read_is_an_error` | [cli.md#doctor](cli.md#doctor) |
 | v0.3 | `doctor::journal_keeps_day_open` | [statistics.md#day-job](statistics.md#day-job) |
 | v0.3 | `relays::live_budget_order`, `relays::no_rotation` | [collect.md#relays](collect.md#relays) |
 | v0.3 | `net::user_agent_on_every_request` | [collect.md#user-agent](collect.md#user-agent) |
