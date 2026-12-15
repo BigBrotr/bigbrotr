@@ -10,7 +10,7 @@ Milestone: v0.2
 **Design.** Apply to `tests/acceptance/oracle/oracle.py`, `check_windows`:
 
 ```diff
-@@ -497,9 +497,11 @@
+@@ -497,6 +497,8 @@
 -        rows = sql("SELECT r.nurl, toString(s.id), toString(s.t_from), toString(s.t_to), toString(toUnixTimestamp64Milli(s.started)) "
 +        rows = sql("SELECT r.nurl, toString(s.id), toString(s.t_from), toString(s.t_to), toString(toUnixTimestamp64Milli(s.started)), "
 +                   "arrayStringConcat(arrayMap(x -> lower(hex(x)), s.unserved), ',') "

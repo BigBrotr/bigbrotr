@@ -305,7 +305,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 | `status` | What happened | Does it cover the window? |
 |---|---|---|
 | `open` | In progress (the row written at open) | not yet |
-| `ok` | `req`: the last page was empty. `neg`: complete, unserved ids not above 1% of its need ids or below 10. `live`: closed cleanly | all of it |
+| `ok` | `req`: the last page was empty. `neg`: complete, with `missing` at most 1% of its need ids, or `missing` below 10. `live`: closed cleanly | all of it |
 | `interrupted` | Socket dropped, crash, generic `CLOSED`; a live recovery, also at its `EOSE` ([collect.md#live](collect.md#live)) | up to the point reached; a live recovery: no |
 | `saturated` | More events in one second than the page limit, even split by kind | all except that second |
 | `refused_auth` | `CLOSED` with `auth-required` or `restricted` | no |
