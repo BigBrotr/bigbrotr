@@ -5,7 +5,7 @@ Milestone: v0.4
 Lane: data
 Depends on: #688, doctor-journal-keeps-day-open
 
-**Goal.** The statistics job and `doctor` close the same days by the same rule: a stopped collect keeps day d open while an `epoch_journal` row has `ins` ≤ d or a chain insert still runs, so no statistics table of d misses the sightings that the next start of collect writes.
+**Goal.** The statistics job and `doctor` close the same days by the same rule: a stopped collect keeps day d open while an `epoch_journal` row has `ins` ≤ d or an insert with a chain id still runs, so no statistics table of d misses the sightings that the next start of collect writes.
 
 **Context.** Must-fix 2 of the review of PR #1454: a day closed before the completion of a cut epoch gives statistics of d that differ from a rebuild (v0.4 exit row 9). Spec: docs/spec/statistics.md#day-job ("When a day is closed"), docs/spec/data.md#writer-stopped. #688 builds `jobs::stats::day::closed_days`; #doctor-journal-keeps-day-open gives `store::ops::doctor::closed_days` the journal rule.
 

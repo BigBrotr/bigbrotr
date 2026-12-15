@@ -20,7 +20,7 @@ Each role is a separate process of the same binary, with its own memory limit. O
 | `maintain` | `bigbrotr maintain` | `admin` (OPTIMIZE, BACKUP, RESTORE of verify steps, the named collection of the backup target) | metrics 9467 | always | v0.3 |
 | `serve` | `bigbrotr serve` | `reader` (profile `bb_reader`) for token requests; `reader_public` (profile `bb_public`) for anonymous requests in `public` mode | HTTP 7070, published on `127.0.0.1:7070`; metrics 9466 | always | v0.6 |
 | `tor` | Tor SOCKS proxy | — | SOCKS 9050 | when `[collect] networks` holds `"tor"` | v0.5 |
-| `cli` | `bigbrotr …` | `reader` for reads, `admin` for backup, restore, prune | — | profile `cli`, only with `docker compose run` | v0.3 |
+| `cli` | `bigbrotr …` | `reader` for reads, `admin` for backup, restore, prune and the read of `system.processes` by `doctor` ([data.md#writer-stopped](data.md#writer-stopped)) | — | profile `cli`, only with `docker compose run` | v0.3 |
 | `prometheus` | metrics history for graphs | — | 9090 | profile `observe` (optional) | v0.3 |
 | `proxy` | Caddy: HTTPS for a public instance | — | 80, 443 on the host | profile `proxy` (optional) | v0.6 |
 
