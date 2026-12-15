@@ -93,18 +93,20 @@ impl OpsReport {
     }
 }
 
-/// The two marks of a report line (docs/spec/cli.md#output): `✓` and `✗` on a terminal, `ok` and `error:` in a
-/// pipe. The binary knows the terminal and the color, so it gives them.
+/// The marks of a report line (docs/spec/cli.md#output): `✓`, `✗` and `!` on a terminal, `ok`, `error:` and
+/// `warning:` in a pipe. The binary knows the terminal and the color, so it gives them.
 #[derive(Clone, Copy, Debug)]
 pub struct Marks<'a> {
     pub ok: &'a str,
     pub error: &'a str,
+    pub warning: &'a str,
 }
 
 impl Marks<'static> {
     pub const PIPE: Self = Marks {
         ok: "ok",
         error: "error:",
+        warning: "warning:",
     };
 }
 

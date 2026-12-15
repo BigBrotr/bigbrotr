@@ -290,10 +290,11 @@
       ]
     },
     "Severity": {
-      "description": "An open enum: `warning` joins it with the first warning (v0.3).",
+      "description": "An open enum. A problem is exit 3; a warning is exit 0, and `--strict` counts it (docs/spec/cli.md#doctor).",
       "type": "string",
       "enum": [
-        "problem"
+        "problem",
+        "warning"
       ]
     },
     "Summary": {

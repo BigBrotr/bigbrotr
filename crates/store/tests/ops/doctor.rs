@@ -6,7 +6,9 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::doctor::{DoctorDoc, Invariants, RECONCILE};
+use std::time::Duration;
+
+use bigbrotr_store::ops::doctor::{DoctorDoc, Invariants, RECONCILE, Severity, run_waiting};
 use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::TempDb;
@@ -186,6 +188,7 @@ async fn marks_on_a_terminal() {
     let terminal = report.render(Marks {
         ok: "✓",
         error: "✗",
+        warning: "!",
     });
     assert_eq!(report.text(), pipe);
     assert!(!pipe.contains(['✓', '✗']), "{pipe}");
@@ -342,17 +345,26 @@ async fn release(db: &TempDb) {
         .unwrap();
 }
 
-/// Doctor in a task of its own, stopped at its first read of `batch`, which comes after its first read of the
-/// record: the test's connection holds the table until the test sends `COMMIT`.
+/// A wait for the epoch in flight that no step of these tests reaches on a healthy host; its end is tested with a wait
+/// of 0 (`epoch_in_flight_past_the_wait_is_not_checked`).
+const LONG: Duration = Duration::from_secs(60);
+
+/// Doctor with `wait` for the epoch in flight, in a task of its own, stopped at its first read of `batch`, which
+/// comes after its first read of the record: the test's connection holds the table until the test sends `COMMIT`.
 async fn doctor_at_batch(
     db: &TempDb,
+    wait: Duration,
 ) -> tokio::task::JoinHandle<Result<OpsReport, bigbrotr_store::Error>> {
     let store = another_store(db).await;
     db.postgres()
         .batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let mut run = tokio::spawn(async move { OpsCmd::Doctor.run(&store).await });
+    let mut run = tokio::spawn(async move {
+        run_waiting(&store, wait)
+            .await
+            .map(|d| OpsReport::Doctor(Box::new(d)))
+    });
     tokio::select! {
         () = waiting(db) => {}
         r = &mut run => panic!("doctor ended before it read batch: {r:?}"),
@@ -361,10 +373,14 @@ async fn doctor_at_batch(
 }
 
 fn counts(report: &OpsReport) -> Vec<(&'static str, u64)> {
+    doc_of(report).invariants.unwrap().list().to_vec()
+}
+
+fn doc_of(report: &OpsReport) -> &DoctorDoc {
     let OpsReport::Doctor(doc) = report else {
         panic!("not a doctor document: {report:?}")
     };
-    doc.invariants.unwrap().list().to_vec()
+    doc
 }
 
 /// The six keys with `key` at `n` and the others at 0.
@@ -378,7 +394,7 @@ fn only(key: &str, n: u64) -> Vec<(&'static str, u64)> {
 
 // Property: beside a live collect, an epoch whose events step is committed and whose sightings step is not is no
 // fault: doctor reads the bodies of the epoch without sightings, waits until the epoch is acknowledged, and counts
-// 0; a sighting whose body is committed after doctor's first read counts 0 too. After that, an event planted with
+// 0 with no warning; a sighting whose body is committed after doctor's first read counts 0 too. After that, an event planted with
 // no sighting counts 1. Source of truth: the write order of docs/spec/data.md#write-chain (a body and its first
 // sighting are in one epoch, acknowledged by its `batch` row), the epoch held here between its two steps, and the
 // rows planted here with SQL.
@@ -401,7 +417,7 @@ async fn epoch_between_its_steps_is_no_fault() {
     let (bodies, sightings) = data_counts(&db).await;
     assert_eq!((bodies, sightings), (25, 41));
 
-    let run = doctor_at_batch(&db).await;
+    let run = doctor_at_batch(&db, LONG).await;
     // The body of the planted sighting, as a writer whose events step ends while doctor reads.
     db.clickhouse()
         .query(
@@ -417,6 +433,7 @@ async fn epoch_between_its_steps_is_no_fault() {
     writer.commit(&epoch).await.unwrap();
     let report = run.await.unwrap().unwrap();
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
+    assert_eq!(doc_of(&report).findings, []);
     assert_eq!(report.exit_code(), 0);
 
     // Collect stops: with no session on its lock, nothing is in flight and doctor waits for no epoch.
@@ -434,8 +451,9 @@ async fn epoch_between_its_steps_is_no_fault() {
 }
 
 // Property: a collect that dies between the events and the sightings step of an epoch (signal 9 closes its session,
-// and with it the collect lock) leaves a fault that doctor reports, also when doctor was waiting for that epoch: one
-// count per body of the epoch. The document holds counts only, no byte of an event. Source of truth: the 5 events of
+// and with it the collect lock) leaves a fault that doctor reports, also when doctor was waiting for that epoch: the
+// wait ends when no session holds the lock, long before its bound, with one count per body of the epoch and no
+// warning. The document holds counts only, no byte of an event. Source of truth: the 5 events of
 // the epoch held here, never acknowledged, and their ids and pubkeys written here in hex.
 #[tokio::test]
 async fn collect_killed_mid_epoch_leaves_a_fault() {
@@ -447,11 +465,17 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
 
-    let run = doctor_at_batch(&db).await;
+    let run = doctor_at_batch(&db, LONG).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     drop((collect, writer));
     let report = run.await.unwrap().unwrap();
     assert_eq!(counts(&report), only("events_without_sighting", 5));
+    let severities: Vec<Severity> = doc_of(&report)
+        .findings
+        .iter()
+        .map(|f| f.severity)
+        .collect();
+    assert_eq!(severities, [Severity::Problem]);
     assert_eq!(report.exit_code(), 3);
 
     let (text, doc) = (report.text(), json(&report));
@@ -461,6 +485,75 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
             assert!(!text.contains(&hex) && !doc.contains(&hex), "{hex}");
         }
     }
+}
+
+// Property: an epoch that is still in flight when the wait ends is a state of collect, never a problem: doctor does
+// not count events_without_sighting (0), warns once with the newest acknowledged epoch, and exits 0; the text marks
+// the check "not checked" with the warning mark. Once that epoch is acknowledged, the same wait of 0 finds nothing in
+// flight and gives no warning. Source of truth: docs/spec/cli.md#doctor (exit 0 with warnings; a role state is never
+// a problem), the epoch held here between its steps for the whole run while a store holds the collect lock, and the
+// committed schema.
+#[tokio::test]
+async fn epoch_in_flight_past_the_wait_is_not_checked() {
+    let events = synthetic(25);
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &events[..20]).await;
+    let collect = another_store(&db).await;
+    collect.collect_lock().await.unwrap();
+    let mut writer = db.writer().await;
+    let epoch = half_written(&db, &mut writer, &events[20..], relays[0]).await;
+    let acked: i64 = db
+        .postgres()
+        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'collect'", &[])
+        .await
+        .unwrap()
+        .get(0);
+
+    let report = OpsReport::Doctor(Box::new(
+        run_waiting(db.store(), Duration::ZERO).await.unwrap(),
+    ));
+    let doc = doc_of(&report);
+    assert_eq!(counts(&report), Invariants::default().list().to_vec());
+    assert_eq!(report.exit_code(), 0);
+    assert!(doc.ok);
+    assert_eq!(
+        (doc.summary.ok, doc.summary.warn, doc.summary.fail),
+        (9, 1, 0)
+    );
+    let [finding] = &doc.findings[..] else {
+        panic!("{:?}", doc.findings)
+    };
+    assert_eq!(finding.key, "invariants.events_without_sighting");
+    assert_eq!(finding.severity, Severity::Warning);
+    assert!(
+        finding.detail.starts_with(&format!(
+            "the epoch of collect after epoch {acked} was still in flight after 0 s"
+        )),
+        "{}",
+        finding.detail
+    );
+    let value: Value = serde_json::from_str(&json(&report)).unwrap();
+    let schema = committed_schema();
+    assert_eq!(
+        schema_errors(&schema, &schema, &value, "doctor"),
+        Vec::<String>::new()
+    );
+    assert_eq!(value["findings"][0]["severity"], "warning");
+    let text = report.text();
+    assert!(
+        text.contains("events without sighting not checked warning:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nwarning: invariants.events_without_sighting: "),
+        "{text}"
+    );
+
+    release(&db).await;
+    writer.commit(&epoch).await.unwrap();
+    let after = run_waiting(db.store(), Duration::ZERO).await.unwrap();
+    assert_eq!(after.findings, []);
+    assert_eq!(after.invariants.unwrap(), Invariants::default());
 }
 
 /// The rows of `events` and `sightings`, before any merge.

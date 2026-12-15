@@ -25,6 +25,7 @@ use super::{copy, json, relays};
 const TERMINAL: Marks = Marks {
     ok: "✓",
     error: "✗",
+    warning: "!",
 };
 
 async fn scrub(db: &TempDb, sample: Option<u64>) -> (OpsReport, ScrubDoc) {

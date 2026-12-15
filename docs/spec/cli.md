@@ -1106,11 +1106,13 @@ $ echo $?
 
 While a `prune` or `keep` action is `running` in `prune_log` (it stopped in the middle, or it runs now), `doctor` warns `prune in progress: <what> <arg>, step <n> of 3` and does not count `events_without_sighting` and `sightings_without_event` as broken; the next start of maintain finishes the action ([data.md#prune-restart](data.md#prune-restart)).
 
+While an epoch of collect has its events written and not yet its sightings, `doctor` waits for it, at most 15 s, before it counts `events_without_sighting` ([data.md#write-chain](data.md#write-chain)). When that epoch is still in flight after the wait, `doctor` warns `the epoch of collect after epoch <n> was still in flight after 15 s: … not checked` on the key `invariants.events_without_sighting` and does not count that invariant: a slow chain is a state of collect, never a problem. A warning: exit 0, and `--strict` counts it.
+
 At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at v0.2. So at v0.1 three of them, `cursors_beyond_acknowledged`, `relays_missing_in_clickhouse` and `identity_sequences_behind_data`, are reported with no repair command: the fix text says "repair: `bigbrotr reconcile` (v0.2)" and that data collected by v0.1 is throwaway ([ROADMAP.md](../../ROADMAP.md)). The exit code is 3, as for any invariant above 0. At v0.1 and v0.2 `doctor` computes the invariants directly (the record is small); the stored per-day results start at v0.3.
 
 `parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move or a restore ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)).
 
-Release: v0.1 (`doctor/1` settled; frozen at v1.0), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`), v0.6 (`public mode without a proxy`)
+Release: v0.1 (`doctor/1` settled; frozen at v1.0; the warning of an epoch in flight), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`), v0.6 (`public mode without a proxy`)
 
 <a id="backup"></a>
 ## backup and restore
