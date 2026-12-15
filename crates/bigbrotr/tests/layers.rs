@@ -365,10 +365,20 @@ const IO_TOKENS: &[&str] = &[
     "File::",
 ];
 
-/// The whole tree as Cargo.lock resolves it; `--locked` fails when a manifest names a crate that the lock lacks.
+/// The tree as Cargo.lock resolves it for the host triple; `--locked` fails when a manifest names a crate that the
+/// lock lacks. Without `--filter-platform`, cargo needs the sources of the crates of every platform (Windows ones
+/// too), and `--offline` fails on a cargo cache that holds only the crates of the host.
 fn resolved() -> serde_json::Value {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let version = Command::new(rustc).arg("-vV").output().unwrap();
+    let version = String::from_utf8(version.stdout).unwrap();
+    let host = version
+        .lines()
+        .find_map(|l| l.strip_prefix("host: "))
+        .unwrap();
     let out = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--offline", "--locked"])
+        .args(["--filter-platform", host])
         .output()
         .unwrap();
     assert!(
@@ -458,19 +468,28 @@ fn core_reaches_no_io_crate() {
 /// that name the crate at the same time (#1283 in core, the metrics of net and the app) must all resolve to it.
 #[test]
 fn one_prometheus_client_in_the_tree() {
+    let versions = |meta: &serde_json::Value| -> Vec<String> {
+        let pkgs = meta["packages"].as_array().unwrap();
+        pkgs.iter()
+            .filter(|p| p["name"] == "prometheus-client")
+            .map(|p| p["version"].as_str().unwrap().to_owned())
+            .collect()
+    };
     let meta = resolved();
-    let versions: Vec<&str> = meta["packages"]
-        .as_array()
-        .unwrap()
+    let found = versions(&meta);
+    assert_eq!(found.len(), 1, "prometheus-client versions: {found:?}");
+
+    // A second major version, as a dependency that pins an older client would bring.
+    let mut planted = meta.clone();
+    let pkgs = planted["packages"].as_array_mut().unwrap();
+    let mut old = pkgs
         .iter()
-        .filter(|p| p["name"] == "prometheus-client")
-        .map(|p| p["version"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        versions.len(),
-        1,
-        "prometheus-client versions: {versions:?}"
-    );
+        .find(|p| p["name"] == "prometheus-client")
+        .unwrap()
+        .clone();
+    old["version"] = serde_json::json!("0.1.0");
+    pkgs.push(old);
+    assert_eq!(versions(&planted).len(), 2);
 }
 
 /// Rule 3, "fuzzed": each public parser of `core` (a `pub fn` of outside bytes, `&str` or `&[u8]`, that answers a
