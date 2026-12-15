@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::{Config, Handle, Rate, ServedLog, Server};
+use crate::{Config, Handle, Hostile, Rate, ServedLog, Server};
 use ch::Ch;
 use feed::Source;
 use pass::{ROWS, Verdict};
@@ -45,8 +45,11 @@ const LOAD_PIECE: u64 = 64 << 20;
 /// The `--quick` profile: two steps of 4 minutes on generated events, about 10 minutes with the start.
 const QUICK_STEPS: [u32; 2] = [1, 10];
 const QUICK_MINUTES: u64 = 4;
-/// The memory of the DuckDB export; past it DuckDB spills to the run's folder.
-const EXPORT_MEMORY: &str = "8GB";
+/// The memory of the DuckDB export; past it DuckDB spills to the run's folder. The scope of the `tools/longrun` job
+/// holds 8,000,000 KiB for every process of the job: this limit leaves about half of it to cargo, the harness (its
+/// 2,000 listeners are up before the export), the allocations of DuckDB outside its buffer manager and the dirty
+/// pages of the file it writes.
+const EXPORT_MEMORY: &str = "4GB";
 /// Events of the test corpus in one Parquet file of `events/` (about 2.6 M, measured): the export reads enough files.
 const EVENTS_PER_FILE: u64 = 2_500_000;
 /// The replay relays that serve the corpus (docs/spec/flow.md#load-test).
@@ -172,11 +175,19 @@ fn flags(rows: &str) -> String {
     kept.join(" ")
 }
 
+/// The live copies each connection of a replay relay keeps unsent; past it the relay skips copies and counts them
+/// (`Hostile::DropWhenUnread`), as nostr-rs-relay does with 16,384 (docs/spec/flow.md, "Stopping is safe"). It bounds
+/// the memory of the harness when collect reads less than the step feeds: 2,000 connections × 1,024 frames × about
+/// 1.25 kB a copy of the test corpus (measured) is about 2.6 GB. 1,024 copies are 18 s of one relay at 100 × live,
+/// past the 10 s pause after which collect ends a live session.
+const LIVE_QUEUE: usize = 1024;
+
 /// Live sockets of collect per address (docs/spec/collect.md#limits): the relays of one loopback address.
 const RELAYS_PER_ADDRESS: usize = 32;
 
 /// The replay relays of a run: `RELAYS_PER_ADDRESS` on each loopback address from `RELAYS_AT` on, one server each,
-/// all logging to one served log.
+/// all logging to one served log. Each relay keeps at most `LIVE_QUEUE` copies unsent per connection; a skipped copy
+/// has no line in the served log, so row 0 does not wait for it, and `dropped` counts it.
 pub struct Relays {
     servers: Vec<Handle>,
 }
@@ -194,9 +205,12 @@ impl Relays {
             );
             let config = Config {
                 corpus: Vec::new(),
-                relays: RELAYS_PER_ADDRESS.min(relays - first),
+                relays: 0,
                 rate: Rate::off(),
-                hostile: Vec::new(),
+                hostile: vec![
+                    Hostile::DropWhenUnread { buffer: LIVE_QUEUE };
+                    RELAYS_PER_ADDRESS.min(relays - first)
+                ],
                 classes: Vec::new(),
                 served_log: Some(ServedLog::append_to(served_log)?),
             };
@@ -207,6 +221,19 @@ impl Relays {
 
     fn len(&self) -> usize {
         self.servers.iter().map(|s| s.urls().len()).sum()
+    }
+
+    /// The copies queued on the connections of every relay and not yet written to their sockets.
+    fn queued(&self) -> usize {
+        self.servers.iter().map(Handle::queued).sum()
+    }
+
+    /// The copies skipped so far because a connection had `LIVE_QUEUE` unsent.
+    fn dropped(&self) -> u64 {
+        self.servers
+            .iter()
+            .flat_map(|s| (0..s.urls().len()).map(|r| s.counters(r).skipped))
+            .sum()
     }
 
     fn at(&self, relay: usize) -> (&Handle, usize) {
@@ -246,6 +273,8 @@ struct Step {
     x: u32,
     target_events_per_s: f64,
     fed: feed::Fed,
+    /// Copies that the replay relays skipped because collect did not read them (`LIVE_QUEUE`).
+    dropped: u64,
     seconds: f64,
     served_per_s: f64,
     events_per_s: f64,
@@ -329,8 +358,8 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     let (steps_done, samples_parquet, row3_missing, oom) = result?;
     let (first, last) = (first?, last?);
     down?;
-    let restarted = stack::restarted(&first, &last);
-    let restarts = f64::from(u32::try_from(restarted.len()).unwrap_or(u32::MAX));
+    let errors = stack::memory_errors(&first, &last);
+    let stopped = f64::from(u32::try_from(errors.len()).unwrap_or(u32::MAX));
     std::fs::write(folder.join("metrics.parquet"), samples_parquet)?;
 
     let mut measures = Vec::new();
@@ -385,7 +414,7 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
             2,
             None,
             "memory_errors",
-            json!(oom.0 + oom.1 + restarts),
+            json!(oom.0 + oom.1 + stopped),
         ));
         measures.push(Measure::new(2, None, "gives_way", json!(gives_way.clone())));
     }
@@ -483,13 +512,13 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     }
     let _ = writeln!(
         md,
-        "oom_kill collect {} · clickhouse {} · restarted: {}",
+        "oom_kill collect {} · clickhouse {} · stopped or restarted: {}",
         oom.0,
         oom.1,
-        if restarted.is_empty() {
+        if errors.is_empty() {
             "none".to_owned()
         } else {
-            restarted.join(", ")
+            errors.join(", ")
         }
     );
     let _ = writeln!(
@@ -514,12 +543,14 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         },
         "measures": measures.iter().map(Measure::to_json).collect::<Vec<Value>>(),
         "oom_kill": { "collect": oom.0, "clickhouse": oom.1 },
-        // memory_errors counts a restart too: a new cgroup reads oom_kill 0 after an OOM kill (#1368).
+        // memory_errors counts a service stopped or started again too: its cgroup's oom_kill can miss the kill.
         "containers": first.iter().map(|a| {
             let b = last.iter().find(|b| b.service == a.service);
             (a.service.to_owned(), json!({
                 "start": { "id": a.id, "started_at": a.started_at },
-                "end": b.map(|b| json!({ "id": b.id, "started_at": b.started_at })),
+                "end": b.map(|b| json!({
+                    "id": b.id, "started_at": b.started_at, "status": b.status, "oom_killed": b.oom_killed,
+                })),
             }))
         }).collect::<serde_json::Map<String, Value>>(),
         "corpus_skipped": source.skipped.counts().into_iter().map(|(r, n)| (r.to_owned(), json!(n)))
@@ -581,7 +612,7 @@ fn row_detail(row: u8, steps: &[Step], measures: &[Measure]) -> String {
 }
 
 /// The first stage that gives way, in the order of the steps: the replay side that could not feed the rate, the
-/// chain over its epoch, read pauses, live lag over 5 s, then copies served and not recorded.
+/// chain over its epoch, copies left unread or read pauses, live lag over 5 s, then copies served and not recorded.
 fn gives_way(steps: &[Step]) -> String {
     for s in steps {
         let at = |stage: &str, why: String| format!("{stage} at {} x live ({why})", s.x);
@@ -601,6 +632,13 @@ fn gives_way(steps: &[Step]) -> String {
                     s.chain_epoch_max.unwrap_or(0.0) * 100.0
                 ),
             );
+        }
+        if s.dropped > 0 {
+            let why = format!(
+                "the replay relays skipped {} copies that collect did not read",
+                thousands(s.dropped)
+            );
+            return at("sockets", why);
         }
         if s.read_pauses.is_some_and(|p| p > 0.0) {
             return at(
@@ -633,7 +671,7 @@ fn gives_way(steps: &[Step]) -> String {
 /// epoch of live rows touches the newest partitions, as on the network; events drawn from every year would make each
 /// epoch write to dozens of old partitions, a load of history, not of live. The relays are ranked on those events.
 /// Each step keeps a small table (the ids, the relays, the relay list of each id) and streams the rest from the files:
-/// one query over the whole rows took 58 GB (measured); this one ran in 5 min for ten files under a bound of 16 GB.
+/// one query over the whole rows took 58 GB (measured); this one holds `EXPORT_MEMORY`.
 fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(PathBuf, String)> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("events"))?
         .filter_map(Result::ok)
@@ -688,10 +726,20 @@ COPY (SELECT concat(agg.rs, chr(9), to_json(struct_pack(id := lower(hex(f.id)), 
     Ok((out, line))
 }
 
-/// Waits until collect acknowledged an epoch whose W is past `ms`; false at the limit.
-async fn quiesce(ch: &Ch, ms: u64) -> bool {
-    let first = tokio::time::Instant::now();
-    while first.elapsed() < QUIESCE_LIMIT {
+/// Waits until the replay relays wrote every queued copy to its socket; false at `deadline`.
+async fn drain(net: &Relays, deadline: tokio::time::Instant) -> bool {
+    while tokio::time::Instant::now() < deadline {
+        if net.queued() == 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// Waits until collect acknowledged an epoch whose W is past `ms`; false at `deadline`.
+async fn quiesce(ch: &Ch, ms: u64, deadline: tokio::time::Instant) -> bool {
+    while tokio::time::Instant::now() < deadline {
         let w = ch
             .number(&format!(
                 "SELECT max(toUnixTimestamp64Milli(toDateTime64(w, 3))) FROM {PG_FROM_CH} WHERE writer = 'collect'"
@@ -758,18 +806,32 @@ async fn measure(
     for &x in steps {
         let target = f64::from(x) * LIVE_EVENTS_PER_S;
         let t0 = now_ms();
+        let dropped_before = net.dropped();
         let fed = feed::feed(net, source, target, Duration::from_secs(step_s)).await;
         let t1 = now_ms();
-        let quiesced = quiesce(&ch, t1 + 2000).await;
-        let t2 = now_ms();
-        loop {
-            let piece = cursor.take(LOAD_PIECE)?;
-            if piece.is_empty() {
-                break;
-            }
-            row0::load(&ch, HARNESS, x, &piece)?;
-        }
-        let completeness = row0::check(&ch, RECORD, HARNESS, x, t0, t2)?;
+        // Row 0 waits for the copies served after the feed: the queues of the relays empty first, then an epoch
+        // whose W is past that instant is acknowledged. A copy that a paused socket of collect still holds in its
+        // kernel buffers is logged as served and read later, so a missing count over 0 is taken again after each
+        // newer epoch until it is 0 or the limit ends; a copy that never arrives stays missing.
+        let deadline = tokio::time::Instant::now() + QUIESCE_LIMIT;
+        let quiesced =
+            drain(net, deadline).await && quiesce(&ch, now_ms() + EPOCH_MS, deadline).await;
+        let (completeness, t2, quiesced) = row0::recount(
+            quiesced,
+            || {
+                loop {
+                    let piece = cursor.take(LOAD_PIECE)?;
+                    if piece.is_empty() {
+                        break;
+                    }
+                    row0::load(&ch, HARNESS, x, &piece)?;
+                }
+                let t2 = now_ms();
+                Ok((row0::check(&ch, RECORD, HARNESS, x, t0, t2)?, t2))
+            },
+            async || quiesce(&ch, now_ms() + EPOCH_MS, deadline).await,
+        )
+        .await?;
         let seconds = float(t1 - t0) / 1000.0;
         let window = format!(
             "first_seen >= fromUnixTimestamp64Milli({t0}) AND first_seen < fromUnixTimestamp64Milli({t1})"
@@ -818,6 +880,7 @@ async fn measure(
             x,
             target_events_per_s: target,
             fed,
+            dropped: net.dropped() - dropped_before,
             seconds,
             served_per_s: served / seconds,
             events_per_s: events / seconds,
@@ -860,4 +923,78 @@ async fn measure(
         "SELECT * FROM {HARNESS}.metrics ORDER BY series, ms FORMAT Parquet"
     ))?;
     Ok((done, parquet, row3, oom))
+}
+
+#[cfg(test)]
+mod tests {
+    // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::net::TcpStream;
+
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::{self, Message};
+
+    use super::*;
+
+    fn text(ws: &mut tungstenite::WebSocket<TcpStream>) -> Value {
+        loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    // Property: when collect does not read, a relay of the load test keeps at most LIVE_QUEUE copies queued, skips
+    // the rest and counts them, so the memory of the harness is bounded whatever the step feeds; every fed copy is
+    // then either skipped, or sent with exactly one served-log line, so a skipped copy is never a missing one of row 0;
+    // once the client reads, the queues drain to 0. Source of truth: the copies fed here, counted, and the messages
+    // the client reads with tungstenite, which shares no code with replay.
+    #[test]
+    fn a_relay_that_is_not_read_bounds_its_queue_and_counts_what_it_skips() {
+        const FED: u64 = 100_000;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = std::env::temp_dir().join(format!(
+            "loadtest-queue-{}-{}.log",
+            std::process::id(),
+            now_ms()
+        ));
+        let net = rt.block_on(Relays::spawn(1, &log)).unwrap();
+        let (server, r) = net.at(0);
+        let tcp = TcpStream::connect(server.addr(r)).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let (mut ws, _) = tungstenite::client::client(server.url(r), tcp).unwrap();
+        ws.send(Message::text(json!(["REQ", "l", {"limit": 0}]).to_string()))
+            .unwrap();
+        assert_eq!(text(&mut ws), json!(["EOSE", "l"]));
+
+        // The client reads nothing while every copy is fed.
+        let base = crate::fixtures::synthetic(1).remove(0);
+        for n in 0..FED {
+            let mut e = base.clone();
+            e.id.0[..8].copy_from_slice(&n.to_be_bytes());
+            net.feed(0, &e);
+        }
+        assert!(net.queued() <= LIVE_QUEUE, "queued {}", net.queued());
+        let dropped = net.dropped();
+        assert!(dropped > 0);
+
+        let mut got = 0;
+        while got < FED - dropped {
+            assert_eq!(text(&mut ws)[0], "EVENT");
+            got += 1;
+        }
+        // The answer comes after every frame queued before it: nothing else was on its way.
+        ws.send(Message::text(
+            json!(["REQ", "end", {"limit": 0}]).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(text(&mut ws), json!(["EOSE", "end"]));
+        assert_eq!(net.queued(), 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        assert!(rt.block_on(drain(&net, deadline)));
+        let lines = std::fs::read_to_string(&log).unwrap().lines().count();
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(u64::try_from(lines).unwrap(), FED - dropped);
+    }
 }

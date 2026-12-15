@@ -100,6 +100,25 @@ pub fn check(
     })
 }
 
+/// Row 0 of a step once the copies of the step were served: `check` counts, and while copies are missing and
+/// `newer_epoch` says collect acknowledged a newer epoch, it counts again. A copy that was served but still waits in
+/// a buffer of a socket that collect paused is late, not lost; one that never arrives stays missing when
+/// `newer_epoch` gives false at its limit. `quiesced` is false when the step did not quiesce: the first count stands.
+/// Returns the last count and whether the last wait ended in an epoch.
+pub async fn recount<T>(
+    mut quiesced: bool,
+    mut check: impl FnMut() -> io::Result<(Completeness, T)>,
+    mut newer_epoch: impl AsyncFnMut() -> bool,
+) -> io::Result<(Completeness, T, bool)> {
+    loop {
+        let (c, at) = check()?;
+        if c.missing == 0 || !quiesced {
+            return Ok((c, at, quiesced));
+        }
+        quiesced = newer_epoch().await;
+    }
+}
+
 fn count(v: f64) -> u64 {
     // A count of ClickHouse: a whole number, never negative.
     format!("{v:.0}").parse().unwrap_or(0)

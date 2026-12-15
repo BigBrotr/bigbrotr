@@ -235,29 +235,12 @@ impl Stack {
         )))
     }
 
-    /// The container `Id` and the raw `State.StartedAt` of each service of `SERVICES`. The cgroup of a container is
-    /// new at each start, so its `oom_kill` reads 0 after an OOM kill and a restart (#1368): a start time that
-    /// differs between the start and the end of a run is that case.
+    /// The container of each service of `SERVICES` as `inspect` reads it.
     pub fn containers(&self) -> io::Result<Vec<Container>> {
         let mut out = Vec::new();
         for service in SERVICES {
             let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
-            let id = id.trim();
-            let started = Command::new("docker")
-                .args(["inspect", "-f", "{{.State.StartedAt}}", id])
-                .stdin(Stdio::null())
-                .output()?;
-            if id.is_empty() || !started.status.success() {
-                return Err(failed(
-                    "docker inspect",
-                    format!("no container of {service}"),
-                ));
-            }
-            out.push(Container {
-                service,
-                id: id.to_owned(),
-                started_at: String::from_utf8_lossy(&started.stdout).trim().to_owned(),
-            });
+            out.push(inspect(service, id.trim())?);
         }
         Ok(out)
     }
@@ -277,7 +260,7 @@ impl Stack {
     }
 }
 
-/// The services whose restarts a run counts.
+/// The services whose memory errors a run counts.
 pub const SERVICES: [&str; 3] = ["collect", "clickhouse", "postgres"];
 
 /// One container of a service at one instant.
@@ -285,14 +268,57 @@ pub const SERVICES: [&str; 3] = ["collect", "clickhouse", "postgres"];
 pub struct Container {
     pub service: &'static str,
     pub id: String,
+    /// The raw `State.StartedAt`.
     pub started_at: String,
+    /// `State.Status`: `running`, `exited`, ...
+    pub status: String,
+    /// `State.OOMKilled`: the OOM killer ended the main process of the container.
+    pub oom_killed: bool,
 }
 
-/// The services whose container at `end` is another one, or the same one started again, than at `start`.
-pub fn restarted(start: &[Container], end: &[Container]) -> Vec<&'static str> {
+/// The `Id`, `State.StartedAt`, `State.Status` and `State.OOMKilled` of the container `id` of `service`.
+pub fn inspect(service: &'static str, id: &str) -> io::Result<Container> {
+    let out = Command::new("docker")
+        .args([
+            "inspect",
+            "-f",
+            "{{.Id}} {{.State.StartedAt}} {{.State.Status}} {{.State.OOMKilled}}",
+            id,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    match (out.status.success() && !id.is_empty(), fields.as_slice()) {
+        (true, [id, started_at, status, oom_killed]) => Ok(Container {
+            service,
+            id: (*id).to_owned(),
+            started_at: (*started_at).to_owned(),
+            status: (*status).to_owned(),
+            oom_killed: *oom_killed == "true",
+        }),
+        _ => Err(failed(
+            "docker inspect",
+            format!("no container of {service}"),
+        )),
+    }
+}
+
+/// The services whose container counts as a memory error of row 2: at `end` another container than at `start`, or
+/// the same one started again (its new cgroup reads `oom_kill` 0 after an OOM kill, #1368); or at `end` not
+/// running, or ended by the OOM killer. A container that stays stopped keeps its `Id` and start time and loses its
+/// cgroup, so the 1 s samples of `oom_kill` can miss the kill: its state names it.
+pub fn memory_errors(start: &[Container], end: &[Container]) -> Vec<&'static str> {
     start
         .iter()
-        .filter(|a| !end.iter().any(|b| b == *a))
+        .filter(|a| {
+            end.iter().find(|b| b.service == a.service).is_none_or(|b| {
+                (&b.id, &b.started_at) != (&a.id, &a.started_at)
+                    || b.status != "running"
+                    || b.oom_killed
+            })
+        })
         .map(|a| a.service)
         .collect()
 }
@@ -358,25 +384,36 @@ mod tests {
             service,
             id: id.into(),
             started_at: started_at.into(),
+            status: "running".into(),
+            oom_killed: false,
         }
     }
 
     // Property: a container started again (same Id, a new StartedAt, as `docker restart` or a restart after an OOM
-    // kill leaves it) or replaced (a new Id) counts as restarted, so its cgroup's oom_kill of 0 cannot pass as no
-    // memory error (#1368); an unchanged container does not. Source of truth: the pairs written here.
+    // kill leaves it) or replaced (a new Id) is a memory error, so its cgroup's oom_kill of 0 cannot pass as none
+    // (#1368); so is one that is no longer running, or that the OOM killer ended, or that is gone; an unchanged
+    // running container is not. Source of truth: the pairs written here.
     #[test]
-    fn a_restart_is_seen_by_id_and_start_time() {
+    fn a_restart_or_a_stop_is_a_memory_error() {
         let start = [
             at("collect", "a", "2026-12-15T00:00:00.1Z"),
             at("clickhouse", "b", "2026-12-15T00:00:00.2Z"),
             at("postgres", "c", "2026-12-15T00:00:00.3Z"),
         ];
-        assert!(restarted(&start, &start).is_empty());
+        assert!(memory_errors(&start, &start).is_empty());
         let end = [
             at("collect", "a", "2026-12-15T00:09:00.0Z"),
             at("clickhouse", "b2", "2026-12-15T00:00:00.2Z"),
             at("postgres", "c", "2026-12-15T00:00:00.3Z"),
         ];
-        assert_eq!(restarted(&start, &end), vec!["collect", "clickhouse"]);
+        assert_eq!(memory_errors(&start, &end), vec!["collect", "clickhouse"]);
+        let mut stopped = start.clone();
+        stopped[1].status = "exited".into();
+        stopped[2].oom_killed = true;
+        assert_eq!(
+            memory_errors(&start, &stopped),
+            vec!["clickhouse", "postgres"]
+        );
+        assert_eq!(memory_errors(&start, &start[..2]), vec!["postgres"]);
     }
 }

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_replay::loadtest::ch::Ch;
 use bigbrotr_replay::loadtest::pass::{Item, ROWS};
-use bigbrotr_replay::loadtest::row0;
+use bigbrotr_replay::loadtest::{row0, stack};
 
 const EXIT: &str = include_str!("../../../docs/EXIT.md");
 const RECORD_DDL: &str = include_str!("../../../migrations/clickhouse/0001_record.sql");
@@ -237,4 +237,151 @@ fn row0_finds_a_missing_copy() {
     .unwrap();
     let unknown = row0::check(ch, name, name, 2, T0 + 60_000, T0 + 120_000).unwrap();
     assert_eq!((unknown.missing, unknown.extra), (1, 0));
+}
+
+// Property: a copy that was served before the step quiesced and is recorded only after the first count (it waited in
+// the socket buffers of a relay whose reads collect paused) is late, not missing: row 0 counts again after each newer
+// epoch and ends at 0; a copy that never arrives is still missing when the wait for an epoch ends at its limit.
+// Source of truth: the served line and the sighting planted by hand, the second one only at the first newer epoch.
+#[test]
+fn row0_counts_a_late_copy_again() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_map VALUES ('ws://127.0.2.1:4000', 1)"
+    ))
+    .unwrap();
+    let id = |b: u8| format!("{b:02x}").repeat(32);
+    let line = |step: u32, b: u8| {
+        let log = format!("ws://127.0.2.1:4000\t{}\tlive\t{}\n", id(b), T0 + 10);
+        row0::load(ch, name, step, log.as_bytes()).unwrap();
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let count =
+        |step: u32| move || row0::check(ch, name, name, step, T0, T0 + 60_000).map(|c| (c, ()));
+
+    // Step 1: the copy arrives at the first newer epoch.
+    line(1, 1);
+    let (mut epochs, mut first) = (0, None);
+    let (late, (), quiesced) = rt
+        .block_on(row0::recount(
+            true,
+            || {
+                let c = count(1)()?;
+                first.get_or_insert(c.0.missing);
+                Ok(c)
+            },
+            async || {
+                epochs += 1;
+                ch.query(&sighting(name, 1, 1, "live", T0 + 20_000))
+                    .unwrap();
+                true
+            },
+        ))
+        .unwrap();
+    assert_eq!(
+        first,
+        Some(1),
+        "the first count runs before the copy is recorded"
+    );
+    assert_eq!(
+        (late.missing, late.extra, quiesced, epochs),
+        (0, 0, true, 1)
+    );
+
+    // Step 2: the copy never arrives; the third wait ends at its limit.
+    line(2, 2);
+    let mut waits = 0;
+    let (lost, (), quiesced) = rt
+        .block_on(row0::recount(true, count(2), async || {
+            waits += 1;
+            waits < 3
+        }))
+        .unwrap();
+    assert_eq!((lost.missing, quiesced, waits), (1, false, 3));
+
+    // A step that did not quiesce keeps its first count and waits for no epoch.
+    let (once, (), _) = rt
+        .block_on(row0::recount(false, count(2), async || panic!("no wait")))
+        .unwrap();
+    assert_eq!(once.missing, 1);
+}
+
+/// A container of its own, removed at the end.
+struct TempContainer(String);
+
+impl Drop for TempContainer {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &self.0])
+            .output();
+    }
+}
+
+fn docker(args: &[&str]) -> String {
+    let out = std::process::Command::new("docker")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "docker {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+// Property: a service whose main process the OOM killer ends during a step, with no restart policy (as in
+// tests/load/compose.yaml), keeps its Id and start time and loses its cgroup; it still counts as a memory error,
+// and the same container running and unchanged does not. Source of truth: a real container of the PostgreSQL 18
+// image of compose.yaml with a memory limit of 32 MiB, whose process then reads /dev/zero as one line.
+#[test]
+fn an_oom_killed_service_is_a_memory_error() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let name = format!("t_{}_{}", now.as_secs(), now.subsec_nanos());
+    // The process waits for the file /dev/shm/go, then holds a line of /dev/zero that never ends.
+    let script = "while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exec tail /dev/zero";
+    let id = docker(&[
+        "run",
+        "-d",
+        "--name",
+        &name,
+        "--restart",
+        "no",
+        "--memory",
+        "32m",
+        "--memory-swap",
+        "32m",
+        "--entrypoint",
+        "sh",
+        "postgres:18",
+        "-c",
+        script,
+    ]);
+    let _container = TempContainer(id.clone());
+    let start = stack::inspect("collect", &id).unwrap();
+    assert_eq!(
+        (start.status.as_str(), start.oom_killed),
+        ("running", false)
+    );
+    assert!(
+        stack::memory_errors(std::slice::from_ref(&start), std::slice::from_ref(&start)).is_empty()
+    );
+
+    // The step: the process takes memory until the kernel kills it; `docker wait` returns when it has ended.
+    docker(&["exec", &id, "touch", "/dev/shm/go"]);
+    docker(&["wait", &id]);
+    let end = stack::inspect("collect", &id).unwrap();
+    assert_eq!(
+        (end.id.as_str(), end.started_at.as_str()),
+        (start.id.as_str(), start.started_at.as_str()),
+        "the same container, not started again"
+    );
+    assert_eq!((end.status.as_str(), end.oom_killed), ("exited", true));
+    assert_eq!(stack::memory_errors(&[start], &[end]), vec!["collect"]);
 }

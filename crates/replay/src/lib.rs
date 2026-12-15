@@ -395,6 +395,21 @@ impl Handle {
         lock(&self.shared.relays[relay]).push_live(event, true);
     }
 
+    /// The live copies queued on every connection of every relay and not yet taken by their writers.
+    pub fn queued(&self) -> usize {
+        self.shared
+            .relays
+            .iter()
+            .map(|r| {
+                let r = lock(r);
+                r.conns
+                    .values()
+                    .map(|c| c.queued.load(Ordering::Relaxed))
+                    .sum::<usize>()
+            })
+            .sum()
+    }
+
     /// Every live push so far, in order.
     pub fn pushed(&self) -> Vec<Pushed> {
         lock(&self.shared.pushed).clone()
