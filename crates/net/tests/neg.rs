@@ -714,6 +714,8 @@ struct Session {
     have: BTreeSet<(EventId, u64)>,
     /// The refusals that the actor reported during the session.
     refused: Vec<Refusal>,
+    /// The `Piece` reports, in order: bounds, count, need, have.
+    pieces: Vec<(Window, Option<u64>, u64, u64)>,
     end: SessionEnd,
 }
 
@@ -722,6 +724,7 @@ async fn session(run: &mut Run, id: SessionId) -> Session {
     assert_eq!((open.session, open.method), (id, Method::Neg));
     let (before, end) = run.until_end().await;
     let (mut need, mut have, mut refused) = (Vec::new(), BTreeSet::new(), Vec::new());
+    let mut pieces = Vec::new();
     for r in before {
         match r {
             Report::Need { session, ids } => {
@@ -735,6 +738,16 @@ async fn session(run: &mut Run, id: SessionId) -> Session {
                 }
             }
             Report::Refused { refusal, .. } => refused.push(refusal),
+            Report::Piece {
+                session,
+                window,
+                count,
+                need,
+                have,
+            } => {
+                assert_eq!(session, id);
+                pieces.push((window, count, need, have));
+            }
             other => panic!("want the lists of the session, got {other:?}"),
         }
     }
@@ -747,6 +760,7 @@ async fn session(run: &mut Run, id: SessionId) -> Session {
         need,
         have,
         refused,
+        pieces,
         end,
     }
 }
@@ -987,6 +1001,13 @@ async fn window_cut_by_count() {
         .collect();
     assert_eq!(sizes, counts[1..]);
     assert!(got.have.is_empty());
+    // One `Piece` per reconciliation, in the order of the requests, with the `COUNT` of its own window.
+    let reported: Vec<(Window, Option<u64>, u64, u64)> = pieces
+        .iter()
+        .zip(&counts[1..])
+        .map(|(w, n)| (*w, Some(*n), *n, 0))
+        .collect();
+    assert_eq!(got.pieces, reported);
     let largest = frames(&tap, "NEG-MSG", false)
         .iter()
         .map(|f| f.len)
@@ -1395,6 +1416,23 @@ async fn stop_mid_halving() {
         other => panic!("want the need list of the newest quarter, got {other:?}"),
     };
     assert_eq!(need.len(), 250);
+    let quarter = Window {
+        t_from: w.t_from + 6 * DAY,
+        t_to: w.t_to,
+    };
+    match run.next().await {
+        Report::Piece {
+            session,
+            window,
+            need,
+            have,
+            ..
+        } => assert_eq!(
+            (session, window, need, have),
+            (SessionId(101), quarter, 250, 0)
+        ),
+        other => panic!("want the piece of the newest quarter, got {other:?}"),
+    }
     // With the clock held, the `COUNT` of the next quarter goes out and gets no answer.
     for _ in 0..1_000 {
         if frames(&tap, "COUNT", true).len() == 4 {
@@ -1421,11 +1459,11 @@ async fn stop_mid_halving() {
     assert_eq!(end.status, Status::Interrupted);
     assert_eq!(end.window.t_from, end.window.t_to);
     assert_eq!(end.ended_ms, stopped_ms);
-    assert!(
-        !rest
-            .iter()
-            .any(|r| matches!(r, Report::Need { .. } | Report::Have { .. }))
-    );
+    // The piece in flight at the stop is reported by no list and no `Piece`; the one before it was reported once.
+    assert!(!rest.iter().any(|r| matches!(
+        r,
+        Report::Need { .. } | Report::Have { .. } | Report::Piece { .. }
+    )));
     let asked_after = (
         frames(&tap, "COUNT", true).len(),
         frames(&tap, "NEG-OPEN", true).len(),
