@@ -670,8 +670,10 @@ fn gives_way(steps: &[Step]) -> String {
 /// line of the report. The events are the newest of those files: a live copy carries a recent `created_at`, so an
 /// epoch of live rows touches the newest partitions, as on the network; events drawn from every year would make each
 /// epoch write to dozens of old partitions, a load of history, not of live. The relays are ranked on those events.
-/// Each step keeps a small table (the ids, the relays, the relay list of each id) and streams the rest from the files:
-/// one query over the whole rows took 58 GB (measured); this one holds `EXPORT_MEMORY`.
+/// The rows stream from the files to the output: the newest `needed` events are those at or after one `created_at`
+/// (a tie at it adds a few), and the relays of each row are looked up in a map of the `relays` relays, so no step holds
+/// a table per event. One query over the whole rows took 58 GB, and one with a table of the ids and a relay list per
+/// id ran out of a 4 GB limit (both measured); this one runs within `EXPORT_MEMORY`.
 fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(PathBuf, String)> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("events"))?
         .filter_map(Result::ok)
@@ -689,17 +691,18 @@ fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(Pa
     let sql = format!(
         "SET memory_limit = '{EXPORT_MEMORY}'; SET threads = 8; SET preserve_insertion_order = false;
 SET temp_directory = '{spill}';
-CREATE TEMP TABLE pick AS SELECT id FROM {files} ORDER BY created_at DESC, id LIMIT {needed};
-CREATE TEMP TABLE top AS SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1) AS r FROM
-  (SELECT s.relay AS relay, count(*) AS n FROM
-    (SELECT unnest(seen_on) AS s FROM {files} WHERE id IN (SELECT id FROM pick)) GROUP BY 1)
-  QUALIFY r < {relays};
-CREATE TEMP TABLE agg AS SELECT p.id AS id, string_agg(top.r::VARCHAR, ',' ORDER BY top.r) AS rs FROM
-  (SELECT id, unnest(seen_on).relay AS relay FROM {files} WHERE id IN (SELECT id FROM pick)) p
-  JOIN top ON top.relay = p.relay GROUP BY p.id;
-COPY (SELECT concat(agg.rs, chr(9), to_json(struct_pack(id := lower(hex(f.id)), pubkey := lower(hex(f.pubkey)),
-  created_at := f.created_at, kind := f.kind, tags := json(f.tags), content := f.content, sig := lower(hex(f.sig)))))
-  FROM {files} f JOIN agg ON agg.id = f.id
+SET VARIABLE cutoff = (SELECT min(created_at) FROM
+  (SELECT created_at FROM {files} ORDER BY created_at DESC LIMIT {needed}));
+SET VARIABLE top = (SELECT map(list(relay), list(r)) FROM
+  (SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1)::INTEGER AS r FROM
+    (SELECT s.relay AS relay, count(*) AS n FROM
+      (SELECT unnest(seen_on) AS s FROM {files} WHERE created_at >= getvariable('cutoff')) GROUP BY 1)
+    QUALIFY r < {relays}));
+COPY (SELECT concat(rs, chr(9), event) FROM (SELECT array_to_string(list_sort(list_filter(
+    list_transform(f.seen_on, lambda s: getvariable('top')[s.relay]), lambda r: r IS NOT NULL)), ',') AS rs,
+  to_json(struct_pack(id := lower(hex(f.id)), pubkey := lower(hex(f.pubkey)), created_at := f.created_at,
+    kind := f.kind, tags := json(f.tags), content := f.content, sig := lower(hex(f.sig)))) AS event
+  FROM {files} f WHERE f.created_at >= getvariable('cutoff')) WHERE rs <> ''
 ) TO '{out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');",
         files = format!("read_parquet([{}])", list.join(", ")),
         out = out.display(),
