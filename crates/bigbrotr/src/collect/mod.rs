@@ -2,9 +2,9 @@
 //! chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
 //!
 //! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map,
-//! loaded at the start, and the admission metrics in the stage; the cursor check of the start repair; the net and
-//! store counts on the handles of the registry that `/metrics` serves; the scheduler and the governor come with their
-//! issues.
+//! loaded at the start, and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
+//! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
+//! that `/metrics` serves; the scheduler and the governor come with their issues.
 
 mod admit;
 mod health;
@@ -23,7 +23,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemDoc;
@@ -127,6 +127,24 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             );
         }
     };
+    // v0.2 (docs/spec/collect.md#verification): every kind `full`, and the ephemeral kinds `skip`, the level that
+    // docs/spec/config.md#kinds gives an ephemeral kind that no rule names; the rules of `[collect.kinds]` apply from
+    // v0.3. With no rule, no `PolicyError` can come.
+    let policy = match KindPolicy::new(&[], Level::Full) {
+        Ok(p) => p,
+        Err(e) => {
+            return out.problem(
+                &ProblemDoc::new(
+                    "internal",
+                    "the kind policy does not build".into(),
+                    500,
+                    format!("{e:?}"),
+                    Vec::new(),
+                ),
+                1,
+            );
+        }
+    };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
     let pool = Pool::new(
@@ -139,7 +157,8 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    match runtime.block_on(run(&ch, &pg, urls, limits, pool, config.provenance, &handles)) {
+    let admitting = (limits, policy);
+    match runtime.block_on(run(&ch, &pg, urls, admitting, pool, config.provenance, &handles)) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Failure::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -179,11 +198,12 @@ struct Started {
     loaded: (WindowId, i64),
 }
 
+/// `admitting`: what each actor admits its copies with beside the map, the limits and the kind policy.
 async fn run(
     ch: &str,
     pg: &str,
     urls: Vec<RelayUrl>,
-    limits: Limits,
+    (limits, policy): (Limits, KindPolicy),
     pool: Pool,
     provenance: bool,
     handles: &Handles,
@@ -209,6 +229,7 @@ async fn run(
         loaded,
     } = started;
     let store = Arc::new(store);
+    let map: admit::SharedMap = Arc::new(RwLock::new(map));
     let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
     let shared = Shared {
         guard: Guard::default().with_engines(engines),
@@ -219,8 +240,8 @@ async fn run(
             block: Mutex::new(writer.session_ids()),
         }),
         limits,
-        policy: Arc::new(KindPolicy::all(Level::Full)),
-        fingerprints: Arc::new(|_| None),
+        policy: Arc::new(policy),
+        fingerprints: admit::fingerprints(&map),
     };
 
     let (reports, reports_rx) = mpsc::channel(QUEUE);
@@ -233,6 +254,7 @@ async fn run(
     let mut registry = Registry::default();
     let admission = admit::Admission {
         read: admit::read_of(Arc::clone(&store)),
+        want: admit::want_of(Arc::clone(&store)),
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
         map,
