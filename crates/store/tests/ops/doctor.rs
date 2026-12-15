@@ -344,10 +344,22 @@ async fn release(db: &TempDb) {
         .unwrap();
 }
 
-/// No bound on the wait for the epoch in flight: it ends only by its two events, a `batch` row or the lock gone, so
-/// a slow disk makes a test slow and never red. The bound is tested with a wait of 0
+/// No bound on doctor's wait for the epoch in flight: it ends only by its two events, a `batch` row or the lock
+/// gone, so a slow disk makes a test slow and never red. The bound is tested with a wait of 0
 /// (`epoch_in_flight_past_the_wait_is_exit_1`).
 const NO_BOUND: Duration = Duration::MAX;
+
+/// The end of each wait of a test for doctor or for the lock. A doctor that misses one of the two events waits for
+/// ever under `NO_BOUND`; without this end the regression hangs `cargo test` and never turns the gate red. The seven
+/// tests of doctor take 14 s together and the worst stall of the dev disk seen is 120 s; this is far above both.
+const TEST_WAIT_MAX: Duration = Duration::from_secs(1_800);
+
+/// The output of `wait`, or a panic that says `what` did not happen when `TEST_WAIT_MAX` ends first.
+async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(TEST_WAIT_MAX, wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: not in {TEST_WAIT_MAX:?}"))
+}
 
 type Run = tokio::task::JoinHandle<Result<OpsReport, bigbrotr_store::Error>>;
 
@@ -365,7 +377,7 @@ async fn doctor_at_batch(db: &TempDb, wait: Duration) -> Run {
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
     tokio::select! {
-        () = waiting(db) => {}
+        () = within("doctor reads batch", waiting(db)) => {}
         r = &mut run => panic!("doctor ended before it read batch: {r:?}"),
     }
     run
@@ -391,34 +403,44 @@ fn only(key: &str, n: u64) -> Vec<(&'static str, u64)> {
 /// seals one at each epoch length. So doctor's wait ends whichever epoch was the newest at its `batch` read, and no
 /// order of the two tasks leaves doctor waiting. Returns doctor's report and the next epoch number.
 async fn collect_lives_until(run: Run, writer: &mut Writer, mut next: u64) -> (OpsReport, u64) {
-    while !run.is_finished() {
-        let mut epoch = bigbrotr_store::testkit::epoch(next);
-        bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 4_000, W_MS + 4_000);
-        writer.commit(&epoch).await.unwrap();
-        next += 1;
-    }
-    (run.await.unwrap().unwrap(), next)
+    let report = within(
+        "doctor ends beside a collect that acknowledges one epoch after the other",
+        async {
+            while !run.is_finished() {
+                let mut epoch = bigbrotr_store::testkit::epoch(next);
+                bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 4_000, W_MS + 4_000);
+                writer.commit(&epoch).await.unwrap();
+                next += 1;
+            }
+            run.await.unwrap().unwrap()
+        },
+    )
+    .await;
+    (report, next)
 }
 
 /// Returns when no session holds the collect lock of this database (`0x6262636f6c6c6563`,
 /// docs/spec/data.md#postgresql), read from the lock itself: the test's session takes it and gives it back in one
 /// statement.
 async fn collect_gone(db: &TempDb) {
-    loop {
-        let free: bool = db
-            .postgres()
-            .query_one(
-                "SELECT CASE WHEN pg_try_advisory_lock(k) THEN pg_advisory_unlock(k) ELSE false END \
-                 FROM (SELECT x'6262636f6c6c6563'::bigint AS k) AS lock",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        if free {
-            return;
+    within("the dropped store gives the collect lock back", async {
+        loop {
+            let free: bool = db
+                .postgres()
+                .query_one(
+                    "SELECT CASE WHEN pg_try_advisory_lock(k) THEN pg_advisory_unlock(k) ELSE false END \
+                     FROM (SELECT x'6262636f6c6c6563'::bigint AS k) AS lock",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if free {
+                return;
+            }
         }
-    }
+    })
+    .await;
 }
 
 // Property: beside a live collect, an epoch whose events step is committed and whose sightings step is not is no
@@ -505,7 +527,10 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
     let run = doctor_at_batch(&db, NO_BOUND).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     drop((collect, writer));
-    let report = run.await.unwrap().unwrap();
+    let report = within("doctor ends after the session of collect is gone", run)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(counts(&report), only("events_without_sighting", 5));
     assert_eq!(report.exit_code(), 3);
 
