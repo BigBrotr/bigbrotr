@@ -1,0 +1,534 @@
+//! The ids that each spot check asks (docs/spec/collect.md#spot-checks), and the class of a relay after its failed
+//! sessions. Every sample drops the kinds of the restricted set first, in every session and for every access: the
+//! functions take no access, so no access can reach a restricted id (docs/spec/collect.md#restricted, rule 1).
+
+use std::cmp::Reverse;
+use std::collections::HashSet;
+
+use bigbrotr_core::session::Status;
+use bigbrotr_core::{Class, EventId, Kind, Method, Window};
+
+/// A check asks at most this many ids, all of them when there are fewer.
+pub(crate) const SAMPLE: usize = 20;
+/// Sessions of one method in a row that end `violation` or `inconsistent` move the relay down one class.
+pub(crate) const IN_A_ROW: u32 = 3;
+/// An `ok` `req` session this recent makes a deeper `inconsistent` one a depth limit.
+pub(crate) const RECENT_OK_S: u64 = 7 * 86_400;
+
+/// An id of a claim and its kind, from this installation's record or its map, never from the relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub(crate) id: EventId,
+    pub(crate) kind: Kind,
+}
+
+/// An id that the archive holds from other relays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) id: EventId,
+    pub(crate) kind: Kind,
+    pub(crate) created_at: u64,
+    /// The relays that gave it to this installation.
+    pub(crate) copies: u32,
+}
+
+/// The sample of a claim checked at random: the need ids whose body is known, the have ids, the missing known ids
+/// of a walk. The three claims sample the same way; only the list differs. `seed` must be one that the relay cannot
+/// guess: a relay that knows the sample hides the rest.
+pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<EventId> {
+    let mut seen = HashSet::new();
+    let mut pool: Vec<EventId> = ids
+        .iter()
+        .filter(|k| !k.kind.is_restricted() && seen.insert(k.id))
+        .map(|k| k.id)
+        .collect();
+    shuffle(&mut pool, seed);
+    pool.truncate(SAMPLE);
+    pool
+}
+
+/// The sample "absence of ids held elsewhere": ids of `window` that other relays gave, the most replicated first,
+/// ties in a random order. The caller leaves out the ids of the relay's local set, its need list and the walk's
+/// pages, and the kinds not asked.
+pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<EventId> {
+    let mut seen = HashSet::new();
+    let mut pool: Vec<Held> = held
+        .iter()
+        .filter(|h| window.contains(h.created_at) && !h.kind.is_restricted())
+        .copied()
+        .collect();
+    // One entry per id, the one with the most copies: a repeated id would ask the relay the same id twice.
+    pool.sort_by_key(|h| Reverse(h.copies));
+    pool.retain(|h| seen.insert(h.id));
+    shuffle(&mut pool, seed);
+    pool.sort_by_key(|h| Reverse(h.copies));
+    pool.into_iter().take(SAMPLE).map(|h| h.id).collect()
+}
+
+/// The pool of probe step 4 for a relay with no known id (docs/spec/collect.md#class): ids held elsewhere with
+/// `created_at` in the last 24 h and at most `now − 1 h`.
+pub(crate) fn probe_pool(held: &[Held], now: u64, seed: u64) -> Vec<EventId> {
+    let window = Window {
+        t_from: now.saturating_sub(86_400),
+        t_to: now.saturating_sub(3_600).saturating_add(1),
+    };
+    elsewhere(held, window, seed)
+}
+
+/// A closed history session of one relay, as `class_after` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub(crate) method: Method,
+    pub(crate) status: Status,
+    /// The window asked, from `filter` when the written one is empty.
+    pub(crate) asked: Window,
+    /// When it ended, Unix seconds.
+    pub(crate) ended: u64,
+}
+
+/// The class and the depth limit of a relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct After {
+    pub(crate) class: Class,
+    pub(crate) depth_limit: Option<u64>,
+}
+
+/// The class and the depth limit after the sessions of the relay since its last probe, oldest first; `probed` is the
+/// class the probe gave, and a probe clears the depth limit. `IN_A_ROW` sessions in a row of the method of the class
+/// that end `violation` or `inconsistent` move `nip77` to `paged` and `paged` to `live`; any other final status ends
+/// the run. An `inconsistent` `req` session whose asked window lies below the window of an `ok` `req` session that
+/// ended in the `RECENT_OK_S` before it does not count: its top becomes the depth limit and the class stays
+/// (docs/spec/collect.md#spot-checks).
+pub(crate) fn class_after(probed: Class, since_probe: &[Ended]) -> After {
+    let mut class = probed;
+    let mut run = 0;
+    let mut depth_limit: Option<u64> = None;
+    for (i, e) in since_probe.iter().enumerate() {
+        if e.method == Method::Req && e.status == Status::Inconsistent {
+            let below_recent_ok = since_probe[..i].iter().any(|o| {
+                o.method == Method::Req
+                    && o.status == Status::Ok
+                    && o.ended.saturating_add(RECENT_OK_S) >= e.ended
+                    && e.asked.t_to <= o.asked.t_from
+            });
+            if below_recent_ok {
+                depth_limit = Some(depth_limit.map_or(e.asked.t_to, |d| d.max(e.asked.t_to)));
+                continue;
+            }
+        }
+        // A `live` relay has no class below; its daily 48 h walk still meets the depth-limit rule above.
+        let method = match class {
+            Class::Nip77 => Method::Neg,
+            Class::Paged => Method::Req,
+            Class::Live => continue,
+        };
+        if e.method != method {
+            continue;
+        }
+        match e.status {
+            Status::Violation | Status::Inconsistent => {
+                run += 1;
+                if run == IN_A_ROW {
+                    class = if class == Class::Nip77 {
+                        Class::Paged
+                    } else {
+                        Class::Live
+                    };
+                    run = 0;
+                }
+            }
+            Status::Open => {}
+            _ => run = 0,
+        }
+    }
+    After { class, depth_limit }
+}
+
+/// Fisher-Yates with SplitMix64 (S. Vigna): a fixed seed gives a fixed order, so a test repeats; the role's seed
+/// makes the order one that the relay cannot guess.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut state = seed;
+    for i in (1..items.len()).rev() {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        let bound = u64::try_from(i + 1).unwrap_or(u64::MAX);
+        let j = usize::try_from(z % bound).unwrap_or(0);
+        items.swap(i, j);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use bigbrotr_core::session::Status;
+    use bigbrotr_core::{Class, EventId, Kind, Method, Window};
+    use proptest::prelude::*;
+
+    use super::{After, Ended, Held, Known, class_after, elsewhere, probe_pool, random};
+
+    /// The restricted set as the table of docs/spec/collect.md#restricted lists it, not the constant of `core`.
+    const RESTRICTED: [u16; 4] = [4, 78, 1059, 30078];
+    const NOW: u64 = 1_797_336_000;
+    const DAY: u64 = 86_400;
+
+    fn id(n: u64) -> EventId {
+        let mut b = [0; 32];
+        b[..8].copy_from_slice(&n.to_be_bytes());
+        EventId(b)
+    }
+
+    /// Kinds around the restricted set: each restricted kind, its neighbours, and common kinds.
+    fn kind() -> impl Strategy<Value = Kind> {
+        prop_oneof![
+            prop::sample::select(vec![4_u16, 78, 1059, 30078]),
+            prop::sample::select(vec![
+                0_u16, 1, 3, 5, 7, 77, 79, 1058, 1060, 30077, 30079, 65535
+            ]),
+            any::<u16>(),
+        ]
+        .prop_map(Kind)
+    }
+
+    /// Ids drawn from a small range, so a list repeats some ids, with the same or another kind.
+    fn known() -> impl Strategy<Value = Vec<Known>> {
+        prop::collection::vec(
+            (0..60_u64, kind()).prop_map(|(n, kind)| Known { id: id(n), kind }),
+            0..80,
+        )
+    }
+
+    fn held() -> impl Strategy<Value = Vec<Held>> {
+        prop::collection::vec(
+            (0..60_u64, kind(), NOW - 2 * DAY..NOW + DAY, 0..30_u32).prop_map(
+                |(n, kind, created_at, copies)| Held {
+                    id: id(n),
+                    kind,
+                    created_at,
+                    copies,
+                },
+            ),
+            0..80,
+        )
+    }
+
+    /// The rules of every sample: no restricted kind, at most 20 ids, no id twice, every id from the input; when the
+    /// ids that may be asked are 20 or fewer, all of them.
+    fn check(
+        name: &str,
+        got: &[EventId],
+        eligible: &HashSet<EventId>,
+    ) -> Result<(), TestCaseError> {
+        let unique: HashSet<EventId> = got.iter().copied().collect();
+        prop_assert_eq!(unique.len(), got.len(), "{}: an id twice", name);
+        prop_assert!(got.len() <= 20, "{}: {} ids", name, got.len());
+        prop_assert!(
+            unique.is_subset(eligible),
+            "{}: an id that may not be asked",
+            name
+        );
+        if eligible.len() <= 20 {
+            prop_assert_eq!(&unique, eligible, "{}: not all of a short list", name);
+        } else {
+            prop_assert_eq!(got.len(), 20, "{}", name);
+        }
+        Ok(())
+    }
+
+    proptest! {
+        // Property: no sample function returns an id of kind 4, 78, 1059 or 30078; each returns at most 20 ids, all
+        // when fewer, each once. The functions take no access, so the sample of an anonymous session and of an
+        // authenticated one are the same call: the property holds for both by construction.
+        // Source of truth: docs/spec/collect.md#restricted (the four kinds, rule 1: in every session and for every
+        // access) and #spot-checks ("at most 20, random; all if fewer"). An id listed with a restricted kind once is
+        // eligible only through another entry with a kept kind: the input lists may repeat an id.
+        #[test]
+        fn never_restricted(ids in known(), others in held(), seed in any::<u64>(), at in 0..4 * DAY) {
+            let restricted = |k: Kind| RESTRICTED.contains(&k.0);
+            for got in [random(&ids, seed)] {
+                let eligible = ids.iter().filter(|k| !restricted(k.kind)).map(|k| k.id).collect();
+                check("random", &got, &eligible)?;
+                for g in &got {
+                    prop_assert!(ids.iter().any(|k| k.id == *g && !restricted(k.kind)));
+                }
+            }
+            let window = Window { t_from: NOW - DAY, t_to: NOW };
+            let got = elsewhere(&others, window, seed);
+            let eligible = others.iter()
+                .filter(|h| !restricted(h.kind) && window.contains(h.created_at))
+                .map(|h| h.id).collect();
+            check("elsewhere", &got, &eligible)?;
+            let now = NOW - DAY + at;
+            let got = probe_pool(&others, now, seed);
+            let eligible = others.iter()
+                .filter(|h| !restricted(h.kind) && h.created_at + DAY >= now && h.created_at + 3_600 <= now)
+                .map(|h| h.id).collect();
+            check("probe_pool", &got, &eligible)?;
+        }
+    }
+
+    // Property: ids held elsewhere go most replicated first; a repeated id counts with its most copies; the 24 h
+    // pool of the probe takes `now − 24 h` and `now − 1 h` and nothing newer.
+    // Source of truth: docs/spec/collect.md#spot-checks ("the most replicated first") and #class (probe step 4).
+    #[test]
+    fn elsewhere_most_replicated_first() {
+        let h = |n, copies, created_at| Held {
+            id: id(n),
+            kind: Kind(1),
+            created_at,
+            copies,
+        };
+        let mut held: Vec<Held> = (0..30)
+            .map(|n| h(n, u32::try_from(n).unwrap(), NOW - 7_200))
+            .collect();
+        held.push(h(2, 100, NOW - 7_200));
+        let got = elsewhere(
+            &held,
+            Window {
+                t_from: 0,
+                t_to: NOW,
+            },
+            7,
+        );
+        let mut want: Vec<EventId> = vec![id(2)];
+        want.extend((11..30).rev().map(id));
+        assert_eq!(got, want);
+
+        let edges = [
+            h(1, 1, NOW - DAY - 1),
+            h(2, 1, NOW - DAY),
+            h(3, 1, NOW - 3_600),
+            h(4, 1, NOW - 3_599),
+            Held {
+                kind: Kind(1059),
+                ..h(5, 9, NOW - 7_200)
+            },
+        ];
+        let mut got = probe_pool(&edges, NOW, 1);
+        got.sort();
+        assert_eq!(got, vec![id(2), id(3)]);
+    }
+
+    // Property: 3 `violation` or `inconsistent` sessions in a row of the method of the class move `nip77` to `paged`
+    // and `paged` to `live`; any other final status ends the run; an `inconsistent` `req` window below a recent `ok`
+    // `req` window writes a depth limit (the highest top), keeps the class and does not count in the run.
+    // Source of truth: docs/spec/collect.md#spot-checks ("What a failed check does", "Depth limit") and #class.
+    #[test]
+    fn class_after_case_table() {
+        let s = |method, status, t_from: u64, ended: u64| Ended {
+            method,
+            status,
+            asked: Window {
+                t_from,
+                t_to: t_from + DAY,
+            },
+            ended,
+        };
+        let (neg, req) = (Method::Neg, Method::Req);
+        let (bad, odd, ok) = (Status::Violation, Status::Inconsistent, Status::Ok);
+        let deep = NOW - 200 * DAY;
+        let recent = NOW - 2 * DAY;
+        let after = |class, depth_limit| After { class, depth_limit };
+        let cases: Vec<(&str, Class, Vec<Ended>, After)> = vec![
+            (
+                "no session",
+                Class::Nip77,
+                vec![],
+                after(Class::Nip77, None),
+            ),
+            (
+                "3 neg failures",
+                Class::Nip77,
+                vec![
+                    s(neg, bad, recent, NOW),
+                    s(neg, odd, recent, NOW),
+                    s(neg, bad, recent, NOW),
+                ],
+                after(Class::Paged, None),
+            ),
+            (
+                "2 neg failures",
+                Class::Nip77,
+                vec![s(neg, bad, recent, NOW), s(neg, odd, recent, NOW)],
+                after(Class::Nip77, None),
+            ),
+            (
+                "an ok ends the run",
+                Class::Nip77,
+                vec![
+                    s(neg, bad, recent, NOW),
+                    s(neg, bad, recent, NOW),
+                    s(neg, ok, recent, NOW),
+                    s(neg, bad, recent, NOW),
+                ],
+                after(Class::Nip77, None),
+            ),
+            (
+                "an interrupted ends the run",
+                Class::Paged,
+                vec![
+                    s(req, bad, recent, NOW),
+                    s(req, bad, recent, NOW),
+                    s(req, Status::Interrupted, recent, NOW),
+                    s(req, bad, recent, NOW),
+                ],
+                after(Class::Paged, None),
+            ),
+            (
+                "an open row is no final status",
+                Class::Paged,
+                vec![
+                    s(req, bad, recent, NOW),
+                    s(req, Status::Open, recent, NOW),
+                    s(req, bad, recent, NOW),
+                    s(req, bad, recent, NOW),
+                ],
+                after(Class::Live, None),
+            ),
+            (
+                "other methods do not count",
+                Class::Nip77,
+                vec![
+                    s(neg, bad, recent, NOW),
+                    s(req, bad, recent, NOW),
+                    s(Method::Live, bad, recent, NOW),
+                    s(neg, bad, recent, NOW),
+                ],
+                after(Class::Nip77, None),
+            ),
+            (
+                "3 paged failures",
+                Class::Paged,
+                vec![
+                    s(req, odd, recent, NOW),
+                    s(req, odd, recent, NOW),
+                    s(req, odd, recent, NOW),
+                ],
+                after(Class::Live, None),
+            ),
+            (
+                "nip77 down twice",
+                Class::Nip77,
+                vec![
+                    s(neg, bad, recent, NOW),
+                    s(neg, bad, recent, NOW),
+                    s(neg, bad, recent, NOW),
+                    s(req, bad, recent, NOW),
+                    s(req, odd, recent, NOW),
+                    s(req, bad, recent, NOW),
+                ],
+                after(Class::Live, None),
+            ),
+            (
+                "the run starts again after a move down",
+                Class::Nip77,
+                vec![
+                    s(neg, bad, recent, NOW),
+                    s(neg, bad, recent, NOW),
+                    s(neg, bad, recent, NOW),
+                    s(req, bad, recent, NOW),
+                    s(req, bad, recent, NOW),
+                ],
+                after(Class::Paged, None),
+            ),
+            (
+                "live stays live",
+                Class::Live,
+                vec![
+                    s(req, bad, recent, NOW),
+                    s(req, bad, recent, NOW),
+                    s(req, bad, recent, NOW),
+                ],
+                after(Class::Live, None),
+            ),
+            (
+                "deep inconsistent below a recent ok: depth limit",
+                Class::Paged,
+                vec![
+                    s(req, ok, recent, NOW - DAY),
+                    s(req, odd, deep, NOW),
+                    s(req, odd, deep, NOW),
+                    s(req, odd, deep, NOW),
+                ],
+                after(Class::Paged, Some(deep + DAY)),
+            ),
+            (
+                "the highest top is the depth limit",
+                Class::Paged,
+                vec![
+                    s(req, ok, recent, NOW - DAY),
+                    s(req, odd, deep, NOW),
+                    s(req, odd, deep + 50 * DAY, NOW),
+                ],
+                after(Class::Paged, Some(deep + 51 * DAY)),
+            ),
+            (
+                "depth limits do not end a run",
+                Class::Paged,
+                vec![
+                    s(req, ok, recent, NOW - DAY),
+                    s(req, bad, recent, NOW),
+                    s(req, odd, deep, NOW),
+                    s(req, bad, recent, NOW),
+                    s(req, odd, recent, NOW),
+                ],
+                after(Class::Live, Some(deep + DAY)),
+            ),
+            (
+                "the ok is older than 7 days",
+                Class::Paged,
+                vec![
+                    s(req, ok, recent, NOW - 8 * DAY),
+                    s(req, odd, deep, NOW),
+                    s(req, odd, deep, NOW),
+                    s(req, odd, deep, NOW),
+                ],
+                after(Class::Live, None),
+            ),
+            (
+                "the ok 7 days before, to the second",
+                Class::Paged,
+                vec![s(req, ok, recent, NOW - 7 * DAY), s(req, odd, deep, NOW)],
+                after(Class::Paged, Some(deep + DAY)),
+            ),
+            (
+                "the inconsistent window overlaps the ok one",
+                Class::Paged,
+                vec![
+                    s(req, ok, recent, NOW - DAY),
+                    s(req, odd, recent - DAY / 2, NOW),
+                ],
+                after(Class::Paged, None),
+            ),
+            (
+                "an ok after the inconsistent one does not count",
+                Class::Paged,
+                vec![s(req, odd, deep, NOW - DAY), s(req, ok, recent, NOW)],
+                after(Class::Paged, None),
+            ),
+            (
+                "an ok neg window is no depth proof",
+                Class::Paged,
+                vec![s(neg, ok, recent, NOW - DAY), s(req, odd, deep, NOW)],
+                after(Class::Paged, None),
+            ),
+            (
+                "an inconsistent neg below an ok req moves down",
+                Class::Nip77,
+                vec![
+                    s(req, ok, recent, NOW - DAY),
+                    s(neg, odd, deep, NOW),
+                    s(neg, odd, deep, NOW),
+                    s(neg, odd, deep, NOW),
+                ],
+                after(Class::Paged, None),
+            ),
+        ];
+        for (name, probed, since_probe, want) in cases {
+            assert_eq!(class_after(probed, &since_probe), want, "{name}");
+        }
+    }
+}

@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use bigbrotr_core::url::canonical;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
 use bigbrotr_core::{
     Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
@@ -36,12 +37,15 @@ fn policy() -> &'static KindPolicy {
 
 /// The copy of `e` that `relay` served, through `admit` with the fingerprint of the map as its closure.
 fn admit_by(map: &Map, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Admitted, Reject> {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, policy(), 1 << 20, |id| match map.lookup(id) {
         Seen::Known { sig8 } => sig8,
@@ -811,12 +815,14 @@ async fn known_id_writes_sighting_only() {
 fn skip_copy(map: &mut Map, e: &Event, relay: RelayId, recv_ms: i64) -> bool {
     static SKIP: OnceLock<KindPolicy> = OnceLock::new();
     let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_001),
         method: Method::Live,
         raw: raw.clone().into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let policy = SKIP.get_or_init(|| KindPolicy::all(Level::Skip));
     assert!(matches!(

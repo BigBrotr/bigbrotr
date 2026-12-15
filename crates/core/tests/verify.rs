@@ -12,6 +12,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Check, Reject, admit, signature, stored};
 use bigbrotr_core::{
     EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
@@ -115,12 +116,14 @@ fn admitted_keeps_its_receipt() {
     // The same event with a space after each comma: more bytes on the wire, the same canonical size.
     let spaced = compact.replace(",\"", ", \"");
     assert!(spaced.len() > compact.len());
+    let len = u64::try_from(spaced.len()).unwrap();
     let r = Received {
         relay: RelayId(4_000_000_001),
         session: SessionId(u64::MAX - 3),
         method: Method::Neg,
         raw: spaced.clone().into(),
         recv_ms: -1_765_000_000_123,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let a = admit(&r, &KindPolicy::all(Level::Lean), MAX_EVENT_SIZE, |_| None).unwrap();
     assert_eq!(a.relay(), r.relay);

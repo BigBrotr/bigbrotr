@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
@@ -41,12 +42,15 @@ fn policy() -> &'static KindPolicy {
 
 /// The copy of `e` that `relay` served, through the one door to the writer.
 fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, policy(), 1 << 20, |_| None).unwrap()
 }
@@ -65,12 +69,15 @@ async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
 /// the id and not the signature (docs/spec/collect.md#verification-chain, step 8), so `e` may carry the signature of
 /// other content. The store tests have no signer, and the writer stores what `admit` passed.
 fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let digest: [u8; 32] = Sha256::digest(e.sig).into();
     admit(&r, policy(), 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
@@ -844,12 +851,15 @@ async fn w_never_ahead_of_queued_rows() {
     let relay = relays(&db, 1).await[0];
     let events = synthetic(3);
     let live = |e: &Event, recv_ms| {
+        let raw = e.to_json();
+        let len = u64::try_from(raw.len()).unwrap();
         let r = Received {
             relay,
             session: SessionId(1),
             method: Method::Live,
-            raw: e.to_json().into(),
+            raw: raw.into(),
             recv_ms,
+            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
         };
         admit(&r, policy(), 1 << 20, |_| None).unwrap()
     };
@@ -983,12 +993,15 @@ fn history(relay: RelayId, pos: u64) -> CursorMove {
 
 /// The copy of `e` that `relay` served, admitted at `level`.
 fn copy_at(e: &Event, relay: RelayId, level: Level) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms: 1_796_860_000_000,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, &KindPolicy::all(level), 1 << 20, |_| None).unwrap()
 }
@@ -1227,12 +1240,15 @@ mod writer {
         let sig8 = Some(known.fingerprint());
         epoch.push(known, Seen::Known { sig8 });
         for (e, level) in [(&events[3], Level::Lean), (&events[6], Level::Meta)] {
+            let raw = e.to_json();
+            let len = u64::try_from(raw.len()).unwrap();
             let r = Received {
                 relay: relays[0],
                 session: SessionId(1),
                 method: Method::Live,
-                raw: e.to_json().into(),
+                raw: raw.into(),
                 recv_ms: 9,
+                permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
             };
             epoch.push(
                 admit(&r, &KindPolicy::all(level), 1 << 20, |_| None).unwrap(),
@@ -1402,12 +1418,15 @@ mod writer {
         for e in &mut odd {
             e.id = e.computed_id();
             let limit = u32::try_from(e.canonical_size()).unwrap();
+            let raw = e.to_json();
+            let len = u64::try_from(raw.len()).unwrap();
             let r = Received {
                 relay,
                 session: SessionId(1),
                 method: Method::Req,
-                raw: e.to_json().into(),
+                raw: raw.into(),
                 recv_ms: 9,
+                permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
             };
             let digest: [u8; 32] = Sha256::digest(e.sig).into();
             let fingerprint = |_: &bigbrotr_core::EventId| digest[..8].try_into().ok();
@@ -1417,12 +1436,14 @@ mod writer {
         let mut raw = odd[0].to_json();
         let at = raw.windows(3).position(|w| w == b"end").unwrap();
         raw[at] = 0xff;
+        let len = u64::try_from(raw.len()).unwrap();
         let r = Received {
             relay,
             session: SessionId(1),
             method: Method::Req,
             raw: raw.into(),
             recv_ms: 9,
+            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
         };
         assert!(admit(&r, policy(), 1 << 22, |_| None).is_err());
         testkit::seal(&mut epoch, SEAL_MS, W_MS);

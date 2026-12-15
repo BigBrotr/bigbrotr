@@ -20,7 +20,7 @@ use bigbrotr_net::actor::{Report, SessionEnd, SessionOpen};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
-use bigbrotr_store::dedupe::{Map, Seen};
+use bigbrotr_store::dedupe::{Map, Seen, WindowId};
 use bigbrotr_store::writer::{Ack, SessionMethod, SessionRow};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
@@ -53,6 +53,10 @@ pub(super) struct Admission {
     pub(super) metrics: AdmitMetrics,
     /// The ids that wait for a fallback answer, the read in flight included: `fallback::BATCH` in the role.
     pub(super) queue_max: usize,
+    /// The dedupe map as the start loaded it (docs/spec/collect.md#start-stop-crash, step 4).
+    pub(super) map: Map,
+    /// The window of that load and the Unix millisecond at which the stage closes it.
+    pub(super) loaded: Option<(WindowId, i64)>,
 }
 
 /// The fallback read of the role, as the user of the store: sent again until ClickHouse answers.
@@ -97,7 +101,8 @@ pub(super) async fn stage(
         w_ms: 0,
         held: Vec::new(),
         last_end_ms: 0,
-        map: Map::new(),
+        map: admission.map,
+        loaded: admission.loaded,
         acked: 0,
         read: admission.read,
         metrics: admission.metrics,
@@ -193,6 +198,7 @@ struct Stage {
     held: Vec<SessionRow>,
     last_end_ms: i64,
     map: Map,
+    loaded: Option<(WindowId, i64)>,
     /// The highest epoch acknowledged in this run, 0 before the first. A copy enters the map with the tag
     /// `acked + 1`: no epoch acknowledged before it carries the copy.
     acked: u64,
@@ -367,6 +373,13 @@ impl Stage {
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
         if self.lookups > 0.0 {
             self.metrics.dedupe_hit_ratio.set(self.hits / self.lookups);
+        }
+        // From now on the ids of the start load leave by the fill rules: one that arrived again holds 48 h from that copy.
+        if let Some((window, close_ms)) = self.loaded
+            && now >= close_ms
+        {
+            self.map.close_window(window);
+            self.loaded = None;
         }
         if now - self.expired_ms >= EXPIRE_EVERY_MS {
             self.map.expire(now);
@@ -604,17 +617,21 @@ mod tests {
 
     /// A copy of `e` as the actor admits it (every kind `full`, the full check), with a permit of its bytes.
     fn copy(e: &Event, relay: RelayId, session: u64, method: Method, recv_ms: i64) -> Report {
+        let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+        let permit = pool.try_take(PoolKind::Live, 1).unwrap();
         let r = Received {
             relay,
             session: SessionId(session),
             method,
             raw: e.to_json().into(),
             recv_ms,
+            permit,
         };
         let copy = admit(&r, &KindPolicy::all(Level::Full), MAX_EVENT_SIZE, |_| None).unwrap();
-        let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
-        let permit = pool.try_take(PoolKind::Live, 1).unwrap();
-        Report::Copy { copy, permit }
+        Report::Copy {
+            copy,
+            permit: r.permit,
+        }
     }
 
     fn verdicts(m: &AdmitMetrics, result: &str) -> u64 {
@@ -673,6 +690,8 @@ mod tests {
                     read,
                     metrics: metrics.clone(),
                     queue_max,
+                    map: Map::new(),
+                    loaded: None,
                 },
                 stopping_rx,
             ));
@@ -767,6 +786,8 @@ mod tests {
                 read,
                 metrics: AdmitMetrics::default(),
                 queue_max: 8,
+                map: Map::new(),
+                loaded: None,
             },
             stopping_rx,
         ));

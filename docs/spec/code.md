@@ -1166,6 +1166,13 @@ The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect
 - The PR body has one line per file, `Other lane: <path>: <error code>: <what>`. The Hardening issue of that lane, or the Close issue when the lane has none, gets one finding line: the test and the final wording of the arm belong to that lane.
 - While it is open, the PR holds one slot of the other lane: `tools/next` counts an open PR as a holder of each lane that its files touch, so a lane at its cap starts no issue until the PR merges. The PR itself never waits for that lane. The measured cost is in `DECISIONS.md`, "The compile rule". The PR that merges second resolves a text conflict in the file.
 
+<a id="harness-lock"></a>
+**The lock of a harness.** A crate under `gates/` (lane `gates`) that links a crate of the workspace by path is its own workspace with its own `Cargo.lock` (today `gates/write-path`: `bigbrotr-core`, `bigbrotr-store`), and `tools/gate fast` builds it with `--locked`. A PR that changes the dependencies of a linked crate also changes that lock: with the old lock `--locked` refuses the new manifest, and with the new lock it refuses the old manifest, so no order of two PRs keeps `dev` green. The PR writes the lock of each such harness, under the same rule and inside these bounds:
+
+- Cargo writes it, not a hand: `cargo metadata --offline --format-version 1 --manifest-path gates/<name>/Cargo.toml > /dev/null`; when the cache holds a newer version of a package than the root `Cargo.lock`, `cargo update --offline --manifest-path gates/<name>/Cargo.toml -p <name> --precise <version>` sets the version of the root lock. The `Cargo.toml` of the harness does not change; a repair of its source under the compile rule stays allowed.
+- Each package entry that the change adds to that lock, or changes in it, is in the root `Cargo.lock` of the same PR with the same name, version and checksum. Else (the harness pins a version of its own, or its `Cargo.toml` must change) the repair is a spec conflict.
+- The PR body has the line `Other lane: gates/<name>/Cargo.lock: --locked: <what>`; the finding line and the slot of lane `gates` are as above.
+
 No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close. A Hardening issue of a stage is work for the end of that stage: the fill of the next stage never takes it, and it starts when every other issue of its lane in its stage is closed ([DECISIONS.md](../../DECISIONS.md#product-and-releases), the order of starts, (3)).
 
 Release: v0.1 (gates, measure, core, net, store, store-schema, store-ops, app, deploy, collect); census v0.3; data, data-io and serve v0.4; web v0.6.
