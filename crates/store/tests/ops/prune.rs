@@ -13,7 +13,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::doctor::{DoctorDoc, Severity, run_waiting};
 use bigbrotr_store::ops::prune::{self, Args, History, Month, PruneDoc};
-use bigbrotr_store::ops::{OpsCmd, OpsReport};
+use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
@@ -631,6 +631,115 @@ async fn epoch_in_flight_at_the_drop() {
     drop(collect);
     assert_eq!(before_m(&db).await, (0, 0));
     assert_eq!(log(&db).await[0].3, "done");
+}
+
+// Property: a restart drops again only the partitions of a step whose log the kill came before. Killed between the
+// drop of the events and the log of step 3, the restart drops them again: the new body of 2024-12 that collect wrote
+// in between goes with them. Killed after that log, the restart keeps that body and its sighting. Either way the
+// sighting of a dropped body goes, the row ends `done` and both invariants are 0. Source of truth: "each step is
+// idempotent" of docs/spec/data.md#prune-restart, the partitions dropped here by hand as step 3 drops them, the epoch
+// committed here after the kill.
+#[tokio::test]
+async fn killed_between_drop_and_log() {
+    for (stop, by_hand, left) in [(2u8, true, (0, 0)), (3, false, (1, 1))] {
+        let (db, events, relays) = setup().await;
+        prune::before_killed_after(db.store(), month(M), History::LiveOnly, stop)
+            .await
+            .unwrap();
+        if by_hand {
+            db.clickhouse()
+                .query("ALTER TABLE events DROP PARTITION ID '202411', DROP PARTITION ID '202412'")
+                .execute()
+                .await
+                .unwrap();
+        }
+        assert_eq!(before_m(&db).await, (0, 0), "step {stop}");
+        let new = &synthetic_at(1, month("2024-12").start_s() + 50_000)[0];
+        let mut writer = db.writer().await;
+        commit(
+            &mut writer,
+            2,
+            &[
+                (new, relays[0], Seen::New),
+                (&events[0], relays[1], Seen::Known { sig8: None }),
+            ],
+        )
+        .await;
+        assert_eq!(before_m(&db).await, (1, 2), "step {stop}");
+
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+        assert_eq!(before_m(&db).await, left, "step {stop}");
+        let row = &log(&db).await[0];
+        assert_eq!((row.3.as_str(), row.4), ("done", 3), "step {stop}");
+        let (code, doc) = doctor(&db).await;
+        assert_eq!(code, 0, "step {stop}: {doc:?}");
+        let inv = doc.invariants.unwrap();
+        assert_eq!(
+            (inv.sightings_without_event, inv.events_without_sighting),
+            (0, 0),
+            "step {stop}"
+        );
+    }
+}
+
+/// A `samples` row of relay 1 asked at `asked_s`.
+async fn sample(db: &TempDb, asked_s: u64) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
+             SELECT 1, 1, unhex(repeat('ab', 32)), ?, 1, 'known', 'served', fromUnixTimestamp64Milli(?), 20797",
+        )
+        .bind(asked_s)
+        .bind(i64::try_from(asked_s * 1_000).unwrap())
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property: the marker starts at the oldest removed partition of `events` or `sightings`, never of `samples`. With a
+// sample of 2024-11 and no event before 2025-01 the prune drops the sample and writes no row; with an event of
+// 2024-12 beside it the marker is 2024-12 alone and the sample goes too. Source of truth: docs/spec/data.md#prune
+// ("a `samples` month ... needs no marker"), the rows planted here.
+#[tokio::test]
+async fn samples_need_no_marker() {
+    let db = TempDb::new().await;
+    sample(&db, month("2024-11").start_s() + 3_600).await;
+    record(&db, &synthetic_at(1, m_start() + 1_000)).await;
+    let doc = prune_m(db.store()).await.unwrap();
+    assert_eq!(
+        (
+            doc.months.clone(),
+            doc.samples_months.clone(),
+            doc.id,
+            doc.rows
+        ),
+        (vec![], vec![202_411], None, 1)
+    );
+    assert!(
+        doc.render(Marks::PIPE)
+            .contains("dropped 1 rows of samples"),
+        "{}",
+        doc.render(Marks::PIPE)
+    );
+    assert!(log(&db).await.is_empty());
+    assert_eq!(
+        partitions(&db).await,
+        BTreeSet::from([
+            ("events".to_owned(), "202501".to_owned()),
+            ("sightings".to_owned(), "202501".to_owned()),
+        ])
+    );
+
+    let db = TempDb::new().await;
+    sample(&db, month("2024-11").start_s() + 3_600).await;
+    record(&db, &synthetic_at(1, month("2024-12").start_s() + 1_000)).await;
+    let doc = prune_m(db.store()).await.unwrap();
+    assert_eq!(
+        (doc.months, doc.samples_months),
+        (vec![202_412], vec![202_411])
+    );
+    assert_eq!(log(&db).await[0].1, "[202412]");
+    assert!(partitions(&db).await.is_empty());
 }
 
 // Property: the SQL users `collect` and `census` may not drop: the engine refuses their `DROP PARTITION` (code 497,

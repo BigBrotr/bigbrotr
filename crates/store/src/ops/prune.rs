@@ -171,7 +171,8 @@ pub struct PruneDoc {
     pub rows: u64,
     /// Bytes on disk of the dropped partitions.
     pub bytes: u64,
-    /// The `prune_log` id of this action; `null` in a dry run or with nothing to drop.
+    /// The `prune_log` id of this action; `null` in a dry run or with no `created_at` month to drop (a drop of
+    /// `samples` alone needs no marker).
     pub id: Option<u64>,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this run finished first.
     pub finished: Vec<u64>,
@@ -242,9 +243,17 @@ async fn act(
     let lock = Lock::take(store).await?;
     let finished = finish_locked(store).await?;
     let plan = Plan::read(store, month).await?;
-    if plan.months.is_empty() && plan.samples_months.is_empty() {
+    if plan.months.is_empty() {
+        // Only `samples` months, or nothing: a drop of `samples` needs no row, and a run that stops before it is
+        // done again whole by the next prune.
+        drop_partitions(store, "samples", &plan.samples_months).await?;
         lock.release().await?;
-        return Ok(plan.doc(month, false, None, finished, Vec::new(), None));
+        let free = if plan.samples_months.is_empty() {
+            None
+        } else {
+            Some(crate::disk::volume(store).await?.free)
+        };
+        return Ok(plan.doc(month, false, None, finished, Vec::new(), free));
     }
     let mut run = Run::start(store, &plan.months).await?;
     let rebuilds = steps(store, &mut run, stop).await?;
@@ -357,12 +366,12 @@ impl Plan {
         samples_months.dedup();
         // The months of the marker run without a hole from the oldest month removed to the month before `month`, so
         // the first month kept is the one after the last month of the row: a restart reads it from there.
-        let oldest = gone.iter().map(|p| p.value.max(FIRST.value())).min();
+        // A `samples` month needs no marker (docs/spec/data.md#prune): only `events` and `sightings` start it, so no
+        // event month that held nothing reads `removed`.
+        let record: Vec<&&Part> = gone.iter().filter(|p| p.table != "samples").collect();
+        let oldest = record.iter().map(|p| p.value.max(FIRST.value())).min();
         let mut months = Vec::new();
-        if gone
-            .iter()
-            .any(|p| p.value == BEFORE_2020 && p.table != "samples")
-        {
+        if record.iter().any(|p| p.value == BEFORE_2020) {
             months.push(BEFORE_2020);
         }
         if let Some(oldest) = oldest {
@@ -648,14 +657,16 @@ async fn steps(store: &Store, run: &mut Run, stop: Option<u8>) -> Result<Vec<Str
         }
     }
     if run.step < 3 {
+        // The row says step 3 right after the drop, before the wait of `torn`: a restart from step 3 does not drop
+        // the partitions again, so it keeps the rows that collect wrote into them since.
         run.rows += drop_partitions(store, "events", &run.months).await?;
-        run.rows += torn(store, run, kept).await?;
         run.step = 3;
         run.log(store, "running").await?;
         if stopped(run) {
             return Ok(Vec::new());
         }
     }
+    run.rows += torn(store, run, kept).await?;
     let rebuilds = queue_rebuilds(store, run).await?;
     run.log(store, "done").await?;
     Ok(rebuilds)
@@ -690,8 +701,8 @@ async fn drop_partitions(store: &Store, table: &str, values: &[u32]) -> Result<u
 
 /// The sightings of the removed months whose event is gone. collect writes into any month while the steps run: an
 /// epoch writes its events, then its sightings, so the sightings of an epoch whose events step 3 dropped can come
-/// after step 2. After the epoch in flight is acknowledged no more such sighting can come, and a lightweight delete
-/// removes them, so "no sighting before its body" holds when the row is `done`. Returns the rows removed.
+/// after step 2. A lightweight delete removes them once the epoch in flight at the drop is acknowledged; it is
+/// idempotent, so a restart from step 3 runs it again. Returns the rows removed.
 async fn torn(store: &Store, run: &Run, kept: Month) -> Result<u64, Error> {
     super::doctor::settle(store.postgres(), ACK_WAIT).await?;
     let from = if run.months.contains(&BEFORE_2020) {
@@ -782,6 +793,26 @@ impl PruneDoc {
         }
         if self.months.is_empty() && self.samples_months.is_empty() {
             let _ = writeln!(s, "{} nothing to drop before {}", marks.ok, self.before);
+            return s;
+        }
+        if self.months.is_empty() {
+            let _ = writeln!(
+                s,
+                "plan     drop the samples asked in {} · {} · frees at once · no created_at month before {}",
+                span(&self.samples_months),
+                gigabytes(self.bytes),
+                self.before
+            );
+            let _ = match self.free_bytes {
+                None => writeln!(s, "dry run: nothing was changed"),
+                Some(free) => writeln!(
+                    s,
+                    "{} dropped {} rows of samples · {} free now",
+                    marks.ok,
+                    thousands(self.rows),
+                    gigabytes(free)
+                ),
+            };
             return s;
         }
         let n = self.months.len();
