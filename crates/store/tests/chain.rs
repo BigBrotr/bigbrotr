@@ -9,7 +9,9 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{
+    Access, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId,
+};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
@@ -552,12 +554,14 @@ async fn chain_order_events_first() {
         )
     };
     assert_eq!(of("events").len(), 2, "{log:?}");
-    let mut parts: Vec<(Vec<String>, u64)> = db
+    // Both inserts carry the one chain id of `events`: each part names its partition, so two parts of one partition
+    // each, with the rows of that partition, are one insert per partition.
+    let mut parts: Vec<(String, u64, u64)> = db
         .clickhouse()
         .query(
-            "SELECT groupUniqArray(partition_id), sum(rows) FROM system.part_log \
+            "SELECT partition_id, count(), sum(rows) FROM system.part_log \
              WHERE database = ? AND table = 'events' AND event_type = 'NewPart' AND query_id IN ? \
-             GROUP BY query_id",
+             GROUP BY partition_id",
         )
         .bind(db.name())
         .bind(
@@ -572,10 +576,7 @@ async fn chain_order_events_first() {
     parts.sort();
     assert_eq!(
         parts,
-        vec![
-            (vec!["202311".to_owned()], 80),
-            (vec!["202312".to_owned()], 40)
-        ],
+        vec![("202311".to_owned(), 1, 80), ("202312".to_owned(), 1, 40)],
         "{log:?}"
     );
     let relays_step = span(&["relays"]);
@@ -1515,18 +1516,27 @@ mod writer {
     }
 
     // Property: the window of a final row is what the session covers: for every method and every one of the eleven
-    // statuses, with `missing` 0 and above 0, a refusal, a violation, an inconsistency, and a `neg` session that is not
-    // `ok` with `missing` 0 write `t_from = t_to`; an open row and every other final row keep the window. The relay
-    // of these rows has no row in the record before them. Source of truth: the status table and the text of
-    // data.md#sessions, written out here, and the rows read by SQL.
+    // statuses, with `missing` 0, 1, 3 and 10, a refusal, a violation, an inconsistency, and a `neg` session that is
+    // not `ok` write `t_from = t_to`; an open row and every other final row keep the window, so an `ok` `neg` row keeps
+    // it with any `missing`. The relay of these rows has no row in the record before them. Source of truth: the
+    // "Covers" column of the status tables of data.md#sessions and collect.md#sessions with the all-or-nothing rule of
+    // a `neg` session, written out here as `KEPT`, and the rows read by SQL.
     #[tokio::test]
     async fn final_row_covers_what_it_read() {
-        const NOTHING: [&str; 5] = [
-            "refused_auth",
-            "refused_size",
-            "refused_age",
-            "violation",
-            "inconsistent",
+        // The statuses whose final row keeps the window, per method: live, req, neg. `open` is "not yet": its row
+        // keeps the asked window until the final row replaces it.
+        const KEPT: [(&str, bool, bool, bool); 11] = [
+            ("open", true, true, true),
+            ("ok", true, true, true),
+            ("interrupted", true, true, false),
+            ("saturated", true, true, false),
+            ("refused_auth", false, false, false),
+            ("refused_size", false, false, false),
+            ("refused_age", false, false, false),
+            ("refused", true, true, false),
+            ("violation", false, false, false),
+            ("budget", true, true, false),
+            ("inconsistent", false, false, false),
         ];
         let db = TempDb::new().await;
         let relay = relays(&db, 1).await[0];
@@ -1535,7 +1545,7 @@ mod writer {
         let mut id = 0;
         for method in [SessionMethod::Live, SessionMethod::Req, SessionMethod::Neg] {
             for status in Status::ALL {
-                for missing in [0, 3] {
+                for missing in [0, 1, 3, 10] {
                     id += 1;
                     epoch.push_session(SessionRow {
                         method,
@@ -1543,13 +1553,17 @@ mod writer {
                         ..session(id, relay, 100, 200, status)
                     });
                     let name = status.as_str();
-                    let nothing = name != "open"
-                        && (NOTHING.contains(&name)
-                            || (method == SessionMethod::Neg && (name != "ok" || missing > 0)));
+                    let &(_, live, req, neg) = KEPT.iter().find(|k| k.0 == name).unwrap();
+                    let kept = match method {
+                        SessionMethod::Live => live,
+                        SessionMethod::Req => req,
+                        SessionMethod::Neg => neg,
+                    };
                     want.push((
                         id,
                         name.to_owned(),
-                        if nothing { 200 } else { 100 },
+                        missing,
+                        if kept { 100 } else { 200 },
                         200_u64,
                     ));
                 }
@@ -1557,14 +1571,182 @@ mod writer {
         }
         testkit::seal(&mut epoch, SEAL_MS, SEAL_MS);
         db.writer().await.commit(&epoch).await.unwrap();
-        let rows: Vec<(u64, String, u64, u64)> = db
+        let rows: Vec<(u64, String, u64, u64, u64)> = db
             .clickhouse()
-            .query("SELECT id, toString(status), t_from, t_to FROM sessions FINAL ORDER BY id")
+            .query("SELECT id, toString(status), missing, t_from, t_to FROM sessions FINAL ORDER BY id")
             .fetch_all()
             .await
             .unwrap();
         assert_eq!(rows, want);
         assert_eq!(ch_count(&db, "SELECT count() FROM relays FINAL").await, 1);
+    }
+
+    /// The final `ok` row of the `neg` session `id` over `[100, 200)`, with `missing` and `unserved` as given.
+    fn neg_ok(id: u64, relay: RelayId, missing: u64, unserved: Vec<EventId>) -> SessionRow {
+        SessionRow {
+            method: SessionMethod::Neg,
+            missing,
+            unserved,
+            ..session(id, relay, 100, 200, Status::Ok)
+        }
+    }
+
+    /// A row of `sessions FINAL`: status, window, `missing`, and `unserved` in hex.
+    #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, serde::Deserialize)]
+    struct NegRow {
+        status: String,
+        t_from: u64,
+        t_to: u64,
+        missing: u64,
+        unserved: Vec<String>,
+    }
+
+    impl NegRow {
+        fn of(status: &str, t_from: u64, missing: u64, unserved: &[EventId]) -> NegRow {
+            NegRow {
+                status: status.to_owned(),
+                t_from,
+                t_to: 200,
+                missing,
+                unserved: unserved.iter().map(|e| hex::encode_upper(e.0)).collect(),
+            }
+        }
+    }
+
+    /// The rows of session `id` in `sessions FINAL` as `client` reads them.
+    async fn neg_row(client: &clickhouse::Client, id: u64) -> Vec<NegRow> {
+        client
+            .query(
+                "SELECT toString(status) AS status, t_from, t_to, missing, \
+                 arrayMap(x -> hex(x), unserved) AS unserved FROM sessions FINAL WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    // Property: race: the open row of a `neg` session, then its final `ok` row with `missing` 1 and `unserved` [E] in
+    // a later epoch, leave one row in `sessions FINAL` with the whole window and `unserved` [E]: when that epoch is
+    // committed twice (a retried commit), and when its first commit fails at the `sessions` step (the open row stands)
+    // or at the `batch` step after the final row is in ClickHouse (a writer that dies after it wrote the window), with a
+    // merge before the retry. A row of `sessions` is one insert, so no state of FINAL holds half a window. Source of
+    // truth: data.md#sessions ("an `ok` `neg` row covers its window with its count in `missing`"), the row sent by the
+    // test, and `sessions FINAL` read by SQL.
+    #[tokio::test]
+    async fn neg_unserved_row_replaced() {
+        let e = EventId([0xe5; 32]);
+        for fault in [None, Some("sessions"), Some("batch")] {
+            let db = TempDb::new().await;
+            let relay = relays(&db, 1).await[0];
+            let mut w = db.writer().await;
+            let mut first = testkit::epoch(1);
+            first.push_session(SessionRow {
+                method: SessionMethod::Neg,
+                ..session(7, relay, 100, 200, Status::Open)
+            });
+            testkit::seal(&mut first, SEAL_MS, W_MS);
+            w.commit(&first).await.unwrap();
+            let open = NegRow::of("open", 100, 0, &[]);
+            assert_eq!(
+                neg_row(db.clickhouse(), 7).await,
+                std::slice::from_ref(&open),
+                "{fault:?}"
+            );
+
+            let mut second = testkit::epoch(2);
+            second.push_session(neg_ok(7, relay, 1, vec![e]));
+            testkit::seal(&mut second, SEAL_MS, SEAL_MS);
+            let kept = NegRow::of("ok", 100, 1, &[e]);
+            if let Some(step) = fault {
+                refuse(&db, step).await;
+                assert!(w.commit(&second).await.is_err(), "{step}");
+                let now = neg_row(db.clickhouse(), 7).await;
+                assert_eq!(
+                    now,
+                    [if step == "sessions" {
+                        open.clone()
+                    } else {
+                        kept.clone()
+                    }],
+                    "{step}"
+                );
+                db.clickhouse()
+                    .query("OPTIMIZE TABLE sessions FINAL")
+                    .execute()
+                    .await
+                    .unwrap();
+                allow(&db, step).await;
+            }
+            assert_eq!(w.commit(&second).await.unwrap().epoch, 2, "{fault:?}");
+            assert_eq!(w.commit(&second).await.unwrap().epoch, 2, "{fault:?}");
+            assert_eq!(
+                neg_row(db.clickhouse(), 7).await,
+                std::slice::from_ref(&kept),
+                "{fault:?}"
+            );
+            db.clickhouse()
+                .query("OPTIMIZE TABLE sessions FINAL")
+                .execute()
+                .await
+                .unwrap();
+            assert_eq!(neg_row(db.clickhouse(), 7).await, [kept], "{fault:?}");
+            assert_eq!(
+                pg_count(&db, "SELECT count(*) FROM batch WHERE epoch = 2").await,
+                1,
+                "{fault:?}"
+            );
+        }
+    }
+
+    // Property: hostile: an `ok` `neg` row keeps its window and stores `missing` and `unserved` as sent, in their
+    // order, with `missing` 0 and no id, `missing` 100 with 100 ids (the limit of the list), `missing` 1,000 with 100
+    // ids (above it), and `missing` at the largest `UInt64`; restricted: the writer is the user `collect`
+    // (`TempDb::writer`), and the rows read back as `collect` and as `reader`, each with the grants its migrations
+    // give, equal the rows read as the admin. Source of truth: data.md#sessions (`unserved`: the first 100 ids; an `ok` `neg` row covers its window),
+    // the rows sent by the test, and `sessions FINAL` read by SQL as the admin.
+    #[tokio::test]
+    async fn neg_unserved_hostile_restricted() {
+        let db = TempDb::new().await;
+        let relay = relays(&db, 1).await[0];
+        // 100 distinct ids (37 is odd, so `i × 37` is a bijection of the bytes), the first all zero bytes and the last
+        // all 0xff, the edges of a `FixedString(32)`.
+        let mut list: Vec<EventId> = (0..100_u8)
+            .map(|i| EventId([i.wrapping_mul(37) ^ 0xa5; 32]))
+            .collect();
+        list[0] = EventId([0; 32]);
+        list[99] = EventId([0xff; 32]);
+        let ids = |n: usize| list[..n].to_vec();
+        let cases: [(u64, Vec<EventId>); 4] = [
+            (0, Vec::new()),
+            (100, ids(100)),
+            (1_000, ids(100)),
+            (u64::MAX, ids(100)),
+        ];
+        let mut epoch = testkit::epoch(1);
+        for (k, (missing, unserved)) in cases.iter().enumerate() {
+            epoch.push_session(neg_ok(
+                10 + u64::try_from(k).unwrap(),
+                relay,
+                *missing,
+                unserved.clone(),
+            ));
+        }
+        testkit::seal(&mut epoch, SEAL_MS, SEAL_MS);
+        db.writer().await.commit(&epoch).await.unwrap();
+        for (k, (missing, unserved)) in cases.iter().enumerate() {
+            let id = 10 + u64::try_from(k).unwrap();
+            let want = NegRow::of("ok", 100, *missing, unserved);
+            let admin = neg_row(db.clickhouse(), id).await;
+            assert_eq!(admin, [want], "missing {missing}");
+            for user in ["collect", "reader"] {
+                assert_eq!(
+                    neg_row(&db.clickhouse_as(user), id).await,
+                    admin,
+                    "{user}: missing {missing}"
+                );
+            }
+        }
     }
 
     // Property: relay bytes reach the record as the relay sent them: control characters, NUL, U+2028, the replacement
@@ -1696,6 +1878,81 @@ mod writer {
                 "{step}"
             );
         }
+    }
+
+    // Property: `locators_ms` of an acknowledged epoch is the slower of its `id_index` and `tags` steps: never above
+    // `chain_ms`, for an epoch with rows and one with none; at least the 2 s deadline when a locator waits past it, also
+    // on the retry of a transaction that failed after the ClickHouse steps, which runs no step again and whose
+    // `chain_ms` still holds the time of those steps. Source of truth: the deadline of docs/spec/flow.md#epoch (step
+    // 3), a ClickHouse whose table settings delay each insert into `tags` by 6 s, and the mark of the skipped step read
+    // by SQL.
+    #[tokio::test]
+    async fn ack_locator_time() {
+        use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+        const DEADLINE_MS: u32 = 2_000;
+        let within = |ack: &Ack| {
+            assert!(
+                ack.locators_ms <= ack.chain_ms,
+                "epoch {}: locators {} ms, chain {} ms",
+                ack.epoch,
+                ack.locators_ms,
+                ack.chain_ms
+            );
+        };
+        let db = TempDb::new().await;
+        let relays = relays(&db, 2).await;
+        let mut w = db.writer().await;
+        for n in 1..=3 {
+            within(
+                &w.commit(&walk(n, &synthetic(20), &relays, 1_000 * n))
+                    .await
+                    .unwrap(),
+            );
+        }
+        let mut empty = testkit::epoch(4);
+        testkit::seal(&mut empty, SEAL_MS, W_MS);
+        within(&w.commit(&empty).await.unwrap());
+        assert!(marked_day::list(db.postgres()).await.unwrap().is_empty());
+
+        // A slow ClickHouse: each insert into `tags` waits 6 s, past the deadline.
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
+        for i in 0..2 {
+            ch.query(&format!(
+                "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd', 1)"
+            ))
+            .execute()
+            .await
+            .unwrap();
+        }
+        ch.query(
+            "ALTER TABLE tags MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+             max_delay_to_insert = 6, min_delay_to_insert_ms = 6000",
+        )
+        .execute()
+        .await
+        .unwrap();
+        let ack = w
+            .commit(&walk(5, &synthetic(20), &relays, 5_000))
+            .await
+            .unwrap();
+        within(&ack);
+        assert!(ack.locators_ms >= DEADLINE_MS, "{ack:?}");
+        let marks = marked_day::list(db.postgres()).await.unwrap();
+        assert_eq!(
+            marks.iter().map(|m| m.tbl).collect::<Vec<_>>(),
+            [Locator::Tags]
+        );
+
+        // The transaction fails after the skip; its retry acknowledges the epoch with the time of the first steps.
+        let epoch = walk(6, &synthetic(20), &relays, 6_000);
+        db.refuse_insert_postgres("batch").await;
+        assert!(w.commit(&epoch).await.is_err());
+        db.allow_insert_postgres("batch").await;
+        let ack = w.commit(&epoch).await.unwrap();
+        assert_eq!(ack.epoch, 6);
+        within(&ack);
+        assert!(ack.locators_ms >= DEADLINE_MS, "{ack:?}");
     }
 }
 
@@ -3853,5 +4110,341 @@ mod chain {
         random_checks(&db, &relays, &sent, true, "drained").await;
         assert!(sent.iter().any(|s| s.lost), "no crash lost a row");
         assert!(sent.len() > bodies.len(), "no event came again");
+    }
+
+    /// The token of `chain_token`, read here with SQL.
+    async fn token(db: &TempDb) -> String {
+        db.postgres()
+            .query_one("SELECT token::text FROM chain_token", &[])
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+    fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
+        format!("chain:{}:{table}:{token}", db.name())
+    }
+
+    /// The queries with the id `id` that run, as the admin user reads `system.processes`.
+    async fn running(db: &TempDb, id: &str) -> u64 {
+        db.clickhouse()
+            .query("SELECT count() FROM system.processes WHERE query_id = ?")
+            .bind(id)
+            .fetch_one()
+            .await
+            .unwrap()
+    }
+
+    /// Waits until a query with the id `id` runs: the server lists a query some time after its client sent it.
+    async fn until_running(db: &TempDb, id: &str) {
+        for _ in 0..2_000 {
+            if running(db, id).await == 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the query {} never ran", id.len());
+    }
+
+    /// A query of `ch` with the id `id` that runs until it is stopped: 10,000 blocks of 100 rows, each block 0.1 s, so
+    /// the engine checks a cancel between blocks. Its client is held by the task.
+    fn hold(
+        ch: clickhouse::Client,
+        id: &str,
+    ) -> tokio::task::JoinHandle<Result<(), clickhouse::error::Error>> {
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            ch.query(
+                "SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
+            )
+            .with_setting("query_id", id)
+            .execute()
+            .await
+        })
+    }
+
+    /// Stops the query `id` that this test started, as the admin user, and waits for it to end.
+    async fn kill(db: &TempDb, id: &str) {
+        db.clickhouse()
+            .query("KILL QUERY WHERE query_id = ? SYNC")
+            .bind(id)
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(running(db, id).await, 0);
+    }
+
+    /// The text and the debug form of `e`: neither may hold the token.
+    fn has_token(e: &bigbrotr_store::Error, token: &str) -> bool {
+        e.to_string().contains(token) || format!("{e:?}").contains(token)
+    }
+
+    // Property: an `events` INSERT with the chain id whose client died still runs on the server, and the start of the
+    // next process stops it: `chain_inserts_running` is 1 before `stop_earlier_inserts` and 0 when it returns, as the
+    // admin user reads the whole id in `system.processes`, and no row of that insert is in `events`. Source of truth:
+    // the id built here from the token read by SQL, `system.processes` as the admin user, and docs/spec/data.md#writer-
+    // stopped (the server goes on with an INSERT after its client dies). The insert of 400,000 rows is held by the
+    // engine for a known time (one sleep per block of 1,000 rows), never by its size, so its run is no race.
+    #[tokio::test]
+    async fn earlier_insert_cancelled_at_start() {
+        let db = TempDb::new().await;
+        let id = chain_id(&db, "events", &token(&db).await);
+        let ch = db.clickhouse_as("collect");
+        let insert = tokio::spawn({
+            let id = id.clone();
+            async move {
+                ch.query(
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                     SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
+                     toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers(400000) \
+                     WHERE sleepEachRow(0.0001) = 0 SETTINGS max_block_size = 1000",
+                )
+                .with_setting("query_id", id)
+                .execute()
+                .await
+            }
+        });
+        until_running(&db, &id).await;
+        // The client dies: its connection closes, and the server goes on with the insert.
+        insert.abort();
+        assert!(insert.await.unwrap_err().is_cancelled());
+        let collect = db.store_as("collect").await;
+        assert_eq!(collect.chain_inserts_running().await.unwrap(), 1);
+        assert_eq!(running(&db, &id).await, 1);
+
+        db.writer().await.stop_earlier_inserts().await.unwrap();
+        assert_eq!(collect.chain_inserts_running().await.unwrap(), 0);
+        assert_eq!(running(&db, &id).await, 0);
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+    }
+
+    // Property: two starts that stop the same earlier insert at once leave no chain insert running, and an error of
+    // either holds no token. Source of truth: `system.processes` as the admin user, and the token read by SQL.
+    #[tokio::test]
+    async fn two_starts_stop_one_earlier_insert() {
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let id = chain_id(&db, "events", &token);
+        let earlier = hold(db.clickhouse_as("collect"), &id);
+        until_running(&db, &id).await;
+        let (a, b) = (db.writer().await, db.writer().await);
+        let (ra, rb) = tokio::join!(a.stop_earlier_inserts(), b.stop_earlier_inserts());
+        for r in [ra, rb] {
+            if let Err(e) = r {
+                assert!(!has_token(&e, &token), "an error holds the token");
+            }
+        }
+        assert_eq!(running(&db, &id).await, 0);
+        assert!(earlier.await.unwrap().is_err());
+    }
+
+    // Property: a locator insert has no chain id, so the `id_index` insert of epoch n, skipped at its deadline and
+    // still running on the server, does not fail epoch n + 1: its first commit returns `Ok` while both `id_index`
+    // inserts run, and `marked_day` holds the day of n. The inserts of relays, events, sightings and sessions carry
+    // the chain id of their table; the locator inserts carry none. Source of truth: a ClickHouse whose table
+    // settings delay each insert into `id_index` by 8 s, `system.processes` and `system.query_log` as the admin user,
+    // the ids built here, and the marks read by SQL.
+    #[tokio::test]
+    async fn skipped_locator_runs_beside_next_epoch() {
+        use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES id_index")
+            .execute()
+            .await
+            .unwrap();
+        for i in 0..2 {
+            ch.query(&format!(
+                "INSERT INTO id_index (id8, created_at, kind, pk4) VALUES ('{i}bcdefgh', 1, 1, 'abcd')"
+            ))
+            .execute()
+            .await
+            .unwrap();
+        }
+        ch.query(
+            "ALTER TABLE id_index MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+             max_delay_to_insert = 8, min_delay_to_insert_ms = 8000",
+        )
+        .execute()
+        .await
+        .unwrap();
+        let relays = relays(&db, 2).await;
+        let events = synthetic(40);
+        let mut w = db.writer().await;
+        w.commit(&walk(1, &events[..20], &relays, 1_000))
+            .await
+            .unwrap();
+        let locators = "SELECT count() FROM system.processes WHERE current_database = currentDatabase() \
+                        AND query_kind = 'Insert' AND startsWith(query, 'INSERT INTO `id_index`')";
+        assert_eq!(ch_count(&db, locators).await, 1);
+        w.commit(&walk(2, &events[20..], &relays, 2_000))
+            .await
+            .unwrap();
+        assert_eq!(
+            ch_count(&db, locators).await,
+            2,
+            "epoch 1's insert ended first"
+        );
+        let marks = marked_day::list(db.postgres()).await.unwrap();
+        assert_eq!(
+            marks.iter().map(|m| (m.tbl, m.ins)).collect::<Vec<_>>(),
+            [(Locator::IdIndex, i32::from(SEAL_DAY))]
+        );
+
+        ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+        let ids: Vec<(String, String)> = ch
+            .query(
+                "SELECT DISTINCT splitByChar('.', tables[1])[2], query_id FROM system.query_log \
+                 WHERE current_database = currentDatabase() AND user = 'collect' AND query_kind = 'Insert' \
+                 AND type = 'QueryStart'",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        for (table, id) in &ids {
+            if ["relays", "events", "sightings", "sessions"].contains(&table.as_str()) {
+                assert_eq!(id, &chain_id(&db, table, &token), "{table}");
+            } else {
+                assert!(!id.starts_with("chain:"), "{table} has a chain id");
+            }
+        }
+        let tables: BTreeSet<&str> = ids.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            tables,
+            BTreeSet::from([
+                "events",
+                "id_index",
+                "relays",
+                "sessions",
+                "sightings",
+                "tags"
+            ])
+        );
+    }
+
+    // Property: a query of `reader` that holds the public start of a chain id (`chain:<database>:events`), or the id
+    // with a wrong token, holds nothing: `stop_earlier_inserts` and the next `Writer::commit` return `Ok`,
+    // `chain_inserts_running` is 0, and neither query of `reader` is stopped. `reader` gets ACCESS_DENIED on
+    // `system.processes` and `system.query_log`, so it cannot learn the token. Source of truth:
+    // docs/spec/security.md#hostile-reader, `system.processes` as the admin user, and the batch row read by SQL.
+    #[tokio::test]
+    async fn foreign_query_holds_no_chain_id() {
+        let db = TempDb::new().await;
+        let public = format!("chain:{}:events", db.name());
+        let wrong: String = db
+            .postgres()
+            .query_one("SELECT gen_random_uuid()::text", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let wrong = chain_id(&db, "events", &wrong);
+        let held = [
+            hold(db.clickhouse_as("reader"), &public),
+            hold(db.clickhouse_as("reader"), &wrong),
+        ];
+        until_running(&db, &public).await;
+        until_running(&db, &wrong).await;
+
+        let relays = relays(&db, 2).await;
+        let mut w = db.writer().await;
+        w.stop_earlier_inserts().await.unwrap();
+        w.commit(&walk(1, &synthetic(20), &relays, 1_000))
+            .await
+            .unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+        let collect = db.store_as("collect").await;
+        assert_eq!(collect.chain_inserts_running().await.unwrap(), 0);
+        assert_eq!(running(&db, &public).await, 1);
+        assert_eq!(running(&db, &wrong).await, 1);
+
+        let reader = db.clickhouse_as("reader");
+        for sql in [
+            "SELECT query_id FROM system.processes",
+            "SELECT query_id FROM system.query_log",
+        ] {
+            let e = reader
+                .query(sql)
+                .fetch_all::<String>()
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("(ACCESS_DENIED)"), "{sql}: {e}");
+        }
+        kill(&db, &public).await;
+        kill(&db, &wrong).await;
+        for h in held {
+            assert!(h.await.unwrap().is_err());
+        }
+    }
+
+    // Property: when a query of another user holds the true chain id of `events` (a test that read the token), the
+    // replace of the start fails, and so does an epoch: each error names `events` and holds no token; once that query
+    // ended, the same epoch is acknowledged. `collect` counts that query: it reads the id of another user's query.
+    // Source of truth: the token read by SQL, and the batch row read by SQL.
+    #[tokio::test]
+    async fn replace_refused_names_the_table() {
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let id = chain_id(&db, "events", &token);
+        let held = hold(db.clickhouse_as("reader"), &id);
+        until_running(&db, &id).await;
+        // `collect` reads the id of a query of another user: the whole id counts, whoever runs it.
+        let collect = db.store_as("collect").await;
+        assert_eq!(collect.chain_inserts_running().await.unwrap(), 1);
+
+        let relays = relays(&db, 2).await;
+        let epoch = walk(1, &synthetic(20), &relays, 1_000);
+        let mut w = db.writer().await;
+        let e = w.stop_earlier_inserts().await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            "{e}"
+        );
+        assert!(e.to_string().contains("events"), "{e}");
+        assert!(!has_token(&e, &token), "the error holds the token");
+        assert_eq!(e.exit_code(), 1);
+        let e = w.commit(&epoch).await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            "{e}"
+        );
+        assert!(!has_token(&e, &token), "the error holds the token");
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+
+        kill(&db, &id).await;
+        assert!(held.await.unwrap().is_err());
+        w.commit(&epoch).await.unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+    }
+
+    // Property: a retry beside the writer's own earlier insert, which the server still runs after a lost connection,
+    // fails with the error of the held id and acknowledges nothing; once that insert ended, the epoch sent again is
+    // acknowledged (docs/spec/data.md#writer-stopped, "The inserts with a chain id"). Source of truth: the token read
+    // by SQL, and the batch row read by SQL.
+    #[tokio::test]
+    async fn retry_beside_own_insert_fails_the_epoch() {
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let id = chain_id(&db, "sightings", &token);
+        let held = hold(db.clickhouse_as("collect"), &id);
+        until_running(&db, &id).await;
+
+        let relays = relays(&db, 2).await;
+        let epoch = walk(1, &synthetic(20), &relays, 1_000);
+        let mut w = db.writer().await;
+        let e = w.commit(&epoch).await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "sightings" }),
+            "{e}"
+        );
+        assert!(!has_token(&e, &token), "the error holds the token");
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+
+        kill(&db, &id).await;
+        assert!(held.await.unwrap().is_err());
+        w.commit(&epoch).await.unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 }

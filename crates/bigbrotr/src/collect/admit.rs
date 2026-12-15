@@ -226,6 +226,8 @@ impl Stage {
             // No actor sends these before history exists.
             Report::Need { .. }
             | Report::Have { .. }
+            | Report::Piece { .. }
+            | Report::Fetched { .. }
             | Report::Refused { .. }
             | Report::Checkpoint { .. } => Ok(()),
             Report::SessionOpen(o) => {
@@ -471,14 +473,15 @@ impl Stage {
             started_ms: e.started_ms,
             ended_ms: e.ended_ms,
             found: e.found.saturating_sub(u64::from(dropped)),
-            // Ids announced and never served, the size of the relay's set and the pages come with history (v0.2).
-            missing: 0,
+            // The unserved ids of a `neg` row, as `scheduler::unserved` ended it. The size of the relay's set and the
+            // pages come with history (v0.2).
+            missing: e.missing,
             remote_ids: 0,
             bytes: e.bytes,
             messages: e.messages,
             pages: 0,
             rejected: rejected.into_iter().collect(),
-            unserved: Vec::new(),
+            unserved: e.unserved,
             tls: self.tls(e.relay),
             status: e.status,
         })
@@ -1024,6 +1027,61 @@ mod tests {
             .map(|r| verdicts(&metrics, r))
             .sum();
         assert_eq!(all, u64::try_from(sent.len()).unwrap() + 1);
+    }
+
+    // Property: the end of a body fetch (`Fetched`) and the report of a NIP-77 piece (`Piece`) write nothing and
+    // count no verdict: through the stage and the chain as the user `collect`, with its grants, the record holds the
+    // copy of the fetch and the two session rows only, and no sighting of the ids the fetch did not get.
+    // Source of truth: the reports this test sends; the record read as the admin user.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fetch_and_piece_write_nothing() {
+        let db = TempDb::new().await;
+        let a = relay(&db, "wss://a.example").await;
+        let run = Run::start(&db, 8, None, Vec::new()).await;
+        let events = synthetic(3);
+        let now = now_ms();
+        run.send(open(5, a, Method::Neg, "{}", now)).await;
+        run.send(Report::Piece {
+            session: SessionId(5),
+            window: Window {
+                t_from: SYNTHETIC_BASE,
+                t_to: SYNTHETIC_BASE + 3_600,
+            },
+            count: Some(3),
+            need: 3,
+            have: 0,
+        })
+        .await;
+        run.send(end_with(5, a, Method::Neg, (now, now), 0, BTreeMap::new()))
+            .await;
+        run.send(open(4, a, Method::Req, "{}", now)).await;
+        run.send(copy(&events[0], a, 4, Method::Req, now)).await;
+        run.send(Report::Fetched {
+            session: SessionId(4),
+            relay: a,
+            missed: vec![events[1].id],
+            unsent: vec![events[2].id],
+            refused: true,
+        })
+        .await;
+        run.send(end_with(4, a, Method::Req, (now, now), 1, BTreeMap::new()))
+            .await;
+        let (stage, chain, metrics) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        assert_eq!(count(&db, "SELECT count() FROM events").await, 1);
+        assert_eq!(count(&db, "SELECT count() FROM sightings").await, 1);
+        assert_eq!(sightings_of(&db, &events[0]).await, 1);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count() FROM sessions FINAL WHERE status = 'ok'"
+            )
+            .await,
+            2
+        );
+        assert_eq!(verdicts(&metrics, "new"), 1);
     }
 
     // Property: an id whose body is stored but which the map of this run does not know (a restart) is known by the

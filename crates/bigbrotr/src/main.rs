@@ -253,7 +253,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "check the user and password in BIGBROTR_POSTGRES_URL",
         ),
-        Error::ClickHouse { .. } => (
+        Error::ClickHouse { .. } | Error::ChainHeld { .. } => (
             "store-unavailable",
             "ClickHouse does not answer".into(),
             503,
@@ -282,6 +282,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "an epoch cites a relay that the registry does not hold".into(),
             500,
             "bigbrotr doctor",
+        ),
+        Error::Behind { .. } => (
+            "schema-mismatch",
+            "the schema is older than this binary".into(),
+            409,
+            "bigbrotr migrate",
         ),
         Error::Changed { .. } | Error::Newer { .. } => (
             "schema-mismatch",

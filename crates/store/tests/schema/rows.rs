@@ -11,14 +11,14 @@ use serde_json::json;
 
 /// 2026-12-09 00:00:00 UTC: insert day 20796, the day of the epoch example of docs/spec/data.md#postgresql.
 const DAY: i32 = 20796;
-const DAY_START: u64 = 1_796_774_400;
+pub(crate) const DAY_START: u64 = 1_796_774_400;
 
-fn t(secs: u64) -> SystemTime {
+pub(crate) fn t(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
 }
 
 /// A host with `n` relays: (host id, relay ids). The registry rows are census rows, written here by hand.
-async fn host(db: &TempDb, name: &str, n: usize) -> (i32, Vec<i32>) {
+pub(crate) async fn host(db: &TempDb, name: &str, n: usize) -> (i32, Vec<i32>) {
     let pg = db.postgres();
     let host: i32 = pg
         .query_one(
@@ -409,7 +409,7 @@ async fn host_pause_reaches_every_relay() {
     );
 }
 
-fn full_tick(relay: i32) -> Tick {
+pub(crate) fn full_tick(relay: i32) -> Tick {
     Tick {
         relay,
         socket: Socket::Connected,

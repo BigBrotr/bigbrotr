@@ -6,7 +6,7 @@ Plan, locks and lanes: `ROADMAP.md`. Exit tables: `docs/EXIT.md`. Decisions: `DE
 
 ## Order of work
 
-Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered". The close pass and the soak on staging run beside the work and gate nothing.
+Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered".
 
 ## Commands
 

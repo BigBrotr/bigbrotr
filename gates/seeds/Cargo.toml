@@ -1,0 +1,23 @@
+# The project tool that writes config/seeds.txt and config/cdn-ranges.txt (docs/spec/census.md#seeds). It is its own
+# workspace: not in the binary, not in the product workspace. It links the URL rules v1 of core (one canonical form)
+# and the test kit of store (the self-test of build runs on a migrated database with the real users and grants); the
+# versions are the exact ones of the root Cargo.toml.
+[package]
+name = "seeds"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+bigbrotr-core = { path = "../../crates/core" }
+bigbrotr-store = { path = "../../crates/store", features = ["testkit"] }
+clap = { version = "=4.6.10", features = ["derive", "env"] }
+clickhouse = { version = "=0.15.3", default-features = false }
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.54.1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }

@@ -40,17 +40,18 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) ok: bool,
     /// The file as named on the command line or by `-c`.
     pub(crate) file: String,
-    /// Empty when the file has an error.
+    /// Empty when the file has an error, but for a file that only this build refuses (`this-build`).
     pub(crate) values: Vec<Setting>,
-    /// `null` when the file has an error.
+    /// `null` when the file has an error, but for a file that only this build refuses.
     pub(crate) memory: Option<MemorySplit>,
-    /// `null` when the file has an error.
+    /// `null` when the file has an error, but for a file that only this build refuses.
     pub(crate) collect: Option<CollectPlan>,
-    /// `null` when the file has an error.
+    /// `null` when the file has an error, but for a file that only this build refuses.
     pub(crate) disk: Option<DiskPlan>,
-    /// `null` when the file has an error.
+    /// `null` when the file has an error, but for a file that only this build refuses.
     pub(crate) traffic: Option<TrafficPlan>,
-    /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
+    /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error, but for a file that only this
+    /// build refuses.
     pub(crate) filters: Option<FilterPlan>,
     /// The level of each kind of `--kind`, and the rule that decides it; empty without `--kind`.
     pub(crate) kinds: Vec<KindLine>,
@@ -199,9 +200,9 @@ impl ConfigCheckDoc {
         let name = std::path::Path::new(&file)
             .file_name()
             .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
-        let kinds: Vec<KindLine> = checked
-            .valid
-            .as_ref()
+        // A file that only this build refuses still shows what it gives.
+        let read = checked.valid.as_ref().or(checked.unbuilt.as_ref());
+        let kinds: Vec<KindLine> = read
             .map(|(c, _)| {
                 asked
                     .iter()
@@ -220,14 +221,14 @@ impl ConfigCheckDoc {
                     .collect()
             })
             .unwrap_or_default();
-        let filters = checked.valid.as_ref().map(|(_, d)| FilterPlan {
+        let filters = read.map(|(_, d)| FilterPlan {
             live_kinds: d.filters.live.clone(),
             history_kinds: d.filters.history.clone(),
             live_only: d.filters.live_only.clone(),
             live: d.filters.live_text(),
             history: d.filters.history_text(),
         });
-        let plans = checked.valid.as_ref().map(|(c, d)| {
+        let plans = read.map(|(c, d)| {
             let k = &d.collect;
             (
                 MemorySplit {

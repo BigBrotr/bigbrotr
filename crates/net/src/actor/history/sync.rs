@@ -4,10 +4,11 @@
 //! halved, down to 1 h. A `blocked` that the relay's own numbers show is not for size is for age: the piece's proven
 //! size is at most the maximum the relay names, or at most a set it reconciled in the session. A count proves a size
 //! only when it is 0 or below another count of the session, since relays cut `COUNT` at a limit that no answer names.
-//! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`. A
-//! refusal of a `COUNT`, a `NEG-OPEN` or the dial of the history socket pauses the host (`Ctx::refused`) and ends the
-//! session `refused`. The session is all or nothing: it ends `ok` with the asked window only when every piece
-//! completed, and at the first piece that does not, it ends with that status and covers nothing.
+//! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`, then its
+//! bounds, its `COUNT` and the sizes of its lists as `Piece`. A refusal of a `COUNT`, a `NEG-OPEN` or the dial of the
+//! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. The session is all or nothing: it
+//! ends `ok` with the asked window only when every piece completed, and at the first piece that does not, it ends
+//! with that status and covers nothing.
 
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, History, send};
+use super::{Answer, AtZero, Carved, History, send};
 use crate::actor::{LocalSet, Report, Running, stop_signal};
 use crate::dial::{Resolve, Socket};
 use crate::limit::Mark;
@@ -97,6 +98,8 @@ pub(super) enum Reconciled {
         remote_ids: u64,
         /// The largest `NEG-MSG` payload of the relay, in bytes before hex: the probe measures the frame limit by it.
         largest: u64,
+        /// The `NEG-MSG`s of the relay.
+        rounds: u32,
     },
     /// `NEG-ERR blocked`, with the largest set the relay serves when it names it.
     Blocked(Option<u64>),
@@ -214,12 +217,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     remote_ids,
                     ..
                 } => {
+                    let piece = Report::Piece {
+                        session,
+                        window: Window {
+                            t_from: p.from,
+                            t_to: p.to,
+                        },
+                        count: p.count.map(|c| c.n),
+                        need: u64::try_from(need.len()).unwrap_or(u64::MAX),
+                        have: u64::try_from(have.len()).unwrap_or(u64::MAX),
+                    };
                     if !need.is_empty() {
                         self.ctx.report(Report::Need { session, ids: need }).await;
                     }
                     if !have.is_empty() {
                         self.ctx.report(Report::Have { session, ids: have }).await;
                     }
+                    self.ctx.report(piece).await;
                     s.remote_ids = s.remote_ids.saturating_add(remote_ids);
                     served = served.max(remote_ids);
                 }
@@ -363,12 +377,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Err(status) => return Reconciled::End(status),
         };
         s.frame(sent);
+        s.sent = Some(self.ctx.shared.clock.now());
         // No frame of the relay came since our last NIP-77 frame: a close or a `NOTICE` now answers that frame.
         let mut fresh = true;
         // A frame of the reconciliation came: the `NEG-OPEN`, the request, is answered, so a `NOTICE` refuses nothing.
         let mut answered = false;
         let mut deadline = self.deadline();
         let mut largest = 0;
+        let mut rounds = 0u32;
         loop {
             let (text, _permit) = match self
                 .read(&mut socket, Some(s), &mut reserve, deadline)
@@ -419,6 +435,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 neg::RelayMsg::Msg { sub: of, payload } if *of == sub => {
                     s.frame(text.len());
                     largest = largest.max(u64::try_from(payload.len()).unwrap_or(u64::MAX));
+                    rounds = rounds.saturating_add(1);
                 }
                 neg::RelayMsg::Err { sub: of, .. } if *of == sub => {}
                 // A late frame of an earlier reconciliation.
@@ -457,6 +474,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         have,
                         remote_ids,
                         largest,
+                        rounds,
                     };
                 }
                 Step::Blocked { max, .. } => {
@@ -576,11 +594,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let permit = tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => return Read::Stopped,
-            p = self.ctx.carve(reserve, text.len()) => p,
+            p = self.ctx.carve(reserve, text.len(), AtZero::Wait) => p,
         };
         match permit {
-            Some(permit) => Read::Text(text, permit),
-            None => Read::Limit,
+            Carved::Permit(permit) => Read::Text(text, permit),
+            // `NoCredit` does not come: a round waits for credit.
+            Carved::TooLarge | Carved::NoCredit => Read::Limit,
         }
     }
 

@@ -1,0 +1,426 @@
+//! The end of a NIP-77 session by its unserved ids (docs/spec/collect.md#nip77, "Unserved ids"). No I/O and no clock:
+//! the role gives the `Tally` of a session the size of each `need` list, its wanted ids, each id whose third attempt
+//! failed (`fetch::Step::failed`) and each acked sighting on its relay, and writes the `End` as its final row.
+//!
+//! The count is made once, at the end, from two facts and not from their order: an id counts when it failed and has
+//! no acked sighting then. So a body and the third failure never race. The Tally keeps the facts only for its wanted
+//! ids, the open ones and the failed ones: an id with a body cannot fail, so this memory follows the wanted rows of
+//! the session and not its need ids.
+
+use std::collections::HashMap;
+
+use bigbrotr_core::session::Status;
+use bigbrotr_core::{EventId, Window};
+use prometheus_client::metrics::counter::Counter;
+
+/// The failed ids that a session keeps. A failed id frees its wanted row, so the wanted cap does not bound them; a
+/// failure above this counts with no id kept (docs/spec/collect.md#nip77).
+pub(crate) const FAILED_KEPT: usize = 1_000_000;
+/// The ids of `unserved` in the final row.
+pub(crate) const UNSERVED_KEPT: usize = 100;
+/// The rule of an `ok` end: `missing` × 100 above `need` and `missing` at least this is a `violation`, the shape of
+/// the 1% rule for invalid signatures (docs/spec/collect.md#nip77, #verification).
+const MISSING_MIN: u64 = 10;
+
+/// The unserved ids of one NIP-77 session.
+#[derive(Debug, Default)]
+pub(crate) struct Tally {
+    /// The ids of the `need` lists of all its pieces.
+    need: u64,
+    /// Each wanted id it holds: `None` while open, `Some(n)` once failed, the n-th failure kept.
+    ids: HashMap<EventId, Option<u64>>,
+    /// The failed ids among `ids`.
+    failed: usize,
+    /// Failures counted with no id kept. From the first one on, no sighting lowers the count: it can only be too high,
+    /// the safe side.
+    over: u64,
+    /// The failures kept so far: the order of `unserved`.
+    order: u64,
+}
+
+/// The final row of the session, as far as its unserved ids decide it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct End {
+    pub(crate) status: Status,
+    /// The written window: the asked one for an `ok` end, else `t_from = t_to`.
+    pub(crate) window: Window,
+    /// The failed ids with no acked sighting on the relay.
+    pub(crate) missing: u64,
+    /// The first `UNSERVED_KEPT` of them, in the order of their failure.
+    pub(crate) unserved: Vec<EventId>,
+}
+
+impl Tally {
+    /// One piece of the window was reconciled with `n` ids in its `need` list.
+    pub(crate) fn need(&mut self, n: u64) {
+        self.need = self.need.saturating_add(n);
+    }
+
+    /// A need id without a body, which the session gives to `Store::want`, also when an earlier session left its row.
+    /// An id it holds already keeps its state.
+    pub(crate) fn wanted(&mut self, id: EventId) {
+        self.ids.entry(id).or_insert(None);
+    }
+
+    /// The third attempt of `id` failed. Only an open id fails; any other call changes nothing.
+    pub(crate) fn failed(&mut self, id: EventId) {
+        let Some(state @ None) = self.ids.get_mut(&id) else {
+            return;
+        };
+        if self.failed < FAILED_KEPT {
+            *state = Some(self.order);
+            self.order += 1;
+            self.failed += 1;
+        } else {
+            self.ids.remove(&id);
+            self.over = self.over.saturating_add(1);
+        }
+    }
+
+    /// An acknowledged epoch holds a sighting of `id` on the session's relay: the id no longer counts. After a failure
+    /// that kept no id, a failed id stays counted.
+    pub(crate) fn sighted(&mut self, id: EventId) {
+        match self.ids.get(&id) {
+            Some(None) => {
+                self.ids.remove(&id);
+            }
+            Some(Some(_)) if self.over == 0 => {
+                self.ids.remove(&id);
+                self.failed -= 1;
+            }
+            _ => {}
+        }
+    }
+
+    /// The final row of a session that ended with `status` and wrote `window`. An `ok` end with its unserved ids above
+    /// 1% of its need ids and at least `MISSING_MIN` becomes `violation`; every other end keeps its status. Only an
+    /// `ok` end covers its window. An open id does not count: its wanted row stays. `counter` adds `missing` once.
+    pub(crate) fn end(self, status: Status, window: Window, counter: &Counter) -> End {
+        let missing = u64::try_from(self.failed)
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.over);
+        let too_many = u128::from(missing) * 100 > u128::from(self.need) && missing >= MISSING_MIN;
+        let status = match status {
+            Status::Ok if too_many => Status::Violation,
+            other => other,
+        };
+        let window = if status == Status::Ok {
+            window
+        } else {
+            Window {
+                t_from: window.t_to,
+                t_to: window.t_to,
+            }
+        };
+        let mut failed: Vec<(u64, EventId)> = self
+            .ids
+            .into_iter()
+            .filter_map(|(id, state)| state.map(|n| (n, id)))
+            .collect();
+        if failed.len() > UNSERVED_KEPT {
+            failed.select_nth_unstable(UNSERVED_KEPT);
+            failed.truncate(UNSERVED_KEPT);
+        }
+        failed.sort_unstable();
+        counter.inc_by(missing);
+        End {
+            status,
+            window,
+            missing,
+            unserved: failed.into_iter().map(|(_, id)| id).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use bigbrotr_core::session::Status;
+    use bigbrotr_core::{Event, EventId, Kind, PubKey, RelayId, SessionId, Window};
+    use prometheus_client::metrics::counter::Counter;
+    use proptest::prelude::*;
+
+    use super::{End, FAILED_KEPT, Tally};
+    use crate::collect::scheduler::fetch::{self, Fetch, Wanted};
+
+    const WINDOW: Window = Window {
+        t_from: 1_698_796_800,
+        t_to: 1_701_388_800,
+    };
+    const NOTHING: Window = Window {
+        t_from: WINDOW.t_to,
+        t_to: WINDOW.t_to,
+    };
+
+    fn id(n: u32) -> EventId {
+        let mut b = [0; 32];
+        b[..4].copy_from_slice(&n.to_be_bytes());
+        EventId(b)
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Call {
+        Wanted(u32),
+        Failed(u32),
+        Sighted(u32),
+    }
+
+    fn call() -> impl Strategy<Value = Call> {
+        // 400 ids: some never wanted, and more than 100 can fail, so `unserved` is cut.
+        prop_oneof![
+            (0..400u32).prop_map(Call::Wanted),
+            (0..400u32).prop_map(Call::Failed),
+            (0..400u32).prop_map(Call::Sighted),
+        ]
+    }
+
+    /// The model, written from the text of the rule (issue #1450, docs/spec/collect.md#nip77) and not from the state
+    /// of the code: per id, the calls in order. It counts when, after one of its `wanted` calls, a `failed` came and
+    /// no `sighted`. It is held open when it is not counted and a `wanted` came with no `sighted` after it. Its place
+    /// in `unserved` is the first `failed` after the first such `wanted`.
+    struct Model {
+        counted: BTreeMap<EventId, usize>,
+        open: BTreeSet<EventId>,
+    }
+
+    fn model(calls: &[Call]) -> Model {
+        let mut by_id: BTreeMap<u32, Vec<(usize, Call)>> = BTreeMap::new();
+        for (i, c) in calls.iter().enumerate() {
+            let (Call::Wanted(n) | Call::Failed(n) | Call::Sighted(n)) = *c;
+            by_id.entry(n).or_default().push((i, *c));
+        }
+        let mut counted = BTreeMap::new();
+        let mut open = BTreeSet::new();
+        for (n, mine) in by_id {
+            let unsighted_since = |at: usize| {
+                !mine
+                    .iter()
+                    .any(|(i, c)| *i > at && matches!(c, Call::Sighted(_)))
+            };
+            let wanted = mine
+                .iter()
+                .find(|(i, c)| matches!(c, Call::Wanted(_)) && unsighted_since(*i))
+                .map(|(i, _)| *i);
+            let Some(w) = wanted else {
+                continue;
+            };
+            match mine
+                .iter()
+                .find(|(i, c)| *i > w && matches!(c, Call::Failed(_)))
+            {
+                Some((at, _)) => {
+                    counted.insert(id(n), *at);
+                }
+                None => {
+                    open.insert(id(n));
+                }
+            }
+        }
+        Model { counted, open }
+    }
+
+    fn apply(t: &mut Tally, calls: &[Call]) {
+        for c in calls {
+            match *c {
+                Call::Wanted(n) => t.wanted(id(n)),
+                Call::Failed(n) => t.failed(id(n)),
+                Call::Sighted(n) => t.sighted(id(n)),
+            }
+        }
+    }
+
+    fn status() -> impl Strategy<Value = Status> {
+        prop::sample::select(Status::ALL.to_vec())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// unserved::tally_matches_model. Hostile and race: `wanted`, `failed` and `sighted` in any order, also of
+        /// ids never wanted, and a `need` from 1 to 20,000 split over pieces. An id counts exactly when, after its
+        /// `wanted`, it has a `failed` and no `sighted`; the Tally holds exactly the open and the failed ids; an
+        /// `ok` end is `violation` exactly when `missing` × 100 > need and `missing` ≥ 10, and only an `ok` end
+        /// keeps its window; `unserved` is the first 100 counted ids by their failure; the counter adds `missing`.
+        /// Source of truth: the model above, and the rule written out here in integers.
+        #[test]
+        fn tally_matches_model(
+            (need, first) in (1..=20_000u64).prop_flat_map(|n| (Just(n), 0..=n)),
+            calls in prop::collection::vec(call(), 0..3_000),
+            ended in status(),
+        ) {
+            let m = model(&calls);
+            let mut t = Tally::default();
+            // Two pieces: the need ids of the session are the sum of its pieces.
+            t.need(first);
+            t.need(need - first);
+            apply(&mut t, &calls);
+
+            let open: BTreeSet<EventId> = t.ids.iter().filter(|(_, s)| s.is_none()).map(|(i, _)| *i).collect();
+            let failed: BTreeSet<EventId> = t.ids.iter().filter(|(_, s)| s.is_some()).map(|(i, _)| *i).collect();
+            prop_assert_eq!(&open, &m.open);
+            prop_assert_eq!(&failed, &m.counted.keys().copied().collect::<BTreeSet<_>>());
+
+            let counter = Counter::default();
+            counter.inc_by(7);
+            let end = t.end(ended, WINDOW, &counter);
+            let missing = u64::try_from(m.counted.len()).unwrap();
+            let violation = missing * 100 > need && missing >= 10;
+            let mut by_failure: Vec<(usize, EventId)> = m.counted.iter().map(|(i, at)| (*at, *i)).collect();
+            by_failure.sort_unstable();
+            let unserved: Vec<EventId> = by_failure.into_iter().take(100).map(|(_, i)| i).collect();
+            let status = if ended == Status::Ok && violation { Status::Violation } else { ended };
+            let window = if status == Status::Ok { WINDOW } else { NOTHING };
+            prop_assert_eq!(end, End { status, window, missing, unserved });
+            prop_assert_eq!(counter.get(), 7 + missing);
+        }
+    }
+
+    // Property: memory stays bounded against a hostile flood. 2,000,000 `sighted` calls of ids never wanted leave
+    // nothing held; 1,000,010 ids wanted and failed keep 1,000,000 ids, count 1,000,010, and once a failure kept no id
+    // no sighting lowers the count.
+    // Source of truth: the bound of 1,000,000 failed ids of docs/spec/collect.md#nip77, written out here.
+    #[test]
+    fn bounded() {
+        let mut t = Tally::default();
+        t.need(2_000_000);
+        for n in 0..2_000_000 {
+            t.sighted(id(n));
+        }
+        assert_eq!(t.ids.len(), 0);
+
+        let n = u32::try_from(FAILED_KEPT).unwrap() + 10;
+        for i in 0..n {
+            t.wanted(id(i));
+            t.failed(id(i));
+        }
+        for i in 0..n {
+            t.sighted(id(i));
+        }
+        assert_eq!(t.ids.len(), 1_000_000);
+        let end = t.end(Status::Ok, WINDOW, &Counter::default());
+        assert_eq!(end.missing, 1_000_010);
+        assert_eq!(end.unserved, (0..100).map(id).collect::<Vec<_>>());
+    }
+
+    /// A Tally with `need` and `missing` ids wanted and failed.
+    fn failing(need: u64, missing: u32) -> Tally {
+        let mut t = Tally::default();
+        t.need(need);
+        for n in 0..missing {
+            t.wanted(id(n));
+            t.failed(id(n));
+        }
+        t
+    }
+
+    // Property: the rule at its edges. `need` 1,000: 10 unserved ends `ok` with its window (10 × 100 = 1,000 is not
+    // above it); 11 is `violation` and covers nothing. `need` 500: 9 is `ok` (below the smallest count of 10); 10 is
+    // `violation`. `interrupted` and `inconsistent` keep their status and cover nothing, with their ids counted; an
+    // id still open counts nothing. Restricted: the id of a kind 1059 event counts as any other, as no body tells
+    // its kind. Each end adds its `missing` to the counter once.
+    // Source of truth: the rule `missing × 100 > need and missing ≥ 10` and the status table of
+    // docs/spec/collect.md#sessions, worked out here by hand.
+    #[test]
+    fn hostile_edges() {
+        let counter = Counter::default();
+        let cases = [
+            (1_000, 10, Status::Ok, Status::Ok, WINDOW),
+            (1_000, 11, Status::Ok, Status::Violation, NOTHING),
+            (500, 9, Status::Ok, Status::Ok, WINDOW),
+            (500, 10, Status::Ok, Status::Violation, NOTHING),
+            (1_000, 1, Status::Interrupted, Status::Interrupted, NOTHING),
+            (
+                1_000,
+                0,
+                Status::Inconsistent,
+                Status::Inconsistent,
+                NOTHING,
+            ),
+            (10, 20, Status::Refused, Status::Refused, NOTHING),
+        ];
+        let mut total = 0;
+        for (need, missing, ended, status, window) in cases {
+            let mut t = failing(need, missing);
+            // Open at the end: no count.
+            t.wanted(id(1_000_000));
+            let end = t.end(ended, WINDOW, &counter);
+            total += u64::from(missing);
+            assert_eq!(
+                (end.status, end.window, end.missing, end.unserved.len()),
+                (
+                    status,
+                    window,
+                    u64::from(missing),
+                    usize::try_from(missing).unwrap()
+                ),
+                "need {need}, missing {missing}, {ended:?}"
+            );
+            assert_eq!(counter.get(), total);
+        }
+
+        let sealed = Event {
+            id: EventId([0; 32]),
+            pubkey: PubKey([2; 32]),
+            created_at: WINDOW.t_from,
+            kind: Kind(1059),
+            tags: vec![vec!["p".into(), "03".repeat(32)]],
+            content: "sealed".into(),
+            sig: [0; 64],
+        };
+        let restricted = sealed.computed_id();
+        let mut t = failing(1_000, 10);
+        t.wanted(restricted);
+        t.failed(restricted);
+        let end = t.end(Status::Ok, WINDOW, &Counter::default());
+        assert_eq!((end.status, end.missing), (Status::Violation, 11));
+        assert!(end.unserved.contains(&restricted));
+    }
+
+    // Property: race. Two sessions of two relays hold one wanted id and end in the same step: its third failure, as
+    // `fetch` reports it once for each session that holds it, counts in both; a body sighted on one relay first
+    // takes it out of that session only.
+    // Source of truth: docs/spec/collect.md#nip77 ("the third failure counts in every open NEG session that has the
+    // id open, on each relay that announced it").
+    #[test]
+    fn shared_id_fails_in_both() {
+        let (a, b) = (RelayId(1), RelayId(2));
+        let (sa, sb) = (SessionId(10), SessionId(11));
+        let e = id(7);
+        let mut f = Fetch::default();
+        let mut tallies: BTreeMap<SessionId, Tally> = BTreeMap::new();
+        for (s, r) in [(sa, a), (sb, b)] {
+            let w = Wanted {
+                id: e,
+                holders: vec![a, b],
+                attempts: 0,
+            };
+            f.add(s, r, std::slice::from_ref(&w));
+            let t = tallies.entry(s).or_default();
+            t.need(1);
+            t.wanted(e);
+        }
+        let actors: BTreeSet<RelayId> = [a, b].into();
+        let mut ended = Vec::new();
+        for _ in 0..10 {
+            let step = f.step(&BTreeMap::new(), &actors, 16);
+            for (s, failed) in step.failed {
+                tallies.get_mut(&s).unwrap().failed(failed);
+            }
+            ended.extend(step.ended);
+            for r in step.requests {
+                f.report(r.no, &r.ids, &[], false);
+            }
+        }
+        assert_eq!(ended, [(sa, fetch::End::Done), (sb, fetch::End::Done)]);
+        // A late body on relay b: its epoch is acked after the failure, before the final row of session b only.
+        tallies.get_mut(&sb).unwrap().sighted(e);
+        let counter = Counter::default();
+        let ends: Vec<u64> = tallies
+            .into_values()
+            .map(|t| t.end(Status::Ok, WINDOW, &counter).missing)
+            .collect();
+        assert_eq!(ends, [1, 0]);
+        assert_eq!(counter.get(), 1);
+    }
+}

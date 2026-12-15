@@ -10,6 +10,7 @@
 mod common;
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
@@ -762,6 +763,7 @@ async fn hold_then_wait(pool: &Pool, bytes: u64, size: u64) -> (Option<Permit>, 
 // scrape reads a value above the size or below 0; at each quiescent point (every thread at a barrier) the gauge
 // equals the bytes the threads hold by their own ledgers, and `Pool::in_use`; at the end each gauge of the three pools
 // equals `Pool::in_use`, which is 0. A cancel path that gave bytes back without the gauge fails the quiescent check.
+// A panic in the pool (a step of a worker, or a check of the main thread) fails the test and does not hang it.
 // Source of truth: the ledger of each thread (the bytes of the permits in its hands), the pool size set here; the
 // OpenMetrics text that a scrape gets.
 #[test]
@@ -777,8 +779,11 @@ fn gauges_under_concurrent_drops() {
     let quiet = Barrier::new(THREADS + 1);
     let stop = AtomicBool::new(false);
     let scrapes = AtomicUsize::new(0);
-    // A failure is counted, never a panic inside the run: a panic would leave the other threads at the barrier.
+    // A failure is counted, never asserted inside the run, and a panic inside the run is caught and counted: a thread
+    // that panics leaves the barrier, so the others would wait there for ever. A thread that panicked still meets every
+    // barrier.
     let (out_of_range, ready_tasks) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let panics = AtomicUsize::new(0);
     let mut mismatches = Vec::new();
     std::thread::scope(|s| {
         let scraper = s.spawn(|| {
@@ -797,40 +802,46 @@ fn gauges_under_concurrent_drops() {
         }
         let mut workers = Vec::new();
         for (t, held) in held.iter().enumerate() {
-            let (pool, quiet, ready_tasks) = (&pool, &quiet, &ready_tasks);
+            let (pool, quiet, ready_tasks, panics) = (&pool, &quiet, &ready_tasks, &panics);
             workers.push(s.spawn(move || {
                 let mut steps = Steps(0x9E37_79B9_7F4A_7C15 ^ (u64::try_from(t).unwrap() + 1));
                 let mut permits: Vec<Permit> = Vec::new();
+                let mut panicked = false;
                 for _ in 0..ROUNDS {
-                    for _ in 0..STEPS {
-                        let i = steps.index(permits.len());
-                        match steps.below(8) {
-                            0 | 1 => {
-                                permits.extend(pool.try_take(PoolKind::Live, 1 + steps.below(400)))
-                            }
-                            2 if !permits.is_empty() => {
-                                let bytes = steps.below(permits[i].bytes() + 1);
-                                let part = permits[i].split(bytes);
-                                permits.extend(part);
-                            }
-                            3 if !permits.is_empty() => {
-                                let _ = permits[i].try_grow(steps.below(200));
-                            }
-                            4 if !permits.is_empty() => {
-                                let bytes = steps.below(permits[i].bytes() + 1);
-                                permits[i].shrink_to(bytes);
-                            }
-                            5 | 6 if !permits.is_empty() => drop(permits.swap_remove(i)),
-                            _ => {
-                                let mut task =
-                                    pin!(hold_then_wait(pool, 1 + steps.below(400), SIZE));
-                                let polled =
-                                    task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-                                if polled.is_ready() {
-                                    ready_tasks.fetch_add(1, Ordering::SeqCst);
+                    let round = || {
+                        for _ in 0..STEPS {
+                            let i = steps.index(permits.len());
+                            match steps.below(8) {
+                                0 | 1 => permits
+                                    .extend(pool.try_take(PoolKind::Live, 1 + steps.below(400))),
+                                2 if !permits.is_empty() => {
+                                    let bytes = steps.below(permits[i].bytes() + 1);
+                                    let part = permits[i].split(bytes);
+                                    permits.extend(part);
+                                }
+                                3 if !permits.is_empty() => {
+                                    let _ = permits[i].try_grow(steps.below(200));
+                                }
+                                4 if !permits.is_empty() => {
+                                    let bytes = steps.below(permits[i].bytes() + 1);
+                                    permits[i].shrink_to(bytes);
+                                }
+                                5 | 6 if !permits.is_empty() => drop(permits.swap_remove(i)),
+                                _ => {
+                                    let mut task =
+                                        pin!(hold_then_wait(pool, 1 + steps.below(400), SIZE));
+                                    let polled =
+                                        task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                                    if polled.is_ready() {
+                                        ready_tasks.fetch_add(1, Ordering::SeqCst);
+                                    }
                                 }
                             }
                         }
+                    };
+                    if !panicked && catch_unwind(AssertUnwindSafe(round)).is_err() {
+                        panicked = true;
+                        panics.fetch_add(1, Ordering::SeqCst);
                     }
                     held.store(permits.iter().map(Permit::bytes).sum(), Ordering::SeqCst);
                     quiet.wait();
@@ -842,19 +853,30 @@ fn gauges_under_concurrent_drops() {
         for _ in 0..ROUNDS {
             quiet.wait();
             let ledger: u64 = held.iter().map(|h| h.load(Ordering::SeqCst)).sum();
-            let gauge = bytes_of(&scrape(&registry), PoolKind::Live);
-            let in_use = pool.in_use(PoolKind::Live);
-            if gauge != Some(i128::from(ledger)) || in_use != ledger {
-                mismatches.push((ledger, gauge, in_use));
+            let read = || {
+                (
+                    bytes_of(&scrape(&registry), PoolKind::Live),
+                    pool.in_use(PoolKind::Live),
+                )
+            };
+            match catch_unwind(AssertUnwindSafe(read)) {
+                Ok((gauge, in_use)) if gauge == Some(i128::from(ledger)) && in_use == ledger => {}
+                Ok((gauge, in_use)) => mismatches.push((ledger, gauge, in_use)),
+                Err(_) => {
+                    panics.fetch_add(1, Ordering::SeqCst);
+                }
             }
             quiet.wait();
         }
-        for worker in workers {
-            worker.join().unwrap();
-        }
+        // The scraper stops before a join can panic: else the scope would wait for it for ever.
+        let joined: Vec<_> = workers.into_iter().map(|w| w.join()).collect();
         stop.store(true, Ordering::SeqCst);
         scraper.join().unwrap();
+        for worker in joined {
+            worker.unwrap();
+        }
     });
+    assert_eq!(panics.load(Ordering::SeqCst), 0, "panics inside the run");
     assert_eq!(
         mismatches,
         [],

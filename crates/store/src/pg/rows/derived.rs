@@ -1,0 +1,88 @@
+//! `derived`: the checkpoint of each derived table (docs/spec/statistics.md#checkpoint). The jobs decide each value;
+//! this keeps them.
+
+use std::time::SystemTime;
+
+use tokio_postgres::GenericClient;
+
+use super::{get as column, text_enum};
+use crate::{Error, pg_error};
+
+text_enum! {
+    State {
+        Ok = "ok",
+        Rebuilding = "rebuilding",
+        Failed = "failed",
+    }
+}
+
+/// One row. Meanings: docs/spec/data.md#postgresql.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Derived {
+    pub tbl: String,
+    /// The last insert day done.
+    pub done_ins: i32,
+    /// The rebuild number, part of the insert tokens.
+    pub epoch: i32,
+    /// The relay map version the table was built with.
+    pub canon: i32,
+    pub canon_removed: i32,
+    /// Months (YYYYMM) that a monthly job keeps because their source was removed.
+    pub kept_months: Vec<i32>,
+    /// The insert day up to which rows are rolled up.
+    pub rolled: i32,
+    pub state: State,
+    pub updated: SystemTime,
+}
+
+/// The row of `tbl`, or `None` before its first job.
+pub async fn get(c: &impl GenericClient, tbl: &str) -> Result<Option<Derived>, Error> {
+    let at = "read a derived checkpoint";
+    let row = c
+        .query_opt(
+            "SELECT tbl, done_ins, epoch, canon, canon_removed, kept_months, rolled, state, updated \
+             FROM derived WHERE tbl = $1",
+            &[&tbl],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map(|r| {
+        Ok(Derived {
+            tbl: column(&r, 0, at)?,
+            done_ins: column(&r, 1, at)?,
+            epoch: column(&r, 2, at)?,
+            canon: column(&r, 3, at)?,
+            canon_removed: column(&r, 4, at)?,
+            kept_months: column(&r, 5, at)?,
+            rolled: column(&r, 6, at)?,
+            state: column(&r, 7, at)?,
+            updated: column(&r, 8, at)?,
+        })
+    })
+    .transpose()
+}
+
+/// Writes `d` as the row of its table: a new row, or every column of the row that has it.
+pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
+    c.execute(
+        "INSERT INTO derived (tbl, done_ins, epoch, canon, canon_removed, kept_months, rolled, state, updated) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+         ON CONFLICT (tbl) DO UPDATE SET done_ins = EXCLUDED.done_ins, epoch = EXCLUDED.epoch, \
+           canon = EXCLUDED.canon, canon_removed = EXCLUDED.canon_removed, kept_months = EXCLUDED.kept_months, \
+           rolled = EXCLUDED.rolled, state = EXCLUDED.state, updated = EXCLUDED.updated",
+        &[
+            &d.tbl,
+            &d.done_ins,
+            &d.epoch,
+            &d.canon,
+            &d.canon_removed,
+            &d.kept_months,
+            &d.rolled,
+            &d.state.as_str(),
+            &d.updated,
+        ],
+    )
+    .await
+    .map_err(pg_error("put a derived checkpoint"))?;
+    Ok(())
+}

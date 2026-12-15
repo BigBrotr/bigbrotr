@@ -62,6 +62,16 @@ pub const CLICKHOUSE: &[Migration] = &[
         name: "reader",
         sql: include_str!("../../../../migrations/clickhouse/0006_reader.sql"),
     },
+    Migration {
+        version: 7,
+        name: "chain_reads",
+        sql: include_str!("../../../../migrations/clickhouse/0007_chain_reads.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "presence_unserved",
+        sql: include_str!("../../../../migrations/clickhouse/0008_presence_unserved.sql"),
+    },
 ];
 
 /// The files of `migrations/postgres/`, in order.
@@ -75,6 +85,16 @@ pub const POSTGRES: &[Migration] = &[
         version: 2,
         name: "coordination",
         sql: include_str!("../../../../migrations/postgres/0002_coordination.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "keep",
+        sql: include_str!("../../../../migrations/postgres/0003_keep.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "chain_token",
+        sql: include_str!("../../../../migrations/postgres/0004_chain_token.sql"),
     },
 ];
 

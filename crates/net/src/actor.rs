@@ -35,7 +35,7 @@ use crate::addr::{Clock, Kind, Table};
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
-use crate::probe::Probe;
+use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::walk::Gap;
 use history::{Check, History, Work};
@@ -177,6 +177,28 @@ pub enum Report {
         session: SessionId,
         ids: Vec<(EventId, u64)>,
     },
+    /// NIP-77: one piece of the window of `session` is reconciled; its `Need` and `Have` came before it. `window` is
+    /// its bounds `[t_from, t_to)` on `created_at`; `count` the relay's `COUNT` of it, `None` when the session asked
+    /// none (docs/spec/collect.md#nip77, "Windows"); `need` and `have` the sizes of its two lists.
+    Piece {
+        session: SessionId,
+        window: Window,
+        count: Option<u64>,
+        need: u64,
+        have: u64,
+    },
+    /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
+    /// request that went out and that no admitted copy answered (an `EOSE`, a `CLOSED` that is no refusal, silence,
+    /// a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial or send) or
+    /// that the relay refused (docs/spec/collect.md#backoff). `refused`: a refusal or a host pause stopped the fetch.
+    /// An id is in one list at most; an answered id is in none. No `Fetched` after `stop`.
+    Fetched {
+        session: SessionId,
+        relay: RelayId,
+        missed: Vec<EventId>,
+        unsent: Vec<EventId>,
+        refused: bool,
+    },
     /// The relay refused us (docs/spec/collect.md#backoff); `retry_after_s` is its own wait, when it gave one.
     Refused {
         relay: RelayId,
@@ -260,8 +282,8 @@ impl Handle {
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
     /// (docs/spec/collect.md#req-walk, rule 5). Class `nip77`: a NIP-77 session against `local`, which reports
-    /// `Need` and `Have` per piece of the window (docs/spec/collect.md#nip77); no `local` is an empty set. Every
-    /// other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
+    /// `Need`, `Have` and `Piece` per piece of the window (docs/spec/collect.md#nip77); no `local` is an empty set.
+    /// Every other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
     /// `check`; `local` is not read.
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
         let work = match class {
@@ -283,8 +305,8 @@ impl Handle {
         let _ = self.checks.send(Check { session, ids });
     }
 
-    /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time. Its
-    /// copies come as `Copy` of `session`.
+    /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time, each id
+    /// once. Its copies come as `Copy` of `session`, then one `Fetched` with the ids that did not come.
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId) {
         let _ = self.work.send(Work::Fetch { ids, session });
     }
@@ -292,10 +314,11 @@ impl Handle {
     /// The class probe of the relay (docs/spec/collect.md#class), in the same queue, on the history socket: at most
     /// four requests, each under the host ceiling; `ids` for step 4, of which it asks at most 500. From its result on,
     /// the actor drives its walks and NIP-77 sessions with its `frame_limit`, and a relay flagged `broad filters
-    /// refused` gets no live subscription until a probe clears the flag. The receiver gets no `Probe` (`RecvError`)
-    /// when the probe measured nothing: a refusal of the relay (the host pause began), a pause of the host, no history
-    /// credit, a dial that failed, `stop`, or the end of the actor.
-    pub fn probe(&self, ids: Vec<EventId>) -> oneshot::Receiver<Probe> {
+    /// refused` gets no live subscription until a probe clears the flag. The result holds the `Probe` and each step
+    /// that went out, with its answer and its time. The receiver gets no result (`RecvError`) when the probe measured
+    /// nothing: a refusal of the relay (the host pause began), a pause of the host, no history credit, a dial that
+    /// failed, `stop`, or the end of the actor.
+    pub fn probe(&self, ids: Vec<EventId>) -> oneshot::Receiver<Probed> {
         let (reply, result) = oneshot::channel();
         let _ = self.work.send(Work::Probe { ids, reply });
         result
@@ -326,6 +349,32 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     pool: Pool,
     sink: Sink,
 ) -> Handle {
+    start(relay, url, shared, pool, sink, Some(gap_from_ms))
+}
+
+/// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
+/// probe`, which runs `Handle::probe` once and stops (docs/spec/collect.md#class): the probe's requests go out on the
+/// one history socket, so a relay that allows one connection per address gives its class, where a live socket beside
+/// it could take the only place. A probe writes no session row and takes no session id.
+pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
+    relay: RelayId,
+    url: RelayUrl,
+    shared: Shared<R>,
+    pool: Pool,
+    sink: Sink,
+) -> Handle {
+    start(relay, url, shared, pool, sink, None)
+}
+
+/// The tasks of one actor: the history part, and the live part with the start of its gap when `live` is `Some`.
+fn start<R: Resolve + Send + Sync + 'static>(
+    relay: RelayId,
+    url: RelayUrl,
+    shared: Shared<R>,
+    pool: Pool,
+    sink: Sink,
+    live: Option<Option<i64>>,
+) -> Handle {
     let (stop, stopped) = watch::channel(None);
     let (work, queue) = mpsc::unbounded_channel();
     let (checks, answers) = mpsc::unbounded_channel();
@@ -338,7 +387,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         broad: Arc::new(watch::channel(false).0),
     };
     let history = History::new(ctx.clone(), queue, answers, stopped.clone());
-    let actor = Actor {
+    let actor = live.map(|gap_from_ms| Actor {
         ctx,
         stopped,
         gap_from_ms,
@@ -347,9 +396,14 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         first_failure: None,
         violations: 0,
         live_drops: VecDeque::new(),
-    };
+    });
     let task = tokio::spawn(async move {
-        tokio::join!(actor.run(), history.run());
+        match actor {
+            Some(actor) => {
+                tokio::join!(actor.run(), history.run());
+            }
+            None => history.run().await,
+        }
     });
     Handle {
         stop,
@@ -479,6 +533,8 @@ struct Running {
     /// `neg`: the size of the relay's set for the window, summed over its pieces.
     remote_ids: u64,
     rejected: BTreeMap<String, u32>,
+    /// The clock time at which the last request of this session went out: the probe times its steps from it.
+    sent: Option<Duration>,
     span: Span,
 }
 
@@ -1394,6 +1450,7 @@ impl<R> Ctx<R> {
             invalid: 0,
             remote_ids: 0,
             rejected: BTreeMap::new(),
+            sent: None,
             span,
         }
     }
