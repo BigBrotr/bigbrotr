@@ -635,7 +635,22 @@ With thousands of relays the problem is not talking to one; it is deciding who t
 4. Paged `REQ` history on the relays of class `paged`.
 5. Audit and revisits, forever.
 
-History walks from the most recent month back to `since`. Recent months are the densest and the most used; the `REQ` walk moves back by nature. With `since = "all"` (the default) the walk goes back until the relay's empty page, which its spot check proves. A relay with a depth limit ([#spot-checks](#spot-checks)) is not asked below it until the next probe.
+History walks from the most recent month back to `since`. Recent months are the densest and the most used; the `REQ` walk moves back by nature.
+
+<a id="history-asks"></a>**What history asks.** One rule says what history still asks a relay. The plan of the scheduler and the count `relays.history_done` of `status` ([flow.md#status](flow.md#status)) both follow it, and nothing else defines them.
+
+History asks a relay each second of `created_at` of its range until a closed history session of that relay (`req` or `neg`; a live recovery is not one) holds the second in its written window, `[t_from, t_to)` ([#sessions](#sessions)). After that it does not ask the second again: the revisits and the audit are other work. The second that a `saturated` session names is inside its written window, so history does not ask it again.
+
+The range goes up to the start of the relay's first history session: live and the revisits bring what is newer. It goes down to `since`. With `since = "all"` (the default) the bottom is `created_at` 0, for a `nip77` relay and for a `paged` one: history asks each month above 0, and a month in which the relay holds nothing costs one session. The bottom is higher when history does not ask the relay below a point. There are four such points:
+
+- the relay's depth limit ([#spot-checks](#spot-checks)), until the next probe;
+- the top of a history window that ended `refused_age`: no attempt further back;
+- the top of a history window that ended `refused_auth` since the relay's last probe, when NIP-42 has no session left to try. With `auth = "off"` that is at once. With `auth = "on"` it is when the session with `access = auth` ended `refused_auth` too. Why at and below: history has no reason to expect another answer for an older window, and each one would cost the relay a refused request;
+- the top of a history window that ended `refused_size` since the relay's last probe, on a relay with the broad-filters flag: that window goes to paged `REQ`, and a flagged relay gets no `REQ` walk ([#class](#class)).
+
+The windows below such a point stay `unknown`: no session claims them. A new probe ([#class](#class)) clears the depth limit and lets history ask the window of the last two points once more.
+
+A relay with no second left to ask is done. So a relay with no closed history session is not done. One `ok` session does not make a relay done while an older month waits. A relay whose older windows are refused is done, and history asks it nothing until its next probe.
 
 **Revisits and audit.**
 
@@ -653,7 +668,7 @@ A relay that showed events out of order on live gets the daily 48 h `REQ` visit,
 
 Release: v0.2 (rules 1 to 4, history order), v0.3 (revisits by class and the fair scheduler on every relay of the registry), v0.5 (audit cycle).
 
-Open: the 7-day audit round is measured in a row of [../EXIT.md#v1.0](../EXIT.md#v1.0).
+Open: the 7-day audit round is measured in a row of [../EXIT.md#v1.0](../EXIT.md#v1.0). With `since = "all"` history asks a relay every month down to `created_at` 0, also below its oldest event: a median of about 636 months per relay on the test corpus (the 8,708 relay URLs with at least 1,000 copies in one bucket, a random 1/16 of the events; 1,554 of the 12,101 relay URLs of the bucket hold a copy older than 2020-11; measured 2026-12-15). How history stops at the oldest event of a relay is the question of the study "how history ends at the oldest event of a relay"; until its `DECISIONS.md` row, the bottom is 0.
 
 <a id="sessions"></a>
 ## Sessions and coverage
@@ -685,7 +700,7 @@ The status values, with their stored numbers ([data.md#sessions](data.md#session
 | `ok` | `req`: the walk ended (empty page, or `until` below `since`) and every spot check passed; `neg`: complete, `missing` = 0, every spot check passed; live: closed by us (renewal, clean stop) | `req`, `neg`: the whole window; live: `[started, ended)` | revisits and audit visit it again |
 | `interrupted` | socket closed, 30 s silence, two missed pongs, crash, `missing` > 0; live: a reading pause over the limit, a `CLOSE` sent by a disk guard; a live recovery: always, also at its `EOSE` ([#live](#live)) | `req`: the stretch walked and checked; `neg`: nothing; live: `[started, ended)`, `ended` = the instant reading stopped; a live recovery: nothing | the next visit starts there; live: the recovery `req`; a live recovery: none after its `EOSE`, else the next recovery asks its gap again |
 | `saturated` | a second with more events than the page, even split by kind | all but that second | the second stays a named gap |
-| `refused_auth` | `CLOSED auth-required:` or `restricted:` | nothing | NIP-42 if `auth = "on"` |
+| `refused_auth` | `CLOSED auth-required:` or `restricted:` | nothing | NIP-42 if `auth = "on"`; when NIP-42 has no session left to try, no history at or below the window until the next probe ([#scheduler](#history-asks)) |
 | `refused_size` | NIP-77 refused even at a 1 h window | nothing | paged `REQ` on that window |
 | `refused_age` | `neg` only: NIP-77 refused the window for its age | nothing | no attempt further back |
 | `refused` | the host pause began: `CLOSED rate-limited:`, or a refusal that stopped the next request | `req`: the stretch walked and checked; `neg`: nothing; live: `[started, ended)` | after the pause, the rest |
