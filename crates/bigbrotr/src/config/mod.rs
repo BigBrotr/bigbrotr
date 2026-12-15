@@ -3,6 +3,7 @@
 //! levels give (phase two: checks across keys). `config check` and every role run this one code, so a role never
 //! starts with a file that `config check` refuses.
 
+mod build;
 mod derived;
 pub(crate) mod filters;
 pub(crate) mod kinds;
@@ -182,7 +183,7 @@ pub(crate) struct Finding {
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
-    /// `deletions`, `toml`, `file`.
+    /// `deletions`, `toml`, `file`, `this-build`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -193,6 +194,8 @@ pub(crate) struct Setting {
     pub(crate) key: String,
     pub(crate) value: Value,
     pub(crate) origin: String,
+    /// Why collect of this build does not apply the value yet; `null` when it does.
+    pub(crate) not_applied: Option<String>,
 }
 
 /// What `check` found. `valid` is set when there is no error.
@@ -203,6 +206,8 @@ pub(crate) struct Checked {
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
     pub(crate) valid: Option<(Config, Derived)>,
+    /// A file that only collect of this build refuses (`this-build`): what it gives, for the output. No role runs it.
+    pub(crate) unbuilt: Option<(Config, Derived)>,
 }
 
 /// Reads and checks the file at `path` on the day `today` (UTC), with the seed list `seeds` (`Seeds::load`): phase
@@ -232,7 +237,7 @@ pub(crate) fn check(path: &Path, today: Date, seeds: Option<Result<Seeds, String
                 rule: "file".into(),
                 message: format!("cannot read {}: {e}", path.display()),
             });
-            return file.finish(None);
+            return file.finish(None, None);
         }
     }
     let text = file.text.clone();
@@ -265,7 +270,18 @@ pub(crate) fn check(path: &Path, today: Date, seeds: Option<Result<Seeds, String
         file.phase_two(&c, &derived, &s);
         file.errors.is_empty().then_some((c, derived))
     });
-    file.finish(valid)
+    // Phase three: a file that the spec takes but collect of this build does not run is refused here, so that
+    // collect, which starts with this check, never refuses a file that `config check` passes.
+    let refusal = valid.as_ref().and_then(|(c, _)| build::refusal(c));
+    match refusal {
+        Some(message) => {
+            let at = file.origins.get("collect.relays").copied();
+            let f = file.finding("collect.relays", at, "this-build", message.to_owned());
+            file.errors.push(f);
+            file.finish(None, valid)
+        }
+        None => file.finish(valid, None),
+    }
 }
 
 /// Every setup gap of docs/spec/deploy.md#monitoring that is open, in the words of the `setup` line: no backup target,
@@ -386,13 +402,18 @@ struct ResourceKeys {
 }
 
 impl File {
-    fn finish(mut self, valid: Option<(Config, Derived)>) -> Checked {
+    fn finish(
+        mut self,
+        valid: Option<(Config, Derived)>,
+        unbuilt: Option<(Config, Derived)>,
+    ) -> Checked {
         // In the order of the file; a missing key (no line) last.
         let order = |f: &Finding| (f.line.is_none(), f.line, f.column);
         self.errors.sort_by_key(order);
         self.warnings.sort_by_key(order);
         let values = valid
             .as_ref()
+            .or(unbuilt.as_ref())
             .map(|(c, d)| self.values(c, d))
             .unwrap_or_default();
         Checked {
@@ -401,6 +422,7 @@ impl File {
             warnings: self.warnings,
             notes: self.notes,
             valid,
+            unbuilt,
         }
     }
 
@@ -1610,7 +1632,10 @@ impl File {
             };
             self.warnings.push(f);
         }
-        if kinds.encrypted.level != Level::Full {
+        let encrypted = json!(kinds::level_name(kinds.encrypted.level));
+        if kinds.encrypted.level != Level::Full
+            && build::not_applied("collect.kinds.encrypted", &encrypted).is_none()
+        {
             self.notes.push(
                 "encrypted content is not stored; to keep it: encrypted = \"full\" in [collect.kinds]".into(),
             );
@@ -1625,6 +1650,7 @@ impl File {
         };
         let setting = |key: &str, value: Value, origin: String| Setting {
             key: key.to_owned(),
+            not_applied: build::not_applied(key, &value).map(str::to_owned),
             value,
             origin,
         };
