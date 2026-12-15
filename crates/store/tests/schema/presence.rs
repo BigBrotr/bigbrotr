@@ -2,7 +2,7 @@
 
 use bigbrotr_store::testkit::TempDb;
 
-use crate::fixture::{self, AT, C1, E1, E2, E4, E5, E7, E8, F1, HOUR, S0};
+use crate::fixture::{self, AT, C1, E1, E2, E4, E5, E7, E8, F1, HOUR, INS, S0};
 
 /// One answer: relay, presence, reason, absent_as_of in ms, proof.
 type Answer = (String, String, String, Option<i64>, String);
@@ -78,6 +78,7 @@ async fn presence_view_cases() {
     fixture::write(&db).await;
     fixture::again(&db).await;
     let none = "{}";
+    reader_with_its_profile(&db).await;
 
     assert_eq!(
         presence_of(&db, E1, AT).await,
@@ -277,4 +278,294 @@ async fn presence_view_cases() {
         presence(&db, "wss://nowhere.example", E1, AT).await,
         Vec::<Answer>::new()
     );
+}
+
+/// The client of `presence` and `presence_of` is the user reader, with its grants and its profile bb_reader: it logs
+/// in as reader, and the profile holds its limits (docs/spec/api.md#sql-limits).
+async fn reader_with_its_profile(db: &TempDb) {
+    let got: (String, u64, u64, String) = db
+        .clickhouse_as("reader")
+        .query(
+            "SELECT currentUser(), toUInt64(getSetting('readonly')), toUInt64(getSetting('max_threads')), \
+             toString(getSetting('workload'))",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(
+        got,
+        ("reader".to_owned(), 2, 4, "reads_operator".to_owned())
+    );
+}
+
+/// A relay of its own, with no sighting and no alias: its canonical relay is itself.
+async fn relay(db: &TempDb, id: u32, url: &str) {
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+             ({id}, '{url}', 'clearnet', {id}, fromUnixTimestamp64Milli({S0} - 30 * 86400000), 'listed')"
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// A `neg` or `req` session over the written window WINDOW, asked as `[t_from, t_to - 1]`: the row at open, then
+/// the final row with its `missing` and `unserved`, which wins the merge by `ended`. Written twice, as an epoch
+/// replayed after a crash writes it, and not merged: the view merges them with FINAL.
+async fn session_rows(
+    db: &TempDb,
+    id: u64,
+    relay: u32,
+    method: &str,
+    ended_h: i64,
+    missing: u64,
+    unserved: &[String],
+) {
+    let (t_from, t_to) = WINDOW;
+    let filter = format!(r#"{{"since":{t_from},"until":{}}}"#, t_to - 1);
+    let list: Vec<String> = unserved.iter().map(|u| format!("unhex('{u}')")).collect();
+    let row = |ended: i64, missing: u64, list: &str, status: &str| {
+        format!(
+            "({id}, {relay}, 'anon', '{method}', '{filter}', {t_from}, {t_to}, fromUnixTimestamp64Milli({S0}), \
+             fromUnixTimestamp64Milli({ended}), {missing}, [{list}], '{status}')"
+        )
+    };
+    let sql = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, missing, unserved, \
+         status) VALUES {}, {}",
+        row(0, 0, "", "open"),
+        row(S0 + ended_h * HOUR, missing, &list.join(", "), "ok")
+    );
+    let ch = db
+        .clickhouse()
+        .clone()
+        .with_setting("optimize_on_insert", "0");
+    for _ in 0..2 {
+        ch.query_raw(&sql).execute().await.unwrap();
+    }
+}
+
+/// `n` ids that no relay announced and the record does not hold, each distinct from E1 to E8.
+fn other_ids(n: u64) -> Vec<String> {
+    (1..=n).map(|i| format!("{i:064x}")).collect()
+}
+
+/// The window of the unserved cases: it holds E1 and E7 (created_at C1), E8 (C1 + 1) and E2 (C1 + 20).
+const WINDOW: (u64, u64) = (C1 - 1_000, C1 + 1_000);
+
+// Property: an id that the `ok` `neg` session covering its created_at counted unserved is unknown, not_provable, on
+// the relay of that session, with that session as its proof, also when another relay served it; every other id of
+// the window (E7 in the same second, and E7 and E8 also share the first 4 and 8 bytes of E1) is absent as of the end
+// of that session; and a sighting of the id on that relay from a later session makes it served from its first_seen.
+// Source of truth: the rule of docs/spec/data.md#presence ("E not one of its unserved ids") and the rows written here.
+#[tokio::test]
+async fn presence_unserved_not_absent() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    relay(&db, 20, "wss://u.example").await;
+    session_rows(&db, 90, 20, "neg", 6, 1, &[E1.to_owned()]).await;
+    let proof = session(90, "neg", WINDOW.0, WINDOW.1, "ok", 6);
+    let t = S0 + 50 * HOUR;
+
+    assert_eq!(
+        presence(&db, "wss://u.example", E1, t).await,
+        [answer(
+            "wss://u.example",
+            "unknown",
+            "not_provable",
+            None,
+            &proof
+        )]
+    );
+    let rows = presence_of(&db, E1, t).await;
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.1 == "served")
+            .map(|r| r.0.as_str())
+            .collect::<Vec<_>>(),
+        ["wss://a.example", "wss://b.example"],
+        "E1 is served by other relays only"
+    );
+    assert!(rows.contains(&answer(
+        "wss://u.example",
+        "unknown",
+        "not_provable",
+        None,
+        &proof
+    )));
+    for other in [E7, E8] {
+        assert_eq!(
+            presence(&db, "wss://u.example", other, t).await,
+            [answer(
+                "wss://u.example",
+                "absent",
+                "",
+                Some(S0 + 6 * HOUR),
+                &proof
+            )],
+            "{other}"
+        );
+    }
+
+    // a later req walk of u returns E1: from its first_seen E1 is served there
+    let served = S0 + 100 * HOUR;
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+             ({C1}, unhex('{E1}'), 20, 'req', 0, fromUnixTimestamp64Milli({served}), {INS}, 1)"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        presence(&db, "wss://u.example", E1, served - 1).await,
+        [answer(
+            "wss://u.example",
+            "unknown",
+            "not_provable",
+            None,
+            &proof
+        )]
+    );
+    assert_eq!(
+        presence(&db, "wss://u.example", E1, AT).await,
+        [answer(
+            "wss://u.example",
+            "served",
+            "",
+            None,
+            &sighting("req", 0, served)
+        )]
+    );
+}
+
+// Property: unserved is cut at 100 ids, so a `neg` session whose missing is above the length of its unserved list
+// proves no absence of any id of its window: with missing 150 or 101 and 100 listed ids, E1 (the last listed) and
+// E2, E7 and E8 (not listed) are all not_provable; with missing 100 and the same 100 ids only E1 is. missing of a
+// `req` session is no unserved count: it proves absence as before. Source of truth: docs/spec/data.md#presence ("any
+// id when its missing is above the length of unserved") and docs/spec/data.md#sessions (unserved of neg only).
+#[tokio::test]
+async fn presence_unserved_above_100() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    let mut listed = other_ids(99);
+    listed.push(E1.to_owned());
+    for (id, url, missing) in [
+        (21, "wss://v150.example", 150),
+        (22, "wss://v101.example", 101),
+        (23, "wss://v100.example", 100),
+    ] {
+        relay(&db, id, url).await;
+        session_rows(&db, u64::from(id) + 70, id, "neg", 6, missing, &listed).await;
+    }
+    relay(&db, 24, "wss://r.example").await;
+    session_rows(&db, 94, 24, "req", 6, 5, &[]).await;
+
+    for (id, url) in [(21, "wss://v150.example"), (22, "wss://v101.example")] {
+        let proof = session(id + 70, "neg", WINDOW.0, WINDOW.1, "ok", 6);
+        for e in [E1, E2, E7, E8] {
+            assert_eq!(
+                presence(&db, url, e, AT).await,
+                [answer(url, "unknown", "not_provable", None, &proof)],
+                "{url} {e}"
+            );
+        }
+    }
+    let proof = session(93, "neg", WINDOW.0, WINDOW.1, "ok", 6);
+    assert_eq!(
+        presence(&db, "wss://v100.example", E1, AT).await,
+        [answer(
+            "wss://v100.example",
+            "unknown",
+            "not_provable",
+            None,
+            &proof
+        )]
+    );
+    for e in [E2, E7, E8] {
+        assert_eq!(
+            presence(&db, "wss://v100.example", e, AT).await,
+            [answer(
+                "wss://v100.example",
+                "absent",
+                "",
+                Some(S0 + 6 * HOUR),
+                &proof
+            )],
+            "{e}"
+        );
+    }
+    let proof = session(94, "req", WINDOW.0, WINDOW.1, "ok", 6);
+    assert_eq!(
+        presence(&db, "wss://r.example", E1, AT).await,
+        [answer(
+            "wss://r.example",
+            "absent",
+            "",
+            Some(S0 + 6 * HOUR),
+            &proof
+        )]
+    );
+}
+
+// Property: a later `ok` `neg` session of the same window in which E1 is not unserved proves the absence of E1 from
+// its end: before that end E1 is not_provable by the earlier session, after it absent with that end and that session
+// as proof; before either session ended no session covers the time. The answers are the same while each session is
+// an open row and two final rows not merged (the view merges with FINAL) and after the engine merged them. Source of
+// truth: docs/spec/data.md#presence ("a session proves absence at its end") and the rows written here.
+#[tokio::test]
+async fn presence_unserved_later_session() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    relay(&db, 25, "wss://w.example").await;
+    session_rows(&db, 95, 25, "neg", 6, 1, &[E1.to_owned()]).await;
+    session_rows(&db, 96, 25, "neg", 8, 0, &[]).await;
+    let first = session(95, "neg", WINDOW.0, WINDOW.1, "ok", 6);
+    let later = session(96, "neg", WINDOW.0, WINDOW.1, "ok", 8);
+    let url = "wss://w.example";
+    let want = [
+        (5, answer(url, "unknown", "not_asked", None, "{}")),
+        (7, answer(url, "unknown", "not_provable", None, &first)),
+        (9, answer(url, "absent", "", Some(S0 + 8 * HOUR), &later)),
+    ];
+    for (h, a) in &want {
+        assert_eq!(
+            presence(&db, url, E1, S0 + h * HOUR).await,
+            std::slice::from_ref(a),
+            "hour {h}"
+        );
+    }
+
+    assert!(
+        session_parts(&db).await > 1,
+        "the rows are in parts not merged"
+    );
+    for sql in [
+        "SYSTEM START MERGES sessions",
+        "OPTIMIZE TABLE sessions FINAL",
+    ] {
+        db.clickhouse().query_raw(sql).execute().await.unwrap();
+    }
+    assert_eq!(session_parts(&db).await, 1);
+    for (h, a) in &want {
+        assert_eq!(
+            presence(&db, url, E1, S0 + h * HOUR).await,
+            std::slice::from_ref(a),
+            "merged, hour {h}"
+        );
+    }
+}
+
+async fn session_parts(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query(
+            "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'sessions' AND active",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
 }
