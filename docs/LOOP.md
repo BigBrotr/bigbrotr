@@ -25,9 +25,7 @@ open PR never holds back a start.
    `implementer` with the issue and the suspect PR's number.
 4. OWNER: only the owner acts; agents skip it.
 5. `correctness` issues.
-6. `start`: READY issues of the start stage, then of the next one, in the
-   printed order (`critical`, `blocks N`), up to the workers; a wait is a
-   label, `needs-owner` or `needs-time`.
+6. `start`: the issues of the line, in its order.
 7. `study`, `replan`, the `close` pass (beside later work).
 8. `plan` for a dry lane; then a due `sweep` or `soak`.
 
@@ -35,8 +33,7 @@ open PR never holds back a start.
 
 Read `tools/status`, no code, no plan; 2 to 20 minutes between turns.
 A `model=` on a line is the model and effort to pass to that agent
-(`tools/project.json`): the escalation model by the one rule of
-`DECISIONS.md`, the critical model for a `critical` issue and its fixes.
+(`tools/project.json`).
 
 | Line | Action |
 |---|---|
@@ -112,9 +109,7 @@ the last named milestone is closed.
 
 ## The run stops
 
-The one list: `tools/merge-train` exits 3 (the gate is red on `dev` itself
-twice in a row, and its `gate/dev failed` issue is over a day old); the
-checkout cannot follow `dev`; the run is complete; a tool failed in three
+The one list: `tools/merge-train` exits 3; the checkout cannot follow `dev`; the run is complete; a tool failed in three
 turns in a row (once: run it again next turn). Then `tools/tick --stop "REASON"`. `tools/tick` stops the run
 itself when the session ends twice within five minutes, and once more with
 the fallback model.

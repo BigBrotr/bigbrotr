@@ -98,6 +98,8 @@ pub(super) enum Reconciled {
         remote_ids: u64,
         /// The largest `NEG-MSG` payload of the relay, in bytes before hex: the probe measures the frame limit by it.
         largest: u64,
+        /// The `NEG-MSG`s of the relay.
+        rounds: u32,
     },
     /// `NEG-ERR blocked`, with the largest set the relay serves when it names it.
     Blocked(Option<u64>),
@@ -375,12 +377,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Err(status) => return Reconciled::End(status),
         };
         s.frame(sent);
+        s.sent = Some(self.ctx.shared.clock.now());
         // No frame of the relay came since our last NIP-77 frame: a close or a `NOTICE` now answers that frame.
         let mut fresh = true;
         // A frame of the reconciliation came: the `NEG-OPEN`, the request, is answered, so a `NOTICE` refuses nothing.
         let mut answered = false;
         let mut deadline = self.deadline();
         let mut largest = 0;
+        let mut rounds = 0u32;
         loop {
             let (text, _permit) = match self
                 .read(&mut socket, Some(s), &mut reserve, deadline)
@@ -431,6 +435,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 neg::RelayMsg::Msg { sub: of, payload } if *of == sub => {
                     s.frame(text.len());
                     largest = largest.max(u64::try_from(payload.len()).unwrap_or(u64::MAX));
+                    rounds = rounds.saturating_add(1);
                 }
                 neg::RelayMsg::Err { sub: of, .. } if *of == sub => {}
                 // A late frame of an earlier reconciliation.
@@ -469,6 +474,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         have,
                         remote_ids,
                         largest,
+                        rounds,
                     };
                 }
                 Step::Blocked { max, .. } => {
