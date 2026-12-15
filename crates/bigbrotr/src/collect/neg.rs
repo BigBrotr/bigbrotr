@@ -1,0 +1,495 @@
+//! The NIP-77 history of collect end to end, as tests: the plan picks a window, the actor reconciles it with a replay
+//! relay and fetches the wanted bodies, the `Tally` ends the session, and the admission stage and the chain write it
+//! with the grants of the SQL user `collect`. The role wires these steps with its runner; here the test wires them,
+//! and only the parts that it names. Not here: the `wanted` rows and the local set of each window.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::admit;
+use bigbrotr_core::{
+    Class, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId,
+};
+use bigbrotr_net::actor::{self, Ids, Limits, Report, SessionEnd, Shared, Stop};
+use bigbrotr_net::addr::{Clock, Table, TokioClock};
+use bigbrotr_net::dial::{Dns, Guard, Resolve};
+use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
+use bigbrotr_replay::{Config, Hostile, Rate};
+use bigbrotr_store::chain;
+use bigbrotr_store::dedupe::Map;
+use bigbrotr_store::dedupe::fallback;
+use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::Ack;
+use prometheus_client::registry::Registry;
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
+
+use super::StoreIds;
+use super::admit::{self, Admission};
+use super::metrics;
+use super::scheduler::fetch::{self, Fetch, Wanted};
+use super::scheduler::plan::{self, Assign, Inputs};
+use super::scheduler::unserved::Tally;
+
+/// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01 and 2023-12-01 at 00:00.
+const OCT_1: u64 = 1_696_118_400;
+const NOV_1: u64 = 1_698_796_800;
+const DEC_1: u64 = 1_701_388_800;
+/// The events of the older month start on 2023-10-15.
+const OCT_15: u64 = 1_697_328_000;
+/// A wait on the engines or the relay that passes this is a failure, never a pass.
+const DEADLINE: Duration = Duration::from_secs(60);
+/// The free connections of the body fetch (docs/spec/collect.md#nip77).
+const FETCH_SLOTS: usize = 16;
+
+/// Every name is the loopback address of the replay relay.
+struct Loopback;
+
+impl Resolve for Loopback {
+    async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
+        Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+    }
+}
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    i64::try_from(since.as_millis()).unwrap()
+}
+
+/// The reports of the actor, taken in order; each that the test does not keep goes to the admission stage, as the
+/// role sends it.
+struct Flow {
+    reports: mpsc::Receiver<Report>,
+    stage: mpsc::Sender<Report>,
+}
+
+impl Flow {
+    async fn next(&mut self) -> Report {
+        tokio::time::timeout(DEADLINE, self.reports.recv())
+            .await
+            .expect("no report from the actor")
+            .expect("the actor ended")
+    }
+
+    async fn pass(&self, r: Report) {
+        self.stage.send(r).await.unwrap();
+    }
+}
+
+/// Waits over acknowledged epochs until `probe` holds.
+async fn until<F, Fut>(acks: &mut watch::Receiver<Option<Ack>>, what: &str, mut probe: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let waited = tokio::time::timeout(DEADLINE, async {
+        while !probe().await {
+            acks.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "not reached: {what}");
+}
+
+/// Hex ids as event ids.
+fn ids_of(rows: Vec<String>) -> HashSet<EventId> {
+    rows.into_iter()
+        .map(|h| EventId(hex::decode(h).unwrap().try_into().unwrap()))
+        .collect()
+}
+
+/// A copy of `e` as an actor admits it, with a permit of `pool`.
+fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
+    let r = Received {
+        relay,
+        session,
+        method: Method::Req,
+        raw: e.to_json().into(),
+        recv_ms: now_ms(),
+        permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+    };
+    let copy = admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
+    Report::Copy {
+        copy,
+        permit: r.permit,
+    }
+}
+
+// Property: an id that a NIP-77 relay announces and never serves no longer stops its history. The relay
+// (`Hostile::Advertise`) announces 1 id of the 10,000 of its newest month (2023-11) that it never serves, and holds an
+// older month (2023-10). Through `plan::next`, `Handle::history`, `Handle::fetch` with `fetch::Fetch`, the `Tally`
+// and the store writer, as the SQL user `collect` with its grants: the first session covers 2023-11 `ok` with
+// `missing` 1 and that id in `unserved`, the second covers 2023-10 `ok` with `missing` 0, and then the plan asks no
+// more history of the relay; `bb_bigbrotr_unserved_ids_total` reads 1. The bodies of the 9,999 served ids of the newest
+// month are stored before, from another relay, so only the unserved id is wanted there; every id of the older month
+// is wanted and served.
+// Source of truth: the calendar months written out above; the unserved id is the one need id that is not in the
+// corpus given to the replay relay; the record read as the admin user, with SQL of this test; the text exposition of
+// the registry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unserved_id_covers_window() {
+    let db = TempDb::new().await;
+    let newest = synthetic(9_999);
+    let older = synthetic_at(20, OCT_15);
+    assert!(
+        newest
+            .iter()
+            .all(|e| (NOV_1..DEC_1).contains(&e.created_at))
+    );
+    assert!((NOV_1..DEC_1).contains(&(SYNTHETIC_BASE - 1)));
+    let corpus: Vec<Event> = newest.iter().chain(&older).cloned().collect();
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: corpus.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::Advertise {
+            ids: 1,
+            serve: false,
+        }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let url = canonical(&format!("ws://replay.test:{}", net.addr(0).port())).unwrap();
+    let relay = db.store().relay_id(&url, "operator").await.unwrap();
+    let seed = db
+        .store()
+        .relay_id(&canonical("wss://seed.example").unwrap(), "operator")
+        .await
+        .unwrap();
+
+    // The role's chain, stage and metrics, as the user `collect`.
+    let writer = db.writer().await;
+    let ids = Arc::new(StoreIds {
+        block: Mutex::new(writer.session_ids()),
+    });
+    let (items, items_rx) = mpsc::channel(512);
+    let (acks_tx, mut acks) = watch::channel(None);
+    let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
+    let mut registry = Registry::default();
+    let admission = Admission {
+        read: admit::read_of(Arc::new(db.store_as("collect").await)),
+        metrics: metrics::register(&mut registry),
+        queue_max: fallback::BATCH,
+        map: Map::new(),
+        loaded: None,
+    };
+    let unserved_ids = admission.metrics.unserved_ids.clone();
+    let (stage_tx, stage_rx) = mpsc::channel(512);
+    let (stopping, stopping_rx) = oneshot::channel();
+    let stage = tokio::spawn(admit::stage(
+        stage_rx,
+        stage_tx.clone(),
+        HashMap::new(),
+        items,
+        acks.clone(),
+        admission,
+        stopping_rx,
+    ));
+    let store = db.store_as("collect").await;
+    let ch = db.clickhouse_as("collect");
+
+    // The served bodies of the newest month, from another relay.
+    let pool = Pool::new(1 << 30, 1 << 30, 1 << 30);
+    let s = ids.next().await;
+    stage_tx
+        .send(Report::SessionOpen(actor::SessionOpen {
+            session: s,
+            relay: seed,
+            access: bigbrotr_core::Access::Anon,
+            method: Method::Req,
+            filter: "{}".into(),
+            started_ms: now_ms(),
+        }))
+        .await
+        .unwrap();
+    for e in &newest {
+        stage_tx.send(copy(e, seed, s, &pool)).await.unwrap();
+    }
+    until(&mut acks, "the bodies of the newest month", || async {
+        let n: u64 = ch
+            .query("SELECT count() FROM events FINAL")
+            .fetch_one()
+            .await
+            .unwrap();
+        n == 9_999
+    })
+    .await;
+
+    // The actor of the relay, with the session ids of the writer.
+    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+    let actor_pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
+    actor_pool.credit().set(64 << 20);
+    let (sink, reports) = mpsc::channel(512);
+    let handle = actor::spawn(
+        relay,
+        url,
+        None,
+        Shared {
+            guard: Guard::default(),
+            resolver: Arc::new(Loopback),
+            table: Table::new(Arc::clone(&clock), &NetMetrics::default()),
+            clock,
+            ids: ids.clone(),
+            limits: Limits::start(512 << 10),
+            policy: Arc::new(KindPolicy::all(Level::Full)),
+            fingerprints: Arc::new(|_| None),
+        },
+        actor_pool,
+        sink,
+    );
+    let mut flow = Flow {
+        reports,
+        stage: stage_tx.clone(),
+    };
+    let actors: BTreeSet<RelayId> = [relay].into();
+    let mut fetch = Fetch::default();
+    let inputs = |covered| Inputs {
+        clock: DEC_1,
+        since: OCT_1,
+        relays: vec![plan::Relay {
+            id: relay,
+            class: Class::Nip77,
+            cursor: None,
+            served: 0,
+            wanted: 0,
+            depth_limit: None,
+            covered,
+        }],
+        open: Vec::new(),
+        credit: 1,
+        slots: 1,
+        memory: u64::MAX,
+        density: Vec::new(),
+    };
+
+    // The need ids of each session, in order.
+    let mut needs: Vec<Vec<EventId>> = Vec::new();
+    for _ in 0..2 {
+        let covered = store
+            .covered()
+            .await
+            .unwrap()
+            .remove(&relay)
+            .unwrap_or_default();
+        let Some((window, class)) =
+            plan::next(&inputs(covered))
+                .into_iter()
+                .find_map(|a| match a {
+                    Assign::History {
+                        relay: r,
+                        window,
+                        class,
+                    } if r == relay => Some((window, class)),
+                    _ => None,
+                })
+        else {
+            panic!("the plan asks no history of the relay");
+        };
+        let session = ids.next().await;
+        handle.history(window, class, session, None);
+        let mut tally = Tally::default();
+        let mut need = Vec::new();
+        let reconciled = loop {
+            match flow.next().await {
+                Report::Need { session: s, ids } if s == session => need.extend(ids),
+                Report::Piece {
+                    session: s,
+                    need: n,
+                    ..
+                } if s == session => tally.need(n),
+                Report::SessionEnd(e) if e.session == session => break e,
+                other => flow.pass(other).await,
+            }
+        };
+        assert_eq!(reconciled.status, bigbrotr_core::session::Status::Ok);
+
+        // A need id without a body is wanted; the body store says which have one.
+        let stored = ids_of(
+            ch.query("SELECT lower(hex(id)) FROM events WHERE created_at >= ? AND created_at < ?")
+                .bind(window.t_from)
+                .bind(window.t_to)
+                .fetch_all()
+                .await
+                .unwrap(),
+        );
+        let wanted: Vec<Wanted> = need
+            .iter()
+            .filter(|id| !stored.contains(id))
+            .map(|id| Wanted {
+                id: *id,
+                holders: vec![relay],
+                attempts: 0,
+            })
+            .collect();
+        for w in &wanted {
+            tally.wanted(w.id);
+        }
+        fetch.add(session, relay, &wanted);
+
+        let mut fetched = HashSet::new();
+        let ended = loop {
+            let step = fetch.step(&BTreeMap::new(), &actors, FETCH_SLOTS);
+            for (s, id) in step.failed {
+                if s == session {
+                    tally.failed(id);
+                }
+            }
+            if let Some((_, end)) = step.ended.iter().find(|(s, _)| *s == session) {
+                break *end;
+            }
+            let [request] = step.requests.as_slice() else {
+                panic!("want one request to the one relay: {:?}", step.requests);
+            };
+            handle.fetch(request.ids.clone(), session);
+            loop {
+                match flow.next().await {
+                    Report::Copy { copy, permit } if copy.session() == session => {
+                        fetched.insert(copy.event().id);
+                        flow.pass(Report::Copy { copy, permit }).await;
+                    }
+                    Report::Fetched {
+                        session: s,
+                        missed,
+                        unsent,
+                        refused,
+                        ..
+                    } if s == session => {
+                        fetch.report(request.no, &missed, &unsent, refused);
+                        break;
+                    }
+                    other => flow.pass(other).await,
+                }
+            }
+        };
+        assert_eq!(ended, fetch::End::Done);
+
+        // Each body that came has its sighting on the relay in an acknowledged epoch.
+        let sightings = || async {
+            ids_of(
+                ch.query("SELECT lower(hex(id)) FROM sightings WHERE relay = ?")
+                    .bind(relay.0)
+                    .fetch_all()
+                    .await
+                    .unwrap(),
+            )
+        };
+        until(&mut acks, "the sightings of the fetched bodies", || async {
+            let sighted = sightings().await;
+            fetched.iter().all(|id| sighted.contains(id))
+        })
+        .await;
+        for id in sightings().await {
+            tally.sighted(id);
+        }
+
+        let end = tally.end(reconciled.status, reconciled.window, &unserved_ids);
+        flow.pass(Report::SessionEnd(SessionEnd {
+            status: end.status,
+            window: end.window,
+            missing: end.missing,
+            unserved: end.unserved,
+            found: reconciled.found + u64::try_from(fetched.len()).unwrap(),
+            ended_ms: now_ms(),
+            ..reconciled
+        }))
+        .await;
+        until(&mut acks, "the final row of the session", || async {
+            let n: u64 = ch
+                .query("SELECT count() FROM sessions FINAL WHERE id = ? AND status != 'open'")
+                .bind(session.0)
+                .fetch_one()
+                .await
+                .unwrap();
+            n == 1
+        })
+        .await;
+        needs.push(need);
+    }
+    let covered = store
+        .covered()
+        .await
+        .unwrap()
+        .remove(&relay)
+        .unwrap_or_default();
+    assert!(
+        !plan::next(&inputs(covered))
+            .iter()
+            .any(|a| matches!(a, Assign::History { .. })),
+        "both months covered: no more history"
+    );
+
+    handle.stop(Stop::Clean);
+    while let Some(r) = flow.reports.recv().await {
+        flow.pass(r).await;
+    }
+    handle.join().await;
+    drop(flow);
+    drop(stage_tx);
+    stopping.send(()).unwrap();
+    stage.await.unwrap();
+    chain.await.unwrap().unwrap();
+
+    let held: HashSet<EventId> = corpus.iter().map(|e| e.id).collect();
+    let never: Vec<EventId> = needs[0]
+        .iter()
+        .filter(|id| !held.contains(id))
+        .copied()
+        .collect();
+    assert_eq!(needs[0].len(), 10_000);
+    assert_eq!(never.len(), 1);
+    // It failed by its 3 attempts, each a request by id that the relay answered without it.
+    let asked = net
+        .counters(0)
+        .reqs
+        .iter()
+        .filter(|r| {
+            r.filters
+                .iter()
+                .any(|f| f.ids.as_ref().is_some_and(|ids| ids.contains(&never[0])))
+        })
+        .count();
+    assert_eq!(asked, 3);
+    let rows: Vec<(u64, u64, String, u64, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT t_from, t_to, toString(status), missing, \
+               arrayStringConcat(arrayMap(x -> lower(hex(x)), unserved), ',') \
+             FROM sessions FINAL WHERE relay = ? AND method = 'neg' ORDER BY t_to DESC",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (NOV_1, DEC_1, "ok".into(), 1, hex::encode(never[0].0)),
+            (OCT_1, NOV_1, "ok".into(), 0, String::new()),
+        ]
+    );
+    // Every body of the older month came by the fetch.
+    let older_stored: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events FINAL WHERE created_at >= ? AND created_at < ?")
+        .bind(OCT_1)
+        .bind(NOV_1)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(older_stored, 20);
+    let mut text = String::new();
+    prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l == "bb_bigbrotr_unserved_ids_total 1"),
+        "{text}"
+    );
+}
