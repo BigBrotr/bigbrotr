@@ -467,7 +467,7 @@ pub struct Governor {
 impl Governor {
     /// A governor that no writer feeds (the tick of a job while collect is stopped) gets the two chain receivers of
     /// senders it dropped: no chain is in flight, so L is 0. `collect` gives the `collect` part of the row; a governor
-    /// that no collect feeds gets the receiver of a dropped sender, and its row keeps the part as it was.
+    /// that no collect feeds gets the receiver of a dropped sender of `null`, and its row keeps the part as it was.
     #[allow(
         clippy::too_many_arguments,
         reason = "one handle per input of the governor, each from another owner"
@@ -530,7 +530,12 @@ impl Governor {
             Ok(r) => {
                 let s = self.signals(&r, chain);
                 let sizes = Sizes {
-                    record: r.partitions.iter().map(|p| p.bytes).sum(),
+                    record: r
+                        .partitions
+                        .iter()
+                        .filter(|p| p.record_policy)
+                        .map(|p| p.bytes)
+                        .sum(),
                     volume: r.volume.total,
                 };
                 let step = step(
@@ -615,11 +620,9 @@ impl Governor {
         Ok(next)
     }
 
-    /// The value of collect now; `None` before its first value and after its sender dropped: no key, so the upsert
-    /// keeps the part of the row (a JSON `null` would replace it).
+    /// The last value of collect, also after its sender dropped; `None` for `null` (no value yet): no key, so the
+    /// upsert keeps the part of the row (a JSON `null` would replace it).
     fn collect_part(&self) -> Option<serde_json::Value> {
-        // `has_changed` fails only once the sender is gone.
-        self.collect.has_changed().ok()?;
         let part = self.collect.borrow().clone();
         (!part.is_null()).then_some(part)
     }
@@ -701,7 +704,7 @@ fn chain_ratio(
 /// The sizes of the `store` part of the row, bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Sizes {
-    /// The active parts of every table of the ClickHouse database.
+    /// The active parts of the tables of the storage policy `record`; the derived tables are not the record.
     record: u64,
     /// The disk of the storage policies with the lowest free space.
     volume: u64,

@@ -267,6 +267,7 @@ fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
         partition: "202603".to_owned(),
         parts: 1,
         bytes,
+        record_policy: record,
         record,
     }
 }
@@ -353,10 +354,10 @@ async fn stopped_table(ch: &clickhouse::Client, name: &str, partition: &str, pol
         .unwrap();
 }
 
-// Property: the partitions that the governor reads at each tick give the parts and the bytes of each partition, and
-// mark the partitions of record tables (the `record` policy and a partition key); 1 MB of random bytes inserted grows the partition by at least 1 MB at the
-// next read. With `"auto"` a tick sets `bb_store_disk_free_min_bytes` to the value of those partitions: the 10 GB
-// floor on a test database.
+// Property: the partitions that the governor reads at each tick give the parts and the bytes of each partition, mark
+// the partitions of the `record` policy (partitioned or not) and of record tables (the `record` policy and a partition
+// key); 1 MB of random bytes inserted grows the partition by at least 1 MB at the next read. With `"auto"` a tick sets
+// `bb_store_disk_free_min_bytes` to the value of those partitions: the 10 GB floor on a test database.
 // Source of truth: the insert blocks (one part each, merges stopped), the size of the random strings (1,000 rows of
 // 1,000 random bytes do not compress), the storage policy and the partition key each table was made with.
 #[tokio::test]
@@ -387,10 +388,15 @@ async fn partitions_on_real_engine() {
     };
     let before = disk::partitions(db.store()).await.unwrap();
     let even = find(&before, "grow", "0");
-    assert_eq!((even.parts, even.record), (3, true));
+    assert_eq!(
+        (even.parts, even.record, even.record_policy),
+        (3, true, true)
+    );
     assert_eq!(find(&before, "grow", "1").parts, 1);
-    assert!(!find(&before, "side", "0").record);
-    assert!(!find(&before, "flat", "tuple()").record);
+    let side = find(&before, "side", "0");
+    assert!(!side.record && !side.record_policy);
+    let flat = find(&before, "flat", "tuple()");
+    assert!(!flat.record && flat.record_policy);
 
     ch.query("INSERT INTO grow SELECT 0, randomString(1000) FROM numbers(1000)")
         .execute()

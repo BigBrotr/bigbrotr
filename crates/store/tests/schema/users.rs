@@ -309,9 +309,9 @@ async fn collect_runs_doctor() {
 // and writes its row on a migrated database. Source of truth: the number of insert blocks into a table with merges
 // stopped (one part each), and system.disks as the admin user, equal within 1 GB as other tests write beside this one.
 // The first tick writes no row when a read fails, so a row with P, M and L known proves that every read passed, also
-// the bytes of the record in `stages.store`, equal to the sum of the active parts by SQL as the admin user; before
-// the grants of 0005_governor_reads.sql the engine refused system.parts, system.metrics and system.events with
-// ACCESS_DENIED (issue #1185).
+// the bytes of the record in `stages.store`, equal to the sum of the active parts of the `record` tables by SQL as the
+// admin user; before the grants of 0005_governor_reads.sql the engine refused system.parts, system.metrics and
+// system.events with ACCESS_DENIED (issue #1185).
 #[tokio::test]
 async fn collect_runs_governor() {
     const GB: u64 = 1_000_000_000;
@@ -326,6 +326,8 @@ async fn collect_runs_governor() {
             "INSERT INTO flood SELECT number FROM numbers({BLOCKS}) SETTINGS max_block_size = 1, \
              max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
         ),
+        "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')"
+            .to_owned(),
     ] {
         ch.query(&sql).execute().await.unwrap();
     }
@@ -384,9 +386,13 @@ async fn collect_runs_governor() {
         "{} against {free}",
         r.disk_free
     );
-    // The bytes of the record, read as collect, are those of the active parts as the admin user reads them.
+    // The bytes of the record, read as collect, are those of the active parts of the `record` tables as the admin user
+    // reads them; `flood` is of the default policy.
     let bytes: u64 = ch
-        .query("SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active")
+        .query(
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active AND table IN \
+               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record')",
+        )
         .fetch_one()
         .await
         .unwrap();

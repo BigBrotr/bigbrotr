@@ -975,14 +975,16 @@ async fn stop_merges(db: &TempDb) {
     }
 }
 
-// Property: a value sent on `collect` is `stages.collect` of the next row by SQL; a tick with a `null` value, a tick
-// after the sender drops and the tick of a new governor (a restart) keep it, and the row is new at each; a first row
-// from a `null` value has `stages` not NULL with `transfer` and `store` and no `collect` key. `stages.store` holds the
-// sum of `bytes_on_disk` of the active parts and the size of the volume, by SQL; `stages.transfer` keeps the month
-// across the restart. Hostile rows: a `stages` that is a JSON string `"collect"` or `null` is replaced whole, never NULL,
-// and a restart on it starts a new month; a `collect` part of 1 MB with other keys keeps the part and drops the rest.
-// Source of truth: docs/spec/flow.md#status ("a governor that no collect feeds writes no collect key, and the upsert
-// keeps the collect part"), the rows by SQL, system.parts and system.disks.
+// Property: a value sent on `collect` is `stages.collect` of the next row by SQL, also the last value sent before the
+// sender drops; a tick with a `null` value, the ticks after the sender drops and the tick of a new governor (a restart)
+// keep it, and the row is new at each; a first row from a `null` value has `stages` not NULL with `transfer` and
+// `store` and no `collect` key. `stages.store` holds the sum of `bytes_on_disk` of the active parts of the tables of
+// the storage policy `record` (an unpartitioned one too, never a derived one) and the size of the volume, by SQL;
+// `stages.transfer` keeps the month across the restart. Hostile rows: a `stages` that is a JSON string `"collect"` or
+// `null` is replaced whole, never NULL, and a restart on it starts a new month; a `collect` part of 1 MB with other
+// keys keeps the part and drops the rest. Source of truth: docs/spec/flow.md#status ("the bytes of the active record
+// parts"; "a governor that no collect feeds writes no collect key, and the upsert keeps the collect part"), the rows
+// by SQL, system.parts, system.tables and system.disks.
 #[tokio::test]
 async fn row_carries_collect_part() {
     let db = TempDb::new().await;
@@ -996,11 +998,21 @@ async fn row_carries_collect_part() {
         .await
         .unwrap();
     }
-    let record: u64 = ch
-        .query("SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active")
+    // `config_log` is a record table with no partition key, as `sessions` and `relays`; `tags` is derived.
+    ch.query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+    let (record, all): (u64, u64) = ch
+        .query(
+            "SELECT sumIf(bytes_on_disk, table IN (SELECT name FROM system.tables \
+               WHERE database = currentDatabase() AND storage_policy = 'record')), sum(bytes_on_disk) \
+             FROM system.parts WHERE database = currentDatabase() AND active",
+        )
         .fetch_one()
         .await
         .unwrap();
+    assert!(record > 0 && all > record, "{record} {all}");
     let volume: u64 = ch
         .query(
             "SELECT argMin(total_space, free_space) FROM system.disks WHERE name IN \
@@ -1009,7 +1021,6 @@ async fn row_carries_collect_part() {
         .fetch_one()
         .await
         .unwrap();
-    assert!(record > 0);
 
     let pool = Pool::new(MB, MAX, MB);
     let received = Received::default();
@@ -1037,10 +1048,16 @@ async fn row_carries_collect_part() {
     w.collect.send_replace(v2.clone());
     g.tick(db.store(), time(DEC_13_NOON + 30)).await.unwrap();
     assert_eq!(stages_by_sql(&db).await.unwrap()["collect"], v2);
+    // The last value before the sender drops, sent after the last tick, is written at the next tick.
+    let v3 = serde_json::json!({"at_ms": 3});
+    w.collect.send_replace(v3.clone());
     drop(w);
     g.tick(db.store(), time(DEC_13_NOON + 40)).await.unwrap();
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!((r.at, &r.stages["collect"]), (time(DEC_13_NOON + 40), &v2));
+    assert_eq!((r.at, &r.stages["collect"]), (time(DEC_13_NOON + 40), &v3));
+    g.tick(db.store(), time(DEC_13_NOON + 45)).await.unwrap();
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!((r.at, &r.stages["collect"]), (time(DEC_13_NOON + 45), &v3));
 
     // A restart: a new governor, whose collect has sent nothing yet.
     let received = Received::default();
@@ -1049,7 +1066,7 @@ async fn row_carries_collect_part() {
     received.live(3 * MB);
     g.tick(db.store(), time(DEC_13_NOON + 50)).await.unwrap();
     let s = stages_by_sql(&db).await.unwrap();
-    assert_eq!(s["collect"], v2);
+    assert_eq!(s["collect"], v3);
     assert_eq!(s["store"]["record_bytes"], record);
     assert_eq!(month_of_row(&db).await.used, 10 * MB);
 

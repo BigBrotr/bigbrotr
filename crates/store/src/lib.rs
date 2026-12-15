@@ -205,18 +205,9 @@ impl Store {
             .execute()
             .await
             .map_err(ch_error("connect"))?;
-        let (pg_client, connection) = pg
-            .connect(tokio_postgres::NoTls)
-            .await
-            .map_err(pg_error("connect"))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "postgres connection ended");
-            }
-        });
         Ok(Store {
             ch: client,
-            pg: pg_client,
+            pg: postgres_client(pg).await?,
             pg_config: pg.clone(),
             pg_tx: tokio::sync::Mutex::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
@@ -253,13 +244,32 @@ fn parse_urls(
         engine: Engine::ClickHouse,
         reason,
     })?;
-    let pg = postgres_url
-        .parse::<tokio_postgres::Config>()
+    Ok((ch, postgres_config(postgres_url)?))
+}
+
+/// A libpq URL, before any I/O.
+pub(crate) fn postgres_config(url: &str) -> Result<tokio_postgres::Config, Error> {
+    url.parse::<tokio_postgres::Config>()
         .map_err(|_| Error::Url {
             engine: Engine::Postgres,
             reason: "not a PostgreSQL URL",
-        })?;
-    Ok((ch, pg))
+        })
+}
+
+/// The client of one PostgreSQL connection, whose connection task runs until the client drops or the server ends it.
+pub(crate) async fn postgres_client(
+    config: &tokio_postgres::Config,
+) -> Result<tokio_postgres::Client, Error> {
+    let (client, connection) = config
+        .connect(tokio_postgres::NoTls)
+        .await
+        .map_err(pg_error("connect"))?;
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            tracing::warn!(error = %e, "postgres connection ended");
+        }
+    });
+    Ok(client)
 }
 
 /// The hosts of the two engine URLs, for the dial guard, which refuses an engine address on every port

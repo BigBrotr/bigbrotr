@@ -5,7 +5,7 @@ use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::relay_status::{self, Listed, RelayStatus};
-use crate::{Engine, Error, pg, pg_error};
+use crate::{Error, pg, pg_error};
 
 /// The writer name of the `batch` rows of collect.
 const COLLECT: &str = "collect";
@@ -18,22 +18,10 @@ pub struct Coordination {
 impl Coordination {
     /// `postgres_url`: a libpq URL, as for `Store::connect`. No ClickHouse request: the connection is the only I/O.
     pub async fn connect(postgres_url: &str) -> Result<Coordination, Error> {
-        let config = postgres_url
-            .parse::<tokio_postgres::Config>()
-            .map_err(|_| Error::Url {
-                engine: Engine::Postgres,
-                reason: "not a PostgreSQL URL",
-            })?;
-        let (client, connection) = config
-            .connect(tokio_postgres::NoTls)
-            .await
-            .map_err(pg_error("connect"))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "postgres connection ended");
-            }
-        });
-        Ok(Coordination { pg: client })
+        let config = crate::postgres_config(postgres_url)?;
+        Ok(Coordination {
+            pg: crate::postgres_client(&config).await?,
+        })
     }
 
     /// The `governor` row, or `None` before the first tick of a governor.
