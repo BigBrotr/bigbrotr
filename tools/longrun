@@ -14,9 +14,11 @@ tools/merge-train runs "start" after tools/promote; no agent waits on a run. A j
 since its last result and origin/dev moved since then, its REQUIRES path exists in origin/dev, one of its PATHS
 changed since its last result, and its READY command exits 0: a file of origin/dev with its arguments, copied out and
 run with a limit of 120 s, for a job whose data comes from elsewhere (session-bytes: 3 full days of the soak on
-staging); "add" does not ask it. Memory: a job declares the memory it needs: MEM_KB for its own processes plus
-STACK_KB[job], the compose limits of the containers it starts. A job with no containers has no entry; a job of PAUSE
-starts containers, so it has one; an entry is a whole number of KB above 0. A wrong declaration stops every command
+staging); "add" does not ask it. The runner asks it again before it starts the job, and after a run that did not end
+ok: when it fails then, the data went away (a staging install drops the volumes), and the job leaves the queue with no
+result line, no issue and no study comment, so a later "start" queues it again. Memory: a job declares the memory it
+needs: MEM_KB for its own processes plus STACK_KB[job], the compose limits of the containers it starts. A job with no
+containers has no entry; a job of PAUSE starts containers, so it has one; an entry is a whole number of KB above 0. A wrong declaration stops every command
 with a line that names it. The limits of a job's own check (its check SQL, the engines of a study) may rise when that
 check needs them, with STACK_KB in step; the product limits of a path that the job measures never do
 (docs/spec/config.md#shares): a check that runs out of memory at its product share found a product defect
@@ -334,17 +336,23 @@ def watch(job, p, limit):
             hold_containers(job, paused)
 
 def run_one(job, jobs, gh="gh"):
-    """Run one job and write its result line; "waiting" (no line, still queued) when its memory is not free."""
+    """Run one job and write its result line; "waiting" (no line, still queued) when its memory is not free;
+    "not ready" (no line, no issue, no comment, out of the queue) when its READY command fails now, before the run or
+    after a run that did not end ok: its data went away while it waited or ran (a staging install drops the volumes)."""
     command, pattern, _ = jobs[job]
     if waits(job):
         return "waiting"
     hold = os.path.join(home(), "hold")
-    with open(hold, "w") as f:
+    with open(hold, "w") as f:  # before the queue changes: "start" never queues the job that is held
         f.write("%s %d %d\n" % (job, need(job), os.getpid()))
     rest = [l for l in lines("queue") if l.split()[1] != job]  # it leaves the queue when it starts: "late" is a wait
     with open(os.path.join(home(), "queue"), "w") as f:
         f.write("".join(l + "\n" for l in rest))
     head = git("rev-parse", "--verify", "--quiet", "origin/dev") or git("rev-parse", "HEAD")
+    if not met(job, head):  # asked at queue time; the job can wait hours in the queue
+        os.remove(hold)
+        print("%s not ready: out of the queue, no result" % job)
+        return "not ready"
     prefix, kind = bound()
     cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
     env = dict(os.environ, LONGRUN_BASE=base(job, head))
@@ -377,6 +385,9 @@ def run_one(job, jobs, gh="gh"):
     m = re.search(pattern, out)
     count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
     state = "failed" if code not in OK_EXIT.get(job, (0,)) else "ok" if count > 0 else "empty"
+    if state != "ok" and job in READY and not met(job, head):
+        print("%s not ready after a run that ended %s: no result" % (job, state))
+        return "not ready"
     result = "%s %s %s count=%d limit=%s secs=%d commit=%s" % (fmt(now()), job, state, count, kind, time.time() - start, head)
     with open(os.path.join(home(), "results"), "a") as f:
         f.write(result + "\n")
@@ -602,6 +613,29 @@ def self_test():
         STUDY = {"dens": 523}
         assert run_one("dens", {"dens": ("echo rows 9", r"rows (\d+)", 1)}, fake) == "ok"
         assert "issue edit 523 --remove-label needs-time --remove-label blocked" in calls() and "issue comment 523 --body Measurement done" in calls(), calls()
+        print("--- READY again at the start and after a failed run: a record reset while queued or while it runs gives no result")
+        days3 = os.path.join(ROOT, "days3")
+        with open(os.path.join(ROOT, "gates", "c", "ready"), "w") as f:
+            f.write("#!/bin/sh\n[ -f days3 ]\n")
+        subprocess.run(["git", "-C", ROOT, "add", "gates"], check=True); subprocess.run(["git", "-C", ROOT, "commit", "-qm", "r2"], check=True)
+        STUDY, READY = {"staged": 955}, {"staged": ("gates/c/ready",)}
+        staged = {"staged": ("echo rows 3", r"rows (\d+)", 1)}
+        open(days3, "w").close()
+        assert due(staged, git("rev-parse", "HEAD"), t0) == ["staged"], "ready at queue time"
+        queue_add("staged")
+        os.remove(days3)  # a staging install drops the volumes while the job waits
+        before, seen = len(lines("results")), calls()
+        runner(staged, fake)
+        assert len(lines("results")) == before and "staged" not in " ".join(lines("queue")) and calls() == seen, "reset while queued: a result, an issue or a comment"
+        open(days3, "w").close()
+        queue_add("staged")
+        runner({"staged": ("rm %s; exit 1" % shlex.quote(days3), r"rows (\d+)", 1)}, fake)  # the reset comes while the job runs
+        assert len(lines("results")) == before and "staged" not in " ".join(lines("queue")) and calls() == seen, "reset while it ran: a result, an issue or a comment"
+        open(days3, "w").close()
+        assert run_one("staged", {"staged": ("exit 1", r"rows (\d+)", 1)}, fake) == "failed", "the record is still there: a failure is a result"
+        assert "longrun/staged failed" in calls() and "issue comment 955 --body Measurement done" in calls(), calls()
+        assert run_one("staged", staged, fake) == "ok", lines("results")[-1]
+        STUDY, READY = {"dens": 523}, {}
         print("--- a full gate pauses the containers of a job of PAUSE, and only while it holds a slot lock")
         import fcntl
         mark = os.path.join(ROOT, "mark")
@@ -683,7 +717,7 @@ def self_test():
             assert write_path(other) == (2, []), "COMPOSE_PROJECT_NAME=%s: the run went on" % other
         assert write_path("bigbrotr-write-path")[1] == ["cargo"], "the project of the job: the run stops before the build"
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
-          "memory declarations, REQUIRES, PATHS, READY, LONGRUN_BASE, leave at start, mutants, study, "
+          "memory declarations, REQUIRES, PATHS, READY, READY at the start and after a failure, LONGRUN_BASE, leave at start, mutants, study, "
           "pause while a full gate runs, the project of write-path")
 
 def main():

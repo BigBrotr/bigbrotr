@@ -5,19 +5,23 @@
 # usage: gates/session-bytes/run [--source CONTAINER] [--db NAME] [--days N] [--since DAY] [--ready] [--keep]
 #        gates/session-bytes/run --self-test [--source CONTAINER]
 #   --source CONTAINER  the ClickHouse container that holds the record (default bigbrotr-staging-clickhouse-1, the
-#                       soak). It is read with clickhouse-client --readonly 1 through docker exec: no port of staging,
-#                       no write to it. --self-test: the container of $BB_TEST_CLICKHOUSE (default
-#                       bigbrotr-dev-clickhouse-1)
+#                       soak). It is read with clickhouse-client --readonly 1 --max_threads 2 through docker exec: no
+#                       port of staging, no write to it. CLICKHOUSE_USER and CLICKHOUSE_PASSWORD, when set, choose the
+#                       user; a user that is read only by its profile gets no setting. --self-test: the container
+#                       of $BB_TEST_CLICKHOUSE (default bigbrotr-dev-clickhouse-1)
 #   --db NAME           the database of the record in the source (default bigbrotr)
 #   --days N            the full UTC days that a measure needs (default 3: the 72 h of the study)
 #   --since DAY         the first day that counts (default 2026-12-16: the first full day after the merge of #596,
 #                       d6e1e44c, which put the 200 relays with history on staging)
-#   --ready             print "days N" and exit 0 when the record has --days full days, else 1; copy nothing
+#   --ready             print "days N [from D to D]" and exit 0 when the record has --days full days, else 1; copy
+#                       nothing
 #   --keep              keep the scratch database (its name is printed)
 #
-# The days: the full UTC days of the record by the time a session ended, from the day after the first session (a
-# start or a schema drop of staging gives a partial first day) and from --since, to yesterday or the day before the
-# last session. Fewer than --days: exit 1 and no figure. tools/longrun runs --ready before it queues the job.
+# The days: the UTC days, by the time a session ended, with a closed session in each of their 24 hours (the soak ran
+# all day), from the day after the first session (a start or a schema drop of staging gives a partial first day) and
+# from --since, to yesterday or the day before the last session. Of these, the last run of consecutive days counts: a
+# gap (the soak stopped) ends the days before it. Fewer than --days: exit 1 and no figure. tools/longrun runs --ready
+# before it queues the job and again before it starts it.
 #
 # Steps: the DDL of bigbrotr.sessions is read from the source, so the copies follow the live schema. The final rows
 # of the sessions that ended in those days (FINAL: one row per id) stream (Native) into table a of a new database
@@ -52,7 +56,7 @@ while [ $# -gt 0 ]; do
     --ready) READY=1; shift;;
     --keep) KEEP=1; shift;;
     --self-test) SELF=1; shift;;
-    *) sed -n '5,16p' "$0" >&2; exit 2;;
+    *) sed -n '5,18p' "$0" >&2; exit 2;;
   esac
 done
 case "$DAYS" in *[!0-9]*|''|0) echo "session-bytes: --days takes a whole number above 0" >&2; exit 2;; esac
@@ -74,7 +78,9 @@ if [ "$SELF" = 1 ]; then
   sdb=$(newdb)_src
   BB_SCRATCH=$(mktemp -d "${BB_SCRATCH:-/work/scratch}/session-bytes-self-test.XXXXXX")
   export BB_SCRATCH
-  trap 'ch "DROP DATABASE IF EXISTS $sdb" > /dev/null || true; rm -r "$BB_SCRATCH"' EXIT
+  gap="$(newdb)_gap" ro="$(newdb)_ro"
+  trap 'for d in "$sdb" "$gap"; do ch "DROP DATABASE IF EXISTS $d" > /dev/null || true; done
+    ch "DROP USER IF EXISTS $ro" > /dev/null || true; rm -r "$BB_SCRATCH"' EXIT
   ch "CREATE DATABASE $sdb" > /dev/null
   root=$(dirname "$0")/../..
   for t in sessions events; do
@@ -102,51 +108,108 @@ if [ "$SELF" = 1 ]; then
           toFixedString('', 64), [], 'x', 1, 30, toUInt16(toDate(now(), 'UTC') - 5 + intDiv(number, 1000))
         FROM numbers(1000 * 6)" > /dev/null
   done
+  day() { date -u -d "-$1 days" +%F; }
   echo "--- --ready: days in the window"
-  "$0" --source "$SOURCE" --db "$sdb" --since "$(date -u -d '-3 days' +%F)" --ready | grep -qx 'days 3' \
+  "$0" --source "$SOURCE" --db "$sdb" --since "$(day 3)" --ready | grep -qx "days 3 from $(day 3) to $(day 1)" \
     || fail "self-test: since today-3: not days 3"
-  ! "$0" --source "$SOURCE" --db "$sdb" --since "$(date -u -d '-2 days' +%F)" --ready > /dev/null \
+  ! "$0" --source "$SOURCE" --db "$sdb" --since "$(day 2)" --ready > /dev/null \
     || fail "self-test: since today-2 has 2 days: ready"
-  "$0" --source "$SOURCE" --db "$sdb" --since 2020-01-01 --ready | grep -qx 'days 4' \
+  "$0" --source "$SOURCE" --db "$sdb" --since 2020-01-01 --ready | grep -qx "days 4 from $(day 4) to $(day 1)" \
     || fail "self-test: the first day is partial: not days 4"
+  echo "--- a gap, read by a read-only user: the soak stopped from 10:00 to 11:00 of today-3, so only today-2 and today-1 count"
+  ch "CREATE DATABASE $gap" > /dev/null
+  for t in sessions events; do ch "CREATE TABLE $gap.$t AS $sdb.$t" > /dev/null; done
+  ch "INSERT INTO $gap.events SELECT * FROM $sdb.events" > /dev/null
+  ch "INSERT INTO $gap.sessions SELECT * FROM $sdb.sessions WHERE toStartOfHour(ended)
+      != toDateTime64(toDate(now(), 'UTC') - 3, 3, 'UTC') + INTERVAL 10 HOUR" > /dev/null
+  if r=$("$0" --source "$SOURCE" --db "$gap" --since 2020-01-01 --ready) \
+    || [ "$r" != "days 2 from $(day 2) to $(day 1)" ]; then fail "self-test: a gap: $r"; fi
+  # As a user whose profile is read only (readonly = 1): it may change no setting, so the probe passes none.
+  ch "CREATE USER $ro IDENTIFIED WITH plaintext_password BY 'ro' SETTINGS readonly = 1" > /dev/null
+  ch "GRANT SELECT, SHOW ON $gap.* TO $ro" > /dev/null
+  out=$(CLICKHOUSE_USER=$ro CLICKHOUSE_PASSWORD=ro "$0" --source "$SOURCE" --db "$gap" --since 2020-01-01 --days 2)
+  grep -q " days 2 from $(day 2) to $(day 1) sessions 9600 events 2000\$" <<< "$out" \
+    || fail "self-test: a gap: wrong window or counts:" "$out"
+  grep -q '^option A days 2 bytes_per_day ' <<< "$out" || fail "self-test: a gap: not over 2 days:" "$out"
+  echo "--- a sparse record: 1 h of sessions on today-5, 1 h on today-4, 10 rows today: no day"
+  ch "TRUNCATE TABLE $gap.sessions" > /dev/null
+  ch "INSERT INTO $gap.sessions (id, relay, method, filter, started, ended, status)
+      SELECT number, number % 50, 1, '{}', e - 1, e, 1 FROM (SELECT number,
+        multiIf(number < 200, toDateTime64(toDate(now(), 'UTC') - 5, 3, 'UTC') + INTERVAL 12 HOUR + INTERVAL (number * 18) SECOND,
+                number < 400, toDateTime64(toDate(now(), 'UTC') - 4, 3, 'UTC') + INTERVAL ((number - 200) * 18) SECOND,
+                toDateTime64(toDate(now(), 'UTC'), 3, 'UTC') + INTERVAL 30 MINUTE) AS e FROM numbers(410))" > /dev/null
+  if r=$("$0" --source "$SOURCE" --db "$gap" --since 2020-01-01 --ready) || [ "$r" != "days 0" ]; then
+    fail "self-test: a sparse record: $r"
+  fi
+  if "$0" --source "$SOURCE" --db "$gap" --since 2020-01-01 --days 1 2> /dev/null | grep -q '^option'; then
+    fail "self-test: a measure on a sparse record printed an option"
+  fi
   echo "--- the measure refuses 2 days: no option line"
-  if "$0" --source "$SOURCE" --db "$sdb" --since "$(date -u -d '-2 days' +%F)" 2> /dev/null | grep -q '^option'; then
+  if "$0" --source "$SOURCE" --db "$sdb" --since "$(day 2)" 2> /dev/null | grep -q '^option'; then
     fail "self-test: a measure on 2 days printed an option"
   fi
   echo "--- the measure on 3 days: 14,400 sessions, 3,000 events, B no larger than A"
-  out=$("$0" --source "$SOURCE" --db "$sdb" --since "$(date -u -d '-3 days' +%F)")
+  out=$("$0" --source "$SOURCE" --db "$sdb" --since "$(day 3)")
   printf '%s\n' "$out"
   grep -q ' days 3 from .* sessions 14400 events 3000$' <<< "$out" || fail "self-test: wrong window or counts"
   a=$(awk '$1 == "option" && $2 == "A" { print $6 }' <<< "$out")
   b=$(awk '$1 == "option" && $2 == "B" { print $6 }' <<< "$out")
   if [ -z "$a" ] || [ -z "$b" ] || [ "$b" -gt $((a + a / 1000)) ]; then fail "self-test: option B ($b) above option A ($a)"; fi
   [ "$(grep -c '^column ' <<< "$out")" -gt 21 ] || fail "self-test: no candidate lines"
-  echo "self-test ok: an empty record, the days, a partial first day, a refused short record, --since, --ready, the final rows of the window, the events by ins, B <= A"
+  echo "self-test ok: an empty record, the days, a partial first day, a gap, a sparse record, a refused short record, --since, --ready, the final rows of the window, the events by ins, B <= A"
   exit 0
 fi
 
 SOURCE=${SOURCE:-bigbrotr-staging-clickhouse-1}
-src() { docker exec "$SOURCE" clickhouse-client --readonly 1 --max_threads 2 -q "$1"; }
+# CLICKHOUSE_USER and CLICKHOUSE_PASSWORD, when set, choose the user of the source (else the user of the container).
+# A user whose profile is read only may change no setting: it reads with the limits of its profile.
+user=()
+for v in CLICKHOUSE_USER CLICKHOUSE_PASSWORD; do [ -z "${!v:-}" ] || user+=(-e "$v"); done
+mode=$(docker exec "${user[@]}" "$SOURCE" clickhouse-client -q "SELECT getSetting('readonly')")
+case "$mode" in
+  0) limits=(--readonly 1 --max_threads 2);;
+  2) limits=(--max_threads 2);;
+  *) limits=();;
+esac
+src() { docker exec "${user[@]}" "$SOURCE" clickhouse-client "${limits[@]}" -q "$1"; }
 
+# The days on which the soak ran: a day with a closed session in each of its 24 UTC hours. A stop of the soak (the
+# owner holds staging, a run's build, a failed install) leaves a day with fewer hours, and the days count only up to
+# it: the window is the last run of such consecutive days, so bytes_per_day is never divided by a day with no soak.
 # A separate assignment: a failed query in "read <<< $(...)" would not stop the script under set -e.
-window=$(src "SELECT count(), greatest(toDate(min(ended), 'UTC') + 1, toDate('$SINCE')),
-    least(toDate(max(ended), 'UTC') - 1, toDate(now(), 'UTC') - 1)
-  FROM $SDB.sessions WHERE ended > 0 FORMAT TSV")
-read -r closed first last <<< "$window"
-days=$(( ( $(date -u -d "$last" +%s) - $(date -u -d "$first" +%s) ) / 86400 + 1 ))
-if [ "$closed" = 0 ] || [ "$days" -lt 0 ]; then days=0; fi
+full=$(src "SELECT toUInt32(d) FROM (SELECT toDate(ended, 'UTC') AS d FROM $SDB.sessions
+    WHERE ended > 0 AND toDate(ended, 'UTC') BETWEEN greatest(toDate('$SINCE'),
+        (SELECT toDate(min(ended), 'UTC') + 1 FROM $SDB.sessions WHERE ended > 0))
+      AND least(toDate(now(), 'UTC') - 1, (SELECT toDate(max(ended), 'UTC') - 1 FROM $SDB.sessions WHERE ended > 0))
+    GROUP BY d HAVING uniqExact(toStartOfHour(ended)) = 24)
+  ORDER BY d DESC FORMAT TSV")
+days=0
+for d in $full; do  # newest first: count back while the days touch
+  if [ "$days" = 0 ]; then hi=$d; elif [ "$d" != $((lo - 1)) ]; then break; fi
+  lo=$d
+  days=$((days + 1))
+done
+first="" last=""
+if [ "$days" -gt 0 ]; then first=$(date -u -d "@$((lo * 86400))" +%F); last=$(date -u -d "@$((hi * 86400))" +%F); fi
 if [ "$READY" = 1 ]; then
-  echo "days $days"
+  echo "days $days${first:+ from $first to $last}"
   [ "$days" -ge "$DAYS" ]
   exit
 fi
-[ "$days" -ge "$DAYS" ] || fail "the record has $days full days from $SINCE; the measure needs $DAYS"
+[ "$days" -ge "$DAYS" ] || fail "the record has $days full days of the soak from $SINCE; the measure needs $DAYS"
 
 out=${BB_SCRATCH:-/work/scratch}/gates/session-bytes
 mkdir -p "$out"
-exec > >(tee "$out/$(date -u +%Y%m%dT%H%M%SZ).txt")
+# The lines go to the terminal and to the file. At exit, stdout closes and the script waits for tee: the runner
+# reads its log only after the last line is in it.
+exec 3>&1 > >(tee "$out/$(date -u +%Y%m%dT%H%M%SZ).txt")
+tee_pid=$!
 DB=$(newdb)
-cleanup() { [ "$KEEP" = 1 ] || ch "DROP DATABASE IF EXISTS $DB" > /dev/null || true; }
+cleanup() {
+  [ "$KEEP" = 1 ] || ch "DROP DATABASE IF EXISTS $DB" > /dev/null || true
+  exec >&3 3>&-
+  wait "$tee_pid" || true
+}
 trap cleanup EXIT
 
 in_days="toDate(ended, 'UTC') BETWEEN '$first' AND '$last'"
