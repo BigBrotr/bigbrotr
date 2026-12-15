@@ -608,6 +608,47 @@ fn budget_checks_the_walked_stretch() {
     );
 }
 
+/// The credit stops a walk inside a saturated second: that second is asked kind by kind and not read whole, so the
+/// budget check and the window start one second above it. Source of truth: the `since` of the first request of the
+/// split in the full run; the hidden ids of that second, which a check that included it would find served.
+#[test]
+fn budget_in_a_split_second() {
+    // 600 events in second 1,000 and a page of 500, as in `saturated_second`.
+    let s = 1_000;
+    let mut events: Vec<Ev> = (0..600)
+        .map(|n| ev(n, s, if n % 12 == 0 { 7 } else { 1 }))
+        .collect();
+    events.extend((0..5).map(|n| ev(1_000 + n, 1_500 + n, 1)));
+    let relay = FakeRelay::new(&events, 500);
+    let w = Window { from: 0, to: 2_000 };
+    let full = drive(Walk::new(w, None, 500), &relay, None, &events, None);
+    let first = full
+        .requests
+        .iter()
+        .position(|f| f.since == f.until)
+        .unwrap();
+    assert_eq!(full.requests[first].since, s);
+
+    let run = drive(
+        Walk::new(w, None, 500),
+        &relay,
+        None,
+        &events,
+        Some((first, Stop::Budget)),
+    );
+    let walked = Window {
+        from: s + 1,
+        to: 2_000,
+    };
+    assert_eq!(run.requests.len(), first, "no request of the split");
+    assert_eq!(run.checks, [(walked, CheckResult::Passed)]);
+    assert_eq!(
+        (run.outcome.status, run.outcome.window),
+        (Status::Budget, walked)
+    );
+    assert!(run.outcome.saturated.is_empty());
+}
+
 #[test]
 fn rejected_event_fills_the_page() {
     // A relay with a page of 500 sends 500 events of one second; one fails admission. The page is still full, so
@@ -1269,11 +1310,12 @@ async fn stop_during_page_at_credit_zero() {
 
 /// Restricted: a page larger than its reservation at credit 0 (docs/spec/flow.md#permits, item 3). A history pool of
 /// 2,000 B holds the reservation of the page, which covers about 5 of its 10 events. Past it the actor needs a
-/// top-up, and at credit 0 it stops reading: for 120 s, well past the 30 s silence limit, the walk does not end and
-/// holds only the bytes of the copies it read. When the credit comes back, the walk reads the rest and ends `ok`,
-/// and the history pool returns to 0. Source of truth: the pool's own count and the replay corpus.
+/// top-up, and at credit 0 none comes: the walk does not wait for credit, it ends `budget` at the point reached
+/// (docs/spec/collect.md#scheduler, "Budget"). No check passed, so it covers nothing, and no request goes out after
+/// the page. The history pool holds only the bytes of the copies read, and returns to 0 when they drop. Source of
+/// truth: the pool's own count and the `REQ`s that the relay counts.
 #[tokio::test(start_paused = true)]
-async fn page_past_reservation_waits_for_credit() {
+async fn page_past_reservation_ends_budget() {
     const CAP: u64 = 2_000;
     let corpus = fixtures::synthetic(10);
     let net = replay(config_replay(corpus.clone(), Vec::new())).await;
@@ -1286,45 +1328,244 @@ async fn page_past_reservation_waits_for_credit() {
     until_reqs(&net, 2).await;
     run.pool.credit().set(0);
 
-    let mut held = Vec::new();
-    loop {
-        match tokio::time::timeout(Duration::from_secs(120), run.next()).await {
-            Ok(Report::Copy { copy, permit }) => held.push((copy.event().id, permit)),
-            Ok(Report::SessionEnd(e)) => panic!("the walk ended at credit 0: {e:?}"),
-            Ok(_) => {}
-            Err(_) => break,
-        }
-    }
+    let (copies, checkpoints, end) = walk_101(&mut run, None, &[]).await;
+    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(TEN)));
+    assert!(checkpoints.is_empty());
     assert!(
-        !held.is_empty() && held.len() < corpus.len(),
+        !copies.is_empty() && copies.len() < corpus.len(),
         "{}",
-        held.len()
+        copies.len()
     );
-    let bytes: u64 = held.iter().map(|c| c.1.bytes()).sum();
+    let bytes: u64 = copies.iter().map(|c| c.1.bytes()).sum();
     assert!(bytes <= CAP);
     assert_eq!(
         run.pool.in_use(PoolKind::History),
         bytes,
         "only the copies read hold bytes"
     );
+    assert_eq!(net.counters(0).reqs.len(), 2, "live and the page");
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
 
-    run.pool.credit().set(CAP);
-    let mut ids: Vec<EventId> = held.iter().map(|c| c.0).collect();
-    drop(held);
+/// `[t_to, t_to)`: a session that covers nothing of `w`.
+fn nothing(w: bigbrotr_core::Window) -> bigbrotr_core::Window {
+    bigbrotr_core::Window {
+        t_from: w.t_to,
+        t_to: w.t_to,
+    }
+}
+
+/// Restricted: an honest page of events larger than its estimate uses up its reservation at credit > 0, with
+/// top-ups; then the credit drops to 0 at the checkpoint. The check goes out with no reservation left, and its first
+/// message is not waited for: the walk ends `budget` at its last passed check (docs/spec/collect.md#scheduler,
+/// "Budget"), here with nothing covered, and does not stay open for as long as the credit is 0. Window
+/// `[base + 1, base + 10)` of `fixtures::synthetic(10)`: the last page asks the oldest second again (rule 2), whose 3
+/// events are larger than the history pool of 500 B. Source of truth: the corpus sizes, the replay corpus, and the
+/// `REQ`s that the relay counts.
+#[tokio::test(start_paused = true)]
+async fn check_after_spent_reservation() {
+    const CAP: u64 = 500;
+    let corpus = fixtures::synthetic(10);
+    let oldest = corpus.iter().map(|e| e.created_at).min().unwrap();
+    let last_page: usize = corpus
+        .iter()
+        .filter(|e| e.created_at == oldest)
+        .map(|e| e.to_json().len())
+        .sum();
+    assert!(
+        u64::try_from(last_page).unwrap() > CAP,
+        "the last page spends its reservation"
+    );
+    let w = bigbrotr_core::Window {
+        t_from: oldest,
+        t_to: TEN.t_to,
+    };
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let pool = Pool::new(common::actor::POOL_BYTES, CAP, common::actor::POOL_BYTES);
+    pool.credit().set(CAP);
+    let mut run = spawn_with(net.addr(0), pool, Arc::new(Counter::default()));
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(w, Class::Paged, SessionId(101), None);
     let unknown = EventId([0xee; 32]);
+    let mut ids = Vec::new();
     let end = loop {
         match run.next().await {
-            // Each copy drops at once, as an acknowledged epoch frees it: the next take finds room.
+            // Each copy drops at once, as an acknowledged epoch frees it: the next top-up finds room.
             Report::Copy { copy, .. } => ids.push(copy.event().id),
-            Report::Checkpoint { session, .. } => run.actor.check(session, vec![unknown]),
+            Report::Checkpoint { session, .. } => {
+                run.pool.credit().set(0);
+                run.actor.check(session, vec![unknown]);
+            }
             Report::SessionEnd(e) if e.session == SessionId(101) => break e,
             _ => {}
         }
     };
     ids.sort_unstable();
     assert_eq!(ids, ids_of(&corpus));
-    assert_eq!((end.status, end.window), (RowStatus::Ok, TEN));
+    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(w)));
+    let reqs = net.counters(0).reqs;
+    assert_eq!(reqs.len(), 4, "live, two pages, the check");
+    assert_eq!(reqs[3].filters[0].ids, Some(vec![unknown]));
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// The setting of `page_at_credit_drop` behind a tap that answers the spot check, a `REQ` by ids, with the frames of
+/// `answer` for its subscription in place of the relay. Returns once the page `REQ` is out and the credit is 0.
+async fn credit_drop_check(
+    answer: impl Fn(&str) -> Vec<(Duration, String)> + Send + Sync + 'static,
+) -> (bigbrotr_replay::Handle, Tap, Run) {
+    let net = replay(config_replay(
+        fixtures::synthetic(10),
+        vec![Hostile::Slow { bytes_per_s: 2_000 }],
+    ))
+    .await;
+    let play = Play {
+        up: Box::new(move |text| {
+            if text.starts_with(r#"["REQ""#) && text.contains(r#""ids":["#) {
+                Up::Later(answer(text.split('"').nth(3).unwrap()))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    assert_eq!(run.open().await.session, SessionId(101));
+    until_reqs(&net, 2).await;
+    run.pool.credit().set(0);
+    (net, tap, run)
+}
+
+/// 25 `NOTICE` frames of 64 KiB, 1.6 MB, more than the reservation of a page of 500 events (1.25 MB), then the
+/// `EOSE` of `sub`; the first frame after `wait`.
+fn flood(sub: &str, wait: Duration) -> Vec<(Duration, String)> {
+    let junk = format!(r#"["NOTICE","{}"]"#, "x".repeat(64 << 10));
+    let mut frames: Vec<(Duration, String)> = (0..25).map(|_| (wait, junk.clone())).collect();
+    frames.push((wait, format!(r#"["EOSE","{sub}"]"#)));
+    frames
+}
+
+/// The `created_at` window that `page_at_credit_drop` walks and checks.
+fn walked_of_ten() -> bigbrotr_core::Window {
+    let oldest = fixtures::synthetic(10)
+        .iter()
+        .map(|e| e.created_at)
+        .min()
+        .unwrap();
+    bigbrotr_core::Window {
+        t_from: oldest + 1,
+        t_to: TEN.t_to,
+    }
+}
+
+/// Hostile: the credit stops the walk, and the relay answers its budget check with more than the rest of the
+/// reservation. The relay cannot hold the session open: the first message past the reservation ends the check
+/// unproved, and the walk ends `budget` with nothing covered (docs/spec/collect.md#scheduler, "Budget") at once,
+/// not after the 30 s silence limit. Source of truth: the frames that the tap sends in place of the relay, and the
+/// pool's count.
+#[tokio::test(start_paused = true)]
+async fn budget_check_flooded() {
+    let (_net, tap, mut run) = credit_drop_check(|sub| flood(sub, Duration::ZERO)).await;
+    let (copies, checkpoints, end) = walk_101(&mut run, None, &[EventId([0xee; 32])]).await;
+    assert_eq!(checkpoints, [walked_of_ten()]);
+    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(TEN)));
+    let read = tap
+        .history()
+        .iter()
+        .filter(|f| !f.out && f.head().0 == "NOTICE")
+        .count();
+    assert!(read > 0, "the flood came");
+    assert_eq!(
+        run.pool.in_use(PoolKind::History),
+        copies.iter().map(|c| c.1.bytes()).sum::<u64>()
+    );
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Hostile: the relay never answers the budget check. The answer is inside the reservation, so the 30 s silence
+/// limit ends it, as any request: the walk ends `interrupted` with nothing covered, and the pool returns to 0.
+#[tokio::test(start_paused = true)]
+async fn budget_check_unanswered() {
+    let (_net, _tap, mut run) = credit_drop_check(|_| Vec::new()).await;
+    let (copies, checkpoints, end) = walk_101(&mut run, None, &[EventId([0xee; 32])]).await;
+    assert_eq!(checkpoints, [walked_of_ten()]);
+    assert_eq!(
+        (end.status, end.window),
+        (RowStatus::Interrupted, nothing(TEN))
+    );
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Yields until the tap has passed a `REQ` by ids of the actor: the spot check is out.
+async fn until_check_out(tap: &Tap) {
+    for _ in 0..1_000 {
+        if tap
+            .history()
+            .iter()
+            .any(|f| f.out && f.text.contains(r#""ids":["#))
+        {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("no check went out");
+}
+
+/// Race: the credit comes back while the budget check is out, before its answer: the answer past the reservation
+/// takes top-ups, the check passes, and the walk ends `budget` with the stretch walked and checked. The yields hold
+/// the paused clock, so the answer comes after the credit. Source of truth: the corpus and the tap's flood.
+#[tokio::test(start_paused = true)]
+async fn credit_back_during_check() {
+    let (_net, tap, mut run) = credit_drop_check(|sub| flood(sub, Duration::from_secs(1))).await;
+    let mut copies = Vec::new();
+    let end = loop {
+        match run.next().await {
+            Report::Checkpoint { session, .. } => {
+                run.actor.check(session, vec![EventId([0xee; 32])]);
+                until_check_out(&tap).await;
+                run.pool.credit().set(common::actor::POOL_BYTES);
+            }
+            Report::Copy { permit, .. } => copies.push(permit),
+            Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+            _ => {}
+        }
+    };
+    assert_eq!(
+        (end.status, end.window),
+        (RowStatus::Budget, walked_of_ten())
+    );
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Race: `stop` while the budget check waits for its answer at credit 0. The walk ends with the actor, and once the
+/// copies drop, the history pool is at 0: the rest of the reservation went back. Source of truth: the pool's count.
+#[tokio::test(start_paused = true)]
+async fn stop_during_check_at_credit_zero() {
+    let (_net, tap, mut run) = credit_drop_check(|_| Vec::new()).await;
+    let mut copies = Vec::new();
+    loop {
+        match run.next().await {
+            Report::Checkpoint { session, .. } => {
+                run.actor.check(session, vec![EventId([0xee; 32])]);
+                until_check_out(&tap).await;
+                break;
+            }
+            Report::Copy { permit, .. } => copies.push(permit),
+            _ => {}
+        }
+    }
+    assert!(run.pool.in_use(PoolKind::History) > copies.iter().map(|p| p.bytes()).sum::<u64>());
+    let pool = run.pool.clone();
+    let rest = run.stop(bigbrotr_net::actor::Stop::Clean).await;
+    drop((copies, rest));
+    assert_eq!(pool.in_use(PoolKind::History), 0);
 }
 
 /// The most of `times` in any 60 s: a sliding window, as the relay and the ceiling count.
