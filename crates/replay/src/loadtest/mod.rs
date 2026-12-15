@@ -319,11 +319,16 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         let _ = stack.down();
         return Err(e);
     }
+    let first = stack.containers();
     let result = measure(&stack, &net, &mut source, &steps, step_s).await;
     let ended_ms = now_ms();
+    let last = stack.containers();
     let down = stack.down();
     let (steps_done, samples_parquet, row3_missing, oom) = result?;
+    let (first, last) = (first?, last?);
     down?;
+    let restarted = stack::restarted(&first, &last);
+    let restarts = f64::from(u32::try_from(restarted.len()).unwrap_or(u32::MAX));
     std::fs::write(folder.join("metrics.parquet"), samples_parquet)?;
 
     let mut measures = Vec::new();
@@ -374,7 +379,12 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
             "sightings_per_s",
             json!(round(max(|s| s.sightings_per_s), 1)),
         ));
-        measures.push(Measure::new(2, None, "memory_errors", json!(oom.0 + oom.1)));
+        measures.push(Measure::new(
+            2,
+            None,
+            "memory_errors",
+            json!(oom.0 + oom.1 + restarts),
+        ));
         measures.push(Measure::new(2, None, "gives_way", json!(gives_way.clone())));
     }
 
@@ -469,7 +479,17 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     if !skipped.is_empty() {
         let _ = writeln!(md, "corpus lines not fed: {}", skipped.join(" · "));
     }
-    let _ = writeln!(md, "oom_kill collect {} · clickhouse {}", oom.0, oom.1);
+    let _ = writeln!(
+        md,
+        "oom_kill collect {} · clickhouse {} · restarted: {}",
+        oom.0,
+        oom.1,
+        if restarted.is_empty() {
+            "none".to_owned()
+        } else {
+            restarted.join(", ")
+        }
+    );
     let _ = writeln!(
         md,
         "report {} · metrics.parquet",
@@ -492,6 +512,14 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         },
         "measures": measures.iter().map(Measure::to_json).collect::<Vec<Value>>(),
         "oom_kill": { "collect": oom.0, "clickhouse": oom.1 },
+        // memory_errors counts a restart too: a new cgroup reads oom_kill 0 after an OOM kill (#1368).
+        "containers": first.iter().map(|a| {
+            let b = last.iter().find(|b| b.service == a.service);
+            (a.service.to_owned(), json!({
+                "start": { "id": a.id, "started_at": a.started_at },
+                "end": b.map(|b| json!({ "id": b.id, "started_at": b.started_at })),
+            }))
+        }).collect::<serde_json::Map<String, Value>>(),
         "corpus_skipped": source.skipped.counts().into_iter().map(|(r, n)| (r.to_owned(), json!(n)))
             .collect::<serde_json::Map<String, Value>>(),
     });
@@ -599,7 +627,9 @@ fn gives_way(steps: &[Step]) -> String {
 
 /// Exports `needed` events of the Parquet files of `dir/events` with their relays among the `relays` relays with
 /// the most sightings in those files, as `relays TAB event JSON` lines, by DuckDB. Returns the file and the corpus
-/// line of the report.
+/// line of the report. The events are the newest of those files, oldest first: a live copy carries a recent
+/// `created_at`, so an epoch of live rows touches the newest partitions, as on the network; events drawn from every
+/// year would make each epoch write to dozens of old partitions, a load of history, not of live.
 fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(PathBuf, String)> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("events"))?
         .filter_map(Result::ok)
@@ -619,21 +649,22 @@ fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(Pa
 WITH files AS (SELECT * FROM read_parquet([{list}])),
 counts AS (SELECT s.relay AS relay, count(*) AS n FROM (SELECT unnest(seen_on) AS s FROM files) GROUP BY 1),
 top AS (SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1) AS r FROM counts QUALIFY r < {relays}),
-ev AS (SELECT * FROM files LIMIT {needed}),
+ev AS (SELECT * FROM files ORDER BY created_at DESC, id LIMIT {needed}),
 pairs AS (SELECT ev.id, top.r FROM (SELECT id, unnest(seen_on) AS s FROM ev) ev JOIN top ON top.relay = ev.s.relay),
 agg AS (SELECT id, string_agg(r::VARCHAR, ',' ORDER BY r) AS rs FROM pairs GROUP BY id)
 SELECT concat(agg.rs, chr(9), to_json(struct_pack(id := lower(hex(ev.id)), pubkey := lower(hex(pubkey)),
   created_at := created_at, kind := kind, tags := json(tags), content := content, sig := lower(hex(sig))))) AS line
-FROM ev JOIN agg ON agg.id = ev.id
+FROM ev JOIN agg ON agg.id = ev.id ORDER BY ev.created_at, ev.id
 ) TO '{out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');",
         list = list.join(", "),
         out = out.display()
     );
+    // The COPY writes the file; the progress lines of duckdb are no part of the report.
     let status = Command::new("duckdb")
-        .env_remove("AI_AGENT")
         .arg("-c")
         .arg(&sql)
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .status()?;
     if !status.success() {
         return Err(io::Error::other(format!(

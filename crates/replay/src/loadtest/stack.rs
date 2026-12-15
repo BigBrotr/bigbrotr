@@ -198,7 +198,17 @@ impl Stack {
                 failed(&e.to_string(), logs)
             })?;
         self.run(&[
-            "exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-U", "bigbrotr", "-d", "bigbrotr", "-c",
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "bigbrotr",
+            "-d",
+            "bigbrotr",
+            "-c",
             BATCH_VIEW,
         ])
         .map(drop)
@@ -225,6 +235,33 @@ impl Stack {
         )))
     }
 
+    /// The container `Id` and the raw `State.StartedAt` of each service of `SERVICES`. The cgroup of a container is
+    /// new at each start, so its `oom_kill` reads 0 after an OOM kill and a restart (#1368): a start time that
+    /// differs between the start and the end of a run is that case.
+    pub fn containers(&self) -> io::Result<Vec<Container>> {
+        let mut out = Vec::new();
+        for service in SERVICES {
+            let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
+            let id = id.trim();
+            let started = Command::new("docker")
+                .args(["inspect", "-f", "{{.State.StartedAt}}", id])
+                .stdin(Stdio::null())
+                .output()?;
+            if id.is_empty() || !started.status.success() {
+                return Err(failed(
+                    "docker inspect",
+                    format!("no container of {service}"),
+                ));
+            }
+            out.push(Container {
+                service,
+                id: id.to_owned(),
+                started_at: String::from_utf8_lossy(&started.stdout).trim().to_owned(),
+            });
+        }
+        Ok(out)
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -238,6 +275,26 @@ impl Stack {
     pub fn metrics_addr(&self) -> String {
         format!("127.0.0.1:{}", self.metrics_port)
     }
+}
+
+/// The services whose restarts a run counts.
+pub const SERVICES: [&str; 3] = ["collect", "clickhouse", "postgres"];
+
+/// One container of a service at one instant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Container {
+    pub service: &'static str,
+    pub id: String,
+    pub started_at: String,
+}
+
+/// The services whose container at `end` is another one, or the same one started again, than at `start`.
+pub fn restarted(start: &[Container], end: &[Container]) -> Vec<&'static str> {
+    start
+        .iter()
+        .filter(|a| !end.iter().any(|b| b == *a))
+        .map(|a| a.service)
+        .collect()
 }
 
 /// What one read of a cgroup gives.
@@ -290,4 +347,36 @@ pub fn metric(text: &str, name: &str) -> Option<f64> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(service: &'static str, id: &str, started_at: &str) -> Container {
+        Container {
+            service,
+            id: id.into(),
+            started_at: started_at.into(),
+        }
+    }
+
+    // Property: a container started again (same Id, a new StartedAt, as `docker restart` or a restart after an OOM
+    // kill leaves it) or replaced (a new Id) counts as restarted, so its cgroup's oom_kill of 0 cannot pass as no
+    // memory error (#1368); an unchanged container does not. Source of truth: the pairs written here.
+    #[test]
+    fn a_restart_is_seen_by_id_and_start_time() {
+        let start = [
+            at("collect", "a", "2026-12-15T00:00:00.1Z"),
+            at("clickhouse", "b", "2026-12-15T00:00:00.2Z"),
+            at("postgres", "c", "2026-12-15T00:00:00.3Z"),
+        ];
+        assert!(restarted(&start, &start).is_empty());
+        let end = [
+            at("collect", "a", "2026-12-15T00:09:00.0Z"),
+            at("clickhouse", "b2", "2026-12-15T00:00:00.2Z"),
+            at("postgres", "c", "2026-12-15T00:00:00.3Z"),
+        ];
+        assert_eq!(restarted(&start, &end), vec!["collect", "clickhouse"]);
+    }
 }
