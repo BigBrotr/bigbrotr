@@ -23,7 +23,6 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate};
 use bigbrotr_store::chain;
-use bigbrotr_store::dedupe::Map;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Ack;
@@ -174,11 +173,14 @@ async fn unserved_id_covers_window() {
     let (acks_tx, mut acks) = watch::channel(None);
     let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
     let mut registry = Registry::default();
+    let store = Arc::new(db.store_as("collect").await);
+    let map = admit::SharedMap::default();
     let admission = Admission {
-        read: admit::read_of(Arc::new(db.store_as("collect").await)),
+        read: admit::read_of(Arc::clone(&store)),
+        want: admit::want_of(Arc::clone(&store)),
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
-        map: Map::new(),
+        map: Arc::clone(&map),
         loaded: None,
     };
     let unserved_ids = admission.metrics.unserved_ids.clone();
@@ -193,7 +195,6 @@ async fn unserved_id_covers_window() {
         admission,
         stopping_rx,
     ));
-    let store = db.store_as("collect").await;
     let ch = db.clickhouse_as("collect");
 
     // The served bodies of the newest month, from another relay.
@@ -240,7 +241,7 @@ async fn unserved_id_covers_window() {
             ids: ids.clone(),
             limits: Limits::start(512 << 10),
             policy: Arc::new(KindPolicy::all(Level::Full)),
-            fingerprints: Arc::new(|_| None),
+            fingerprints: admit::fingerprints(&map),
         },
         actor_pool,
         sink,
