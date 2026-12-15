@@ -7,6 +7,7 @@
 #   --self-test     --quick, then the checks of the harness: the sync wrote a new part into every month partition of
 #                   events and sightings, and the scratch database DDL equals a database built again by migrate
 #   --sync-rows N   the sightings of the history sync (default: the sightings of one month)
+# Each flag is for a check of the harness: the test of the row is the run with no flag.
 #
 # Steps, on engines of their own (gates/multimonth/compose.yaml: cores 16-23, 24 GB, own volumes, removed at the end):
 #   migrate   `bigbrotr migrate` builds the database bigbrotr (and the views of bb, the user reader) on them
@@ -43,11 +44,13 @@
 #
 # It prints "months N" once, at the end (N: the months filled; the count of the tools/longrun job, which takes the
 # first match of "months (\d+)": no other line may match it). The report (docs/spec/code.md#load-report), measured
-# values and no pass mark: report.json and report.md in <git common directory>/loadtest/<UTC time>/, where the
-# held-out check of EXIT v1.0 row 7 reads it. A run with --quick or --self-test writes into
-# /work/scratch/multimonth/<UTC time>/ instead: that check takes the newest report of the row, and a check run is not it.
+# values and no pass mark: report.json and report.md in /work/scratch/multimonth/<UTC time>/, beside the run log, the
+# series and the read keys. The held-out check of EXIT v1.0 row 7 takes the newest report of the row in
+# <git common directory>/loadtest/ and reads neither its flags nor its partial mark. So only the test of the row
+# copies its report there, into loadtest/<UTC time>/: a run with no flag whose report is not partial (publish).
 set -euo pipefail
 
+ARGS=$*
 QUICK=0
 SELF_TEST=0
 SYNC_ROWS=
@@ -56,7 +59,7 @@ while [ $# -gt 0 ]; do
     --quick) QUICK=1; shift;;
     --self-test) QUICK=1; SELF_TEST=1; shift;;
     --sync-rows) SYNC_ROWS=$2; shift 2;;
-    *) sed -n '4,9p' "$0" >&2; exit 2;;
+    *) sed -n '4,10p' "$0" >&2; exit 2;;
   esac
 done
 case "$SYNC_ROWS" in *[!0-9]*) echo "multimonth: --sync-rows takes a whole number" >&2; exit 2;; esac
@@ -102,12 +105,9 @@ for m in "${MONTH[@]}"; do
 done
 
 STARTED_MS=$(($(date +%s%N) / 1000000))
-if [ "$QUICK" = 1 ]; then
-  OUT=/work/scratch/multimonth
-else
-  OUT=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/loadtest
-fi
-OUT=$OUT/$(date -u +%Y-%m-%dT%H%M%SZ)
+STAMP=$(date -u +%Y-%m-%dT%H%M%SZ)
+OUT=/work/scratch/multimonth/$STAMP
+LOADTEST=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/loadtest
 mkdir -p "$OUT"
 : > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"; : > "$OUT/pauses.log"; : > "$OUT/reads-issued.tsv"
 for s in fill epochs samples reads optimize; do : > "$OUT/$s.jsonl"; done
@@ -137,6 +137,7 @@ ex() {
     rc=0; docker exec -i "$PROJECT-$svc-1" "$@" < "$in" 2> "$err" || rc=$?
     [ "$rc" != 0 ] && grep -q 'is paused, unpause the container before exec' "$err" || break
     n=$((n + 1)); [ "$n" -lt 100 ] || break   # a refusal that does not end with the pause is returned
+    log "exec into $svc refused by a pause: it waits and runs again"
   done
   cat "$err" >&2; rm -f "$err"
   return "$rc"
@@ -260,6 +261,16 @@ report() {
     (m("read_ms")[] as $p | "| \($p.path) | both | | | | \([m("read_p50_ms")[] | select(.path == $p.path)][0].value) | \($p.value) |")
   ' "$OUT/report.json" > "$OUT/report.md"
   log "report: $OUT/report.json"
+  publish
+}
+publish() {  # the report of the test of the row, whole, goes where the held-out check reads; no other report does
+  if [ -n "$ARGS" ] || [ "$(jq .partial "$OUT/report.json")" != false ]; then return 0; fi
+  local to=$LOADTEST/$STAMP
+  mkdir -p "$to"
+  cp "$OUT/report.md" "$to/report.md"
+  cp "$OUT/report.json" "$to/.report.json"
+  mv "$to/.report.json" "$to/report.json"   # the check takes the newest report.json: it is there whole or not at all
+  log "report of the row: $to/report.json"
 }
 
 # ---------------------------------------------------------------------------------------------------- the steps
@@ -511,7 +522,7 @@ reads_loop() {  # a round every READ_EVERY s until killed: per path N_WARM warm 
       done
       for i in $(seq 1 "$N_COLD"); do
         read -r id part <<< "${KEYS[$(((at + N_WARM + i) % nk))]}"
-        # an exec refused by a pause waits in ex; any other failure ends the reads, and the run fails (bg_check)
+        # an exec refused by a pause waits in ex; any other failure ends the reads, and the run fails (bg_ended)
         cold "$part" || { cut "reads: the cache drop of a cold read failed, see run.log; the reads stopped"; exit 1; }
         rq "$(read_sql "$path" "$id")" "$path" cold "mm-read-$round-$path-cold-$i-$part"
       done
@@ -521,7 +532,7 @@ reads_loop() {  # a round every READ_EVERY s until killed: per path N_WARM warm 
   done
 }
 sample_loop() {  # every 10 s (1 s while the file .fast is there) until killed: free disk, engine bytes, parts, merges.
-  # A failed sample ends the loop, and the run fails (bg_check): a gap in the samples could hide the peak.
+  # A failed sample ends the loop, and the run fails (bg_ended): a gap in the samples could hide the peak.
   local t0 f b p mg
   t0=$(date +%s)
   while :; do
@@ -533,14 +544,12 @@ sample_loop() {  # every 10 s (1 s while the file .fast is there) until killed: 
     if [ -e "$OUT/.fast" ]; then sleep 1; else sleep 10; fi
   done
 }
-bg_check() {  # the sampler and the reader run until killed: one that ended before is a failed run
-  local p code
-  for p in "$SAMPLER" "$READER_PID"; do
-    kill -0 "$p" 2> /dev/null && continue
-    code=0; wait "$p" || code=$?
-    cut "a background loop (pid $p, $([ "$p" = "$SAMPLER" ] && echo sampler || echo reads)) ended early, exit $code"
-    RUN_FAILED=1
-  done
+bg_ended() {  # NAME PID: the sampler and the reader run until killed: one that ended before is a failed run
+  local code=0
+  if kill -0 "$2" 2> /dev/null; then return 0; fi
+  wait "$2" || code=$?
+  cut "the $1 loop (pid $2) ended early, exit $code"
+  RUN_FAILED=1
 }
 
 step_sync() {
@@ -611,15 +620,25 @@ step_sync() {
 }
 
 self_test_pause() {  # a pause of both engines as tools/longrun makes it (docker pause), over one sample of 10 s:
-  # an exec sent while they are paused waits and then runs, and no loop ends (bg_check at the end of the backlog)
-  local svc p rc=0
+  # an exec sent while they are paused waits and then runs, and no loop ends (bg_ended at the end of the backlog)
+  local svc p r n0 rc=0
   log "self-test: both engines paused for 12 s"
+  n0=$(grep -c 'refused by a pause' "$OUT/run.log" || true)
   for svc in clickhouse postgres; do docker pause "$PROJECT-$svc-1" > /dev/null; done
   ex clickhouse true & p=$!
+  # The pause that comes between the wait and the exec: the first wait of this exec says "runs" and does not look,
+  # so the exec goes to the paused container, and the daemon itself refuses it.
+  (eval "unpaused_now() $(declare -f unpaused | tail -n +2)"; looked=0
+   unpaused() { if [ "$looked" = 0 ]; then looked=1; return 0; fi; unpaused_now "$@"; }
+   ex clickhouse true) & r=$!
   sleep 12
   if ! kill -0 "$p" 2> /dev/null; then log "self-test: an exec into the paused engine did not wait"; rc=1; fi
+  if ! kill -0 "$r" 2> /dev/null; then log "self-test: an exec that the daemon refused did not wait"; rc=1; fi
   for svc in clickhouse postgres; do docker unpause "$PROJECT-$svc-1" > /dev/null; done
   wait "$p" || { log "self-test: the exec sent during the pause failed"; rc=1; }
+  wait "$r" || { log "self-test: the exec that the daemon refused failed after the pause"; rc=1; }
+  [ "$(grep -c 'refused by a pause' "$OUT/run.log" || true)" -gt "$n0" ] \
+    || { log "self-test: the daemon did not refuse the exec into the paused engine"; rc=1; }
   return "$rc"
 }
 self_test_fail_read() {  # a read that throws in the engine, as path failcheck: it must count as failed, at the limit
@@ -651,6 +670,36 @@ self_test_measures() {  # after step_measures: the measures the held-out check r
            AND (SELECT count() FROM $DB.tags) > 0")
   [ "$n" = 1 ] || { log "self-test: the locators do not match the events"; bad=1; }
   return "$bad"
+}
+self_test_place() {  # the place of the report. Three runs of report on copies of the files of this run, each with a
+  # loadtest folder of its own: no flag and no cut (the control: it must leave its report there), --sync-rows alone,
+  # and no flag with a cut. The cut is a real one: one query of the sampler fails (no engine on the port), the sampler
+  # ends, and the run sees it. And this run, which has a flag, left nothing in LOADTEST.
+  # Never called under "||": the sampler must end by errexit, as it does in a run.
+  local d=$OUT/place c i p
+  for c in full sync-rows cut; do
+    mkdir -p "$d/$c"
+    cp "$OUT"/{measures,fill,epochs,samples,reads,optimize}.jsonl "$d/$c/"
+    : > "$d/$c/partial.txt"
+  done
+  (OUT=$d/full; LOADTEST=$d/loadtest-full; ARGS=; report)
+  (OUT=$d/sync-rows; LOADTEST=$d/loadtest-sync-rows; ARGS="--sync-rows $SYNC_ROWS"; report)
+  (OUT=$d/cut; LOADTEST=$d/loadtest-cut; ARGS=
+   (URL=http://127.0.0.1:1/; sample_loop) 2> "$OUT/sampler.err" & p=$!
+   i=0; while kill -0 "$p" 2> /dev/null && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+   bg_ended sampler "$p"
+   [ -s "$OUT/partial.txt" ] || kill "$p"   # it runs on: no cut, and the checks below fail
+   report)
+  if [ "$(jq .partial "$d/loadtest-full/$STAMP/report.json" 2> /dev/null)" != false ] \
+    || ! [ -s "$d/loadtest-full/$STAMP/report.md" ]; then
+    log "self-test: a run with no flag and no cut left no report in its loadtest folder"; SELF_OK=0
+  fi
+  if [ -e "$d/loadtest-sync-rows" ]; then log "self-test: a run with --sync-rows left a report in loadtest"; SELF_OK=0; fi
+  if [ "$(jq '.partial and (.partial_reasons | any(test("the sampler loop")))' "$d/cut/report.json")" != true ]; then
+    log "self-test: the sampler ended at a failed query and the report is not partial"; SELF_OK=0
+  fi
+  if [ -e "$d/loadtest-cut" ]; then log "self-test: a partial run left a report in loadtest"; SELF_OK=0; fi
+  if [ -e "$LOADTEST/$STAMP" ]; then log "self-test: this run (a flag) left a report in $LOADTEST/$STAMP"; SELF_OK=0; fi
 }
 self_test_parts() {  # after the sync: a part with a newer block in every month partition of events and sightings
   local tb i b0 b1 bad=0
@@ -814,18 +863,20 @@ if [ "$SELF_TEST" = 1 ]; then
   self_test_fail_read
 fi
 step_backlog
-bg_check
+bg_ended sampler "$SAMPLER"
+bg_ended reads "$READER_PID"
 kill "$SAMPLER" "$READER_PID" 2> /dev/null || true   # the watcher runs on
 wait "$SAMPLER" "$READER_PID" 2> /dev/null || true
 step_measures
 report
-if [ "$SELF_TEST" = 1 ]; then self_test_measures || SELF_OK=0; self_test_ddl || SELF_OK=0; fi
+if [ "$SELF_TEST" = 1 ]; then self_test_measures || SELF_OK=0; self_test_place; self_test_ddl || SELF_OK=0; fi
 log "run: $(($(date +%s) - T_RUN)) s"
 echo "months $MONTHS_DONE"
 [ "$RUN_FAILED" = 0 ] || { echo "multimonth: a background loop failed, see $OUT/partial.txt" >&2; exit 1; }
 if [ "$SELF_TEST" = 1 ]; then
   [ "$SELF_OK" = 1 ] || { echo "self-test FAILED, see $OUT/run.log" >&2; exit 1; }
-  echo "self-test ok: a new part in each of the $((2 * N)) month partitions after the sync; an exec during a pause waited and"
-  echo "  no loop ended; a read that throws counted failed at $READ_LIMIT_MS ms; one read_ms per path; the backlog cleared"
-  echo "  after the month merges; the locators equal the events; the DDL equals migrate"
+  echo "self-test ok: a new part in each of the $((2 * N)) month partitions after the sync; an exec during a pause waited, so"
+  echo "  did one that the daemon refused, and no loop ended; a read that throws counted failed at $READ_LIMIT_MS ms; one"
+  echo "  read_ms per path; the backlog cleared after the month merges; the locators equal the events; only a run with no"
+  echo "  flag and no cut left its report in loadtest; the DDL equals migrate"
 fi
