@@ -599,7 +599,7 @@ Open: the 25% of `SoleSourceHigh` and the 5% of `RefusedHigh` are start values, 
 
 collect writes two kinds of rows in PostgreSQL, so `status` works when ClickHouse is down and shows the last state when collect is stopped:
 
-- the `governor` row, every 10 s ([#governor](#governor)), with the stage summary;
+- the `governor` row, every 10 s ([#governor](#governor)), with the stage summary in `stages`: `transfer` (the count of the month, [#transfer](#transfer)) and `store` (the bytes of the active record parts and the size of the volume) from the governor, and `collect`, which collect builds at its own 10 s tick and gives the governor on a `watch` channel: the time of that tick (`at_ms`), its start, the relay counts, the ingest rates and shares, the lag of admission, of the locators and of live, its memory, the history line and its rows of `--stages`. `status` owns the shape of `collect`. A governor that no collect feeds (the tick of a job while collect is stopped, or a tick before the first value of collect) writes no `collect` key, and the upsert keeps the `collect` part of the row as it was, so `status` shows the last state. A job's tick makes the row new, so `status` reads the state of collect and its heartbeat age from `at_ms`, never from the time of the row: `at_ms` older than 3 ticks (30 s) is `stale`;
 - one per-relay status row, upserted at the 10 s tick for the relays whose values changed: socket state, the outcome of the last connection and the failed run (counters for `status`; the census evidence is the `checks` rows, [collect.md#backoff](collect.md#backoff)), attempts, next attempt, last error, live rate and bucket, read pauses and the live sessions they ended, credit in flight, bytes served today, cold bytes, `pinned`, wanted rows, invalid shares, silence closes, spot checks today, the broad-filters flag, the depth limit, the host's new connections, requests and refusals today, sole-source share ([data.md#postgresql](data.md#postgresql)).
 
 `bigbrotr status --stages` shows each stage and names the bottleneck:
@@ -623,7 +623,18 @@ derived     id_index, tags   1.4 s    —               marked days 0
 bottleneck now: history bandwidth (60 MB/s). Idle: 24 cores, 81% of disk write.
 ```
 
-`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle. `status --json` carries it as `roles.collect.bottleneck`: the stage that limits now (a name of the `STAGE` column, or `bandwidth` for the history bandwidth), or `none`; and `relays.history_done` below `relays.history`, or `governor.wanted` above 0, means history work is left ([cli.md#status](cli.md#status)).
+`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle. `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
+
+**History work.** `relays.history` counts the relays that history asks: the collected relays of class `nip77` or `paged` ([collect.md#class](collect.md#class)); it is 0 with `since = "none"`. `relays.history_done` counts those of them with no second of `created_at` left to ask. One rule says which seconds are left: "What history asks" of the scheduler ([collect.md#history-asks](collect.md#history-asks)). `status` has no rule of its own: collect counts both at its tick, and it takes a relay as done when the function that gives the plan of the scheduler the next window of that relay gives none. One code path gives both results, so `relays.history_done` is below `relays.history` exactly while the scheduler has a window left to ask. History work is left when `relays.history_done` is below `relays.history` or `governor.wanted` is above 0. `status` judges this on the fields of the document that it prints, so a reader of the document judges the same.
+
+**The bottleneck.** `status` finds it from the row, in this order:
+
+1. History at `bandwidth`: the bytes of every method but live that collect received in the 60 s before its tick (the counter `bb_net_received_bytes_total`; `bandwidth` limits history, the audit and the revisits) are 90% of 60 s of `bandwidth` or more. With history work left the answer is `sockets`, the stage whose row holds the `bandwidth` meter, and the text line says `history bandwidth (60 MB/s)`. With no history work left the answer is `bandwidth`. With `bandwidth = "0"` (no limit) this step never answers.
+2. The stage at its limit that is furthest down the path. A stage at its limit fills the stages before it ([#path](#path)): a slow engine holds the chain, the chain holds the permits. So the order of the check is `engine` (P above 300, M above 0.9 or a delayed insert in the last tick), `chain` (L above 0.5), `writer` (the cold total at its quota, [#cold-quota](#cold-quota)), `dedupe` (the fallback queue at 90% of its 50,000 ids or more), `admission` (the verify pool 90% busy or more: the time its threads worked since the tick before, over that time of every thread), `wanted` (above 5,000,000 ids), `permits` (the live pool 90% in use or more; or the history credit 90% in use or more, or at 0). These are the hot values of [#governor](#governor) and the holds of [#path](#path).
+3. With history work left: `hosts` when, at the tick, a host holds a history request that is due: its session is assigned, and only a host pause, the request ceiling or the connection budget of its host ([collect.md#limits](collect.md#limits)) keeps the request from going out. Else `sockets`: the relays send less than `bandwidth`.
+4. `none`: no history work is left and no stage is at its limit.
+
+So with history work left the answer is always a name of the `STAGE` column, never `bandwidth` or `none`, at any history rate. Why: the checks of [../EXIT.md#v0.3](../EXIT.md#v0.3) row 1 and [../EXIT.md#v1.0](../EXIT.md#v1.0) row 2 judge the minute after a status sample by the name in that sample. A name that only tells the rate of the last minute would fail a correct collect when history falls in the next one: the cold total reaches its quota, or a host pauses.
 
 `bigbrotr status relay <url>` shows one relay's sockets and limits:
 
@@ -644,7 +655,7 @@ wss://relay.example.org · relay 912 · active · up · clearnet · paged
 
 The status page of the web interface shows the same stages ([web.md](web.md)).
 
-Release: v0.2 (`status`), v0.3 (the politeness and spot-check lines), v0.6 (status page).
+Release: v0.2 (`status`; the `Idle:` part of the bottleneck line waits for a source of the idle cores and the disk write), v0.3 (the politeness and spot-check lines), v0.6 (status page).
 
 <a id="load-test"></a>
 ## Flow tests
