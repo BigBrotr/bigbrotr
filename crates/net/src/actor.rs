@@ -35,7 +35,7 @@ use crate::addr::{Clock, Kind, Table};
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
-use crate::probe::Probe;
+use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::walk::Gap;
 use history::{Check, History, Work};
@@ -314,10 +314,11 @@ impl Handle {
     /// The class probe of the relay (docs/spec/collect.md#class), in the same queue, on the history socket: at most
     /// four requests, each under the host ceiling; `ids` for step 4, of which it asks at most 500. From its result on,
     /// the actor drives its walks and NIP-77 sessions with its `frame_limit`, and a relay flagged `broad filters
-    /// refused` gets no live subscription until a probe clears the flag. The receiver gets no `Probe` (`RecvError`)
-    /// when the probe measured nothing: a refusal of the relay (the host pause began), a pause of the host, no history
-    /// credit, a dial that failed, `stop`, or the end of the actor.
-    pub fn probe(&self, ids: Vec<EventId>) -> oneshot::Receiver<Probe> {
+    /// refused` gets no live subscription until a probe clears the flag. The result holds the `Probe` and each step
+    /// that went out, with its answer and its time. The receiver gets no result (`RecvError`) when the probe measured
+    /// nothing: a refusal of the relay (the host pause began), a pause of the host, no history credit, a dial that
+    /// failed, `stop`, or the end of the actor.
+    pub fn probe(&self, ids: Vec<EventId>) -> oneshot::Receiver<Probed> {
         let (reply, result) = oneshot::channel();
         let _ = self.work.send(Work::Probe { ids, reply });
         result
@@ -501,6 +502,8 @@ struct Running {
     /// `neg`: the size of the relay's set for the window, summed over its pieces.
     remote_ids: u64,
     rejected: BTreeMap<String, u32>,
+    /// The clock time at which the last request of this session went out: the probe times its steps from it.
+    sent: Option<Duration>,
     span: Span,
 }
 
@@ -1416,6 +1419,7 @@ impl<R> Ctx<R> {
             invalid: 0,
             remote_ids: 0,
             rejected: BTreeMap::new(),
+            sent: None,
             span,
         }
     }
