@@ -11,6 +11,7 @@ publish.workspace = true
 bytes.workspace = true
 hex.workspace = true
 idna.workspace = true
+prometheus-client.workspace = true
 schemars.workspace = true
 secp256k1.workspace = true
 serde.workspace = true
