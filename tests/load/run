@@ -6,6 +6,8 @@
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 corpus=${BB_CORPUS:-/work/archive/bigbrotr-python-2026}
+# 2,000 relay listeners and their sockets: a service manager can start this with a soft limit of 1,024 open files.
+ulimit -n "$(ulimit -Hn)"
 # The cores of measurements of the development host (tools/longrun, CPUS), for the containers too; a smaller host
 # uses every core.
 if [ -z "${BB_LOAD_CPUS+x}" ] && [ "$(nproc --all)" -gt 23 ]; then export BB_LOAD_CPUS=16-23; fi
