@@ -663,7 +663,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `spot::need_sample_not_served_is_violation`, `spot::have_sample_served_is_inconsistent`, `spot::walk_missing_known_id_served_is_inconsistent`, `spot::walk_missing_known_id_gone_is_ok`, `spot::auth_refusal_not_checkable`, `spot::three_in_a_row_move_down` | [collect.md#spot-checks](collect.md#spot-checks) |
 | v0.2 | `plan::recovery_window_asked`, `scheduler::gap_above_page_asked_again`, `scheduler::recovery_window_keeps_cursor` | [collect.md#recovery-windows](collect.md#recovery-windows) |
 | v0.2 | `dedupe::stored_without_sighting_is_known` | [collect.md#dedupe-map](collect.md#dedupe-map) |
-| v0.3 | `dedupe::forget_removed_months`, `chain::pruned_in_batch`, `collect::copy_after_prune_stores_its_body`, `prune::known_copy_at_the_drop` | [collect.md#prune-forget](collect.md#prune-forget) |
+| v0.3 | `collect::copy_after_prune_stores_its_body`, `collect::cold_rows_go_before_the_drop`, `collect::neg_session_open_across_the_pause`, `collect::start_waits_for_the_pause`, `prune::pauses_collect`, `prune::waits_for_a_killed_insert`, `prune::pause_after_a_restore` | [collect.md#prune-pause](collect.md#prune-pause) |
 | v0.2 | `session::written_window_is_read_window`, `session::pause_never_covered`, `session::nothing_covered_by_failed_check` | [collect.md#sessions](collect.md#sessions) |
 | v0.2 | `addr::table_matches_spec` | [collect.md#limits](collect.md#limits) |
 | v0.2 | `start::repair_after_unclean_stop`, `start::cut_epoch_completed_at_start`, `start::replace_refused_stops_the_start` | [collect.md#start-stop-crash](collect.md#start-stop-crash) |
