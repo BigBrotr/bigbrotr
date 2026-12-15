@@ -11,8 +11,10 @@ A file <git common dir>/longrun/stop holds the queue (the owner, for example whi
 runner. Remove the file and the next "start" goes on as before.
 
 tools/merge-train runs "start" after tools/promote; no agent waits on a run. A job is due when its cadence has passed
-since its last result and origin/dev moved since then, its REQUIRES path exists in origin/dev, and one of its PATHS
-changed since its last result. Memory: a job declares the memory it needs: MEM_KB for its own processes plus
+since its last result and origin/dev moved since then, its REQUIRES path exists in origin/dev, one of its PATHS
+changed since its last result, and its READY command exits 0: a file of origin/dev with its arguments, copied out and
+run with a limit of 120 s, for a job whose data comes from elsewhere (session-bytes: 3 full days of the soak on
+staging); "add" does not ask it. Memory: a job declares the memory it needs: MEM_KB for its own processes plus
 STACK_KB[job], the compose limits of the containers it starts. A job with no containers has no entry; a job of PAUSE
 starts containers, so it has one; an entry is a whole number of KB above 0. A wrong declaration stops every command
 with a line that names it. The limits of a job's own check (its check SQL, the engines of a study) may rise when that
@@ -91,6 +93,11 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
     # run on the spent DIR sends only the kind 5 again and fails, and a second run of the study is a new DIR in this
     # line, by a PR that says why. The count is the relays with a state at the last read.
     "probe-keep": ("gates/nip66-readers/run probe --out /work/scratch/studies/probe-keep", r"relays \d+ counted (\d+)", 24 * 365),
+    # study (gates nothing): the sessions bytes per day and per event on the soak, per codec of the three largest
+    # columns. It reads the staging ClickHouse read only and copies 3 full days of sessions into a scratch database of
+    # the development ClickHouse: minutes. Due only when the soak holds 3 full days (READY). The count is the days of
+    # option B, the last line; the lines stay in /work/scratch/gates/session-bytes/<start time>.txt.
+    "session-bytes": ("gates/session-bytes/run", r"option B days (\d+)", 24 * 365),
     # study (gates nothing): the chain time of the real writer at 300,000 sightings/s plus 20,000 events/s, per option
     # 30 minutes after a warm-up of 2, each on engines of its own that start empty (gates/write-path/compose.yaml).
     # About 100 minutes of unpaused time. An epoch that saw the engines paused is not measured (the harness reads the
@@ -104,7 +111,8 @@ REQUIRES = {"density": "gates/density/run", "mutants": "crates/core/src/lib.rs",
             "alias": "gates/alias/run", "alias-no-event": "gates/alias/run", "nip77-share": "gates/nip77-share/run",
             "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run",
             "probe-keep": "gates/nip66-readers/run",
-            "write-path": "gates/write-path/compose.yaml"}  # a job is due only when this path exists in origin/dev
+            "write-path": "gates/write-path/compose.yaml", "session-bytes": "gates/session-bytes/run"}  # a job is due only when this path exists in origin/dev
+READY = {"session-bytes": ("gates/session-bytes/run", "--ready")}  # and only when this file of origin/dev, run with these arguments, exits 0
 PATHS = {"mutants": ["crates/core", "crates/net", "crates/store"], "crash": ["crates", "migrations"],
          "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
@@ -129,7 +137,7 @@ TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one h
            "alias-no-event": 4 * 3600}  # about 2 h; the second chances and the holds after a local fault come on top
 OK_EXIT = {"mutants": (0, 2)}        # cargo mutants exits 2 when a mutant survives: a result (its docs)
 STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526,
-         "probe-keep": 1190}  # the study issue that waits, with the label needs-time, for the job's result
+         "probe-keep": 1190, "session-bytes": 955}  # the study issue that waits, with the label needs-time, for the job's result
 PAUSE = {"density", "crash", "loadtest", "scale", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
@@ -187,14 +195,34 @@ def running():
     f = (lines("hold") or [""])[0].split()
     return f[0] if len(f) >= 3 and f[2].isdigit() and alive(int(f[2])) else None
 
+def met(job, head):
+    """True when the job has no READY command, or when its file of head, copied out and run with its arguments from
+    ROOT, exits 0 within 120 s."""
+    if job not in READY:
+        return True
+    path, *args = READY[job]
+    blob = subprocess.run(["git", "show", "%s:%s" % (head, path)], cwd=ROOT, capture_output=True).stdout
+    if not blob:  # not in head
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        script = os.path.join(tmp, os.path.basename(path))
+        with open(script, "wb") as f:
+            f.write(blob)
+        os.chmod(script, 0o700)
+        try:
+            return subprocess.run([script, *args], cwd=ROOT, capture_output=True, timeout=120).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
 def due(jobs, head, at):
     """The jobs whose command exists in head, whose cadence has passed since their last result, whose last result is
-    not of this commit, and one of whose PATHS changed since that result; never the job that runs now."""
+    not of this commit, one of whose PATHS changed since that result, and whose READY command exits 0; never the job
+    that runs now. READY runs last: only for a job that is due by the rest."""
     done, held = last(jobs), running()
     ready = [j for j in jobs if j != held and (j not in REQUIRES or exists(head, REQUIRES[j]))]
-    return [j for j in ready if j not in done or
+    return [j for j in ready if (j not in done or
             (at - parse(done[j][0]) >= datetime.timedelta(hours=jobs[j][2]) and not done[j][-1].endswith("=" + head)
-             and (j not in PATHS or changed(head, done[j][-1].split("=", 1)[1], PATHS[j])))]
+             and (j not in PATHS or changed(head, done[j][-1].split("=", 1)[1], PATHS[j])))) and met(j, head)]
 
 def base(job, head):
     """The commit of the job's last ok result, else the first commit of head."""
@@ -391,7 +419,7 @@ def runner(jobs, gh="gh"):
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, available
+    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, available
     real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
@@ -421,7 +449,7 @@ def self_test():
         os.chmod(fake, 0o755)
         jobs = {"fuzz": ("echo 'Done 42 runs'", r"Done (\d+) runs", 24), "soak": ("true", r"(\d+) hours", 24),
                 "crash": ("echo boom; exit 1", r"x(\d+)", 24), "slow": ("sleep 5", r"(\d+)", 1)}
-        REQUIRES, PATHS, CPUS = {}, {}, ""
+        REQUIRES, READY, PATHS, CPUS = {}, {}, {}, ""
         available = lambda: None  # the memory of this host is not under test until its own case below
         t0 = now()
         assert due(jobs, "abc", t0) == list(jobs), "no result yet: every job is due"
@@ -542,6 +570,21 @@ def self_test():
         os.makedirs(os.path.join(ROOT, "crates")); open(os.path.join(ROOT, "crates", "a.rs"), "w").write("x\n")
         subprocess.run(["git", "-C", ROOT, "add", "crates"], check=True); subprocess.run(["git", "-C", ROOT, "commit", "-qm", "c"], check=True)
         assert "mut" in due(gated, git("rev-parse", "HEAD"), later), "a PATHS change: due"
+        print("--- READY: the file of head decides, with its arguments")
+        staged = {"staged": ("true", r"(\d+)", 1)}
+        READY = {"staged": ("gates/c/ready", "--ready", "3")}
+        assert due(staged, git("rev-parse", "HEAD"), t0) == [], "no READY file in head: not due"
+        with open(os.path.join(ROOT, "gates", "c", "ready"), "w") as f:
+            f.write('#!/bin/sh\n[ "$1 $2" = "--ready 3" ] && [ -f days3 ]\n')
+        subprocess.run(["git", "-C", ROOT, "add", "gates"], check=True); subprocess.run(["git", "-C", ROOT, "commit", "-qm", "r"], check=True)
+        assert due(staged, git("rev-parse", "HEAD"), t0) == [], "READY exits 1: not due"
+        open(os.path.join(ROOT, "days3"), "w").close()
+        assert due(staged, git("rev-parse", "HEAD"), t0) == ["staged"], "READY exits 0 (run from ROOT, with its arguments): due"
+        os.remove(os.path.join(ROOT, "gates", "c", "ready"))  # the file of head runs, not the working copy
+        assert due(staged, git("rev-parse", "HEAD"), t0) == ["staged"], "the working copy lost the file: head still has it"
+        subprocess.run(["git", "-C", ROOT, "commit", "-qam", "-"], check=True)
+        assert due(staged, git("rev-parse", "HEAD"), t0) == [], "head lost the file: not due"
+        READY = {}
         print("--- a job leaves the queue when it starts; mutants exit 2 is ok and its survivors go to the Close issue; a study comes back")
         REQUIRES, PATHS, calls = {}, {}, lambda: open(os.path.join(ROOT, "calls")).read()
         queue_add("peek")
@@ -640,7 +683,7 @@ def self_test():
             assert write_path(other) == (2, []), "COMPOSE_PROJECT_NAME=%s: the run went on" % other
         assert write_path("bigbrotr-write-path")[1] == ["cargo"], "the project of the job: the run stops before the build"
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
-          "memory declarations, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study, "
+          "memory declarations, REQUIRES, PATHS, READY, LONGRUN_BASE, leave at start, mutants, study, "
           "pause while a full gate runs, the project of write-path")
 
 def main():

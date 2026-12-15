@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# The sessions bytes per day and per event on the soak, and the best codec of its three largest columns (the study
+# #955). No product code.
+#
+# usage: gates/session-bytes/run [--source CONTAINER] [--db NAME] [--days N] [--since DAY] [--ready] [--keep]
+#        gates/session-bytes/run --self-test [--source CONTAINER]
+#   --source CONTAINER  the ClickHouse container that holds the record (default bigbrotr-staging-clickhouse-1, the
+#                       soak). It is read with clickhouse-client --readonly 1 through docker exec: no port of staging,
+#                       no write to it. --self-test: the container of $BB_TEST_CLICKHOUSE (default
+#                       bigbrotr-dev-clickhouse-1)
+#   --db NAME           the database of the record in the source (default bigbrotr)
+#   --days N            the full UTC days that a measure needs (default 3: the 72 h of the study)
+#   --since DAY         the first day that counts (default 2026-12-16: the first full day after the merge of #596,
+#                       d6e1e44c, which put the 200 relays with history on staging)
+#   --ready             print "days N" and exit 0 when the record has --days full days, else 1; copy nothing
+#   --keep              keep the scratch database (its name is printed)
+#
+# The days: the full UTC days of the record by the time a session ended, from the day after the first session (a
+# start or a schema drop of staging gives a partial first day) and from --since, to yesterday or the day before the
+# last session. Fewer than --days: exit 1 and no figure. tools/longrun runs --ready before it queues the job.
+#
+# Steps: the DDL of bigbrotr.sessions is read from the source, so the copies follow the live schema. The final rows
+# of the sessions that ended in those days (FINAL: one row per id) stream (Native) into table a of a new database
+# t_<unix>_<hex> of the development ClickHouse ($BB_TEST_CLICKHOUSE, the value of tools/gate): option A, the codecs
+# of the source (docs/spec/data.md#sessions). For each of the three largest columns of a (data_compressed_bytes),
+# one table per candidate codec differs from a only in that column; option B takes the smallest codec of each of the
+# three, all in one table. Each table: min_bytes_for_wide_part = 0 (system.columns counts Wide parts only),
+# INSERT ... SELECT from a, OPTIMIZE ... FINAL (optimize_throw_if_noop = 1), so each holds one part, as a merged table
+# does. The events of the same days: count() of events FINAL whose ins (the insert day) is in the days.
+#
+# Lines: "source ... days N from D to D sessions S events E"; "column <name> <codec> bytes_per_day B" for each
+# column of a and each candidate; "option A|B days N bytes_per_day B bytes_per_event E [codecs ...]": bytes_on_disk
+# of the active parts of the table (data, marks, primary key) over the days and over the events. The lines also go to
+# $BB_SCRATCH/gates/session-bytes/<UTC time>.txt (BB_SCRATCH default /work/scratch). Exits 1 with no option line when
+# the row counts differ, a table is not one Wide part, a figure is 0 or the source has no events in the days. Measured
+# values only: the threshold is that of the study issue, read by the planner.
+set -euo pipefail
+
+SOURCE=""
+SDB=bigbrotr
+DAYS=3
+SINCE=2026-12-16
+READY=0
+KEEP=0
+SELF=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --source) SOURCE=$2; shift 2;;
+    --db) SDB=$2; shift 2;;
+    --days) DAYS=$2; shift 2;;
+    --since) SINCE=$2; shift 2;;
+    --ready) READY=1; shift;;
+    --keep) KEEP=1; shift;;
+    --self-test) SELF=1; shift;;
+    *) sed -n '5,16p' "$0" >&2; exit 2;;
+  esac
+done
+case "$DAYS" in *[!0-9]*|''|0) echo "session-bytes: --days takes a whole number above 0" >&2; exit 2;; esac
+if ! [[ $SINCE =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! date -u -d "$SINCE" > /dev/null 2>&1; then
+  echo "session-bytes: --since takes a day YYYY-MM-DD" >&2; exit 2
+fi
+
+CH=${BB_TEST_CLICKHOUSE:-http://bigbrotr:bigbrotr@127.0.0.1:18123}
+ch() { curl -sSf "$CH/" --data-binary "$1"; }
+fail() { echo "session-bytes: $1" >&2; shift; [ $# -eq 0 ] || printf '%s\n' "$@" >&2; exit 1; }
+newdb() { echo "t_$(date +%s)_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"; }
+
+if [ "$SELF" = 1 ]; then
+  # Synthetic sessions and events in a source database of the development ClickHouse, from the DDL of the
+  # migrations, with counts that the cases below know: 200 sessions an hour from 12:00 of today-5 to 06:00 of today,
+  # an open row (ended 0) for every tenth of them and 20 open rows with no final row; 1,000 events a day with ins
+  # today-5 to today, each id twice. Today-5 is a partial first day; today is not over.
+  SOURCE=${SOURCE:-bigbrotr-dev-clickhouse-1}
+  sdb=$(newdb)_src
+  BB_SCRATCH=$(mktemp -d "${BB_SCRATCH:-/work/scratch}/session-bytes-self-test.XXXXXX")
+  export BB_SCRATCH
+  trap 'ch "DROP DATABASE IF EXISTS $sdb" > /dev/null || true; rm -r "$BB_SCRATCH"' EXIT
+  ch "CREATE DATABASE $sdb" > /dev/null
+  root=$(dirname "$0")/../..
+  for t in sessions events; do
+    ch "$(sed -n "/^CREATE TABLE IF NOT EXISTS $t (/,/;\$/p" "$root/migrations/clickhouse/0001_record.sql" \
+      | sed -e "1s/IF NOT EXISTS $t/$sdb.$t/" -e 's/ *--.*$//')" > /dev/null
+  done
+  ch "$(sed -n 's/^ALTER TABLE sessions /ALTER TABLE '"$sdb"'.sessions /p' "$root/migrations/clickhouse/0002_keep.sql")" > /dev/null
+  echo "--- an empty record has no day"
+  if r=$("$0" --source "$SOURCE" --db "$sdb" --ready) || [ "$r" != "days 0" ]; then fail "self-test: an empty record: $r"; fi
+  t0="toDateTime64(toDate(now(), 'UTC') - 5, 3, 'UTC') + INTERVAL 12 HOUR"
+  ch "INSERT INTO $sdb.sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing,
+        remote_ids, bytes, messages, pages, rejected, unserved, tls, status)
+      SELECT number, number % 50, 1, 1 + number % 3, concat('{\"kinds\":[', toString(number % 7), ']}'),
+        1700000000 + number, 1700000000 + number * 2, $t0 + INTERVAL (number * 18 - 1) SECOND,
+        $t0 + INTERVAL (number * 18) SECOND, cityHash64(number) % 1000, 0, 0, cityHash64(number, 1) % 100000,
+        cityHash64(number, 2) % 500, 1 + number % 4, map('skipped', toUInt32(number % 3)),
+        if(number % 3 = 2, [SHA256(toString(number))], []), 1, 1
+      FROM numbers(200 * (24 * 4 + 18))" > /dev/null
+  ch "INSERT INTO $sdb.sessions (id, relay, method, filter, ended, status)
+      SELECT number * 10, (number * 10) % 50, 1 + (number * 10) % 3, '{}', 0, 0 FROM numbers(200 * (24 * 4 + 18) / 10)
+      UNION ALL SELECT 1000000 + number, 7, 1, '{}', 0, 0 FROM numbers(20)" > /dev/null
+  for _ in 1 2; do
+    ch "INSERT INTO $sdb.events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins)
+        SELECT number % 10, SHA256(toString(number % 97)), 1700000000 + number, SHA256(concat('e', toString(number))),
+          toFixedString('', 64), [], 'x', 1, 30, toUInt16(toDate(now(), 'UTC') - 5 + intDiv(number, 1000))
+        FROM numbers(1000 * 6)" > /dev/null
+  done
+  echo "--- --ready: days in the window"
+  "$0" --source "$SOURCE" --db "$sdb" --since "$(date -u -d '-3 days' +%F)" --ready | grep -qx 'days 3' \
+    || fail "self-test: since today-3: not days 3"
+  ! "$0" --source "$SOURCE" --db "$sdb" --since "$(date -u -d '-2 days' +%F)" --ready > /dev/null \
+    || fail "self-test: since today-2 has 2 days: ready"
+  "$0" --source "$SOURCE" --db "$sdb" --since 2020-01-01 --ready | grep -qx 'days 4' \
+    || fail "self-test: the first day is partial: not days 4"
+  echo "--- the measure refuses 2 days: no option line"
+  if "$0" --source "$SOURCE" --db "$sdb" --since "$(date -u -d '-2 days' +%F)" 2> /dev/null | grep -q '^option'; then
+    fail "self-test: a measure on 2 days printed an option"
+  fi
+  echo "--- the measure on 3 days: 14,400 sessions, 3,000 events, B no larger than A"
+  out=$("$0" --source "$SOURCE" --db "$sdb" --since "$(date -u -d '-3 days' +%F)")
+  printf '%s\n' "$out"
+  grep -q ' days 3 from .* sessions 14400 events 3000$' <<< "$out" || fail "self-test: wrong window or counts"
+  a=$(awk '$1 == "option" && $2 == "A" { print $6 }' <<< "$out")
+  b=$(awk '$1 == "option" && $2 == "B" { print $6 }' <<< "$out")
+  if [ -z "$a" ] || [ -z "$b" ] || [ "$b" -gt $((a + a / 1000)) ]; then fail "self-test: option B ($b) above option A ($a)"; fi
+  [ "$(grep -c '^column ' <<< "$out")" -gt 21 ] || fail "self-test: no candidate lines"
+  echo "self-test ok: an empty record, the days, a partial first day, a refused short record, --since, --ready, the final rows of the window, the events by ins, B <= A"
+  exit 0
+fi
+
+SOURCE=${SOURCE:-bigbrotr-staging-clickhouse-1}
+src() { docker exec "$SOURCE" clickhouse-client --readonly 1 --max_threads 2 -q "$1"; }
+
+# A separate assignment: a failed query in "read <<< $(...)" would not stop the script under set -e.
+window=$(src "SELECT count(), greatest(toDate(min(ended), 'UTC') + 1, toDate('$SINCE')),
+    least(toDate(max(ended), 'UTC') - 1, toDate(now(), 'UTC') - 1)
+  FROM $SDB.sessions WHERE ended > 0 FORMAT TSV")
+read -r closed first last <<< "$window"
+days=$(( ( $(date -u -d "$last" +%s) - $(date -u -d "$first" +%s) ) / 86400 + 1 ))
+if [ "$closed" = 0 ] || [ "$days" -lt 0 ]; then days=0; fi
+if [ "$READY" = 1 ]; then
+  echo "days $days"
+  [ "$days" -ge "$DAYS" ]
+  exit
+fi
+[ "$days" -ge "$DAYS" ] || fail "the record has $days full days from $SINCE; the measure needs $DAYS"
+
+out=${BB_SCRATCH:-/work/scratch}/gates/session-bytes
+mkdir -p "$out"
+exec > >(tee "$out/$(date -u +%Y%m%dT%H%M%SZ).txt")
+DB=$(newdb)
+cleanup() { [ "$KEEP" = 1 ] || ch "DROP DATABASE IF EXISTS $DB" > /dev/null || true; }
+trap cleanup EXIT
+
+in_days="toDate(ended, 'UTC') BETWEEN '$first' AND '$last'"
+events=$(src "SELECT count() FROM $SDB.events FINAL
+  WHERE ins BETWEEN toUInt16(toDate('$first')) AND toUInt16(toDate('$last')) FORMAT TSV")
+[ "$events" -gt 0 ] || fail "no events with ins from $first to $last"
+ddl=$(src "SHOW CREATE TABLE $SDB.sessions FORMAT TSVRaw")
+
+ch "CREATE DATABASE $DB" > /dev/null
+[ "$KEEP" = 0 ] || echo "database $DB"
+# table NAME [COLUMN CODEC]...: the source DDL as NAME, with the codec of each COLUMN replaced.
+table() {
+  local name=$1 sql
+  shift
+  sql=$(sed -e "1s/^CREATE TABLE [^ ]*/CREATE TABLE $DB.$name/" <<< "$ddl")
+  while [ $# -gt 0 ]; do
+    grep -q "^ *\`$1\` .* CODEC(.*),\?$" <<< "$sql" || fail "no codec on the column $1 in the source DDL"
+    # shellcheck disable=SC2001 # a regex with groups, not a fixed text
+    sql=$(sed -e "s/^\( *\`$1\` .*\) CODEC(.*)\(,\?\)$/\1 CODEC($2)\2/" <<< "$sql")
+    shift 2
+  done
+  ch "$sql" > /dev/null
+  ch "ALTER TABLE $DB.$name MODIFY SETTING min_bytes_for_wide_part = 0" > /dev/null
+  if [ "$name" = a ]; then
+    src "SELECT * FROM $SDB.sessions FINAL WHERE $in_days FORMAT Native" \
+      | curl -sSf -X POST -T - "$CH/?query=INSERT%20INTO%20$DB.a%20FORMAT%20Native" > /dev/null
+  else
+    ch "INSERT INTO $DB.$name SELECT * FROM $DB.a" > /dev/null
+  fi
+  ch "OPTIMIZE TABLE $DB.$name FINAL SETTINGS optimize_throw_if_noop = 1" > /dev/null
+}
+# The bytes of one column of a table, per day.
+colday() { ch "SELECT intDiv(data_compressed_bytes, $days) FROM system.columns
+  WHERE database = '$DB' AND table = '$1' AND name = '$2' FORMAT TSV"; }
+
+table a
+sessions=$(ch "SELECT count() FROM $DB.a FORMAT TSV")
+[ "$sessions" -gt 0 ] || fail "no sessions ended from $first to $last"
+echo "source $SOURCE days $days from $first to $last sessions $sessions events $events"
+
+ch "SELECT name, replaceRegexpOne(compression_codec, '^CODEC\\\\((.*)\\\\)\$', '\\\\1'),
+    intDiv(data_compressed_bytes, $days) FROM system.columns
+  WHERE database = '$DB' AND table = 'a' ORDER BY data_compressed_bytes DESC, name FORMAT TSV" \
+  | while IFS=$'\t' read -r name codec b; do echo "column $name $codec bytes_per_day $b (A)"; done
+top=$(ch "SELECT name, type FROM system.columns WHERE database = '$DB' AND table = 'a'
+  ORDER BY data_compressed_bytes DESC, name LIMIT 3 FORMAT TSV")
+
+best=()
+i=0
+while IFS=$'\t' read -r name type; do
+  case "$type" in
+    UInt8|UInt16|UInt32|UInt64|Int8|Int16|Int32|Int64)
+      cands=("LZ4" "ZSTD(1)" "ZSTD(3)" "Delta, ZSTD(3)" "DoubleDelta, ZSTD(3)" "T64, ZSTD(3)");;
+    Date|DateTime|DateTime64*)
+      cands=("LZ4" "ZSTD(1)" "ZSTD(3)" "Delta, ZSTD(3)" "DoubleDelta, ZSTD(3)");;
+    *) cands=("LZ4" "ZSTD(1)" "ZSTD(3)" "ZSTD(6)" "ZSTD(9)");;
+  esac
+  min=""
+  for c in "${cands[@]}"; do
+    i=$((i + 1))
+    table "c$i" "$name" "$c"
+    b=$(colday "c$i" "$name")
+    echo "column $name $c bytes_per_day $b"
+    if [ -z "$min" ] || [ "$b" -lt "$min" ]; then min=$b; pick=$c; fi
+  done
+  best+=("$name" "$pick")
+done <<< "$top"
+table b "${best[@]}"
+
+bad=$(ch "SELECT table, count(), groupUniqArray(part_type) FROM system.parts
+  WHERE database = '$DB' AND active GROUP BY table
+  HAVING count() > 1 OR has(groupUniqArray(part_type), 'Compact') ORDER BY table FORMAT TSV")
+[ -z "$bad" ] || fail "a table is not one Wide part (table, parts, types):" "$bad"
+counts=$(ch "SELECT DISTINCT sum(rows) FROM system.parts WHERE database = '$DB' AND active GROUP BY table FORMAT TSV")
+[ "$counts" = "$sessions" ] || fail "the tables do not hold the same rows:" "$counts"
+zero=$(ch "SELECT table, name FROM system.columns WHERE database = '$DB' AND data_compressed_bytes = 0 FORMAT TSV")
+[ -z "$zero" ] || fail "a column has 0 bytes (table, column):" "$zero"
+
+codecs=""
+for ((k = 0; k < ${#best[@]}; k += 2)); do codecs="$codecs${codecs:+ }${best[k]}=${best[k+1]// /}"; done
+for t in a b; do
+  total=$(ch "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = '$DB' AND table = '$t' AND active FORMAT TSV")
+  line="option ${t^^} days $days bytes_per_day $((total / days)) bytes_per_event $(awk -v b="$total" -v e="$events" 'BEGIN { printf "%.3f", b / e }')"
+  if [ "$t" = b ]; then echo "$line codecs $codecs"; else echo "$line"; fi
+done
