@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::Store;
 use prometheus_client::registry::Registry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,7 +19,6 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::cli::Out;
-use crate::doc::ProblemDoc;
 use crate::render::thousands;
 
 use super::Handles;

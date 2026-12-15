@@ -10,18 +10,11 @@ use crate::config::{self, Checked, Finding, Free, Relays, Setting, kinds};
 
 /// Every document type of the binary, by the name that `schema json` takes.
 pub(crate) fn documents() -> Vec<Document> {
-    let own = [
-        Document {
-            name: "config.check",
-            major: 1,
-            schema: || schemars::schema_for!(ConfigCheckDoc),
-        },
-        Document {
-            name: "problem",
-            major: 1,
-            schema: || schemars::schema_for!(ProblemDoc),
-        },
-    ];
+    let own = [Document {
+        name: "config.check",
+        major: 1,
+        schema: || schemars::schema_for!(ConfigCheckDoc),
+    }];
     core_doc::DOCUMENTS
         .iter()
         .copied()
@@ -309,43 +302,20 @@ impl ConfigCheckDoc {
     }
 }
 
-/// `bigbrotr.problem/1`: a failed command (docs/spec/api.md#errors), on stdout with `--json`.
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) struct ProblemDoc {
-    pub(crate) format: ProblemFormat,
-    /// `/docs/problems#<name>`; the name is stable.
-    #[serde(rename = "type")]
-    pub(crate) kind: String,
-    pub(crate) title: String,
-    /// The HTTP status of the same error in the API.
-    pub(crate) status: u16,
-    pub(crate) detail: String,
-    /// Commands to go on, the most likely first.
-    pub(crate) fix: Vec<String>,
-}
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
 
-impl ProblemDoc {
-    /// `name` is the stable name of the type: `/docs/problems#<name>`.
-    pub(crate) fn new(
-        name: &str,
-        title: String,
-        status: u16,
-        detail: String,
-        fix: Vec<String>,
-    ) -> ProblemDoc {
-        ProblemDoc {
-            format: ProblemFormat::V1,
-            kind: format!("/docs/problems#{name}"),
-            title,
-            status,
-            detail,
-            fix,
-        }
+    /// Property: each name of `schema json` belongs to one type: `schema json` prints the first entry of a name, so
+    /// a second entry is never printed. Source of truth: docs/spec/cli.md#json-contract, one schema name per shape.
+    #[test]
+    fn each_document_name_is_listed_once() {
+        let mut seen = HashSet::new();
+        let twice: Vec<&str> = super::documents()
+            .into_iter()
+            .map(|d| d.name)
+            .filter(|name| !seen.insert(*name))
+            .collect();
+        assert_eq!(twice, Vec::<&str>::new());
     }
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) enum ProblemFormat {
-    #[serde(rename = "bigbrotr.problem/1")]
-    V1,
 }
