@@ -45,8 +45,7 @@ const LOAD_PIECE: u64 = 64 << 20;
 /// The `--quick` profile: two steps of 4 minutes on generated events, about 10 minutes with the start.
 const QUICK_STEPS: [u32; 2] = [1, 10];
 const QUICK_MINUTES: u64 = 4;
-/// The memory of the DuckDB export; past it DuckDB spills to the run's folder. Unbounded, the export of the ten
-/// files of a full run took 58 GB of the host (measured, then killed by the OOM killer).
+/// The memory of the DuckDB export; past it DuckDB spills to the run's folder.
 const EXPORT_MEMORY: &str = "8GB";
 /// Events of the test corpus in one Parquet file of `events/` (about 2.6 M, measured): the export reads enough files.
 const EVENTS_PER_FILE: u64 = 2_500_000;
@@ -630,9 +629,11 @@ fn gives_way(steps: &[Step]) -> String {
 
 /// Exports `needed` events of the Parquet files of `dir/events` with their relays among the `relays` relays with
 /// the most sightings in those files, as `relays TAB event JSON` lines, by DuckDB. Returns the file and the corpus
-/// line of the report. The events are the newest of those files, oldest first: a live copy carries a recent
-/// `created_at`, so an epoch of live rows touches the newest partitions, as on the network; events drawn from every
-/// year would make each epoch write to dozens of old partitions, a load of history, not of live.
+/// line of the report. The events are the newest of those files: a live copy carries a recent `created_at`, so an
+/// epoch of live rows touches the newest partitions, as on the network; events drawn from every year would make each
+/// epoch write to dozens of old partitions, a load of history, not of live. The relays are ranked on those events.
+/// Each step keeps a small table (the ids, the relays, the relay list of each id) and streams the rest from the files:
+/// one query over the whole rows took 58 GB (measured); this one ran in 5 min for ten files under a bound of 16 GB.
 fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(PathBuf, String)> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("events"))?
         .filter_map(Result::ok)
@@ -650,18 +651,19 @@ fn export(dir: &Path, work: &Path, needed: u64, relays: usize) -> io::Result<(Pa
     let sql = format!(
         "SET memory_limit = '{EXPORT_MEMORY}'; SET threads = 8; SET preserve_insertion_order = false;
 SET temp_directory = '{spill}';
-COPY (
-WITH files AS (SELECT * FROM read_parquet([{list}])),
-counts AS (SELECT s.relay AS relay, count(*) AS n FROM (SELECT unnest(seen_on) AS s FROM files) GROUP BY 1),
-top AS (SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1) AS r FROM counts QUALIFY r < {relays}),
-ev AS (SELECT * FROM files ORDER BY created_at DESC, id LIMIT {needed}),
-pairs AS (SELECT ev.id, top.r FROM (SELECT id, unnest(seen_on) AS s FROM ev) ev JOIN top ON top.relay = ev.s.relay),
-agg AS (SELECT id, string_agg(r::VARCHAR, ',' ORDER BY r) AS rs FROM pairs GROUP BY id)
-SELECT concat(agg.rs, chr(9), to_json(struct_pack(id := lower(hex(ev.id)), pubkey := lower(hex(pubkey)),
-  created_at := created_at, kind := kind, tags := json(tags), content := content, sig := lower(hex(sig))))) AS line
-FROM ev JOIN agg ON agg.id = ev.id ORDER BY ev.created_at, ev.id
+CREATE TEMP TABLE pick AS SELECT id FROM {files} ORDER BY created_at DESC, id LIMIT {needed};
+CREATE TEMP TABLE top AS SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1) AS r FROM
+  (SELECT s.relay AS relay, count(*) AS n FROM
+    (SELECT unnest(seen_on) AS s FROM {files} WHERE id IN (SELECT id FROM pick)) GROUP BY 1)
+  QUALIFY r < {relays};
+CREATE TEMP TABLE agg AS SELECT p.id AS id, string_agg(top.r::VARCHAR, ',' ORDER BY top.r) AS rs FROM
+  (SELECT id, unnest(seen_on).relay AS relay FROM {files} WHERE id IN (SELECT id FROM pick)) p
+  JOIN top ON top.relay = p.relay GROUP BY p.id;
+COPY (SELECT concat(agg.rs, chr(9), to_json(struct_pack(id := lower(hex(f.id)), pubkey := lower(hex(f.pubkey)),
+  created_at := f.created_at, kind := f.kind, tags := json(f.tags), content := f.content, sig := lower(hex(f.sig)))))
+  FROM {files} f JOIN agg ON agg.id = f.id
 ) TO '{out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');",
-        list = list.join(", "),
+        files = format!("read_parquet([{}])", list.join(", ")),
         out = out.display(),
         spill = work.join("duckdb.tmp").display()
     );
