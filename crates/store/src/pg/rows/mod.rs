@@ -2,12 +2,25 @@
 //! or writes these tables (docs/spec/code.md#lanes, docs/spec/data.md#postgresql).
 //!
 //! Each function takes any `GenericClient`: a plain connection, or the transaction of the caller (the epoch
-//! transaction of docs/spec/data.md#postgresql deletes `wanted` rows with the cursors and the batch row). Times are
-//! arguments, never the clock of the database, so a test injects them.
+//! transaction of docs/spec/data.md#postgresql deletes `wanted` rows with the cursors and the batch row). A write that
+//! changes more than one row is one statement, so it is whole or absent on a plain connection too. Times are
+//! arguments, never the clock of the database, so a test injects them. No business rule lives here: the census decides
+//! relay state, maintain decides compaction; a function writes what its caller decided.
 
+pub mod alert_state;
+pub mod backup_proof;
+pub mod candidate;
+pub mod derived;
+pub mod endpoint;
 pub mod governor;
+pub mod invariant_day;
+pub mod level_raise;
 pub mod marked_day;
+pub mod migration_announce;
+pub mod part_snapshot;
+pub mod relay_state;
 pub mod relay_status;
+pub mod repeats;
 pub mod wanted;
 
 use std::error::Error as StdError;
@@ -75,7 +88,7 @@ impl<'a> FromSql<'a> for Json {
     }
 }
 
-/// An event id in a `bytea` column: 32 bytes, else the read fails.
+/// 32 bytes in a `bytea` column, an event id or a `doc_norm`: else the read fails.
 struct Id([u8; 32]);
 
 impl<'a> FromSql<'a> for Id {
