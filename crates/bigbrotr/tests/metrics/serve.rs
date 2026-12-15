@@ -369,6 +369,7 @@ where
 // histogram as `_count` and `_sum`); the names of docs/spec/flow.md#metrics.
 #[test]
 fn handles_reach_the_role() {
+    use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
     use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
 
@@ -377,10 +378,14 @@ fn handles_reach_the_role() {
     let (listener, addr) = loopback();
     let code = beside(listener, unset(), move |handles: Handles| {
         let Handles {
+            core,
             net,
             store,
             bigbrotr,
         } = handles;
+        // The core handle is set by a pool only.
+        let pool = Pool::with_metrics(41, 42, 43, &core);
+        let _held = pool.try_take(PoolKind::Message, 40).unwrap();
         let NetMetrics {
             requests,
             connections_opened,
@@ -447,6 +452,8 @@ fn handles_reach_the_role() {
         clock_offset_seconds.set(-0.375);
         let body = scrape(addr);
         for (name, value) in [
+            ("bb_core_permits_bytes{pool=\"message\"}", 40.0),
+            ("bb_core_permits_capacity_bytes{pool=\"history\"}", 42.0),
             ("bb_net_requests_total", 11.0),
             ("bb_net_connections_opened_total", 12.0),
             ("bb_net_refused_total{answer=\"429\"}", 13.0),
@@ -480,6 +487,50 @@ fn handles_reach_the_role() {
     assert_eq!(code, 7);
     // The endpoints stop with the role: the port is closed.
     assert!(std::net::TcpStream::connect(addr).is_err());
+}
+
+// Property: a pool built with the `core` handle that `serving` passes to the role shows on `/metrics`: no pool before
+// it is built, then the capacity of each pool as given to the constructor (history: its cap), the bytes of a live
+// take of 1,000 while the permit is held, and 0 for every pool after the drop. The scrape is the one way the
+// load test reads the pools (docs/spec/flow.md#idle-pools); a pool label is one of three fixed words.
+// Source of truth: the sizes and the take written here by hand; docs/spec/flow.md#metrics (row "permits").
+#[test]
+fn permit_gauges_served() {
+    use bigbrotr_core::permit::{Pool, PoolKind};
+
+    const POOLS: [(&str, u64); 3] = [("live", 4_096), ("history", 8_192), ("message", 2_048)];
+    let bytes = |pool: &str| format!("bb_core_permits_bytes{{pool=\"{pool}\"}}");
+    let capacity = |pool: &str| format!("bb_core_permits_capacity_bytes{{pool=\"{pool}\"}}");
+    let (listener, addr) = loopback();
+    let code = beside(listener, unset(), move |handles| {
+        let before = scrape(addr);
+        assert!(!before.contains("bb_core_permits_bytes{"), "{before}");
+        let pool = Pool::with_metrics(4_096, 8_192, 2_048, &handles.core);
+        let permit = pool.try_take(PoolKind::Live, 1_000).unwrap();
+        let body = scrape(addr);
+        for (name, size) in POOLS {
+            assert_eq!(sample(&body, &capacity(name)), Some(size), "{body}");
+            let held = if name == "live" { 1_000 } else { 0 };
+            assert_eq!(sample(&body, &bytes(name)), Some(held), "{body}");
+        }
+        assert!(
+            body.contains("\nbb_core_permits_bytes{pool=\"live\"} 1000\n"),
+            "{body}"
+        );
+        let pools = body
+            .lines()
+            .filter(|l| l.starts_with("bb_core_permits_"))
+            .count();
+        assert_eq!(pools, 6, "{body}");
+        drop(permit);
+        let body = scrape(addr);
+        for (name, size) in POOLS {
+            assert_eq!(sample(&body, &bytes(name)), Some(0_u64), "{body}");
+            assert_eq!(sample(&body, &capacity(name)), Some(size), "{body}");
+        }
+        0
+    });
+    assert_eq!(code, 0);
 }
 
 // Property: a scrape at the first instant of the role, before the thread of the endpoints may run, is answered; a

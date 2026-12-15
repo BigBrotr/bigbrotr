@@ -1,8 +1,8 @@
 //! The metrics of the process (docs/spec/code.md#metrics): one explicit registry, with the sub-registry of each crate
-//! (`bb_net`, `bb_store`, `bb_bigbrotr`), the `bb_bigbrotr_*` names of docs/spec/flow.md#metrics, and the metrics
-//! reference that `bigbrotr schema metrics` prints from the HELP lines. The endpoints are in `serve`. The admission
-//! names (`admitted`, `dedupe_hit_ratio`, `fallback_queue`) are registered once, by `collect/metrics.rs`, with the
-//! verdict words of docs/spec/collect.md#verification; the served registry takes them with #1329.
+//! (`bb_core`, `bb_net`, `bb_store`, `bb_bigbrotr`), the `bb_bigbrotr_*` names of docs/spec/flow.md#metrics, and the
+//! metrics reference that `bigbrotr schema metrics` prints from the HELP lines. The endpoints are in `serve`. The
+//! admission names (`admitted`, `dedupe_hit_ratio`, `fallback_queue`) are registered once, by `collect/metrics.rs`,
+//! with the verdict words of docs/spec/collect.md#verification; the served registry takes them with #1329.
 //!
 //! No label value comes from a relay: each label of this crate is an enum of fixed words.
 
@@ -21,6 +21,7 @@ pub(crate) use serve::{COLLECT_PORT, serving};
 /// The handles that the `register` of each crate returns. Clones count into the same series.
 #[derive(Clone, Debug)]
 pub(crate) struct Handles {
+    pub(crate) core: bigbrotr_core::metrics::PermitMetrics,
     pub(crate) net: bigbrotr_net::metrics::NetMetrics,
     pub(crate) store: bigbrotr_store::metrics::StoreMetrics,
     // The reference needs no placeholder series of this crate: every series exists from the start.
@@ -37,6 +38,7 @@ pub(crate) struct Handles {
 pub(crate) fn registry() -> (Registry, Handles) {
     let mut registry = Registry::default();
     let handles = Handles {
+        core: bigbrotr_core::metrics::register(&mut registry),
         net: bigbrotr_net::metrics::register(&mut registry),
         store: bigbrotr_store::metrics::register(&mut registry),
         bigbrotr: register(&mut registry),
@@ -48,7 +50,18 @@ pub(crate) fn registry() -> (Registry, Handles) {
 /// text. A scrape leaves out a family with no series (docs/spec/code.md#metrics), and the reference has a row for
 /// every registered metric. The values are placeholders: the reference prints no label value.
 pub(crate) fn reference_registry() -> Registry {
-    let (registry, Handles { net, store, .. }) = registry();
+    let (
+        registry,
+        Handles {
+            core, net, store, ..
+        },
+    ) = registry();
+    // A pool built with the handle makes these series; the reference is read before any pool is.
+    let live = bigbrotr_core::metrics::PoolLabel {
+        pool: bigbrotr_core::permit::PoolKind::Live,
+    };
+    let _ = core.permits_bytes.get_or_create(&live);
+    let _ = core.permits_capacity_bytes.get_or_create(&live);
     let _ = net
         .refused
         .get_or_create(&bigbrotr_net::metrics::AnswerLabel {
@@ -574,8 +587,9 @@ mod tests {
             }
         }
         // 5 x 3 spot checks with two labels each; one answer; one table in each of the two
-        // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram.
-        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2));
+        // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram;
+        // one pool in each of the two permit families.
+        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2) + 2);
     }
 
     // Property: the registry that `/metrics` serves and the one that the reference reads hold the same metrics of the
@@ -588,6 +602,8 @@ mod tests {
         let served = descriptors(&registry().0);
         assert_eq!(served, descriptors(&reference_registry()));
         for name in [
+            "bb_core_permits_bytes",
+            "bb_core_permits_capacity_bytes",
             "bb_net_requests",
             "bb_store_parts_max",
             "bb_bigbrotr_live_lag_seconds",

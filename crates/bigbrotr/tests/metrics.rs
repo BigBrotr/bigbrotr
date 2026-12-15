@@ -142,8 +142,9 @@ async fn endpoints() {
 }
 
 // Property: `bigbrotr schema metrics` exits 0 and prints a Markdown table with one row per metric, each name once,
-// with every `bb_bigbrotr_*` name of the politeness, spot check, machine and lag rows (admission: #1329).
-// Source of truth: docs/spec/flow.md#metrics, the names copied here by hand.
+// with every `bb_bigbrotr_*` name of the politeness, spot check, machine and lag rows (admission: #1329), and the
+// two permit gauges of core, each as a gauge in bytes.
+// Source of truth: docs/spec/flow.md#metrics, the names, types and units copied here by hand.
 #[test]
 fn schema_metrics() {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
@@ -156,12 +157,19 @@ fn schema_metrics() {
     assert_eq!(lines.next(), Some("| Metric | Type | Unit | Help |"));
     assert_eq!(lines.next(), Some("|---|---|---|---|"));
     let mut names = BTreeSet::new();
+    let mut gauges = BTreeSet::new();
     for row in lines {
         let cells: Vec<&str> = row.trim_matches('|').split(" | ").collect();
         assert_eq!(cells.len(), 4, "{row}");
         let name = cells[0].trim().trim_matches('`');
         assert!(name.starts_with("bb_"), "{row}");
         assert!(names.insert(name.to_owned()), "twice: {row}");
+        if (cells[1], cells[2]) == ("gauge", "bytes") {
+            gauges.insert(name.to_owned());
+        }
+    }
+    for name in ["bb_core_permits_bytes", "bb_core_permits_capacity_bytes"] {
+        assert!(gauges.contains(name), "{name}: {text}");
     }
     for name in [
         "bb_bigbrotr_live_lag_seconds",
