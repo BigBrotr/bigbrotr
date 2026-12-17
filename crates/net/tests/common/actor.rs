@@ -425,3 +425,18 @@ impl Run {
         }
     }
 }
+
+/// The most of `times` in any 60 s: a sliding window, as the relay and the ceiling count.
+pub(crate) fn most_in_a_minute(times: &[Instant]) -> usize {
+    let minute = Duration::from_secs(60);
+    times
+        .iter()
+        .map(|t| {
+            times
+                .iter()
+                .filter(|u| *t <= **u && **u < *t + minute)
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
