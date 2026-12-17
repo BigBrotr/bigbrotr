@@ -443,7 +443,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
         passes: VecDeque::new(),
         quiet_until: None,
         gap_from_ms,
-        live_ended_ms: None,
+        live_sub: 0,
+        live_ended: None,
         failures: 0,
         first_failure: None,
         violations: 0,
@@ -504,9 +505,12 @@ struct Actor<R> {
     quiet_until: Option<Duration>,
     /// The start of the live coverage gap that no recovery `REQ` got an `EOSE` for.
     gap_from_ms: Option<i64>,
-    /// The end of the last live session: a live session that ends after a recovery `REQ` went out is a new gap,
-    /// which that recovery does not ask.
-    live_ended_ms: Option<i64>,
+    /// The number of the last live subscription: a live `REQ` after a `CLOSE`, a `CLOSED` or a new socket is a new
+    /// one. A recovery ends the gap only for the subscription that was out at its request (`Conn::gap_live`).
+    live_sub: u64,
+    /// The end of the last live session and the number of its subscription: a live session that ends after a
+    /// recovery `REQ` went out is a new gap, which that recovery does not ask.
+    live_ended: Option<(i64, u64)>,
     /// The failures of the current run, and the clock time of its first (docs/spec/collect.md#backoff).
     failures: u32,
     first_failure: Option<Duration>,
@@ -698,9 +702,10 @@ struct Live {
     next: Option<Running>,
     /// A live `REQ` went out and no `CLOSE` or `CLOSED` ended it.
     subscribed: bool,
-    /// The gap start is the request time of a recovery that was asked after this subscription and answered before
-    /// its session started: the subscription reads the time from that request on, so its session ends that gap.
-    reads_gap: bool,
+    /// The number of this subscription when the gap start is the request time of a recovery that went out after its
+    /// `REQ` and was answered while it waited for its answer: the subscription reads the time from that request on,
+    /// so its session ends that gap. A later subscription has another number and ends nothing.
+    reads_gap: Option<u64>,
     /// A refused `NOTICE` answered the `REQ` that waits: a further `NOTICE` refuses it no more, so a flood of them
     /// gives one pause and one report.
     refused: bool,
@@ -723,6 +728,9 @@ struct Conn {
     gap: Option<Running>,
     /// As `Live::refused`, for the recovery `REQ`.
     gap_refused: bool,
+    /// The number of the live subscription that was out when the recovery `REQ` went out (`Actor::live_sub`); `None`
+    /// when none was.
+    gap_live: Option<u64>,
     ping: Keepalive,
     /// The clock time of the next live subscription, while a pause of the host keeps it from going out.
     resubscribe_at: Option<Duration>,
@@ -843,11 +851,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 early: None,
                 next: None,
                 subscribed: false,
-                reads_gap: false,
+                reads_gap: None,
                 refused: false,
             },
             gap: None,
             gap_refused: false,
+            gap_live: None,
             ping: Keepalive {
                 next: now + PING_EVERY,
                 waiting: false,
@@ -1255,7 +1264,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         if let Some(filter) = c.want_live.take() {
             // Only the 24 h renewal asks a live `REQ` while a live session runs.
-            let filter = if c.live.session.is_some() {
+            let renews = c.live.session.is_some();
+            let filter = if renews {
                 self.renewal(c).await?
             } else {
                 filter
@@ -1266,9 +1276,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             c.live.asked_at = self.ctx.shared.clock.now();
             c.live.filter = filter;
             c.live.refused = false;
-            // Only a subscription that was open at the request of the recovery reads its gap: the `REQ` that
-            // replaces one that ignored `limit:0` keeps it, a new subscription does not.
-            c.live.reads_gap &= c.live.subscribed;
+            // A `REQ` after a `CLOSE` (the renewal) or with no subscription out is a new subscription; the one that
+            // replaces a subscription that ignored `limit:0` continues it.
+            if renews || !c.live.subscribed {
+                self.live_sub += 1;
+            }
             c.live.subscribed = true;
             return Ok(());
         }
@@ -1290,6 +1302,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         req(c, slot, GAP, filter).await?;
         c.gap_refused = false;
+        c.gap_live = c.live.subscribed.then_some(self.live_sub);
         // `until` is in the filter: the window asked ends after it.
         let to = until.saturating_add(1);
         let window = Window {
@@ -1607,13 +1620,21 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if let Some(mut s) = c.gap.take() {
                     self.success();
                     s.page(len);
-                    // The recovery asked up to its request time: a live session that ended at or after it left a
-                    // gap of its own, from its end. With no live session now (its `REQ` refused, closed or not yet
-                    // answered), the time from the request on is unread: the gap starts there, until the session
-                    // of a live `REQ` that waits for its answer starts (`start_live`).
-                    let ended = self.live_ended_ms.filter(|&end| end >= s.started_ms);
-                    let unread = c.live.session.is_none().then_some(s.started_ms);
-                    c.live.reads_gap = ended.is_none() && unread.is_some() && c.live.subscribed;
+                    // The recovery asked up to its request time, and only the live subscription that was out then
+                    // reads from there on. A session of it that ended at or after the request left a gap of its
+                    // own, from its end. Else, unless a session of it runs now, the time from the request on is
+                    // unread, and the gap starts there: a later subscription does not read it, and one that still
+                    // waits for its answer (its `REQ`, or the `REQ` that replaces it) reads it once its session
+                    // starts (`start_live`).
+                    let ended = self
+                        .live_ended
+                        .filter(|&(end, sub)| end >= s.started_ms && Some(sub) == c.gap_live)
+                        .map(|(end, _)| end);
+                    let out = c.live.subscribed && c.gap_live == Some(self.live_sub);
+                    let unread = (!out || c.live.session.is_none()).then_some(s.started_ms);
+                    let waits = c.live.unanswered > 0 || c.want_live.is_some();
+                    c.live.reads_gap = (ended.is_none() && out && unread.is_some() && waits)
+                        .then_some(self.live_sub);
                     self.gap_from_ms = ended.or(unread);
                     self.end(c, s, Status::Interrupted, at).await;
                     if req_close(c, GAP).await.is_err() {
@@ -1649,7 +1670,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.live.session = Some(live);
         c.renew_at = Some(self.ctx.shared.clock.now() + RENEW);
         // The recovery asked up to its request, and this subscription was open at the relay from before it.
-        if std::mem::take(&mut c.live.reads_gap) {
+        if c.live.reads_gap.take() == Some(self.live_sub) {
             self.gap_from_ms = None;
         }
     }
@@ -1822,7 +1843,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             Some(s) => {
                 // The coverage that a recovery asks for later: from the older start while no recovery got it.
                 self.gap_from_ms = self.gap_from_ms.or(Some(at));
-                self.live_ended_ms = Some(at);
+                self.live_ended = Some((at, self.live_sub));
                 s
             }
             None => {
