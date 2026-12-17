@@ -1,0 +1,259 @@
+//! `BACKUP.json` (`bigbrotr.backup/1`) and the three choices made from manifests alone: the piece of each partition
+//! (docs/spec/deploy.md#backup, "Which piece is the base"), the kept set and the needed pieces of expiry
+//! ("Retention that never deletes a base in use").
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// A partition gets a new base piece when its chain reaches this many pieces, so a restore reads a bounded chain
+/// (start value, docs/spec/deploy.md#backup).
+pub const MAX_CHAIN: usize = 30;
+
+/// Every backup of the last 35 days is kept (start value).
+pub const KEEP_DAYS: i64 = 35;
+
+/// The manifest of one backup. Written last: a backup with it is complete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Manifest {
+    pub format: ManifestFormat,
+    /// The UTC start time to the minute, `2027-05-16T0911Z`.
+    pub id: String,
+    pub tag: Option<String>,
+    /// The version of the binary that wrote it.
+    pub bigbrotr: String,
+    pub schema: SchemaVersions,
+    pub epoch: Cut,
+    pub tables: Vec<TableEntry>,
+    pub postgres: Vec<PostgresFile>,
+    /// The config files, paths under the backup's folder.
+    pub config: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ManifestFormat {
+    #[serde(rename = "bigbrotr.backup/1")]
+    V1,
+}
+
+/// The highest `version` of each engine's ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SchemaVersions {
+    pub clickhouse: u32,
+    pub postgres: u32,
+}
+
+/// The last acknowledged epoch and its insert day; `null` before the first epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Cut {
+    pub last_acked: Option<i64>,
+    pub ins: Option<i32>,
+}
+
+/// One partition of a record table: the piece that holds its data and the pieces under it, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TableEntry {
+    pub table: String,
+    /// The `partition_id` of `system.parts`; `all` for a table with no `PARTITION BY`.
+    pub partition: String,
+    /// `count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its
+    /// chain gives, without the rows that a lightweight `DELETE` hid.
+    pub rows: u64,
+    pub piece: String,
+    pub chain: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PostgresFile {
+    pub table: String,
+    pub rows: u64,
+    /// The path under the backup's folder.
+    pub file: String,
+    /// BLAKE3 of the file as written, hex.
+    pub blake3: String,
+}
+
+/// `pieces/<table>/<partition>/<backup id>`: the folder of one ClickHouse `BACKUP`.
+pub fn piece_path(table: &str, partition: &str, id: &str) -> String {
+    format!("pieces/{table}/{partition}/{id}")
+}
+
+/// What the new backup does with one partition that exists now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// Not copied: the manifest names the entry of the newest complete manifest again.
+    Same,
+    /// Copied whole, with no base.
+    Base,
+    /// Copied as an increment on `base`; `chain` is the chain of the new piece.
+    Increment { base: String, chain: Vec<String> },
+}
+
+/// The piece of one partition. `last`: its entry in the newest complete manifest, never a folder at the target, because
+/// an interrupted backup leaves a piece that ClickHouse refuses as a base. `rows`: `count()` of the partition now.
+/// `changed`: a part of it was written at or after the start minute of that manifest. `chain_bad`: a failed proof
+/// marked its chain.
+pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, chain_bad: bool) -> Choice {
+    let Some(last) = last else {
+        return Choice::Base;
+    };
+    if chain_bad {
+        return Choice::Base;
+    }
+    if !changed && last.rows == rows {
+        return Choice::Same;
+    }
+    // The pieces a restore reads now: the chain and the piece. At MAX_CHAIN the next copy is a base.
+    if last.chain.len() + 1 >= MAX_CHAIN {
+        return Choice::Base;
+    }
+    let mut chain = last.chain.clone();
+    chain.push(last.piece.clone());
+    Choice::Increment {
+        base: last.piece.clone(),
+        chain,
+    }
+}
+
+/// The ids that expiry keeps: every backup at or after `cutoff` (the id of the time 35 days ago; ids sort as times),
+/// the newest whose tag starts with `pre-` (the rollback point of `upgrade`) and the newest with any other tag.
+pub fn kept(manifests: &[Manifest], cutoff: &str) -> BTreeSet<String> {
+    let mut keep: BTreeSet<String> = manifests
+        .iter()
+        .filter(|m| m.id.as_str() >= cutoff)
+        .map(|m| m.id.clone())
+        .collect();
+    let newest = |pre: bool| {
+        manifests
+            .iter()
+            .filter(|m| {
+                m.tag
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("pre-") == pre)
+            })
+            .map(|m| m.id.clone())
+            .max()
+    };
+    keep.extend(newest(true));
+    keep.extend(newest(false));
+    keep
+}
+
+/// Every piece and chain member that a kept manifest names.
+pub fn needed<'a>(manifests: impl IntoIterator<Item = &'a Manifest>) -> BTreeSet<String> {
+    manifests
+        .into_iter()
+        .flat_map(|m| m.tables.iter())
+        .flat_map(|t| std::iter::once(&t.piece).chain(t.chain.iter()))
+        .cloned()
+        .collect()
+}
+
+/// The newest manifest's entry of each `(table, partition)`.
+pub fn entries(manifest: Option<&Manifest>) -> BTreeMap<(String, String), TableEntry> {
+    manifest
+        .into_iter()
+        .flat_map(|m| m.tables.iter())
+        .map(|t| ((t.table.clone(), t.partition.clone()), t.clone()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(piece: &str, chain: &[&str], rows: u64) -> TableEntry {
+        TableEntry {
+            table: "events".into(),
+            partition: "202705".into(),
+            rows,
+            piece: piece.into(),
+            chain: chain.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    fn manifest(id: &str, tag: Option<&str>, tables: Vec<TableEntry>) -> Manifest {
+        Manifest {
+            format: ManifestFormat::V1,
+            id: id.into(),
+            tag: tag.map(str::to_owned),
+            bigbrotr: "0.3.0".into(),
+            schema: SchemaVersions {
+                clickhouse: 1,
+                postgres: 1,
+            },
+            epoch: Cut {
+                last_acked: None,
+                ins: None,
+            },
+            tables,
+            postgres: Vec::new(),
+            config: Vec::new(),
+        }
+    }
+
+    // Property: the base rules of docs/spec/deploy.md#backup: no entry or a bad chain gives a base; an unchanged
+    // partition names the same piece; a change gives an increment on the named piece, and a base once the chain holds
+    // 30 pieces. Source of truth: the rules as the spec writes them, with the chain lengths counted by hand.
+    #[test]
+    fn choose_follows_the_base_rules() {
+        let last = entry("p/b", &["p/a"], 10);
+        assert_eq!(choose(None, 10, false, false), Choice::Base);
+        assert_eq!(choose(Some(&last), 10, false, true), Choice::Base);
+        assert_eq!(choose(Some(&last), 10, false, false), Choice::Same);
+        let inc = Choice::Increment {
+            base: "p/b".into(),
+            chain: vec!["p/a".into(), "p/b".into()],
+        };
+        assert_eq!(choose(Some(&last), 10, true, false), inc);
+        assert_eq!(choose(Some(&last), 11, false, false), inc);
+        let names: Vec<String> = (0..28).map(|i| format!("p/{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        // 28 under the piece: 29 pieces, the increment makes 30.
+        assert!(matches!(
+            choose(Some(&entry("p/x", &refs, 1)), 2, true, false),
+            Choice::Increment { chain, .. } if chain.len() == 29
+        ));
+        let names: Vec<String> = (0..29).map(|i| format!("p/{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(
+            choose(Some(&entry("p/x", &refs, 1)), 2, true, false),
+            Choice::Base
+        );
+    }
+
+    // Property: the kept set of docs/spec/deploy.md#backup, step 1: the last 35 days, the newest `pre-` tag and the
+    // newest other tag, each kept apart. Source of truth: the example ids, sorted by hand.
+    #[test]
+    fn kept_holds_window_and_two_tags() {
+        let ms = vec![
+            manifest("2027-01-01T0300Z", Some("pre-0.4.0"), vec![]),
+            manifest("2027-01-02T0300Z", Some("pre-0.5.0"), vec![]),
+            manifest("2027-01-03T0300Z", Some("mine"), vec![]),
+            manifest("2027-01-04T0300Z", Some("later"), vec![]),
+            manifest("2027-01-05T0300Z", None, vec![]),
+            manifest("2027-03-01T0300Z", None, vec![]),
+        ];
+        let keep = kept(&ms, "2027-02-01T0300Z");
+        let want: BTreeSet<String> = ["2027-01-02T0300Z", "2027-01-04T0300Z", "2027-03-01T0300Z"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(keep, want);
+    }
+
+    // Property: a piece is needed while a kept manifest names it, as its piece or in a chain. Source of truth: two
+    // manifests written by hand.
+    #[test]
+    fn needed_is_pieces_and_chains() {
+        let a = manifest("a", None, vec![entry("p/2", &["p/1"], 1)]);
+        let b = manifest("b", None, vec![entry("q/1", &[], 1)]);
+        let got = needed([&a, &b]);
+        let want: BTreeSet<String> = ["p/1", "p/2", "q/1"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(got, want);
+    }
+}
