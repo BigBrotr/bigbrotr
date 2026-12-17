@@ -10,6 +10,8 @@
 # The NIP-77 relays of v0.2-nip77.sh (a NEG-OPEN got NEG-MSG in every pass; strfry and two other families):
 # nip77: wss://nostr.bitcoiner.social wss://nostr.kosmos.org wss://relay.azzamo.net
 # nip77: wss://pyramid.fiatjaf.com wss://croissant.fiatjaf.com
+# On 2026-12-17 bigbrotr relay probe (the class probe of collect, docs/spec/collect.md#class) gave class nip77 to each
+# of the 5 in 2 passes; a relay of the list with no NIP-77 (nostr-rs-relay, nostream) got live or paged (#1371).
 wss://nos.lol
 wss://relay.ditto.pub
 wss://relay.dreamith.to
