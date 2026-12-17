@@ -120,9 +120,5 @@ pub fn register(registry: &mut Registry) -> NetMetrics {
         "Bytes read from relay sockets, by the method of the sessions the socket reads for: live, req, neg",
         metrics.received.clone(),
     );
-    // Each method has its series from the start: a scrape shows 0 before the first byte, not no series.
-    for method in [Method::Live, Method::Req, Method::Neg] {
-        let _ = metrics.received(method);
-    }
     metrics
 }

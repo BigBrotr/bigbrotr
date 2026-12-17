@@ -95,7 +95,12 @@ impl Meter {
         for m in meters {
             for c in m.conns.lock().unwrap().iter_mut() {
                 if let Some(q) = queued(&table, c) {
-                    c.read = c.total() - q;
+                    c.read = c.total().checked_sub(q).unwrap_or_else(|| {
+                        panic!(
+                            "the kernel queues {q} B on a connection the meter wrote {} B to",
+                            c.total()
+                        )
+                    });
                 }
                 read += c.read;
             }
@@ -154,19 +159,27 @@ async fn forward(tcp: TcpStream, relay: SocketAddr, i: usize, conns: Arc<Mutex<V
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            if to_actor.write_all(&buf[..n]).await.is_err() {
-                break;
-            }
-            total += u64::try_from(n).unwrap();
-            let mut conns = conns.lock().unwrap();
             if let Some(bytes) = head.as_mut() {
                 bytes.extend_from_slice(&buf[..n]);
                 if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                    conns[i].http = u64::try_from(end + 4).unwrap();
+                    conns.lock().unwrap()[i].http = u64::try_from(end + 4).unwrap();
                     head = None;
                 }
             }
-            conns[i].sent.push((Instant::now(), total));
+            // Each write counts when it returns: the kernel queues its bytes then, also those of a partial write.
+            let mut rest = &buf[..n];
+            while !rest.is_empty() {
+                let w = match to_actor.write(rest).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(w) => w,
+                };
+                total += u64::try_from(w).unwrap();
+                conns.lock().unwrap()[i].sent.push((Instant::now(), total));
+                rest = &rest[w..];
+            }
+            if !rest.is_empty() {
+                break;
+            }
         }
         let _ = to_actor.shutdown().await;
     };

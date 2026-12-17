@@ -55,17 +55,53 @@ mod bandwidth {
     /// A tap that pads each `EVENT` frame of the subscriptions that start with `sub` with spaces after its `[`, up to
     /// `size` bytes: valid NIP-01 JSON, more bytes per copy.
     fn pad(sub: &'static str, size: usize) -> Play {
-        let head = format!(r#"["EVENT","{sub}"#);
+        pad_head(format!(r#"["EVENT","{sub}"#), size, |_| {})
+    }
+
+    /// A tap that pads each frame of the relay that starts with `head` as `pad` does, and calls `first` before it
+    /// passes the first of them.
+    fn pad_head(head: String, size: usize, first: impl Fn(&str) + Send + Sync + 'static) -> Play {
+        let seen = std::sync::atomic::AtomicBool::new(false);
         Play {
             up: Box::new(|text| Up::Pass(text.to_owned())),
             down: Box::new(move |text| {
-                if text.starts_with(&head) && text.len() < size {
+                if !text.starts_with(&head) {
+                    return Some(text.to_owned());
+                }
+                if !seen.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    first(text);
+                }
+                if text.len() < size {
                     Some(format!("[{}{}", " ".repeat(size - text.len()), &text[1..]))
                 } else {
                     Some(text.to_owned())
                 }
             }),
         }
+    }
+
+    /// A tap as `pad_head` that, when the relay starts the first frame of `head`, queues `n` takes of the whole budget
+    /// `bw`: `n` s of takes, ahead of every read of the socket past the first take of that request. Returns the
+    /// instants at which those takes are given.
+    fn hold(
+        head: String,
+        size: usize,
+        bw: &Bandwidth,
+        n: usize,
+    ) -> (Play, Arc<Mutex<Vec<Instant>>>) {
+        let given = Arc::new(Mutex::new(Vec::new()));
+        let (bw, out) = (bw.clone(), given.clone());
+        let play = pad_head(head, size, move |_| {
+            for _ in 0..n {
+                let (bw, given) = (bw.clone(), given.clone());
+                tokio::spawn(async move {
+                    let mut take = bw.take(bw.size()).await;
+                    given.lock().unwrap().push(Instant::now());
+                    take.spend(take.bytes());
+                });
+            }
+        });
+        (play, out)
     }
 
     fn budget(rate: u64) -> Bandwidth {
@@ -259,6 +295,59 @@ mod bandwidth {
         assert!(received(&[live_metrics], Method::Live) > 0);
         drain.abort();
         hostile.stop(Stop::Clean).await;
+    }
+
+    /// Hostile, a wait for the budget is not silence (docs/spec/flow.md#governor): the relay of
+    /// `hostile_page_stops_at_the_budget` starts its page, and 35 takes of the whole budget, 35 s of it, queue at that
+    /// instant, so the socket's next read past the first take of the page waits longer than `silent_s` (30 s). The
+    /// session ends `ok` after the last of those takes, never by silence.
+    #[tokio::test(start_paused = true)]
+    async fn budget_wait_is_not_silence_in_a_page() {
+        const RATE: u64 = 1_000_000;
+        const HELD: usize = 35;
+        let (corpus, w) = days(1, 1_000);
+        let net = replay(config(corpus, 1, Vec::new())).await;
+        let bw = budget(RATE);
+        let (play, given) = hold(r#"["EVENT","h"#.to_owned(), 10_000, &bw, HELD);
+        let tap = Tap::play(net.addr(0), play).await;
+        let run = spawn_budget(tap.addr, false, limits(), Some(bw.clone()), unknown());
+        run.actor.history(w, Class::Paged, SessionId(1), None);
+        let (run, ends, _) = tokio::time::timeout(LOST, drive(run, 1)).await.unwrap();
+        held_through(&given.lock().unwrap(), HELD, &ends[0]);
+        run.stop(Stop::Clean).await;
+    }
+
+    /// The same in a NIP-77 reconciliation (`Sync::read`): the relay's first `NEG-MSG` is padded to 300,000 B, above
+    /// the first take of its `NEG-OPEN` (the budget, 97 KiB at 100 KB/s), and 35 s of takes queue when it starts.
+    #[tokio::test(start_paused = true)]
+    async fn budget_wait_is_not_silence_in_a_reconciliation() {
+        const RATE: u64 = 100_000;
+        const HELD: usize = 35;
+        let (corpus, w) = days(1, 100);
+        let mut cfg = config(corpus, 1, Vec::new());
+        cfg.classes = vec![RelayClass::Nip77(Nip77::default())];
+        let net = replay(cfg).await;
+        let bw = budget(RATE);
+        let (play, given) = hold(r#"["NEG-MSG""#.to_owned(), 300_000, &bw, HELD);
+        let tap = Tap::play(net.addr(0), play).await;
+        let run = spawn_budget(tap.addr, false, limits(), Some(bw.clone()), unknown());
+        run.actor.history(w, Class::Nip77, SessionId(1), None);
+        let (run, ends, _) = tokio::time::timeout(LOST, drive(run, 1)).await.unwrap();
+        held_through(&given.lock().unwrap(), HELD, &ends[0]);
+        run.stop(Stop::Clean).await;
+    }
+
+    /// Every held take was given, the last more than `silent_s` after the first one queued and before the end of the
+    /// session, and the session ended `ok`.
+    fn held_through(given: &[Instant], n: usize, end: &SessionEnd) {
+        assert_eq!(end.status, Status::Ok, "{end:?}");
+        assert_eq!(
+            given.len(),
+            n,
+            "the session ended before the held takes: {end:?}"
+        );
+        let (first, last) = (given[0], given[n - 1]);
+        assert!(last - first > Duration::from_secs(30), "{:?}", last - first);
     }
 
     /// A `REQ` page, which reserves 1.25 MB (2 × a budget of 625 KB/s, so its first take is the whole budget), goes

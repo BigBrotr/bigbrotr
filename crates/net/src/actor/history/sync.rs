@@ -280,10 +280,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(socket) => socket,
             Err(status) => return Counted::End(status),
         };
-        let deadline = self.deadline();
+        let mut deadline = self.deadline();
         let mut none = None;
         loop {
-            let (text, _permit) = match self.read(&mut socket, None, &mut none, deadline).await {
+            let (text, _permit) = match self.read(&mut socket, None, &mut none, &mut deadline).await
+            {
                 Read::Text(text, permit) => (text, permit),
                 Read::Silent => {
                     // The socket is sound: the relay only does not answer `COUNT`.
@@ -391,7 +392,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut rounds = 0u32;
         loop {
             let (text, _permit) = match self
-                .read(&mut socket, Some(s), &mut reserve, deadline)
+                .read(&mut socket, Some(s), &mut reserve, &mut deadline)
                 .await
             {
                 Read::Text(text, permit) => (text, permit),
@@ -574,17 +575,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The next text frame before `deadline`, with the permit of its bytes out of `reserve`. A dropped message above
-    /// the limit counts in `s`, when given, as in a walk.
+    /// the limit counts in `s`, when given, as in a walk. A wait for the budget moves `deadline` for the caller too, so
+    /// the read after a late frame of an earlier request does not start past it.
     async fn read(
         &mut self,
         socket: &mut Socket,
         s: Option<&mut Running>,
         reserve: &mut Option<Permit>,
-        deadline: Duration,
+        deadline: &mut Duration,
     ) -> Read {
         let clock = self.ctx.shared.clock.clone();
         let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
-        let mut deadline = deadline;
         let text = loop {
             let wait = deadline.saturating_sub(clock.now());
             let starved = socket.ws.get_ref().starved();
@@ -596,7 +597,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             // A wait for the budget is not silence: the silence clock starts again after it.
             if frame.is_none() && starving(socket, starved) {
-                deadline = clock.now() + silent;
+                *deadline = clock.now() + silent;
                 continue;
             }
             match frame {
