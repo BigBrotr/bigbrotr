@@ -1149,6 +1149,8 @@ async fn drops_pass_engine_limits() {
         format!("GRANT SELECT ON system.parts TO {name}"),
         format!("GRANT SELECT ON system.disks TO {name}"),
         format!("GRANT SELECT ON system.storage_policies TO {name}"),
+        // The wait of step 3 reads whether a chain insert runs, as `doctor` does (docs/spec/data.md#writer-stopped).
+        format!("GRANT SELECT(query_id) ON system.processes TO {name}"),
     ] {
         ch.query(&sql).execute().await.unwrap();
     }

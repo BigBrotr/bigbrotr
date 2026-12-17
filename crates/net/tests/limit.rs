@@ -12,6 +12,11 @@
 //! Source of truth: the bytes the test writes behind the TLS front of the tests (a TLS stack apart from the dial's),
 //! framed here by RFC 6455, section 5.2; what the relay reads back on the same socket (the pong, the close frame);
 //! the connections it accepts; the paused clock of the test.
+//!
+//! Property: a live text message above the socket reserve of 128 KiB takes the rest from the message pool at its
+//! frame header, before its payload is read (docs/spec/flow.md#permits, item 5); with the pool empty the socket is not
+//! read, and the pause limit counts the wait. Source of truth: the bytes of the pool that the test holds, the paused
+//! clock, and the connections the relay accepts.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -19,18 +24,21 @@ mod common;
 
 mod limit {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Class, EventId, Method, SessionId, Window};
     use bigbrotr_net::actor::{Limits, Report, SessionEnd, SessionOpen, Stop};
+    use bigbrotr_net::addr::Clock;
     use bigbrotr_replay::fixtures;
     use tokio::io::AsyncWriteExt;
     use tokio::time::Instant;
     use tokio_tungstenite::tungstenite::Message;
     use tracing::Level;
 
-    use crate::common::actor::{Run, limits, spawn_wss};
+    use crate::common::actor::{Counter, POOL_BYTES, Run, limits, spawn_with, spawn_wss};
     use crate::common::log::{Line, Lines};
     use crate::common::raw::{Conn, Raw, event_message, frame, header, live_event};
     use crate::common::tls::{self, Front};
@@ -941,5 +949,124 @@ mod limit {
         let last = stopped(run).await;
         assert_eq!(last.session, open.session);
         assert!(!last.filter.contains("gap"));
+    }
+
+    /// The socket reserve of a live message (docs/spec/flow.md#permits, item 5).
+    const RESERVE: usize = 128 * 1024;
+    /// The message pool of the actor in `message_pool_before_read`.
+    const MESSAGE_POOL: u64 = 1_000;
+
+    /// An actor on a `ws` relay whose bytes the test writes, with a message pool of `MESSAGE_POOL` bytes and its live
+    /// session open.
+    async fn small_pool() -> (Raw, Run, Conn, Pool, SessionOpen) {
+        let raw = Raw::bind().await;
+        let pool = Pool::new(POOL_BYTES, POOL_BYTES, MESSAGE_POOL);
+        let mut run = spawn_with(raw.addr, pool.clone(), Arc::new(Counter::default()));
+        let mut conn = raw.accept().await;
+        conn.subscribe().await;
+        let open = run.open().await;
+        (raw, run, conn, pool, open)
+    }
+
+    /// The actor reads what the relay sent, with the clock held: the instant at which it stopped.
+    async fn settle(run: &Run) -> i64 {
+        let at = run.clock.unix_ms();
+        for _ in 0..1_000 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(run.clock.unix_ms(), at, "the clock moved");
+        at
+    }
+
+    /// The message pool before a large live message: with the whole pool held by the test, a message at the reserve
+    /// is read and the event after it comes; one byte over, the socket waits at the header, so the event after it
+    /// does not come, the pool stays as the test holds it, and after 10 s unread the live session ends at the instant
+    /// the reads stopped. When the test frees the pool the message takes its one byte, both are read, and the pool
+    /// returns to 0. A message whose rest is above the whole pool ends the socket with the message-limit gap, as a
+    /// message above the limit. A stop during the wait ends the session at the instant the reads stopped.
+    #[tokio::test(start_paused = true)]
+    async fn message_pool_before_read() {
+        let (_raw, mut run, mut conn, pool, open) = small_pool().await;
+        let events = fixtures::synthetic(3);
+        let held = pool.try_take(PoolKind::Message, MESSAGE_POOL).unwrap();
+        conn.send(&frame(true, 1, &event_message(events[0].clone(), RESERVE)))
+            .await;
+        conn.send(&frame(true, 1, &live_event(&events[1]))).await;
+        assert_eq!(
+            copy_of(&run.next().await),
+            (events[1].id, Method::Live, open.session.0)
+        );
+
+        conn.send(&frame(
+            true,
+            1,
+            &event_message(events[0].clone(), RESERVE + 1),
+        ))
+        .await;
+        conn.send(&frame(true, 1, &live_event(&events[2]))).await;
+        let stalled_ms = settle(&run).await;
+        assert_eq!(pool.in_use(PoolKind::Message), MESSAGE_POOL);
+        let end = run.end().await;
+        assert_eq!(
+            (end.session, end.status, end.ended_ms),
+            (open.session, Status::Interrupted, stalled_ms)
+        );
+        // The two messages before the wait; the waiting one is not read.
+        assert_eq!(end.messages, 2);
+        let freed_ms = run.clock.unix_ms();
+        assert!(freed_ms - stalled_ms > 10_000);
+        drop(held);
+        let (id, method, _) = copy_of(&run.next().await);
+        assert_eq!((id, method), (events[2].id, Method::Live));
+        assert_eq!(pool.in_use(PoolKind::Message), 0);
+        let unread = run.metrics.read_pause_seconds.get();
+        let waited = f64::from(u32::try_from(freed_ms - stalled_ms).unwrap()) / 1_000.0;
+        assert!(
+            (unread - waited).abs() < 1e-9,
+            "{unread} s, waited {waited} s"
+        );
+        run.stop(Stop::Clean).await;
+
+        // The rest is above the whole pool: it can never be held.
+        let (raw, mut run, mut conn, pool, open) = small_pool().await;
+        let rest = usize::try_from(MESSAGE_POOL).unwrap() + 1;
+        conn.send(&frame(
+            true,
+            1,
+            &event_message(events[0].clone(), RESERVE + rest),
+        ))
+        .await;
+        let end = run.end().await;
+        assert_eq!(
+            (end.session, end.status),
+            (open.session, Status::Interrupted)
+        );
+        assert!(
+            end.filter.ends_with(r#","gap":"message_limit"}"#),
+            "{}",
+            end.filter
+        );
+        assert_eq!(pool.in_use(PoolKind::Message), 0);
+        let _again = raw.accept().await;
+        drop(run);
+
+        // A stop while the message waits: the session ends at the instant the reads stopped, not at the stop.
+        let (_raw, run, mut conn, pool, open) = small_pool().await;
+        let held = pool.try_take(PoolKind::Message, 1).unwrap();
+        conn.send(&frame(
+            true,
+            1,
+            &event_message(events[0].clone(), RESERVE + 1_000),
+        ))
+        .await;
+        let stalled_ms = settle(&run).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let last = stopped(run).await;
+        assert_eq!(
+            (last.session, last.ended_ms, last.messages),
+            (open.session, stalled_ms, 0)
+        );
+        drop(held);
+        assert_eq!(pool.in_use(PoolKind::Message), 0);
     }
 }

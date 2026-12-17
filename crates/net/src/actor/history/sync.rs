@@ -126,6 +126,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// answer beside it can never run: `budget`, as with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, mut local: LocalSet) {
         let asked = Filter {
+            kinds: None,
             since: Some(w.t_from),
             until: Some(w.t_to.saturating_sub(1)),
             limit: None,
@@ -531,10 +532,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let most = self.ctx.shared.limits.neg_message_max;
         socket.ws.get_mut().set_max(most);
-        let slot = tokio::select! {
-            biased;
-            () = stop_signal(&mut self.stopped) => return Err(Status::Interrupted),
-            slot = self.ctx.slot() => slot,
+        let Some(slot) = self.slot().await else {
+            return Err(Status::Interrupted);
         };
         let Ok(slot) = slot else {
             self.socket = Some(socket);

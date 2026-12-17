@@ -13,6 +13,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
+use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, Received, SessionId, Window};
@@ -21,8 +22,8 @@ use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::{Ctx, GOODBYE_WAIT, LocalSet, Report, Running, request, stop_signal, write};
-use crate::addr::Kind;
+use super::{Control, Ctx, GOODBYE_WAIT, LocalSet, Report, Running, request, stop_signal, write};
+use crate::addr::{Kind, RequestSlot};
 use crate::dial::{self, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
@@ -72,6 +73,8 @@ pub(super) struct History<R> {
     queue: mpsc::UnboundedReceiver<Work>,
     checks: mpsc::UnboundedReceiver<Check>,
     stopped: watch::Receiver<Option<super::Stop>>,
+    /// The hold of collect (`Handle::hold_reads`): no request goes out while it holds.
+    control: watch::Receiver<Control>,
     socket: Option<Socket>,
     /// The number of the last subscription id. Each walk and each fetch has its own id, which its requests replace
     /// in turn: a relay can still send an `EVENT` of a subscription after its `EOSE`, or a `CLOSED` in answer to its
@@ -149,12 +152,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         queue: mpsc::UnboundedReceiver<Work>,
         checks: mpsc::UnboundedReceiver<Check>,
         stopped: watch::Receiver<Option<super::Stop>>,
+        control: watch::Receiver<Control>,
     ) -> Self {
         Self {
             ctx,
             queue,
             checks,
             stopped,
+            control,
             socket: None,
             subs: 0,
             page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
@@ -194,6 +199,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn walk(&mut self, w: Window, session: SessionId) {
         // `since` and `until` are both included: `[t_from, t_to)` ends at `t_to` − 1.
         let asked = Filter {
+            kinds: None,
             since: Some(w.t_from),
             until: Some(w.t_to.saturating_sub(1)),
             limit: None,
@@ -534,6 +540,25 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.ctx.shared.table.paused(&self.ctx.url).is_some()
     }
 
+    /// The slot of the next request under the ceiling of the host (`Ctx::slot`), taken only while collect does not
+    /// hold the relay (docs/spec/flow.md#path, step 6): a hold that begins while the slot waits drops the wait, which
+    /// counts no request, and the wait starts again when the hold ends. `None`: `stop`, or the end of the `Handle`.
+    async fn slot(&mut self) -> Option<Result<RequestSlot, Pause>> {
+        loop {
+            tokio::select! {
+                biased;
+                () = stop_signal(&mut self.stopped) => return None,
+                free = self.control.wait_for(|c| !c.hold) => free.ok()?,
+            };
+            tokio::select! {
+                biased;
+                () = stop_signal(&mut self.stopped) => return None,
+                _ = self.control.wait_for(|c| c.hold) => {}
+                slot = self.ctx.slot() => return Some(slot),
+            }
+        }
+    }
+
     /// The history permit for the answer of a request, waited for: waiting for room is not silence. `None`: `stop`.
     /// A request larger than the whole pool reserves the pool, and its answer takes top-ups.
     async fn reserve(&mut self, bytes: usize) -> Option<Permit> {
@@ -565,10 +590,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Err(answer) => return answer,
             },
         };
-        let slot = tokio::select! {
-            biased;
-            () = stop_signal(&mut self.stopped) => return Answer::Lost,
-            slot = self.ctx.slot() => slot,
+        let Some(slot) = self.slot().await else {
+            return Answer::Lost;
         };
         let Ok(slot) = slot else {
             self.socket = Some(socket);

@@ -18,11 +18,16 @@
 //! A dropped text message gives two marks, each an empty binary frame at its place in the stream: one when its first
 //! `HEAD` bytes are read, one at its end. What a mark says is in a `Mark`, which the actor takes from `Limit` when it
 //! reads the frame (`Limit::mark`). No relay byte becomes a mark, and a mark holds no secret that a pong could echo.
+//!
+//! On a live socket (`client` with a reserve) a text message above the socket reserve waits at its frame header for the
+//! bytes above the reserve from the message pool (docs/spec/flow.md#permits, item 5): a `Large` mark before the
+//! header asks for them, and no byte of the socket is read until the actor grants them (`Limit::grant`). The bytes of
+//! the read that held the header stay unparsed meanwhile: at most one chunk, inside the reserve.
 
 use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll, Waker, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::WebSocketStream;
@@ -38,12 +43,19 @@ const HEADER_MAX: usize = 14;
 /// The frame of a mark: FIN, the binary opcode, no payload.
 const MARK_FRAME: [u8; 2] = [0x82, 0];
 
+/// The bytes of a live text message that sit in the fixed socket reserve, outside the pools (docs/spec/flow.md#permits,
+/// item 5).
+pub(crate) const RESERVE: u64 = 128 * 1024;
+
 /// The upgrade of `io` to a WebSocket, with the frames above `max` bytes dropped. Any answer other than `101` is
-/// tungstenite's error, with its headers.
+/// tungstenite's error, with its headers. `reserve`: on a live socket, the bytes of a text message above which it
+/// waits for the message pool at each frame header (`Mark::Large`); the history socket reads its messages under the
+/// permit of its request, with `None`.
 pub(crate) async fn client<S, R>(
     request: R,
     io: S,
     max: usize,
+    reserve: Option<u64>,
     config: WebSocketConfig,
 ) -> Result<WebSocketStream<Limit<S>>, tungstenite::Error>
 where
@@ -53,7 +65,9 @@ where
     let (mut ws, _) =
         tokio_tungstenite::client_async_with_config(request, Limit::new(io, max), Some(config))
             .await?;
-    ws.get_mut().frames.start_frames();
+    let frames = &mut ws.get_mut().frames;
+    frames.reserve = reserve;
+    frames.start_frames();
     Ok(ws)
 }
 
@@ -65,6 +79,9 @@ pub(crate) enum Mark {
     Head { head: Vec<u8>, bytes: u64 },
     /// Its end: the bytes of its payload after its `Head`.
     Tail { bytes: u64 },
+    /// A text message under the limit passes the reserve with its next frame: the socket waits for `bytes` more
+    /// from the message pool (`Limit::grant`).
+    Large { bytes: u64 },
 }
 
 /// A socket under the WebSocket layer, with the message limit of its frames.
@@ -99,11 +116,26 @@ impl<S> Limit<S> {
         self.frames.marks.pop_front()
     }
 
+    /// The bytes of the last `Large` mark are held: the frame goes on, and so does the socket.
+    pub(crate) fn grant(&mut self) {
+        let frames = &mut self.frames;
+        let Some(bytes) = frames.wants.take() else {
+            return;
+        };
+        frames.granted = frames.granted.saturating_add(bytes);
+        let parked = std::mem::take(&mut frames.parked);
+        frames.parse(&parked);
+        if let Some(waker) = frames.waker.take() {
+            waker.wake();
+        }
+    }
+
     /// The payload bytes of dropped messages that no mark taken so far counts: at the end of the socket, the bytes
     /// of a message whose end never came.
     pub(crate) fn unmarked(&self) -> u64 {
         let marked = self.frames.marks.iter().map(|m| match m {
             Mark::Head { bytes, .. } | Mark::Tail { bytes } => *bytes,
+            Mark::Large { .. } => 0,
         });
         let running = match &self.frames.message {
             Message::Dropped { bytes, .. } | Message::Marked { bytes } => *bytes,
@@ -128,6 +160,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for Limit<S> {
             // A broken frame order fails the stream only after every byte before it went to tungstenite.
             if let Some(error) = frames.failed {
                 return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, error)));
+            }
+            // The frame waits for its bytes of the message pool: the socket is not read, and `grant` wakes the read.
+            if frames.wants.is_some() {
+                frames.waker = Some(cx.waker().clone());
+                return Poll::Pending;
             }
             let mut chunk = ReadBuf::new(&mut frames.chunk);
             ready!(Pin::new(&mut this.io).poll_read(cx, &mut chunk))?;
@@ -223,6 +260,16 @@ struct Frames {
     marks: VecDeque<Mark>,
     /// Frames out of order (RFC 6455, section 5.4): the stream fails when `out` is empty.
     failed: Option<&'static str>,
+    /// The socket reserve of a text message on a live socket; `None`: no message waits.
+    reserve: Option<u64>,
+    /// The bytes of the message pool that the message that runs holds above the reserve.
+    granted: u64,
+    /// The bytes of the last `Large` mark, until `grant`: no byte is parsed or read.
+    wants: Option<u64>,
+    /// The bytes read after the frame header that waits, parsed at `grant`.
+    parked: Vec<u8>,
+    /// The read that returned `Pending` while the frame waits.
+    waker: Option<Waker>,
 }
 
 impl Frames {
@@ -239,6 +286,11 @@ impl Frames {
             given: 0,
             marks: VecDeque::new(),
             failed: None,
+            reserve: None,
+            granted: 0,
+            wants: None,
+            parked: Vec::new(),
+            waker: None,
         }
     }
 
@@ -297,11 +349,16 @@ impl Frames {
         self.chunk = chunk;
     }
 
-    /// Bytes after the answer, through the frame rules; nothing after a broken frame order.
+    /// Bytes after the answer, through the frame rules; nothing after a broken frame order. The bytes after a header
+    /// that waits for the message pool are parked.
     fn parse(&mut self, mut bytes: &[u8]) {
         while self.failed.is_none()
             && let Some((&first, rest)) = bytes.split_first()
         {
+            if self.wants.is_some() {
+                self.parked.extend_from_slice(bytes);
+                return;
+            }
             match self.at {
                 At::Http(_) => return,
                 At::Header => {
@@ -347,6 +404,9 @@ impl Frames {
             self.out.extend_from_slice(&self.header[..header_len]);
             At::Pass(len)
         } else {
+            if opcode == 1 && matches!(self.message, Message::None) {
+                self.granted = 0;
+            }
             match (opcode, &mut self.message) {
                 (1, Message::None) if len > self.max => {
                     self.message = Message::Dropped {
@@ -356,11 +416,14 @@ impl Frames {
                     At::Drop(len)
                 }
                 (1, Message::None) if self.fin => {
+                    // The mark goes before the header: tungstenite reads the payload right after it.
+                    self.ask_pool(len);
                     self.out.extend_from_slice(&self.header[..header_len]);
                     At::Pass(len)
                 }
                 (1, Message::None) => {
                     self.message = Message::Held { bytes: Vec::new() };
+                    self.ask_pool(len);
                     At::Hold(len)
                 }
                 (2, Message::None) => {
@@ -376,6 +439,7 @@ impl Frames {
                         self.mark_when_full();
                         At::Drop(len)
                     } else {
+                        self.ask_pool(held.saturating_add(len));
                         At::Hold(len)
                     }
                 }
@@ -433,6 +497,19 @@ impl Frames {
             }
             Message::Marked { bytes } => self.write_mark(Mark::Tail { bytes }),
             Message::None | Message::Binary => {}
+        }
+    }
+
+    /// A text message of `total` bytes up to the end of this frame, under the limit: the bytes above the reserve that
+    /// it does not hold yet are asked by a `Large` mark, and the frame waits for them (`Limit::grant`).
+    fn ask_pool(&mut self, total: u64) {
+        let Some(reserve) = self.reserve else {
+            return;
+        };
+        let need = total.saturating_sub(reserve).saturating_sub(self.granted);
+        if need > 0 {
+            self.write_mark(Mark::Large { bytes: need });
+            self.wants = Some(need);
         }
     }
 

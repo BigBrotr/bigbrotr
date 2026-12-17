@@ -7,9 +7,10 @@
 //! map in `Shared`, and the history queue (`history`) with the paged REQ walk and its spot checks, the NIP-77
 //! session, and the refused class: a refusal pauses the whole host, halves its request rate and never moves the
 //! failure ladder. Every request of both parts goes out through `request`, with its slot of the host ceiling. The
-//! brakes of the live reads (the token bucket, the live permit, `Handle::hold_reads`, a full channel to collect) with
-//! the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal. AUTH comes with a
-//! later issue.
+//! live filter from the kind policy (`live::Kinds`). The brakes of the live reads (the token bucket, the live permit,
+//! the message pool before a large message, `Handle::hold_reads`, which stops the history requests too, a full channel
+//! to collect) with the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal.
+//! AUTH comes with a later issue.
 
 mod history;
 
@@ -38,7 +39,7 @@ use tracing::Span;
 use crate::addr::{Clock, Kind, RequestSlot, Table};
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::limit::Mark;
-use crate::live::{Bucket, PAUSE_LIMIT, Pauses};
+use crate::live::{Bucket, Kinds, PAUSE_LIMIT, Pauses};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
@@ -291,10 +292,10 @@ pub enum LiveSub {
     Close,
 }
 
-/// The wishes of collect that the live part reads before each read.
+/// The wishes of collect that the live part reads before each read, and the history part before each request.
 #[derive(Clone, Copy, Debug, Default)]
 struct Control {
-    /// The cold quota of the relay is full: its live socket is not read.
+    /// The cold quota of the relay is full: its live socket is not read, and its history queue sends no request.
     hold: bool,
     /// `LiveSub::Close`.
     closed: bool,
@@ -363,7 +364,8 @@ impl Handle {
     }
 
     /// The cold quota of the relay is full (`true`) or has room again: while it is full the live socket is not read,
-    /// and the pause limit counts that time like any other brake (docs/spec/flow.md#epoch).
+    /// and the pause limit counts that time like any other brake (docs/spec/flow.md#epoch); its history queue sends
+    /// no new request, and a request that waits for its slot goes out after the hold (docs/spec/flow.md#path, step 6).
     pub fn hold_reads(&self, hold: bool) {
         self.control.send_modify(|c| c.hold = hold);
     }
@@ -423,6 +425,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (control, controls) = watch::channel(Control::default());
     let (work, queue) = mpsc::unbounded_channel();
     let (checks, answers) = mpsc::unbounded_channel();
+    let kinds = Arc::new(Kinds::of(&shared.policy));
     let ctx = Ctx {
         relay,
         url,
@@ -430,8 +433,15 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         broad: Arc::new(watch::channel(false).0),
+        kinds,
     };
-    let history = History::new(ctx.clone(), queue, answers, stopped.clone());
+    let history = History::new(
+        ctx.clone(),
+        queue,
+        answers,
+        stopped.clone(),
+        control.subscribe(),
+    );
     let actor = live.map(|gap_from_ms| Actor {
         bucket: Bucket::new(
             ctx.shared.limits.live_per_s,
@@ -477,6 +487,8 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
+    /// The kinds of the live `REQ`, from the kind policy, and the note of each live session row.
+    kinds: Arc<Kinds>,
 }
 
 impl<R> Clone for Ctx<R> {
@@ -488,6 +500,7 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
+            kinds: Arc::clone(&self.kinds),
         }
     }
 }
@@ -518,10 +531,12 @@ struct Actor<R> {
     live_drops: VecDeque<Duration>,
 }
 
-/// What woke the read loop: a frame, or the permit of the message that waits.
+/// What woke the read loop: a frame, the live permit of the message that waits, or the bytes of the message pool
+/// that its frame waits for.
 enum Next {
     Frame(Option<Result<Message, tungstenite::Error>>),
     Permit(Option<Permit>),
+    Pooled(Option<Permit>),
 }
 
 /// How a socket ended.
@@ -590,6 +605,8 @@ struct Running {
     access: Access,
     method: Method,
     filter: Filter,
+    /// The kind policy of a live session, for its `kept` or `skipped` note; `None` for `req` and `neg`.
+    kinds: Option<Arc<Kinds>>,
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
@@ -616,6 +633,9 @@ impl Running {
     /// The `filter` column: the members of the filter asked, then the notes.
     fn filter_json(&self) -> String {
         let mut members = vec![self.filter.members()];
+        if let Some(kinds) = &self.kinds {
+            members.push(kinds.note());
+        }
         if let Some(start) = self.start {
             members.push(format!(r#""start":"{start}""#));
         }
@@ -760,6 +780,13 @@ struct Conn {
     pauses: Pauses,
     /// A text message read and not yet parsed, with its arrival time: it waits for its live permit.
     pending: Option<(Bytes, i64)>,
+    /// The bytes above the socket reserve that the frame of a text message waits for from the message pool, with the
+    /// arrival time of its `Mark::Large`: no byte of the socket is read until they come (docs/spec/flow.md#permits,
+    /// item 5).
+    wants_pool: Option<(u64, i64)>,
+    /// The bytes of the message pool that the text message being read holds; they go back when its live permit is
+    /// taken, or when it passes the limit and is dropped.
+    pooled: Vec<Permit>,
     /// The clock time of the 24 h renewal of the live session that runs.
     renew_at: Option<Duration>,
     /// The token bucket held the reads at the last `tick`.
@@ -883,6 +910,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             dropping: None,
             pauses: Pauses::new(now),
             pending: None,
+            wants_pool: None,
+            pooled: Vec::new(),
             renew_at: None,
             bucket_brakes: false,
         };
@@ -925,9 +954,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             let reading = c.pauses.stopped_ms().is_none();
             let wake = self.wake(c, now);
             let waiting = c.pending.as_ref().map(|(text, _)| text.len());
+            let wants = c
+                .wants_pool
+                .map(|(bytes, _)| usize::try_from(bytes).unwrap_or(usize::MAX));
             let next = tokio::select! {
                 f = c.socket.ws.next(), if reading => Next::Frame(f),
                 p = self.ctx.permit(PoolKind::Live, waiting.unwrap_or(0)), if waiting.is_some() => Next::Permit(p),
+                p = self.ctx.permit(PoolKind::Message, wants.unwrap_or(0)), if wants.is_some() => Next::Pooled(p),
                 slot = slot(&mut c.slot) => {
                     c.slot = None;
                     match self.asked(c, slot).await {
@@ -954,9 +987,20 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     let Some(permit) = permit else {
                         return self.close(c, at, Cause::MessageLimit).await;
                     };
+                    c.pooled.clear();
                     if let Some(after) = self.message(c, &text, permit, at).await {
                         return after;
                     }
+                    continue;
+                }
+                Next::Pooled(permit) => {
+                    let Some((_, at)) = c.wants_pool.take() else {
+                        continue;
+                    };
+                    let Some(permit) = permit else {
+                        return self.close(c, at, Cause::MessageLimit).await;
+                    };
+                    pooled(c, permit);
                     continue;
                 }
             };
@@ -1006,6 +1050,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 c.pending = Some((text, at));
                 continue;
             };
+            c.pooled.clear();
             if let Some(after) = self.message(c, &text, permit, at).await {
                 return after;
             }
@@ -1054,10 +1099,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         Ok(())
     }
 
-    /// A brake holds the reads at `now`: a message that waits for its permit, the hold of collect, or the token bucket.
+    /// A brake holds the reads at `now`: a message that waits for its live permit or for the message pool, the hold
+    /// of collect, or the token bucket.
     fn braked(&mut self, c: &mut Conn, now: Duration) -> bool {
         c.bucket_brakes = self.bucket.wait(now).is_some();
-        c.pending.is_some() || self.control.borrow().hold || c.bucket_brakes
+        c.pending.is_some()
+            || c.wants_pool.is_some()
+            || self.control.borrow().hold
+            || c.bucket_brakes
     }
 
     /// The next clock time at which `tick` has something to do; a frame, a slot, a permit or a wish of collect wakes
@@ -1104,7 +1153,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let renew = c.renew_at.is_some_and(|r| r <= now);
         if renew && !paused && c.live.session.is_some() && c.want_live.is_none() {
             // The session reads on until the new `REQ` has its slot (`renewal`).
-            c.want_live = Some(c.live.filter);
+            c.want_live = Some(c.live.filter.clone());
         }
         Ok(())
     }
@@ -1137,10 +1186,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             let at = first_ms.max(live.started_ms);
             let id = self.ctx.shared.ids.next().await;
             let window = Window { t_from: 0, t_to: 0 };
-            c.live.next = Some(
-                self.ctx
-                    .running(id, Method::Live, c.live.filter, None, at, window),
-            );
+            c.live.next =
+                Some(
+                    self.ctx
+                        .running(id, Method::Live, c.live.filter.clone(), None, at, window),
+                );
             // The subscription was answered: only the 60 s restart starts the next session, also on a relay that
             // never sends `EOSE` (no first event after 30 s starts one).
             c.live.unanswered = 0;
@@ -1174,7 +1224,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let live = self.ctx.running(
             next.id,
             Method::Live,
-            c.live.filter,
+            c.live.filter.clone(),
             Some("resume"),
             at,
             window,
@@ -1192,17 +1242,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let live = c.live.session.take();
         let id = self.ctx.shared.ids.next().await;
         let window = Window { t_from: 0, t_to: 0 };
-        c.live.next = Some(
-            self.ctx
-                .running(id, Method::Live, c.live.filter, None, at, window),
-        );
+        c.live.next =
+            Some(
+                self.ctx
+                    .running(id, Method::Live, c.live.filter.clone(), None, at, window),
+            );
         c.renew_at = None;
         self.end_live(c, live, Status::Ok, at, Cause::Stop).await;
         req_close(c, LIVE).await?;
         c.want_gap = self.gap_from_ms.is_some();
         Ok(Filter {
             since: c.live.filter.since.map(|_| unix_s(at)),
-            ..c.live.filter
+            ..c.live.filter.clone()
         })
     }
 
@@ -1256,6 +1307,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         if !c.live.subscribed {
             c.want_live = Some(Filter {
+                kinds: self.ctx.kinds.asked(),
                 limit: Some(0),
                 ..Filter::default()
             });
@@ -1282,7 +1334,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 filter
             };
             // A new request, which waits for its answer.
-            req(c, slot, LIVE, filter).await?;
+            req(c, slot, LIVE, filter.clone()).await?;
             c.live.unanswered = 1;
             c.live.asked_at = self.ctx.shared.clock.now();
             c.live.filter = filter;
@@ -1304,6 +1356,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let now_ms = self.ctx.shared.clock.unix_ms();
         let until = unix_s(now_ms);
         let filter = Filter {
+            kinds: self.ctx.kinds.asked(),
             since: Some(unix_s(from_ms).saturating_sub(RECOVERY_MARGIN_S)),
             until: Some(until),
             limit: None,
@@ -1316,7 +1369,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.gap_sub = gap_id(c.gap_reqs);
         c.gap_reqs = c.gap_reqs.saturating_add(1);
         let sub = c.gap_sub.clone();
-        req(c, slot, &sub, filter).await?;
+        req(c, slot, &sub, filter.clone()).await?;
         c.gap_refused = false;
         // The live `REQ` goes out first (`want_live` above), so a subscription with no answer yet is older than this
         // request. One that the pause limit ended has its answer: its 60 s restart reads from its own start only.
@@ -1530,7 +1583,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     // Before `EOSE` the relay ignores `limit:0`: these are `req` copies of their own session.
                     if c.live.early.is_none() {
                         let window = Window { t_from: 0, t_to: 0 };
-                        let filter = c.live.filter;
+                        let filter = c.live.filter.clone();
                         let early = self.open(c, Method::Req, filter, None, at, window).await;
                         c.live.early = Some(early);
                     }
@@ -1544,14 +1597,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// A mark of a text message above the message limit, which `limit::Limit` reads and drops unheld
-    /// (docs/spec/config.md#event-size). At its `Head` the session of its subscription counts the message and its bytes
-    /// so far and holds the message-limit gap, and the socket stays. A live session ends at the message, and the next
-    /// one starts at once on the same subscription: the live coverage misses this message only, which the gap names,
-    /// so no recovery asks for it again; past `LIVE_DROPS` in `LIVE_DROPS_SPAN` the running live session holds the gap
-    /// and reads on, as the recovery `req` does, so the socket stays and the session rows stay bounded. A message that
-    /// is no `EVENT` (a `CLOSED`, an `EOSE`) cannot be read, so the socket ends, every session with the gap. At its
-    /// `Tail` the rest of its bytes count in the session of its subscription that runs then.
+    /// A mark of `limit::Limit`: a `Large` one asks for the message pool (`large`); the others mark a text message
+    /// above the message limit, which `Limit` reads and drops unheld (docs/spec/config.md#event-size). At its `Head`
+    /// the session of its subscription counts the message and its bytes so far and holds the message-limit gap, and
+    /// the socket stays. A live session ends at the message, and the next one starts at once on the same
+    /// subscription: the live coverage misses this message only, which the gap names, so no recovery asks for it
+    /// again; past `LIVE_DROPS` in `LIVE_DROPS_SPAN` the running live session holds the gap and reads on, as the
+    /// recovery `req` does, so the socket stays and the session rows stay bounded. A message that is no `EVENT` (a
+    /// `CLOSED`, an `EOSE`) cannot be read, so the socket ends, every session with the gap. At its `Tail` the rest of
+    /// its bytes count in the session of its subscription that runs then.
     async fn dropped(&mut self, c: &mut Conn, mark: Mark, at: i64) -> Option<After> {
         let (head, bytes) = match mark {
             Mark::Head { head, bytes } => (head, bytes),
@@ -1561,7 +1615,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 s.bytes = s.bytes.saturating_add(bytes);
                 return None;
             }
+            Mark::Large { bytes } => return self.large(c, bytes, at).await,
         };
+        // A message in fragments that passed the limit after it took bytes of the message pool: dropped unheld.
+        c.pooled.clear();
         let Some(sub) = RelayMsg::event_sub(&head) else {
             // Counted on the live session, as a message that is no NIP-01.
             if let Some(s) = c.live.session.as_mut() {
@@ -1595,11 +1652,26 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         self.log_interrupted(live.id, Cause::MessageLimit);
         self.end(c, live, Status::Interrupted, at).await;
         let window = Window { t_from: 0, t_to: 0 };
-        let filter = c.live.filter;
+        let filter = c.live.filter.clone();
         let next = self
             .open(c, Method::Live, filter, Some("resume"), at, window)
             .await;
         c.live.session = Some(next);
+        None
+    }
+
+    /// A text message under the limit passes the socket reserve with its next frame: the `bytes` above the reserve
+    /// come from the message pool before its payload is read (docs/spec/flow.md#permits, item 5). Without room the
+    /// socket waits (`Next::Pooled`), and the pause rule counts the wait as any brake (`braked`). Bytes that the whole
+    /// pool can never hold end the socket as a message above the limit, as the live pool does.
+    async fn large(&mut self, c: &mut Conn, bytes: u64, at: i64) -> Option<After> {
+        if bytes > self.ctx.pool.size(PoolKind::Message) {
+            return Some(self.close(c, at, Cause::MessageLimit).await);
+        }
+        match self.ctx.pool.try_take(PoolKind::Message, bytes) {
+            Some(permit) => pooled(c, permit),
+            None => c.wants_pool = Some((bytes, at)),
+        }
         None
     }
 
@@ -1623,7 +1695,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     // waits for its slot. In a pause of the host it does not go out (`wait_pause`).
                     c.want_live = Some(Filter {
                         since: Some(unix_s(at)),
-                        ..c.live.filter
+                        ..c.live.filter.clone()
                     });
                     return None;
                 }
@@ -1665,7 +1737,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end(c, early, Status::Interrupted, at).await;
         }
         let window = Window { t_from: 0, t_to: 0 };
-        let filter = c.live.filter;
+        let filter = c.live.filter.clone();
         let live = match c.live.next.take() {
             Some(next) => {
                 let live = self
@@ -1869,7 +1941,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             None => {
                 let window = Window { t_from: 0, t_to: 0 };
-                let filter = c.live.filter;
+                let filter = c.live.filter.clone();
                 self.open(c, Method::Live, filter, None, at, window).await
             }
         };
@@ -1911,6 +1983,12 @@ fn stop_reading(c: &mut Conn, now: Duration, now_ms: i64) {
     if c.pauses.stop(now, now_ms) {
         c.ping.paused = true;
     }
+}
+
+/// The frame that waits holds its bytes of the message pool, and `Limit` reads on.
+fn pooled(c: &mut Conn, permit: Permit) {
+    c.pooled.push(permit);
+    c.socket.ws.get_mut().grant();
 }
 
 /// The live `REQ` that waits for its slot is wanted no more; the wait goes with it when no recovery waits on it.
@@ -1967,6 +2045,7 @@ impl<R> Ctx<R> {
             access: Access::Anon,
             method,
             filter,
+            kinds: (method == Method::Live).then(|| Arc::clone(&self.kinds)),
             start,
             message_limit: false,
             saturated: Vec::new(),
