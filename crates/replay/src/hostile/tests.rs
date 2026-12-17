@@ -623,6 +623,39 @@ fn drop_when_unread_skips() {
     assert!(skipped > 0);
     assert_eq!(got[..16_384], (0..16_384).collect::<Vec<_>>());
     assert!(got.windows(2).all(|w| w[0] < w[1]));
+    // Each skip has its time, in order: load test row 5 judges the live sessions against them.
+    let dropped = handle.counters(0).dropped;
+    assert_eq!(u64::try_from(dropped.len()).unwrap(), skipped);
+    assert!(dropped.windows(2).all(|w| w[0] <= w[1]));
+}
+
+/// Property: `live_subscriptions` counts the open subscriptions whose filters all have `limit` 0, and a `CLOSE` of
+/// one is a live close with its time; a `CLOSE` of a subscription that asks stored events, of one with a second
+/// filter, or of a name never opened is none. Source of truth: the messages the client sends, each step ended by an
+/// `EOSE`, which the relay sends after it handled every message before.
+#[test]
+fn a_close_of_a_live_subscription_is_counted() {
+    let rt = running();
+    let handle = spawn_beside(&rt, Vec::new(), 1, Vec::new());
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "l", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "l").is_empty());
+    send(&mut ws, &json!(["REQ", "h", {"limit": 5}]));
+    until_eose(&mut ws, "h");
+    send(&mut ws, &json!(["REQ", "m", {"limit": 0}, {"kinds": [1]}]));
+    until_eose(&mut ws, "m");
+    assert_eq!(handle.live_subscriptions(0), 1);
+    for sub in ["h", "m", "never"] {
+        send(&mut ws, &json!(["CLOSE", sub]));
+    }
+    send(&mut ws, &json!(["REQ", "s1", {"limit": 1}]));
+    until_eose(&mut ws, "s1");
+    assert!(handle.counters(0).live_closes.is_empty());
+    send(&mut ws, &json!(["CLOSE", "l"]));
+    send(&mut ws, &json!(["REQ", "s2", {"limit": 1}]));
+    until_eose(&mut ws, "s2");
+    assert_eq!(handle.live_subscriptions(0), 0);
+    assert_eq!(handle.counters(0).live_closes.len(), 1);
 }
 
 /// The events of a `REQ`, as `core` admits them, in the order received.

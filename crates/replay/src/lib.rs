@@ -146,6 +146,10 @@ pub struct Counters {
     /// Live events the relay did not send: a `Hostile::DropWhenUnread` connection had its buffer full, or the
     /// `LiveBudget` of `Handle::feed` had no room.
     pub skipped: u64,
+    /// The time of each live event that a `Hostile::DropWhenUnread` connection skipped: its buffer was full.
+    pub dropped: Vec<Instant>,
+    /// The time of each `CLOSE` of a live subscription: one whose filters all have `limit` 0.
+    pub live_closes: Vec<Instant>,
     /// Frames that left but whose served-log lines failed to write: each one makes the log short.
     pub served_log_failures: u64,
     /// Every HTTP request, the upgrades too, with its path and headers, on every listener.
@@ -480,6 +484,16 @@ impl Handle {
         lock(&self.shared.relays[relay]).counters.clone()
     }
 
+    /// The open subscriptions of the relay that ask live events only (every filter with `limit` 0), over its
+    /// connections.
+    pub fn live_subscriptions(&self, relay: usize) -> usize {
+        let r = lock(&self.shared.relays[relay]);
+        r.conns
+            .values()
+            .map(|c| c.subs.values().filter(|f| live_only(f)).count())
+            .sum()
+    }
+
     /// Sends `NOTICE` with the text on every connection of the relay.
     pub fn notice(&self, relay: usize, text: &str) {
         let r = lock(&self.shared.relays[relay]);
@@ -634,6 +648,11 @@ impl Handle {
             let _ = conn.tx.send(Out::Close);
         }
     }
+}
+
+/// A subscription that asks no stored event: every filter has `limit` 0, as a live subscription of collect.
+fn live_only(filters: &[Filter]) -> bool {
+    !filters.is_empty() && filters.iter().all(|f| f.limit == Some(0))
 }
 
 /// The shared listener and the path of each relay, by relay; an error names the first entry of `ports` that cannot
@@ -933,6 +952,7 @@ impl Relay {
                     }
                 } else if conn.queued.load(Ordering::Relaxed) >= buffer {
                     self.counters.skipped += 1;
+                    self.counters.dropped.push(Instant::now());
                 } else if valid {
                     conn.queued.fetch_add(1, Ordering::Relaxed);
                     let msg = wire::event_msg(sub, event);
@@ -1135,7 +1155,9 @@ impl Relay {
                 c.subs.insert(sub, filters);
             }
             Ok(wire::ClientMsg::Close { sub }) => {
-                c.subs.remove(&sub);
+                if c.subs.remove(&sub).is_some_and(|f| live_only(&f)) {
+                    self.counters.live_closes.push(Instant::now());
+                }
                 self.counters.closes += 1;
             }
             Ok(wire::ClientMsg::Count { sub, filters }) => match self.class {
