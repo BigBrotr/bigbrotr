@@ -16,11 +16,11 @@ Replaces: #1333
 - `cold_quota`: 1/8 of the rest of the collector share, at most `chain::COLD_QUOTA_MAX` (`docs/spec/flow.md#permits`, from `Derived`).
 - `clock`: `chain::Wall`.
 
-A collect test that sends events of old months live sees them wait up to 300 s; one that needs them at once gives its writer a clock it moves (`testkit::Manual`), or keeps `Hot::Every`.
+A collect test that needs old-month live events at once gives its writer a clock it moves (`testkit::Manual`), or keeps `Hot::Every`.
 
 **Design.** `collect/mod.rs` builds the inputs and passes them to the collect writer; the scheduler of #1438 sends the months of its windows in flight on `hot`. Out of scope: the crash drill and the staging run with cold months (#1334).
 
 **Acceptance**
 - [ ] `collect` builds its writer with the governor's epoch channel, the scheduler's hot months, the cold quota of `Derived` and `chain::Wall`. A collect test with one history window of an old month and one live relay that sends events of a third old month shows: the rows of the window's month land in the next epoch; the rows of the third month wait, with the relay's live `pinned` set by SQL; and both are in the record after the clean stop, with `pinned` NULL
 - [ ] `chain::cold_total_holds_history` as `docs/spec/flow.md#epoch` states it, on the role
-- [ ] Hostile: one replay relay sends events of 242 months live beside 3 relays of the current month: only it reaches 32 MB of cold bytes and stops its reads; its live session ends by the pause limit and its gap is asked as `req`; no live session of the other relays ends
+- [ ] Hostile: one replay relay sends events of 242 months live beside 3 relays of the current month: only it reaches 32 MB of cold bytes and stops its reads; its live session ends by the pause limit and its gap is asked as `req`; no live session of the other relays ends. Oracles: the replay log (old-month bytes sent per relay, the gap's `req`) and `sessions FINAL` by SQL
