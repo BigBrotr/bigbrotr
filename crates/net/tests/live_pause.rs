@@ -309,7 +309,7 @@ mod live {
         assert_eq!(c.closes, 1);
         assert_eq!(c.upgrades.len(), 1);
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
-        assert_eq!(subs, ["live", "live", "gap"]);
+        assert_eq!(subs, ["live", "live-1", "gap"]);
         // No live subscription for an hour after the last live copy: the third pass, 30 s after the end.
         let asked_ms = run.clock.unix_ms_at(c.requests[1]);
         assert!(asked_ms - last_live >= 3_600_000);
@@ -416,7 +416,7 @@ mod live {
         assert_eq!(c.upgrades.len(), 1, "the same socket");
         assert_eq!(c.closes, 1);
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
-        assert_eq!(subs, ["live", "live", "gap"]);
+        assert_eq!(subs, ["live", "live-1", "gap"]);
         assert_eq!(c.reqs[2].filters[0].since, Some(unix_s(end.ended_ms) - 120));
     }
 
@@ -476,10 +476,12 @@ mod live {
             (Status::Interrupted, held_ms)
         );
         let c = net.counters(0);
-        let gaps: Vec<_> = c.reqs.iter().filter(|r| r.sub == "gap").collect();
+        let gaps: Vec<_> = c.reqs.iter().filter(|r| r.sub.starts_with("gap")).collect();
         let [asked, again] = gaps.as_slice() else {
             panic!("want two recoveries: {gaps:?}");
         };
+        // The second recovery of the socket has its own subscription id (#1555).
+        assert_eq!((asked.sub.as_str(), again.sub.as_str()), ("gap", "gap-1"));
         let from = Some(unix_s(cut.ended_ms) - 120);
         assert_eq!(asked.filters[0].since, from);
         assert_eq!(again.filters[0].since, from);
@@ -653,7 +655,7 @@ mod live {
         assert_eq!(next.method, Method::Live);
         let c = net.counters(0);
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
-        assert_eq!(subs, ["live", "live", "gap"]);
+        assert_eq!(subs, ["live", "live-1", "gap"]);
         assert_eq!(c.reqs[2].filters[0].since, Some(unix_s(closed_ms) - 120));
         assert_eq!(c.upgrades.len(), 1);
         run.stop(Stop::Clean).await;
@@ -757,7 +759,7 @@ mod live {
         assert_eq!(next.method, Method::Live);
         let c = net.counters(0);
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
-        assert_eq!(subs, ["live", "live", "gap"]);
+        assert_eq!(subs, ["live", "live-1", "gap"]);
         assert_eq!(
             c.reqs[2].filters[0].since,
             Some(unix_s(closed.ended_ms) - 120)
