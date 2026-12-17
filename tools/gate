@@ -6,12 +6,18 @@
 #   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
 #                                    of this checkout), then the commit status "gate/full" on GitHub.
 #   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
-#   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the priority.
+#   tools/gate checks [commit]       full without cargo test, with no status: hosted CI runs it beside the shares.
+#   tools/gate tests --part I/N [commit]   share I of N of the test binaries of full, with its engines, no status.
+#   tools/gate tests --list N        the N shares, from cargo metadata of this checkout (no build).
+#   tools/gate weights [log]         the seconds of each slow test binary in a gate log (default .git/gate.log),
+#                                    as lines for WEIGHTS below.
+#   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the split, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
 # fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check when design/ differs from origin/dev. Under one minute when warm.
-# full: fast, the engines up and at their pinned versions, cargo test of the whole workspace (unit, property,
-# integration on the engines, the layer table), the profile caps and every tool self-test. No release build: hosted
+# full: fast (the engines start in the background meanwhile), the engines up and at their pinned versions, cargo test
+# of the whole workspace (unit, property, integration on the engines, the layer table), the check that each test
+# binary is in a share of "tests", the profile caps and every tool self-test. No release build: hosted
 # CI builds the artefact once (release-build). The last line says the seconds and the tests run ("N passed" of
 # cargo test, summed); tools/merge-train logs both, and tools/profile compares seconds per test.
 # The train runs full gates; an agent never runs one in a worktree (AGENTS.md).
@@ -35,9 +41,12 @@
 # sets RUST_TEST_THREADS=8 (one test process does not take every core of the shared engines) and unsets the
 # CARGO_BUILD_JOBS of the agents' environment (2): the gate owns its cores.
 # Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
-# keeps .git/gate-red-<UTC time>-<commit>.log, the last 20.
+# keeps .git/gate-red-<UTC time>-<commit>.log, the last 20. checks and tests write .git/gate-checks.log and
+# .git/gate-tests.log the same way.
+# checks and the N shares of tests together run what full runs, each test binary in exactly one share: hosted CI runs
+# them as parallel jobs, each on its own runner and engines (one engine pair with more test threads gave timeouts).
 # Priority: the train gate is the serial step of every merge. tools/merge-train sets GATE_TRAIN=1: that gate keeps
-# its nice value. Every other fast or full gate (an implementer, a reviewer, a sweeper) adds 10 to its nice value
+# its nice value. Every other fast, full, checks or tests gate (an implementer, a reviewer, a sweeper) adds 10 to its nice value
 # (at most 19) at start; its children (cargo, rustc, the tests) inherit it. Hosted CI (GITHUB_ACTIONS=true) changes
 # nothing. Nice counts only against processes in the same cgroup: the run's agents and its train share one (the
 # process tree of the run). Not covered: the engines (shared docker containers), a direct cargo test of an agent,
@@ -62,7 +71,7 @@ lower() {  # see "Priority" above
   ni=$(ps -o ni= -p $$ | tr -d ' ')
   renice "$(( ni + 10 > 19 ? 19 : ni + 10 ))" -p $$ > /dev/null || echo "tools/gate: renice failed" >&2
 }
-case "${1:-}" in fast|full) outside_ci; lower ;; esac
+case "${1:-}" in fast|full|checks|tests) outside_ci; lower ;; esac
 CACHE=${BB_CACHE_DIR:-/work/cache}
 
 # The engines of the tests. Each test makes its own database t_UNIXSECONDS_RANDOM (AGENTS.md).
@@ -134,7 +143,19 @@ fast() {
   fi
 }
 
+# The engines start in the background while the fast checks or the build run; engines waits for that start and
+# prints its output when it failed, then checks them as before.
+start_engines() {
+  up_log=$(mktemp)
+  docker compose up -d --no-recreate clickhouse postgres > "$up_log" 2>&1 &
+  up=$!
+}
+
 engines() {
+  if [ -n "${up:-}" ]; then
+    wait "$up" || { echo "tools/gate: the start of the engines in the background failed:" >&2; cat "$up_log" >&2; }
+    rm -f "$up_log"; up=
+  fi
   # --no-recreate: a gate from another checkout must not recreate the engines that running tests use.
   docker compose up -d --wait --no-recreate clickhouse postgres
   ch=$(curl -sf "$BB_TEST_CLICKHOUSE/?query=SELECT%20version()")
@@ -159,11 +180,205 @@ prune() {
   done
 }
 
+# The test units of "tests" and their shares. A unit is one target selector of cargo test on the whole workspace:
+# "--lib" (the unit tests of every library), "--bin NAME", "--test NAME" (the binaries of that name in every crate),
+# and "--doc" (every doc test, so in exactly one share). A target that opts out (test = false, a library with
+# doctest = false), an example or bench with test = true, and required-features stop the gate: a share would run
+# them differently from full.
+# The units come from cargo metadata of the checkout when the gate runs, never from a list of binaries: a test binary
+# added later is in a share at once, and full fails if cargo test ran a binary that is in no unit.
+# The split: the units by weight, heaviest first (ties by name), each into the share with the least weight so far
+# (ties: the lower share). Greedy on weights, not round robin: a few binaries hold most of the time (chain, ops, migrate,
+# collect and schema: 66 % of the test seconds on 2026-12-17), and round robin by name can put two in one share. No state and no clock: every runner computes the same
+# shares from the same commit. A stale weight costs balance, never coverage.
+# WEIGHTS: seconds per unit on 4 cores as a hosted runner has (the 4 shares of 2026-12-17, cores 20-23, a busy host),
+# those of 5 s or more; tools/gate weights prints them from a log (cat the share logs into one). A unit not listed
+# weighs 1. A 16-core log is no source: there the heavy binaries weigh less, and the shares came out 1.5 x apart.
+WEIGHTS='
+--test chain 659
+--test ops 492
+--test migrate 262
+--test collect 171
+--test schema 154
+--test testkit 101
+--test dedupe 100
+--test deploy 81
+--bin bigbrotr 72
+--test census_epoch 68
+--test neg 48
+--test coverage 45
+--test pg 44
+--test dedupe_memory 44
+--test governor 33
+--test config 33
+--lib 31
+--test live_pause 21
+--test cli 19
+--test collect_lock 18
+--test logs 14
+--test disk 10
+--test metrics 10
+--test url 8
+--test live 7
+--test differential 6
+--test walk 5
+'
+
+# $1: list N | part I N | covered FILE (the JSON of cargo test --no-run) | weights LOG. In the root of a checkout.
+units() {
+  WEIGHTS=$WEIGHTS python3 - "$@" <<'EOF'
+import json, os, re, subprocess, sys
+
+
+def die(text):
+    sys.exit("tools/gate: " + text)
+
+
+def packages():
+    out = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
+                         check=True, stdout=subprocess.PIPE, text=True).stdout
+    return json.loads(out)["packages"]
+
+
+def selector(kind, name):
+    """The cargo test selector of a target, as the units name it."""
+    if kind in ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"):
+        return "--lib"
+    if kind in ("bin", "test"):
+        return "--%s %s" % (kind, name)
+    die("%s %s has test = true: the shares do not handle this kind (an example or a bench)" % (kind, name))
+
+
+def all_units():
+    """Every unit of cargo test --workspace: the targets with test = true, and --doc if a library has doc tests."""
+    found = set()
+    libs = ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro")
+    for p in packages():
+        for t in p["targets"]:
+            kind = t["kind"][0]
+            # A selector runs a target also when it opts out, and full does not: an opt-out would run only in a share.
+            if kind in libs + ("bin", "test") and not t.get("test"):
+                die("%s of %s has test = false: a share would run what full skips; remove it or change tools/gate" % (
+                    t["name"], p["name"]))
+            if kind in libs and not t.get("doctest"):
+                die("%s of %s has doctest = false: a share would run what full skips; remove it or change tools/gate" % (
+                    t["name"], p["name"]))
+            if not (t.get("test") or t.get("doctest")):
+                continue
+            if t.get("required-features"):
+                die("%s of %s has required-features: the shares do not handle them" % (t["name"], p["name"]))
+            if t.get("test"):
+                found.add(selector(t["kind"][0], t["name"]))
+            if t.get("doctest"):
+                found.add("--doc")
+    return sorted(found)
+
+
+def split(found, n):
+    """Greedy by weight into n shares; fails loudly unless each unit is in exactly one share."""
+    weight = {}
+    for line in os.environ["WEIGHTS"].strip().splitlines():
+        unit, seconds = line.rsplit(" ", 1)
+        weight[unit] = float(seconds)
+    shares, load = [[] for _ in range(n)], [0.0] * n
+    for u in sorted(found, key=lambda u: (-weight.get(u, 1), u)):
+        i = min(range(n), key=lambda i: (load[i], i))
+        shares[i].append(u)
+        load[i] += weight.get(u, 1)
+    placed = [u for s in shares for u in s]
+    if sorted(placed) != sorted(found):
+        die("the %d shares do not hold each test unit once: missing %s, more than once %s" % (
+            n, sorted(set(found) - set(placed)), sorted({u for u in placed if placed.count(u) > 1})))
+    return shares, load
+
+
+def number(text, low, high):
+    if not text.isdigit() or not low <= int(text) <= high:
+        die("%r is not a number from %d to %d" % (text, low, high))
+    return int(text)
+
+
+mode = sys.argv[1]
+if mode == "list":
+    n = number(sys.argv[2], 1, 64)
+    found = all_units()
+    shares, load = split(found, n)
+    for i, (s, w) in enumerate(zip(shares, load), 1):
+        print("share %d/%d, weight %d:" % (i, n, w))
+        for u in sorted(s):
+            print("  " + u)
+    print("%d units in %d shares, each in exactly one" % (len(found), n))
+elif mode == "part":
+    n = number(sys.argv[3], 1, 64)
+    i = number(sys.argv[2], 1, n)
+    share = sorted(split(all_units(), n)[0][i - 1])
+    print(" ".join(u for u in share if u != "--doc"))
+    print("--doc" if "--doc" in share else "")
+elif mode == "covered":
+    ran = set()
+    for line in open(sys.argv[2]):
+        a = json.loads(line)
+        if a.get("reason") == "compiler-artifact" and a["profile"]["test"] and a.get("executable"):
+            ran.add(selector(a["target"]["kind"][0], a["target"]["name"]))
+    found = set(all_units()) - {"--doc"}
+    if ran != found:
+        die("the test units of the shares are not the binaries of cargo test: in no unit %s, not built %s" % (
+            sorted(ran - found), sorted(found - ran)))
+elif mode == "weights":
+    # A gate log: "Running [unittests] SOURCE (PATH/NAME-HASH)" or "Doc-tests CRATE", then "test result: ... finished in Ss".
+    names = {u.split(" ")[-1].replace("-", "_"): u for u in all_units() if " " in u}
+    seconds, unit = {}, None
+    for line in open(sys.argv[2], errors="replace"):
+        m = re.match(r"^\s+Running (unittests )?(\S+) \((\S+)\)$", line)
+        d = re.match(r"^\s+Doc-tests \S+$", line)
+        r = re.match(r"^test result: .* finished in ([0-9.]+)s$", line)
+        if m:
+            name = re.sub(r"-[0-9a-f]+$", "", os.path.basename(m.group(3)))
+            unit = "--lib" if m.group(1) and m.group(2).endswith("src/lib.rs") else names.get(name.replace("-", "_"))
+        elif d:
+            unit = "--doc"
+        elif r and unit:
+            seconds[unit] = seconds.get(unit, 0) + float(r.group(1))
+            unit = None
+    for u, s in sorted(seconds.items(), key=lambda kv: (-kv[1], kv[0])):
+        if s >= 5:
+            print("%s %d" % (u, round(s)))
+EOF
+}
+
 full() {
+  start_engines
   fast
   engines
   prune || echo "tools/gate: prune of old test databases failed" >&2
   cargo test --workspace --locked
+  # Every test binary that cargo test ran is a unit of the shares of "tests": none falls out of hosted CI. Fresh: no build.
+  built=$(mktemp)
+  cargo test --workspace --locked --no-run --message-format=json > "$built"
+  units covered "$built"
+  rm -f "$built"
+  rest
+}
+
+# Share I/N ($1) of the test units: its build while the engines start, then its tests. Each cargo test runs on the
+# whole workspace, as in full, so every crate has the same features; only the target selectors differ.
+share() {
+  plan=$(units part "${1%/*}" "${1#*/}")
+  targets=$(echo "$plan" | sed -n 1p)  # --lib, --bin NAME, --test NAME
+  doc=$(echo "$plan" | sed -n 2p)      # --doc or empty: cargo runs the doc tests alone
+  echo "share $1: $targets $doc"
+  start_engines
+  # shellcheck disable=SC2086 # the selectors split into words
+  if [ -n "$targets" ]; then cargo test --workspace --locked --no-run $targets; fi
+  engines
+  prune || echo "tools/gate: prune of old test databases failed" >&2
+  # shellcheck disable=SC2086
+  if [ -n "$targets" ]; then cargo test --workspace --locked $targets; fi
+  if [ -n "$doc" ]; then cargo test --workspace --locked --doc; fi
+}
+
+# The checks of full after the tests: those that need no engine.
+rest() {
   python3 tools/profile --check --offline
   # The tools change with no owner step at stakes normal: their self-tests are part of the gate.
   for t in profile next status merge-train promote publish-issues tick signs longrun; do
@@ -175,7 +390,7 @@ full() {
   sh gates/wait-healthy self-test > /dev/null  # a harness waits through the pause of a gate (#1307)
 }
 
-usage() { sed -n '2,9p' "$0"; exit 2; }
+usage() { sed -n '2,14p' "$0"; exit 2; }
 
 # The cases of "tools/gate self-test", in a temporary $CACHE with two slots.
 self_test() {
@@ -207,11 +422,60 @@ self_test() {
   ( unset GITHUB_ACTIONS; CI=1; RUSTFLAGS=x; export CI RUSTFLAGS; outside_ci 2> /dev/null
     [ -z "${CI+x}" ] && [ -z "${RUSTFLAGS+x}" ] ) || fail "5. CI and RUSTFLAGS count outside hosted CI"
   ( GITHUB_ACTIONS=true; CI=1; outside_ci; [ "$CI" = 1 ] ) || fail "5. hosted CI keeps CI"
+  # The shares, on a workspace of two crates: a library with doc tests, a binary, a test name in both crates.
+  ws=$(mktemp -d); CACHE=$ws
+  printf '[workspace]\nmembers = ["a", "b"]\nresolver = "3"\n' > "$ws/Cargo.toml"
+  for c in a b; do
+    mkdir -p "$ws/$c/src" "$ws/$c/tests"
+    printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2024"\n' "$c" > "$ws/$c/Cargo.toml"
+    : > "$ws/$c/tests/both.rs"; : > "$ws/$c/tests/only_$c.rs"
+  done
+  : > "$ws/a/src/lib.rs"; : > "$ws/b/src/main.rs"
+  (cd "$ws" && cargo generate-lockfile --offline -q) || fail "6. no lock file for the test workspace"
+  want="--bin b --doc --lib --test both --test only_a --test only_b"
+  for n in 1 2 3 4 7; do
+    got=$(cd "$ws" && units list "$n") || fail "6. list $n failed"
+    [ "$(cd "$ws" && units list "$n")" = "$got" ] || fail "6. list $n is not the same twice"
+    all=$(echo "$got" | sed -n 's/^  //p' | sort | tr '\n' ' ' | sed 's/ $//')
+    [ "$all" = "$want" ] || fail "6. the $n shares are not each unit once: $all"
+    parts=$(for i in $(seq 1 "$n"); do (cd "$ws" && units part "$i" "$n"); done | tr '\n' ' ')
+    [ "$(echo "$parts" | tr ' ' '\n' | grep -cx -- --doc)" = 1 ] || fail "6. --doc is not in exactly one of $n shares"
+  done
+  if (cd "$ws" && units part 3 2) 2> /dev/null; then fail "6. share 3 of 2"; fi
+  echo '{"reason":"compiler-artifact","profile":{"test":true},"executable":"/x","target":{"kind":["test"],"name":"new"}}' > "$ws/built"
+  if (cd "$ws" && units covered "$ws/built") 2> /dev/null; then fail "7. a binary in no unit passed"; fi
+  sed -n '/^full() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. full does not run units covered"
+  # A target that opts out of cargo test: full skips it, a selector would run it, so the units refuse it.
+  for opt in 'doctest = false' 'test = false'; do
+    printf '[lib]\n%s\n' "$opt" >> "$ws/a/Cargo.toml"
+    if (cd "$ws" && units list 2) 2> /dev/null; then fail "8. a library with $opt passed"; fi
+    sed -i '/^\[lib\]$/,$d' "$ws/a/Cargo.toml"
+  done
+  printf '[[test]]\nname = "both"\ntest = false\n' >> "$ws/b/Cargo.toml"
+  if (cd "$ws" && units list 2) 2> /dev/null; then fail "8. a test with test = false passed"; fi
+  sed -i '/^\[\[test\]\]$/,$d' "$ws/b/Cargo.toml"
+  printf '[[bin]]\nname = "b"\npath = "src/main.rs"\ntest = false\n' >> "$ws/b/Cargo.toml"
+  if (cd "$ws" && units list 2) 2> /dev/null; then fail "8. a binary with test = false passed"; fi
+  sed -i '/^\[\[bin\]\]$/,$d' "$ws/b/Cargo.toml"
+  (cd "$ws" && units list 2 > /dev/null) || fail "8. the workspace without opt-outs failed"
+  for kind in example bench; do
+    : > "$ws/b/x.rs"
+    printf '[[%s]]\nname = "x"\npath = "x.rs"\ntest = true\n' "$kind" >> "$ws/b/Cargo.toml"
+    if (cd "$ws" && units list 2) 2> /dev/null; then fail "9. a $kind with test = true passed"; fi
+    sed -i "/^\[\[$kind\]\]\$/,\$d" "$ws/b/Cargo.toml"
+  done
+  # full goes red, before the other checks, when units covered fails (not only: the line is there). Run in the
+  # background, so that set -e counts inside it.
+  ( start_engines() { :; }; fast() { :; }; engines() { :; }; prune() { :; }; cargo() { :; }
+    units() { [ "$1" != covered ]; }; rest() { : > "$ws/rest"; }; full ) 2> /dev/null &
+  if wait $!; then fail "7. full passed with a failing units covered"; fi
+  [ ! -e "$ws/rest" ] || fail "7. full ran on after a failing units covered"
+  rm -rf "$ws"
   base=$(ps -o ni= -p $$ | tr -d ' ')  # the nice value of a child of the gate: 10 more for any gate but the train
-  [ "$(env -u GITHUB_ACTIONS -u GATE_TRAIN sh "$self" __nice)" -eq $(( base + 10 > 19 ? 19 : base + 10 )) ] || fail "6. a gate that is not the train keeps its priority"
-  [ "$(env -u GITHUB_ACTIONS GATE_TRAIN=1 sh "$self" __nice)" -eq "$base" ] || fail "6. the train gate lowers its priority"
-  [ "$(env -u GATE_TRAIN GITHUB_ACTIONS=true sh "$self" __nice)" -eq "$base" ] || fail "6. hosted CI lowers the priority"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, nice +10 but for the train and hosted CI"
+  [ "$(env -u GITHUB_ACTIONS -u GATE_TRAIN sh "$self" __nice)" -eq $(( base + 10 > 19 ? 19 : base + 10 )) ] || fail "10. a gate that is not the train keeps its priority"
+  [ "$(env -u GITHUB_ACTIONS GATE_TRAIN=1 sh "$self" __nice)" -eq "$base" ] || fail "10. the train gate lowers its priority"
+  [ "$(env -u GATE_TRAIN GITHUB_ACTIONS=true sh "$self" __nice)" -eq "$base" ] || fail "10. hosted CI lowers the priority"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, nice +10 but for the train and hosted CI"
 }
 
 mode=${1:-}
@@ -220,15 +484,20 @@ case "$mode" in
   fast)
     cd "$(git rev-parse --show-toplevel)"
     fast ;;
-  __full)                      # internal: the checks, inside the clean checkout
+  __full)                      # internal: the checks, inside the clean checkout. $1: full, checks, or tests I/N
     case "$LIMIT" in none*) ;; *) [ -n "${CI:-}" ] || eval "$LIMIT" ;; esac
     if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then
-      GATE_PINNED=1 exec taskset -c "$GATE_CPUS" sh "$0" __full
+      GATE_PINNED=1 exec taskset -c "$GATE_CPUS" sh "$0" __full "$@"
     fi
+    trap 'rm -f "${up_log:-}" "${built:-}"' EXIT  # the temporary files of start_engines and full, also on a red exit
     unset RUSTC_WRAPPER
     export RUST_TEST_THREADS=8   # the gate owns its cores: not the 4 of the agents' environment
     unset CARGO_BUILD_JOBS        # nor their 2 build jobs
-    full ;;
+    case "$1" in
+      full) full ;;
+      checks) fast; rest ;;
+      tests) share "$2" ;;
+    esac ;;
   __hold)                      # internal, self-test: take a slot of the repository $1 and hold it
     target_slot "$1" || exit 1
     echo "$CARGO_TARGET_DIR" > "$CACHE/held.$$"
@@ -242,13 +511,29 @@ case "$mode" in
     sleep 5 & wait $! ;;
   self-test)
     self_test ;;
-  full)
-    status=yes
-    [ "${1:-}" = --no-status ] && { status=no; shift; }
+  weights)
+    log=${1:-$(git rev-parse --git-common-dir)/gate.log}
+    log=$(cd "$(dirname "$log")" && pwd)/$(basename "$log")
+    cd "$(git rev-parse --show-toplevel)" && units weights "$log" ;;
+  tests|full|checks)
+    status=no; name=$mode; part=
+    case "$mode" in
+      full) status=yes; [ "${1:-}" = --no-status ] && { status=no; shift; } ;;
+      tests)
+        case "${1:-}" in
+          --list) [ $# -eq 2 ] || usage; cd "$(git rev-parse --show-toplevel)" && units list "$2"; exit ;;
+          --part) [ $# -ge 2 ] || usage; part=$2; shift 2 ;;
+          *) usage ;;
+        esac
+        case "$part" in *[!0-9/]* | */*/* | /* | */) usage ;; */*) ;; *) usage ;; esac
+        name="tests $part" ;;
+    esac
+    [ $# -le 1 ] || usage
     root=$(git rev-parse --show-toplevel)
     self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
     sha=$(git rev-parse --verify --quiet "${1:-HEAD}^{commit}") || usage
     log=$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd)/gate.log
+    [ "$mode" = full ] || log=${log%.log}-$mode.log
     child=
     checkout "$root" "$sha"
     trap 'kill $child 2>/dev/null; exit 130' INT
@@ -256,7 +541,8 @@ case "$mode" in
     trap 'kill $child 2>/dev/null; exit 129' HUP
     target_slot "$dir" || exit 1
     start=$(date +%s)
-    (cd "$dir" && exec sh "$self" __full) > "$dir.log" 2>&1 9>&- &
+    # shellcheck disable=SC2086 # tests and its share, two words
+    (cd "$dir" && exec sh "$self" __full $name) > "$dir.log" 2>&1 9>&- &
     child=$!
     if wait "$child"; then state=success; else state=failure; fi
     took=$(( $(date +%s) - start ))
@@ -267,7 +553,7 @@ case "$mode" in
     fi
     tests=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$dir.log" | awk '{ s += $1 } END { print s + 0 }')
     [ "$state" = success ] || tail -n 30 "$dir.log"
-    echo "gate/full $state for $sha in ${took}s, $tests tests"
+    echo "gate/$name $state for $sha in ${took}s, $tests tests"
     if [ "$status" = yes ]; then
       (cd "$root" && gh api "repos/{owner}/{repo}/statuses/$sha" -f state="$state" \
         -f context=gate/full -f description="tools/gate full, ${took}s" > /dev/null)
