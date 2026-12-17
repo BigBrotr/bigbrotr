@@ -119,8 +119,8 @@ impl Filter {
     pub fn members(&self) -> String {
         let mut f = String::new();
         if let Some(kinds) = &self.kinds {
-            f.push_str(r#""kinds":"#);
-            write_kinds(&mut f, kinds.iter().map(|k| k.0));
+            let kinds: Vec<String> = kinds.iter().map(|k| k.0.to_string()).collect();
+            f = format!(r#""kinds":[{}]"#, kinds.join(","));
         }
         for (key, value) in [
             ("since", self.since),
@@ -135,17 +135,6 @@ impl Filter {
         }
         f
     }
-}
-
-/// `kinds` as a JSON array of numbers, at the end of `out`.
-pub(crate) fn write_kinds(out: &mut String, kinds: impl Iterator<Item = u16>) {
-    out.push('[');
-    for (i, k) in kinds.enumerate() {
-        let sep = if i == 0 { "" } else { "," };
-        // Writing to a String does not fail.
-        let _ = write!(out, "{sep}{k}");
-    }
-    out.push(']');
 }
 
 /// A message to a relay. The subscription ids are the actor's own: digits, letters and `-` only, so `encode`

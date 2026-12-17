@@ -729,7 +729,7 @@ What collect writes in each session row:
 | Field | Content |
 |---|---|
 | `relay`, `access` (`anon`, `auth`), `method` (`live`, `req`, `neg`) | who and how |
-| `filter` | the filter as JSON, with the skipped kinds (key `skipped`, a sorted array of kinds; when live lists the kept kinds ([#live](#live), "The filter"), the key `kept` in its place, the sorted kinds at another level, and every other kind is skipped); for live, how the start was set (`EOSE`, first event, `since`, resume); the asked window when it differs from the covered one; a saturated second |
+| `filter` | the filter as JSON, with the skipped kinds (key `skipped`, a sorted array of closed runs `[first,last]`, for example `[[7,7],[20000,29999]]`; when live lists the kept kinds ([#live](#live), "The filter"), the key `kept` in its place, the runs of the kinds at another level, and every other kind is skipped). At most 64 runs (start value), so the note is at most 907 B: past 64, the two runs with the fewest kinds between them become one, which can name a kept kind as skipped and so makes only its absence unknown, never a skipped kind kept. Why runs: the ephemeral kinds alone are 10,000, and as single kinds they were 60 KB in each live row, held in the writer by no permit; for live, how the start was set (`EOSE`, first event, `since`, resume); the asked window when it differs from the covered one; a saturated second |
 | `t_from`, `t_to` | `req`, `neg`: the `created_at` window covered, `[t_from, t_to)` |
 | `started`, `ended` | live: the arrival window covered, `[started, ended)`; all methods: when the session ran |
 | `found`, `missing` | copies or ids found; `neg`: the ids unserved by the relay ([#nip77](#nip77)) |

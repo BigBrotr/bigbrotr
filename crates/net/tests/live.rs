@@ -83,57 +83,64 @@ mod live {
     type Case = (Vec<(Selector, Level)>, Level, Option<String>, String);
 
     /// The live filter from the kind levels (docs/spec/collect.md#live, "The filter"; #sessions, the `filter`
-    /// column). With `default = "skip"` and at most 64 kept kinds the live `REQ` lists them and the session row
-    /// carries `kept`; with 65, or another default, the `REQ` asks for all kinds and the row carries `skipped`, every
-    /// kind at `skip`, the ephemeral ones included. A relay that sends a kind outside the listed filter gets it dropped
-    /// at admission as `skipped`, and the recovery `REQ` of the next socket lists the same kinds. Source of truth: the
-    /// rules of each case, resolved by hand (`KindPolicy` resolves them in core); the frames the scripted relay reads.
+    /// column). When at most 64 kinds are at a level other than `skip` (with `default = "skip"` and a short list, or
+    /// an open default whose rules skip all other kinds), the live `REQ` lists them and the session row carries
+    /// `kept`; with 65, the `REQ` asks for all kinds and the row carries `skipped`, every kind at `skip`, the
+    /// ephemeral ones included. The row writes the kinds as sorted closed runs. A relay that sends a kind outside the
+    /// listed filter gets it dropped at admission as `skipped`, and the recovery `REQ` of the next socket lists the
+    /// same kinds. Source of truth: the rules of each case, resolved by hand (`KindPolicy` resolves them in core); the
+    /// frames the scripted relay reads.
     #[tokio::test(start_paused = true)]
     async fn kept_kinds_filter() {
         let full = |k: u16| (Selector::Kind(Kind(k)), Level::Full);
         let range = |lo: u16, hi: u16| (Selector::Range(Kind(lo), Kind(hi)), Level::Full);
-        let ephemeral = 20_000..=29_999u16;
-        let all_but = |kept: std::ops::RangeInclusive<u16>| {
-            list((0..=u16::MAX).filter(|k| !kept.contains(k)))
-        };
+        let skip = |lo: u16, hi: u16| (Selector::Range(Kind(lo), Kind(hi)), Level::Skip);
         // (rules, default, the kinds of the `REQ`, the note of the row)
         let cases: Vec<Case> = vec![
             (
                 vec![full(7), (Selector::Kind(Kind(1)), Level::Meta)],
                 Level::Skip,
                 Some("[1,7]".into()),
-                r#""kept":[1,7]"#.into(),
+                r#""kept":[[1,1],[7,7]]"#.into(),
             ),
             (
                 vec![range(100, 163)],
                 Level::Skip,
                 Some(list(100..=163)),
-                format!(r#""kept":{}"#, list(100..=163)),
+                r#""kept":[[100,163]]"#.into(),
             ),
             (
                 vec![range(100, 164)],
                 Level::Skip,
                 None,
-                format!(r#""skipped":{}"#, all_but(100..=164)),
+                r#""skipped":[[0,99],[165,65535]]"#.into(),
+            ),
+            // The policy of collect: only the ephemeral kinds are skipped.
+            (
+                Vec::new(),
+                Level::Full,
+                None,
+                r#""skipped":[[20000,29999]]"#.into(),
             ),
             (
                 vec![(Selector::Kind(Kind(7)), Level::Skip)],
                 Level::Full,
                 None,
-                format!(
-                    r#""skipped":{}"#,
-                    list(std::iter::once(7).chain(ephemeral.clone()))
-                ),
+                r#""skipped":[[7,7],[20000,29999]]"#.into(),
             ),
             // A named ephemeral kind is kept: it is not in `skipped`.
             (
                 vec![full(24_133)],
                 Level::Lean,
                 None,
-                format!(
-                    r#""skipped":{}"#,
-                    list(ephemeral.clone().filter(|&k| k != 24_133))
-                ),
+                r#""skipped":[[20000,24132],[24134,29999]]"#.into(),
+            ),
+            // An open default whose rules skip all but kinds 1 and 7: the listed filter is exact.
+            (
+                vec![skip(0, 0), skip(2, 6), skip(8, 65_535)],
+                Level::Full,
+                Some("[1,7]".into()),
+                r#""kept":[[1,1],[7,7]]"#.into(),
             ),
         ];
         for (rules, default, kinds, note) in cases {
