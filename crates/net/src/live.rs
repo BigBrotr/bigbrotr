@@ -1,0 +1,212 @@
+//! The brakes of a live socket as pure state on an injected clock (docs/spec/collect.md#live): the token bucket of a
+//! relay, and the spans in which the actor did not read the socket, with the pause limit and the 60 s restart. No
+//! socket, no task: the actor gives each the time of its clock (`addr::Clock::now`) and asks what to do.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+/// The live pause limit: more unread time than this within `PAUSE_WINDOW` ends the live session (start values).
+pub const PAUSE_LIMIT: Duration = Duration::from_secs(10);
+pub const PAUSE_WINDOW: Duration = Duration::from_secs(60);
+/// After the pause limit ended a session, the next one starts after this much reading without a pause.
+pub const RESTART: Duration = Duration::from_secs(60);
+/// "More than" the limit, at the step of the tokio timer: an unread total of exactly `PAUSE_LIMIT` is not over it, so
+/// a brake that frees at that instant keeps the session.
+const TICK: Duration = Duration::from_millis(1);
+/// The unread spans that `Pauses` keeps. Past it the two spans with the shortest read between them become one: the
+/// read time between them counts as unread, so the sum can only grow and a session can only end earlier, never cover
+/// more. A relay above the bucket stops the reads about 500 times a second; without the cap each socket would hold
+/// tens of thousands of spans.
+const SPANS: usize = 64;
+
+/// A token bucket in time: each event costs `1 s / per_s`, and the bucket holds `burst` events of credit. Integer
+/// nanoseconds, so 500 a second is exactly 2 ms an event.
+#[derive(Clone, Debug)]
+pub struct Bucket {
+    cost: Duration,
+    cap: Duration,
+    credit: Duration,
+    at: Duration,
+}
+
+impl Bucket {
+    /// A full bucket at `now`. A rate of 0 counts as 1 a second, a burst of 0 as 1 event.
+    pub fn new(per_s: u32, burst: u32, now: Duration) -> Self {
+        let cost = Duration::from_secs(1) / per_s.max(1);
+        let cap = cost.saturating_mul(burst.max(1));
+        Self {
+            cost,
+            cap,
+            credit: cap,
+            at: now,
+        }
+    }
+
+    fn fill(&mut self, now: Duration) {
+        let earned = now.saturating_sub(self.at);
+        self.credit = self.credit.saturating_add(earned).min(self.cap);
+        self.at = self.at.max(now);
+    }
+
+    /// `None` while one event may pass at `now`; else the instant at which the next one may.
+    pub fn wait(&mut self, now: Duration) -> Option<Duration> {
+        self.fill(now);
+        (self.credit < self.cost).then(|| now + (self.cost - self.credit))
+    }
+
+    /// One event read at `now`. It is taken also from an empty bucket: the event is read, and the next read waits.
+    pub fn take(&mut self, now: Duration) {
+        self.fill(now);
+        self.credit = self.credit.saturating_sub(self.cost);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Unread {
+    from: Duration,
+    to: Duration,
+    /// Unix milliseconds of `from`: the instant that a session ended by the limit writes.
+    from_ms: i64,
+}
+
+impl Unread {
+    /// The part of this span in the window that ends at `now`.
+    fn within(&self, now: Duration) -> Duration {
+        let start = self.from.max(now.saturating_sub(PAUSE_WINDOW));
+        self.to.min(now).saturating_sub(start)
+    }
+}
+
+/// The spans in which the actor did not read one live socket, for the pause limit (docs/spec/collect.md#live, rules
+/// 1 and 2).
+#[derive(Clone, Debug)]
+pub struct Pauses {
+    /// Ended spans that still reach into the window, oldest first.
+    spans: VecDeque<Unread>,
+    /// The stop that runs: reading stopped then (clock time, Unix milliseconds) and has not resumed.
+    stop: Option<(Duration, i64)>,
+    /// The part of that stop that counts: all of it until a pass of the limit, none after. So a long stop passes
+    /// the limit once, and a relay above the bucket, whose reads stop again after each token, passes it every 10 s.
+    counts: Option<(Duration, i64)>,
+    /// The start of the reading that runs; meaningful while no stop runs.
+    read_since: Duration,
+}
+
+impl Pauses {
+    /// A socket read from `now` on.
+    pub fn new(now: Duration) -> Self {
+        Self {
+            spans: VecDeque::new(),
+            stop: None,
+            counts: None,
+            read_since: now,
+        }
+    }
+
+    /// Reading stops at `now` (`now_ms` in Unix milliseconds). `false` when it was stopped already.
+    pub fn stop(&mut self, now: Duration, now_ms: i64) -> bool {
+        if self.stop.is_some() {
+            return false;
+        }
+        self.stop = Some((now, now_ms));
+        self.counts = self.stop;
+        true
+    }
+
+    /// Reading resumes at `now`. The length of the stop that ends, `None` when reading ran.
+    pub fn resume(&mut self, now: Duration) -> Option<Duration> {
+        let (from, _) = self.stop.take()?;
+        let counted = self.counts.take();
+        let to = now.max(from);
+        // A stop that freed at the instant it began read nothing less: it is no pause, and no restart waits for it.
+        if to > from {
+            self.read_since = now;
+        }
+        if let Some((from, from_ms)) = counted
+            && to > from
+        {
+            self.keep(Unread { from, to, from_ms }, now);
+        }
+        Some(to - from)
+    }
+
+    /// While reading is stopped: the Unix milliseconds at which it stopped, the last instant read.
+    pub fn stopped_ms(&self) -> Option<i64> {
+        self.stop.map(|(_, ms)| ms)
+    }
+
+    fn keep(&mut self, span: Unread, now: Duration) {
+        self.spans
+            .retain(|s| s.to > now.saturating_sub(PAUSE_WINDOW));
+        self.spans.push_back(span);
+        if self.spans.len() > SPANS {
+            let closest = (1..self.spans.len())
+                .min_by_key(|&i| self.spans[i].from.saturating_sub(self.spans[i - 1].to))
+                .unwrap_or(1);
+            let later = self.spans.remove(closest);
+            if let (Some(later), Some(earlier)) = (later, self.spans.get_mut(closest - 1)) {
+                earlier.to = later.to;
+            }
+        }
+    }
+
+    /// The unread time that counts in the window that ends at `now`.
+    pub fn unread(&self, now: Duration) -> Duration {
+        let ended: Duration = self.spans.iter().map(|s| s.within(now)).sum();
+        let running = self.counts.map_or(Duration::ZERO, |(from, from_ms)| {
+            Unread {
+                from,
+                to: now,
+                from_ms,
+            }
+            .within(now)
+        });
+        ended + running
+    }
+
+    /// While a stop that counts runs: the instant at which the unread total passes the limit if it goes on. The
+    /// total cannot fall then (the running span grows at the rate at which at most one ended span leaves the window),
+    /// and it changes at rate 0 or 1, so a step of the missing time never passes the instant, and the steps end once
+    /// no ended span is leaving.
+    pub fn over_at(&self, now: Duration) -> Option<Duration> {
+        self.counts?;
+        let mut t = now;
+        for _ in 0..=2 * SPANS + 2 {
+            let missing = (PAUSE_LIMIT + TICK).saturating_sub(self.unread(t));
+            if missing.is_zero() {
+                break;
+            }
+            t += missing;
+        }
+        Some(t)
+    }
+
+    /// The pause limit passed at `now`: the Unix milliseconds at which reading first stopped in the window, which is
+    /// where the live session ends. The sum starts again with the next stop, so each pass counts once (the no-thrash
+    /// rule counts them).
+    pub fn passed(&mut self, now: Duration) -> Option<i64> {
+        if self.unread(now) <= PAUSE_LIMIT {
+            return None;
+        }
+        let first = self
+            .spans
+            .iter()
+            .find(|s| !s.within(now).is_zero())
+            .map(|s| s.from_ms)
+            .or(self.counts.map(|(_, ms)| ms));
+        self.spans.clear();
+        self.counts = None;
+        first
+    }
+
+    /// While reading runs: the instant at which it has run `RESTART` without a pause.
+    pub fn may_start(&self) -> Option<Duration> {
+        match self.stop {
+            Some(_) => None,
+            None => Some(self.read_since + RESTART),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
