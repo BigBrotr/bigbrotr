@@ -413,16 +413,7 @@ impl Lock {
         id: &str,
         tag: Option<&str>,
     ) -> Result<Lock, Error> {
-        let (pg, connection) = store
-            .pg_config
-            .connect(tokio_postgres::NoTls)
-            .await
-            .map_err(pg_error("connect for the job lock backup"))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "postgres connection of the job lock backup ended");
-            }
-        });
+        let pg = super::lock_session(store, "backup").await?;
         // lock_timeout 0 waits for ever: at least 1 ms.
         let ms = wait.as_millis().max(1);
         pg.batch_execute(&format!("SET lock_timeout = {ms}"))
