@@ -2628,12 +2628,61 @@ mod actor {
         );
         // One slot is left: the recovery waits a minute for the next.
         take_slots(&run, REQUESTS_PER_MINUTE - 1);
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
+        tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        run.actor.hold_reads(true);
+        let (_, until) = gap_span(&next_text(&mut texts).await);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        run.actor.hold_reads(false);
+        tx.send(Message::text(r#"["EOSE","gap"]"#)).await.unwrap();
+        assert_eq!(gap_span(&next_text(&mut texts).await).0, until - 120);
+        tx.send(Message::text(r#"["CLOSED","gap","error: no"]"#))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(24 * 3_600 - 30)).await;
+        take_slots(&run, REQUESTS_PER_MINUTE - 1);
+        assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
+        tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+        assert_eq!(gap_span(&next_text(&mut texts).await).0, until - 120);
+    }
+
+    /// Property (#1409, hostile): a recovery that the relay refuses (`CLOSED`) answers nothing, so the session of the
+    /// live `REQ` that waited at its request ends no gap. The relay sends `CLOSED` for the recovery, then the live
+    /// `EOSE`, and drops the socket 20 s later: the next connection asks the gap from the same `since`
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written here by hand and the
+    /// `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn refused_recovery_keeps_the_gap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let (mut relay, first) = reconnect(&listener).await;
+        let (since, _) = gap_span(&first);
+        write(&mut relay, r#"["CLOSED","gap","error: no"]"#).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        drop(relay);
+        let (_relay, next) = reconnect(&listener).await;
+        assert_eq!(gap_span(&next).0, since);
+    }
+
+    /// The relay's side of a scripted socket whose reader runs on while the actor holds its reads: the writer, and
+    /// the texts of the actor that are no `CLOSE`.
+    async fn split_relay(
+        listener: &TcpListener,
+    ) -> (
+        futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
         let (tcp, _) = listener.accept().await.unwrap();
         tcp.set_nodelay(true).unwrap();
         let relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        let (mut tx, mut rx) = relay.split();
-        // The relay reads on while the actor holds its reads.
-        let (fwd, mut texts) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (tx, mut rx) = relay.split();
+        let (fwd, texts) = tokio::sync::mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
             while let Some(Ok(m)) = rx.next().await {
                 if let Message::Text(t) = m
@@ -2643,29 +2692,85 @@ mod actor {
                 }
             }
         });
-        let mut next = async || {
-            tokio::time::timeout(Duration::from_secs(3_600), texts.recv())
-                .await
-                .expect("no REQ from the actor")
-                .unwrap()
-        };
-        assert_eq!(next().await, r#"["REQ","live",{"limit":0}]"#);
+        (tx, texts)
+    }
+
+    /// The next text of `split_relay`, within an hour of the paused clock.
+    async fn next_text(texts: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
+        tokio::time::timeout(Duration::from_secs(3_600), texts.recv())
+            .await
+            .expect("no REQ from the actor")
+            .unwrap()
+    }
+
+    /// Every slot left in the minute of the host ceiling: the next request of the actor waits for the next minute.
+    fn take_all_slots(run: &Run) {
+        while run.table.try_request(&run.url).is_ok() {}
+    }
+
+    /// Property (#1409): a session that the 60 s restart opens after a recovery request does not read the time from
+    /// that request to its start. The pause limit ends the live session; the first recovery goes out with reads held;
+    /// the restart opens the next session, and its own recovery waits for a slot; then the first recovery's `EOSE`
+    /// comes, while that session runs. The recovery that follows asks `since` = the first recovery's `until` − 120 s
+    /// (docs/spec/collect.md#live, rule 2 and "Recovery after a gap"). Source of truth: the frames written here by
+    /// hand, the paused clock and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn restart_after_the_request_does_not_read_the_gap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        // One slot is left: the recovery waits a minute for the next.
+        take_slots(&run, REQUESTS_PER_MINUTE - 1);
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
         tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
         run.actor.hold_reads(true);
-        let (_, until) = gap_span(&next().await);
+        let (_, until) = gap_span(&next_text(&mut texts).await);
         tokio::time::sleep(Duration::from_secs(5)).await;
         run.actor.hold_reads(false);
+        // The restart comes 60 s after the release: its recovery finds no slot.
+        tokio::time::sleep(Duration::from_secs(57)).await;
+        take_all_slots(&run);
+        tokio::time::sleep(Duration::from_secs(13)).await;
         tx.send(Message::text(r#"["EOSE","gap"]"#)).await.unwrap();
-        assert_eq!(gap_span(&next().await).0, until - 120);
-        tx.send(Message::text(r#"["CLOSED","gap","error: no"]"#))
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_secs(24 * 3_600 - 30)).await;
-        take_slots(&run, REQUESTS_PER_MINUTE - 1);
-        assert_eq!(next().await, r#"["REQ","live",{"limit":0}]"#);
+        assert_eq!(gap_span(&next_text(&mut texts).await).0, until - 120);
+    }
+
+    /// Property (#1409): a recovery leaves the gap from the first live end after its request, not from the last. A
+    /// live session runs when the recovery goes out. The pause limit ends it at E1; the 60 s restart opens the next
+    /// session, and its recovery waits for a slot; the pause limit ends that session too, at E2; then the first
+    /// recovery's `EOSE` comes. No session read E1 to the restart, so the recovery that follows asks `since` =
+    /// E1 − 120 s, not E2 − 120 s (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames
+    /// written here by hand, the paused clock and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn first_end_after_the_request_starts_the_gap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
         tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
-        assert_eq!(gap_span(&next().await).0, until - 120);
+        let (_, until) = gap_span(&next_text(&mut texts).await);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let e1 = unix_s(run.clock.unix_ms_at(Instant::now()));
+        assert!(e1 > until);
+        run.actor.hold_reads(true);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        run.actor.hold_reads(false);
+        // The restart comes 60 s after the release: its recovery finds no slot.
+        tokio::time::sleep(Duration::from_secs(57)).await;
+        take_all_slots(&run);
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        run.actor.hold_reads(true);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        run.actor.hold_reads(false);
+        tx.send(Message::text(r#"["EOSE","gap"]"#)).await.unwrap();
+        assert_eq!(gap_span(&next_text(&mut texts).await).0, e1 - 120);
     }
 
     /// Property (#1409): a live subscription asked after a recovery request does not read the time from that request
