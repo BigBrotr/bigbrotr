@@ -5,22 +5,26 @@
 //! then the dedupe map decides whether it brings its body (docs/spec/collect.md#dedupe-map): a known id is only a
 //! sighting; an id that the map does not know waits for one batched read of the `events` key, which calls it known
 //! when the body store holds it and new when not. Every verdict is counted once in `bb_bigbrotr_admitted_total`.
+//!
+//! The stage is the only writer of the map; the actors read the fingerprints of their copies from it
+//! (`fingerprints`, docs/spec/collect.md#verification, step 8). The need ids of a NIP-77 session become held
+//! `KnownId` values or `wanted` rows here (docs/spec/collect.md#nip77, "need").
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, Method, RelayId, SessionId};
-use bigbrotr_net::actor::{Report, SessionEnd, SessionOpen};
+use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
+use bigbrotr_net::actor::{Fingerprints, Report, SessionEnd, SessionOpen};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
-use bigbrotr_store::dedupe::{Map, Seen, WindowId};
+use bigbrotr_store::dedupe::{KnownId, Map, Seen, WindowId};
 use bigbrotr_store::writer::{Ack, SessionMethod, SessionRow};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
@@ -47,14 +51,36 @@ pub(super) type Read =
 
 type InFlight = Pin<Box<dyn Future<Output = Vec<Found>> + Send>>;
 
+/// One write of the `wanted` rows of NIP-77 need ids that `relay` announced and whose body is not in hand. It
+/// answers once PostgreSQL holds them; the role's write tries again until then.
+pub(super) type Want =
+    Arc<dyn Fn(RelayId, Vec<EventId>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// The dedupe map of the role. The stage is its only writer; the actors only read it, through `fingerprints`.
+pub(super) type SharedMap = Arc<RwLock<Map>>;
+
+/// The fingerprint lookup of the actors (docs/spec/collect.md#verification, step 8): the fingerprint of the verified
+/// signature of an id that the map knows. It never waits: while the stage writes the map, the copy gets the full
+/// check, which is always right, so no actor waits on the stage for a copy. A fingerprint read here and gone from the
+/// map before the copy reaches the stage is still right: it is the fingerprint of a signature that passed the full
+/// check for the same id.
+pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
+    let map = Arc::clone(map);
+    Arc::new(move |id| match map.try_read().ok()?.lookup(id) {
+        Seen::Known { sig8 } => sig8,
+        Seen::New | Seen::Unsure => None,
+    })
+}
+
 /// What the stage needs beside its channels.
 pub(super) struct Admission {
     pub(super) read: Read,
+    pub(super) want: Want,
     pub(super) metrics: AdmitMetrics,
     /// The ids that wait for a fallback answer, the read in flight included: `fallback::BATCH` in the role.
     pub(super) queue_max: usize,
     /// The dedupe map as the start loaded it (docs/spec/collect.md#start-stop-crash, step 4).
-    pub(super) map: Map,
+    pub(super) map: SharedMap,
     /// The window of that load and the Unix millisecond at which the stage closes it.
     pub(super) loaded: Option<(WindowId, i64)>,
 }
@@ -80,6 +106,24 @@ pub(super) fn read_of(store: Arc<Store>) -> Read {
     })
 }
 
+/// The `wanted` write of the role, on the PostgreSQL connection of the store: sent again until PostgreSQL answers, so
+/// the stage takes no further report before the announcement is on disk (docs/spec/collect.md#nip77).
+pub(super) fn want_of(store: Arc<Store>) -> Want {
+    Arc::new(move |relay: RelayId, ids: Vec<EventId>| {
+        let store = Arc::clone(&store);
+        Box::pin(async move {
+            let mut wait = READ_RETRY_FIRST;
+            let at = SystemTime::now();
+            while let Err(e) = store.want(relay, at, &ids).await {
+                tracing::warn!(error = %e, ids = ids.len(), wait_ms = wait.as_millis(),
+                    "wanted rows not written; written again after the wait");
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(READ_RETRY_MAX);
+            }
+        })
+    })
+}
+
 /// The chain has ended: only a panic ends it before the rows do.
 struct Closed;
 
@@ -95,26 +139,7 @@ pub(super) async fn stage(
     admission: Admission,
     mut stopping: oneshot::Receiver<()>,
 ) {
-    let mut s = Stage {
-        items,
-        tls,
-        w_ms: 0,
-        held: Vec::new(),
-        last_end_ms: 0,
-        map: admission.map,
-        loaded: admission.loaded,
-        acked: 0,
-        read: admission.read,
-        metrics: admission.metrics,
-        queue_max: admission.queue_max,
-        queue: Vec::new(),
-        asked: Vec::new(),
-        waiting: VecDeque::new(),
-        sessions: HashMap::new(),
-        lookups: 0.0,
-        hits: 0.0,
-        expired_ms: now_ms(),
-    };
+    let mut s = Stage::new(items, tls, admission);
     let mut own = Some(own);
     let mut open = true;
     let mut acks_open = true;
@@ -180,13 +205,28 @@ struct Pending {
 }
 
 /// What the stage keeps of a session from its open row to its final row.
-#[derive(Default)]
 struct Open {
+    relay: RelayId,
     asked: Asked,
     /// Copies of the session that wait for a fallback answer: its final row waits for them.
     pending: u32,
     /// Copies that the actor admitted and the filter did not ask for.
     out_of_filter: u32,
+    /// The need ids of a NIP-77 session whose body is stored or in an open epoch: its `neg` sightings, held until its
+    /// samples pass (docs/spec/collect.md#nip77, "Announced is not served"); #586 and #584 hand them to the writer.
+    announced: Vec<KnownId>,
+}
+
+impl Open {
+    fn new(relay: RelayId) -> Open {
+        Open {
+            relay,
+            asked: Asked::default(),
+            pending: 0,
+            out_of_filter: 0,
+            announced: Vec::new(),
+        }
+    }
 }
 
 struct Stage {
@@ -197,12 +237,13 @@ struct Stage {
     /// Final rows that wait: they end after W, or a copy of their session waits for its fallback answer.
     held: Vec<SessionRow>,
     last_end_ms: i64,
-    map: Map,
+    map: SharedMap,
     loaded: Option<(WindowId, i64)>,
     /// The highest epoch acknowledged in this run, 0 before the first. A copy enters the map with the tag
     /// `acked + 1`: no epoch acknowledged before it carries the copy.
     acked: u64,
     read: Read,
+    want: Want,
     metrics: AdmitMetrics,
     queue_max: usize,
     /// Copies for the next fallback read.
@@ -220,18 +261,48 @@ struct Stage {
 }
 
 impl Stage {
+    fn new(items: mpsc::Sender<Item>, tls: HashMap<RelayId, bool>, admission: Admission) -> Stage {
+        Stage {
+            items,
+            tls,
+            w_ms: 0,
+            held: Vec::new(),
+            last_end_ms: 0,
+            map: admission.map,
+            loaded: admission.loaded,
+            acked: 0,
+            read: admission.read,
+            want: admission.want,
+            metrics: admission.metrics,
+            queue_max: admission.queue_max,
+            queue: Vec::new(),
+            asked: Vec::new(),
+            waiting: VecDeque::new(),
+            sessions: HashMap::new(),
+            lookups: 0.0,
+            hits: 0.0,
+            expired_ms: now_ms(),
+        }
+    }
+
     async fn report(&mut self, r: Report) -> Result<(), Closed> {
         match r {
             Report::Copy { copy, permit } => self.copy(Pending { copy, permit }).await,
+            Report::Need { session, ids } => {
+                self.need(session, ids).await;
+                Ok(())
+            }
             // No actor sends these before history exists.
-            Report::Need { .. }
-            | Report::Have { .. }
+            Report::Have { .. }
             | Report::Piece { .. }
             | Report::Fetched { .. }
             | Report::Refused { .. }
             | Report::Checkpoint { .. } => Ok(()),
             Report::SessionOpen(o) => {
-                self.sessions.entry(o.session).or_default().asked = Asked::parse(&o.filter);
+                self.sessions
+                    .entry(o.session)
+                    .or_insert_with(|| Open::new(o.relay))
+                    .asked = Asked::parse(&o.filter);
                 match self.open_row(o) {
                     Some(row) => self.send(Item::Session(row)).await,
                     None => Ok(()),
@@ -257,7 +328,10 @@ impl Stage {
     /// once; an id that the map does not know waits for the fallback read. With the queue full a live copy is
     /// taken as new and a history copy waits.
     async fn copy(&mut self, p: Pending) -> Result<(), Closed> {
-        let open = self.sessions.entry(p.copy.session()).or_default();
+        let open = self
+            .sessions
+            .entry(p.copy.session())
+            .or_insert_with(|| Open::new(p.copy.relay()));
         if !open.asked.matches(p.copy.event()) {
             open.out_of_filter += 1;
             self.metrics.count("out_of_filter", 1);
@@ -266,12 +340,37 @@ impl Stage {
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
         self.lookups += 1.0;
-        if let Seen::Known { .. } = self.map.lookup(&p.copy.event().id) {
+        let seen = read_map(&self.map).lookup(&p.copy.event().id);
+        if let Seen::Known { .. } = seen {
             self.hits += 1.0;
             return self.write(p).await;
         }
         open.pending += 1;
         self.queue_or_wait(p).await
+    }
+
+    /// The need list of a piece of a NIP-77 session (docs/spec/collect.md#nip77, "need"): an id whose body is stored or
+    /// in an open epoch is a `KnownId` that the session holds; a skipped id is present and gets nothing; every other
+    /// id is a `wanted` row of the session's relay, on disk before the stage takes the next report.
+    async fn need(&mut self, session: SessionId, ids: Vec<EventId>) {
+        // An actor opens each session before it reports on it.
+        let Some(open) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let mut wanted = Vec::new();
+        {
+            let map = read_map(&self.map);
+            for id in ids {
+                match map.known_id(&id) {
+                    Some(known) => open.announced.push(known),
+                    None if map.skipped(&id) => {}
+                    None => wanted.push(id),
+                }
+            }
+        }
+        if !wanted.is_empty() {
+            (self.want)(open.relay, wanted).await;
+        }
     }
 
     /// A copy that the map did not know, counted in `pending` of its session.
@@ -308,9 +407,9 @@ impl Stage {
         for p in std::mem::take(&mut self.asked) {
             self.done(p.copy.session());
             let seen = if found.contains(&Key::of(p.copy.event())) {
-                self.map.stray(&p.copy, now)
+                write_map(&self.map).stray(&p.copy, now)
             } else {
-                self.map.enter(&p.copy, self.acked + 1)
+                write_map(&self.map).enter(&p.copy, self.acked + 1)
             };
             self.send_copy(p, seen).await?;
         }
@@ -318,7 +417,8 @@ impl Stage {
             && let Some(p) = self.waiting.pop_front()
         {
             // The map may know the id now: then the copy needs no read.
-            if let Seen::Known { .. } = self.map.lookup(&p.copy.event().id) {
+            let seen = read_map(&self.map).lookup(&p.copy.event().id);
+            if let Seen::Known { .. } = seen {
                 self.done(p.copy.session());
                 self.write(p).await?;
             } else {
@@ -332,7 +432,7 @@ impl Stage {
     /// A copy whose verdict is known or new by the map: it enters the map (a known id holds 48 h more and takes
     /// the fingerprint of this verified signature when it had none) and goes to the chain.
     async fn write(&mut self, p: Pending) -> Result<(), Closed> {
-        let seen = self.map.enter(&p.copy, self.acked + 1);
+        let seen = write_map(&self.map).enter(&p.copy, self.acked + 1);
         self.send_copy(p, seen).await
     }
 
@@ -367,7 +467,7 @@ impl Stage {
     /// confirmation only keeps the map's list of open epochs short.
     fn confirm(&mut self, epoch: u64) {
         if epoch > self.acked {
-            self.map.confirm(self.acked + 1);
+            write_map(&self.map).confirm(self.acked + 1);
             self.acked = epoch;
         }
     }
@@ -380,11 +480,11 @@ impl Stage {
         if let Some((window, close_ms)) = self.loaded
             && now >= close_ms
         {
-            self.map.close_window(window);
+            write_map(&self.map).close_window(window);
             self.loaded = None;
         }
         if now - self.expired_ms >= EXPIRE_EVERY_MS {
-            self.map.expire(now);
+            write_map(&self.map).expire(now);
             self.expired_ms = now;
         }
         self.advance(now - GRACE_MS).await
@@ -473,14 +573,15 @@ impl Stage {
             started_ms: e.started_ms,
             ended_ms: e.ended_ms,
             found: e.found.saturating_sub(u64::from(dropped)),
-            // Ids announced and never served, the size of the relay's set and the pages come with history (v0.2).
-            missing: 0,
+            // The unserved ids of a `neg` row, as `scheduler::unserved` ended it. The size of the relay's set and the
+            // pages come with history (v0.2).
+            missing: e.missing,
             remote_ids: 0,
             bytes: e.bytes,
             messages: e.messages,
             pages: 0,
             rejected: rejected.into_iter().collect(),
-            unserved: Vec::new(),
+            unserved: e.unserved,
             tls: self.tls(e.relay),
             status: e.status,
         })
@@ -489,6 +590,17 @@ impl Stage {
     fn tls(&self, relay: RelayId) -> bool {
         self.tls.get(&relay).copied().unwrap_or(false)
     }
+}
+
+/// The map to read. No guard of it lives across an await, so the stage never holds the map while it waits. A panic
+/// aborts a release build, so only a test can see the lock poisoned.
+fn read_map(map: &SharedMap) -> RwLockReadGuard<'_, Map> {
+    map.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The map to change; the actors' lookups give the full check until the guard drops.
+fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Map> {
+    map.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The parts of a session's filter that an event matches or not (NIP-01): `since` and `until` both included, and
@@ -547,18 +659,26 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use bigbrotr_core::permit::{Pool, PoolKind};
+    use bigbrotr_core::policy::Selector;
     use bigbrotr_core::url::canonical;
-    use bigbrotr_core::verify::admit;
-    use bigbrotr_core::{KindPolicy, Level, Received, Window};
+    use bigbrotr_core::verify::{Check, admit};
+    use bigbrotr_core::{Kind, KindPolicy, Level, Received, Window};
+    use bigbrotr_net::actor::{self, Ids, Limits, Shared, Stop};
+    use bigbrotr_net::addr::{Clock, Table, TokioClock};
+    use bigbrotr_net::dial::{Guard, HostResolver};
+    use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
+    use bigbrotr_replay::{Config, Hostile, Rate, Server};
     use bigbrotr_store::chain;
     use bigbrotr_store::testkit::TempDb;
     use tokio::sync::Semaphore;
     use tokio::task::JoinHandle;
 
     use super::super::metrics::Verdict;
+    use super::super::{Resolver, load_map};
     use super::*;
 
     /// The event size limit of the start values (docs/spec/config.md#event-size).
@@ -644,9 +764,9 @@ mod tests {
             .get()
     }
 
-    /// The stage with the real chain and writer of `db`; the reads of the role, as the user `collect`, pass through
-    /// `gate` when one is given. The reports of `first` are on the channel before the stage starts, so the stage
-    /// takes them before its first tick can move W: an order by the channel, not by the clock.
+    /// The stage with the real chain and writer of `db`; the reads and the `wanted` writes of the role, as the user
+    /// `collect`, pass through `gate` when one is given. The reports of `first` are on the channel before the stage
+    /// starts, so the stage takes them before its first tick can move W: an order by the channel, not by the clock.
     struct Run {
         actor: mpsc::Sender<Report>,
         stopping: oneshot::Sender<()>,
@@ -654,6 +774,7 @@ mod tests {
         chain: JoinHandle<Result<(), bigbrotr_store::Error>>,
         acks: watch::Receiver<Option<Ack>>,
         metrics: AdmitMetrics,
+        map: SharedMap,
     }
 
     impl Run {
@@ -663,9 +784,11 @@ mod tests {
             gate: Option<Arc<Semaphore>>,
             first: Vec<Report>,
         ) -> Run {
-            let role = read_of(Arc::new(db.store_as("collect").await));
+            let store = Arc::new(db.store_as("collect").await);
+            let (role_read, role_want) = (read_of(Arc::clone(&store)), want_of(store));
+            let read_gate = gate.clone();
             let read: Read = Arc::new(move |keys| {
-                let (role, gate) = (Arc::clone(&role), gate.clone());
+                let (role, gate) = (Arc::clone(&role_read), read_gate.clone());
                 Box::pin(async move {
                     if let Some(g) = gate {
                         drop(g.acquire().await.unwrap());
@@ -673,6 +796,16 @@ mod tests {
                     role(keys).await
                 })
             });
+            let want: Want = Arc::new(move |relay, ids| {
+                let (role, gate) = (Arc::clone(&role_want), gate.clone());
+                Box::pin(async move {
+                    if let Some(g) = gate {
+                        drop(g.acquire().await.unwrap());
+                    }
+                    role(relay, ids).await;
+                })
+            });
+            let map: SharedMap = Arc::default();
             let (actor, reports) = mpsc::channel(64);
             for r in first {
                 actor.send(r).await.unwrap();
@@ -690,9 +823,10 @@ mod tests {
                 acks.clone(),
                 Admission {
                     read,
+                    want,
                     metrics: metrics.clone(),
                     queue_max,
-                    map: Map::new(),
+                    map: Arc::clone(&map),
                     loaded: None,
                 },
                 stopping_rx,
@@ -704,6 +838,7 @@ mod tests {
                 chain,
                 acks,
                 metrics,
+                map,
             }
         }
 
@@ -792,9 +927,10 @@ mod tests {
             acks_rx,
             Admission {
                 read,
+                want: Arc::new(|_, _| Box::pin(async {})),
                 metrics: AdmitMetrics::default(),
                 queue_max: 8,
-                map: Map::new(),
+                map: Arc::default(),
                 loaded: None,
             },
             stopping_rx,
@@ -1111,5 +1247,567 @@ mod tests {
         }
         assert_eq!(count(&db, "SELECT count() FROM events").await, 1);
         assert_eq!(sightings_of(&db, e).await, 2);
+    }
+
+    /// What the stage got from the actors: the open of each session and the check of each admitted copy.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Saw {
+        Open(RelayId, Method),
+        Copy(RelayId, EventId, Check),
+    }
+
+    /// The session ids of the actors of a test: 1,000 and up, apart from the ids that the tests write by hand.
+    #[derive(Default)]
+    struct Counter(AtomicU64);
+
+    impl Ids for Counter {
+        fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>> {
+            let id = 1_000 + self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move { SessionId(id) })
+        }
+    }
+
+    /// Real actors of the relays of a replay server, as the role starts them: each admits its copies with `policy`
+    /// and with `fingerprints` of the map of the run's stage. Their reports reach the stage through a task that
+    /// notes what the stage gets.
+    struct Actors {
+        shared: Shared<Resolver>,
+        pool: Pool,
+        sink: mpsc::Sender<Report>,
+        saw: mpsc::UnboundedReceiver<Saw>,
+        log: Vec<Saw>,
+        handles: Vec<actor::Handle>,
+        tee: JoinHandle<()>,
+    }
+
+    impl Actors {
+        fn new(run: &Run, net: &bigbrotr_replay::Handle, policy: KindPolicy) -> Actors {
+            let names: Vec<String> = (0..net.urls().len())
+                .map(|i| format!("r{i}.replay.test=127.0.0.1"))
+                .collect();
+            let resolver = Resolver {
+                host: HostResolver::from_host().unwrap(),
+                fixed: super::super::fixed(true, Some(&names.join(","))),
+            };
+            let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+            let shared = Shared {
+                guard: Guard::default(),
+                resolver: Arc::new(resolver),
+                table: Table::new(Arc::clone(&clock), &NetMetrics::default()),
+                clock,
+                ids: Arc::new(Counter::default()),
+                limits: Limits::start(MAX_EVENT_SIZE),
+                policy: Arc::new(policy),
+                fingerprints: fingerprints(&run.map),
+            };
+            let (sink, mut reports) = mpsc::channel(64);
+            let (noted, saw) = mpsc::unbounded_channel();
+            let stage = run.actor.clone();
+            let tee = tokio::spawn(async move {
+                while let Some(r) = reports.recv().await {
+                    let note = match &r {
+                        Report::SessionOpen(o) => Some(Saw::Open(o.relay, o.method)),
+                        Report::Copy { copy, .. } => {
+                            Some(Saw::Copy(copy.relay(), copy.event().id, copy.check()))
+                        }
+                        _ => None,
+                    };
+                    if let Some(n) = note {
+                        noted.send(n).unwrap();
+                    }
+                    stage.send(r).await.unwrap();
+                }
+            });
+            let pool = Pool::new(1 << 26, 1 << 26, 1 << 26);
+            pool.credit().set(1 << 26);
+            Actors {
+                shared,
+                pool,
+                sink,
+                saw,
+                log: Vec::new(),
+                handles: Vec::new(),
+                tee,
+            }
+        }
+
+        /// The actor of relay `i` of `net`; `gap_from_ms` as the role gives it after a restart: its first `REQ` asks
+        /// the stored events from then on.
+        async fn spawn(
+            &mut self,
+            db: &TempDb,
+            net: &bigbrotr_replay::Handle,
+            i: usize,
+            gap_from_ms: Option<i64>,
+        ) -> RelayId {
+            let url = format!("ws://r{i}.replay.test:{}", net.addr(i).port());
+            let id = relay(db, &url).await;
+            self.handles.push(actor::spawn(
+                id,
+                canonical(&url).unwrap(),
+                gap_from_ms,
+                self.shared.clone(),
+                self.pool.clone(),
+                self.sink.clone(),
+            ));
+            id
+        }
+
+        /// Waits until the stage got `want`.
+        async fn until(&mut self, what: &str, want: Saw) {
+            let got = tokio::time::timeout(DEADLINE, async {
+                while !self.log.contains(&want) {
+                    let next = self.saw.recv().await.unwrap();
+                    self.log.push(next);
+                }
+            })
+            .await;
+            assert!(got.is_ok(), "not reached: {what}");
+        }
+
+        /// Every actor stops clean and ends, so each session has its final row; returns what the stage got.
+        async fn stop(mut self) -> Vec<Saw> {
+            for h in &self.handles {
+                h.stop(Stop::Clean);
+            }
+            for h in self.handles {
+                h.join().await;
+            }
+            drop(self.sink);
+            self.tee.await.unwrap();
+            while let Ok(n) = self.saw.try_recv() {
+                self.log.push(n);
+            }
+            self.log
+        }
+    }
+
+    fn replay_config(corpus: Vec<Event>, relays: usize, hostile: Vec<Hostile>) -> Config {
+        Config {
+            corpus,
+            relays,
+            rate: Rate::off(),
+            hostile,
+            classes: Vec::new(),
+            served_log: None,
+        }
+    }
+
+    /// `e` under `kind`, with the id of its new content and the signature of the old one: a false signature.
+    fn as_kind(e: &Event, kind: u16) -> Event {
+        let mut e = e.clone();
+        e.kind = Kind(kind);
+        e.id = e.computed_id();
+        e
+    }
+
+    /// The sum of `key` in the `rejected` map of the final rows.
+    async fn rejected(db: &TempDb, key: &str) -> u64 {
+        db.clickhouse()
+            .query("SELECT sum(rejected[?]) FROM sessions FINAL WHERE status != 'open'")
+            .bind(key)
+            .fetch_one()
+            .await
+            .unwrap()
+    }
+
+    // Property: the lookup of the actors never waits on the stage: while the stage holds the map to change it, the
+    // lookup answers `None` at once, and `None` gets the full check, which is right for every copy. Else it gives the
+    // fingerprint of the verified signature of a known id, and `None` for an id that the map does not know or knows
+    // only as skipped (no signature of it was checked).
+    // Source of truth: docs/spec/collect.md#verification (steps 7 and 8, the fingerprint is set when a signature
+    // passes the full check), docs/spec/code.md#interfaces (`Fingerprints`: RAM only, `None` gets the full check), and
+    // the fingerprint that `admit` gave the copy.
+    #[test]
+    fn lookup_never_waits() {
+        let map: SharedMap = Arc::default();
+        let lookup = fingerprints(&map);
+        let events = synthetic(3);
+        let Report::Copy { copy: known, .. } = copy(&events[0], RelayId(1), 1, Method::Live, 0)
+        else {
+            panic!("no copy");
+        };
+        assert_eq!(write_map(&map).enter(&known, 1), Seen::New);
+        let id = known.event().id;
+        assert_eq!(lookup(&id), Some(known.fingerprint()));
+        let held = write_map(&map);
+        assert_eq!(lookup(&id), None);
+        drop(held);
+        assert_eq!(lookup(&id), Some(known.fingerprint()));
+        assert_eq!(lookup(&events[1].id), None);
+        let skipped = as_kind(&events[2], 20_001);
+        assert!(write_map(&map).skip(&skipped, 0));
+        assert_eq!(lookup(&skipped.id), None);
+    }
+
+    // Property: each copy is stored at the level of its kind in the policy that the actors admit with: `events`
+    // holds levels 30, 20 and 10, with the signature but no content at `lean` and neither at `meta`; a kind at `skip`
+    // is counted `skipped` before any check, so its copy with a false signature is never `bad_sig`, and leaves no
+    // row. Real actors of a replay relay, the stage, and the chain as the user `collect`.
+    // Source of truth: docs/spec/collect.md#verification (`skipped` counted before any check), the comments of the
+    // `events` columns in docs/spec/data.md (zeros at meta, '' at lean and meta), and the events this test publishes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn levels_applied() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(replay_config(Vec::new(), 1, Vec::new()))
+            .await
+            .unwrap();
+        let level = |kind: u16| match kind {
+            6 => Level::Lean,
+            7 => Level::Meta,
+            1111 => Level::Skip,
+            _ => Level::Full,
+        };
+        let rules: Vec<(Selector, Level)> = [6, 7, 1111]
+            .into_iter()
+            .map(|k| (Selector::Kind(Kind(k)), level(k)))
+            .collect();
+        let policy = KindPolicy::new(&rules, Level::Full).unwrap();
+        let events = synthetic(16);
+        for k in [1, 6, 7, 1111] {
+            assert!(events.iter().any(|e| e.kind.0 == k), "no kind {k}");
+        }
+        let mut run = Run::start(&db, 8, None, Vec::new()).await;
+        let mut actors = Actors::new(&run, &net, policy);
+        let a = actors.spawn(&db, &net, 0, None).await;
+        actors
+            .until("the live session opens", Saw::Open(a, Method::Live))
+            .await;
+        let false_sig = as_kind(&synthetic_at(1, SYNTHETIC_BASE + 1_000)[0], 1111);
+        for e in events.iter().chain([&false_sig]) {
+            net.publish(0, e.clone());
+        }
+        let kept = events.iter().filter(|e| e.kind.0 != 1111).count();
+        let kept = u64::try_from(kept).unwrap();
+        run.until("every kept copy is a sighting", || async {
+            count(&db, "SELECT count() FROM sightings").await == kept
+        })
+        .await;
+        let saw = actors.stop().await;
+        let (stage, chain, metrics) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let rows: Vec<(u16, i8, u8, u8)> = db
+            .clickhouse()
+            .query(
+                "SELECT DISTINCT kind, CAST(level, 'Int8'), content != '', sig != unhex(repeat('00', 64)) \
+                 FROM events ORDER BY kind",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(rows, [(1, 30, 1, 1), (6, 20, 0, 1), (7, 10, 0, 0)]);
+        assert_eq!(count(&db, "SELECT count() FROM events").await, kept);
+        let skipped = events.iter().filter(|e| e.kind.0 == 1111).count() + 1;
+        let skipped = u64::try_from(skipped).unwrap();
+        assert_eq!(rejected(&db, "skipped").await, skipped);
+        assert_eq!(rejected(&db, "bad_sig").await, 0);
+        assert_eq!(verdicts(&metrics, "skipped"), skipped);
+        assert_eq!(verdicts(&metrics, "bad_sig"), 0);
+        assert_eq!(verdicts(&metrics, "new"), kept);
+        // No copy of a skipped kind reached the stage.
+        let copies = saw.iter().filter(|s| matches!(s, Saw::Copy(..))).count();
+        assert_eq!(u64::try_from(copies).unwrap(), kept);
+    }
+
+    // Property: the actors read the fingerprints of the stage's map. An id that one relay brought and the stage
+    // entered: its equal copy from a second relay takes `Check::Fingerprint` and writes a sighting only; the forged
+    // copy of `ForgedCopy` (the same id, another signature) gets the full check, counts `bad_sig` and writes nothing;
+    // the true signature over changed content counts `bad_id`, as the id is computed again for a known id too. One
+    // body, one sighting per relay.
+    // Source of truth: docs/spec/collect.md#verification (steps 6 to 8), the mode text of `Hostile::ForgedCopy`
+    // (valid, then another, invalid signature), docs/spec/code.md#replay (its row: no sighting), the copies this
+    // test publishes; `count()` without FINAL shows a repeated body row before a merge.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fingerprint_path() {
+        let db = TempDb::new().await;
+        let events = synthetic(2);
+        let (e, marker) = (&events[0], &events[1]);
+        let net = Server::spawn(replay_config(vec![e.clone()], 2, vec![Hostile::ForgedCopy]))
+            .await
+            .unwrap();
+        let gap = Some(i64::try_from(SYNTHETIC_BASE).unwrap() * 1_000);
+        let mut run = Run::start(&db, 8, None, Vec::new()).await;
+        let mut actors = Actors::new(&run, &net, KindPolicy::all(Level::Full));
+        let first = actors.spawn(&db, &net, 0, gap).await;
+        actors
+            .until("the first copy", Saw::Copy(first, e.id, Check::Full))
+            .await;
+        run.until("the first copy is a sighting", || async {
+            sightings_of(&db, e).await == 1
+        })
+        .await;
+        let forging = actors.spawn(&db, &net, 2, gap).await;
+        actors
+            .until(
+                "the valid copy of the forging relay",
+                Saw::Copy(forging, e.id, Check::Fingerprint),
+            )
+            .await;
+        let second = actors.spawn(&db, &net, 1, gap).await;
+        actors
+            .until(
+                "the copy of the second relay",
+                Saw::Copy(second, e.id, Check::Fingerprint),
+            )
+            .await;
+        actors
+            .until("the live session opens", Saw::Open(second, Method::Live))
+            .await;
+        let mut changed = e.clone();
+        changed.content.push('!');
+        net.publish(1, changed);
+        // One socket keeps its order: the marker comes after the changed copy was counted.
+        net.publish(1, marker.clone());
+        actors
+            .until("the marker", Saw::Copy(second, marker.id, Check::Full))
+            .await;
+        run.until("every admitted copy is a sighting", || async {
+            sightings_of(&db, e).await == 3 && sightings_of(&db, marker).await == 1
+        })
+        .await;
+        let saw = actors.stop().await;
+        let (stage, chain, metrics) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let of_e: Vec<(RelayId, Check)> = saw
+            .iter()
+            .filter_map(|s| match *s {
+                Saw::Copy(relay, id, check) if id == e.id => Some((relay, check)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            of_e,
+            [
+                (first, Check::Full),
+                (forging, Check::Fingerprint),
+                (second, Check::Fingerprint)
+            ]
+        );
+        assert_eq!(count(&db, "SELECT count() FROM events").await, 2);
+        assert_eq!(sightings_of(&db, e).await, 3);
+        assert_eq!(rejected(&db, "bad_sig").await, 1);
+        assert_eq!(rejected(&db, "bad_id").await, 1);
+        assert_eq!(verdicts(&metrics, "new"), 2);
+        assert_eq!(verdicts(&metrics, "known"), 2);
+        assert_eq!(verdicts(&metrics, "bad_sig"), 1);
+        assert_eq!(verdicts(&metrics, "bad_id"), 1);
+    }
+
+    // Property: one oversized event that a relay sends compact and with escapes, before the answer to each `REQ`, is
+    // one `too_large:<kind>` count per copy in the session rows, under its own kind, and one `too_large` count per
+    // copy in `bb_bigbrotr_admitted_total`; no copy leaves a row. Two relays, two kinds.
+    // Source of truth: docs/spec/collect.md#verification (step 5: the canonical size, never the bytes as received;
+    // counted per kind), the mode text of `Hostile::OversizedTwoForms` (two messages per `REQ`), and the `REQ`s that
+    // the replay server counted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn too_large_per_kind() {
+        let db = TempDb::new().await;
+        let kinds = [1_u16, 30_023];
+        let hostile = kinds
+            .iter()
+            .map(|&k| Hostile::OversizedTwoForms {
+                kind: Kind(k),
+                created_at: SYNTHETIC_BASE,
+            })
+            .collect();
+        let net = Server::spawn(replay_config(Vec::new(), 0, hostile))
+            .await
+            .unwrap();
+        let mut run = Run::start(&db, 8, None, Vec::new()).await;
+        let mut actors = Actors::new(&run, &net, KindPolicy::all(Level::Full));
+        for i in 0..kinds.len() {
+            actors.spawn(&db, &net, i, None).await;
+        }
+        run.until("both relays sent both forms", || async {
+            let mut done = true;
+            for k in kinds {
+                done &= rejected(&db, &format!("too_large:{k}")).await >= 2;
+            }
+            done
+        })
+        .await;
+        actors.stop().await;
+        let (stage, chain, metrics) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let mut all = 0;
+        for (i, k) in kinds.iter().enumerate() {
+            let sent = 2 * u64::try_from(net.counters(i).reqs.len()).unwrap();
+            assert_eq!(rejected(&db, &format!("too_large:{k}")).await, sent, "{k}");
+            all += sent;
+        }
+        assert_eq!(rejected(&db, "too_large").await, 0);
+        assert_eq!(verdicts(&metrics, "too_large"), all);
+        assert_eq!(count(&db, "SELECT count() FROM events").await, 0);
+    }
+
+    // Property: the need list of a NIP-77 piece splits by the dedupe map. An id whose body is stored (the start
+    // loaded it, as the user `collect`) or in an epoch not yet acknowledged is one `KnownId` held by its session, with
+    // the `created_at` and kind of its body; a skipped id is present and gets nothing; every other id is one `wanted`
+    // row of the session's relay, also when the list names it twice, on disk before the stage takes its next report.
+    // No `neg` sighting goes to the chain.
+    // Source of truth: docs/spec/collect.md#nip77 ("need"), #dedupe-map (a skipped id: no `neg` sighting, no wanted
+    // row), docs/spec/code.md#interfaces (`KnownId`), the `wanted` rows read back, and the ids this test sends.
+    // One thread: a write that the stage starts and does not await cannot end before `report` returns, so the flag
+    // that the end of the write sets tells "on disk before the next report" from "on disk later".
+    #[tokio::test]
+    async fn need_split() {
+        let db = TempDb::new().await;
+        let a = relay(&db, "wss://a.example").await;
+        let now = now_ms();
+        // Of now: the start loads the ids of the last 48 h.
+        let events = synthetic_at(4, u64::try_from(now / 1_000).unwrap());
+        let (stored, fresh) = (&events[0], &events[1]);
+        let run = Run::start(&db, 8, None, Vec::new()).await;
+        run.send(open(1, a, Method::Live, "{}", now)).await;
+        run.send(copy(stored, a, 1, Method::Live, now)).await;
+        run.send(end_with(
+            1,
+            a,
+            Method::Live,
+            (now, now + 1),
+            1,
+            BTreeMap::new(),
+        ))
+        .await;
+        let (stage, chain, _) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let store = Arc::new(db.store_as("collect").await);
+        let (map, loaded) = load_map(&store, now_ms(), true).await.unwrap();
+        // No chain takes the rows: the epoch of `fresh` is never acknowledged. With no room in the fallback queue its
+        // live copy is written at once, so the map knows it before the next report.
+        let (items, mut rows) = mpsc::channel(64);
+        let written = Arc::new(AtomicU64::new(0));
+        let write = want_of(Arc::clone(&store));
+        let ended = Arc::clone(&written);
+        let want: Want = Arc::new(move |relay, ids| {
+            let (write, ended) = (Arc::clone(&write), Arc::clone(&ended));
+            Box::pin(async move {
+                write(relay, ids).await;
+                ended.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        let mut s = Stage::new(
+            items,
+            HashMap::new(),
+            Admission {
+                read: read_of(Arc::clone(&store)),
+                want,
+                metrics: AdmitMetrics::default(),
+                queue_max: 0,
+                map: Arc::new(RwLock::new(map)),
+                loaded: Some(loaded),
+            },
+        );
+        let skipped = as_kind(&events[2], 20_001);
+        assert!(write_map(&s.map).skip(&skipped, now));
+        let (unknown, made_up) = (events[3].id, EventId([7; 32]));
+        let reports = [
+            open(2, a, Method::Live, "{}", now),
+            copy(fresh, a, 2, Method::Live, now),
+            open(3, a, Method::Neg, "{}", now),
+        ];
+        for r in reports {
+            assert!(s.report(r).await.is_ok());
+        }
+        let need = Report::Need {
+            session: SessionId(3),
+            ids: vec![stored.id, unknown, fresh.id, skipped.id, made_up, unknown],
+        };
+        assert!(s.report(need).await.is_ok());
+        assert_eq!(
+            written.load(Ordering::SeqCst),
+            1,
+            "one write, ended when report returns"
+        );
+        let mut wanted: Vec<(EventId, i16)> = store
+            .wanted(a)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (EventId(w.key.id), w.attempts))
+            .collect();
+        wanted.sort_unstable();
+        let mut want = vec![(unknown, 0), (made_up, 0)];
+        want.sort_unstable();
+        assert_eq!(wanted, want);
+        let held: Vec<(EventId, u64, Kind)> = s.sessions[&SessionId(3)]
+            .announced
+            .iter()
+            .map(|k| (k.id(), k.created_at(), k.kind()))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (stored.id, stored.created_at, stored.kind),
+                (fresh.id, fresh.created_at, fresh.kind)
+            ]
+        );
+        drop(s);
+        let mut sent = Vec::new();
+        while let Some(item) = rows.recv().await {
+            sent.push(item);
+        }
+        assert!(
+            !sent.iter().any(|i| matches!(i, Item::Announced { .. })),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|i| matches!(i, Item::Copy(c, Seen::New) if c.event().id == fresh.id))
+        );
+    }
+
+    // Property: a stop that comes while the `wanted` write of a need list waits for PostgreSQL loses no announcement:
+    // the stage writes the rows, then the final row of the session, and ends.
+    // Source of truth: docs/spec/collect.md#nip77 (the wanted row is the pending sighting, on disk, so a crash does
+    // not lose the announcement), docs/spec/collect.md#live (the clean stop closes every session), and the rows read
+    // back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn need_written_through_a_stop() {
+        let db = TempDb::new().await;
+        let a = relay(&db, "wss://a.example").await;
+        let gate = Arc::new(Semaphore::new(0));
+        let run = Run::start(&db, 8, Some(Arc::clone(&gate)), Vec::new()).await;
+        let now = now_ms();
+        let ids = vec![EventId([1; 32]), EventId([2; 32])];
+        run.send(open(4, a, Method::Neg, "{}", now)).await;
+        run.send(Report::Need {
+            session: SessionId(4),
+            ids: ids.clone(),
+        })
+        .await;
+        run.send(end_with(4, a, Method::Neg, (now, now), 0, BTreeMap::new()))
+            .await;
+        let (stage, chain, _) = run.stop();
+        gate.add_permits(16);
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let store = db.store_as("collect").await;
+        let wanted: Vec<EventId> = store
+            .wanted(a)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| EventId(w.key.id))
+            .collect();
+        assert_eq!(wanted, ids);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count() FROM sessions FINAL WHERE id = 4 AND status = 'ok'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(count(&db, "SELECT count() FROM sightings").await, 0);
     }
 }

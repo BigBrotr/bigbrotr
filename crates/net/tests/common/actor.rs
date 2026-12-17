@@ -156,7 +156,7 @@ pub(crate) fn spawn_limits(
 ) -> Run {
     spawn_url(
         at,
-        gap_from_ms,
+        Parts::Both(gap_from_ms),
         limits,
         "ws://replay.test",
         Guard::default(),
@@ -173,7 +173,7 @@ pub(crate) fn spawn_admitting(
 ) -> Run {
     spawn_url(
         Some(at),
-        None,
+        Parts::Both(None),
         limits(),
         "ws://replay.test",
         Guard::default(),
@@ -188,7 +188,7 @@ pub(crate) fn spawn_wss(front: SocketAddr, limits: Limits) -> Run {
     let guard = Guard::default().with_roots(crate::common::tls::roots());
     spawn_url(
         Some(front),
-        None,
+        Parts::Both(None),
         limits,
         "wss://relay.test",
         guard,
@@ -202,7 +202,7 @@ pub(crate) fn spawn_wss(front: SocketAddr, limits: Limits) -> Run {
 pub(crate) fn spawn_with(at: SocketAddr, pool: Pool, ids: Arc<dyn Ids>) -> Run {
     spawn_url(
         Some(at),
-        None,
+        Parts::Both(None),
         limits(),
         "ws://replay.test",
         Guard::default(),
@@ -223,10 +223,47 @@ fn full() -> (Arc<KindPolicy>, Fingerprints) {
     (Arc::new(KindPolicy::all(Level::Full)), Arc::new(|_| None))
 }
 
+/// Which parts of an actor run: both, with the start of the live gap (`actor::spawn`), or only the history part
+/// (`actor::spawn_probe`).
+#[derive(Clone, Copy)]
+enum Parts {
+    Both(Option<i64>),
+    Probe,
+}
+
+impl Parts {
+    fn spawn<R: bigbrotr_net::dial::Resolve + Send + Sync + 'static>(
+        self,
+        url: RelayUrl,
+        relay: bigbrotr_core::RelayId,
+        shared: Shared<R>,
+        pool: Pool,
+        sink: actor::Sink,
+    ) -> Handle {
+        match self {
+            Self::Both(gap_from_ms) => actor::spawn(relay, url, gap_from_ms, shared, pool, sink),
+            Self::Probe => actor::spawn_probe(relay, url, shared, pool, sink),
+        }
+    }
+}
+
+/// The history part alone of the actor of the relay at `at` (`actor::spawn_probe`).
+pub(crate) fn spawn_probe(at: SocketAddr) -> Run {
+    spawn_url(
+        Some(at),
+        Parts::Probe,
+        limits(),
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        full(),
+    )
+}
+
 /// The actor of `origin` (scheme and host), on the port of `at`.
 fn spawn_url(
     at: Option<SocketAddr>,
-    gap_from_ms: Option<i64>,
+    parts: Parts,
     limits: Limits,
     origin: &str,
     guard: Guard,
@@ -257,10 +294,9 @@ fn spawn_url(
     };
     let url = canonical(&format!("{origin}:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
-    let actor = actor::spawn(
-        bigbrotr_core::RelayId(7),
+    let actor = parts.spawn(
         url.clone(),
-        gap_from_ms,
+        bigbrotr_core::RelayId(7),
         shared,
         pool.clone(),
         sink,
@@ -346,6 +382,16 @@ impl Run {
     /// A second actor beside this one, as in one collect process: the relay `relay` at `at`, under the same host
     /// name (`replay.test`), on the same per-address table and clock; its own resolver, session ids, pool and reports.
     pub(crate) fn beside(&self, at: SocketAddr, relay: bigbrotr_core::RelayId) -> Run {
+        self.beside_parts(at, relay, Parts::Both(None))
+    }
+
+    /// The history part alone of an actor of the relay at `at` beside this one, as `bigbrotr relay probe` beside a
+    /// running actor of the same relay: same table and clock.
+    pub(crate) fn beside_probe(&self, at: SocketAddr) -> Run {
+        self.beside_parts(at, bigbrotr_core::RelayId(8), Parts::Probe)
+    }
+
+    fn beside_parts(&self, at: SocketAddr, relay: bigbrotr_core::RelayId, parts: Parts) -> Run {
         let (pool, ids) = roomy();
         let (policy, fingerprints) = full();
         let (tx, lookups) = mpsc::unbounded_channel();
@@ -365,7 +411,7 @@ impl Run {
         };
         let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
         let (sink, reports) = mpsc::channel(64);
-        let actor = actor::spawn(relay, url.clone(), None, shared, pool.clone(), sink);
+        let actor = parts.spawn(url.clone(), relay, shared, pool.clone(), sink);
         Run {
             actor,
             url,

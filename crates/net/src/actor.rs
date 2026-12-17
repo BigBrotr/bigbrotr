@@ -349,6 +349,32 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     pool: Pool,
     sink: Sink,
 ) -> Handle {
+    start(relay, url, shared, pool, sink, Some(gap_from_ms))
+}
+
+/// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
+/// probe`, which runs `Handle::probe` once and stops (docs/spec/collect.md#class): the probe's requests go out on the
+/// one history socket, so a relay that allows one connection per address gives its class, where a live socket beside
+/// it could take the only place. A probe writes no session row and takes no session id.
+pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
+    relay: RelayId,
+    url: RelayUrl,
+    shared: Shared<R>,
+    pool: Pool,
+    sink: Sink,
+) -> Handle {
+    start(relay, url, shared, pool, sink, None)
+}
+
+/// The tasks of one actor: the history part, and the live part with the start of its gap when `live` is `Some`.
+fn start<R: Resolve + Send + Sync + 'static>(
+    relay: RelayId,
+    url: RelayUrl,
+    shared: Shared<R>,
+    pool: Pool,
+    sink: Sink,
+    live: Option<Option<i64>>,
+) -> Handle {
     let (stop, stopped) = watch::channel(None);
     let (work, queue) = mpsc::unbounded_channel();
     let (checks, answers) = mpsc::unbounded_channel();
@@ -361,7 +387,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         broad: Arc::new(watch::channel(false).0),
     };
     let history = History::new(ctx.clone(), queue, answers, stopped.clone());
-    let actor = Actor {
+    let actor = live.map(|gap_from_ms| Actor {
         ctx,
         stopped,
         gap_from_ms,
@@ -370,9 +396,14 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         first_failure: None,
         violations: 0,
         live_drops: VecDeque::new(),
-    };
+    });
     let task = tokio::spawn(async move {
-        tokio::join!(actor.run(), history.run());
+        match actor {
+            Some(actor) => {
+                tokio::join!(actor.run(), history.run());
+            }
+            None => history.run().await,
+        }
     });
     Handle {
         stop,
