@@ -80,8 +80,8 @@ const THRASH_CLOSE: Duration = Duration::from_secs(3_600);
 /// A live session open this long ends `ok`, and a new subscription on the same socket follows with its recovery.
 const RENEW: Duration = Duration::from_secs(24 * 3_600);
 
-/// The subscription ids of the actor: digits, letters and `-` only (`ClientMsg`). The first recovery of a socket has
-/// the id `GAP`, the next ones `gap_id` (docs/spec/collect.md#live, "Recovery after a gap").
+/// The subscription ids of the actor: digits, letters and `-` only (`ClientMsg`). The first live subscription and the
+/// first recovery of a socket have the ids `LIVE` and `GAP`, the next ones `sub_id` (docs/spec/collect.md#live).
 const LIVE: &str = "live";
 const GAP: &str = "gap";
 
@@ -727,6 +727,24 @@ struct Live {
     /// A refused `NOTICE` answered the `REQ` that waits: a further `NOTICE` refuses it no more, so a flood of them
     /// gives one pause and one report.
     refused: bool,
+    /// The subscription id of the last live `REQ`, and the count of the ids of the socket. A `REQ` after a `CLOSE` of
+    /// the actor (`closed`) has an id of its own, so the `CLOSED` or `EOSE` of the closed subscription, which a relay
+    /// can send after the next `REQ`, answers nothing. After a `CLOSED` of the relay the id stays: nothing of the
+    /// subscription follows it.
+    sub: String,
+    subs: u32,
+    /// The actor sent `CLOSE` of `sub`.
+    closed: bool,
+    /// The id of the subscription before `sub`: its events before the first answer of `sub` (the relay sent them
+    /// before it read the `CLOSE` of the 24 h renewal) are copies of the switch, as the events of `sub` then are.
+    old_sub: Option<String>,
+}
+
+impl Live {
+    /// `sub` is the id of this subscription, or of the one it replaced while no answer to it came yet.
+    fn owns(&self, sub: &str) -> bool {
+        sub == self.sub || (self.unanswered > 0 && self.old_sub.as_deref() == Some(sub))
+    }
 }
 
 /// The keepalive of one socket.
@@ -888,6 +906,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 subscribed: false,
                 reads_gap: None,
                 refused: false,
+                sub: LIVE.to_owned(),
+                subs: 1,
+                closed: false,
+                old_sub: None,
             },
             gap: None,
             gap_sub: GAP.to_owned(),
@@ -1249,7 +1271,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             );
         c.renew_at = None;
         self.end_live(c, live, Status::Ok, at, Cause::Stop).await;
-        req_close(c, LIVE).await?;
+        close_live_sub(c).await?;
         c.want_gap = self.gap_from_ms.is_some();
         Ok(Filter {
             since: c.live.filter.since.map(|_| unix_s(at)),
@@ -1279,7 +1301,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if !std::mem::take(&mut c.live.subscribed) {
             return Ok(());
         }
-        req_close(c, LIVE).await
+        close_live_sub(c).await
     }
 
     /// The last instant at which the socket was read: now, or the start of the stop that runs.
@@ -1333,8 +1355,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             } else {
                 filter
             };
+            // After a `CLOSE` of the actor, an id of its own.
+            if std::mem::take(&mut c.live.closed) {
+                let sub = sub_id(LIVE, c.live.subs);
+                c.live.subs = c.live.subs.saturating_add(1);
+                c.live.old_sub = Some(std::mem::replace(&mut c.live.sub, sub));
+            }
             // A new request, which waits for its answer.
-            req(c, slot, LIVE, filter.clone()).await?;
+            let sub = c.live.sub.clone();
+            req(c, slot, &sub, filter.clone()).await?;
             c.live.unanswered = 1;
             c.live.asked_at = self.ctx.shared.clock.now();
             c.live.filter = filter;
@@ -1366,7 +1395,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             let old_sub = std::mem::take(&mut c.gap_sub);
             req_close(c, &old_sub).await?;
         }
-        c.gap_sub = gap_id(c.gap_reqs);
+        c.gap_sub = sub_id(GAP, c.gap_reqs);
         c.gap_reqs = c.gap_reqs.saturating_add(1);
         let sub = c.gap_sub.clone();
         req(c, slot, &sub, filter.clone()).await?;
@@ -1402,7 +1431,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             let at = self.ctx.shared.clock.unix_ms();
             self.end(c, early, Status::Refused, at).await;
             c.live.subscribed = false;
-            return req_close(c, LIVE).await;
+            return close_live_sub(c).await;
         }
         Ok(())
     }
@@ -1566,8 +1595,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         at: i64,
     ) -> Option<&'c mut Running> {
         match sub {
-            LIVE if c.live.session.is_some() => c.live.session.as_mut(),
-            LIVE if c.live.unanswered > 0 => {
+            _ if sub == c.live.sub && c.live.session.is_some() => c.live.session.as_mut(),
+            _ if sub == c.live.sub && c.live.unanswered > 0 => {
                 let late = self.ctx.shared.clock.now().saturating_sub(c.live.asked_at) >= EOSE_WAIT;
                 if late {
                     // No `EOSE` within 30 s: the live session starts at this event, and the relay answered, as with
@@ -1590,8 +1619,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     c.live.early.as_mut()
                 }
             }
-            // The 60 s restart after a pause.
-            LIVE => c.live.next.as_mut(),
+            // The 60 s restart after a pause; or the subscription that the renewal closed, before the answer of
+            // the new one.
+            _ if c.live.owns(sub) => c.live.next.as_mut(),
             _ if sub == c.gap_sub => c.gap.as_mut(),
             _ => None,
         }
@@ -1631,7 +1661,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         s.messages += 1;
         s.bytes = s.bytes.saturating_add(bytes);
         s.message_limit = true;
-        let live = sub == LIVE && c.live.session.is_some();
+        let live = sub == c.live.sub && c.live.session.is_some();
         c.dropping = Some(sub);
         if !live {
             return None;
@@ -1678,7 +1708,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// An `EOSE`. `Some` when the request it makes fails, which ends the socket.
     async fn eose(&mut self, c: &mut Conn, sub: &str, len: usize, at: i64) -> Option<After> {
         match sub {
-            LIVE if c.live.unanswered > 0 => {
+            // Only an answer of the live subscription that runs: the `EOSE` of one that the renewal closed is no
+            // answer to the new `REQ`.
+            _ if sub == c.live.sub && c.live.unanswered > 0 => {
                 self.success();
                 c.live.unanswered -= 1;
                 match (c.live.session.as_mut(), c.live.early.as_mut()) {
@@ -1776,7 +1808,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let status = closed_status(message);
         let answer = Answer::Closed { message, params };
         match sub {
-            LIVE if c.live.subscribed => {
+            // Only the `CLOSED` of the live subscription that runs ends it: one of an earlier subscription (the
+            // answer to the `CLOSE` of the renewal) ends nothing.
+            _ if sub == c.live.sub && c.live.subscribed => {
                 let ends_socket = status != Status::Refused;
                 if ends_socket {
                     settle(c);
@@ -1836,9 +1870,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 Status::Interrupted
             }
         };
-        let live_violates = sub == LIVE && live.is_some();
+        let live_violates = sub == c.live.sub && live.is_some();
         if let Some(s) = early {
-            self.end(c, s, status_of(sub == LIVE && !live_violates), at)
+            self.end(c, s, status_of(sub == c.live.sub && !live_violates), at)
                 .await;
         }
         if let Some(s) = gap {
@@ -1912,7 +1946,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end(c, live, status, at).await;
         }
         let goodbye = async {
-            let _ = req_close(c, LIVE).await;
+            let _ = close_live_sub(c).await;
             let _ = c.socket.ws.close(None).await;
         };
         let _ = tokio::time::timeout(GOODBYE_WAIT, goodbye).await;
@@ -2001,7 +2035,7 @@ fn unwant_live(c: &mut Conn) {
 /// The session of `sub` that runs now; none is opened.
 fn running<'c>(c: &'c mut Conn, sub: &str) -> Option<&'c mut Running> {
     match sub {
-        LIVE => c
+        _ if c.live.owns(sub) => c
             .live
             .session
             .as_mut()
@@ -2016,8 +2050,8 @@ fn running<'c>(c: &'c mut Conn, sub: &str) -> Option<&'c mut Running> {
 /// session of the message that ran, else in the live session, as a message that is no NIP-01.
 fn settle(c: &mut Conn) {
     let left = c.socket.ws.get_ref().unmarked();
-    let sub = c.dropping.take();
-    if let Some(s) = running(c, sub.as_deref().unwrap_or(LIVE)) {
+    let sub = c.dropping.take().unwrap_or_else(|| c.live.sub.clone());
+    if let Some(s) = running(c, &sub) {
         s.bytes = s.bytes.saturating_add(left);
     }
 }
@@ -2280,13 +2314,20 @@ async fn req(c: &mut Conn, slot: RequestSlot, sub: &str, filter: Filter) -> Resu
     sent
 }
 
-/// The subscription id of the recovery `REQ` that `before` others preceded on the socket.
-fn gap_id(before: u32) -> String {
+/// The subscription id `base` of the live or recovery `REQ` that `before` others of its kind preceded on the socket.
+fn sub_id(base: &str, before: u32) -> String {
     if before == 0 {
-        GAP.to_owned()
+        base.to_owned()
     } else {
-        format!("{GAP}-{before}")
+        format!("{base}-{before}")
     }
+}
+
+/// `CLOSE` of the live subscription: the next live `REQ` gets a new id.
+async fn close_live_sub(c: &mut Conn) -> Result<(), ()> {
+    c.live.closed = true;
+    let sub = c.live.sub.clone();
+    req_close(c, &sub).await
 }
 
 async fn req_close(c: &mut Conn, sub: &str) -> Result<(), ()> {

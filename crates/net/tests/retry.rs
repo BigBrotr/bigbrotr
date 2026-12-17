@@ -900,7 +900,8 @@ mod retry {
         };
         assert_eq!((end.session, end.status), (early.session, Status::Refused));
         assert_eq!(read(&mut relay).await, r#"["CLOSE","live"]"#);
-        assert_eq!(read(&mut relay).await, LIVE_REQ);
+        // A new subscription after the `CLOSE`, with an id of its own (docs/spec/collect.md#live).
+        assert_eq!(read(&mut relay).await, r#"["REQ","live-1",{"limit":0}]"#);
         assert!(run.clock.unix_ms_at(Instant::now()) >= again.until_ms);
     }
 
