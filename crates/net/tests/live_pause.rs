@@ -765,6 +765,159 @@ mod live {
         run.stop(Stop::Clean).await;
     }
 
+    /// The reports that come with the clock held, up to the first that `last` takes, that one included.
+    async fn held_to(run: &mut Run, into: &mut Vec<Seen>, last: impl Fn(&Seen) -> bool) {
+        loop {
+            let s = seen(run.held().await);
+            let done = last(&s);
+            into.push(s);
+            if done {
+                return;
+            }
+        }
+    }
+
+    /// `events` published to the live subscription and read by the actor with the clock held: they fill the channel
+    /// of the harness, and each had room.
+    async fn fill(net: &bigbrotr_replay::Handle, run: &Run, events: &[bigbrotr_core::Event]) {
+        assert_eq!(events.len(), run.reports.max_capacity());
+        for e in events {
+            net.publish(0, e.clone());
+        }
+        for _ in 0..2_000 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(run.reports.len(), events.len(), "the channel is full");
+    }
+
+    /// The open row of the 60 s restart meets a full channel while its recovery waits for a slot (review of #1339 at
+    /// 18a5662): a hold of 11 s ends the first session; 64 copies of the restart wait fill the channel; the test
+    /// takes the host's slots of the minute 0.5 s before the restart and gives the channel room `wait` after it.
+    /// Reading stops only while the row waits: an event published at the instant of the room is read at that
+    /// instant, and the unread time counted is the hold and the wait. A wait up to the pause limit keeps the restart
+    /// session, which a clean stop ends `ok`; room in the same wake as the limit (10 s + 1 ms unread) ends it at its
+    /// start, where the row began to wait, before the next event is read: that copy has the id of the session after. Source of truth: the capacity of the channel of the harness, the request
+    /// ceiling of the host that the test fills, and the paused clock that the test holds.
+    #[tokio::test(start_paused = true)]
+    async fn restart_row_at_a_full_channel() {
+        const HOLD: Duration = Duration::from_secs(11);
+        let corpus = fixtures::synthetic(65);
+        for (wait, stays) in [
+            (Duration::from_millis(500), true),
+            (PAUSE, true),
+            (PAUSE + Duration::from_millis(1), false),
+        ] {
+            let net = replay(config(Vec::new(), 1, Vec::new())).await;
+            let mut run = spawn_limits(Some(net.addr(0)), None, no_bucket());
+            let first = run.open().await;
+            run.actor.hold_reads(true);
+            let mut seen = Vec::new();
+            drain(&mut run, Instant::now() + HOLD, &mut seen).await;
+            run.actor.hold_reads(false);
+            let released = Instant::now();
+            assert_eq!(ends(&seen, Method::Live)[0].session, first.session);
+            fill(&net, &run, &corpus[..64]).await;
+            tokio::time::sleep_until(released + Duration::from_millis(59_500)).await;
+            while run.table.try_request(&run.url).is_ok() {}
+            tokio::time::sleep_until(released + 60 * SECOND + wait).await;
+            let room_ms = run.clock.unix_ms();
+            held_to(
+                &mut run,
+                &mut seen,
+                |s| matches!(s, Seen::Open(o) if o.method == Method::Live),
+            )
+            .await;
+            let restart = opens(&seen, Method::Live)[0].clone();
+            assert_eq!(restart.started_ms, run.clock.unix_ms_at(released) + 60_000);
+            // Reading resumed when the row had room: the next event is read with the clock held.
+            net.publish(0, corpus[64].clone());
+            let mut after = Vec::new();
+            held_to(&mut run, &mut after, |s| matches!(s, Seen::Copy { .. })).await;
+            let Some(Seen::Copy {
+                id,
+                session,
+                recv_ms,
+                ..
+            }) = after.last()
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                (*id, *recv_ms, *session == restart.session),
+                (corpus[64].id, room_ms, stays),
+                "room after {wait:?}"
+            );
+            // A session that the wait ended has its end row before the copy read after it.
+            assert_eq!(ends(&after, Method::Live).len(), usize::from(!stays));
+            drain(&mut run, Instant::now() + 20 * SECOND, &mut after).await;
+            let rest = run.metrics.clone();
+            after.extend(run.stop(Stop::Clean).await.into_iter().map(self::seen));
+            let ended = ends(&after, Method::Live);
+            let [ended] = ended.as_slice() else {
+                panic!("want one end after the restart: {ended:?}");
+            };
+            let (status, ends) = if stays {
+                (Status::Ok, 1)
+            } else {
+                (Status::Interrupted, 2)
+            };
+            assert_eq!(
+                (ended.session, ended.status),
+                (restart.session, status),
+                "room after {wait:?}"
+            );
+            if !stays {
+                assert_eq!(ended.ended_ms, restart.started_ms);
+            }
+            assert_eq!(rest.live_pause_ends.get(), ends, "room after {wait:?}");
+            let unread = (HOLD + wait).as_secs_f64();
+            assert!(
+                (rest.read_pause_seconds.get() - unread).abs() < 1e-9,
+                "{} s unread, want {unread}",
+                rest.read_pause_seconds.get()
+            );
+        }
+    }
+
+    /// `Handle::live(Close)` while the channel is full, as when the governor closes because the chain is behind
+    /// (review of #1339 at 18a5662): the end row of the live session waits for room, and the reads stop only for
+    /// that wait. The session ends at the close; 30 s after the row had room the unread time counted is the wait
+    /// alone, none when room came at once. Source of truth: the capacity of the channel of the harness and the
+    /// paused clock that the test holds.
+    #[tokio::test(start_paused = true)]
+    async fn close_row_at_a_full_channel() {
+        let corpus = fixtures::synthetic(64);
+        for wait in [Duration::ZERO, 3 * SECOND] {
+            let net = replay(config(Vec::new(), 1, Vec::new())).await;
+            let mut run = spawn_limits(Some(net.addr(0)), None, no_bucket());
+            let live = run.open().await;
+            tokio::time::sleep(5 * SECOND).await;
+            fill(&net, &run, &corpus).await;
+            let closed_ms = run.clock.unix_ms();
+            run.actor.live(LiveSub::Close);
+            for _ in 0..1_000 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::sleep(wait).await;
+            let mut seen = Vec::new();
+            held_to(&mut run, &mut seen, |s| matches!(s, Seen::End(_))).await;
+            let ended = ends(&seen, Method::Live)[0];
+            assert_eq!(
+                (ended.session, ended.status, ended.ended_ms),
+                (live.session, Status::Interrupted, closed_ms)
+            );
+            assert_eq!(copies_of(&seen, live.session).len(), 64);
+            tokio::time::sleep(30 * SECOND).await;
+            let unread = run.metrics.read_pause_seconds.get();
+            assert!(
+                (unread - wait.as_secs_f64()).abs() < 1e-9,
+                "{unread} s unread after a wait of {wait:?}"
+            );
+            assert_eq!(net.counters(0).closes, 1);
+            run.stop(Stop::Clean).await;
+        }
+    }
+
     /// The hostile rate: a relay at 5,000 events a second, ten times the bucket, that drops what its reader does not
     /// take, and a reader that stops taking reports for 60 s. The live session ends at the end of its burst, where
     /// the bucket first held the reads: the burst of 5,000 lasts 5,000 / (5,000 − 500) s; no time after it is covered.

@@ -38,7 +38,7 @@ use tracing::Span;
 use crate::addr::{Clock, Kind, RequestSlot, Table};
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::limit::Mark;
-use crate::live::{Bucket, Pauses};
+use crate::live::{Bucket, PAUSE_LIMIT, Pauses};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
@@ -989,21 +989,29 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// live subscription (closed, opened, restarted after a pause, renewed), and the keepalive. `Err` when the second
     /// pong in a row is missing or a send fails.
     async fn tick(&mut self, c: &mut Conn) -> Result<(), ()> {
-        let now = self.ctx.shared.clock.now();
-        let now_ms = self.ctx.shared.clock.unix_ms();
-        if let Some(first_ms) = c.pauses.passed(now) {
-            self.pause_passed(c, now, first_ms).await;
-        }
-        let hold = self.control.borrow().hold;
-        c.bucket_brakes = self.bucket.wait(now).is_some();
-        if c.pending.is_none() && !hold && !c.bucket_brakes {
-            if let Some(span) = c.pauses.resume(now) {
+        let now = loop {
+            let now = self.ctx.shared.clock.now();
+            let now_ms = self.ctx.shared.clock.unix_ms();
+            if let Some(first_ms) = c.pauses.passed(now) {
+                self.pause_passed(c, now, first_ms).await;
+            }
+            if self.braked(c, now) {
+                stop_reading(c, now, now_ms);
+            }
+            self.live_state(c, now).await?;
+            // After every report of this turn: a stop that `emit` set at a full channel ends here, when the report
+            // is through, and not at a later wake.
+            let now = self.ctx.shared.clock.now();
+            if !self.braked(c, now)
+                && let Some(span) = c.pauses.resume(now)
+            {
                 self.count_pause(span);
             }
-        } else {
-            stop_reading(c, now, now_ms);
-        }
-        self.live_state(c, now).await?;
+            // A report that waited past the pause limit: the limit decides before the next frame is read.
+            if c.pauses.unread(now) <= PAUSE_LIMIT {
+                break now;
+            }
+        };
         if c.ping.next <= now {
             if c.ping.waiting && !c.ping.paused {
                 c.ping.missed += 1;
@@ -1017,6 +1025,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             send(c, Message::Ping(Bytes::new())).await?;
         }
         Ok(())
+    }
+
+    /// A brake holds the reads at `now`: a message that waits for its permit, the hold of collect, or the token bucket.
+    fn braked(&mut self, c: &mut Conn, now: Duration) -> bool {
+        c.bucket_brakes = self.bucket.wait(now).is_some();
+        c.pending.is_some() || self.control.borrow().hold || c.bucket_brakes
     }
 
     /// The next clock time at which `tick` has something to do; a frame, a slot, a permit or a wish of collect wakes
