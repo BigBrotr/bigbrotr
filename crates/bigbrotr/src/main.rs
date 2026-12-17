@@ -156,6 +156,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             OpsReport::Doctor(doc) => render::doctor(doc, style),
             OpsReport::Scrub(doc) => render::scrub(doc, style),
             OpsReport::Reconcile(doc) => doc.text(),
+            OpsReport::Prune(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
         }) {
             0 => report.exit_code(),
             failed => failed,
@@ -292,6 +293,15 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::Changed { .. } | Error::Newer { .. } => (
             "schema-mismatch",
             "the schema does not match this binary".into(),
+            409,
+            "bigbrotr doctor",
+        ),
+        Error::PruneRefused { fix, .. } => {
+            ("prune-refused", "prune refused".into(), 400, fix.as_str())
+        }
+        Error::PruneRunning { .. } => (
+            "prune-running",
+            "another prune runs on this database".into(),
             409,
             "bigbrotr doctor",
         ),
