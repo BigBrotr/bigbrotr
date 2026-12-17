@@ -506,16 +506,7 @@ impl Lock {
     /// `Err(PruneRunning)` while another process holds it.
     async fn take(store: &Store) -> Result<Lock, Error> {
         let at = "take the prune lock";
-        let (client, connection) = store
-            .pg_config
-            .connect(tokio_postgres::NoTls)
-            .await
-            .map_err(pg_error(at))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "connection of the prune lock ended");
-            }
-        });
+        let client = super::lock_session(store, "prune").await?;
         let got: bool = client
             .query_one(LOCK, &[])
             .await

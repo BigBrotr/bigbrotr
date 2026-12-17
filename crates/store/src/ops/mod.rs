@@ -3,6 +3,7 @@
 //! of `run`, its document a variant of `OpsReport` and a row of `DOCUMENTS`, and `lib.rs` never changes.
 
 pub mod backup;
+pub mod compact;
 pub mod doctor;
 pub mod progress;
 pub mod prune;
@@ -182,6 +183,22 @@ fn thousands(n: u64) -> String {
 fn gigabytes(bytes: u64) -> String {
     let tenths = bytes / 100_000_000;
     format!("{}.{} GB", thousands(tenths / 10), tenths % 10)
+}
+
+/// A PostgreSQL session of its own, for the job lock `what`: the lock ends with the session, so a crash frees it, and
+/// no other statement of the store waits behind it.
+async fn lock_session(store: &Store, what: &'static str) -> Result<tokio_postgres::Client, Error> {
+    let (client, connection) = store
+        .pg_config
+        .connect(tokio_postgres::NoTls)
+        .await
+        .map_err(crate::pg_error(format!("connect for the job lock {what}")))?;
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            tracing::warn!(error = %e, lock = what, "connection of a job lock ended");
+        }
+    });
+    Ok(client)
 }
 
 #[cfg(test)]

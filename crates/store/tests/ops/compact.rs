@@ -1,0 +1,828 @@
+//! Compaction (docs/spec/data.md#compaction): the harm rules, the order and the room, the go-ahead of the governor,
+//! exact counts at any part count (docs/spec/data.md#exact-counts), the part snapshot, and the runs beside it: a second
+//! run, writes into the partition being rewritten, a kill after the rewrite, no room, a user without the grant, a
+//! partition that a mutation holds, and a rewrite that an earlier run left in the engine.
+//! Rows are planted with SQL written here, one `INSERT` per part; the checks read `system.parts`, the tables and
+//! `repeats` with SQL written here. Background merges of the two tables are held off by a merge size limit of one
+//! byte, which `OPTIMIZE … FINAL` ignores (docs/spec/data.md#partitions), so each part count is the planted one.
+
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::{Bulk, Disk};
+use bigbrotr_store::ops::compact::{self, Partition, Repeats, Target};
+use bigbrotr_store::ops::prune::Month;
+use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::repeats::{self, Table};
+use bigbrotr_store::testkit::TempDb;
+use proptest::prelude::*;
+
+use super::another_store;
+use super::doctor::within;
+use super::governor::at_guard;
+
+/// `disk_free_min` of 1 byte: the history guard is 1 byte, so every partition of a test has room.
+const ROOM: DiskFreeMin = DiskFreeMin::Bytes(1);
+
+/// The partition value of a month, YYYYMM.
+fn part(m: &str) -> i32 {
+    i32::try_from(Month::parse(m).unwrap().value()).unwrap()
+}
+
+fn start(m: &str) -> u64 {
+    Month::parse(m).unwrap().start_s()
+}
+
+/// A migrated pair whose `events` and `sightings` merge nothing in the background, with a fresh `governor` row that
+/// gives bulk work the go-ahead.
+async fn setup() -> TempDb {
+    let db = TempDb::new().await;
+    for table in ["events", "sightings"] {
+        db.clickhouse()
+            .query(&format!(
+                "ALTER TABLE {table} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1, \
+                 max_bytes_to_merge_at_min_space_in_pool = 1"
+            ))
+            .execute()
+            .await
+            .unwrap();
+    }
+    go(&db, Bulk::MayStart).await;
+    db
+}
+
+async fn go(db: &TempDb, bulk: Bulk) {
+    row::upsert(db.postgres(), &at_guard(Disk::None, bulk))
+        .await
+        .unwrap();
+}
+
+/// One part of `table`: the keys `from..from + n` at `created_at` = `at` + key. The same keys written again repeat
+/// them.
+async fn write(db: &TempDb, table: Table, at: u64, from: u64, n: u64) {
+    let sql = match table {
+        Table::Events => {
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, SHA256('pk'), ? + number, SHA256(toString(number)), toFixedString('', 64), [], '', 0, 'full', \
+             20000 FROM numbers(?, ?)"
+        }
+        _ => {
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT ? + number, SHA256(toString(number)), 1, 'req', 0, now64(3), 20000, 1 FROM numbers(?, ?)"
+        }
+    };
+    db.clickhouse()
+        .query(sql)
+        .bind(at)
+        .bind(from)
+        .bind(n)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// `count` parts of `n` new keys each into the month `m` of `table`.
+async fn parts_of_keys(db: &TempDb, table: Table, m: &str, count: u64, n: u64) {
+    for i in 0..count {
+        write(db, table, start(m), i * n, n).await;
+    }
+}
+
+/// The names of the active parts of one partition, sorted: a rewrite replaces them, so equal names are no rewrite.
+async fn parts(db: &TempDb, table: Table, part: i32) -> Vec<String> {
+    db.clickhouse()
+        .query(
+            "SELECT name FROM system.parts WHERE active AND database = currentDatabase() \
+             AND table = ? AND partition_id = ? ORDER BY name",
+        )
+        .bind(table.as_str())
+        .bind(part.to_string())
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// `repeats.rows` and `pruned_at` of one partition; no row is no harm counted, `(0, None)`.
+async fn counters(db: &TempDb, table: Table, part: i32) -> (i64, Option<SystemTime>) {
+    db.postgres()
+        .query_opt(
+            "SELECT rows, pruned_at FROM repeats WHERE tbl = $1 AND part = $2",
+            &[&table.as_str(), &part],
+        )
+        .await
+        .unwrap()
+        .map_or((0, None), |r| (r.get(0), r.get(1)))
+}
+
+/// The three exact counts of the distinct keys of `events` (docs/spec/data.md#exact-counts) and the plain `count()`.
+async fn counts(db: &TempDb) -> ([u64; 3], u64) {
+    let (f, g, u, plain): (u64, u64, u64, u64) = db
+        .clickhouse()
+        .query(
+            "SELECT assumeNotNull((SELECT count() FROM events FINAL)), \
+               assumeNotNull((SELECT count() FROM (SELECT 1 FROM events GROUP BY kind, pubkey, created_at, id))), \
+               assumeNotNull((SELECT uniqExact(kind, pubkey, created_at, id) FROM events)), \
+               assumeNotNull((SELECT count() FROM events))",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    ([f, g, u], plain)
+}
+
+/// The partitions in `done`, in order.
+fn keys(targets: &[Target]) -> Vec<(Table, i32)> {
+    targets
+        .iter()
+        .map(|t| (t.partition.table, t.partition.part))
+        .collect()
+}
+
+// Property: of four past months, the one with 31 parts, the one with known repeats at 6% of its rows and the pruned
+// one are rewritten, the pruned one first and then the larger harm (6% is 1.2 × its rule, 31 parts 1.03 ×); the one
+// with repeats at 4% and 10 parts is not, and the current month never, whatever its harm. The rewritten ones have one
+// part of a higher level and counters 0. Source of truth: the rules and the order of docs/spec/data.md#compaction,
+// and `system.parts`.
+#[tokio::test]
+async fn harm_rules() {
+    let db = setup().await;
+    let pg = db.postgres();
+    let (a, b, c, d) = ("2025-01", "2025-02", "2025-03", "2025-04");
+    parts_of_keys(&db, Table::Events, a, 31, 10).await;
+    parts_of_keys(&db, Table::Events, b, 1, 100).await;
+    repeats::add(pg, Table::Events, part(b), 6).await.unwrap();
+    parts_of_keys(&db, Table::Events, c, 10, 10).await;
+    repeats::add(pg, Table::Events, part(c), 4).await.unwrap();
+    parts_of_keys(&db, Table::Events, d, 1, 10).await;
+    let pruned = SystemTime::now();
+    repeats::mark_pruned(pg, Table::Events, part(d), pruned)
+        .await
+        .unwrap();
+    // The current month meets every rule.
+    let now: u64 = db
+        .clickhouse()
+        .query("SELECT toUInt64(toUnixTimestamp(toStartOfMonth(now(), 'UTC')))")
+        .fetch_one()
+        .await
+        .unwrap();
+    let current: i32 = db
+        .clickhouse()
+        .query("SELECT toInt32(toYYYYMM(now(), 'UTC'))")
+        .fetch_one()
+        .await
+        .unwrap();
+    for i in 0..31 {
+        write(&db, Table::Events, now, i * 10, 10).await;
+    }
+    repeats::add(pg, Table::Events, current, 300).await.unwrap();
+    repeats::mark_pruned(pg, Table::Events, current, pruned)
+        .await
+        .unwrap();
+
+    let mut before = Vec::new();
+    for m in [a, b, c, d] {
+        before.push(parts(&db, Table::Events, part(m)).await);
+    }
+    let current_parts = parts(&db, Table::Events, current).await;
+    assert_eq!(current_parts.len(), 31);
+
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+
+    let ev = |m: &str| (Table::Events, part(m));
+    assert_eq!(keys(&report.done), vec![ev(d), ev(b), ev(a)]);
+    assert!(report.no_room.is_empty() && report.stopped.is_none() && !report.busy);
+    for (m, before) in [(a, &before[0]), (b, &before[1]), (d, &before[3])] {
+        let after = parts(&db, Table::Events, part(m)).await;
+        assert_eq!(after.len(), 1, "{m}");
+        assert_ne!(&after, before, "{m}: not rewritten");
+        assert_eq!(
+            counters(&db, Table::Events, part(m)).await,
+            (0, None),
+            "{m}"
+        );
+    }
+    assert_eq!(parts(&db, Table::Events, part(c)).await, before[2]);
+    assert_eq!(counters(&db, Table::Events, part(c)).await, (4, None));
+    assert_eq!(parts(&db, Table::Events, current).await, current_parts);
+    assert_eq!(counters(&db, Table::Events, current).await.0, 300);
+}
+
+/// A partition and its counters as the proptest draws them.
+fn drawn() -> impl Strategy<Value = (Partition, Repeats)> {
+    (
+        prop_oneof![Just(Table::Events), Just(Table::Sightings)],
+        0i32..400,
+        1u64..60,
+        0u64..10_000,
+        0u64..1_000_000,
+        0i64..2_000,
+        any::<bool>(),
+    )
+        .prop_map(|(table, part, parts, rows, bytes, rep, pruned)| {
+            (
+                Partition {
+                    table,
+                    part,
+                    parts,
+                    rows,
+                    bytes,
+                },
+                Repeats {
+                    table,
+                    part,
+                    rows: rep,
+                    pruned_at: pruned.then_some(SystemTime::UNIX_EPOCH),
+                },
+            )
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    // Property: the plan holds exactly the partitions that meet a rule, split into targets and no room; the targets
+    // put every pruned partition before every other and then go from the larger harm to the smaller; no target leaves
+    // the free space minus its size, nor minus 1.4 × its size, at or under the history guard, and each partition of
+    // no room would. Source of truth: the rules, the order and the room of docs/spec/data.md#compaction, computed
+    // here again in exact integer arithmetic.
+    #[test]
+    fn order_and_room(
+        drawn in prop::collection::vec(drawn(), 0..40),
+        free in 0u64..3_000_000,
+        guard in 0u64..2_000_000,
+    ) {
+        let mut seen = std::collections::BTreeSet::new();
+        let drawn: Vec<_> = drawn
+            .into_iter()
+            .filter(|(p, _)| seen.insert((p.table.as_str(), p.part)))
+            .collect();
+        let partitions: Vec<Partition> = drawn.iter().map(|(p, _)| p.clone()).collect();
+        let reps: Vec<Repeats> = drawn.iter().map(|(_, r)| r.clone()).collect();
+        let plan = compact::plan(&partitions, &reps, free, guard);
+        let harmed = drawn
+            .iter()
+            .filter(|(p, r)| r.pruned_at.is_some() || p.parts > 30 || r.rows * 20 > i64::try_from(p.rows).unwrap())
+            .count();
+        prop_assert_eq!(plan.targets.len() + plan.no_room.len(), harmed);
+        let fits = |t: &Target| {
+            u128::from(free) * 5 > u128::from(guard) * 5 + u128::from(t.partition.bytes) * 7
+        };
+        for t in &plan.targets {
+            prop_assert!(fits(t));
+            prop_assert!(free.saturating_sub(t.partition.bytes) > guard);
+        }
+        for t in &plan.no_room {
+            prop_assert!(!fits(t));
+        }
+        for w in plan.targets.windows(2) {
+            let (x, y) = (&w[0], &w[1]);
+            prop_assert!(x.pruned_at.is_some() || y.pruned_at.is_none());
+            if x.pruned_at.is_some() == y.pruned_at.is_some() {
+                prop_assert!(at_least(harm(x), harm(y)), "{:?} before {:?}", x, y);
+            }
+        }
+    }
+}
+
+/// The harm of docs/spec/data.md#compaction, max(parts / 30, share / 5%), as a fraction over 30 × rows; `None` is
+/// infinite: repeats in a partition of no rows.
+fn harm(t: &Target) -> Option<(u128, u128)> {
+    let p = &t.partition;
+    let (parts, rows, rep) = (
+        u128::from(p.parts),
+        u128::from(p.rows),
+        u128::try_from(t.repeats).unwrap(),
+    );
+    match (rows, rep) {
+        (0, 0) => Some((parts, 30)),
+        (0, _) => None,
+        _ => Some(((parts * rows).max(600 * rep), 30 * rows)),
+    }
+}
+
+fn at_least(x: Option<(u128, u128)>, y: Option<(u128, u128)>) -> bool {
+    match (x, y) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some((xn, xd)), Some((yn, yd))) => xn * yd >= yn * xd,
+    }
+}
+
+// Property: with `bulk = pause` or `stop`, or a row with `may_start` that is 31 s old, no `OPTIMIZE` runs: the parts
+// stay and the partitions wait; a fresh `may_start` then rewrites them. Source of truth: the go-ahead of
+// docs/spec/flow.md#give-up-order (a row older than 30 s is none), the governor rows written here, `system.parts`.
+#[tokio::test]
+async fn waits_for_bulk() {
+    let db = setup().await;
+    let m = "2025-01";
+    parts_of_keys(&db, Table::Events, m, 31, 10).await;
+    let before = parts(&db, Table::Events, part(m)).await;
+    let mut stale = at_guard(Disk::None, Bulk::MayStart);
+    stale.at = SystemTime::now() - Duration::from_secs(31);
+    for (bulk, row) in [
+        (Bulk::Pause, at_guard(Disk::History, Bulk::Pause)),
+        (Bulk::Stop, at_guard(Disk::Collection, Bulk::Stop)),
+        (Bulk::Pause, stale),
+    ] {
+        row::upsert(db.postgres(), &row).await.unwrap();
+        let report = compact::run(db.store(), ROOM).await.unwrap();
+        assert_eq!(report.stopped, Some(bulk));
+        assert!(report.done.is_empty());
+        assert_eq!(keys(&report.waiting), vec![(Table::Events, part(m))]);
+        assert_eq!(parts(&db, Table::Events, part(m)).await, before);
+    }
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    assert_eq!(keys(&report.done), vec![(Table::Events, part(m))]);
+}
+
+// Property: generated rows written three times into one past month: before compaction the plain `count()` is 3 × the
+// keys, while `FINAL`, `GROUP BY` the key and `uniqExact` each give the number of distinct keys; after compaction the
+// three still give it. Source of truth: the number of keys that the test generates, and
+// docs/spec/data.md#exact-counts.
+#[tokio::test]
+async fn exact_counts_unchanged() {
+    let db = setup().await;
+    let n = 1_000;
+    for _ in 0..3 {
+        write(&db, Table::Events, start("2025-01"), 0, n).await;
+    }
+    repeats::add(db.postgres(), Table::Events, part("2025-01"), 2 * n)
+        .await
+        .unwrap();
+    let (exact, plain) = counts(&db).await;
+    assert_eq!(exact, [n; 3]);
+    assert_eq!(plain, 3 * n);
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    assert_eq!(report.done.len(), 1);
+    assert_eq!(counts(&db).await.0, [n; 3]);
+}
+
+/// `part_snapshot` as `(tbl, partition, min_block, max_block, rows)`, sorted.
+async fn snapshot_rows(db: &TempDb) -> Vec<(String, String, i64, i64, i64)> {
+    db.postgres()
+        .query(
+            "SELECT tbl, partition, min_block, max_block, rows FROM part_snapshot ORDER BY 1, 2, 3",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .collect()
+}
+
+// Property: after a run, `part_snapshot` equals the active parts of every table of the storage policy `record`
+// (partition, block range, rows), also those of an unpartitioned table and those that the run rewrote; a second
+// snapshot replaces the first whole. Source of truth: `system.parts` and `system.tables`, read here.
+#[tokio::test]
+async fn snapshot_matches_parts() {
+    let db = setup().await;
+    parts_of_keys(&db, Table::Events, "2025-01", 31, 10).await;
+    parts_of_keys(&db, Table::Sightings, "2025-02", 3, 10).await;
+    db.clickhouse()
+        .query("INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) VALUES (1, 'wss://a.example.com', 'clearnet', 1, 1, 0, now64(3), 'test')")
+        .execute()
+        .await
+        .unwrap();
+    let engine = || async {
+        db.clickhouse()
+            .query(
+                "SELECT table, partition_id, min_block_number, max_block_number, toInt64(rows) FROM system.parts \
+                 WHERE active AND database = currentDatabase() AND table IN (SELECT name FROM system.tables \
+                   WHERE database = currentDatabase() AND storage_policy = 'record') ORDER BY 1, 2, 3",
+            )
+            .fetch_all::<(String, String, i64, i64, i64)>()
+            .await
+            .unwrap()
+    };
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    let parts = engine().await;
+    assert_eq!(report.snapshot, u64::try_from(parts.len()).unwrap());
+    assert!(parts.iter().any(|p| p.0 == "relays"));
+    assert!(
+        parts
+            .iter()
+            .any(|p| p.0 == "events" && p.1 == "202501" && p.2 < p.3)
+    );
+    assert_eq!(snapshot_rows(&db).await, parts);
+    write(&db, Table::Sightings, start("2025-03"), 0, 5).await;
+    compact::snapshot(db.store()).await.unwrap();
+    assert_eq!(snapshot_rows(&db).await, engine().await);
+}
+
+// Property: a second run while the first holds the job lock `compact` changes nothing and says busy; the first goes
+// on and ends. Source of truth: the job lock of docs/spec/data.md#postgresql and `system.parts`.
+#[tokio::test]
+async fn second_run_is_busy() {
+    let db = setup().await;
+    parts_of_keys(&db, Table::Events, "2025-01", 31, 10).await;
+    parts_of_keys(&db, Table::Events, "2025-02", 31, 10).await;
+    let other = another_store(&db).await;
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run_awaiting(db.store(), ROOM, async {
+        let second = compact::run(&other, ROOM).await.unwrap();
+        assert!(second.busy);
+        assert!(second.done.is_empty() && second.snapshot == 0);
+        // The first run rewrote one partition so far; the second left the other.
+        let left = parts(&db, Table::Events, part("2025-01")).await.len()
+            + parts(&db, Table::Events, part("2025-02")).await.len();
+        assert_eq!(left, 32);
+        // The first run reads the go-ahead again before its second rewrite.
+        go(&db, Bulk::MayStart).await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.done.len(), 2);
+    assert!(!compact::run(&other, ROOM).await.unwrap().busy);
+}
+
+// Property: rows that collect inserts into the partition while it is rewritten, the repeats that the writer adds then
+// and a prune mark of that time all stay: the reset takes off only the counters read before the rewrite, and the
+// exact counts hold the new keys. Source of truth: docs/spec/data.md#compaction (the counters are reset when the
+// partition is compacted, not the rows that came after), the keys written here, `repeats`.
+#[tokio::test]
+async fn writes_during_rewrite_stay() {
+    let db = setup().await;
+    let m = "2025-01";
+    for _ in 0..3 {
+        write(&db, Table::Events, start(m), 0, 100).await;
+    }
+    repeats::add(db.postgres(), Table::Events, part(m), 200)
+        .await
+        .unwrap();
+    repeats::mark_pruned(
+        db.postgres(),
+        Table::Events,
+        part(m),
+        SystemTime::UNIX_EPOCH,
+    )
+    .await
+    .unwrap();
+    let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run_awaiting(db.store(), ROOM, async {
+        write(&db, Table::Events, start(m), 100, 50).await;
+        write(&db, Table::Events, start(m), 100, 50).await;
+        repeats::add(db.postgres(), Table::Events, part(m), 50)
+            .await
+            .unwrap();
+        repeats::mark_pruned(db.postgres(), Table::Events, part(m), later)
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.done.len(), 1);
+    assert_eq!(
+        counters(&db, Table::Events, part(m)).await,
+        (50, Some(later))
+    );
+    assert_eq!(counts(&db).await.0, [150; 3]);
+    // The two parts written during the rewrite and its one part.
+    assert_eq!(parts(&db, Table::Events, part(m)).await.len(), 3);
+}
+
+// Property: a run killed after its rewrite and before the reset leaves the record whole (the exact counts as before)
+// and the counters as they were, so the next run rewrites the partition again and resets them. Source of truth:
+// docs/spec/data.md#compaction (exact reads never depend on compaction), the keys written here, `repeats`.
+#[tokio::test]
+async fn killed_after_rewrite() {
+    let db = setup().await;
+    let m = "2025-01";
+    for _ in 0..3 {
+        write(&db, Table::Events, start(m), 0, 100).await;
+    }
+    repeats::add(db.postgres(), Table::Events, part(m), 200)
+        .await
+        .unwrap();
+    let before = counts(&db).await.0;
+    go(&db, Bulk::MayStart).await;
+    let killed = compact::run_killed_after_optimize(db.store(), ROOM)
+        .await
+        .unwrap();
+    assert!(killed.done.is_empty());
+    assert_eq!(counts(&db).await.0, before);
+    assert_eq!(counters(&db, Table::Events, part(m)).await, (200, None));
+    assert_eq!(parts(&db, Table::Events, part(m)).await.len(), 1);
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    assert_eq!(keys(&report.done), vec![(Table::Events, part(m))]);
+    assert_eq!(counters(&db, Table::Events, part(m)).await, (0, None));
+    assert_eq!(counts(&db).await.0, [100; 3]);
+}
+
+// Property: when free space minus 1.4 × the partition is at or under the history guard, nothing is rewritten and the
+// partition is reported without room; the parts and counters stay. Source of truth: the room rule of
+// docs/spec/data.md#compaction, the history guard of docs/spec/flow.md#disk (5/3 of `disk_free_min`), and the free
+// space of `system.disks`, read here.
+#[tokio::test]
+async fn no_room_no_rewrite() {
+    let db = setup().await;
+    let m = "2025-01";
+    parts_of_keys(&db, Table::Events, m, 31, 10).await;
+    let before = parts(&db, Table::Events, part(m)).await;
+    let free: u64 = db
+        .clickhouse()
+        .query("SELECT min(free_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    // `disk_free_min` = the free space: the history guard is 5/3 of it, far above what a rewrite of a few KB leaves.
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), DiskFreeMin::Bytes(free))
+        .await
+        .unwrap();
+    assert!(report.done.is_empty());
+    assert_eq!(keys(&report.no_room), vec![(Table::Events, part(m))]);
+    assert_eq!(parts(&db, Table::Events, part(m)).await, before);
+}
+
+// Property: as `collect`, which has no grant to rewrite, the run fails and changes no part and no counter; the
+// admin user of maintain then compacts. Source of truth: docs/spec/deploy.md (maintain runs `OPTIMIZE` as `admin`), the
+// grants of the migrations, `system.parts`.
+#[tokio::test]
+async fn user_without_grant() {
+    let db = setup().await;
+    let m = "2025-01";
+    parts_of_keys(&db, Table::Events, m, 31, 10).await;
+    repeats::add(db.postgres(), Table::Events, part(m), 1)
+        .await
+        .unwrap();
+    let before = parts(&db, Table::Events, part(m)).await;
+    let collect = db.store_as("collect").await;
+    go(&db, Bulk::MayStart).await;
+    assert!(compact::run(&collect, ROOM).await.is_err());
+    assert_eq!(parts(&db, Table::Events, part(m)).await, before);
+    assert_eq!(counters(&db, Table::Events, part(m)).await, (1, None));
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    assert_eq!(report.done.len(), 1);
+}
+
+// Property: after the first rewrite the governor gives `pause`; the run reads the go-ahead again before its second
+// `OPTIMIZE`, so the second partition is not rewritten and waits, and the run says `pause`. Source of truth: the go-ahead
+// before each `OPTIMIZE` of docs/spec/data.md#compaction, the governor row written here, `system.parts`.
+#[tokio::test]
+async fn pause_after_a_rewrite() {
+    let db = setup().await;
+    let (a, b) = ("2025-01", "2025-02");
+    parts_of_keys(&db, Table::Events, a, 32, 10).await;
+    parts_of_keys(&db, Table::Events, b, 31, 10).await;
+    let before = parts(&db, Table::Events, part(b)).await;
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run_awaiting(db.store(), ROOM, async {
+        row::upsert(db.postgres(), &at_guard(Disk::History, Bulk::Pause))
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
+    assert_eq!(report.stopped, Some(Bulk::Pause));
+    assert_eq!(keys(&report.waiting), vec![(Table::Events, part(b))]);
+    assert_eq!(parts(&db, Table::Events, part(b)).await, before);
+    assert!(report.snapshot > 0);
+}
+
+// Property: a partition that prune marks after the first rewrite is rewritten in the same run, before the one that
+// waited with less harm: the run reads the parts and the counters again before each `OPTIMIZE`. Source of truth: the
+// re-read and the order (pruned first) of docs/spec/data.md#compaction, the marks written here, `system.parts`.
+#[tokio::test]
+async fn plan_read_again() {
+    let db = setup().await;
+    let (a, b, c) = ("2025-01", "2025-02", "2025-03");
+    parts_of_keys(&db, Table::Events, a, 32, 10).await;
+    parts_of_keys(&db, Table::Events, b, 31, 10).await;
+    parts_of_keys(&db, Table::Sightings, c, 2, 10).await;
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run_awaiting(db.store(), ROOM, async {
+        repeats::mark_pruned(db.postgres(), Table::Sightings, part(c), SystemTime::now())
+            .await
+            .unwrap();
+        go(&db, Bulk::MayStart).await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        keys(&report.done),
+        vec![
+            (Table::Events, part(a)),
+            (Table::Sightings, part(c)),
+            (Table::Events, part(b))
+        ]
+    );
+    assert_eq!(parts(&db, Table::Sightings, part(c)).await.len(), 1);
+    assert_eq!(counters(&db, Table::Sightings, part(c)).await, (0, None));
+}
+
+/// What `system.mutations` says of the mutations of `events` that are not done: how many, and their fail reasons.
+async fn open_mutations(db: &TempDb) -> (u64, String) {
+    db.clickhouse()
+        .query(
+            "SELECT count(), arrayStringConcat(groupArray(latest_fail_reason)) FROM system.mutations \
+             WHERE database = currentDatabase() AND table = 'events' AND NOT is_done",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// A mutation of every row of the partition `p` of `events` that sleeps 2 ms per row: it holds the parts of the
+/// partition for 2 ms of engine time per row or until the test kills it, so an `OPTIMIZE … FINAL` of the partition
+/// waits for it, here 1 s. The engine reads a block of at most one granule (1,024 rows, about 2 s) and refuses a
+/// block that asks for more than 3 s of sleep: such a mutation fails, is tried again and leaves gaps, so this returns
+/// only once the mutation has read rows and has no fail reason.
+async fn hold_partition(db: &TempDb, p: i32) {
+    db.clickhouse()
+        .query(
+            "ALTER TABLE events MODIFY SETTING lock_acquire_timeout_for_background_operations = 1",
+        )
+        .execute()
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query(&format!(
+            "ALTER TABLE events UPDATE content = 'held' IN PARTITION ID '{p}' WHERE sleepEachRow(0.002) = 0"
+        ))
+        .with_setting("allow_nondeterministic_mutations", "1")
+        .execute()
+        .await
+        .unwrap();
+    within("the mutation reads rows", async {
+        loop {
+            let read: u64 = db
+                .clickhouse()
+                .query(
+                    "SELECT sum(rows_read) FROM system.merges WHERE database = currentDatabase() \
+                     AND table = 'events' AND is_mutation AND partition_id = ?",
+                )
+                .bind(p.to_string())
+                .fetch_one()
+                .await
+                .unwrap();
+            if read > 0 || open_mutations(db).await != (1, String::new()) {
+                break;
+            }
+        }
+    })
+    .await;
+    assert_eq!(open_mutations(db).await, (1, String::new()));
+}
+
+// Property: an `OPTIMIZE` that merges nothing, because a mutation of the partition runs past the table's
+// `lock_acquire_timeout_for_background_operations`, is no rewrite and no error: the parts and the counters of that
+// partition stay, the run lists it in `held`, rewrites the next partition and writes the part snapshot; once the
+// mutation is gone the next run rewrites it. Source of truth: the engine's answer to an `OPTIMIZE … FINAL` with
+// `optimize_throw_if_noop = 1` (code 388; measured on 26.8.59.11: a silent OK without it), `system.mutations` (the
+// mutation ran, with no fail reason, before and after the run), `system.parts`, `repeats`.
+#[tokio::test]
+async fn noop_is_no_rewrite() {
+    let db = setup().await;
+    let (a, b) = ("2025-01", "2025-02");
+    // One part of 500,000 rows: the mutation holds the partition for 1,000 s of engine time, far past the run.
+    write(&db, Table::Events, start(a), 0, 500_000).await;
+    parts_of_keys(&db, Table::Events, b, 31, 10).await;
+    repeats::add(db.postgres(), Table::Events, part(a), 1_000)
+        .await
+        .unwrap();
+    repeats::mark_pruned(db.postgres(), Table::Events, part(a), SystemTime::now())
+        .await
+        .unwrap();
+    let (before, harm) = (
+        parts(&db, Table::Events, part(a)).await,
+        counters(&db, Table::Events, part(a)).await,
+    );
+    assert!(harm.0 == 1_000 && harm.1.is_some());
+    hold_partition(&db, part(a)).await;
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    assert_eq!(open_mutations(&db).await, (1, String::new()));
+    assert_eq!(keys(&report.held), vec![(Table::Events, part(a))]);
+    assert_eq!(keys(&report.done), vec![(Table::Events, part(b))]);
+    assert_eq!(parts(&db, Table::Events, part(a)).await, before);
+    assert_eq!(counters(&db, Table::Events, part(a)).await, harm);
+    assert_eq!(parts(&db, Table::Events, part(b)).await.len(), 1);
+    assert!(report.snapshot > 0);
+    // The kill takes the mutation off the queue; only a stop of the merges ends the pass that already runs.
+    for sql in [
+        "KILL MUTATION WHERE database = currentDatabase() AND table = 'events' SYNC",
+        "SYSTEM STOP MERGES events",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    within("the mutation ends", async {
+        loop {
+            let n: u64 = db
+                .clickhouse()
+                .query("SELECT count() FROM system.merges WHERE database = currentDatabase() AND table = 'events'")
+                .fetch_one()
+                .await
+                .unwrap();
+            if n == 0 {
+                break;
+            }
+        }
+    })
+    .await;
+    db.clickhouse()
+        .query("SYSTEM START MERGES events")
+        .execute()
+        .await
+        .unwrap();
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
+    assert!(report.held.is_empty());
+    assert_eq!(counters(&db, Table::Events, part(a)).await, (0, None));
+}
+
+/// A read with the id `id` that runs until the test kills it: 6,000 blocks of 100 rows, 0.1 s of engine time each,
+/// so the read of a failed test ends.
+fn hold(db: &TempDb, id: &str) -> tokio::task::JoinHandle<()> {
+    let (ch, id) = (db.clickhouse().clone(), id.to_owned());
+    tokio::spawn(async move {
+        // Killed by the test: its error is the expected end.
+        let _ = ch
+            .query("SELECT count() FROM numbers(600000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100")
+            .with_setting("query_id", id)
+            .execute()
+            .await;
+    })
+}
+
+async fn until_running(db: &TempDb, id: &str) {
+    within("the held query runs", async {
+        loop {
+            let n: u64 = db
+                .clickhouse()
+                .query("SELECT count() FROM system.processes WHERE query_id = ?")
+                .bind(id)
+                .fetch_one()
+                .await
+                .unwrap();
+            if n > 0 {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+async fn kill(db: &TempDb, id: &str) {
+    db.clickhouse()
+        .query("KILL QUERY WHERE query_id = ? SYNC")
+        .bind(id)
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property: while a query with the id `compact_<database>_sightings` runs (the `OPTIMIZE` of a killed maintain, which
+// the engine goes on with), the run starts no `OPTIMIZE`, also none of `events`, whose partition is the first target:
+// its partitions wait, the table is reported, and the part snapshot is still written. A query with the id of a database whose name starts with this
+// one's stops nothing. Source of truth: docs/spec/data.md#compaction (no rewrite beside one that runs), the ids
+// started here, `system.parts`.
+#[tokio::test]
+async fn waits_for_a_left_rewrite() {
+    let db = setup().await;
+    let (a, b) = ("2025-01", "2025-02");
+    parts_of_keys(&db, Table::Events, a, 31, 10).await;
+    parts_of_keys(&db, Table::Sightings, b, 31, 10).await;
+    let other = format!("compact_{}_x_events", db.name());
+    let decoy = hold(&db, &other);
+    until_running(&db, &other).await;
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    assert_eq!(keys(&report.done).len(), 2);
+    assert!(report.running.is_empty());
+    kill(&db, &other).await;
+    decoy.await.unwrap();
+
+    parts_of_keys(&db, Table::Events, a, 31, 10).await;
+    parts_of_keys(&db, Table::Sightings, b, 31, 10).await;
+    let (ev, si) = (
+        parts(&db, Table::Events, part(a)).await,
+        parts(&db, Table::Sightings, part(b)).await,
+    );
+    let left = format!("compact_{}_sightings", db.name());
+    let orphan = hold(&db, &left);
+    until_running(&db, &left).await;
+    go(&db, Bulk::MayStart).await;
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    kill(&db, &left).await;
+    orphan.await.unwrap();
+    assert!(report.done.is_empty());
+    assert_eq!(report.running, vec![Table::Sightings]);
+    assert_eq!(report.stopped, None);
+    assert_eq!(
+        keys(&report.waiting),
+        vec![(Table::Events, part(a)), (Table::Sightings, part(b))]
+    );
+    assert_eq!(parts(&db, Table::Events, part(a)).await, ev);
+    assert_eq!(parts(&db, Table::Sightings, part(b)).await, si);
+    assert!(report.snapshot > 0);
+}
