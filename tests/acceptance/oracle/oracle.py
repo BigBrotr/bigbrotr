@@ -9,16 +9,26 @@ and never through a product command. Software families come from the fixture tes
 FAMILIES), built once from the test corpus by gates/corpus/families.sh. It
 prints counts and event ids only, never the bytes of an event; the raw events it logs stay in its own log folder.
 
-  listen  --relays FILE --count N --seconds S --out DIR    hold a live subscription ({"limit":0}) to the first N relays
-          of FILE and log (relay, id, created_at, receive time ms, kind, size) to DIR/pairs.tsv, each raw event once
-          to DIR/events.jsonl, and DIR/done at the end. It reconnects after 5 s; events before EOSE are not logged.
-  check-live --log DIR [--min-covered 0.9] [--min-seconds 3540]   the live oracle: the listener ran at least the
-          seconds given; every logged pair that falls inside a live session of the record that covers its receive time
-          (2 s margin at each end) has a sighting of method live or live_auth (0 missing, 0 found only by another
-          method: a copy fetched again later by req hides a lost arrival time); every relay with a logged pair has
-          sightings since the start; covered pairs are at least the share given. A missing pair whose event fails the
-          id or signature check, is over 512 KiB in its canonical compact form (max_event_size), came in a message over
-          513 KiB (the message limit) or has an ephemeral kind (20000-29999) is left out and counted.
+  listen  --relays FILE --count N --seconds S --out DIR    open two independent sockets (two connections, each with its
+          own live subscription {"limit":0}) to each of the first N relays of FILE and log (relay, id, created_at,
+          receive time ms, kind, size, socket 0 or 1) to DIR/pairs.tsv, each raw event once to DIR/events.jsonl, each
+          open, live (EOSE), down (with the reason) and end of a socket with its time to DIR/sockets.tsv (a down also
+          to stdout), and DIR/done at the end. A socket reconnects after 5 s; events before its EOSE are not logged.
+  agreement --log DIR                                       per relay, from the log alone: pairs, agreed, relay
+          diverged, oracle gap, the median and p99 of the receive time difference of the two sockets, the reconnects.
+  check-live --log DIR [--min-covered 0.9] [--min-seconds 3540]   the live oracle. A pair (relay, id) is judged only
+          when both sockets got it with receive times at most 2 s apart (agreed); its time is the earlier receive time.
+          A pair that one socket got while the other was live over [t - 2 s, t + 2 s], or that both got more than 2 s
+          apart, is "relay diverged"; a pair that one socket got while the other was down or not yet live is "oracle
+          gap". Both are counted and printed per relay, never as missing and never as found. Pass: the listener ran
+          at least the seconds given; every agreed pair whose time falls inside a live session of the record that
+          covers it (2 s margin at each end) has a sighting of method live or live_auth (0 missing, 0 found only by
+          another method: a copy fetched again later by req hides a lost arrival time); every relay with a logged
+          pair has sightings since the start; for each relay reached, its covered agreed pairs are at least the share
+          given of all its logged pairs (diverged and gap pairs included, so a relay that diverges a lot fails). A
+          missing pair whose event fails the id or signature check, is over 512 KiB in its canonical compact form
+          (max_event_size), came in a message over 513 KiB (the message limit) or has an ephemeral kind (20000-29999)
+          is left out and counted.
   check-windows --method req|neg --relays N --families F [--run DIR] [--in-run] [--fresh S --wait S] [--bytes-per-id B]
           the history and NIP-77 oracles: for N relays with an `ok` session of the method, a paged REQ walk of a random
           sub-window (at most --hour s) of the closed part of its window (older than 1 day); every id it returns is in
@@ -49,7 +59,7 @@ prints counts and event ids only, never the bytes of an event; the raw events it
   software                                                  for each relay URL on stdin: its software family
   self-test                                                 the id, signature, serializer and judging vectors, offline
 """
-import argparse, asyncio, hashlib, json, os, random, re, shlex, ssl, struct, subprocess, sys, time, urllib.parse, urllib.request
+import argparse, asyncio, hashlib, json, math, os, random, re, shlex, ssl, struct, subprocess, sys, time, urllib.parse, urllib.request
 
 MAX_EVENT = 512 * 1024         # max_event_size, on the canonical compact serialization (docs/spec/config.md#event-size)
 MAX_MESSAGE = MAX_EVENT + 1024  # the WebSocket message limit: max_event_size + 1 KiB
@@ -187,58 +197,83 @@ class Socket:
             pass
 
 # --- listen ------------------------------------------------------------------------------------------------------
+SOCKETS = 2       # independent sockets per relay: a pair is judged only when both got it
+AGREE_MS = 2000   # the most the two receive times of one judged pair may differ; also the session margin
+
 def relays_of(path, count):
     urls = [l.strip() for l in open(path) if re.match(r"wss?://", l.strip())]
     return urls[:count]
 
-async def listen_one(url, out, end, seen):
+def ms():
+    return int(time.time() * 1000)
+
+def clean(text):
+    return re.sub(r"\s+", " ", str(text))[:120]
+
+async def listen_one(url, n, out, end, seen):
+    """Socket n of relay url: one connection, one live subscription; it reconnects after 5 s until end. Each change
+    of the socket goes to DIR/sockets.tsv: open (connected, REQ sent), live (EOSE: from here it logs pairs), down
+    (the socket failed or closed, with the reason) and end."""
     pairs, events = open(os.path.join(out, "pairs.tsv"), "a"), open(os.path.join(out, "events.jsonl"), "a")
+    log = open(os.path.join(out, "sockets.tsv"), "a")
+    def mark(what, why=""):
+        t = ms()
+        log.write("%s\t%d\t%s\t%d\t%s\n" % (url, n, what, t, clean(why)))
+        log.flush()
+        if what == "down":
+            print("oracle   %s socket %d down at %s: %s" % (url, n, utc(t), clean(why)), flush=True)
     while time.time() < end:
-        sock = None
+        sock, why = None, ""
         try:
             sock = await Socket().open(url)
             sock.send(json.dumps(["REQ", "oracle", {"limit": 0}]))
+            mark("open")
             live = False
             while time.time() < end:
                 raw = await asyncio.wait_for(sock.recv(), max(1, end - time.time()))
+                now = ms()
                 msg = json.loads(raw)
-                if msg[0] == "EOSE":
+                if not isinstance(msg, list) or not msg:
+                    continue
+                if msg[0] == "EOSE" and not live:
                     live = True
+                    mark("live")
                 elif msg[0] == "CLOSED":
-                    raise ConnectionError("CLOSED")
+                    raise ConnectionError("CLOSED %s" % msg[2:3])
                 elif msg[0] == "EVENT" and live and len(msg) >= 3 and isinstance(msg[2], dict):
-                    e, now = msg[2], int(time.time() * 1000)
+                    e = msg[2]
                     eid = str(e.get("id", ""))
                     if not re.fullmatch(r"[0-9a-f]{64}", eid):
                         continue
-                    pairs.write("%s\t%s\t%d\t%d\t%d\t%d\n" % (url, eid, int(e.get("created_at", 0)) if type(e.get("created_at")) is int else 0, now,
-                                                              int(e.get("kind", -1)) if type(e.get("kind")) is int else -1, len(raw.encode())))
+                    pairs.write("%s\t%s\t%d\t%d\t%d\t%d\t%d\n" % (url, eid, int(e.get("created_at", 0)) if type(e.get("created_at")) is int else 0, now,
+                                                                  int(e.get("kind", -1)) if type(e.get("kind")) is int else -1, len(raw.encode()), n))
                     pairs.flush()
                     if eid not in seen:
                         seen.add(eid)
                         events.write(json.dumps({"event": e}) + "\n")
                         events.flush()
-        except (asyncio.TimeoutError, OSError, ConnectionError, ValueError, IndexError, asyncio.IncompleteReadError, ssl.SSLError):
-            pass
+        except Exception as error:   # any failure of one socket: log it and reconnect
+            why = "%s %s" % (type(error).__name__, error)
         finally:
             sock and sock.close()
+        mark("end" if time.time() >= end else "down", why)
         await asyncio.sleep(min(5, max(0, end - time.time())))
 
 def listen(opt):
     os.makedirs(opt.out, exist_ok=True)
-    for name in ("pairs.tsv", "events.jsonl", "done"):
+    for name in ("pairs.tsv", "events.jsonl", "sockets.tsv", "done"):
         p = os.path.join(opt.out, name)
         os.path.exists(p) and os.remove(p)
-    urls, start = relays_of(opt.relays, opt.count), int(time.time() * 1000)
+    urls, start = relays_of(opt.relays, opt.count), ms()
     end = time.time() + opt.seconds
     async def main():
         seen = set()
-        await asyncio.gather(*(listen_one(u, opt.out, end, seen) for u in urls))
+        await asyncio.gather(*(listen_one(u, n, opt.out, end, seen) for u in urls for n in range(SOCKETS)))
     asyncio.run(main())
     with open(os.path.join(opt.out, "done"), "w") as f:
-        json.dump({"start_ms": start, "end_ms": int(time.time() * 1000), "relays": urls}, f)
+        json.dump({"start_ms": start, "end_ms": ms(), "relays": urls, "sockets": SOCKETS}, f)
     n = sum(1 for _ in open(os.path.join(opt.out, "pairs.tsv"))) if os.path.exists(os.path.join(opt.out, "pairs.tsv")) else 0
-    print("oracle listen: %d relays, %d pairs, %d s" % (len(urls), n, opt.seconds))
+    print("oracle listen: %d relays, %d sockets each, %d pair lines, %d s" % (len(urls), SOCKETS, n, opt.seconds))
 
 # --- SQL through clickhouse-client -------------------------------------------------------------------------------
 def sql(query, external=None):
@@ -294,9 +329,98 @@ def run_end(folder):
     return int(open(path).read().split()[0])
 
 # --- judging, pure functions (self-test) -------------------------------------------------------------------------
+def utc(t_ms):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_ms / 1000)) + ".%03dZ" % (t_ms % 1000)
+
+def load_log(folder):
+    """The log of `listen`: (done, rows, spans, downs). rows: (url, id, created_at, receive ms, kind, size, socket),
+    url in norm() form; spans: (url, socket) -> the [live, down] intervals of that socket (from its EOSE to its drop, or
+    to the end of the log); downs: (url, socket, down ms, back live ms or None, reason) for each drop before the end."""
+    done = json.load(open(os.path.join(folder, "done")))
+    if done.get("sockets") != SOCKETS or not os.path.exists(os.path.join(folder, "sockets.tsv")):
+        sys.exit("oracle: %s is not a log of the %d-socket listener (no sockets.tsv): listen again" % (folder, SOCKETS))
+    path = os.path.join(folder, "pairs.tsv")
+    rows = []
+    for line in open(path) if os.path.exists(path) else []:
+        url, eid, created, t, kind, size, n = line.rstrip("\n").split("\t")
+        rows.append((norm(url), eid, int(created), int(t), int(kind), int(size), int(n)))
+    spans, downs, up = {}, [], {}
+    for line in open(os.path.join(folder, "sockets.tsv")):
+        url, n, what, t, why = line.rstrip("\n").split("\t")
+        k, t = (norm(url), int(n)), int(t)
+        if what == "live":
+            up[k] = t
+            for d in downs:
+                if (d[0], d[1]) == k and d[3] is None:
+                    d[3] = t
+        elif what in ("down", "end"):
+            if k in up:
+                spans.setdefault(k, []).append((up.pop(k), t))
+            what == "down" and downs.append([k[0], k[1], t, None, why])
+    for k, a in up.items():
+        spans.setdefault(k, []).append((a, done["end_ms"]))
+    return done, rows, spans, [tuple(d) for d in downs]
+
+def agreement(rows, spans, agree=AGREE_MS):
+    """Each pair (url, id) of the two-socket log: (verdict, time, created_at, kind, size, diff ms or None).
+    - agreed: both sockets got it, receive times at most `agree` apart; its time is the earlier receive time;
+    - diverged: both got it more than `agree` apart, or one socket got it while the other was live over
+      [t - agree, t + agree]: the relay sent different events on two sockets, so the pair is not judged;
+    - gap: one socket got it while the other was down (or not yet live): the oracle cannot judge it."""
+    first = {}
+    for url, eid, created, t, kind, size, n in rows:
+        first.setdefault((url, eid), {}).setdefault(n, (t, created, kind, size))
+    out = {}
+    for k, got in first.items():
+        t = min(v[0] for v in got.values())
+        _, created, kind, size = got[min(got, key=lambda n: got[n][0])]
+        if len(got) == SOCKETS:
+            diff = max(v[0] for v in got.values()) - t
+            out[k] = ("agreed" if diff <= agree else "diverged", t, created, kind, size, diff)
+        else:
+            others = [n for n in range(SOCKETS) if n not in got]
+            listening = all(any(a <= t - agree and t + agree <= b for a, b in spans.get((k[0], n), [])) for n in others)
+            out[k] = ("diverged" if listening else "gap", t, created, kind, size, None)
+    return out
+
+def covering(verdicts, sessions, margin=AGREE_MS):
+    """The agreed pairs whose time lies inside a live session of the relay, `margin` in from each end."""
+    return {k for k, v in verdicts.items() if v[0] == "agreed" and any(a + margin <= v[1] <= b - margin for a, b in sessions.get(k[0], []))}
+
 def live_verdict(covered, found):
     """(missing, found only by another method) of the covered pairs; found: pair -> True when a live sighting exists."""
     return sorted(k for k in covered if k not in found), sorted(k for k in covered if k in found and not found[k])
+
+def quantile(values, q):
+    """The nearest-rank quantile of a list, or None when it is empty."""
+    v = sorted(values)
+    return v[max(0, math.ceil(q * len(v)) - 1)] if v else None
+
+def relay_report(verdicts, downs, covered=None):
+    """Per relay: the counts of the agreement and, with covered, of the covered pairs and their share of all pairs."""
+    out = {}
+    for (u, _), v in verdicts.items():
+        r = out.setdefault(u, {"pairs": 0, "agreed": 0, "diverged": 0, "gap": 0, "covered": 0, "diffs": []})
+        r["pairs"] += 1
+        r[v[0]] += 1
+        v[5] is not None and r["diffs"].append(v[5])
+    for k in covered or ():
+        out[k[0]]["covered"] += 1
+    for u, r in out.items():
+        r["share"] = r["covered"] / r["pairs"]
+        r["median"], r["p99"] = quantile(r["diffs"], 0.5), quantile(r["diffs"], 0.99)
+        r["downs"] = [d for d in downs if d[0] == u]
+    return out
+
+def print_relays(report, with_cover):
+    for u, r in sorted(report.items()):
+        print("relay    %s: %d pairs, %d agreed, %d diverged, %d oracle gap%s; socket time difference median %s ms, "
+              "p99 %s ms; %d reconnects" % (
+                  u, r["pairs"], r["agreed"], r["diverged"], r["gap"],
+                  ", %d covered (%.1f%% of the pairs)" % (r["covered"], 100 * r["share"]) if with_cover else "",
+                  r["median"], r["p99"], len(r["downs"])))
+        for d in r["downs"][:10]:
+            print("down     %s socket %d from %s to %s: %s" % (u, d[1], utc(d[2]), utc(d[3]) if d[3] else "the end", d[4]))
 
 def subwindow(t_from, t_to, size, rnd):
     """A random window of at most size seconds inside [t_from, t_to], or None when that range is empty."""
@@ -346,22 +470,26 @@ def refusal_verdict(samples, share, relays):
     return len(over) <= relays * len(run) and bool(run), over, sorted(run)
 
 # --- check-live --------------------------------------------------------------------------------------------------
+def check_agreement(opt):
+    """The agreement of the two sockets per relay, from the log alone (no SQL)."""
+    done, rows, spans, downs = load_log(opt.log)
+    report = relay_report(agreement(rows, spans), downs)
+    print("oracle agreement: listened %d s; %d relays reached of %d; %d pairs" % (
+        (done["end_ms"] - done["start_ms"]) / 1000, len(report), len(done["relays"]), sum(r["pairs"] for r in report.values())))
+    print_relays(report, False)
+
 def check_live(opt):
-    done = os.path.join(opt.log, "done")
-    if not os.path.exists(done):
+    if not os.path.exists(os.path.join(opt.log, "done")):
         sys.exit("oracle: no finished log in %s; start it with the run:\n  python3 tests/acceptance/oracle/oracle.py listen "
                  "--relays config/tracer-relays.txt --count 4 --seconds 3600 --out %s" % (opt.log, opt.log))
-    meta = json.load(open(done))
+    meta, rows, spans, downs = load_log(opt.log)
     ran = (meta["end_ms"] - meta["start_ms"]) / 1000
-    rows = [l.rstrip("\n").split("\t") for l in open(os.path.join(opt.log, "pairs.tsv"))] if os.path.exists(os.path.join(opt.log, "pairs.tsv")) else []
-    pairs = {}
-    for url, eid, created, t, kind, size in rows:
-        pairs.setdefault((norm(url), eid), (int(created), int(t), int(kind), int(size)))
-    reached = sorted({u for u, _ in pairs})
+    verdicts = agreement(rows, spans)
+    reached = sorted({u for u, _ in verdicts})
     if not reached:
         sys.exit("oracle: the oracle logged no event on %d relays: the check cannot judge" % len(meta["relays"]))
     urls = ",".join(quote(norm(u)) for u in meta["relays"])
-    now = int(time.time() * 1000)
+    now = ms()
     sessions = {}
     for url, started, ended, status in sql(
             "SELECT r.nurl, toUnixTimestamp64Milli(s.started), toUnixTimestamp64Milli(s.ended), toString(s.status) "
@@ -369,13 +497,13 @@ def check_live(opt):
             "WHERE s.method = 'live' AND r.nurl IN (%s)" % (DB, RELAYS, urls)):
         if status not in NOTHING:
             sessions.setdefault(url, []).append((int(started), int(ended) if int(ended) > 0 else now))
-    covered = {k for k, v in pairs.items() if any(a + 2000 <= v[1] <= b - 2000 for a, b in sessions.get(k[0], []))}
+    covered = covering(verdicts, sessions)
     found = {(u, i): live == "1" for u, i, live in sql(
         "SELECT p.url, p.id, toString(max(toString(s.method) IN (%s))) FROM pairs AS p INNER JOIN (SELECT r.nurl AS url, lower(hex(s.id)) AS id, "
         "s.method AS method FROM %s.sightings AS s INNER JOIN %s AS r ON r.id = s.relay WHERE s.src = 0 "
         "AND s.created_at IN (SELECT created_at FROM pairs)) AS s ON s.url = p.url AND s.id = p.id GROUP BY p.url, p.id"
         % (",".join(quote(m) for m in LIVE), DB, RELAYS),
-        ("pairs", "url String, id String, created_at UInt64", [(u, i, v[0]) for (u, i), v in pairs.items()]))}
+        ("pairs", "url String, id String, created_at UInt64", [(u, i, verdicts[(u, i)][2]) for u, i in sorted(covered)]))} if covered else {}
     missing, later = live_verdict(covered, found)
     events = {}
     if missing:
@@ -386,7 +514,7 @@ def check_live(opt):
                 events[e["id"]] = e
     left_out, real = [], []
     for u, i in missing:
-        e, (_, _, kind, size) = events.get(i), pairs[(u, i)]
+        e, (_, _, _, kind, size, _) = events.get(i), verdicts[(u, i)]
         (left_out if e is None or size > MAX_MESSAGE or (canonical_size(e) or 0) > MAX_EVENT or 20000 <= kind < 30000 or not valid(e)
          else real).append((u, i))
     per_relay = dict(sql("SELECT r.nurl, toString(count()) FROM %s.sightings AS s INNER JOIN %s AS r ON r.id = s.relay "
@@ -394,10 +522,15 @@ def check_live(opt):
                          "AND s.first_seen < fromUnixTimestamp64Milli(toInt64(%d)) GROUP BY r.nurl"
                          % (DB, RELAYS, urls, meta["start_ms"], meta["end_ms"])))
     silent = [u for u in reached if int(per_relay.get(u, 0)) == 0]
-    share = len(covered) / len(pairs)
-    print("oracle live: listened %d s; %d relays reached of %d; %d pairs; %d inside a covering session (%.1f%%); %d missing; "
-          "%d found only by another method; %d left out (invalid, too large or ephemeral)" % (
-              ran, len(reached), len(meta["relays"]), len(pairs), len(covered), 100 * share, len(real), len(later), len(left_out)))
+    report = relay_report(verdicts, downs, covered)
+    low = [u for u in reached if report[u]["share"] < opt.min_covered]
+    count = lambda what: sum(r[what] for r in report.values())
+    print("oracle live: listened %d s; %d relays reached of %d; %d pairs; %d agreed by both sockets; %d relay diverged; "
+          "%d oracle gap; %d agreed inside a covering session (%.1f%% of the pairs); %d missing; %d found only by another "
+          "method; %d left out (invalid, too large or ephemeral)" % (
+              ran, len(reached), len(meta["relays"]), len(verdicts), count("agreed"), count("diverged"), count("gap"),
+              len(covered), 100 * len(covered) / len(verdicts), len(real), len(later), len(left_out)))
+    print_relays(report, True)
     for u, i in real[:20]:
         print("missing  %s  %s" % (u, i))
     for u, i in later[:20]:
@@ -405,8 +538,9 @@ def check_live(opt):
     for u in silent:
         print("silent   %s: the oracle logged events, the record has no sighting while the oracle listened" % u)
     ran < opt.min_seconds and print("short    the listener ran %d s, under %d s" % (ran, opt.min_seconds))
-    share < opt.min_covered and print("covered  %.1f%% of the logged pairs, below %.0f%%" % (100 * share, 100 * opt.min_covered))
-    sys.exit(0 if not real and not later and not silent and share >= opt.min_covered and ran >= opt.min_seconds else 1)
+    for u in low:
+        print("covered  %s: %.1f%% of its logged pairs are agreed and covered, below %.0f%%" % (u, 100 * report[u]["share"], 100 * opt.min_covered))
+    sys.exit(0 if not real and not later and not silent and not low and ran >= opt.min_seconds else 1)
 
 # --- check-windows -----------------------------------------------------------------------------------------------
 async def walk(url, since, until, page=500, more=None):
@@ -992,6 +1126,49 @@ def check_states(opt):
     sys.exit(0 if judged and not bad else 1)
 
 # --- self-test ---------------------------------------------------------------------------------------------------
+def two_sockets():
+    """check-live on a hand-made two-socket log, read from files by load_log as a real log is."""
+    import tempfile
+    R, Q = "wss://r.example", "wss://q.example"
+    i = lambda c: c * 64
+    pairs = [  # (url, id, receive ms, socket)
+        (R, i("a"), 10000, 0), (R, i("a"), 10500, 1),   # agreed, covered, live sighting: found
+        (R, i("b"), 20000, 0), (R, i("b"), 20100, 1),   # agreed, covered, no sighting: missing
+        (R, i("c"), 30000, 0),                          # one socket, the other live: diverged
+        (R, i("d"), 40000, 0), (R, i("d"), 43000, 1),   # 3 s apart: diverged
+        (R, i("e"), 60000, 1),                          # one socket while socket 0 is down: oracle gap
+        (R, i("f"), 98100, 0), (R, i("f"), 97900, 1),   # agreed; the earlier time is inside the session end margin
+        (R, i("g"), 80000, 1), (R, i("g"), 80000, 0),   # agreed, covered, found only by req: later
+        (R, i("h"), 84000, 0), (R, i("h"), 84000, 0),   # one socket twice: diverged, not agreed
+        (Q, i("a"), 50000, 0),                          # relay q: socket 1 never got EOSE: oracle gap
+    ]
+    marks = [(R, 0, "live", 0), (R, 1, "live", 0), (Q, 0, "live", 0), (R, 0, "down", 55000), (R, 0, "live", 70000),
+             (R, 0, "end", 100000), (R, 1, "end", 100000), (Q, 0, "end", 100000), (Q, 1, "down", 3000)]
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "pairs.tsv"), "w") as f:
+            f.writelines("%s\t%s\t1700000000\t%d\t1\t300\t%d\n" % (u, e, t, n) for u, e, t, n in pairs)
+        with open(os.path.join(d, "sockets.tsv"), "w") as f:
+            f.writelines("%s\t%d\t%s\t%d\t%s\n" % (u, n, w, t, "IncompleteReadError" if w == "down" else "") for u, n, w, t in marks)
+        with open(os.path.join(d, "done"), "w") as f:
+            json.dump({"start_ms": 0, "end_ms": 100000, "relays": [R, Q], "sockets": SOCKETS}, f)
+        _, rows, spans, downs = load_log(d)
+    assert spans[(R, 0)] == [(0, 55000), (70000, 100000)] and (Q, 1) not in spans, spans
+    assert sorted(downs) == [(Q, 1, 3000, None, "IncompleteReadError"), (R, 0, 55000, 70000, "IncompleteReadError")], downs
+    v = agreement(rows, spans)
+    want = {"a": "agreed", "b": "agreed", "c": "diverged", "d": "diverged", "e": "gap", "f": "agreed", "g": "agreed",
+            "h": "diverged"}
+    assert {k[1][0]: x[0] for k, x in v.items() if k[0] == R} == want, v
+    assert v[(Q, i("a"))][0] == "gap" and v[(R, i("f"))][1] == 97900 and v[(R, i("d"))][5] == 3000, v
+    covered = covering(v, {R: [(0, 100000)], Q: [(0, 100000)]})
+    assert covered == {(R, i(c)) for c in "abfg"}, covered
+    missing, later = live_verdict(covered, {(R, i("a")): True, (R, i("g")): False})
+    assert missing == [(R, i("b")), (R, i("f"))] and later == [(R, i("g"))], (missing, later)
+    rep = relay_report(v, downs, covered)
+    assert (rep[R]["pairs"], rep[R]["agreed"], rep[R]["diverged"], rep[R]["gap"], rep[R]["covered"]) == (8, 4, 3, 1, 4), rep[R]
+    assert rep[R]["share"] == 0.5 and rep[Q]["share"] == 0, "a relay that diverges or loses a socket lowers its own share"
+    assert (rep[R]["median"], rep[R]["p99"]) == (200, 3000), rep[R]
+    assert quantile([5, 1, 3], 0.5) == 3 and quantile([], 0.5) is None
+
 def self_test():
     # BIP-340 test vector 0 (bips/bip-0340/test-vectors.csv): secret key 3, message zero.
     pub = bytes.fromhex("F9308A019258C31049344F85F89D5229B531C845836F99B08601F113BCE036F9")
@@ -1012,6 +1189,7 @@ def self_test():
     # check-live: a covered pair with only a req sighting is not found live.
     a, b, c = ("r", "1"), ("r", "2"), ("r", "3")
     assert live_verdict({a, b, c}, {a: True, b: False}) == ([c], [b]), "missing c; b found only by another method"
+    two_sockets()
     # check-windows: a sub-window of at most 1 h inside the range; an empty range gives none.
     rnd = random.Random(7)
     for _ in range(50):
@@ -1192,6 +1370,8 @@ def main():
     a = sub.add_parser("listen")
     a.add_argument("--relays", default="config/tracer-relays.txt"); a.add_argument("--count", type=int, default=4)
     a.add_argument("--seconds", type=int, default=3600); a.add_argument("--out", required=True)
+    a = sub.add_parser("agreement")
+    a.add_argument("--log", required=True)
     a = sub.add_parser("check-live")
     a.add_argument("--log", required=True); a.add_argument("--min-covered", type=float, default=0.9)
     a.add_argument("--min-seconds", type=int, default=3540)
@@ -1213,7 +1393,7 @@ def main():
         urls = [u.strip() for u in sys.stdin if u.strip()]
         fams = families(urls)
         print("\n".join("%s  %s" % (u, fams[norm(u)]) for u in urls))
-    {"listen": listen, "check-live": check_live, "check-windows": check_windows, "refusal": refusal, "check-states": check_states,
+    {"listen": listen, "agreement": check_agreement, "check-live": check_live, "check-windows": check_windows, "refusal": refusal, "check-states": check_states,
      "software": software,
      "self-test": lambda _: self_test()}[opt.what](opt)
 

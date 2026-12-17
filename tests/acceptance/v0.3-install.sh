@@ -9,9 +9,9 @@
 #   image that `init` ran: no engine image of the release;
 # - the data folder belongs to op;
 # - after the hour: `config check` and `doctor` exit 0;
-# - `bigbrotr event <id> --json` of an id that the oracle logged (a valid event, logged between minute 10 and minute
-#   55, of a kind outside the ephemeral range, the encrypted group and the restricted set, of at most MAX_EVENT and in
-#   a message of at most MAX_MESSAGE of oracle.py; the first such pair inside a covering live session of its relay
+# - `bigbrotr event <id> --json` of an id that the oracle logged (a pair that both oracle sockets got within 2 s, a
+#   valid event, logged between minute 10 and minute 55, of a kind outside the ephemeral range, the encrypted group and
+#   the restricted set, of at most MAX_EVENT and in a message of at most MAX_MESSAGE of oracle.py; the first such pair inside a covering live session of its relay
 #   with a sighting of that relay in the record, by the script's own SQL, as check-live judges a pair) exits 0 and prints
 #   bigbrotr.event/1 with that event (id, pubkey, kind, created_at, sig equal to the bytes the oracle received) and its
 #   presence: served + announced + absent + unknown = relays, and served at least 1; the relay the oracle got the
@@ -65,7 +65,8 @@ wait
 on ./bigbrotr config check > /dev/null || acc_fail "config check exited $? after 1 h of collect"
 on ./bigbrotr doctor > "$a/doctor.out" || acc_fail "doctor exited $? after 1 h of collect (want 0)"
 
-# The id to look up: the first logged pair, in time order, that passes the filter above, is at most MAX_EVENT in
+# The id to look up: the first agreed pair (both oracle sockets got it within 2 s; its time is the earlier receive
+# time, as check-live), in time order, that passes the filter above, is at most MAX_EVENT in
 # canonical form and came in a message of at most MAX_MESSAGE (the product refuses larger ones by design, and
 # check-live leaves them out too), lies inside a covering live session of that relay (2 s margin, as check-live), and
 # has a sighting (src 0) of that relay in the record, by the script's own SQL on the ClickHouse of the clean host.
@@ -73,24 +74,21 @@ CH="docker exec -i -u op -w /srv/bb $h sh -c 'CLICKHOUSE_PASSWORD=\$(cat secrets
 pick=$(CH=$CH python3 - "$a/oracle" <<'EOF'
 import json, os, sys, time
 sys.path.insert(0, "tests/acceptance/oracle")
-from oracle import valid, canonical_size, norm, quote, sql, MAX_EVENT, MAX_MESSAGE, NOTHING, RELAYS, DB
+from oracle import valid, canonical_size, norm, quote, sql, load_log, agreement, MAX_EVENT, MAX_MESSAGE, NOTHING, RELAYS, DB
 log = sys.argv[1]
-done = json.load(open(os.path.join(log, "done")))
+done, rows, spans, _ = load_log(log)
 events = {}
 for line in open(os.path.join(log, "events.jsonl")):
     e = json.loads(line)["event"]
     events[e.get("id")] = e
 skip = {4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234, 78, 30078}
-cands, seen = [], set()
-for line in open(os.path.join(log, "pairs.tsv")):
-    url, eid, created, t, kind, size = line.rstrip("\n").split("\t")
-    k, t, url = int(kind), int(t), norm(url)
-    if (url, eid) in seen or not done["start_ms"] + 600000 <= t <= done["start_ms"] + 3300000 or k in skip \
-            or 20000 <= k < 30000 or int(size) > MAX_MESSAGE or eid not in events or not valid(events[eid]) \
+cands = []
+for (url, eid), (verdict, t, created, k, size, _) in sorted(agreement(rows, spans).items(), key=lambda kv: kv[1][1]):
+    if verdict != "agreed" or not done["start_ms"] + 600000 <= t <= done["start_ms"] + 3300000 or k in skip \
+            or 20000 <= k < 30000 or size > MAX_MESSAGE or eid not in events or not valid(events[eid]) \
             or (canonical_size(events[eid]) or MAX_EVENT + 1) > MAX_EVENT:
         continue
-    seen.add((url, eid))
-    cands.append((url, eid, int(created), t))
+    cands.append((url, eid, created, t))
 now = int(time.time() * 1000)
 sessions = {}
 for url, started, ended, status in sql(
