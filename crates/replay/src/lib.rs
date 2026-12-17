@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -323,7 +324,7 @@ impl Server {
         for paths in ports {
             let listener = listen_on((ip, 0).into())?;
             shared_ports.push(PathPort {
-                addr: listener.local_addr()?,
+                addr: listener.socket.local_addr()?,
                 paths: Arc::new(paths),
                 task: Mutex::new(None),
                 held: Mutex::new(None),
@@ -349,7 +350,7 @@ impl Server {
                     } else {
                         listen_on((ip, 0).into())?
                     };
-                    let addr = first.local_addr()?;
+                    let addr = first.socket.local_addr()?;
                     ports.push(first);
                     if let Some(Hostile::TwoPorts(_)) = mode {
                         ports.push(listen_on((ip, 0).into())?);
@@ -366,7 +367,7 @@ impl Server {
             relays.push(Mutex::new(Relay {
                 addr,
                 path,
-                second: ports.get(1).map(TcpListener::local_addr).transpose()?,
+                second: ports.get(1).map(|l| l.socket.local_addr()).transpose()?,
                 nip11: None,
                 nip11_gets: 0,
                 class: classes
@@ -690,11 +691,11 @@ fn needs_own_listener(mode: &Hostile) -> Option<&'static str> {
 
 /// A listener on `127.0.0.1` and a socket bound, not listening, on the same port of `::1`: a connection to it is
 /// refused. Another process may hold that IPv6 port, so a few ports are tried.
-fn bind_v4_beside_closed_v6() -> io::Result<(TcpListener, (SocketAddr, TcpSocket))> {
+fn bind_v4_beside_closed_v6() -> io::Result<(Listener, (SocketAddr, TcpSocket))> {
     let mut last = io::Error::from(io::ErrorKind::AddrInUse);
     for _ in 0..16 {
         let listener = listen_on((Ipv4Addr::LOCALHOST, 0).into())?;
-        let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, listener.local_addr()?.port()));
+        let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, listener.socket.local_addr()?.port()));
         let socket = TcpSocket::new_v6()?;
         match socket.bind(v6) {
             Ok(()) => return Ok((listener, (v6, socket))),
@@ -704,31 +705,55 @@ fn bind_v4_beside_closed_v6() -> io::Result<(TcpListener, (SocketAddr, TcpSocket
     Err(last)
 }
 
-/// A socket bound to `addr` with `SO_REUSEADDR` and `SO_REUSEPORT`. Each listener is one, so `kill` can bind a second
-/// one beside it (`hold`) before the listener closes, and `restart` can listen again beside that one.
-fn bound(addr: SocketAddr) -> io::Result<TcpSocket> {
-    let socket = if addr.is_ipv4() {
-        TcpSocket::new_v4()?
+/// A socket of the family of `addr`.
+fn socket_for(addr: SocketAddr) -> io::Result<TcpSocket> {
+    if addr.is_ipv4() {
+        TcpSocket::new_v4()
     } else {
-        TcpSocket::new_v6()?
-    };
+        TcpSocket::new_v6()
+    }
+}
+
+/// A listening socket and a second descriptor of it. Dropped, it shuts the socket down before its descriptors
+/// close: a child process that any thread of this process starts holds a copy of every descriptor from its fork to
+/// its exec (the `cargo metadata` of a replay test), and while one copy is open a socket that is only closed still
+/// listens. A dial to a killed relay then connected (#1551). std has `shutdown` only on a `TcpStream`; on a
+/// listening socket the call stops the listening and resets the connections not yet accepted.
+struct Listener {
+    socket: TcpListener,
+    stop: std::net::TcpStream,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.stop.shutdown(std::net::Shutdown::Read);
+    }
+}
+
+/// A listener on `addr`; port 0 takes a free port. The backlog of `TcpListener::bind`. With `SO_REUSEPORT`, so
+/// `kill` can bind its hold beside it and `restart` can listen again beside the hold; with `SO_REUSEADDR`, so the
+/// closed connections of the port in `TIME_WAIT` do not stop it.
+fn listen_on(addr: SocketAddr) -> io::Result<Listener> {
+    let socket = socket_for(addr)?;
     socket.set_reuseaddr(true)?;
     socket.set_reuseport(true)?;
     socket.bind(addr)?;
-    Ok(socket)
-}
-
-/// A listener on `addr`; port 0 takes a free port. The backlog of `TcpListener::bind`.
-fn listen_on(addr: SocketAddr) -> io::Result<TcpListener> {
-    bound(addr)?.listen(1024)
+    let socket = socket.listen(1024)?;
+    let stop = std::net::TcpStream::from(socket.as_fd().try_clone_to_owned()?);
+    Ok(Listener { socket, stop })
 }
 
 /// A socket bound to the port of a killed listener, not listening: a dial is refused, and while it lives no other
 /// socket of the host takes the port. Without it the listener of another test, bound to port 0, or the local end of
-/// a connect can take the freed port, and `restart` fails with `AddrInUse` (#1386). `None` when the bind fails:
-/// `restart` then binds as without it.
+/// a connect can take the freed port, and `restart` fails with `AddrInUse` (#1386). `SO_REUSEPORT` alone: a bound
+/// socket with `SO_REUSEADDR` that does not listen lets any socket with `SO_REUSEADDR` bind and listen beside it, as
+/// `std::net::TcpListener::bind` does, and a dial then connects to that one (#1551). Only a socket of this user with
+/// `SO_REUSEPORT` binds beside it: `restart`. `None` when the bind fails: `restart` then binds as without it.
 fn hold(addr: SocketAddr) -> Option<TcpSocket> {
-    bound(addr).ok()
+    let socket = socket_for(addr).ok()?;
+    socket.set_reuseport(true).ok()?;
+    socket.bind(addr).ok()?;
+    Some(socket)
 }
 
 impl Drop for Handle {
@@ -1209,7 +1234,7 @@ impl Relay {
 }
 
 /// Starts the relay on its listeners: the first, and the second of `Hostile::TwoPorts`.
-fn start(shared: &Arc<Shared>, relay: usize, listeners: Vec<TcpListener>) {
+fn start(shared: &Arc<Shared>, relay: usize, listeners: Vec<Listener>) {
     let mut tasks: Vec<JoinHandle<()>> = listeners
         .into_iter()
         .enumerate()
@@ -1236,7 +1261,7 @@ fn start(shared: &Arc<Shared>, relay: usize, listeners: Vec<TcpListener>) {
 }
 
 /// Starts the shared listener `p`; the live pushes of its relays start with each relay (`start`).
-fn start_port(shared: &Arc<Shared>, p: usize, listener: TcpListener) {
+fn start_port(shared: &Arc<Shared>, p: usize, listener: Listener) {
     let paths = shared.ports[p].paths.clone();
     let task = tokio::spawn(accept(shared.clone(), To::Paths(paths), listener));
     *lock(&shared.ports[p].task) = Some(task);
@@ -1251,11 +1276,11 @@ enum To {
     Paths(Arc<Paths>),
 }
 
-async fn accept(shared: Arc<Shared>, to: To, listener: TcpListener) {
-    // Owned here, so aborting this task drops every connection of the listener.
+async fn accept(shared: Arc<Shared>, to: To, listener: Listener) {
+    // Owned here, so aborting this task drops every connection of the listener, and the listener (`Listener`).
     let mut conns = JoinSet::new();
     loop {
-        if let Ok((tcp, _)) = listener.accept().await {
+        if let Ok((tcp, _)) = listener.socket.accept().await {
             conns.spawn(serve(shared.clone(), to.clone(), tcp));
         }
         while conns.try_join_next().is_some() {}
@@ -1537,5 +1562,36 @@ impl Drop for Counted<'_> {
         if let Some(open) = r.open.get_mut(&self.ip) {
             *open = open.saturating_sub(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Property: when the accept task of a listener ends, as `Handle::kill` ends it, a dial to its address is refused,
+    /// also while a second descriptor of its socket is open: a child process holds one from its fork to its exec
+    /// (#1551). Source of truth: the connect result of the operating system.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ended_listener_refuses_beside_a_copy() {
+        let config = Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        };
+        let handle = Server::spawn(config).await.unwrap();
+        let listener = listen_on((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let addr = listener.socket.local_addr().unwrap();
+        let copy = listener.socket.as_fd().try_clone_to_owned().unwrap();
+        let task = tokio::spawn(accept(handle.shared.clone(), To::Relay(0, 0), listener));
+        TcpStream::connect(addr).await.unwrap();
+        task.abort();
+        let _ = task.await;
+        let refused = TcpStream::connect(addr).await.unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+        drop(copy);
     }
 }
