@@ -15,6 +15,11 @@ use super::engines_quiet;
 
 /// collect on `urls` with `since = "3 days"`: history asks the last 3 days.
 fn with_history(db: &TempDb, urls: &[String]) -> Collect {
+    Collect::spawn(&history_env(db, urls), &[], Stdio::null())
+}
+
+/// The environment of `common::role::env` with `since = "3 days"` in its file.
+pub(super) fn history_env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
     let mut env = super::common::role::env(db, urls);
     for (key, value) in &mut env {
         if *key == "BIGBROTR_CONFIG" {
@@ -28,7 +33,7 @@ fn with_history(db: &TempDb, urls: &[String]) -> Collect {
             *value = path;
         }
     }
-    Collect::spawn(&env, &[], Stdio::null())
+    env
 }
 
 async fn wanted(db: &TempDb) -> i64 {
