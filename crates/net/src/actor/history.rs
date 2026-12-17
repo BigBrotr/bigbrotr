@@ -85,6 +85,8 @@ pub(super) struct History<R> {
     /// The largest negentropy frame of the client, in bytes before hex (docs/spec/collect.md#class): halved, down to
     /// `neg::FRAME_MIN`, by a close or a `NOTICE` right after one of our NIP-77 frames.
     frame_limit: usize,
+    /// The bytes of the history permit that the local set of the running NIP-77 session holds.
+    local: u64,
 }
 
 /// How one request ended.
@@ -164,6 +166,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             subs: 0,
             page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
+            local: 0,
         }
     }
 
@@ -189,6 +192,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Some(Work::Probe { ids, reply }) => self.probe(&ids, reply).await,
                 None => break,
             }
+            // Between two items the actor holds no history permit.
+            self.credit(&None);
         }
         self.close().await;
     }
@@ -297,6 +302,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             saturated,
                         })
                         .await;
+                    self.credit(&reserve);
                     let Some(ids) = self.answer(session).await else {
                         walk.on_silence();
                         continue;
@@ -312,6 +318,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let ended = self.ctx.shared.clock.unix_ms();
         drop(reserve);
+        self.credit(&None);
         // After `stop` the socket closes with no `CLOSE`.
         if open && !self.stopping() {
             self.unsubscribe(&sub).await;
@@ -583,6 +590,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         mut fate: impl FnMut(Option<&Admitted>) -> Fate,
     ) -> Answer {
         let clock = self.ctx.shared.clock.clone();
+        self.credit(reserve);
         let mut socket = match self.socket.take() {
             Some(socket) => socket,
             None => match self.dial().await {
@@ -605,6 +613,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut answered = false;
         let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
         loop {
+            self.credit(reserve);
             let frame = tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return Answer::Lost,
@@ -637,9 +646,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     s.message_limit = true;
                     return Answer::Lost;
                 }
-                // Silence, a close, or a socket error: the request ends where it got to.
-                None | Some(None | Some(Ok(Message::Close(_)) | Err(_))) => return Answer::Lost,
+                None => {
+                    self.ctx.silence();
+                    return Answer::Lost;
+                }
+                // A close, or a socket error: the request ends where it got to.
+                Some(None | Some(Ok(Message::Close(_)) | Err(_))) => return Answer::Lost,
             };
+            self.ctx.served(text.len());
             let permit = tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return Answer::Lost,
@@ -759,6 +773,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         match dialled {
             Ok(mut open) => {
                 open.socket.ws.get_mut().set_max(s.limits.message_max);
+                self.ctx.dialled(None);
                 Ok(open.socket)
             }
             Err(e) => {
@@ -766,9 +781,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Err(Answer::Refused { open: false });
                 }
                 tracing::debug!(relay = self.ctx.relay.0, reason = %e, "history dial failed");
+                self.ctx.dialled(Some(e.reason.reason()));
                 Err(Answer::Unsent)
             }
         }
+    }
+
+    /// The history permits that the actor holds now: `reserve` and the local set (`Status::credit_bytes`).
+    fn credit(&self, reserve: &Option<Permit>) {
+        let held = reserve
+            .as_ref()
+            .map_or(0, Permit::bytes)
+            .saturating_add(self.local);
+        self.ctx.note(|s| s.credit_bytes = held);
     }
 
     /// The history socket closes; its place in the per-address table returns when it drops.
@@ -780,6 +805,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 }
 
 impl<R> Ctx<R> {
+    /// A message of `len` bytes read on the history socket (`Status::served_today`).
+    fn served(&self, len: usize) {
+        let bytes = u64::try_from(len).unwrap_or(u64::MAX);
+        self.note(|s| s.served_today = s.served_today.saturating_add(bytes));
+    }
+
+    /// A history request ended by its silence (`Status::silence_closes`).
+    fn silence(&self) {
+        self.note(|s| s.silence_closes = s.silence_closes.saturating_add(1));
+    }
+
     /// The permit of a message of `len` bytes, moved out of the reservation of its request: no take, so it needs no
     /// credit, and a page in flight or a spot check is read at credit 0 as far as its reservation goes. A message that
     /// the rest of the reservation does not cover gives that rest back and waits for a take of its whole size, the

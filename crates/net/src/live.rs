@@ -164,6 +164,12 @@ impl Bucket {
         self.fill(now);
         self.credit = self.credit.saturating_sub(self.cost);
     }
+
+    /// The events that the bucket holds at `now`, from 0 to its burst.
+    pub fn level(&mut self, now: Duration) -> f64 {
+        self.fill(now);
+        self.credit.as_secs_f64() / self.cost.as_secs_f64()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

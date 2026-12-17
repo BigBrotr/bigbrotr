@@ -150,11 +150,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Status::Budget
         } else {
             match self.reserve(held).await {
-                Some(_held) => self.pieces(w, &local.0, session, &mut s).await,
+                Some(held) => {
+                    self.local = held.bytes();
+                    let status = self.pieces(w, &local.0, session, &mut s).await;
+                    self.local = 0;
+                    status
+                }
                 None => Status::Interrupted,
             }
         };
         drop(local);
+        self.credit(&None);
         if let Some(socket) = self.socket.as_mut() {
             socket
                 .ws
@@ -398,7 +404,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     return Reconciled::End(Status::Interrupted);
                 }
-                Read::Silent | Read::Limit | Read::Stopped => {
+                Read::Silent => {
+                    self.ctx.silence();
+                    return Reconciled::End(Status::Interrupted);
+                }
+                Read::Limit | Read::Stopped => {
                     return Reconciled::End(Status::Interrupted);
                 }
             };
@@ -562,6 +572,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         deadline: Duration,
     ) -> Read {
         let clock = self.ctx.shared.clock.clone();
+        self.credit(reserve);
         let text = loop {
             let wait = deadline.saturating_sub(clock.now());
             let frame = tokio::select! {
@@ -571,7 +582,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 () = clock.sleep(wait) => None,
             };
             match frame {
-                Some(Some(Ok(Message::Text(text)))) => break Bytes::from(text),
+                Some(Some(Ok(Message::Text(text)))) => {
+                    self.ctx.served(text.len());
+                    break Bytes::from(text);
+                }
                 // A mark of `limit::Limit`: the `Head` of a message above the limit.
                 Some(Some(Ok(Message::Binary(_)))) => {
                     let limit = socket.ws.get_mut();
