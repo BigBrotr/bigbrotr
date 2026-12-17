@@ -2546,6 +2546,31 @@ mod actor {
         }
     }
 
+    /// Property (#1409): a recovery answered after a live session that ended after its request keeps the gap from the
+    /// end of that session, not from the request: the live session read the time from the request to its end
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). A restart sends the live and the recovery `REQ` at S; the
+    /// live session starts, the relay refuses it 20 s later at E with `rate-limited:`, and the recovery's `EOSE` comes
+    /// with no live session running. The next recovery asks `since` = E − 120 s, not S − 120 s. Source of truth: the
+    /// frames written here by hand, the paused clock and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn refused_live_after_the_request_keeps_its_end() {
+        let w = BASE_MS - 3_600_000;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+        let (mut relay, first) = reconnect(&listener).await;
+        let (_, until) = gap_span(&first);
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        let e = unix_s(run.clock.unix_ms_at(Instant::now()));
+        assert!(e > until);
+        write(&mut relay, r#"["CLOSED","live","rate-limited: slow down"]"#).await;
+        write(&mut relay, r#"["EOSE","gap"]"#).await;
+        assert_eq!(next_req(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let (again_since, _) = gap_span(&next_req(&mut relay).await);
+        assert_eq!(again_since, e - 120);
+    }
+
     /// Property (#1409, case 4): a violation in the recovery moves the violation ladder like any other: the live
     /// session that it ends on the socket resets nothing. A relay that forges every copy of its recovery answer
     /// ends each recovery `violation`; the waits before the second and the third connection are 15 min and 30 min,
