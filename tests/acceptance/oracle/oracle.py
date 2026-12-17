@@ -14,23 +14,21 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           receive time ms, kind, size, socket 0 or 1) to DIR/pairs.tsv, each raw event once to DIR/events.jsonl, each
           open, live (EOSE), down (with the reason) and end of a socket with its time to DIR/sockets.tsv (a down also
           to stdout), and DIR/done at the end. A socket reconnects after 5 s; events before its EOSE are not logged.
-  agreement --log DIR                                       per relay, from the log alone: pairs, agreed, relay
-          diverged, oracle gap, the agreed share and witness or not, the median and p99 of the receive time
-          difference of the two sockets, the reconnects.
-  check-live --log DIR [--min-covered 0.9] [--min-seconds 3540] [--min-agreed 0.9] [--min-witnesses 3]   the live
-          oracle. A pair (relay, id) is agreed when both sockets got it with receive times at most 2 s apart; its time
-          is the earlier receive time. A pair that one socket got while the other was live over [t - 2 s, t + 2 s],
-          or that both got more than 2 s apart, is "relay diverged"; a pair that one socket got while the other was
-          down or not yet live is "oracle gap". A relay is a witness when at least --min-agreed of its logged pairs
-          are agreed: the oracle's own log decides, before and without the record. A relay that is not a witness is
-          printed with its agreed share and its lowest minutes, and is not judged. Pass: at least --min-witnesses
-          witnesses; the listener ran at least the seconds given; for each witness, every agreed pair whose time falls
-          inside a live session of the record that covers it (2 s margin at each end) has a sighting of method live
-          or live_auth (0 missing, 0 found only by another method: a copy fetched again later by req hides a lost
-          arrival time), it has sightings since the start, and its covered pairs are at least --min-covered of its
-          agreed pairs. A missing pair whose event fails the id or signature check, is over 512 KiB in its canonical
-          compact form (max_event_size), came in a message over 513 KiB (the message limit) or has an ephemeral kind
-          (20000-29999) is left out and counted.
+  agreement --log DIR                                       per relay, from the log alone (information, no pass
+          value): pairs, judged and their share, relay diverged (and how many came while the other socket was down),
+          the lowest minutes, the median and p99 of the receive time difference of the two sockets, the reconnects.
+  check-live --log DIR [--min-covered 0.9] [--min-seconds 3540]   the live oracle (docs/spec/code.md "The oracles",
+          Live). The receive time of a socket is the first time it logged the id. A pair (relay, id) is judged only
+          when both sockets got it at most 2 s apart; its time is the earlier receive time. A pair that one socket did
+          not get, or got more than 2 s after the other, is "relay diverged": counted and printed per relay, never
+          missing, never found, not in the covered share. Pass: the listener ran at least the seconds given; every
+          judged pair whose time falls inside a live session of the record that covers it (2 s margin at each end)
+          has a sighting of method live or live_auth (0 missing, 0 found only by another method: a copy fetched again
+          later by req hides a lost arrival time); every relay reached (at least one judged pair) has sightings since
+          the start; covered pairs are at least the share given of the judged pairs; with no judged pair the check
+          cannot judge and fails. A missing pair whose event fails the id or signature check, is over 512 KiB in its
+          canonical compact form (max_event_size), came in a message over 513 KiB (the message limit) or has an
+          ephemeral kind (20000-29999) is left out and counted.
   check-windows --method req|neg --relays N --families F [--run DIR] [--in-run] [--fresh S --wait S] [--bytes-per-id B]
           the history and NIP-77 oracles: for N relays with an `ok` session of the method, a paged REQ walk of a random
           sub-window (at most --hour s) of the closed part of its window (older than 1 day); every id it returns is in
@@ -363,26 +361,20 @@ def load_log(folder):
         spans.setdefault(k, []).append((a, done["end_ms"]))
     return done, rows, spans, [tuple(d) for d in downs]
 
-def agreement(rows, spans, agree=AGREE_MS):
-    """Each pair (url, id) of the two-socket log: (verdict, time, created_at, kind, size, diff ms or None).
-    - agreed: both sockets got it, receive times at most `agree` apart; its time is the earlier receive time;
-    - diverged: both got it more than `agree` apart, or one socket got it while the other was live over
-      [t - agree, t + agree]: the relay sent different events on two sockets, so the pair is not judged;
-    - gap: one socket got it while the other was down (or not yet live): the oracle cannot judge it."""
+def agreement(rows, agree=AGREE_MS):
+    """Each pair (url, id) of the two-socket log: (verdict, time, created_at, kind, size, diff ms or None, sockets).
+    The receive time of a socket is the first time it logged the id. agreed (judged): both sockets got it, at most
+    `agree` apart; its time is the earlier receive time. relay diverged (not judged): one socket did not get it, or
+    got it more than `agree` after the other."""
     first = {}
     for url, eid, created, t, kind, size, n in rows:
         first.setdefault((url, eid), {}).setdefault(n, (t, created, kind, size))
     out = {}
     for k, got in first.items():
-        t = min(v[0] for v in got.values())
-        _, created, kind, size = got[min(got, key=lambda n: got[n][0])]
-        if len(got) == SOCKETS:
-            diff = max(v[0] for v in got.values()) - t
-            out[k] = ("agreed" if diff <= agree else "diverged", t, created, kind, size, diff)
-        else:
-            others = [n for n in range(SOCKETS) if n not in got]
-            listening = all(any(a <= t - agree and t + agree <= b for a, b in spans.get((k[0], n), [])) for n in others)
-            out[k] = ("diverged" if listening else "gap", t, created, kind, size, None)
+        n0 = min(got, key=lambda n: got[n][0])
+        t, created, kind, size = got[n0]
+        diff = max(v[0] for v in got.values()) - t if len(got) == SOCKETS else None
+        out[k] = ("agreed" if diff is not None and diff <= agree else "diverged", t, created, kind, size, diff, tuple(got))
     return out
 
 def covering(verdicts, sessions, margin=AGREE_MS):
@@ -398,75 +390,60 @@ def quantile(values, q):
     v = sorted(values)
     return v[max(0, math.ceil(q * len(v)) - 1)] if v else None
 
-MIN_AGREED = 0.9    # the witness test: agreed pairs over all logged pairs of a relay
-MIN_WITNESSES = 3   # the fewest witness relays the live check judges
-
-def relay_report(verdicts, downs, covered=None, min_agreed=MIN_AGREED):
-    """Per relay, from the oracle's own log only: the counts of the agreement, the agreed share, witness (agreed share
-    at least min_agreed), the minutes with the lowest agreed share, and with covered, the covered agreed pairs and
-    their share of the agreed pairs (the judged pairs)."""
+def relay_report(verdicts, spans, downs, covered=()):
+    """Per relay, printed information, no pass value: pairs, agreed and their share, relay diverged and, of them,
+    the pairs one socket got while the other socket was down or not yet live (an oracle reconnect, from spans), the
+    minutes with the lowest agreed share, the time difference of the two sockets, the reconnects, and the covered
+    agreed pairs."""
     out, minutes = {}, {}
     for (u, _), v in verdicts.items():
-        r = out.setdefault(u, {"pairs": 0, "agreed": 0, "diverged": 0, "gap": 0, "covered": 0, "diffs": []})
+        r = out.setdefault(u, {"pairs": 0, "agreed": 0, "diverged": 0, "down": 0, "covered": 0, "diffs": []})
         r["pairs"] += 1
         r[v[0]] += 1
         v[5] is not None and r["diffs"].append(v[5])
+        if v[5] is None:
+            other = [n for n in range(SOCKETS) if n not in v[6]]
+            r["down"] += not all(any(a <= v[1] <= b for a, b in spans.get((u, n), [])) for n in other)
         m = minutes.setdefault(u, {}).setdefault(v[1] // 60000, [0, 0])
         m[0] += v[0] == "agreed"
         m[1] += 1
-    for k in covered or ():
+    for k in covered:
         out[k[0]]["covered"] += 1
     for u, r in out.items():
         r["agreed_share"] = r["agreed"] / r["pairs"]
-        r["witness"] = r["agreed_share"] >= min_agreed
-        r["share"] = r["covered"] / r["agreed"] if r["agreed"] else 0.0
         r["median"], r["p99"] = quantile(r["diffs"], 0.5), quantile(r["diffs"], 0.99)
         r["downs"] = [d for d in downs if d[0] == u]
-        r["low"] = sorted((a / n, t * 60000) for t, (a, n) in minutes[u].items() if a < min_agreed * n)[:5]
+        r["low"] = sorted((a / n, t * 60000) for t, (a, n) in minutes[u].items() if a < n)[:5]
     return out
 
-def judge_live(verdicts, sessions, found, sighted, downs=(), keep=lambda k: True, min_agreed=MIN_AGREED,
-               min_covered=0.9, min_witnesses=MIN_WITNESSES):
-    """The live check on a two-socket log. A relay is a witness when at least min_agreed of its logged pairs are
-    agreed (the oracle's own log decides, never the record). Only witnesses are judged: their covered agreed pairs
-    have a live sighting (missing: no sighting, kept by keep, which leaves out invalid, too large and ephemeral
-    events; later: only another method), each has sightings (sighted: url -> count), and covered pairs are at least
-    min_covered of its agreed pairs. At least min_witnesses witnesses. Returns a dict; "ok" is the verdict."""
+def judge_live(verdicts, sessions, found, sighted, keep=lambda k: True, min_covered=0.9):
+    """The live check (docs/spec/code.md "The oracles", Live). Every agreed pair of every relay is judged. A judged
+    pair inside a covering live session needs a live sighting (missing: none, kept by keep, which leaves out invalid,
+    too large and ephemeral events; later: only another method). Each relay reached (at least one judged pair) has
+    sightings (sighted: url -> count). Covered pairs are at least min_covered of the judged pairs. No judged pair
+    fails. Returns a dict; "ok" is the verdict."""
+    judged = [k for k, v in verdicts.items() if v[0] == "agreed"]
     covered = covering(verdicts, sessions)
-    report = relay_report(verdicts, downs, covered, min_agreed)
-    witnesses = sorted(u for u, r in report.items() if r["witness"])
-    missing, later = live_verdict({k for k in covered if k[0] in witnesses}, found)
-    real = [k for k in missing if keep(k)]
-    res = {"report": report, "covered": covered, "witnesses": witnesses, "missing": real, "later": later,
-           "left_out": [k for k in missing if not keep(k)],
-           "silent": [u for u in witnesses if not sighted.get(u)],
-           "low": [u for u in witnesses if report[u]["share"] < min_covered],
-           "others": missing_of_others(covered, found, witnesses)}
-    res["ok"] = not real and not later and not res["silent"] and not res["low"] and len(witnesses) >= min_witnesses
+    missing, later = live_verdict(covered, found)
+    reached = sorted({u for u, _ in judged})
+    res = {"judged": len(judged), "covered": covered, "reached": reached, "later": later,
+           "missing": [k for k in missing if keep(k)], "left_out": [k for k in missing if not keep(k)],
+           "silent": [u for u in reached if not sighted.get(u)],
+           "share": len(covered) / len(judged) if judged else 0.0}
+    res["ok"] = bool(judged) and not res["missing"] and not later and not res["silent"] and res["share"] >= min_covered
     return res
 
-def missing_of_others(covered, found, witnesses):
-    """Per relay that is not a witness: its covered agreed pairs with no sighting (printed, never judged)."""
-    out = {}
-    for k in covered:
-        if k[0] not in witnesses and k not in found:
-            out[k[0]] = out.get(k[0], 0) + 1
-    return out
-
-def print_relays(report, with_cover, min_agreed=MIN_AGREED):
+def print_relays(report, with_cover=True):
     for u, r in sorted(report.items()):
-        print("relay    %s: %d pairs, %d agreed (%.1f%%), %d diverged, %d oracle gap%s; socket time difference median "
-              "%s ms, p99 %s ms; %d reconnects" % (
-                  u, r["pairs"], r["agreed"], 100 * r["agreed_share"], r["diverged"], r["gap"],
-                  "; %d covered (%.1f%% of the agreed pairs)" % (r["covered"], 100 * r["share"]) if with_cover else "",
-                  r["median"], r["p99"], len(r["downs"])))
+        print("relay    %s: %d pairs, %d judged (both sockets within 2 s, %.1f%%), %d relay diverged%s; "
+              "socket time difference median %s ms, p99 %s ms; %d reconnects" % (
+                  u, r["pairs"], r["agreed"], 100 * r["agreed_share"], r["diverged"],
+                  ", %d covered" % r["covered"] if with_cover else "", r["median"], r["p99"], len(r["downs"])))
+        r["diverged"] and print("detail   %s: of the relay diverged, %d came on one socket while the other was down or not yet "
+                                "live; lowest minutes (judged share): %s" % (
+                                    u, r["down"], ", ".join("%s %.1f%%" % (utc(t)[11:16], 100 * x) for x, t in r["low"])))
         for d in r["downs"][:10]:
             print("down     %s socket %d from %s to %s: %s" % (u, d[1], utc(d[2]), utc(d[3]) if d[3] else "the end", d[4]))
-    for u, r in sorted(report.items()):
-        if not r["witness"]:
-            print("NOT A WITNESS: %s agreed %.1f%% (want %.0f%%); lowest minutes: %s" % (
-                u, 100 * r["agreed_share"], 100 * min_agreed,
-                ", ".join("%s %.0f%%" % (utc(t)[11:16], 100 * x) for x, t in r["low"]) or "none"))
 
 def subwindow(t_from, t_to, size, rnd):
     """A random window of at most size seconds inside [t_from, t_to], or None when that range is empty."""
@@ -519,10 +496,10 @@ def refusal_verdict(samples, share, relays):
 def check_agreement(opt):
     """The agreement of the two sockets per relay, from the log alone (no SQL)."""
     done, rows, spans, downs = load_log(opt.log)
-    report = relay_report(agreement(rows, spans), downs)
-    print("oracle agreement: listened %d s; %d relays reached of %d; %d pairs; %d witnesses (at least %.0f%% of the pairs "
-          "agreed)" % ((done["end_ms"] - done["start_ms"]) / 1000, len(report), len(done["relays"]),
-                       sum(r["pairs"] for r in report.values()), sum(r["witness"] for r in report.values()), 100 * MIN_AGREED))
+    report = relay_report(agreement(rows), spans, downs)
+    print("oracle agreement: listened %d s; %d relays reached of %d; %d pairs, %d judged" % (
+        (done["end_ms"] - done["start_ms"]) / 1000, len(report), len(done["relays"]), sum(r["pairs"] for r in report.values()),
+        sum(r["agreed"] for r in report.values())))
     print_relays(report, False)
 
 def check_live(opt):
@@ -531,9 +508,9 @@ def check_live(opt):
                  "--relays config/tracer-relays.txt --count 4 --seconds 3600 --out %s" % (opt.log, opt.log))
     meta, rows, spans, downs = load_log(opt.log)
     ran = (meta["end_ms"] - meta["start_ms"]) / 1000
-    verdicts = agreement(rows, spans)
-    if not verdicts:
-        sys.exit("oracle: the oracle logged no event on %d relays: the check cannot judge" % len(meta["relays"]))
+    verdicts = agreement(rows)
+    if not any(v[0] == "agreed" for v in verdicts.values()):
+        sys.exit("oracle: no pair that both sockets got within 2 s on %d relays: the check cannot judge" % len(meta["relays"]))
     urls = ",".join(quote(norm(u)) for u in meta["relays"])
     now = ms()
     sessions = {}
@@ -550,7 +527,7 @@ def check_live(opt):
         "AND s.created_at IN (SELECT created_at FROM pairs)) AS s ON s.url = p.url AND s.id = p.id GROUP BY p.url, p.id"
         % (",".join(quote(m) for m in LIVE), DB, RELAYS),
         ("pairs", "url String, id String, created_at UInt64", [(u, i, verdicts[(u, i)][2]) for u, i in sorted(covered)]))} if covered else {}
-    want = {i for k in covered if k not in found for i in k[1:]}
+    want = {k[1] for k in covered if k not in found}
     events = {}
     if want:
         for line in open(os.path.join(opt.log, "events.jsonl")):
@@ -558,33 +535,28 @@ def check_live(opt):
             if e.get("id") in want:
                 events[e["id"]] = e
     def keep(k):
-        e, (_, _, _, kind, size, _) = events.get(k[1]), verdicts[k]
+        e, (_, _, _, kind, size, _, _) = events.get(k[1]), verdicts[k]
         return not (e is None or size > MAX_MESSAGE or (canonical_size(e) or 0) > MAX_EVENT or 20000 <= kind < 30000 or not valid(e))
     sighted = {u: int(n) for u, n in sql(
         "SELECT r.nurl, toString(count()) FROM %s.sightings AS s INNER JOIN %s AS r ON r.id = s.relay "
         "WHERE r.nurl IN (%s) AND s.src = 0 AND s.first_seen >= fromUnixTimestamp64Milli(toInt64(%d)) "
         "AND s.first_seen < fromUnixTimestamp64Milli(toInt64(%d)) GROUP BY r.nurl" % (DB, RELAYS, urls, meta["start_ms"], meta["end_ms"]))}
-    res = judge_live(verdicts, sessions, found, sighted, downs, keep, opt.min_agreed, opt.min_covered, opt.min_witnesses)
-    report, wit = res["report"], res["witnesses"]
-    print("oracle live: listened %d s; %d relays reached of %d; %d witnesses (want %d; a witness has at least %.0f%% of "
-          "its pairs agreed by both oracle sockets); judged on the witnesses: %d agreed pairs, %d inside a covering "
-          "session, %d missing, %d found only by another method, %d left out (invalid, too large or ephemeral)" % (
-              ran, len(report), len(meta["relays"]), len(wit), opt.min_witnesses, 100 * opt.min_agreed,
-              sum(report[u]["agreed"] for u in wit), sum(report[u]["covered"] for u in wit), len(res["missing"]),
-              len(res["later"]), len(res["left_out"])))
-    print_relays(report, True, opt.min_agreed)
-    for u, n in sorted(res["others"].items()):
-        print("not judged %s: %d covered agreed pairs with no sighting (not a witness)" % (u, n))
+    res = judge_live(verdicts, sessions, found, sighted, keep, opt.min_covered)
+    report = relay_report(verdicts, spans, downs, covered)
+    print("oracle live: listened %d s; %d relays reached of %d; %d pairs; %d judged (both sockets within 2 s); %d relay "
+          "diverged; %d judged inside a covering session (%.1f%% of the judged pairs); %d missing; %d found only by another "
+          "method; %d left out (invalid, too large or ephemeral)" % (
+              ran, len(res["reached"]), len(meta["relays"]), len(verdicts), res["judged"], len(verdicts) - res["judged"],
+              len(covered), 100 * res["share"], len(res["missing"]), len(res["later"]), len(res["left_out"])))
+    print_relays(report)
     for u, i in res["missing"][:20]:
         print("missing  %s  %s" % (u, i))
     for u, i in res["later"][:20]:
         print("later    %s  %s: no live sighting inside a covering live session" % (u, i))
     for u in res["silent"]:
-        print("silent   %s: the oracle logged events, the record has no sighting while the oracle listened" % u)
-    for u in res["low"]:
-        print("covered  %s: %.1f%% of its agreed pairs are covered, below %.0f%%" % (u, 100 * report[u]["share"], 100 * opt.min_covered))
-    len(wit) < opt.min_witnesses and print("witnesses %d of %d relays, under %d" % (len(wit), len(meta["relays"]), opt.min_witnesses))
+        print("silent   %s: the oracle judged pairs of it, the record has no sighting while the oracle listened" % u)
     ran < opt.min_seconds and print("short    the listener ran %d s, under %d s" % (ran, opt.min_seconds))
+    res["share"] < opt.min_covered and print("covered  %.1f%% of the judged pairs, below %.0f%%" % (100 * res["share"], 100 * opt.min_covered))
     sys.exit(0 if res["ok"] and ran >= opt.min_seconds else 1)
 
 # --- check-windows -----------------------------------------------------------------------------------------------
@@ -1177,15 +1149,16 @@ def two_sockets():
     R, Q = "wss://r.example", "wss://q.example"
     i = lambda c: c * 64
     pairs = [  # (url, id, receive ms, socket)
-        (R, i("a"), 10000, 0), (R, i("a"), 10500, 1),   # agreed, covered, live sighting: found
-        (R, i("b"), 20000, 0), (R, i("b"), 20100, 1),   # agreed, covered, no sighting: missing
-        (R, i("c"), 30000, 0),                          # one socket, the other live: diverged
-        (R, i("d"), 40000, 0), (R, i("d"), 43000, 1),   # 3 s apart: diverged
-        (R, i("e"), 60000, 1),                          # one socket while socket 0 is down: oracle gap
-        (R, i("f"), 98100, 0), (R, i("f"), 97900, 1),   # agreed; the earlier time is inside the session end margin
-        (R, i("g"), 80000, 1), (R, i("g"), 80000, 0),   # agreed, covered, found only by req: later
-        (R, i("h"), 84000, 0), (R, i("h"), 84000, 0),   # one socket twice: diverged, not agreed
-        (Q, i("a"), 50000, 0),                          # relay q: socket 1 never got EOSE: oracle gap
+        (R, i("a"), 10000, 0), (R, i("a"), 10500, 1),   # judged, covered, live sighting: found
+        (R, i("b"), 20000, 0), (R, i("b"), 22000, 1),   # 2000 ms apart: judged; covered, no sighting: missing
+        (R, i("c"), 30000, 0),                          # one socket, the other live: relay diverged
+        (R, i("d"), 40000, 0), (R, i("d"), 42001, 1),   # 2001 ms apart: relay diverged
+        (R, i("e"), 60000, 1),                          # one socket while socket 0 is down: relay diverged
+        (R, i("f"), 98100, 0), (R, i("f"), 97900, 1),   # judged; the earlier time is inside the session end margin
+        (R, i("g"), 80000, 1), (R, i("g"), 80000, 0),   # judged, covered, found only by req: later
+        (R, i("h"), 84000, 0), (R, i("h"), 84500, 0),   # one socket twice: relay diverged
+        (R, i("a"), 99000, 0),                          # a later copy on one socket does not count
+        (Q, i("a"), 50000, 0),                          # relay q: socket 1 never got EOSE: relay diverged
     ]
     marks = [(R, 0, "live", 0), (R, 1, "live", 0), (Q, 0, "live", 0), (R, 0, "down", 55000), (R, 0, "live", 70000),
              (R, 0, "end", 100000), (R, 1, "end", 100000), (Q, 0, "end", 100000), (Q, 1, "down", 3000)]
@@ -1199,61 +1172,59 @@ def two_sockets():
         _, rows, spans, downs = load_log(d)
     assert spans[(R, 0)] == [(0, 55000), (70000, 100000)] and (Q, 1) not in spans, spans
     assert sorted(downs) == [(Q, 1, 3000, None, "IncompleteReadError"), (R, 0, 55000, 70000, "IncompleteReadError")], downs
-    v = agreement(rows, spans)
-    want = {"a": "agreed", "b": "agreed", "c": "diverged", "d": "diverged", "e": "gap", "f": "agreed", "g": "agreed",
+    v = agreement(rows)
+    want = {"a": "agreed", "b": "agreed", "c": "diverged", "d": "diverged", "e": "diverged", "f": "agreed", "g": "agreed",
             "h": "diverged"}
     assert {k[1][0]: x[0] for k, x in v.items() if k[0] == R} == want, v
-    assert v[(Q, i("a"))][0] == "gap" and v[(R, i("f"))][1] == 97900 and v[(R, i("d"))][5] == 3000, v
-    covered = covering(v, {R: [(0, 100000)], Q: [(0, 100000)]})
-    assert covered == {(R, i(c)) for c in "abfg"}, covered
-    missing, later = live_verdict(covered, {(R, i("a")): True, (R, i("g")): False})
-    assert missing == [(R, i("b")), (R, i("f"))] and later == [(R, i("g"))], (missing, later)
-    rep = relay_report(v, downs, covered)
-    assert (rep[R]["pairs"], rep[R]["agreed"], rep[R]["diverged"], rep[R]["gap"], rep[R]["covered"]) == (8, 4, 3, 1, 4), rep[R]
-    assert rep[R]["agreed_share"] == 0.5 and rep[Q]["agreed_share"] == 0 and not rep[R]["witness"], rep[R]
-    assert rep[R]["share"] == 1.0 and rep[Q]["share"] == 0, "covered over the agreed pairs"
-    assert rep[R]["low"] == [(0.5, 0), (0.5, 60000)] and rep[Q]["low"] == [(0.0, 0)], rep[R]["low"]
-    assert (rep[R]["median"], rep[R]["p99"]) == (200, 3000), rep[R]
+    assert v[(Q, i("a"))][0] == "diverged" and v[(R, i("f"))][1] == 97900 and v[(R, i("a"))][5] == 500, v
+    assert (v[(R, i("b"))][5], v[(R, i("d"))][5]) == (2000, 2001), "2000 ms apart is judged, 2001 ms is relay diverged"
+    sessions = {R: [(0, 100000)], Q: [(0, 100000)]}
+    found = {(R, i("a")): True, (R, i("g")): False}
+    res = judge_live(v, sessions, found, {R: 5, Q: 0})
+    assert res["covered"] == {(R, i(c)) for c in "abfg"}, res["covered"]
+    assert res["missing"] == [(R, i("b")), (R, i("f"))] and res["later"] == [(R, i("g"))] and not res["ok"], res
+    assert res["reached"] == [R] and res["silent"] == [], "q has no judged pair: not reached, so its 0 sightings are no fail"
+    rep = relay_report(v, spans, downs, res["covered"])
+    assert (rep[R]["pairs"], rep[R]["agreed"], rep[R]["diverged"], rep[R]["down"], rep[R]["covered"]) == (8, 4, 4, 1, 4), rep[R]
+    assert rep[Q]["diverged"] == 1 and rep[Q]["down"] == 1, rep[Q]
+    assert rep[R]["low"] == [(0.5, 0), (0.5, 60000)] and (rep[R]["median"], rep[R]["p99"]) == (500, 2001), rep[R]
     assert quantile([5, 1, 3], 0.5) == 3 and quantile([], 0.5) is None
-    witnesses()
+    judging()
 
-def witnesses():
-    """The witness rule of check-live on hand-made verdicts: 10 pairs per relay, all inside one covering session."""
+def judging():
+    """judge_live on hand-made verdicts: 20 pairs per relay, all inside one covering session."""
     def relay(u, agreed, missing=0, later=0):
-        """Verdicts of relay u: `agreed` agreed pairs (the first `missing` with no sighting, the next `later` found only
-        by req), the rest of the 10 diverged; and the found map."""
+        """Relay u: `agreed` judged pairs (the first `missing` with no sighting, the next `later` found only by req),
+        the rest of the 20 relay diverged; and the found map."""
         v, found = {}, {}
-        for n in range(10):
+        for n in range(20):
             k = (u, "%064x" % n)
-            v[k] = ("agreed" if n < agreed else "diverged", 10000 + 1000 * n, 1, 1, 300, 5)
-            if n < agreed and n >= missing:
+            v[k] = ("agreed" if n < agreed else "diverged", 10000 + 1000 * n, 1, 1, 300, 5 if n < agreed else None, (0, 1))
+            if missing <= n < agreed:
                 found[k] = n >= missing + later
         return v, found
-    def judge(*relays, **kw):
+    def judge(*relays, sighted=None, **kw):
         v, found = {}, {}
         for r in relays:
             v.update(r[0])
             found.update(r[1])
         urls = {k[0] for k in v}
-        return judge_live(v, {u: [(0, 100000)] for u in urls}, found, {u: 1 for u in urls}, **kw)
-    A, B, C, D = (relay("wss://%s.example" % x, 10) for x in "abcd")
-    res = judge(A, B, C, D)
-    assert res["ok"] and len(res["witnesses"]) == 4, "4 witnesses pass"
-    assert judge(A, B, C, relay("wss://d.example", 7))["ok"], "3 witnesses and 1 diverging relay pass"
-    assert "wss://d.example" in judge(A, B, C, relay("wss://d.example", 9))["witnesses"], "9 of 10 agreed is a witness"
-    res = judge(A, B, relay("wss://c.example", 8), relay("wss://d.example", 2))
-    assert not res["ok"] and len(res["witnesses"]) == 2 and not res["missing"], "2 witnesses fail"
-    res = judge(A, B, C, relay("wss://d.example", 5, missing=3, later=1))
-    assert res["ok"] and res["others"] == {"wss://d.example": 3} and not res["missing"], "a relay that is not a witness is not judged"
-    res = judge(A, B, C, relay("wss://d.example", 10, missing=1))
-    assert not res["ok"] and res["missing"] == [("wss://d.example", "%064x" % 0)], "a witness with 1 missing fails"
-    res = judge(A, B, C, relay("wss://d.example", 10, later=1))
-    assert not res["ok"] and len(res["later"]) == 1, "a witness with 1 found only by req fails"
-    assert judge(A, B, C, relay("wss://d.example", 10, missing=1), keep=lambda k: False)["ok"], "a left-out pair is no fail"
-    res = judge_live(A[0], {"wss://a.example": [(0, 13500)]}, A[1], {"wss://a.example": 1}, min_witnesses=1)
-    assert not res["ok"] and res["low"] == ["wss://a.example"], "covered under 90% of the agreed pairs fails"
-    assert not judge(A, B, C, D)["silent"] and not judge_live(A[0], {"wss://a.example": [(0, 100000)]}, A[1], {}, min_witnesses=1)["ok"], \
-        "a witness with no sighting fails"
+        return judge_live(v, {u: [(0, 100000)] for u in urls}, found, sighted or {u: 1 for u in urls}, **kw)
+    A, B, C = (relay("wss://%s.example" % x, 20) for x in "abc")
+    assert judge(A, B, C, relay("wss://d.example", 20))["ok"], "4 relays, every pair judged and found: pass"
+    assert judge(A, B, C, relay("wss://d.example", 15))["ok"], "relay diverged pairs are not judged and do not fail"
+    res = judge(A, B, C, relay("wss://d.example", 15, missing=2))
+    assert not res["ok"] and len(res["missing"]) == 2, "a 75%-agreed relay with 2 judged covered pairs and no sighting fails"
+    res = judge(A, B, C, relay("wss://d.example", 20), sighted={"wss://a.example": 1, "wss://b.example": 1, "wss://c.example": 1})
+    assert not res["ok"] and res["silent"] == ["wss://d.example"], "a reached relay with 0 sightings fails"
+    assert not judge(A, B, C, relay("wss://d.example", 20, later=1))["ok"], "a pair found only by req fails"
+    assert judge(A, B, C, relay("wss://d.example", 20, missing=1), keep=lambda k: False)["ok"], "a left-out pair is no fail"
+    assert not judge(relay("wss://a.example", 0), relay("wss://b.example", 0), min_covered=0)["ok"], \
+        "no judged pair fails, whatever the share"
+    res = judge_live(A[0], {"wss://a.example": [(0, 19500)]}, A[1], {"wss://a.example": 1})
+    assert not res["ok"] and res["share"] == 0.4, "covered under 90% of the judged pairs fails"
+    res = judge(A, relay("wss://d.example", 2))
+    assert res["share"] == 1.0 and res["ok"], "the share is over the judged pairs, not over all logged pairs"
 
 def self_test():
     # BIP-340 test vector 0 (bips/bip-0340/test-vectors.csv): secret key 3, message zero.
@@ -1460,8 +1431,7 @@ def main():
     a.add_argument("--log", required=True)
     a = sub.add_parser("check-live")
     a.add_argument("--log", required=True); a.add_argument("--min-covered", type=float, default=0.9)
-    a.add_argument("--min-seconds", type=int, default=3540); a.add_argument("--min-agreed", type=float, default=MIN_AGREED)
-    a.add_argument("--min-witnesses", type=int, default=MIN_WITNESSES)
+    a.add_argument("--min-seconds", type=int, default=3540)
     a = sub.add_parser("check-windows")
     a.add_argument("--method", choices=("req", "neg"), required=True); a.add_argument("--relays", type=int, default=20)
     a.add_argument("--families", type=int, default=5); a.add_argument("--hour", type=int, default=3600)

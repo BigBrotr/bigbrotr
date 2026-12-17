@@ -6,24 +6,22 @@
 # it with collect. This check reads `sightings`, `sessions` and `relays` with its own SQL through clickhouse-client
 # (CH: the staging ClickHouse) and requires:
 # - the listener ran at least 3,540 s;
-# - a pair (relay, id) is agreed when both oracle sockets got it with receive times at most 2 s apart; its time is the
-#   earlier receive time, the closer one to the moment the relay sent it. A pair that only one socket got while the
-#   other was live, or got more than 2 s apart, is "relay diverged"; one that a socket got while the other was down
-#   is "oracle gap";
-# - a relay is a witness for the hour when at least 90% of its logged pairs are agreed. The oracle's own log decides
-#   this, never the record: a relay that sends different events on two sockets of one client is no stable truth.
-#   At least 3 witnesses of the 4 relays, else FAIL. A relay that is not a witness is printed with its agreed share
-#   and its lowest minutes ("NOT A WITNESS"), and is not judged;
-# - for each witness: every agreed pair whose time falls inside a live session of that relay that covers it (2 s
-#   margin at each end; a session covers up to the point reached, and refused_auth, refused_size, refused_age,
-#   violation and inconsistent cover nothing: docs/spec/data.md#sessions) has a sighting of method live or live_auth:
-#   0 missing, and 0 found only by another method (a copy fetched again by req hides a lost arrival time);
+# - the rule of docs/spec/code.md "The oracles", Live: the receive time of a socket is the first time it logged the id;
+#   a pair (relay, id) is judged only when both oracle sockets got it at most 2 s apart, and its time is the earlier
+#   receive time. A pair that one socket did not get, or got more than 2 s after the other, is "relay diverged": its
+#   own count per relay, never missing, never found, not in the covered share, no pass value. With no judged pair the
+#   check cannot judge and fails;
+# - every judged pair whose time falls inside a live session of that relay that covers it (2 s margin at each end; a
+#   session covers up to the point reached, and refused_auth, refused_size, refused_age, violation and inconsistent
+#   cover nothing: docs/spec/data.md#sessions) has a sighting of method live or live_auth: 0 missing, and 0 found
+#   only by another method (a copy fetched again by req hides a lost arrival time);
 #   left out and counted: events that fail the id or signature check, are over 512 KiB in canonical form or came in a
 #   message over the message limit (513 KiB), or have an ephemeral kind;
-# - each witness has sightings since the oracle started;
-# - for each witness, covered pairs at least 90% of its agreed pairs (start value): the oracle and collect leave from
-#   one address, so a relay that drops collect but not the oracle for more than 6 minutes of the hour is a defect to
-#   read.
+# - every relay reached (at least one judged pair) has sightings since the oracle started;
+# - covered pairs at least 90% of the judged pairs (start value): the oracle and collect leave from one address, so a
+#   relay that drops collect but not the oracle for more than 6 minutes of the hour is a defect to read.
+# Printed, no pass value: per relay, the judged share, the lowest minutes, the pairs that came while the other socket
+# was down, and each reconnect of an oracle socket with its times.
 set -eu
 RUN_LOG=${RUN_LOG:-/work/staging/run65m}
 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null

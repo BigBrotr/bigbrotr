@@ -65,7 +65,7 @@ wait
 on ./bigbrotr config check > /dev/null || acc_fail "config check exited $? after 1 h of collect"
 on ./bigbrotr doctor > "$a/doctor.out" || acc_fail "doctor exited $? after 1 h of collect (want 0)"
 
-# The id to look up: the first agreed pair (both oracle sockets got it within 2 s; its time is the earlier receive
+# The id to look up: the first judged pair (both oracle sockets got it within 2 s; its time is the earlier receive
 # time, as check-live), in time order, that passes the filter above, is at most MAX_EVENT in
 # canonical form and came in a message of at most MAX_MESSAGE (the product refuses larger ones by design, and
 # check-live leaves them out too), lies inside a covering live session of that relay (2 s margin, as check-live), and
@@ -76,14 +76,14 @@ import json, os, sys, time
 sys.path.insert(0, "tests/acceptance/oracle")
 from oracle import valid, canonical_size, norm, quote, sql, load_log, agreement, MAX_EVENT, MAX_MESSAGE, NOTHING, RELAYS, DB
 log = sys.argv[1]
-done, rows, spans, _ = load_log(log)
+done, rows, _, _ = load_log(log)
 events = {}
 for line in open(os.path.join(log, "events.jsonl")):
     e = json.loads(line)["event"]
     events[e.get("id")] = e
 skip = {4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234, 78, 30078}
 cands = []
-for (url, eid), (verdict, t, created, k, size, _) in sorted(agreement(rows, spans).items(), key=lambda kv: kv[1][1]):
+for (url, eid), (verdict, t, created, k, size, _, _) in sorted(agreement(rows).items(), key=lambda kv: kv[1][1]):
     if verdict != "agreed" or not done["start_ms"] + 600000 <= t <= done["start_ms"] + 3300000 or k in skip \
             or 20000 <= k < 30000 or size > MAX_MESSAGE or eid not in events or not valid(events[eid]) \
             or (canonical_size(events[eid]) or MAX_EVENT + 1) > MAX_EVENT:
