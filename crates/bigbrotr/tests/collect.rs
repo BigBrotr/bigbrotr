@@ -19,15 +19,44 @@ use bigbrotr_store::testkit::TempDb;
 #[path = "collect/admit.rs"]
 mod admit;
 mod common;
+#[path = "collect/flow.rs"]
+mod flow;
+#[path = "collect/history.rs"]
+mod history;
 #[path = "collect/served.rs"]
 mod served;
 #[path = "collect/start.rs"]
 mod start;
 
 use common::role::{
-    Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, env, epochs, hosts, live_open,
+    Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, epochs, hosts, live_open,
     postgres_url, replay, urls, wait_until,
 };
+
+/// The environment of `common::role::env` with `since = "none"` in its file. These tests check the live part of
+/// collect: with history on, a process that lives past its second plan step (`collect::history::READ_EVERY`) starts
+/// history sessions, and its rows would depend on the time the test takes.
+fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
+    let mut env = common::role::env(db, urls);
+    for (key, value) in &mut env {
+        if *key == "BIGBROTR_CONFIG" {
+            let file = std::fs::read_to_string(&*value).unwrap();
+            let path = value.replace(".toml", "-live.toml");
+            std::fs::write(
+                &path,
+                file.replacen("[collect]\n", "[collect]\nsince = \"none\"\n", 1),
+            )
+            .unwrap();
+            *value = path;
+        }
+    }
+    env
+}
+
+/// collect on the relays `urls` with the environment of `env`, stdout to null.
+fn live_only(db: &TempDb, urls: &[String]) -> Collect {
+    Collect::spawn(&env(db, urls), &[], std::process::Stdio::null())
+}
 
 /// W: the highest `w` of the `batch` rows of collect, in Unix milliseconds; 0 before any. Not the `w` of the newest
 /// row: an epoch sealed before the first watermark of a process has `w` 0 and confirms no live row
@@ -179,9 +208,8 @@ async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     ]
 }
 
-/// `bigbrotr doctor --json` on the test pair, as the admin user of the engine URL: every invariant of `doctor/1` is 0,
-/// and doctor exits 0 (with warnings, such as the stopped role; 3 with an invariant above 0, docs/spec/cli.md#doctor).
-fn assert_doctor_zero(db: &TempDb) {
+/// `bigbrotr doctor --json` on the test pair, as the admin user of the engine URL: its document and its exit code.
+fn doctor(db: &TempDb) -> (serde_json::Value, Option<i32>) {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["doctor", "--json"])
         .env_remove("BIGBROTR_CONFIG")
@@ -195,6 +223,13 @@ fn assert_doctor_zero(db: &TempDb) {
             String::from_utf8_lossy(&out.stderr)
         )
     });
+    (doc, out.status.code())
+}
+
+/// Every invariant of `doctor/1` is 0, and doctor exits 0 (with warnings, such as the stopped role; 3 with an invariant
+/// above 0, docs/spec/cli.md#doctor).
+fn assert_doctor_zero(db: &TempDb) {
+    let (doc, code) = doctor(db);
     let invariants = &doc["invariants"];
     let values: Vec<u64> = invariants
         .as_object()
@@ -204,7 +239,7 @@ fn assert_doctor_zero(db: &TempDb) {
         .collect();
     assert_eq!(values.len(), 6, "{invariants}");
     assert!(values.iter().all(|&v| v == 0), "{invariants}");
-    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(code, Some(0), "{doc}");
 }
 
 fn assert_invariants_zero(found: &[(&str, u64)], log: &str) {
@@ -235,7 +270,7 @@ impl Draw {
 async fn replay_record_is_complete() {
     let db = TempDb::new().await;
     let net = replay(20, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 20).await;
 
     let mut draw = Draw(508);
@@ -290,7 +325,7 @@ async fn replay_record_is_complete() {
 async fn second_instance_exits_1() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let first = Collect::start(&db, &urls(&net));
+    let first = live_only(&db, &urls(&net));
     wait_until("the first collect commits an epoch", &first, || async {
         epochs(&db).await > 0
     })
@@ -373,7 +408,7 @@ async fn backends_ended_lock_taken_again() {
     let net = replay(2, Vec::new(), Rate::off()).await;
     net.kill(0).await;
     net.kill(1).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     wait_until(
         "collect holds the lock and starts its actors",
         &c,
@@ -438,11 +473,11 @@ async fn backends_ended_lock_taken_again() {
 async fn second_collect_in_the_gap_one_holds() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let first = Collect::start(&db, &urls(&net));
+    let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
     let old = lock_holder(&db).await.unwrap();
     assert!(end_backends(&db).await >= 2);
-    let second = Collect::start(&db, &urls(&net));
+    let second = live_only(&db, &urls(&net));
     let started = Instant::now();
     while !first.ended() && !second.ended() {
         assert!(started.elapsed() < DEADLINE, "neither collect ended");
@@ -478,7 +513,7 @@ async fn second_collect_in_the_gap_one_holds() {
 async fn lock_taken_in_the_gap_ends_collect() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
     let old = lock_holder(&db).await.unwrap();
     // The rival is the test's own connection, open before the end, so it asks at once.
@@ -548,7 +583,7 @@ async fn lock_taken_in_the_gap_ends_collect() {
 async fn no_epoch_while_another_holds_the_lock() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
     let old = lock_holder(&db).await.unwrap();
     let own: i32 = db
@@ -612,7 +647,7 @@ async fn no_epoch_while_another_holds_the_lock() {
 async fn sigterm_is_clean() {
     let db = TempDb::new().await;
     let net = replay(4, synthetic(5_000), Rate::live(500.0)).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 4).await;
     wait_until("the flood is in the record", &c, || async {
         count(&db, "SELECT count() FROM sightings WHERE method = 'live'").await > 2_000
@@ -709,7 +744,7 @@ async fn kill_9_then_restart() {
     let first_s = corpus.iter().map(|e| e.created_at).min().unwrap();
     // Each relay pushes the whole corpus once in 4 s.
     let net = replay(4, corpus.clone(), Rate::live(100.0)).await;
-    let first = Collect::start(&db, &urls(&net));
+    let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 4).await;
     // W > 0 too: the epochs before the first watermark are sealed with `w` 0, and a W of 0 asks no gap.
     wait_until("live copies and a W are in the record", &first, || async {
@@ -746,7 +781,7 @@ async fn kill_9_then_restart() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let second = Collect::start(&db, &urls(&net));
+    let second = live_only(&db, &urls(&net));
     // The sessions of the killed process stay `open` until the repair: only a session of the second process counts.
     let killed: Vec<u64> = open.iter().map(|(id, _)| *id).collect();
     wait_until("every relay has a live session of the second collect open", &second, || async {
@@ -821,7 +856,7 @@ async fn first_start_asks_no_gap() {
                 .unwrap();
         }
         let net = replay(2, Vec::new(), Rate::off()).await;
-        let c = Collect::start(&db, &urls(&net));
+        let c = live_only(&db, &urls(&net));
         live_open(&db, &c, 2).await;
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -836,16 +871,25 @@ async fn first_start_asks_no_gap() {
             0,
             "zero_w {zero_w}"
         );
+        // The class probe (docs/spec/collect.md#class) sends requests of its own, none with `since`.
         for r in 0..2 {
             let reqs = net.counters(r).reqs;
-            assert!(!reqs.is_empty(), "zero_w {zero_w}, relay {r}");
+            assert!(
+                reqs.iter().any(|q| q.sub == "live"),
+                "zero_w {zero_w}, relay {r}"
+            );
             for q in reqs {
-                assert_eq!(q.sub, "live", "zero_w {zero_w}, relay {r}");
-                let live = Filter {
-                    limit: Some(0),
-                    ..Filter::default()
-                };
-                assert_eq!(q.filters, [live], "zero_w {zero_w}, relay {r}");
+                assert!(
+                    q.filters.iter().all(|f| f.since.is_none()),
+                    "zero_w {zero_w}, relay {r}: {q:?}"
+                );
+                if q.sub == "live" {
+                    let live = Filter {
+                        limit: Some(0),
+                        ..Filter::default()
+                    };
+                    assert_eq!(q.filters, [live], "zero_w {zero_w}, relay {r}");
+                }
             }
         }
         assert_invariants_zero(&invariants(&db).await, &log);
@@ -866,7 +910,7 @@ async fn first_start_asks_no_gap() {
 async fn restart_asks_gap_from_w() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let first = Collect::start(&db, &urls(&net));
+    let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
     let (status, log) = first.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -886,7 +930,7 @@ async fn restart_asks_gap_from_w() {
         net.publish(1, e.clone());
     }
 
-    let second = Collect::start(&db, &urls(&net));
+    let second = live_only(&db, &urls(&net));
     wait_until("every relay has answered its gap", &second, || async {
         closed_req_sessions(&db).await.len() == 2
     })
@@ -932,7 +976,7 @@ async fn restart_asks_gap_from_w() {
 async fn kill_during_gap() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let first = Collect::start(&db, &urls(&net));
+    let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
     let (status, log) = first.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -941,7 +985,7 @@ async fn kill_during_gap() {
     for r in 0..2 {
         net.set_hostile(r, Some(Hostile::NoEose)).unwrap();
     }
-    let second = Collect::start(&db, &urls(&net));
+    let second = live_only(&db, &urls(&net));
     wait_until("every gap is open and W has moved", &second, || async {
         count(
             &db,
@@ -969,7 +1013,7 @@ async fn kill_during_gap() {
     for r in 0..2 {
         net.set_hostile(r, None).unwrap();
     }
-    let third = Collect::start(&db, &urls(&net));
+    let third = live_only(&db, &urls(&net));
     wait_until(
         "every relay has answered its second gap",
         &third,
@@ -1069,7 +1113,7 @@ async fn gap_session_claims_no_window() {
     const AFTER_GAP: u64 = 3_600;
     let db = TempDb::new().await;
     let net = replay(4, Vec::new(), Rate::off()).await;
-    let first = Collect::start(&db, &urls(&net));
+    let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 4).await;
     let (status, log) = first.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -1092,7 +1136,7 @@ async fn gap_session_claims_no_window() {
     net.set_hostile(2, Some(Hostile::EmptyAnswer)).unwrap();
     net.set_hostile(3, Some(Hostile::NoEose)).unwrap();
 
-    let second = Collect::start(&db, &urls(&net));
+    let second = live_only(&db, &urls(&net));
     let ids = relay_ids(&db, &net).await;
     let of = |rows: &[GapRow], r: usize, open: bool| {
         rows.iter()
@@ -1209,7 +1253,7 @@ async fn kill_in_gap_answer() {
     const EVENTS: usize = 30;
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let first = Collect::start(&db, &urls(&net));
+    let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
     let (status, log) = first.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -1232,7 +1276,7 @@ async fn kill_in_gap_answer() {
         .unwrap();
     }
 
-    let second = Collect::start(&db, &urls(&net));
+    let second = live_only(&db, &urls(&net));
     wait_until(
         "a req copy of a gap answer is in the record",
         &second,
@@ -1263,7 +1307,7 @@ async fn kill_in_gap_answer() {
     for r in 0..2 {
         net.set_hostile(r, None).unwrap();
     }
-    let third = Collect::start(&db, &urls(&net));
+    let third = live_only(&db, &urls(&net));
     wait_until(
         "every relay has answered its second gap",
         &third,
@@ -1320,7 +1364,7 @@ async fn restart_gap_hostile_answers() {
     let all = urls(&net);
     // Relay 3 joins at the restart: the first collect sends it no request, so its live `REQ` is its first request in
     // a minute, which it serves, and its gap `REQ` the second, which it refuses.
-    let first = Collect::start(&db, &all[..3]);
+    let first = live_only(&db, &all[..3]);
     live_open(&db, &first, 3).await;
     let (status, log) = first.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -1348,7 +1392,7 @@ async fn restart_gap_hostile_answers() {
     )
     .unwrap();
 
-    let second = Collect::start(&db, &all);
+    let second = live_only(&db, &all);
     wait_until("every relay has ended its gap session", &second, || async {
         let rows = gap_rows(&db).await;
         rows.len() == 4 && rows.iter().all(|g| g.status != "open")
@@ -1421,7 +1465,7 @@ async fn full_channel_stops_reads() {
     // 10 events before the stall, then one burst for each relay; the 10 are read seconds before, and the bucket
     // gains 500 tokens a second.
     let events = synthetic(10 + RELAYS * BURST);
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, u64::try_from(RELAYS).unwrap()).await;
     let start_kb = c.rss_kb();
 
@@ -1663,7 +1707,7 @@ async fn health_ready_once_an_epoch_has_w() {
     assert_eq!(code, Some(1), "{lines:?}");
     assert_eq!(lines.len(), 1, "{lines:?}");
 
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     let mut last = None;
     wait_until("health collect exits 0", &c, || {
         let out = health(&env);

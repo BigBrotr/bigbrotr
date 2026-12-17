@@ -10,7 +10,7 @@ use super::prune::{log, month, partitions, setup};
 use bigbrotr_store::ops::prune::{self, History};
 
 /// A fresh `governor` row at the disk guard `guard` with the go-ahead `bulk`.
-fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
+pub(crate) fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
     row::Governor {
         at: SystemTime::now(),
         credit: 0,

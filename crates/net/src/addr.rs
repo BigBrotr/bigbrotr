@@ -22,6 +22,9 @@ use tokio::sync::Notify;
 use crate::dial::reached;
 use crate::metrics::{AnswerLabel, NetMetrics};
 
+mod cdn;
+pub use cdn::{CdnError, CdnRanges};
+
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
@@ -298,6 +301,7 @@ struct Inner {
     room: Notify,
     clock: Arc<dyn Clock>,
     metrics: NetMetrics,
+    cdn: CdnRanges,
 }
 
 impl Inner {
@@ -320,15 +324,38 @@ impl fmt::Debug for Table {
 }
 
 impl Table {
+    /// The table of the binary, with the shipped CDN ranges.
     pub fn new(clock: Arc<dyn Clock>, metrics: &NetMetrics) -> Self {
+        Self::with_cdn(clock, metrics, CdnRanges::shipped())
+    }
+
+    /// A table whose addresses inside `cdn` have no socket cap; every other limit holds for them.
+    pub fn with_cdn(clock: Arc<dyn Clock>, metrics: &NetMetrics, cdn: CdnRanges) -> Self {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
                 room: Notify::new(),
                 clock,
                 metrics: metrics.clone(),
+                cdn,
             }),
         }
+    }
+
+    /// The provider of the CDN range that holds `ip`, for the `cdn` field of an `open` row
+    /// (docs/spec/census.md#check-result); `None` outside every range.
+    pub fn cdn(&self, ip: IpAddr) -> Option<&str> {
+        self.inner.cdn.provider(reached(ip))
+    }
+
+    /// The wall clock of the table, in Unix milliseconds: the clock of a relay's own wait in a refusal.
+    pub(crate) fn unix_ms(&self) -> i64 {
+        self.inner.clock.unix_ms()
+    }
+
+    /// The counters of the process, for the actors: the table is the one handle that every actor holds.
+    pub(crate) fn metrics(&self) -> &NetMetrics {
+        &self.inner.metrics
     }
 
     /// One connection open to `ip` now, or the wait until the address has room.
@@ -354,7 +381,7 @@ impl Table {
 
     fn place(&self, state: &mut State, ip: IpAddr, kind: Kind) -> Option<SocketSlot> {
         let ip = reached(ip);
-        if is_cdn(ip) {
+        if self.cdn(ip).is_some() {
             return Some(SocketSlot {
                 table: Arc::clone(&self.inner),
                 counted: None,
@@ -419,7 +446,8 @@ impl Table {
         let state = &mut *guard;
         let room = |ip: IpAddr| {
             let ip = reached(ip);
-            is_cdn(ip) || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < kind.cap()
+            self.cdn(ip).is_some()
+                || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < kind.cap()
         };
         let no_place = !addrs.iter().any(|a| room(a.ip()));
         state.sweep(unix_ms, &self.inner.metrics);
@@ -656,10 +684,19 @@ impl Drop for LiveWaiting<'_> {
     }
 }
 
-/// Whether `ip` is in the shipped ranges of a CDN, exempt from the socket caps. The range file
-/// `config/cdn-ranges.txt` comes with v0.3 (docs/spec/collect.md#limits); until then every address is capped.
-fn is_cdn(_ip: IpAddr) -> bool {
-    false
+/// The file `config/cdn-ranges.txt` of the build, copied by `build.rs` after `cdn::shipped_text` parsed it; empty
+/// when the build had none.
+const SHIPPED_CDN: &str = include_str!(concat!(env!("OUT_DIR"), "/cdn-ranges.txt"));
+
+impl CdnRanges {
+    /// The ranges that this build ships.
+    #[allow(
+        clippy::expect_used,
+        reason = "build.rs parsed this text with the same code, or the build failed"
+    )]
+    pub fn shipped() -> Self {
+        Self::parse(SHIPPED_CDN).expect("build.rs parsed config/cdn-ranges.txt")
+    }
 }
 
 #[cfg(test)]
@@ -691,6 +728,18 @@ mod tests {
         fn advance(&self, by: Duration) {
             *self.0.lock().unwrap() += by;
         }
+    }
+
+    /// Property: the CDN ranges that this build ships parse, so `Table::new` has them all. Source of truth: the file
+    /// itself, read again here, with one range per line that is not a comment or blank.
+    #[test]
+    fn shipped_ranges_parse() {
+        let shipped = CdnRanges::shipped();
+        let lines = SHIPPED_CDN
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+            .count();
+        assert_eq!(shipped.ranges.len(), lines);
     }
 
     /// A flood of refusals within one pause holds one pause end: memory grows with the ends the pause had, not

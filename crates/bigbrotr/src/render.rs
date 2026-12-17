@@ -228,7 +228,10 @@ fn kind_table(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             k.level.clone(),
             k.rule.clone(),
             k.origin.clone(),
-            k.class.clone(),
+            match &k.not_applied {
+                Some(why) => format!("{} · not applied in this build: {why}", k.class),
+                None => k.class.clone(),
+            },
         ]
     });
     if style.tty {
@@ -593,7 +596,7 @@ pub(crate) fn scrub(doc: &ScrubDoc, style: &Style) -> String {
 }
 
 /// A size for people: TB from 10^12 B, else GB, two decimals.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     if bytes >= 1_000_000_000_000 {
         format!("{} TB", gb(bytes / 1000))
     } else {

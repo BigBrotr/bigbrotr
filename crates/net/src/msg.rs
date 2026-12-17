@@ -4,8 +4,9 @@
 //! limit bounds it (docs/spec/code.md#fuzz, `relay_msg`).
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use bigbrotr_core::EventId;
+use bigbrotr_core::{EventId, Kind};
 
 /// A frame that is not a JSON array of a message type and its elements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,10 +102,12 @@ impl<'a> RelayMsg<'a> {
     }
 }
 
-/// One NIP-01 filter of the live subscription and its recovery: every kind, no tag. `since` and `until` are both
-/// included.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// One NIP-01 filter of the live subscription and its recovery, and the asked window of a history session: no tag.
+/// `kinds`: the kinds asked, `None` for every kind (docs/spec/collect.md#live, "The filter"). `since` and `until` are
+/// both included.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
+    pub kinds: Option<Arc<[Kind]>>,
     pub since: Option<u64>,
     pub until: Option<u64>,
     pub limit: Option<u32>,
@@ -115,6 +118,10 @@ impl Filter {
     /// notes (docs/spec/collect.md#sessions).
     pub fn members(&self) -> String {
         let mut f = String::new();
+        if let Some(kinds) = &self.kinds {
+            let kinds: Vec<String> = kinds.iter().map(|k| k.0.to_string()).collect();
+            f = format!(r#""kinds":[{}]"#, kinds.join(","));
+        }
         for (key, value) in [
             ("since", self.since),
             ("until", self.until),

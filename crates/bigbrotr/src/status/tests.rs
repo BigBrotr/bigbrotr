@@ -1,0 +1,483 @@
+#![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
+
+use std::time::{Duration, UNIX_EPOCH};
+
+use bigbrotr_core::url::canonical;
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, Live};
+use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::cli::Style;
+
+/// A fixed reading time, so no case reads the clock.
+const NOW: i64 = 1_810_112_043_000;
+const MB: u64 = 1_000_000;
+
+/// The limits of the shipped example file, with a two-line seed list.
+fn derived() -> Derived {
+    let seeds = config::seeds::parse(
+        "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\n\
+         wss://relay.damus.io  # 0.178 1\nwss://nos.lol  # 0.3 1.2\n",
+    )
+    .unwrap();
+    let path = format!("{}/../../config/example.toml", env!("CARGO_MANIFEST_DIR"));
+    let checked = config::check(
+        std::path::Path::new(&path),
+        Date::parse_day("2027-01-21").unwrap(),
+        Some(Ok(seeds)),
+    );
+    checked.valid.unwrap().1
+}
+
+fn at(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
+}
+
+/// A part of collect at `at_ms` in the shape of `stages::Collect`, written as JSON as collect writes it.
+fn part(at_ms: i64) -> Value {
+    json!({
+        "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
+        "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9,
+                    "refusing": 3, "history": 1812, "history_done": 1211 },
+        "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996,
+                    "repeated_bodies_ratio": 0.0002 },
+        "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
+        "memory": { "used_bytes": 2_100_000_000u64, "limit_bytes": 2_478_704_579u64 },
+        "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-05" },
+        "stages": {
+            "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
+                         "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
+            "hosts": { "paused": 3, "refusing_24h": 11, "hosts": 1240, "holding": 0 },
+            "permits": { "live_bytes": 4_100_000u64, "history_bytes": 100_000_000u64 },
+            "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "copies_per_s": 27970.0, "new_ratio": 0.021,
+                           "verify_busy_ratio": 0.2 },
+            "dedupe": { "fallback": 1204, "oldest_ms": 41 },
+            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64 },
+            "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
+            "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }
+        }
+    })
+}
+
+/// The governor row at `row_ms` with `collect` as its part (none for `None`).
+fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
+    let mut stages = json!({
+        "transfer": { "month": "2027-01" },
+        "store": { "record_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64 }
+    });
+    if let Some(c) = collect {
+        stages["collect"] = c;
+    }
+    Governor {
+        at: at(row_ms),
+        credit: 640_000_000,
+        cap: 640_000_000,
+        epoch_ms: 2000,
+        live: Live::Reading,
+        bulk: Bulk::MayStart,
+        guard: Guard::None,
+        p: Some(87.0),
+        m: Some(0.31),
+        l: Some(0.16),
+        delayed: 0,
+        rejected: 0,
+        disk_free: 3_190_000_000_000,
+        wanted: 12_408,
+        reason: "calm: credit up".to_owned(),
+        stages,
+    }
+}
+
+fn rows(g: Governor) -> Rows {
+    Rows {
+        governor: Some(g),
+        epochs: Vec::new(),
+        marked_days: 0,
+        postgres_schema: Some(5),
+    }
+}
+
+const PIPE: Style = Style {
+    tty: false,
+    color: false,
+    quiet: false,
+};
+const TTY: Style = Style {
+    tty: true,
+    color: false,
+    quiet: false,
+};
+
+// Property: the state and the heartbeat of collect come from `at_ms` of its part, never from the time of the row,
+// which a job's tick renews: older than 30 s is `stale`; a row with no part gives no `roles.collect`; a row that a
+// crashed or foreign writer left (a part that does not parse, or values that no collect gives) is refused with its
+// cause, never printed; a part from a clock ahead is `running` with age 0. The rows go through PostgreSQL and
+// `Coordination`. Source of truth: docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale") and
+// docs/spec/api.md#res-status.
+#[tokio::test]
+async fn stale_collect() {
+    let db = TempDb::new().await;
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let d = derived();
+    let read_at = |g: Governor| {
+        let (db, d) = (&db, &d);
+        async move {
+            row::upsert(db.postgres(), &g).await.unwrap();
+            let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+            build(&read(&mut c).await.unwrap(), d, NOW)
+        }
+    };
+    assert_eq!(
+        build(&read(&mut c).await.unwrap(), &d, NOW),
+        Err(Unread::NoRow)
+    );
+
+    let v = read_at(governor(NOW - 31_000, Some(part(NOW - 31_000))))
+        .await
+        .unwrap();
+    let role = v.doc.roles.collect.unwrap();
+    assert_eq!(role.state, RoleState::Stale);
+    assert_eq!(v.doc.verdict.reason.as_deref(), Some("RoleDown"));
+
+    let v = read_at(governor(NOW - 1_000, Some(part(NOW - 31_000))))
+        .await
+        .unwrap();
+    let role = v.doc.roles.collect.unwrap();
+    assert_eq!((role.state, role.heartbeat_age_s), (RoleState::Stale, 31));
+
+    let v = read_at(governor(NOW - 1_000, Some(part(NOW - 30_000))))
+        .await
+        .unwrap();
+    let role = v.doc.roles.collect.unwrap();
+    assert_eq!((role.state, role.heartbeat_age_s), (RoleState::Running, 30));
+
+    let v = read_at(governor(NOW, Some(part(NOW + 5_000))))
+        .await
+        .unwrap();
+    let role = v.doc.roles.collect.unwrap();
+    assert_eq!((role.state, role.heartbeat_age_s), (RoleState::Running, 0));
+
+    // A first row from a job's tick, before any collect: no part. A new database, since a part once written stays.
+    let fresh = TempDb::new().await;
+    row::upsert(fresh.postgres(), &governor(NOW - 1_000, None))
+        .await
+        .unwrap();
+    let mut c2 = Coordination::connect(&fresh.postgres_url()).await.unwrap();
+    let v = build(&read(&mut c2).await.unwrap(), &d, NOW).unwrap();
+    assert_eq!(v.doc.roles.collect, None);
+    assert_eq!(v.doc.verdict.state, VerdictState::Ok);
+    assert!(text::status(&v, Variant::Lines, &PIPE).contains("no state"));
+
+    let mut done_above = part(NOW);
+    done_above["relays"]["history_done"] = json!(1813);
+    let mut no_relays = part(NOW);
+    no_relays.as_object_mut().unwrap().remove("relays");
+    let mut negative = part(NOW);
+    negative["ingest"]["events_per_s"] = json!(-1.0);
+    let mut share = part(NOW);
+    share["ingest"]["dedupe_hit_ratio"] = json!(1.5);
+    let mut backwards = part(NOW);
+    backwards["since_ms"] = json!(NOW + 1);
+    let mut unknown = part(NOW);
+    unknown["extra"] = json!(1);
+    for (name, bad) in [
+        ("history_done above history", done_above),
+        ("no relays", no_relays),
+        ("a negative rate", negative),
+        ("a share above 1", share),
+        ("since after at", backwards),
+        ("an unknown key", unknown),
+        ("a string", json!("garbage")),
+        ("null", Value::Null),
+    ] {
+        let got = read_at(governor(NOW, Some(bad))).await;
+        assert!(matches!(got, Err(Unread::Collect(_))), "{name}: {got:?}");
+    }
+}
+
+// Property: `--why credit` marks exactly the inputs past their threshold and names them in its last line; with the
+// cold total at its quota it names the cold quota. Source of truth: docs/spec/cli.md#status (the example: parts 412
+// and merges 0.94 marked, chain, wanted and disk not) and docs/spec/flow.md#cold-quota.
+#[test]
+fn why_credit_names_the_input() {
+    let d = derived();
+    let mut g = governor(NOW, Some(part(NOW)));
+    (g.p, g.m, g.credit) = (Some(412.0), Some(0.94), 0);
+    let v = build(&rows(g), &d, NOW).unwrap();
+    let out = text::status(&v, Variant::Credit, &PIPE);
+    let marked: Vec<&str> = out
+        .lines()
+        .filter(|l| l.ends_with("\twarning:"))
+        .map(|l| l.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(marked, ["parts max", "merges"], "{out}");
+    let checked = out.lines().filter(|l| l.ends_with("\tok")).count();
+    assert_eq!(checked, 5, "{out}");
+    assert!(out.contains("parts max, merges hold the credit"), "{out}");
+    assert!(!out.contains("cold quota"), "{out}");
+
+    let mut cold = part(NOW);
+    cold["stages"]["writer"]["cold_bytes"] = json!(d.collect.cold_total);
+    let v = build(&rows(governor(NOW, Some(cold))), &d, NOW).unwrap();
+    let out = text::status(&v, Variant::Credit, &PIPE);
+    let marked: Vec<&str> = out
+        .lines()
+        .filter(|l| l.ends_with("\twarning:"))
+        .map(|l| l.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(marked, ["cold total"], "{out}");
+    assert!(out.contains("the total cold quota holds history"), "{out}");
+    assert_eq!(v.doc.roles.collect.unwrap().bottleneck, "writer");
+
+    let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d, NOW).unwrap();
+    let out = text::status(&calm, Variant::Credit, &TTY);
+    assert!(out.contains("no input holds the credit"), "{out}");
+}
+
+// Property: history work is left by `history_done` below `history` or by `wanted` alone, judged on the document's own
+// fields; with work left the answer is a name of the STAGE column, without it `none`. Source of truth:
+// docs/spec/flow.md#status ("History work is left when ...").
+#[test]
+fn work_left_from_the_document() {
+    let d = derived();
+    let mut all_done = part(NOW);
+    all_done["relays"]["history_done"] = json!(1812);
+    let mut g = governor(NOW, Some(all_done.clone()));
+    let by_wanted = build(&rows(g.clone()), &d, NOW).unwrap();
+    assert_eq!(by_wanted.doc.roles.collect.unwrap().bottleneck, "sockets");
+    g.wanted = 0;
+    let none = build(&rows(g), &d, NOW).unwrap();
+    assert_eq!(none.doc.roles.collect.unwrap().bottleneck, "none");
+    let left = build(&rows(governor(NOW, Some(part(NOW)))), &d, NOW).unwrap();
+    assert_eq!(left.doc.roles.collect.unwrap().bottleneck, "sockets");
+}
+
+/// The relay of the hostile case: a URL with a path, an error text with an escape sequence and a bidirectional
+/// override, and a reject reason key with a control character.
+async fn hostile_relay(db: &TempDb) -> RelayUrl {
+    let url = canonical("wss://Relay.Example.org/a%20b?x=1").unwrap();
+    let id = db.store().relay_id(&url, "operator").await.unwrap().0;
+    let tick = Tick {
+        socket: Socket::Backoff,
+        class: Some(Class::Paged),
+        attempts: 3,
+        last_error: Some("closed \u{1b}[31mred\u{202e}txt".to_owned()),
+        live_rate: Some(412.0),
+        cold_bytes: Some(6_200_000),
+        invalid: Some(json!({"bad\u{7}sig": 2})),
+        sole_source: Some(0.004),
+        ..Tick::new(i32::try_from(id).unwrap())
+    };
+    relay_status::upsert_changed(db.postgres(), at(NOW - 5_000), &[tick])
+        .await
+        .unwrap();
+    url
+}
+
+// Property: each variant's text rendered from a saved view (written as JSON and read back) equals the text of the
+// command's path on the same database read later; the text of a running and of a stale collect alike. Text from a
+// relay prints with its control and bidirectional characters as escapes. Source of truth: docs/spec/cli.md#rules
+// (the text is a rendering of the document and nothing more) and docs/spec/security.md#output.
+#[tokio::test]
+async fn renders_from_document() {
+    let db = TempDb::new().await;
+    let d = derived();
+    let url = db.postgres_url();
+    let relay_url = hostile_relay(&db).await;
+    for at_ms in [NOW - 2_000, NOW - 120_000] {
+        let mut g = governor(NOW - 1_000, Some(part(at_ms)));
+        g.p = Some(412.0);
+        row::upsert(db.postgres(), &g).await.unwrap();
+        let first = view(&url, &d, NOW).await.ok().unwrap();
+        let saved: View = serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
+        let later = view(&url, &d, NOW + 9_000).await.ok().unwrap();
+        for variant in [
+            Variant::Lines,
+            Variant::Stages,
+            Variant::Credit,
+            Variant::Disk,
+        ] {
+            for style in [PIPE, TTY] {
+                let a = text::status(&saved, variant, &style);
+                assert_eq!(a, text::status(&later, variant, &style), "{variant:?}");
+                assert!(!a.is_empty());
+            }
+        }
+        let lines = text::status(&saved, Variant::Lines, &TTY);
+        assert!(lines.contains("1,642 relays live"), "{lines}");
+        let stages = text::status(&saved, Variant::Stages, &TTY);
+        assert!(stages.contains("bottleneck now: engine."), "{stages}");
+    }
+    let doc = relay(&url, &relay_url).await.ok().unwrap();
+    let saved: RelayDoc = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    for style in [PIPE, TTY] {
+        let out = text::relay(&saved, &style);
+        assert_eq!(out, text::relay(&doc, &style));
+        assert!(
+            !out.chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t'),
+            "{out:?}"
+        );
+        assert!(!out.contains('\u{202e}'), "{out:?}");
+        assert!(out.contains("\\u{001b}[31mred\\u{202e}txt"), "{out}");
+        assert!(out.contains("bad\\u{0007}sig 2"), "{out}");
+    }
+    assert!(matches!(
+        relay(&url, &canonical("wss://no.such.example.org").unwrap()).await,
+        Err(Failed::NoRelay(_))
+    ));
+}
+
+// Property: a read while collect writes the governor row again and again sees one tick whole: every number of the
+// view comes from the same write. Source of truth: the version written into each field of the row here.
+#[tokio::test]
+async fn one_tick_per_read() {
+    let db = TempDb::new().await;
+    let d = derived();
+    let url = db.postgres_url();
+    let write = |v: i64| {
+        let mut p = part(NOW + v);
+        p["relays"]["live"] = json!(v);
+        p["memory"]["used_bytes"] = json!(v);
+        let mut g = governor(NOW + v, Some(p));
+        (g.credit, g.wanted) = (v, v);
+        g
+    };
+    row::upsert(db.postgres(), &write(0)).await.unwrap();
+    let pg = db.postgres();
+    let writes = async {
+        for v in 1..=300 {
+            row::upsert(pg, &write(v)).await.unwrap();
+        }
+    };
+    let reads = async {
+        let mut seen = Vec::new();
+        for _ in 0..100 {
+            let v = view(&url, &d, NOW).await.ok().unwrap();
+            let role = v.doc.roles.collect.unwrap();
+            let version = i64::from(role.relays.live);
+            assert_eq!(v.governor.credit, unsigned(version));
+            assert_eq!(v.governor.wanted, unsigned(version));
+            assert_eq!(v.doc.memory.collect.used_bytes, Some(unsigned(version)));
+            assert_eq!(v.collect.unwrap().at_ms, NOW + version);
+            seen.push(version);
+        }
+        seen
+    };
+    let ((), seen) = tokio::join!(writes, reads);
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+}
+
+#[test]
+fn limits_and_chain() {
+    let d = derived();
+    let mut r = rows(governor(NOW, Some(part(NOW))));
+    r.epochs = (1..=20)
+        .map(|i| Batch {
+            epoch: i,
+            w: at(NOW),
+            ins: 0,
+            rows: 1,
+            chain_ms: i32::try_from(i * 100).unwrap(),
+        })
+        .collect();
+    let v = build(&r, &d, NOW).unwrap();
+    // Nearest rank: the 19th of 20 sorted values.
+    assert!((v.doc.lag.chain_s.unwrap() - 1.9).abs() < 1e-9);
+    assert_eq!(chain_p95(&[]), None);
+    assert_eq!(v.doc.disk.used_bytes, 412_004_118_000);
+    assert_eq!(v.limits.cold_quota, d.collect.cold_total);
+    assert_eq!(
+        (v.limits.refuse, v.limits.history_stop),
+        (
+            free_bytes(d.disk.refuse, 3_600_000_000_000),
+            free_bytes(d.disk.history_stop, 3_600_000_000_000)
+        )
+    );
+    assert_eq!(free_bytes(Free::BasisPoints(1500), 1_000 * MB), 150 * MB);
+}
+
+// Property: a value that the rows do not give is `null` in the document and `—` in each line of the default text
+// that prints it, and "not read" in `--why credit`, never 0: `p` and `m` NULL (the governor could not read the engine),
+// `l` NULL, a cap of 0, no `batch` row. The same values read give numbers. Source of truth: docs/spec/api.md#res-status
+// ("Not read is null") and the finding on #1547 (the `governor` and `lag` lines printed 0).
+#[test]
+fn not_read_lines() {
+    let d = derived();
+    let mut g = governor(NOW, Some(part(NOW)));
+    (g.p, g.m, g.l, g.cap) = (None, None, None, 0);
+    let v = build(&rows(g), &d, NOW).unwrap();
+    let doc = &v.doc.roles.collect.as_ref().unwrap().governor;
+    assert_eq!(
+        (doc.credit_ratio, doc.parts_max, doc.merge_pool_ratio),
+        (None, None, None)
+    );
+    assert_eq!(v.doc.lag.chain_s, None);
+    for style in [PIPE, TTY] {
+        let out = text::status(&v, Variant::Lines, &style);
+        let line = |label: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(label))
+                .unwrap_or_else(|| panic!("{label}: {out}"))
+                .to_owned()
+        };
+        assert!(
+            line("governor").contains("credit — · parts max — · merges — · wanted"),
+            "{out}"
+        );
+        assert!(
+            line("lag").contains("live p95 1.9 s · chain — of the 2 s epoch (—)"),
+            "{out}"
+        );
+        assert!(
+            line("memory").contains("clickhouse — / ") && line("memory").contains("postgres — / "),
+            "{out}"
+        );
+        let stages = text::status(&v, Variant::Stages, &style);
+        assert!(!stages.contains("0.00 s"), "{stages}");
+        let credit = text::status(&v, Variant::Credit, &style);
+        for input in ["credit not read", "parts max", "merges", "chain"] {
+            let l = credit.lines().find(|l| l.contains(input)).unwrap();
+            assert!(l.contains("not read"), "{input}: {credit}");
+        }
+    }
+
+    let mut r = rows(governor(NOW, Some(part(NOW))));
+    r.epochs = vec![Batch {
+        epoch: 1,
+        w: at(NOW),
+        ins: 0,
+        rows: 1,
+        chain_ms: 310,
+    }];
+    let out = text::status(&build(&r, &d, NOW).unwrap(), Variant::Lines, &PIPE);
+    assert!(
+        out.contains("credit 100 % · parts max 87 · merges 0.31 · wanted 12408"),
+        "{out}"
+    );
+    assert!(
+        out.contains("live p95 1.9 s · chain 0.31 s of the 2 s epoch (16 %)"),
+        "{out}"
+    );
+}
+
+// Property: a `governor` row whose `store` part lacks `record_bytes` or `volume_bytes` is refused, never read as 0
+// bytes; the governor writes both with each row. Source of truth: docs/spec/api.md#res-status and
+// crates/store/src/governor.rs (the row it writes).
+#[test]
+fn store_part_without_sizes() {
+    let d = derived();
+    for key in ["record_bytes", "volume_bytes"] {
+        let mut g = governor(NOW, Some(part(NOW)));
+        g.stages["store"].as_object_mut().unwrap().remove(key);
+        assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store(key)));
+    }
+    let mut g = governor(NOW, Some(part(NOW)));
+    g.stages["store"]["record_bytes"] = json!("412");
+    assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));
+    let mut g = governor(NOW, None);
+    g.stages.as_object_mut().unwrap().remove("store");
+    assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));
+}

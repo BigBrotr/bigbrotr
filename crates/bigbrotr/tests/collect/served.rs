@@ -11,10 +11,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
+use super::live_only;
 
 /// One GET of `/metrics`: the samples by their name with labels, or `None` when the port does not answer. A whole
 /// answer only: the body has the bytes of its `Content-Length` and ends with `# EOF`.
-async fn scrape(addr: SocketAddr) -> Option<HashMap<String, f64>> {
+pub(super) async fn scrape(addr: SocketAddr) -> Option<HashMap<String, f64>> {
     let mut s = TcpStream::connect(addr).await.ok()?;
     s.write_all(b"GET /metrics HTTP/1.1\r\nHost: collect\r\n\r\n")
         .await
@@ -47,7 +48,7 @@ async fn scrape(addr: SocketAddr) -> Option<HashMap<String, f64>> {
 }
 
 /// The address of the endpoints, from the log line of the role.
-async fn listening(c: &Collect) -> SocketAddr {
+pub(super) async fn listening(c: &Collect) -> SocketAddr {
     wait_until("the endpoints listen", c, || async {
         c.count("metrics endpoints listen") > 0
     })
@@ -90,7 +91,7 @@ const SIGHTINGS_ROWS: &str = "bb_store_epoch_rows_total{table=\"sightings\"}";
 async fn role_counts_in_served_metrics() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     let addr = listening(&c).await;
     let first = scrape(addr).await.unwrap();
     assert!(first.contains_key(CONNECTIONS), "{first:?}");

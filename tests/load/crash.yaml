@@ -1,0 +1,24 @@
+# The crash drill's changes to the load test stack (docs/spec/code.md#crash-drill), read after tests/load/compose.yaml:
+# ClickHouse with its data folder on LazyFS (tests/load/lazyfs), and collect with -v, whose line `epoch acknowledged`
+# gives the number and the rows of each epoch after its PostgreSQL commit. Docker keeps that log outside LazyFS.
+#
+# BB_CRASH_CH_MEM: the limit of the container, the ClickHouse share of `memory` plus the LazyFS cache and its tables;
+# the harness (bigbrotr-replay crash-drill) sets it. The server counts the memory of the container as its own, LazyFS
+# included (measured: 2.5 GiB at rest beside the 2 GiB cache), so it keeps 9/10 of the limit as on the load test.
+
+services:
+  clickhouse:
+    build: {context: lazyfs}
+    image: bigbrotr-loadtest/clickhouse:lazyfs
+    # FUSE in the container: the device, and the capability of mount. Nothing of the host is mounted.
+    devices: ["/dev/fuse"]
+    cap_add: [SYS_ADMIN]
+    security_opt: ["apparmor:unconfined"]
+    environment:
+      # LazyFS creates every file as root, its own user: the server runs as root so that it owns its data.
+      CLICKHOUSE_RUN_AS_ROOT: "1"
+    mem_limit: ${BB_CRASH_CH_MEM:?}
+    volumes: !override ["clickhouse:/var/lib/clickhouse-lower"]
+
+  collect:
+    command: ["collect", "-v"]

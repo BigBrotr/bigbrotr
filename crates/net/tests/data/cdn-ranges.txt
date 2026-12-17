@@ -1,0 +1,5 @@
+# date: 2026-12-17
+# The test ranges of addr::cdn_exempt, in the form that gates/seeds/ writes (docs/spec/census.md#seeds).
+104.16.0.0/13 cloudflare https://www.cloudflare.com/ips-v4
+
+2606:4700::/32 cloudflare https://www.cloudflare.com/ips-v6

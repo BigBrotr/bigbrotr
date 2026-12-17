@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Permit;
@@ -25,10 +25,11 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
 use bigbrotr_store::dedupe::{KnownId, Map, Seen, WindowId};
-use bigbrotr_store::writer::{Ack, SessionMethod, SessionRow};
+use bigbrotr_store::writer::{Ack, CursorMove, Pinned, SessionMethod, SessionRow, Stream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
+use super::flow::Shares;
 use super::metrics::AdmitMetrics;
 
 /// How often the stage tries to move W.
@@ -72,6 +73,168 @@ pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
     })
 }
 
+/// What the stage gives the history runner of a history session that the runner named (`Hub::run`), in the order
+/// of the reports of its actor.
+#[derive(Debug)]
+pub(super) enum Toward {
+    /// The need ids of a piece that are `wanted` rows now: the stage wrote them before this goes out.
+    Needed {
+        session: SessionId,
+        wanted: Vec<EventId>,
+    },
+    Piece {
+        session: SessionId,
+        need: u64,
+    },
+    Fetched {
+        session: SessionId,
+        relay: RelayId,
+        missed: Vec<EventId>,
+        unsent: Vec<EventId>,
+        refused: bool,
+    },
+    Checkpoint {
+        session: SessionId,
+    },
+    /// A copy of a watched id from its relay went to the chain: the epoch of the final row of a session sent after
+    /// this holds its sighting, or an earlier one does.
+    Sighted {
+        relay: RelayId,
+        id: EventId,
+    },
+    /// The actor ended the session: the runner writes its final row (`Hub::end`).
+    End(SessionEnd),
+}
+
+/// A body that came for a session of the runner: `server` served it, at `at_ms`, and `holders` had a `wanted` row of
+/// it, the relays that announced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Body {
+    pub(super) id: EventId,
+    pub(super) server: RelayId,
+    pub(super) at_ms: i64,
+    pub(super) holders: Vec<RelayId>,
+}
+
+/// What the runner attaches to a final row: the stage sends it right after that row.
+#[derive(Default)]
+struct Ending {
+    cursors: Vec<CursorMove>,
+    bodies: Vec<Body>,
+}
+
+/// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
+/// reports (`Toward`) in place of writing their final row, and sends what the runner attaches to a final row right
+/// after that row, so a cursor never goes into an epoch before the session that proves it
+/// (docs/spec/collect.md#start-stop-crash). Clones share the state.
+#[derive(Clone)]
+pub(super) struct Hub {
+    tx: mpsc::UnboundedSender<Toward>,
+    state: Arc<Mutex<HubState>>,
+}
+
+#[derive(Default)]
+struct HubState {
+    /// The runner has ended (`Hub::close`).
+    closed: bool,
+    sessions: HashSet<SessionId>,
+    watched: HashSet<(RelayId, EventId)>,
+    endings: HashMap<SessionId, Ending>,
+}
+
+impl Hub {
+    pub(super) fn new() -> (Hub, mpsc::UnboundedReceiver<Toward>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let hub = Hub {
+            tx,
+            state: Arc::default(),
+        };
+        (hub, rx)
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, HubState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The runner started `session`: its reports go to the runner from now on.
+    pub(super) fn run(&self, session: SessionId) {
+        self.state().sessions.insert(session);
+    }
+
+    /// The runner gives the final row of `session` to the stage itself, with `cursors` and the rows of `bodies` to
+    /// send after it.
+    pub(super) fn end(&self, session: SessionId, cursors: Vec<CursorMove>, bodies: Vec<Body>) {
+        let mut s = self.state();
+        s.sessions.remove(&session);
+        if !cursors.is_empty() || !bodies.is_empty() {
+            s.endings.insert(session, Ending { cursors, bodies });
+        }
+    }
+
+    /// The copies of `id` from `relay` are told to the runner (`Toward::Sighted`), or no longer.
+    pub(super) fn watch(&self, relay: RelayId, ids: &[EventId], on: bool) {
+        let mut s = self.state();
+        for id in ids {
+            if on {
+                s.watched.insert((relay, *id));
+            } else {
+                s.watched.remove(&(relay, *id));
+            }
+        }
+    }
+
+    /// The runner has ended: the reports go the usual way. A NEG session that it started and its actor still runs
+    /// covers nothing then: its wanted ids are not fetched, so its final row ends `interrupted`
+    /// (docs/spec/collect.md#nip77).
+    pub(super) fn close(&self) {
+        let mut s = self.state();
+        s.closed = true;
+        s.watched.clear();
+    }
+
+    /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
+    fn give(&self, session: SessionId, t: Toward) {
+        let s = self.state();
+        if !s.closed && s.sessions.contains(&session) {
+            // A runner that has ended reads nothing.
+            let _ = self.tx.send(t);
+        }
+    }
+
+    /// The end that the actor reported: `None` when it went to the runner, else the end to write.
+    fn ended(&self, e: SessionEnd) -> Option<SessionEnd> {
+        let mut s = self.state();
+        if !s.sessions.remove(&e.session) {
+            return Some(e);
+        }
+        if !s.closed {
+            s.sessions.insert(e.session);
+            drop(s);
+            return match self.tx.send(Toward::End(e)) {
+                Ok(()) => None,
+                Err(back) => {
+                    let Toward::End(e) = back.0 else { return None };
+                    self.state().sessions.remove(&e.session);
+                    Some(interrupted(e))
+                }
+            };
+        }
+        Some(interrupted(e))
+    }
+}
+
+/// A runner's session that the runner no longer ends: a NEG session covers nothing.
+fn interrupted(mut e: SessionEnd) -> SessionEnd {
+    if e.method == Method::Neg && e.status == Status::Ok {
+        e.status = Status::Interrupted;
+        e.window = bigbrotr_core::Window {
+            t_from: e.window.t_to,
+            t_to: e.window.t_to,
+        };
+    }
+    e
+}
+
 /// What the stage needs beside its channels.
 pub(super) struct Admission {
     pub(super) read: Read,
@@ -83,6 +246,10 @@ pub(super) struct Admission {
     pub(super) map: SharedMap,
     /// The window of that load and the Unix millisecond at which the stage closes it.
     pub(super) loaded: Option<(WindowId, i64)>,
+    /// The sole-source share of each relay: the live state `sole_closed` closes the relays above its value.
+    pub(super) shares: Shares,
+    /// The history runner, when one runs.
+    pub(super) hub: Option<Hub>,
 }
 
 /// The fallback read of the role, as the user of the store: sent again until ClickHouse answers.
@@ -258,6 +425,8 @@ struct Stage {
     lookups: f64,
     hits: f64,
     expired_ms: i64,
+    shares: Shares,
+    hub: Option<Hub>,
 }
 
 impl Stage {
@@ -282,6 +451,8 @@ impl Stage {
             lookups: 0.0,
             hits: 0.0,
             expired_ms: now_ms(),
+            shares: admission.shares,
+            hub: admission.hub,
         }
     }
 
@@ -289,15 +460,38 @@ impl Stage {
         match r {
             Report::Copy { copy, permit } => self.copy(Pending { copy, permit }).await,
             Report::Need { session, ids } => {
-                self.need(session, ids).await;
+                let wanted = self.need(session, ids).await;
+                self.give(session, Toward::Needed { session, wanted });
                 Ok(())
             }
-            // No actor sends these before history exists.
-            Report::Have { .. }
-            | Report::Piece { .. }
-            | Report::Fetched { .. }
-            | Report::Refused { .. }
-            | Report::Checkpoint { .. } => Ok(()),
+            Report::Piece { session, need, .. } => {
+                self.give(session, Toward::Piece { session, need });
+                Ok(())
+            }
+            Report::Fetched {
+                session,
+                relay,
+                missed,
+                unsent,
+                refused,
+            } => {
+                let t = Toward::Fetched {
+                    session,
+                    relay,
+                    missed,
+                    unsent,
+                    refused,
+                };
+                self.give(session, t);
+                Ok(())
+            }
+            Report::Checkpoint { session, .. } => {
+                self.give(session, Toward::Checkpoint { session });
+                Ok(())
+            }
+            // The have list is spot-checked from v0.2 (#586) and recorded from v0.5; a refusal paused the host
+            // in the actor's table already.
+            Report::Have { .. } | Report::Refused { .. } => Ok(()),
             Report::SessionOpen(o) => {
                 self.sessions
                     .entry(o.session)
@@ -309,6 +503,14 @@ impl Stage {
                 }
             }
             Report::SessionEnd(e) => {
+                // A history session of the runner: it writes the final row when its wanted ids are done.
+                let e = match &self.hub {
+                    Some(hub) => match hub.ended(e) {
+                        Some(e) => e,
+                        None => return Ok(()),
+                    },
+                    None => e,
+                };
                 self.last_end_ms = self.last_end_ms.max(e.ended_ms);
                 // The verdicts of the actor: every copy that it did not admit, by reason, one count each.
                 for (reason, &n) in &e.rejected {
@@ -333,6 +535,10 @@ impl Stage {
             .entry(p.copy.session())
             .or_insert_with(|| Open::new(p.copy.relay()));
         if !open.asked.matches(p.copy.event()) {
+            // Dropped, but the relay gave a copy: the sole-source share counts a copy of any result.
+            let (relay, id) = (p.copy.relay(), p.copy.event().id);
+            self.shares
+                .copy(relay, &id, p.copy.method(), false, now_ms());
             open.out_of_filter += 1;
             self.metrics.count("out_of_filter", 1);
             return Ok(());
@@ -352,24 +558,37 @@ impl Stage {
     /// The need list of a piece of a NIP-77 session (docs/spec/collect.md#nip77, "need"): an id whose body is stored or
     /// in an open epoch is a `KnownId` that the session holds; a skipped id is present and gets nothing; every other
     /// id is a `wanted` row of the session's relay, on disk before the stage takes the next report.
-    async fn need(&mut self, session: SessionId, ids: Vec<EventId>) {
+    async fn need(&mut self, session: SessionId, ids: Vec<EventId>) -> Vec<EventId> {
         // An actor opens each session before it reports on it.
         let Some(open) = self.sessions.get_mut(&session) else {
-            return;
+            return Vec::new();
         };
         let mut wanted = Vec::new();
         {
             let map = read_map(&self.map);
             for id in ids {
                 match map.known_id(&id) {
-                    Some(known) => open.announced.push(known),
+                    Some(known) => {
+                        // The relay holds the body: a `neg` copy for the sole-source share.
+                        self.shares
+                            .copy(open.relay, &id, Method::Neg, false, now_ms());
+                        open.announced.push(known);
+                    }
                     None if map.skipped(&id) => {}
                     None => wanted.push(id),
                 }
             }
         }
         if !wanted.is_empty() {
-            (self.want)(open.relay, wanted).await;
+            (self.want)(open.relay, wanted.clone()).await;
+        }
+        wanted
+    }
+
+    /// Gives `t` to the runner when it runs `session`; else nothing goes anywhere.
+    fn give(&self, session: SessionId, t: Toward) {
+        if let Some(hub) = &self.hub {
+            hub.give(session, t);
         }
     }
 
@@ -442,8 +661,21 @@ impl Stage {
             Seen::Known { .. } => "known",
             Seen::New | Seen::Unsure => "new",
         };
+        self.shares.copy(
+            p.copy.relay(),
+            &p.copy.event().id,
+            p.copy.method(),
+            seen == Seen::New,
+            now_ms(),
+        );
         self.metrics.count(result, 1);
+        let (relay, id) = (p.copy.relay(), p.copy.event().id);
         let sent = self.send(Item::Copy(p.copy, seen)).await;
+        if let Some(hub) = &self.hub
+            && hub.state().watched.contains(&(relay, id))
+        {
+            let _ = hub.tx.send(Toward::Sighted { relay, id });
+        }
         drop(p.permit);
         sent
     }
@@ -520,9 +752,58 @@ impl Stage {
         self.held = held;
         for row in ready {
             self.sessions.remove(&row.id);
+            let id = row.id;
             self.send(Item::Session(row)).await?;
+            let ending = self
+                .hub
+                .as_ref()
+                .and_then(|h| h.state().endings.remove(&id))
+                .unwrap_or_default();
+            for item in self.bodies(ending.bodies) {
+                self.send(item).await?;
+            }
+            for c in ending.cursors {
+                self.send(Item::Cursor(c)).await?;
+            }
         }
         Ok(())
+    }
+
+    /// The rows of the bodies that came for a session (docs/spec/collect.md#nip77): the relay that served a body has
+    /// its `req` sighting from the copy, which went to the chain before the final row; each other relay that announced
+    /// it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
+    /// between them leaves an announcer with its sighting and its row, never with neither. A body that the map does not
+    /// hold never reached the chain: its rows stay, and are fetched again.
+    fn bodies(&self, bodies: Vec<Body>) -> Vec<Item> {
+        let map = read_map(&self.map);
+        let mut items = Vec::new();
+        let mut deletes: BTreeMap<RelayId, Vec<EventId>> = BTreeMap::new();
+        for b in bodies {
+            let Some(known) = map.known_id(&b.id) else {
+                continue;
+            };
+            for &relay in &b.holders {
+                if relay != b.server {
+                    items.push(Item::Announced {
+                        id: known,
+                        relay,
+                        access: Access::Anon,
+                        recv_ms: b.at_ms,
+                    });
+                }
+                deletes.entry(relay).or_default().push(b.id);
+            }
+        }
+        items.extend(deletes.into_iter().map(|(relay, wanted)| {
+            Item::Cursor(CursorMove {
+                relay,
+                stream: Stream::History,
+                pos: None,
+                pinned: Pinned::Keep,
+                wanted,
+            })
+        }));
+        items
     }
 
     async fn send(&self, item: Item) -> Result<(), Closed> {
@@ -594,12 +875,12 @@ impl Stage {
 
 /// The map to read. No guard of it lives across an await, so the stage never holds the map while it waits. A panic
 /// aborts a release build, so only a test can see the lock poisoned.
-fn read_map(map: &SharedMap) -> RwLockReadGuard<'_, Map> {
+pub(super) fn read_map(map: &SharedMap) -> RwLockReadGuard<'_, Map> {
     map.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The map to change; the actors' lookups give the full check until the guard drops.
-fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Map> {
+pub(super) fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Map> {
     map.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -828,6 +1109,8 @@ mod tests {
                     queue_max,
                     map: Arc::clone(&map),
                     loaded: None,
+                    shares: Shares::default(),
+                    hub: None,
                 },
                 stopping_rx,
             ));
@@ -908,6 +1191,145 @@ mod tests {
             .unwrap()
     }
 
+    // Property: what the history runner attaches to a final row goes to the chain after that row, in this order: the
+    // `neg` sighting of each relay that announced a body and did not serve it, then the delete of the body's `wanted`
+    // rows of every announcer, then the cursor move. So no cursor and no delete is in an epoch before the row that
+    // proves it, and an epoch sealed between them leaves an announcer its row or its sighting, never neither. A body
+    // that the map does not hold never reached the chain: it gets no sighting and its rows stay.
+    // Source of truth: docs/spec/collect.md#nip77 ("When a body arrives, in the same epoch: the relay that served it
+    // gets a `req` sighting, every other relay that announced it gets a `neg` sighting, and its wanted rows are
+    // deleted"), docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads
+    // off the chain's channel.
+    #[tokio::test]
+    async fn runner_rows_follow_their_final_row() {
+        let (actor, reports) = mpsc::channel(8);
+        let (items, mut chain) = mpsc::channel(64);
+        let (_acks, acks_rx) = watch::channel(None);
+        let (stopping, stopping_rx) = oneshot::channel();
+        let map: SharedMap = Arc::default();
+        let events = synthetic(2);
+        let Report::Copy { copy: known, .. } = copy(&events[0], RelayId(2), 7, Method::Req, 0)
+        else {
+            panic!("no copy");
+        };
+        write_map(&map).enter(&known, 1);
+        let (hub, mut toward) = Hub::new();
+        let stage = tokio::spawn(stage(
+            reports,
+            actor.clone(),
+            HashMap::new(),
+            items,
+            acks_rx,
+            Admission {
+                read: Arc::new(|_| Box::pin(async { Vec::new() })),
+                want: Arc::new(|_, _| Box::pin(async {})),
+                metrics: AdmitMetrics::default(),
+                queue_max: 8,
+                map: Arc::clone(&map),
+                loaded: None,
+                hub: Some(hub.clone()),
+                shares: Shares::default(),
+            },
+            stopping_rx,
+        ));
+        let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
+        let now = now_ms();
+        hub.run(SessionId(7));
+        actor
+            .send(open(7, a, Method::Neg, "{}", now - 5_000))
+            .await
+            .unwrap();
+        let ended = || {
+            end_with(
+                7,
+                a,
+                Method::Neg,
+                (now - 5_000, now - 4_000),
+                0,
+                BTreeMap::new(),
+            )
+        };
+        actor.send(ended()).await.unwrap();
+        // The runner gets the end and gives it back with its rows, as `history::Runner::finish` does.
+        assert!(matches!(toward.recv().await, Some(Toward::End(_))));
+        let at = CursorMove {
+            relay: a,
+            stream: Stream::History,
+            pos: Some(5),
+            pinned: Pinned::Keep,
+            wanted: Vec::new(),
+        };
+        let served = Body {
+            id: events[0].id,
+            server: b,
+            at_ms: now - 4_500,
+            holders: vec![a, b, c],
+        };
+        let lost = Body {
+            id: events[1].id,
+            server: b,
+            at_ms: now - 4_500,
+            holders: vec![a, b],
+        };
+        hub.end(SessionId(7), vec![at.clone()], vec![served, lost]);
+        actor.send(ended()).await.unwrap();
+        stopping.send(()).unwrap();
+        drop(actor);
+        let mut seen = Vec::new();
+        while let Some(item) = chain.recv().await {
+            seen.push(item);
+        }
+        stage.await.unwrap();
+
+        let row = seen
+            .iter()
+            .position(|i| matches!(i, Item::Session(r) if r.id == SessionId(7) && r.status != Status::Open))
+            .unwrap_or_else(|| panic!("no final row: {seen:?}"));
+        let after: Vec<String> = seen[row + 1..]
+            .iter()
+            .filter_map(|i| match i {
+                Item::Announced {
+                    id, relay, recv_ms, ..
+                } => Some(format!(
+                    "neg {} {} {}",
+                    relay.0,
+                    hex::encode(id.id().0),
+                    recv_ms
+                )),
+                Item::Cursor(m) => Some(format!(
+                    "move {} {:?} {:?}",
+                    m.relay.0,
+                    m.pos,
+                    m.wanted
+                        .iter()
+                        .map(|id| hex::encode(id.0))
+                        .collect::<Vec<_>>()
+                )),
+                Item::Copy(..) | Item::Session(_) => Some(format!("{i:?}")),
+                Item::Watermark(_) => None,
+            })
+            .collect();
+        let x = hex::encode(events[0].id.0);
+        let t = now - 4_500;
+        assert_eq!(
+            after,
+            [
+                format!("neg 1 {x} {t}"),
+                format!("neg 3 {x} {t}"),
+                format!("move 1 None [\"{x}\"]"),
+                format!("move 2 None [\"{x}\"]"),
+                format!("move 3 None [\"{x}\"]"),
+                "move 1 Some(5) []".to_owned(),
+            ]
+        );
+        assert!(
+            !seen[..row]
+                .iter()
+                .any(|i| matches!(i, Item::Cursor(_) | Item::Announced { .. })),
+            "{seen:?}"
+        );
+    }
+
     // Property: a final row goes to the chain only after a W at or past its end, so no acknowledged epoch holds a
     // session that ends after its W; after the last actor ends, W is the end of the last session.
     // Source of truth: the invariant `sessions_beyond_data` of docs/spec/cli.md#doctor (no closed session ends after
@@ -932,6 +1354,8 @@ mod tests {
                 queue_max: 8,
                 map: Arc::default(),
                 loaded: None,
+                hub: None,
+                shares: Shares::default(),
             },
             stopping_rx,
         ));
@@ -1299,6 +1723,7 @@ mod tests {
                 limits: Limits::start(MAX_EVENT_SIZE),
                 policy: Arc::new(policy),
                 fingerprints: fingerprints(&run.map),
+                bandwidth: None,
             };
             let (sink, mut reports) = mpsc::channel(64);
             let (noted, saw) = mpsc::unbounded_channel();
@@ -1703,7 +2128,9 @@ mod tests {
                 metrics: AdmitMetrics::default(),
                 queue_max: 0,
                 map: Arc::new(RwLock::new(map)),
+                hub: None,
                 loaded: Some(loaded),
+                shares: Shares::default(),
             },
         );
         let skipped = as_kind(&events[2], 20_001);

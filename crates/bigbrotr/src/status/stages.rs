@@ -1,0 +1,673 @@
+//! `stages.collect` of the `governor` row: the part that collect gives the governor at its own 10 s tick, and the
+//! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
+
+use bigbrotr_core::doc::{CollectRelays, Ingest};
+use serde::{Deserialize, Serialize};
+
+/// What collect does now, as of its tick `at_ms`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Collect {
+    /// The time of collect's tick, Unix ms: the heartbeat of collect. A job's governor tick never renews it.
+    pub(crate) at_ms: i64,
+    /// The start of this collect, Unix ms.
+    pub(crate) since_ms: i64,
+    pub(crate) relays: CollectRelays,
+    pub(crate) ingest: Ingest,
+    pub(crate) lag: Lag,
+    /// The cgroup reading and limit of collect.
+    pub(crate) memory: Memory,
+    pub(crate) history: History,
+    pub(crate) stages: Stages,
+}
+
+/// The lags that collect measures, each a p95 of the last minute, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Lag {
+    pub(crate) admit_s: f64,
+    /// The slower of the locator steps of an epoch (`Ack.locators_ms`).
+    pub(crate) derived_s: f64,
+    /// From receipt to acknowledged write.
+    pub(crate) live_p95_s: f64,
+}
+
+/// The memory of collect: a part of collect always holds its reading, so no value here is null.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Memory {
+    pub(crate) used_bytes: u64,
+    pub(crate) limit_bytes: u64,
+}
+
+/// The history line: `since` as the file writes it, and the months of the open windows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct History {
+    /// `all`, `none` or a day `YYYY-MM-DD`.
+    pub(crate) since: String,
+    /// The oldest and the newest month `YYYY-MM` with an open window; null when no window is open.
+    pub(crate) open_from: Option<String>,
+    pub(crate) open_to: Option<String>,
+}
+
+/// The rows of `status --stages` that collect measures, with each value of the bottleneck rule. The rows of the
+/// chain, the engine and `wanted` come from the governor row and the `batch` rows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stages {
+    pub(crate) sockets: Sockets,
+    pub(crate) hosts: Hosts,
+    pub(crate) permits: Permits,
+    pub(crate) admission: Admission,
+    pub(crate) dedupe: Dedupe,
+    pub(crate) writer: Writer,
+    pub(crate) wanted: Wanted,
+    pub(crate) derived: Derived,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sockets {
+    pub(crate) live: u32,
+    pub(crate) live_bytes_per_s: f64,
+    /// Read pauses of the last 10 min, seconds.
+    pub(crate) read_pause_s: f64,
+    /// Relays with no live socket: the live budget or the per-address cap.
+    pub(crate) out_of_live: u32,
+    pub(crate) history_requests: u32,
+    pub(crate) history_bytes_per_s: f64,
+    /// The bytes of every method but live received in the 60 s before the tick (`bb_net_received_bytes_total`):
+    /// step 1 of the rule.
+    pub(crate) history_bytes_60s: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Hosts {
+    pub(crate) paused: u32,
+    /// Hosts with a refusal in the last 24 h, of `hosts`.
+    pub(crate) refusing_24h: u32,
+    pub(crate) hosts: u32,
+    /// Hosts that hold a due history request at the tick: assigned, kept only by a host pause, the request ceiling
+    /// or the connection budget of the host (step 3 of the rule).
+    pub(crate) holding: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Permits {
+    /// Bytes of the live pool in use.
+    pub(crate) live_bytes: u64,
+    /// History credit in flight, bytes.
+    pub(crate) history_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Admission {
+    pub(crate) queue_bytes: u64,
+    pub(crate) oldest_ms: u64,
+    pub(crate) copies_per_s: f64,
+    /// The share of copies that were new events.
+    pub(crate) new_ratio: f64,
+    /// The time the verify threads worked since the tick before, over that time of every thread.
+    pub(crate) verify_busy_ratio: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Dedupe {
+    /// Ids in the fallback queue, of `DEDUPE_FALLBACK`.
+    pub(crate) fallback: u32,
+    pub(crate) oldest_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Writer {
+    pub(crate) hot_months: u32,
+    pub(crate) oldest_ms: u64,
+    /// The total of the cold buffers, bytes.
+    pub(crate) cold_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Wanted {
+    pub(crate) oldest_ms: u64,
+    pub(crate) fetch_per_s: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Derived {
+    /// The locator tables with an epoch in flight (`id_index`, `tags`).
+    pub(crate) tables: Vec<String>,
+    pub(crate) oldest_ms: u64,
+}
+
+impl Collect {
+    /// The first value that no collect can give, so the row is contradictory: a crashed or foreign writer. `None` for
+    /// a whole part.
+    pub(crate) fn contradiction(&self) -> Option<String> {
+        let ratios = [
+            ("ingest.dedupe_hit_ratio", self.ingest.dedupe_hit_ratio),
+            (
+                "ingest.repeated_bodies_ratio",
+                self.ingest.repeated_bodies_ratio,
+            ),
+            (
+                "stages.admission.new_ratio",
+                self.stages.admission.new_ratio,
+            ),
+            (
+                "stages.admission.verify_busy_ratio",
+                self.stages.admission.verify_busy_ratio,
+            ),
+        ];
+        let rates = [
+            ("ingest.events_per_s", self.ingest.events_per_s),
+            ("ingest.copies_per_s", self.ingest.copies_per_s),
+            ("lag.admit_s", self.lag.admit_s),
+            ("lag.derived_s", self.lag.derived_s),
+            ("lag.live_p95_s", self.lag.live_p95_s),
+            (
+                "stages.sockets.live_bytes_per_s",
+                self.stages.sockets.live_bytes_per_s,
+            ),
+            (
+                "stages.sockets.read_pause_s",
+                self.stages.sockets.read_pause_s,
+            ),
+            (
+                "stages.sockets.history_bytes_per_s",
+                self.stages.sockets.history_bytes_per_s,
+            ),
+            (
+                "stages.admission.copies_per_s",
+                self.stages.admission.copies_per_s,
+            ),
+            ("stages.wanted.fetch_per_s", self.stages.wanted.fetch_per_s),
+        ];
+        if self.since_ms > self.at_ms {
+            return Some(format!(
+                "since_ms {} is after at_ms {}",
+                self.since_ms, self.at_ms
+            ));
+        }
+        if self.relays.history_done > self.relays.history {
+            return Some(format!(
+                "relays.history_done {} is above relays.history {}",
+                self.relays.history_done, self.relays.history
+            ));
+        }
+        if let Some((key, v)) = ratios.iter().find(|(_, v)| !(0.0..=1.0).contains(v)) {
+            return Some(format!("{key} {v} is not a share from 0 to 1"));
+        }
+        if let Some((key, v)) = rates.iter().find(|(_, v)| !(v.is_finite() && *v >= 0.0)) {
+            return Some(format!("{key} {v} is below 0"));
+        }
+        None
+    }
+}
+
+/// The fallback queue of the dedupe map holds at most this many ids (docs/spec/flow.md#path).
+pub(crate) const DEDUPE_FALLBACK: u64 = 50_000;
+/// `wanted` halves the credit above this many ids (docs/spec/flow.md#governor).
+pub(crate) const WANTED_HOT: u64 = 5_000_000;
+/// The governor's thresholds of docs/spec/flow.md#governor: P halves above 300 and stops above 600, M halves above
+/// 0.9, L above 0.5; calm below 150 parts, 0.7 of merges and 0.25 of the epoch.
+pub(crate) const PARTS_HOT: f64 = 300.0;
+pub(crate) const PARTS_STOP: f64 = 600.0;
+pub(crate) const PARTS_CALM: f64 = 150.0;
+pub(crate) const MERGES_HOT: f64 = 0.9;
+pub(crate) const MERGES_CALM: f64 = 0.7;
+pub(crate) const CHAIN_HOT: f64 = 0.5;
+pub(crate) const CHAIN_CALM: f64 = 0.25;
+
+/// The answer of the rule: a name of the `STAGE` column of `status --stages` (`derived` is in the column but never
+/// an answer: it is past the writer), or one of the two answers that are no stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Sockets,
+    Hosts,
+    Permits,
+    Admission,
+    Dedupe,
+    Writer,
+    Chain,
+    Engine,
+    Wanted,
+    /// History at `bandwidth` with no history work left.
+    Bandwidth,
+    /// No history work left and no stage at its limit.
+    None,
+}
+
+impl Stage {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Stage::Sockets => "sockets",
+            Stage::Hosts => "hosts",
+            Stage::Permits => "permits",
+            Stage::Admission => "admission",
+            Stage::Dedupe => "dedupe",
+            Stage::Writer => "writer",
+            Stage::Chain => "chain",
+            Stage::Engine => "engine",
+            Stage::Wanted => "wanted",
+            Stage::Bandwidth => "bandwidth",
+            Stage::None => "none",
+        }
+    }
+}
+
+/// Every value that the bottleneck rule reads, from the governor row, `stages.collect` and the limits of the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Inputs {
+    /// `relays.history_done < relays.history` or `governor.wanted > 0`, on the fields of the document.
+    pub(crate) work_left: bool,
+    pub(crate) history_bytes_60s: u64,
+    /// Bytes a second; `None` for `bandwidth = "0"`.
+    pub(crate) bandwidth: Option<u64>,
+    /// P and M; `None` when the governor could not read the engine.
+    pub(crate) parts: Option<f64>,
+    pub(crate) merges: Option<f64>,
+    /// Delayed inserts in the last governor tick.
+    pub(crate) delayed: u64,
+    /// L.
+    pub(crate) chain: Option<f64>,
+    pub(crate) cold_bytes: u64,
+    pub(crate) cold_quota: u64,
+    pub(crate) fallback: u64,
+    pub(crate) verify_busy: f64,
+    pub(crate) wanted: u64,
+    pub(crate) live_bytes: u64,
+    pub(crate) live_pool: u64,
+    pub(crate) history_bytes: u64,
+    /// The history credit of the governor, bytes.
+    pub(crate) credit: u64,
+    pub(crate) hosts_holding: u32,
+}
+
+/// The answer of the rule, and whether step 1 gave it: the text then says `history bandwidth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Bottleneck {
+    pub(crate) stage: Stage,
+    pub(crate) by_bandwidth: bool,
+}
+
+/// `a` is at least 90% of `b`.
+fn ninety(a: u64, b: u64) -> bool {
+    u128::from(a) * 10 >= u128::from(b) * 9
+}
+
+impl Inputs {
+    pub(crate) fn engine_hot(&self) -> bool {
+        self.parts.is_some_and(|p| p > PARTS_HOT)
+            || self.merges.is_some_and(|m| m > MERGES_HOT)
+            || self.delayed > 0
+    }
+
+    pub(crate) fn chain_hot(&self) -> bool {
+        self.chain.is_some_and(|l| l > CHAIN_HOT)
+    }
+
+    /// The total cold quota holds history (docs/spec/flow.md#cold-quota).
+    pub(crate) fn cold_full(&self) -> bool {
+        self.cold_quota > 0 && self.cold_bytes >= self.cold_quota
+    }
+
+    fn at_bandwidth(&self) -> bool {
+        match self.bandwidth {
+            Some(b) if b > 0 => ninety(self.history_bytes_60s, b.saturating_mul(60)),
+            _ => false,
+        }
+    }
+
+    /// Step 2: the stage at its limit furthest down the path.
+    fn at_limit(&self) -> Option<Stage> {
+        let checks = [
+            (Stage::Engine, self.engine_hot()),
+            (Stage::Chain, self.chain_hot()),
+            (Stage::Writer, self.cold_full()),
+            (Stage::Dedupe, ninety(self.fallback, DEDUPE_FALLBACK)),
+            (Stage::Admission, self.verify_busy >= 0.9),
+            (Stage::Wanted, self.wanted > WANTED_HOT),
+            (
+                Stage::Permits,
+                (self.live_pool > 0 && ninety(self.live_bytes, self.live_pool))
+                    || self.credit == 0
+                    || ninety(self.history_bytes, self.credit),
+            ),
+        ];
+        checks.into_iter().find(|(_, hit)| *hit).map(|(s, _)| s)
+    }
+
+    /// The rule of docs/spec/flow.md#status, in its order.
+    pub(crate) fn bottleneck(&self) -> Bottleneck {
+        let answer = |stage| Bottleneck {
+            stage,
+            by_bandwidth: false,
+        };
+        if self.at_bandwidth() {
+            return if self.work_left {
+                Bottleneck {
+                    stage: Stage::Sockets,
+                    by_bandwidth: true,
+                }
+            } else {
+                answer(Stage::Bandwidth)
+            };
+        }
+        if let Some(stage) = self.at_limit() {
+            return answer(stage);
+        }
+        match (self.work_left, self.hosts_holding > 0) {
+            (true, true) => answer(Stage::Hosts),
+            (true, false) => answer(Stage::Sockets),
+            (false, _) => answer(Stage::None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const MB: u64 = 1_000_000;
+
+    /// A calm collect with history work left: no stage at its limit, 10 MB/s of history against 60 MB/s.
+    fn calm() -> Inputs {
+        Inputs {
+            work_left: true,
+            history_bytes_60s: 600 * MB,
+            bandwidth: Some(60 * MB),
+            parts: Some(87.0),
+            merges: Some(0.31),
+            delayed: 0,
+            chain: Some(0.16),
+            cold_bytes: 41 * MB,
+            cold_quota: 512 * MB,
+            fallback: 1_204,
+            verify_busy: 0.2,
+            wanted: 12_408,
+            live_bytes: 4 * MB,
+            live_pool: 152 * MB,
+            history_bytes: 100 * MB,
+            credit: 640 * MB,
+            hosts_holding: 0,
+        }
+    }
+
+    // Property: each answer of the rule of flow.md#status comes from the case that the spec names for it, in the
+    // order of the rule. Source of truth: the four steps of docs/spec/flow.md#status, "The bottleneck", and the
+    // thresholds of #governor, written as cases here, not read from the code.
+    #[test]
+    fn bottleneck_rule() {
+        let at_95 = 60 * 60 * MB * 95 / 100;
+        let none_left = Inputs {
+            work_left: false,
+            ..calm()
+        };
+        let cases: Vec<(&str, Inputs, Stage, bool)> = vec![
+            ("calm, work left", calm(), Stage::Sockets, false),
+            ("calm, no work left", none_left, Stage::None, false),
+            (
+                "history at 95% of bandwidth, work left",
+                Inputs {
+                    history_bytes_60s: at_95,
+                    ..calm()
+                },
+                Stage::Sockets,
+                true,
+            ),
+            (
+                "history at 95% of bandwidth, no work left",
+                Inputs {
+                    history_bytes_60s: at_95,
+                    ..none_left
+                },
+                Stage::Bandwidth,
+                false,
+            ),
+            (
+                "bandwidth 0: step 1 never answers",
+                Inputs {
+                    history_bytes_60s: u64::MAX,
+                    bandwidth: None,
+                    ..none_left
+                },
+                Stage::None,
+                false,
+            ),
+            (
+                "engine and permits at their limit",
+                Inputs {
+                    parts: Some(412.0),
+                    credit: 0,
+                    ..calm()
+                },
+                Stage::Engine,
+                false,
+            ),
+            (
+                "merges 0.94",
+                Inputs {
+                    merges: Some(0.94),
+                    ..calm()
+                },
+                Stage::Engine,
+                false,
+            ),
+            (
+                "a delayed insert",
+                Inputs {
+                    delayed: 1,
+                    ..calm()
+                },
+                Stage::Engine,
+                false,
+            ),
+            (
+                "chain 0.51 and permits",
+                Inputs {
+                    chain: Some(0.51),
+                    credit: 0,
+                    ..calm()
+                },
+                Stage::Chain,
+                false,
+            ),
+            (
+                "cold total at its quota",
+                Inputs {
+                    cold_bytes: 512 * MB,
+                    ..calm()
+                },
+                Stage::Writer,
+                false,
+            ),
+            (
+                "fallback at 45,000 ids",
+                Inputs {
+                    fallback: 45_000,
+                    ..calm()
+                },
+                Stage::Dedupe,
+                false,
+            ),
+            (
+                "fallback at 44,999 ids",
+                Inputs {
+                    fallback: 44_999,
+                    ..calm()
+                },
+                Stage::Sockets,
+                false,
+            ),
+            (
+                "verify pool 90% busy",
+                Inputs {
+                    verify_busy: 0.9,
+                    ..calm()
+                },
+                Stage::Admission,
+                false,
+            ),
+            (
+                "wanted above 5 M",
+                Inputs {
+                    wanted: 5_000_001,
+                    ..calm()
+                },
+                Stage::Wanted,
+                false,
+            ),
+            (
+                "wanted at 5 M",
+                Inputs {
+                    wanted: 5_000_000,
+                    ..calm()
+                },
+                Stage::Sockets,
+                false,
+            ),
+            (
+                "credit 0",
+                Inputs {
+                    credit: 0,
+                    ..calm()
+                },
+                Stage::Permits,
+                false,
+            ),
+            (
+                "credit 0, no work left",
+                Inputs {
+                    credit: 0,
+                    ..none_left
+                },
+                Stage::Permits,
+                false,
+            ),
+            (
+                "history credit 90% in use",
+                Inputs {
+                    history_bytes: 576 * MB,
+                    ..calm()
+                },
+                Stage::Permits,
+                false,
+            ),
+            (
+                "live pool 90% in use",
+                Inputs {
+                    live_bytes: 137 * MB,
+                    ..calm()
+                },
+                Stage::Permits,
+                false,
+            ),
+            (
+                "a host holds a due request",
+                Inputs {
+                    hosts_holding: 1,
+                    ..calm()
+                },
+                Stage::Hosts,
+                false,
+            ),
+            (
+                "a host holds, no work left",
+                Inputs {
+                    hosts_holding: 1,
+                    ..none_left
+                },
+                Stage::None,
+                false,
+            ),
+            (
+                "engine unread: P and M unknown",
+                Inputs {
+                    parts: None,
+                    merges: None,
+                    chain: None,
+                    ..calm()
+                },
+                Stage::Sockets,
+                false,
+            ),
+        ];
+        for (name, input, stage, by_bandwidth) in cases {
+            assert_eq!(
+                input.bottleneck(),
+                Bottleneck {
+                    stage,
+                    by_bandwidth
+                },
+                "{name}"
+            );
+        }
+    }
+
+    fn inputs() -> impl Strategy<Value = Inputs> {
+        let big = || prop_oneof![0..1_000u64, any::<u64>()];
+        let share = || prop_oneof![Just(None), (0.0..2.0f64).prop_map(Some)];
+        (
+            (
+                any::<bool>(),
+                big(),
+                prop_oneof![Just(None), big().prop_map(Some)],
+            ),
+            (
+                prop_oneof![Just(None), (0.0..1_000.0f64).prop_map(Some)],
+                share(),
+                0..3u64,
+                share(),
+            ),
+            (big(), big(), 0..100_000u64, 0.0..1.0f64, big()),
+            (big(), big(), big(), big(), 0..3u32),
+        )
+            .prop_map(|(a, b, c, d)| Inputs {
+                work_left: a.0,
+                history_bytes_60s: a.1,
+                bandwidth: a.2,
+                parts: b.0,
+                merges: b.1,
+                delayed: b.2,
+                chain: b.3,
+                cold_bytes: c.0,
+                cold_quota: c.1,
+                fallback: c.2,
+                verify_busy: c.3,
+                wanted: c.4,
+                live_bytes: d.0,
+                live_pool: d.1,
+                history_bytes: d.2,
+                credit: d.3,
+                hosts_holding: d.4,
+            })
+    }
+
+    proptest! {
+        // Property: every input with history work left gives a name of the STAGE column, never `bandwidth` or `none`,
+        // at any history rate. Source of truth: docs/spec/flow.md#status ("So with history work left the answer is
+        // always a name of the STAGE column") and the column of its example.
+        #[test]
+        fn work_left_names_a_stage(input in inputs()) {
+            let column = [
+                "sockets", "hosts", "permits", "admission", "dedupe", "writer", "chain", "engine", "wanted", "derived",
+            ];
+            let stage = input.bottleneck().stage;
+            if input.work_left {
+                prop_assert!(column.contains(&stage.as_str()), "{stage:?}");
+            } else {
+                prop_assert!(stage != Stage::Hosts, "no work left, yet {stage:?}");
+            }
+        }
+    }
+}

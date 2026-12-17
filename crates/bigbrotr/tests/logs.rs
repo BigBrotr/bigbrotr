@@ -490,8 +490,159 @@ async fn terminal_is_compact() {
     }
 }
 
-// Property: 2,000 live events give no more log lines than the lines of their sessions (open and end), their epochs
-// and the start and stop of the role: never one line per Nostr event.
+/// The check of the lines of a run of collect with `sessions` sessions and `epochs` epochs. Each line of the role is a
+/// status event, named by its target and message, with its own bound: per session one open, one end and one socket
+/// close; one line per epoch; one start, stop and metrics line; one probe per relay, and each relay has a session (the
+/// probe of a relay with no class runs at the first plan step of history, also with `since = "none"`: its result
+/// holds the broad-filters flag of the live subscription, docs/spec/collect.md#class). A line that depends on the
+/// runner is named by its target: a warning of the DNS resolver (at most one per lookup, one per session) and a
+/// governor line (at most one state change per tick, a tick per epoch and one more). Any other line fails, so a line
+/// that grows with the event count fails at its first copy. `Err` names the line or the event over its bound.
+fn check_status_lines(lines: &[Value], sessions: u64, epochs: u64) -> Result<(), String> {
+    let role = [
+        ("bigbrotr_net::actor", "session open", sessions),
+        ("bigbrotr_net::actor", "session end", sessions),
+        ("bigbrotr_net::actor", "socket closed", sessions),
+        ("bigbrotr_store::writer", "epoch acknowledged", epochs),
+        ("bigbrotr::collect", "collect starts", 1),
+        (
+            "bigbrotr::collect",
+            "collect stopped: the last epoch is acknowledged",
+            1,
+        ),
+        ("bigbrotr::metrics::serve", "metrics endpoints listen", 1),
+        ("bigbrotr::collect::history", "relay probed", sessions),
+    ];
+    let mut counts = std::collections::BTreeMap::<&str, (u64, u64)>::new();
+    for l in lines {
+        let (target, msg) = (
+            l["target"].as_str().unwrap_or(""),
+            l["msg"].as_str().unwrap(),
+        );
+        let (name, bound) =
+            if let Some((_, m, b)) = role.iter().find(|(t, m, _)| *t == target && *m == msg) {
+                (*m, *b)
+            } else if target.starts_with("hickory_resolver::") && l["level"] == "warn" {
+                ("hickory_resolver warn", sessions)
+            } else if target == "bigbrotr_store::governor" {
+                ("bigbrotr_store::governor", epochs + 1)
+            } else {
+                return Err(format!("a line of no status event: {l}"));
+            };
+        counts.entry(name).or_insert((0, bound)).0 += 1;
+    }
+    match counts.into_iter().find(|(_, (n, bound))| n > bound) {
+        Some((name, (n, bound))) => Err(format!(
+            "{n} lines of {name}, bound {bound} for {sessions} sessions and {epochs} epochs"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The 12 lines of collect in hosted run 50124449220 (issue #1592): 2 sessions, 3 epochs, a hosts-file warning of the
+/// DNS resolver and a governor line; the host name of the warning is replaced.
+const HOSTED_LOG: &str = r#"{"addr":"127.0.0.1:35385","level":"info","msg":"metrics endpoints listen","target":"bigbrotr::metrics::serve","ts":"2026-12-17T18:23:19.839Z"}
+{"level":"warn","msg":"could not parse an IP from hosts file (\"runner.internal\")","target":"hickory_resolver::hosts","ts":"2026-12-17T18:23:19.861Z"}
+{"level":"info","msg":"collect starts","relays":2,"target":"bigbrotr::collect","ts":"2026-12-17T18:23:19.919Z"}
+{"level":"debug","msg":"session open","session.id":1000,"session.method":"live","session.relay":1,"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:19.926Z"}
+{"level":"debug","msg":"session open","session.id":1001,"session.method":"live","session.relay":2,"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:19.927Z"}
+{"bulk":"may_start","credit":5828327,"disk":"none","epoch_ms":"2000","level":"info","live":"reading","msg":"governor","reason":"+5% (calm: parts 4, merges 0.00, chain 0.00)","target":"bigbrotr_store::governor","ts":"2026-12-17T18:23:19.946Z"}
+{"chain_ms":14,"epoch.id":1,"level":"debug","msg":"epoch acknowledged","rows":2,"target":"bigbrotr_store::writer","ts":"2026-12-17T18:23:21.936Z"}
+{"chain_ms":39,"epoch.id":2,"level":"debug","msg":"epoch acknowledged","rows":4000,"target":"bigbrotr_store::writer","ts":"2026-12-17T18:23:23.963Z"}
+{"found":1000,"level":"debug","messages":1000,"msg":"session end","session.id":1001,"session.method":"live","session.relay":2,"status":"ok","target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:24.060Z"}
+{"found":1000,"level":"debug","messages":1000,"msg":"session end","session.id":1000,"session.method":"live","session.relay":1,"status":"ok","target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:24.061Z"}
+{"chain_ms":4,"epoch.id":3,"level":"debug","msg":"epoch acknowledged","rows":2,"target":"bigbrotr_store::writer","ts":"2026-12-17T18:23:24.067Z"}
+{"level":"info","msg":"collect stopped: the last epoch is acknowledged","target":"bigbrotr::collect","ts":"2026-12-17T18:23:24.067Z"}"#;
+
+/// `HOSTED_LOG` with `extra` lines after it.
+fn hosted_with(extra: impl Iterator<Item = String>) -> Vec<Value> {
+    let mut log = HOSTED_LOG.to_owned();
+    for l in extra {
+        log.push('\n');
+        log.push_str(&l);
+    }
+    json_lines(&log)
+}
+
+// Property: the line check passes the log of hosted run 50124449220 (2 sessions, 3 epochs, 12 lines), that log with
+// a hosts-file warning for each DNS lookup (one per session), with a governor line for each 10 s tick of a slow run
+// and with a probe of each relay, and fails that log with one debug line per copy, whether the copy is in a field or
+// in the message text, with one line per 200 copies (fewer lines than any bound of the run) and with a status event
+// of the role per copy.
+// Source of truth: the log of issue #1592; docs/spec/code.md#logs (never one line per Nostr event); the lines made
+// here.
+#[test]
+fn status_line_check() {
+    let (sessions, epochs) = (2, 3);
+    check_status_lines(&hosted_with(std::iter::empty()), sessions, epochs).unwrap();
+    let warn = |i: u64| {
+        format!(
+            r#"{{"level":"warn","msg":"could not parse an IP from hosts file (\"host{i}\")","target":"hickory_resolver::hosts","ts":"2026-12-17T18:23:20Z"}}"#
+        )
+    };
+    let governor = |i: u64| {
+        format!(
+            r#"{{"bulk":"may_start","credit":{i},"disk":"none","epoch_ms":"2000","level":"info","live":"reading","msg":"governor","reason":"+5% (calm)","target":"bigbrotr_store::governor","ts":"2026-12-17T18:23:2{i}Z"}}"#
+        )
+    };
+    // With the one of the hosted log: a warning per lookup, one per session, and a governor line per tick.
+    let lookups = (1..sessions).map(warn);
+    let ticks = (1..=epochs).map(governor);
+    check_status_lines(&hosted_with(lookups.chain(ticks)), sessions, epochs).unwrap();
+    // The probe of each of the 2 relays, as the history runner logs it.
+    let probed = |i: u64| {
+        format!(
+            r#"{{"class":"Nip77","level":"info","msg":"relay probed","relay":{i},"target":"bigbrotr::collect::history","ts":"2026-12-17T18:23:22Z"}}"#
+        )
+    };
+    check_status_lines(&hosted_with((1..=sessions).map(probed)), sessions, epochs).unwrap();
+
+    let in_field = |i: u64| {
+        format!(
+            r#"{{"id":"{i:016x}","level":"debug","msg":"copy","session.id":1000,"session.method":"live","session.relay":1,"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:22Z"}}"#
+        )
+    };
+    let in_msg = |i: u64| {
+        format!(
+            r#"{{"level":"debug","msg":"copy {i:016x}","target":"bigbrotr_store::writer","ts":"2026-12-17T18:23:22Z"}}"#
+        )
+    };
+    // The sparse mutant of the review of #1594: one line per 200 copies, 10 lines, under every bound of the run.
+    let sparse = |i: u64| {
+        format!(
+            r#"{{"level":"debug","msg":"copies so far","received":{i},"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:22Z"}}"#
+        )
+    };
+    // A status event of the role logged once per copy.
+    let session_end = |i: u64| {
+        format!(
+            r#"{{"found":{i},"level":"debug","msg":"session end","session.id":1000,"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:22Z"}}"#
+        )
+    };
+    for (bad, want) in [
+        (hosted_with((0..2_000).map(in_field)), "no status event"),
+        (hosted_with((0..2_000).map(in_msg)), "no status event"),
+        (
+            hosted_with((1..=10).map(|n| sparse(200 * n))),
+            "no status event",
+        ),
+        (
+            hosted_with((0..2_000).map(session_end)),
+            "2002 lines of session end",
+        ),
+        (
+            hosted_with((0..2_000).map(probed)),
+            "2000 lines of relay probed",
+        ),
+    ] {
+        let e = check_status_lines(&bad, sessions, epochs).unwrap_err();
+        assert!(e.contains(want), "{e}");
+    }
+}
+
+// Property: 2,000 live events give only the lines of the status events of the run, each within its own bound (its
+// sessions, its epochs, the start and stop of the role), and the runner-dependent lines of the DNS resolver and the
+// governor within theirs: never one line per Nostr event, nor one per N events (`check_status_lines`).
 // Source of truth: docs/spec/code.md#logs (an event is at most its id prefix, at debug level); the session and epoch
 // counts of the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -511,13 +662,9 @@ async fn one_line_per_status_event() {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 
-    let lines = u64::try_from(json_lines(&log).len()).unwrap();
     let sessions: u64 = count(&db, "SELECT uniqExact(id) FROM sessions").await;
     let epochs = u64::try_from(epochs(&db).await).unwrap();
-    // Per session: open, end, the socket close; per epoch: one line; the role: its start and stop.
-    let bound = 3 * sessions + epochs + 2;
-    assert!(
-        lines <= bound,
-        "{lines} lines for {EVENTS} events, {sessions} sessions, {epochs} epochs:\n{log}"
-    );
+    if let Err(e) = check_status_lines(&json_lines(&log), sessions, epochs) {
+        panic!("{e}; {EVENTS} events, log:\n{log}");
+    }
 }

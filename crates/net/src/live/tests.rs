@@ -1,0 +1,233 @@
+//! Properties of `Pauses`, against a count of the unread milliseconds made here from the stops and resumes the test
+//! gives, one millisecond at a time.
+//!
+//! - `over_at` is the first millisecond at which the unread time of the last 60 s passes 10 s while reading stays
+//!   stopped, and `passed` says so there and not one millisecond before.
+//! - Past the cap of kept spans, the sum only grows: a session can end earlier, never cover more unread time.
+//! - The kind note of a live session row is short: the skipped kinds as runs, at most `RUNS_MAX`, and every skipped
+//!   kind inside one, against runs written here by hand from the rules of the policy.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::time::Duration;
+
+use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
+
+use bigbrotr_core::policy::Selector;
+use bigbrotr_core::{Kind, KindPolicy, Level};
+
+use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pauses, RUNS_MAX, SPANS};
+
+const MS: Duration = Duration::from_millis(1);
+
+/// The unread milliseconds of the window that ends at `now` (ms), from the disjoint spans `[from, to)` given in ms:
+/// the part of each span inside `[now - 60 s, now)`.
+fn counted(spans: &[(u64, u64)], now: u64) -> u64 {
+    let start = now.saturating_sub(60_000);
+    spans
+        .iter()
+        .map(|&(f, t)| t.min(now).saturating_sub(f.max(start)))
+        .sum()
+}
+
+/// The stops and resumes of `gaps`: reading runs `read` ms, then stops `unread` ms, in turn, from 0; the last stop
+/// stays. Returns the pauses and the spans in ms, the last one open (`to` = `u64::MAX`).
+fn play(gaps: &[(u64, u64)]) -> (Pauses, Vec<(u64, u64)>, u64) {
+    let mut p = Pauses::new(Duration::ZERO);
+    let mut spans = Vec::new();
+    let mut t = 0;
+    for (i, &(read, unread)) in gaps.iter().enumerate() {
+        t += read;
+        p.stop(MS * u32::try_from(t).unwrap(), i64::try_from(t).unwrap());
+        if i + 1 == gaps.len() {
+            spans.push((t, u64::MAX));
+        } else {
+            spans.push((t, t + unread));
+            t += unread;
+            p.resume(MS * u32::try_from(t).unwrap());
+        }
+    }
+    (p, spans, t)
+}
+
+/// `over_at` is the first instant at which the counted unread time passes the limit; `passed` is quiet one
+/// millisecond before it and answers at it with the first stop whose unread time lies inside the window. A stop that
+/// resumes at the instant it began has no unread time: it is no pause (docs/spec/collect.md#live, rule 1), so it is
+/// never that first stop.
+fn first_pass(gaps: &[(u64, u64)]) -> Result<(), TestCaseError> {
+    let (mut p, spans, last_stop) = play(gaps);
+    let now = MS * u32::try_from(last_stop).unwrap();
+    // Before this stop no pass happened: the count peaks where a span ends, and stays at the limit or below there.
+    let earlier_pass = spans
+        .iter()
+        .any(|&(_, t)| t <= last_stop && counted(&spans, t) > 10_000);
+    prop_assume!(!earlier_pass);
+    let over = p.over_at(now).unwrap();
+    let over_ms = u64::try_from(over.as_millis()).unwrap();
+    prop_assert!(counted(&spans, over_ms) > 10_000);
+    prop_assert!(counted(&spans, over_ms - 1) <= 10_000);
+    prop_assert_eq!(over, MS * u32::try_from(over_ms).unwrap());
+    prop_assert_eq!(p.passed(over - MS), None);
+    let first = spans
+        .iter()
+        .find(|&&span| counted(&[span], over_ms) > 0)
+        .unwrap()
+        .0;
+    prop_assert_eq!(p.passed(over), Some(i64::try_from(first).unwrap()));
+    // The sum starts again with the next stop: the rest of this one counts no more.
+    prop_assert_eq!(p.unread(over + PAUSE_WINDOW), Duration::ZERO);
+    prop_assert_eq!(p.over_at(over), None);
+    p.resume(over + PAUSE_WINDOW);
+    p.stop(over + PAUSE_WINDOW, 1);
+    prop_assert_eq!(
+        p.over_at(over + PAUSE_WINDOW),
+        Some(over + PAUSE_WINDOW + PAUSE_LIMIT + MS)
+    );
+    Ok(())
+}
+
+proptest! {
+    // A fixed seed: the same 256 cases at each run, so the gate cannot pass and fail on one commit (#1534).
+    #![proptest_config(ProptestConfig { cases: 256, rng_seed: RngSeed::Fixed(1534), ..ProptestConfig::default() })]
+
+    #[test]
+    fn over_at_is_the_first_pass(gaps in proptest::collection::vec((0u64..20_000, 0u64..9_000), 1..12)) {
+        first_pass(&gaps)?;
+    }
+}
+
+/// The smallest case that the random seed found (#1534): a stop of length 0 at 1 ms, then the stop at 2 ms that
+/// passes the limit at 10,003 ms. The session ends at 2 ms, not at the empty stop.
+#[test]
+fn empty_stop_is_no_first_stop() {
+    first_pass(&[(1, 0), (1, 0)]).unwrap();
+    // An empty stop at 61,000 ms, after the first stop has left the window: the pass at 71,006 ms ends at 61,005 ms.
+    first_pass(&[(0, 5_000), (56_000, 0), (5, 0)]).unwrap();
+}
+
+/// A random seed found this case (#1534): a stop of 1,561 ms at 0, then the stop at 51,561 ms. The total reaches
+/// 10 s at 60,000 ms and stays there while the first span leaves the window, up to 61,561 ms; it passes the limit
+/// 1 ms later. The old walk took one step per millisecond of that flat time, ran out of steps and answered early.
+#[test]
+fn flat_time_while_a_span_leaves() {
+    first_pass(&[(0, 1_561), (50_000, 0)]).unwrap();
+    let (p, _, _) = play(&[(0, 1_561), (50_000, 0)]);
+    assert_eq!(
+        p.over_at(Duration::from_millis(51_561)),
+        Some(Duration::from_millis(61_562))
+    );
+    // The total passes the limit at the very instant the first span starts to leave: 1,001 ms + 9,000 ms.
+    first_pass(&[(0, 1_001), (49_999, 0)]).unwrap();
+    let (p, _, _) = play(&[(0, 1_001), (49_999, 0)]);
+    assert_eq!(p.over_at(Duration::from_millis(51_000)), Some(PAUSE_WINDOW));
+}
+
+/// A brake that frees at the instant the unread total reaches exactly 10 s keeps the session: 10 s is not more than
+/// the limit.
+#[test]
+fn exactly_the_limit_is_not_over() {
+    let mut p = Pauses::new(Duration::ZERO);
+    p.stop(Duration::from_secs(5), 5_000);
+    assert_eq!(
+        p.over_at(Duration::from_secs(5)),
+        Some(Duration::from_secs(15) + MS)
+    );
+    assert_eq!(p.passed(Duration::from_secs(15)), None);
+    p.resume(Duration::from_secs(15));
+    assert_eq!(p.unread(Duration::from_secs(15)), PAUSE_LIMIT);
+    assert_eq!(p.passed(Duration::from_secs(15)), None);
+    // Read on: the span leaves the window 60 s after it ended, and the restart is 60 s after the resume.
+    assert_eq!(p.unread(Duration::from_secs(75)), Duration::ZERO);
+    assert_eq!(p.may_start(), Some(Duration::from_secs(75)));
+}
+
+/// More stops than the cap of kept spans: the kept sum is never below the counted one, and never more than the
+/// read time that the merges added.
+#[test]
+fn merged_spans_only_add() {
+    let mut p = Pauses::new(Duration::ZERO);
+    let mut spans = Vec::new();
+    // 1 ms unread, then 2 ms or 7 ms of reading, in turn, for twice the cap.
+    let cap = u64::try_from(SPANS).unwrap();
+    let mut t = 0u64;
+    for i in 0..2 * cap {
+        p.stop(MS * u32::try_from(t).unwrap(), 0);
+        spans.push((t, t + 1));
+        t += 1;
+        p.resume(MS * u32::try_from(t).unwrap());
+        t += if i % 2 == 0 { 2 } else { 7 };
+    }
+    let now = MS * u32::try_from(t).unwrap();
+    let kept = u64::try_from(p.unread(now).as_millis()).unwrap();
+    let truth = counted(&spans, t);
+    assert!(kept >= truth, "kept {kept} ms, counted {truth} ms");
+    // Each merge adds the shortest read between two spans: 2 ms, of the SPANS merges.
+    assert!(kept <= truth + 2 * cap, "kept {kept} ms");
+    assert!(p.unread(now) < PAUSE_WINDOW);
+}
+
+/// The policy of collect (`KindPolicy::new(&[], Level::Full)`: the ephemeral kinds 20000 to 29999 at `skip`) gives
+/// one run: a note of 25 B, where the list of the 10,000 kinds was 60 KB in each live session row.
+#[test]
+fn production_note_is_one_run() {
+    let kinds = Kinds::of(&KindPolicy::new(&[], Level::Full).unwrap());
+    let note = kinds.note();
+    assert_eq!(note, r#""skipped":[[20000,29999]]"#);
+    assert_eq!(note.len(), 25);
+    // A kind named at `skip` and an ephemeral kind named at `full`: the runs around them.
+    let rules = [
+        (Selector::Kind(Kind(7)), Level::Skip),
+        (Selector::Kind(Kind(24_133)), Level::Full),
+    ];
+    let kinds = Kinds::of(&KindPolicy::new(&rules, Level::Full).unwrap());
+    assert_eq!(
+        kinds.note(),
+        r#""skipped":[[7,7],[20000,24132],[24134,29999]]"#
+    );
+}
+
+/// Hostile: the rules skip 2,000 single kinds far apart (0, 2, ..., 3998) under an open default, so the skipped kinds
+/// make 2,001 runs with the ephemeral one. The note holds `RUNS_MAX` runs: the 1,937 gaps of one kept kind that come
+/// first are filled, the wide gap before the ephemeral run stays. So the note can name kept kinds (1, 3, ..., 3873) as
+/// skipped, which makes only their absence unknown, and every skipped kind stays inside a run. The bound of any
+/// policy: 64 runs of at most 13 B, 63 commas, 2 brackets and the key, 907 B.
+#[test]
+fn many_runs_merge_to_the_cap() {
+    let rules: Vec<(Selector, Level)> = (0..2_000u16)
+        .map(|i| (Selector::Kind(Kind(2 * i)), Level::Skip))
+        .collect();
+    let policy = KindPolicy::new(&rules, Level::Full).unwrap();
+    let kinds = Kinds::of(&policy);
+    let Kinds::Skipped(runs) = &kinds else {
+        panic!("want skipped runs, got {kinds:?}");
+    };
+    let want: Vec<_> = std::iter::once(0..=3874u16)
+        .chain((3876..=3998u16).step_by(2).map(|k| k..=k))
+        .chain(std::iter::once(20_000..=29_999))
+        .collect();
+    assert_eq!(want.len(), RUNS_MAX);
+    assert_eq!(runs, &want);
+    for k in 0..=u16::MAX {
+        if policy.level(Kind(k)) == Level::Skip {
+            assert!(runs.iter().any(|r| r.contains(&k)), "kind {k} not in a run");
+        }
+    }
+    assert!(kinds.note().len() <= 907);
+
+    // The worst case of length: 64 runs of 5-digit kinds, kept kinds between them.
+    let rules: Vec<(Selector, Level)> = (0..64u16)
+        .map(|i| (Selector::Kind(Kind(65_535 - 2 * i)), Level::Skip))
+        .collect();
+    let kinds = Kinds::of(&KindPolicy::new(&rules, Level::Full).unwrap());
+    let Kinds::Skipped(runs) = &kinds else {
+        panic!("want skipped runs, got {kinds:?}");
+    };
+    // The ephemeral run and 64 singles: 65 runs, so the closest pair, 65409 and 65411, becomes one.
+    assert_eq!(runs.len(), RUNS_MAX);
+    assert_eq!(runs[1], 65_409..=65_411);
+    let note = kinds.note();
+    // `[20000,29999]`, `[65409,65411]` and 62 singles `[n,n]` of 13 B each, 63 commas, 2 brackets, the key.
+    assert_eq!(note.len(), 13 * 64 + 63 + 2 + 10);
+    assert_eq!(note.len(), 907);
+}

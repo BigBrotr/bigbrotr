@@ -1,6 +1,6 @@
 //! Property: the byte permits of docs/spec/flow.md#permits. Every byte taken returns; a pool never holds more than
 //! its size (history: more than the credit at the time of a take); history never takes from live; a credit of 0
-//! blocks history only, and a rise wakes a waiting history take; a split moves bytes inside one pool at any credit;
+//! blocks history only, and a change of the credit wakes a waiting history take; a split moves bytes inside one pool at any credit;
 //! the permit that a `Received` carries comes back whole once its copy is admitted, shrunk and dropped.
 //! Source of truth: a model of the pools kept by the test (the bytes it asked for), not the numbers of `Pool`.
 
@@ -262,6 +262,101 @@ fn credit_zero_blocks_history_only() {
     };
     assert_eq!(pool.in_use(PoolKind::History), 1_000);
     drop(whole);
+}
+
+/// The finding on #601 from #1501: a waiter that must end at credit 0 (the top-up wait of a `REQ` walk) holds nothing
+/// and waits for more bytes than the credit; only the drop of the credit can tell it to end, so the drop wakes it.
+/// Source of truth: the wake count of a waker that the test made, against the credit values it set.
+#[test]
+fn credit_drop_wakes_a_history_waiter() {
+    let pool = Pool::new(1_000, 10_000, 1_000);
+    let credit = pool.credit();
+    credit.set(1);
+    let (count, waker) = counting_waker();
+    let mut cx = Context::from_waker(&waker);
+    assert!(
+        pool.poll_take(PoolKind::History, 4_013, &mut cx)
+            .is_pending()
+    );
+    assert_eq!(
+        pool.in_use(PoolKind::History),
+        0,
+        "the waiter holds nothing"
+    );
+
+    credit.set(0);
+    assert_eq!(
+        count.0.load(Ordering::SeqCst),
+        1,
+        "the drop wakes the waiter"
+    );
+    credit.set(0);
+    assert_eq!(count.0.load(Ordering::SeqCst), 1, "no change, no wake");
+
+    // A hostile value is clamped to the cap; the drop from the cap back to 0 is a change and wakes the waiter.
+    assert!(
+        pool.poll_take(PoolKind::History, 20_000, &mut cx)
+            .is_ready()
+    );
+    assert!(
+        pool.poll_take(PoolKind::History, 9_999, &mut cx)
+            .is_pending()
+    );
+    assert_eq!(credit.set(u64::MAX), 10_000);
+    assert_eq!(
+        count.0.load(Ordering::SeqCst),
+        2,
+        "the rise wakes the waiter"
+    );
+    let Poll::Ready(Some(held)) = pool.poll_take(PoolKind::History, 9_999, &mut cx) else {
+        panic!("9,999 B fit a credit of 10,000 B");
+    };
+    assert!(pool.poll_take(PoolKind::History, 2, &mut cx).is_pending());
+    assert_eq!(credit.set(0), 0);
+    assert_eq!(
+        count.0.load(Ordering::SeqCst),
+        3,
+        "the drop from the cap wakes the waiter"
+    );
+    drop(held);
+    assert_eq!(pool.in_use(PoolKind::History), 0);
+}
+
+/// Race: waiters register on other threads, and the governor drops the credit while they wait; each waiter that
+/// registered before the drop is woken once by it, and none takes. Source of truth: one counting waker per thread.
+#[test]
+fn credit_drop_wakes_every_waiter_of_other_threads() {
+    const WAITERS: usize = 8;
+    let pool = Pool::new(1_000, 10_000, 1_000);
+    let credit = pool.credit();
+    credit.set(100);
+    let registered = Arc::new(Barrier::new(WAITERS + 1));
+    let dropped = Arc::new(Barrier::new(WAITERS + 1));
+    let threads: Vec<_> = (0..WAITERS)
+        .map(|_| {
+            let (pool, registered, dropped) = (pool.clone(), registered.clone(), dropped.clone());
+            std::thread::spawn(move || {
+                let (count, waker) = counting_waker();
+                let pending = pool
+                    .poll_take(PoolKind::History, 101, &mut Context::from_waker(&waker))
+                    .is_pending();
+                registered.wait();
+                dropped.wait();
+                (pending, count.0.load(Ordering::SeqCst))
+            })
+        })
+        .collect();
+    registered.wait();
+    credit.set(0);
+    dropped.wait();
+    for thread in threads {
+        assert_eq!(
+            thread.join().unwrap(),
+            (true, 1),
+            "each waiter waits, then wakes once"
+        );
+    }
+    assert_eq!(pool.in_use(PoolKind::History), 0);
 }
 
 /// The finding on #601: a history request reserves its worst case, and each message of the answer is moved out of

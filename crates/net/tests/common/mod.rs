@@ -9,6 +9,7 @@
 
 pub(crate) mod actor;
 pub(crate) mod log;
+pub(crate) mod meter;
 pub(crate) mod raw;
 pub(crate) mod tap;
 pub(crate) mod tls;

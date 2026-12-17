@@ -4,6 +4,9 @@
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_replay::loadtest::ch::Ch;
@@ -99,6 +102,70 @@ fn pass_values_match_exit_md() {
     }
 }
 
+/// `t_<unix seconds>_<16 hex digits>`, the name rule of AGENTS.md, as `fresh_name` of the store testkit makes it: the
+/// random keys of `RandomState` (new keys per process, a different hasher per call) over a counter of this process.
+/// Seconds and nanoseconds alone are no rule: two tests on two threads can read the same clock.
+fn fresh_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let random =
+        RandomState::new().hash_one((NEXT.fetch_add(1, Ordering::Relaxed), std::process::id()));
+    format!("t_{unix}_{random:016x}")
+}
+
+/// The name rule of AGENTS.md, written out: `t_`, decimal seconds, `_`, 16 lowercase hex digits (64 random bits).
+fn follows_name_rule(name: &str) -> bool {
+    let Some((secs, random)) = name.strip_prefix("t_").and_then(|r| r.split_once('_')) else {
+        return false;
+    };
+    !secs.is_empty()
+        && secs.bytes().all(|b| b.is_ascii_digit())
+        && random.len() == 16
+        && random
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[test]
+fn database_names_differ() {
+    // 64 threads that start together and each make 157 names: at least 10,000 names, made at the same time.
+    let start = std::sync::Barrier::new(64);
+    let names: Vec<String> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..64)
+            .map(|_| {
+                s.spawn(|| {
+                    start.wait();
+                    (0..157).map(|_| fresh_name()).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
+    });
+    assert!(names.len() >= 10_000);
+    let distinct: HashSet<&String> = names.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        names.len(),
+        "two threads took the same name"
+    );
+    for name in &names {
+        assert!(follows_name_rule(name), "{name}");
+    }
+    // The rule itself: the old form of seconds and nanoseconds fails it, and so does a short random part.
+    assert!(!follows_name_rule("t_1765000000_123456789"));
+    assert!(!follows_name_rule("t_1765000000_00ff"));
+    assert!(follows_name_rule("t_1765000000_0123456789abcdef"));
+    // A database that TempCh creates on ClickHouse follows the rule too; TempCh and limited_container both call fresh_name.
+    let db = TempCh::new();
+    assert!(follows_name_rule(&db.name), "{}", db.name);
+}
+
 /// A database of its own on the ClickHouse of compose.yaml, removed at the end.
 struct TempCh {
     ch: Ch,
@@ -110,8 +177,7 @@ impl TempCh {
         let url = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
         let ch = Ch::parse(&url).unwrap();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let name = format!("t_{}_{}", now.as_secs(), now.subsec_nanos());
+        let name = fresh_name();
         ch.query(&format!("CREATE DATABASE {name}")).unwrap();
         TempCh { ch, name }
     }
@@ -349,8 +415,7 @@ fn host_oom_kills() -> u64 {
 /// A container of the PostgreSQL 18 image of compose.yaml with no restart policy (as in tests/load/compose.yaml) and
 /// a memory limit of 32 MiB with no swap, that runs `script` in `sh`.
 fn limited_container(script: &str) -> TempContainer {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let name = format!("t_{}_{}", now.as_secs(), now.subsec_nanos());
+    let name = fresh_name();
     TempContainer(docker(&[
         "run",
         "-d",
@@ -450,4 +515,178 @@ fn a_self_exit_with_137_is_no_oom_kill_and_still_a_stop() {
         ("exited", false, start.started_at.as_str())
     );
     assert_eq!(stack::memory_errors(&[start], &[end]), vec!["collect"]);
+}
+
+/// The crash drill's checks on the record tables of the migrations (docs/spec/code.md#crash-drill).
+mod crash_drill {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use bigbrotr_replay::loadtest::crash::{self, Acked, Cycle};
+
+    use super::{T0, TempCh};
+
+    /// Insert days: the drill's restart marked `MARKED`, not `UNMARKED`.
+    const MARKED: u32 = 20_800;
+    const UNMARKED: u32 = 20_801;
+
+    fn hex(b: u8) -> String {
+        format!("{b:02x}").repeat(32)
+    }
+
+    /// Event `n` of an epoch whose insert day is `ins`: its body, its `id_index` row and a live sighting on relays 1
+    /// and 2 received at `ms`, each table in one INSERT per call, as one part.
+    fn epoch(db: &TempCh, ins: u32, events: &[(u8, u64)]) {
+        let name = &db.name;
+        let (mut bodies, mut index, mut sightings) = (Vec::new(), Vec::new(), Vec::new());
+        for &(n, ms) in events {
+            let id = hex(n);
+            bodies.push(format!(
+                "(1, unhex('{pk}'), 1700000000, unhex('{id}'), unhex('{sig}'), [], '', 0, 'full', {ins})",
+                pk = hex(0xaa),
+                sig = "00".repeat(64)
+            ));
+            index.push(format!(
+                "(unhex('{}'), 1700000000, 1, unhex('aaaaaaaa'))",
+                &id[..16]
+            ));
+            for relay in [1, 2] {
+                sightings.push(format!(
+                    "(1700000000, unhex('{id}'), {relay}, 'live', 0, fromUnixTimestamp64Milli({ms}), {ins}, 1)"
+                ));
+            }
+        }
+        let ch = &db.ch;
+        ch.query(&format!(
+            "INSERT INTO {name}.events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES {}",
+            bodies.join(", ")
+        ))
+        .unwrap();
+        ch.query(&format!(
+            "INSERT INTO {name}.id_index (id8, created_at, kind, pk4) VALUES {}",
+            index.join(", ")
+        ))
+        .unwrap();
+        ch.query(&format!(
+            "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+            sightings.join(", ")
+        ))
+        .unwrap();
+    }
+
+    // Property: the drill finds a lost acknowledged epoch and a lost locator row. Three epochs (W at T0 + 1, 2 and
+    // 3 s), each its own part; the part of epoch 2 is dropped by hand between the read before the drop and the read
+    // after it: the cycle reports `1 lost`. One `id_index` row deleted on the marked day and one on an unmarked day:
+    // 2 locator gaps, `1 locator gaps outside marked days`. What collect writes after the drop does not count: a live
+    // row received after the last W (the start repair writes such rows), and a `req` row in the window of epoch 1
+    // (the recovery after the start). Source of truth: the rows planted and removed by hand in the tables of the
+    // migration; the part names come from ClickHouse's own `_part`.
+    #[test]
+    fn detects_a_lost_epoch() {
+        let db = TempCh::new();
+        for table in ["events", "sightings", "id_index"] {
+            db.table(table);
+        }
+        let (ch, name) = (&db.ch, db.name.as_str());
+        // One part per epoch until the drop: a merge would join the parts of two epochs.
+        ch.query(&format!("SYSTEM STOP MERGES {name}.sightings"))
+            .unwrap();
+        let w = |s: i64| i64::try_from(T0).unwrap() + s * 1000;
+        epoch(&db, MARKED, &[(1, T0 + 100), (2, T0 + 900)]);
+        epoch(&db, MARKED, &[(3, T0 + 1500), (4, T0 + 2000)]);
+        epoch(&db, UNMARKED, &[(5, T0 + 2001), (6, T0 + 2999)]);
+        let logged = BTreeMap::from([(1, 6), (2, 6), (3, 6)]);
+        let acked = crash::acked(&logged, &[(1, w(1)), (2, w(2)), (3, w(3))]);
+        let windows = crash::windows(&acked);
+        let before = crash::prints(ch, name, &windows).unwrap();
+        assert_eq!(before.values().map(|p| p.0).collect::<Vec<_>>(), [4, 4, 4]);
+        crash::windows_hold_epochs(&acked, &before).unwrap();
+
+        // The drop: the part of epoch 2's sightings.
+        let part = ch
+            .query(&format!(
+                "SELECT DISTINCT _part FROM {name}.sightings WHERE first_seen > fromUnixTimestamp64Milli({}) \
+                 AND first_seen <= fromUnixTimestamp64Milli({})",
+                w(1),
+                w(2)
+            ))
+            .unwrap();
+        let part = part.trim();
+        assert!(!part.is_empty() && !part.contains('\n'), "one part: {part}");
+        ch.query(&format!("ALTER TABLE {name}.sightings DROP PART '{part}'"))
+            .unwrap();
+        // What the next start of collect writes.
+        ch.query(&format!(
+            "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+             (1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1), \
+             (1700000000, unhex('{}'), 3, 'req', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1)",
+            hex(7),
+            w(3) + 1,
+            hex(1),
+            T0 + 500
+        ))
+        .unwrap();
+        // A second body row of event 1 on the unmarked day (a later copy at another level): its gap stays on the
+        // day of its first body row, whose locator insert wrote its row.
+        ch.query(&format!(
+            "INSERT INTO {name}.events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex('{}'), 1700000000, unhex('{}'), unhex('{}'), [], '', 0, 'lean', {UNMARKED})",
+            hex(0xaa),
+            hex(1),
+            "00".repeat(64)
+        ))
+        .unwrap();
+        // The locator rows that the drop took: event 1 (marked day), event 6 (unmarked).
+        for n in [1, 6] {
+            ch.query(&format!(
+                "DELETE FROM {name}.id_index WHERE id8 = unhex('{}') SETTINGS mutations_sync = 2",
+                &hex(n)[..16]
+            ))
+            .unwrap();
+        }
+
+        let after = crash::prints(ch, name, &windows).unwrap();
+        let present = crash::present(&acked, &before, &after);
+        assert_eq!(present, 2);
+        let gaps = crash::gaps(ch, name, w(3)).unwrap();
+        // Event 3 and 4 lost their sightings with the part, so they are no acknowledged event any more.
+        assert_eq!(gaps, BTreeMap::from([(MARKED, 1), (UNMARKED, 1)]));
+        let marked = BTreeSet::from([MARKED]);
+        let cycle = Cycle {
+            cycle: 1,
+            load_s: 180,
+            acked_epochs: u64::try_from(acked.len()).unwrap(),
+            present_epochs: present,
+            lost_unsynced_bytes: 1,
+            locator_gaps: gaps.values().sum(),
+            locator_gaps_outside_marked: crash::outside(&gaps, &marked),
+            marked_days: marked.into_iter().collect(),
+            invariants: Some(0),
+            why: None,
+        };
+        let md = crash::render("dev-test", 1, &[cycle]);
+        assert!(
+            md.ends_with(
+                "✗ 0 of 1 cycles · 3 acknowledged epochs · 1 lost · 1 locator gaps outside marked days · \
+                 0 invariant violations\n"
+            ),
+            "{md}"
+        );
+
+        // The same reads with nothing dropped find nothing.
+        assert_eq!(crash::present(&acked, &after, &after), 3);
+        let all = BTreeSet::from([MARKED, UNMARKED]);
+        assert_eq!(crash::outside(&gaps, &all), 0);
+        // An epoch logged without its batch row is lost whatever its rows.
+        let cut = crash::acked(&logged, &[(1, w(1)), (2, w(2))]);
+        assert_eq!(
+            cut.last(),
+            Some(&Acked {
+                epoch: 3,
+                w_ms: None,
+                logged_rows: Some(6)
+            })
+        );
+        assert_eq!(crash::present(&cut, &after, &after), 2);
+    }
 }

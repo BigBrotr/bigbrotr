@@ -18,5 +18,12 @@ pub(crate) mod fetch;
 pub(crate) mod ladder;
 pub(crate) mod plan;
 pub(crate) mod registry;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the spot checks ask the samples with #586")
+)]
 pub(crate) mod samples;
 pub(crate) mod unserved;
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,963 @@
+//! The history runner of collect (docs/spec/collect.md#scheduler, #sessions, #nip77, #relays, #class, #backoff): one
+//! task that runs the pure functions of `scheduler` on what the store and the actors say, and applies their result.
+//!
+//! Every `READ_EVERY` (`Setup::every`) it reads the registry, the probe fields and the coverage, stops the actor of each relay that
+//! is no longer `active` (`registry::stops`), starts one for each listed relay that is `active` again, probes each
+//! relay with no class, and runs `plan::next`. A window that the plan opens is loaded into the dedupe map with one
+//! scan, which gives the local set of each NIP-77 session in it; each `Assign::History` becomes `Handle::history`.
+//!
+//! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
+//! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
+//! asks it; `unserved::Tally` gives its final row. A session that a request that did not go out ends writes
+//! `t_from = t_to`, `refused` or `interrupted` by `Fetched.refused`. The runner writes the final row through the
+//! stage, with the cursor move of its written window and the bodies that came: the stage sends after the row the
+//! `neg` sighting of each other relay that announced a body, then the delete of the body's `wanted` rows and the
+//! cursor move, so they commit in the epoch transaction that holds the row or a later one, never before. The plan
+//! reads the cursor that the runner moved in RAM from the moment the row goes out, so no window is asked twice while
+//! its epoch waits for its acknowledgement.
+//!
+//! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
+//! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_core::permit::Credit;
+use bigbrotr_core::session::Status;
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
+use bigbrotr_core::{Class, EventId, Method, RelayId, SessionId, Window, refusal};
+use bigbrotr_net::actor::{Handle, Ids, LocalSet, Report, SessionEnd, Stop};
+use bigbrotr_net::addr::Table;
+use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
+use bigbrotr_store::Store;
+use bigbrotr_store::dedupe::{self, WindowId};
+use bigbrotr_store::pg::{self, Probe};
+use bigbrotr_store::writer::{CursorMove, Pinned, Stream};
+use prometheus_client::metrics::counter::Counter;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::MissedTickBehavior;
+
+use super::admit::{Body, Hub, SharedMap, Toward};
+use super::flow::{Actors, read_actors};
+use super::scheduler::fetch::{self, Fetch, Request, Wanted};
+use super::scheduler::ladder::{self, Ladder};
+use super::scheduler::plan::{self, Assign, Inputs};
+use super::scheduler::registry;
+use super::scheduler::unserved::Tally;
+
+/// The registry, the probe fields and the coverage are read, and the plan runs, this often
+/// (docs/spec/collect.md#relays, start value).
+pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
+/// The free connections of the body fetch (docs/spec/collect.md#nip77).
+const FETCH_SLOTS: usize = 16;
+/// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
+/// (docs/spec/collect.md#class).
+const NEG_ERRORS: u32 = 3;
+/// A relay is probed again this long after its last probe (docs/spec/collect.md#class).
+const PROBE_AGAIN: Duration = Duration::from_secs(7 * 86_400);
+
+/// What the role starts a new actor with: the relay of a registry row that became `active`.
+pub(super) type Spawn = Box<dyn Fn(RelayId, RelayUrl) -> Handle + Send + Sync>;
+
+/// The clock of the plan, the ladder and the probes, read once at each step: the wall clock in the role. The rows
+/// keep the wall clock.
+pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// What the runner reads beside the store: the relays of `[collect] relays`, the networks, `since` and provenance,
+/// and how often it reads and plans, on which clock.
+pub(super) struct Setup {
+    pub(super) listed: BTreeSet<String>,
+    pub(super) networks: Vec<Network>,
+    /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
+    pub(super) since: Option<u64>,
+    pub(super) provenance: bool,
+    /// `READ_EVERY` in the role.
+    pub(super) every: Duration,
+    pub(super) clock: Clock,
+}
+
+/// The parts of the role that the runner drives.
+pub(super) struct Parts {
+    pub(super) store: Arc<Store>,
+    pub(super) hub: Hub,
+    pub(super) toward: mpsc::UnboundedReceiver<Toward>,
+    /// The report channel of the stage: the final rows of the runner's sessions go there.
+    pub(super) stage: mpsc::Sender<Report>,
+    pub(super) actors: Actors,
+    pub(super) urls: BTreeMap<RelayId, RelayUrl>,
+    pub(super) spawn: Spawn,
+    pub(super) ids: Arc<dyn Ids>,
+    pub(super) map: SharedMap,
+    /// The history credit of the pool: at 0 the plan starts no session.
+    pub(super) credit: Credit,
+    pub(super) table: Table,
+    /// `bb_bigbrotr_unserved_ids_total`.
+    pub(super) unserved: Counter,
+}
+
+/// A window that the dedupe map holds for the plan.
+struct Win {
+    window: Window,
+    map: WindowId,
+    relays: BTreeSet<RelayId>,
+    idle_since: u64,
+}
+
+/// A history session of the runner, from its start to its final row.
+struct Run {
+    relay: RelayId,
+    class: Class,
+    /// The asked window.
+    window: Window,
+    tally: Tally,
+    wanted: Vec<EventId>,
+    /// The relays with a `wanted` row of each wanted id: the announcers of its body.
+    holders: HashMap<EventId, Vec<RelayId>>,
+    /// Each body that came for this session: the relay that served it and when its request ended, in ms.
+    arrived: BTreeMap<EventId, (RelayId, i64)>,
+    /// The end the actor reported, once it did: the session then waits on its wanted ids.
+    ended: Option<SessionEnd>,
+    /// A request of its own relay did not go out, or its actor reported its end `interrupted`.
+    own_close: bool,
+    /// The registry or the stop of collect ended it.
+    stopped: bool,
+    /// A window loaded only for its local set: the plan's window was loaded before the session had a place in it.
+    local_map: Option<WindowId>,
+}
+
+pub(super) struct Runner {
+    store: Arc<Store>,
+    hub: Hub,
+    toward: mpsc::UnboundedReceiver<Toward>,
+    stage: mpsc::Sender<Report>,
+    actors: Actors,
+    urls: BTreeMap<RelayId, RelayUrl>,
+    spawn: Spawn,
+    ids: Arc<dyn Ids>,
+    map: SharedMap,
+    credit: Credit,
+    table: Table,
+    unserved: Counter,
+    setup: Setup,
+    windows: Vec<Win>,
+    runs: BTreeMap<SessionId, Run>,
+    fetch: Fetch,
+    /// The open body request of each relay.
+    asked: HashMap<RelayId, Request>,
+    ladder: Ladder,
+    neg_errors: HashMap<RelayId, u32>,
+    probing: HashSet<RelayId>,
+    probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
+    probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
+    /// The history cursor of each relay as the runner moved it, before the store reads it back. A written window
+    /// always starts at the cursor that its session moved, and the plan asks only below the cursor, so this is how
+    /// the plan reads a written window whose epoch waits for its acknowledgement.
+    pos: HashMap<RelayId, u64>,
+    served: BTreeMap<RelayId, u64>,
+    /// Sessions whose wanted ids are done: `drain` writes their final rows.
+    ready: Vec<SessionId>,
+    /// The clock at the last step.
+    now: SystemTime,
+    spread: RandomState,
+}
+
+impl Runner {
+    pub(super) fn new(parts: Parts, setup: Setup) -> Runner {
+        let (probed_tx, probed_rx) = mpsc::unbounded_channel();
+        Runner {
+            store: parts.store,
+            hub: parts.hub,
+            toward: parts.toward,
+            stage: parts.stage,
+            actors: parts.actors,
+            urls: parts.urls,
+            spawn: parts.spawn,
+            ids: parts.ids,
+            map: parts.map,
+            credit: parts.credit,
+            table: parts.table,
+            unserved: parts.unserved,
+            setup,
+            windows: Vec::new(),
+            runs: BTreeMap::new(),
+            fetch: Fetch::default(),
+            asked: HashMap::new(),
+            ladder: Ladder::default(),
+            neg_errors: HashMap::new(),
+            probing: HashSet::new(),
+            probed_tx,
+            probed_rx,
+            pos: HashMap::new(),
+            served: BTreeMap::new(),
+            ready: Vec::new(),
+            now: SystemTime::UNIX_EPOCH,
+            spread: RandomState::new(),
+        }
+    }
+
+    /// Runs until `stop` fires: then each session that waits on its wanted ids ends `interrupted` at that instant,
+    /// and the stage writes the end of every other session as its actor reports it (`Hub::close`). The role stops
+    /// the actors after.
+    pub(super) async fn run(mut self, mut stop: oneshot::Receiver<()>) {
+        let mut tick = tokio::time::interval(self.setup.every);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = &mut stop => break,
+                _ = tick.tick() => self.step().await,
+                Some(t) = self.toward.recv() => self.toward(t).await,
+                Some((relay, probed)) = self.probed_rx.recv() => self.probed(relay, probed).await,
+            }
+        }
+        let at = now_ms();
+        let held: Vec<SessionId> = self
+            .runs
+            .iter()
+            .filter(|(_, r)| r.ended.is_some())
+            .map(|(s, _)| *s)
+            .collect();
+        for session in held {
+            self.interrupt(session, at).await;
+        }
+        self.hub.close();
+    }
+
+    /// One read of the registry, the probes and the coverage, then one step of the plan.
+    async fn step(&mut self) {
+        let now = (self.setup.clock)();
+        self.now = now;
+        let at = now_ms();
+        if let Err(e) = self.registry(at).await {
+            tracing::warn!(error = %e, "registry not read; the actors stay until the next read");
+        }
+        let probes = match self.probes(now).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, "probe fields not read; no history in this step");
+                return;
+            }
+        };
+        if let Some(since) = self.setup.since
+            && let Err(e) = self.plan(now, since, &probes).await
+        {
+            tracing::warn!(error = %e, "the plan did not run in this step");
+        }
+        self.pump();
+        self.drain().await;
+    }
+
+    /// Stops the actor of each relay that the registry no longer holds `active`, and starts one for each listed
+    /// `active` relay of the networks of the file that has none (docs/spec/collect.md#relays).
+    async fn registry(&mut self, at: i64) -> Result<(), bigbrotr_store::Error> {
+        let rows = self.store.relays().await?;
+        let mut states = Vec::with_capacity(rows.len());
+        let mut start = Vec::new();
+        for r in &rows {
+            let state = match r.state {
+                pg::State::Active => bigbrotr_core::doc::RelayState::Active,
+                pg::State::Dormant => bigbrotr_core::doc::RelayState::Dormant,
+                pg::State::Alias => bigbrotr_core::doc::RelayState::Alias,
+                pg::State::Blocked => bigbrotr_core::doc::RelayState::Blocked,
+            };
+            let url = canonical(&r.url).ok().filter(|u| {
+                self.setup.listed.contains(u.as_str()) && self.setup.networks.contains(&u.network())
+            });
+            // A relay out of the list or of the networks is not collected, whatever its state.
+            let state = if url.is_some() {
+                state
+            } else {
+                bigbrotr_core::doc::RelayState::Blocked
+            };
+            states.push((r.id, state));
+            if state == bigbrotr_core::doc::RelayState::Active
+                && let Some(url) = url
+            {
+                start.push((r.id, url));
+            }
+        }
+        let running: Vec<registry::Actor> = read_actors(&self.actors)
+            .keys()
+            .map(|&relay| registry::Actor {
+                relay,
+                sessions: self
+                    .runs
+                    .iter()
+                    .filter(|(_, r)| r.relay == relay)
+                    .map(|(s, _)| *s)
+                    .collect(),
+            })
+            .collect();
+        let at_u = u64::try_from(at).unwrap_or(0);
+        for stop in registry::stops(&running, &states, at_u) {
+            self.stop_relay(stop).await;
+        }
+        for (relay, url) in start {
+            let mut actors = self
+                .actors
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let std::collections::btree_map::Entry::Vacant(free) = actors.entry(relay) {
+                tracing::info!(relay = relay.0, url = %url, "relay active: its actor starts");
+                free.insert((self.spawn)(relay, url.clone()));
+                self.urls.insert(relay, url);
+            }
+        }
+        let active: HashSet<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        self.ladder.retain(|r| active.contains(&r));
+        Ok(())
+    }
+
+    /// The relay left the registry: its actor stops, and its open sessions end `interrupted` at the instant read.
+    async fn stop_relay(&mut self, stop: registry::Stop) {
+        let handle = self
+            .actors
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&stop.relay);
+        tracing::info!(
+            relay = stop.relay.0,
+            "relay no longer active: its actor stops"
+        );
+        self.fetch.stop_relay(stop.relay);
+        self.asked.remove(&stop.relay);
+        self.probing.remove(&stop.relay);
+        let at = i64::try_from(stop.at).unwrap_or(i64::MAX);
+        for session in stop.interrupted {
+            let Some(run) = self.runs.get_mut(&session) else {
+                continue;
+            };
+            run.stopped = true;
+            // A session that the actor ended waits on its wanted ids here: it ends now. Any other ends in the actor,
+            // at the same instant, by its stop.
+            if run.ended.is_some() {
+                self.interrupt(session, at).await;
+            }
+        }
+        for w in &mut self.windows {
+            w.relays.remove(&stop.relay);
+        }
+        if let Some(h) = handle {
+            h.stop(Stop::Removed);
+            tokio::spawn(h.join());
+        }
+    }
+
+    /// The probe fields of the running relays; probes each relay with no class, an old probe, or a run of NIP-77
+    /// errors (docs/spec/collect.md#class).
+    async fn probes(
+        &mut self,
+        now: SystemTime,
+    ) -> Result<BTreeMap<RelayId, pg::Probed>, bigbrotr_store::Error> {
+        let relays: Vec<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        let probes: BTreeMap<RelayId, pg::Probed> = self
+            .store
+            .probes(&relays)
+            .await?
+            .into_iter()
+            .map(|p| (p.relay, p))
+            .collect();
+        for relay in relays {
+            let p = probes.get(&relay);
+            let old = p
+                .and_then(|p| p.probe.probed_at)
+                .is_none_or(|at| now.duration_since(at).is_ok_and(|d| d >= PROBE_AGAIN));
+            let due = p.and_then(|p| p.probe.class).is_none()
+                || old
+                || self.neg_errors.get(&relay).copied().unwrap_or(0) >= NEG_ERRORS;
+            if due && !self.probing.contains(&relay) {
+                self.probe(relay);
+            }
+        }
+        Ok(probes)
+    }
+
+    fn probe(&mut self, relay: RelayId) {
+        let Some(result) = read_actors(&self.actors)
+            .get(&relay)
+            .map(|h| h.probe(Vec::new()))
+        else {
+            return;
+        };
+        self.probing.insert(relay);
+        let tx = self.probed_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send((relay, result.await.ok()));
+        });
+    }
+
+    /// The probe of `relay` ended: a result goes to its status row; none (a refusal, a pause, no credit, a failed
+    /// dial) is tried again at the next read.
+    async fn probed(&mut self, relay: RelayId, probed: Option<Probed>) {
+        self.probing.remove(&relay);
+        let Some(p) = probed else {
+            return;
+        };
+        let now = self.now;
+        let probe = Probe {
+            class: Some(p.probe.class),
+            probed_at: Some(now),
+            page: Some(i32::try_from(p.probe.page).unwrap_or(i32::MAX)),
+            auth_required: Some(p.probe.auth_required),
+            broad_filters_refused: broad_filters(&p),
+        };
+        match self.store.write_probe(relay, now, &probe).await {
+            Ok(()) => {
+                self.neg_errors.remove(&relay);
+                tracing::info!(relay = relay.0, class = ?p.probe.class, "relay probed");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, relay = relay.0, "probe not written; probed again")
+            }
+        }
+    }
+
+    /// One step of `plan::next` on the inputs of now, applied in order.
+    async fn plan(
+        &mut self,
+        now: SystemTime,
+        since: u64,
+        probes: &BTreeMap<RelayId, pg::Probed>,
+    ) -> Result<(), bigbrotr_store::Error> {
+        let clock = unix_s(now);
+        let now_ms = unix_ms(now);
+        self.served = self.store.served(now).await?;
+        let mut covered = self.store.covered().await?;
+        let mut relays = Vec::new();
+        let actors: Vec<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        for relay in actors {
+            let Some(p) = probes.get(&relay) else {
+                continue;
+            };
+            let Some(class) = p.probe.class else {
+                continue;
+            };
+            let paused = self
+                .urls
+                .get(&relay)
+                .is_some_and(|u| self.table.paused(u).is_some());
+            if class == Class::Live
+                || paused
+                || self.probing.contains(&relay)
+                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0))
+            {
+                continue;
+            }
+            let stored = self.store.cursor(relay, Stream::History).await?;
+            let cursor = stored
+                .and_then(|p| u64::try_from(p).ok())
+                .into_iter()
+                .chain(self.pos.get(&relay).copied())
+                .min();
+            if let Some(c) = cursor {
+                self.pos.insert(relay, c);
+            }
+            let wanted = if class == Class::Nip77 {
+                u64::try_from(self.store.wanted(relay).await?.len()).unwrap_or(u64::MAX)
+            } else {
+                0
+            };
+            relays.push(plan::Relay {
+                id: relay,
+                class,
+                cursor,
+                served: self.served.get(&relay).copied().unwrap_or(0),
+                wanted,
+                depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
+                covered: covered.remove(&relay).unwrap_or_default(),
+            });
+        }
+        let inputs = Inputs {
+            clock,
+            since,
+            relays,
+            open: self
+                .windows
+                .iter()
+                .map(|w| plan::Open {
+                    window: w.window,
+                    relays: w.relays.iter().copied().collect(),
+                    idle_since: w.idle_since,
+                })
+                .collect(),
+            credit: self.credit.get(),
+            slots: read_actors(&self.actors).len(),
+            memory: u64::MAX,
+            density: Vec::new(),
+        };
+        let steps = plan::next(&inputs);
+        for (i, s) in steps.iter().enumerate() {
+            match *s {
+                Assign::Close(w) => self.close(w),
+                Assign::Open(w) => {
+                    let relays: Vec<RelayId> = steps[i..]
+                        .iter()
+                        .filter_map(|a| match a {
+                            Assign::History { relay, window, .. } if w.contains(window.t_from) => {
+                                Some(*relay)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let read = dedupe::Window::read(
+                        &self.store,
+                        w.t_from,
+                        w.t_to,
+                        &relays,
+                        self.setup.provenance,
+                    )
+                    .await?;
+                    let map = super::admit::write_map(&self.map).load_window(read);
+                    self.windows.push(Win {
+                        window: w,
+                        map,
+                        relays: BTreeSet::new(),
+                        idle_since: clock,
+                    });
+                }
+                Assign::History {
+                    relay,
+                    window,
+                    class,
+                } => self.start(relay, window, class).await?,
+            }
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, w: Window) {
+        if let Some(at) = self.windows.iter().position(|o| o.window == w) {
+            let o = self.windows.remove(at);
+            super::admit::write_map(&self.map).close_window(o.map);
+        }
+    }
+
+    /// Starts a history session of `relay` on `window`, by the method of `class`.
+    async fn start(
+        &mut self,
+        relay: RelayId,
+        window: Window,
+        class: Class,
+    ) -> Result<(), bigbrotr_store::Error> {
+        let Some(at) = self
+            .windows
+            .iter()
+            .position(|o| o.window.contains(window.t_from))
+        else {
+            return Ok(());
+        };
+        let mut local_map = None;
+        let local = if class == Class::Nip77 {
+            let map_id = self.windows[at].map;
+            let set = super::admit::read_map(&self.map).local_set(map_id, relay);
+            Some(match set {
+                Some(set) => set,
+                None => {
+                    // The plan's window was loaded before this relay had a session in it: one read of this window
+                    // gives its set.
+                    let read = dedupe::Window::read(
+                        &self.store,
+                        window.t_from,
+                        window.t_to,
+                        &[relay],
+                        self.setup.provenance,
+                    )
+                    .await?;
+                    let mut map = super::admit::write_map(&self.map);
+                    let id = map.load_window(read);
+                    local_map = Some(id);
+                    map.local_set(id, relay).unwrap_or_default()
+                }
+            })
+        } else {
+            None
+        };
+        let session = self.ids.next().await;
+        self.hub.run(session);
+        let sent = read_actors(&self.actors).get(&relay).map(|h| {
+            h.history(window, class, session, local.map(LocalSet));
+        });
+        if sent.is_none() {
+            self.hub.end(session, Vec::new(), Vec::new());
+            if let Some(id) = local_map {
+                super::admit::write_map(&self.map).close_window(id);
+            }
+            return Ok(());
+        }
+        self.windows[at].relays.insert(relay);
+        tracing::info!(
+            relay = relay.0,
+            ?class,
+            t_from = window.t_from,
+            t_to = window.t_to,
+            session = session.0,
+            "history session starts"
+        );
+        self.runs.insert(
+            session,
+            Run {
+                relay,
+                class,
+                window,
+                tally: Tally::default(),
+                wanted: Vec::new(),
+                holders: HashMap::new(),
+                arrived: BTreeMap::new(),
+                ended: None,
+                own_close: false,
+                stopped: false,
+                local_map,
+            },
+        );
+        Ok(())
+    }
+
+    async fn toward(&mut self, t: Toward) {
+        match t {
+            Toward::Needed { session, wanted } => {
+                if let Some(run) = self.runs.get_mut(&session) {
+                    for id in &wanted {
+                        run.tally.wanted(*id);
+                    }
+                    run.wanted.extend(wanted);
+                }
+            }
+            Toward::Piece { session, need } => {
+                if let Some(run) = self.runs.get_mut(&session) {
+                    run.tally.need(need);
+                }
+            }
+            Toward::Checkpoint { session } => {
+                // The samples of the checks come with #586: no ids, the check passes.
+                if let Some(run) = self.runs.get(&session)
+                    && let Some(h) = read_actors(&self.actors).get(&run.relay)
+                {
+                    h.check(session, Vec::new());
+                }
+            }
+            Toward::Fetched {
+                session,
+                relay,
+                missed,
+                unsent,
+                refused,
+            } => {
+                self.fetched(session, relay, &missed, &unsent, refused)
+                    .await
+            }
+            Toward::Sighted { relay, id } => {
+                for run in self.runs.values_mut().filter(|r| r.relay == relay) {
+                    run.tally.sighted(id);
+                }
+            }
+            Toward::End(e) => self.ended(e).await,
+        }
+    }
+
+    /// The actor ended a session. A NEG session that reconciled `ok` with wanted ids waits on them; every other
+    /// session writes its final row now.
+    async fn ended(&mut self, e: SessionEnd) {
+        let Some(run) = self.runs.get_mut(&e.session) else {
+            return;
+        };
+        if e.status == Status::Interrupted && !run.stopped {
+            run.own_close = true;
+        }
+        let session = e.session;
+        if run.class != Class::Nip77 || e.status != Status::Ok || run.wanted.is_empty() {
+            self.finish(session, e).await;
+            return;
+        }
+        if run.stopped {
+            // Its wanted ids are asked of no relay now: it covers nothing, and their rows stay.
+            let mut e = e;
+            e.status = Status::Interrupted;
+            self.finish(session, e).await;
+            return;
+        }
+        let (relay, ids) = (run.relay, run.wanted.clone());
+        run.ended = Some(e);
+        let wanted = match self.wanted(relay, &ids).await {
+            Ok(w) => w,
+            Err(err) => {
+                tracing::warn!(error = %err, relay = relay.0, "wanted rows not read; the session ends interrupted");
+                self.interrupt(session, now_ms()).await;
+                return;
+            }
+        };
+        if let Some(run) = self.runs.get_mut(&session) {
+            run.holders = wanted.iter().map(|w| (w.id, w.holders.clone())).collect();
+        }
+        self.hub.watch(relay, &ids, true);
+        self.fetch.add(session, relay, &wanted);
+        self.pump();
+        self.drain().await;
+    }
+
+    /// The wanted ids of a session with the attempts of their rows and the relays that want each.
+    async fn wanted(
+        &self,
+        relay: RelayId,
+        ids: &[EventId],
+    ) -> Result<Vec<Wanted>, bigbrotr_store::Error> {
+        let attempts: HashMap<EventId, i16> = self
+            .store
+            .wanted(relay)
+            .await?
+            .into_iter()
+            .map(|w| (EventId(w.key.id), w.attempts))
+            .collect();
+        let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
+        for (id, r) in self.store.announcers(ids).await? {
+            holders.entry(id).or_default().push(r);
+        }
+        let mut seen = HashSet::new();
+        let map = super::admit::read_map(&self.map);
+        Ok(ids
+            .iter()
+            .filter(|id| seen.insert(**id))
+            .filter_map(|id| {
+                let attempts = match attempts.get(id) {
+                    Some(&a) => u8::try_from(a).unwrap_or(fetch::ATTEMPTS),
+                    // Its body came since, and its row went with it: nothing to fetch.
+                    None if map.known_id(id).is_some() => return None,
+                    // Its third failure in another session deleted its rows: it failed here too.
+                    None => fetch::ATTEMPTS,
+                };
+                Some(Wanted {
+                    id: *id,
+                    holders: holders.remove(id).unwrap_or_default(),
+                    attempts,
+                })
+            })
+            .collect())
+    }
+
+    /// The body requests that the free connections take, the ids that failed and the sessions that wait on nothing.
+    fn pump(&mut self) {
+        let actors: BTreeSet<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        let step = self.fetch.step(&self.served, &actors, FETCH_SLOTS);
+        for (session, id) in step.failed {
+            if let Some(run) = self.runs.get_mut(&session) {
+                run.tally.failed(id);
+            }
+        }
+        for req in step.requests {
+            if let Some(h) = read_actors(&self.actors).get(&req.relay) {
+                h.fetch(req.ids.clone(), req.session);
+            }
+            self.asked.insert(req.relay, req);
+        }
+        for (session, end) in step.ended {
+            if let Some(run) = self.runs.get_mut(&session)
+                && let Some(e) = run.ended.as_mut()
+            {
+                e.status = match end {
+                    fetch::End::Done => e.status,
+                    fetch::End::Interrupted => Status::Interrupted,
+                    fetch::End::Refused => Status::Refused,
+                };
+                self.ready.push(session);
+            }
+        }
+    }
+
+    /// Writes the final row of each session that `pump` found done.
+    async fn drain(&mut self) {
+        for session in std::mem::take(&mut self.ready) {
+            if let Some(e) = self.runs.get_mut(&session).and_then(|r| r.ended.take()) {
+                self.finish(session, e).await;
+            }
+        }
+    }
+
+    /// Ends a session that waits on its wanted ids `interrupted` at `at_ms`: its open ids keep their rows.
+    async fn interrupt(&mut self, session: SessionId, at_ms: i64) {
+        let Some(mut e) = self.runs.get_mut(&session).and_then(|r| r.ended.take()) else {
+            return;
+        };
+        e.status = Status::Interrupted;
+        e.ended_ms = e.ended_ms.max(at_ms.min(now_ms()));
+        self.finish(session, e).await;
+    }
+
+    /// The final row of a session, through the stage, with its cursor move and the bodies that came; then the ladder
+    /// and the window get its end.
+    async fn finish(&mut self, session: SessionId, mut e: SessionEnd) {
+        let Some(run) = self.runs.remove(&session) else {
+            return;
+        };
+        self.hub.watch(run.relay, &run.wanted, false);
+        if e.method == Method::Neg {
+            let end = run.tally.end(e.status, e.window, &self.unserved);
+            e.status = end.status;
+            e.window = end.window;
+            e.missing = end.missing;
+            e.unserved = end.unserved;
+            e.found = e
+                .found
+                .saturating_add(u64::try_from(run.arrived.len()).unwrap_or(u64::MAX));
+            if !run.wanted.is_empty() {
+                e.ended_ms = e.ended_ms.max(now_ms());
+            }
+        }
+        let bodies: Vec<Body> = run
+            .arrived
+            .iter()
+            .map(|(id, &(server, at_ms))| Body {
+                id: *id,
+                server,
+                at_ms,
+                holders: run.holders.get(id).cloned().unwrap_or_default(),
+            })
+            .collect();
+        let mut moves = Vec::new();
+        let covered = !e.window.is_empty();
+        if covered {
+            // The cursor moves only down, to the bottom of a written window (docs/spec/collect.md#recovery-windows).
+            let lower = self
+                .pos
+                .get(&run.relay)
+                .is_none_or(|&p| e.window.t_from < p);
+            if lower {
+                self.pos.insert(run.relay, e.window.t_from);
+                moves.push(CursorMove {
+                    relay: run.relay,
+                    stream: Stream::History,
+                    pos: Some(i64::try_from(e.window.t_from).unwrap_or(i64::MAX)),
+                    pinned: Pinned::Keep,
+                    wanted: Vec::new(),
+                });
+            }
+        }
+        tracing::info!(
+            relay = run.relay.0,
+            session = session.0,
+            status = e.status.as_str(),
+            t_from = e.window.t_from,
+            t_to = e.window.t_to,
+            missing = e.missing,
+            "history session ends"
+        );
+        let status = e.status;
+        self.hub.end(session, moves, bodies);
+        if self.stage.send(Report::SessionEnd(e)).await.is_err() {
+            tracing::warn!(session = session.0, "the stage has ended: no final row");
+        }
+        if e_is_neg(run.class) {
+            let errors = self.neg_errors.entry(run.relay).or_default();
+            match status {
+                Status::Ok => *errors = 0,
+                Status::Interrupted if run.own_close => *errors += 1,
+                _ => {}
+            }
+        }
+        let now = self.now;
+        if !run.stopped {
+            let at_ms = u64::try_from(unix_ms(now)).unwrap_or(0);
+            let spread = self.spread(run.relay, at_ms);
+            self.ladder.end(
+                run.relay,
+                ladder::End {
+                    at_ms,
+                    status,
+                    covered,
+                    own_close: run.own_close,
+                    spread,
+                },
+            );
+        }
+        let clock = unix_s(now);
+        for w in &mut self.windows {
+            if w.window.contains(run.window.t_from) && w.relays.remove(&run.relay) {
+                w.idle_since = clock;
+            }
+        }
+        if let Some(id) = run.local_map {
+            super::admit::write_map(&self.map).close_window(id);
+        }
+    }
+
+    /// The random part of a wait (`core::retry::spread`), in ±`refusal::SPREAD_PERMILLE`: a hash of the relay and
+    /// the instant under the key of the process, so relays that fail together do not come back together.
+    fn spread(&self, relay: RelayId, at_ms: u64) -> i32 {
+        let span = u64::try_from(2 * refusal::SPREAD_PERMILLE + 1).unwrap_or(1);
+        let h = self.spread.hash_one((relay.0, at_ms)) % span;
+        i32::try_from(h).unwrap_or(0) - refusal::SPREAD_PERMILLE
+    }
+
+    /// The end of a body request: its counts go to `Fetch` and to the `wanted` rows.
+    async fn fetched(
+        &mut self,
+        session: SessionId,
+        relay: RelayId,
+        missed: &[EventId],
+        unsent: &[EventId],
+        refused: bool,
+    ) {
+        let Some(req) = self.asked.remove(&relay) else {
+            return;
+        };
+        self.fetch.report(req.no, missed, unsent, refused);
+        let (miss, gone): (HashSet<&EventId>, HashSet<&EventId>) =
+            (missed.iter().collect(), unsent.iter().collect());
+        if let Some(run) = self.runs.get_mut(&session) {
+            let at_ms = now_ms();
+            run.arrived.extend(
+                req.ids
+                    .iter()
+                    .filter(|id| !miss.contains(id) && !gone.contains(id))
+                    .map(|id| (*id, (relay, at_ms))),
+            );
+            if !unsent.is_empty() && relay == run.relay && !refused {
+                run.own_close = true;
+            }
+        }
+        if !missed.is_empty()
+            && let Err(e) = self.store.fetch_failed(missed).await
+        {
+            tracing::warn!(error = %e, ids = missed.len(), "failed fetches not counted in the wanted rows");
+        }
+        self.pump();
+        self.drain().await;
+    }
+}
+
+/// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;
+/// `false` when step 3 did not end with an empty `EOSE`, so the relay made no claim that step 4 tests; `None` when
+/// step 3 was empty and step 4 had no id to ask, or step 3 did not go out.
+fn broad_filters(p: &Probed) -> Option<bool> {
+    let mut flag = None;
+    for step in &p.steps {
+        match *step {
+            Step::History { end, events, .. } => {
+                flag = (end != StepEnd::Eose || events > 0).then_some(false);
+            }
+            Step::Ids { .. } => flag = Some(p.probe.broad_filters_refused),
+            Step::Live { .. } | Step::Nip77 { .. } => {}
+        }
+    }
+    flag
+}
+
+fn e_is_neg(class: Class) -> bool {
+    class == Class::Nip77
+}
+
+fn now_ms() -> i64 {
+    super::admit::now_ms()
+}
+
+fn unix_ms(t: SystemTime) -> i64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn unix_s(t: SystemTime) -> u64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests;

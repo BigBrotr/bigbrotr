@@ -27,7 +27,7 @@ mod actor {
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
 
-    use bigbrotr_core::permit::PoolKind;
+    use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::policy::Selector;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::verify::{Admitted, Check};
@@ -36,12 +36,12 @@ mod actor {
         Window,
     };
     use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
-    use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
-    use bigbrotr_replay::{Filter, Hostile, fixtures};
+    use bigbrotr_net::addr::{REQUESTS_FLOOR, REQUESTS_PER_MINUTE};
+    use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, most_in_a_minute, replay, spawn, spawn_admitting, spawn_at,
-        spawn_limits, spawn_wss, unix_s,
+        BASE_MS, Counter, POOL_BYTES, Run, config, limits, most_in_a_minute, replay, spawn,
+        spawn_admitting, spawn_at, spawn_limits, spawn_with, spawn_wss, unix_s,
     };
     use crate::common::tap::{Play, Tap, Up};
     use crate::common::tls::{self, Front};
@@ -2233,6 +2233,927 @@ mod actor {
             u64::from(REQUESTS_PER_MINUTE) + 1
         );
         assert!(run.reports.try_recv().is_err());
+    }
+
+    /// The next `REQ` from the actor, over the failure ladder or a host pause; a `CLOSE` before it is skipped.
+    async fn next_req(relay: &mut WebSocketStream<TcpStream>) -> String {
+        let req = async {
+            loop {
+                match relay.next().await.unwrap().unwrap() {
+                    Message::Text(t) if !t.as_str().starts_with(r#"["CLOSE","#) => {
+                        return t.as_str().to_owned();
+                    }
+                    Message::Text(_) | Message::Ping(_) => {}
+                    other => panic!("want a text frame, got {other:?}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3_600), req)
+            .await
+            .expect("no REQ from the actor")
+    }
+
+    /// The `since` and the `until` of a recovery `REQ` of the actor, read from the NIP-01 form written here by hand.
+    fn gap_span(req: &str) -> (u64, u64) {
+        let (_, since, until) = gap_req(req);
+        (since, until)
+    }
+
+    /// The subscription id (`gap`, or `gap-<n>` for the recovery that n others preceded on the socket), the `since`
+    /// and the `until` of a recovery `REQ` of the actor.
+    fn gap_req(req: &str) -> (String, u64, u64) {
+        let (sub, span) = req
+            .strip_prefix(r#"["REQ",""#)
+            .and_then(|r| r.strip_suffix("}]"))
+            .and_then(|r| r.split_once(r#"",{"since":"#))
+            .filter(|(sub, _)| {
+                *sub == "gap"
+                    || sub
+                        .strip_prefix("gap-")
+                        .is_some_and(|n| n.parse::<u32>().is_ok())
+            })
+            .unwrap_or_else(|| panic!("want a recovery REQ, got {req}"));
+        let (since, until) = span.split_once(r#","until":"#).unwrap();
+        (
+            sub.to_owned(),
+            since.parse().unwrap(),
+            until.parse().unwrap(),
+        )
+    }
+
+    /// The next connection of the actor to the scripted relay of `listener`: the relay's side, and the recovery `REQ`
+    /// that follows the live `REQ`.
+    async fn reconnect(listener: &TcpListener) -> (WebSocketStream<TcpStream>, String) {
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(3_600), listener.accept())
+            .await
+            .expect("no dial")
+            .unwrap();
+        tcp.set_nodelay(true).unwrap();
+        let mut relay = bounded("upgrade", tokio_tungstenite::accept_async(tcp))
+            .await
+            .unwrap();
+        assert_eq!(next_req(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+        let gap = next_req(&mut relay).await;
+        (relay, gap)
+    }
+
+    /// The reports of the actor until it waits on the clock, with the clock held.
+    async fn drain(run: &mut Run) -> Vec<Report> {
+        let mut out = Vec::new();
+        for _ in 0..TURNS {
+            while let Ok(r) = run.reports.try_recv() {
+                out.push(r);
+            }
+            tokio::task::yield_now().await;
+        }
+        out
+    }
+
+    /// The final row of each session of `reports`: every session that opened ended once, and no other ended.
+    fn all_ended(reports: &[Report]) -> HashMap<SessionId, SessionEnd> {
+        let mut opened = HashSet::new();
+        let mut ended = HashMap::new();
+        for r in reports {
+            match r {
+                Report::SessionOpen(o) => assert!(opened.insert(o.session), "{r:?}"),
+                Report::SessionEnd(e) => {
+                    assert!(opened.contains(&e.session), "{r:?}");
+                    assert!(ended.insert(e.session, e.clone()).is_none(), "{r:?}");
+                }
+                _ => {}
+            }
+        }
+        let open: Vec<&SessionId> = opened.iter().filter(|s| !ended.contains_key(s)).collect();
+        assert!(open.is_empty(), "left open: {open:?} in {reports:?}");
+        ended
+    }
+
+    /// How the scripted relay of `live_closed_ends_the_recovery` answers while the recovery runs.
+    enum Cut {
+        /// `CLOSED` of the live `REQ` with this text: the socket ends.
+        Closed(&'static str),
+        /// One event of the recovery, then the relay drops the socket with no close frame.
+        Dropped,
+        /// The recovery's `EOSE` and a live `CLOSED` in one write: the same wake of the actor.
+        EoseThenClosed,
+    }
+
+    /// Property (#1409, case 1): after a restart, a socket that ends while the recovery runs leaves no session
+    /// `open`. At a live `CLOSED` that is no rate limit, the live request ends with the status of its prefix and the
+    /// recovery `interrupted` at the same instant; a relay that drops the socket mid-gap ends the recovery so too. The
+    /// gap start survives: the next connection asks the gap from the same `since`. A recovery whose `EOSE` came in the
+    /// same wake, before the `CLOSED` and while no live session ran, moves the gap start to its own request time
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written here by hand and the
+    /// `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn live_closed_ends_the_recovery() {
+        let w = BASE_MS - 3_600_000;
+        let events = fixtures::synthetic(1);
+        for (cut, live_status) in [
+            (
+                Cut::Closed("error: shutting down"),
+                Some(Status::Interrupted),
+            ),
+            (
+                Cut::Closed("auth-required: sign in"),
+                Some(Status::RefusedAuth),
+            ),
+            (Cut::Closed(""), Some(Status::Interrupted)),
+            (Cut::Dropped, None),
+            (Cut::EoseThenClosed, Some(Status::Interrupted)),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+            let (mut relay, first) = reconnect(&listener).await;
+            let (since, until) = gap_span(&first);
+            assert_eq!(since, unix_s(w) - 120);
+            let Report::SessionOpen(gap) = run.held().await else {
+                panic!("want the recovery session");
+            };
+            assert_eq!(gap.method, Method::Req);
+            let cut_ms = run.clock.unix_ms_at(Instant::now());
+            let next_since = match cut {
+                Cut::Closed(text) => {
+                    write(&mut relay, &format!(r#"["CLOSED","live","{text}"]"#)).await;
+                    since
+                }
+                Cut::Dropped => {
+                    let msg = format!(
+                        r#"["EVENT","gap",{}]"#,
+                        String::from_utf8(events[0].to_json()).unwrap()
+                    );
+                    write(&mut relay, &msg).await;
+                    assert!(matches!(run.held().await, Report::Copy { .. }));
+                    drop(relay);
+                    since
+                }
+                Cut::EoseThenClosed => {
+                    relay
+                        .feed(Message::text(r#"["EOSE","gap"]"#))
+                        .await
+                        .unwrap();
+                    relay
+                        .feed(Message::text(r#"["CLOSED","live","error: gone"]"#))
+                        .await
+                        .unwrap();
+                    relay.flush().await.unwrap();
+                    until - 120
+                }
+            };
+            let mut reports = vec![Report::SessionOpen(gap.clone())];
+            reports.extend(drain(&mut run).await);
+            let ends = all_ended(&reports);
+            let gap_end = &ends[&gap.session];
+            assert_eq!(
+                (gap_end.status, gap_end.ended_ms),
+                (Status::Interrupted, cut_ms)
+            );
+            let lives: Vec<Status> = ends
+                .values()
+                .filter(|e| e.method == Method::Live)
+                .map(|e| e.status)
+                .collect();
+            assert_eq!(lives, Vec::from_iter(live_status));
+            let (_relay, again) = reconnect(&listener).await;
+            assert_eq!(gap_span(&again).0, next_since);
+        }
+    }
+
+    /// Property (#1409, case 2): a stop while a frame waits for its live permit ends the live session at or before
+    /// the arrival of that frame, whose copy never comes: the session covers no time after the last frame it read,
+    /// also with the stop in the same wake as the frame. The relay drops what it cannot queue. Source of truth: the
+    /// served log of the replay relay, which names the frames that left it, and the instant of each push.
+    #[tokio::test(start_paused = true)]
+    async fn stop_ends_at_the_frame_that_waits() {
+        let events = fixtures::synthetic(2);
+        let room = events.iter().map(|e| event_msg(e).len()).max().unwrap();
+        for wait in [Duration::ZERO, Duration::from_secs(5)] {
+            let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+                "actor-stop-frame-waits-{}-{}.log",
+                std::process::id(),
+                wait.as_secs()
+            ));
+            let mut cfg = config(Vec::new(), 0, vec![Hostile::DropWhenUnread { buffer: 1 }]);
+            cfg.served_log = Some(ServedLog::create(&path).unwrap());
+            let net = replay(cfg).await;
+            let pool = Pool::new(u64::try_from(room).unwrap(), POOL_BYTES, POOL_BYTES);
+            pool.credit().set(POOL_BYTES);
+            let mut run = spawn_with(net.addr(0), pool, Arc::new(Counter::default()));
+            let open = run.open().await;
+            assert_eq!(open.method, Method::Live);
+            net.publish(0, events[0].clone());
+            let Report::Copy {
+                copy: first,
+                permit,
+            } = run.held().await
+            else {
+                panic!("want the first copy");
+            };
+            assert_eq!(first.event().id, events[0].id);
+            net.publish(0, events[1].clone());
+            // The actor reads the frame and waits for room, which the held copy keeps.
+            let late = drain(&mut run).await;
+            assert!(late.is_empty(), "{late:?}");
+            tokio::time::advance(wait).await;
+            let clock = run.clock.clone();
+            let rest = run.stop(Stop::Clean).await;
+            drop(permit);
+            let [Report::SessionEnd(end)] = rest.as_slice() else {
+                panic!("want only the end of the live session: {rest:?}");
+            };
+            let served: Vec<EventId> = std::fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    let f: Vec<&str> = line.split('\t').collect();
+                    assert_eq!(f[2], "live", "{line}");
+                    EventId(hex::decode(f[1]).unwrap().try_into().unwrap())
+                })
+                .collect();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(served, [events[0].id, events[1].id]);
+            let pushed = net.pushed();
+            let arrived = clock.unix_ms_at(pushed[1].at);
+            assert_eq!(
+                (end.session, end.status, end.found),
+                (open.session, Status::Ok, 1)
+            );
+            assert!(
+                end.ended_ms <= arrived,
+                "ended {} after the dropped frame came at {arrived}",
+                end.ended_ms
+            );
+            assert!(end.ended_ms >= clock.unix_ms_at(pushed[0].at));
+        }
+    }
+
+    /// The scripted relay of `refused_live_keeps_the_gap`: what it writes once it read the live and the recovery
+    /// `REQ`.
+    const REFUSED_ORDERS: [[&str; 2]; 2] = [
+        [
+            r#"["CLOSED","live","rate-limited: slow down"]"#,
+            r#"["EOSE","gap"]"#,
+        ],
+        [
+            r#"["EOSE","gap"]"#,
+            r#"["CLOSED","live","rate-limited: slow down"]"#,
+        ],
+    ];
+
+    /// Property (#1409, case 3): a recovery answered while the live `REQ` is refused keeps the gap: the time from its
+    /// request on is unread. Its `EOSE` moves the gap start to its request time, in both orders of the `EOSE` and the
+    /// `CLOSED`, and the next recovery, after the host pause, asks from there − 120 s to its own request time
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written here by hand and the
+    /// `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn refused_live_keeps_the_gap() {
+        let w = BASE_MS - 3_600_000;
+        for frames in REFUSED_ORDERS {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+            let (mut relay, first) = reconnect(&listener).await;
+            let (since, until) = gap_span(&first);
+            assert_eq!(since, unix_s(w) - 120);
+            for f in frames {
+                relay.feed(Message::text(f)).await.unwrap();
+            }
+            relay.flush().await.unwrap();
+            assert_eq!(next_req(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+            write(&mut relay, r#"["EOSE","live"]"#).await;
+            let again = next_req(&mut relay).await;
+            let (again_since, again_until) = gap_span(&again);
+            assert_eq!(again_since, until - 120, "{frames:?}");
+            assert!(again_until >= until);
+            let reports = drain(&mut run).await;
+            let ends: Vec<(Method, Status)> = reports
+                .iter()
+                .filter_map(|r| match r {
+                    Report::SessionEnd(e) => Some((e.method, e.status)),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                ends.contains(&(Method::Req, Status::Interrupted)),
+                "{reports:?}"
+            );
+            assert!(
+                ends.contains(&(Method::Live, Status::Refused)),
+                "{reports:?}"
+            );
+            assert_eq!(
+                run.stop(Stop::Clean)
+                    .await
+                    .iter()
+                    .filter(|r| matches!(r, Report::SessionEnd(e) if e.method == Method::Live && e.status == Status::Ok))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    /// The scripted relay of `live_asked_before_the_recovery_reads_its_gap`: what it writes once it read the live and
+    /// the recovery `REQ`, and whether the actor then replaces the live subscription (the relay ignored `limit:0`).
+    fn early_orders() -> [(Vec<String>, bool); 3] {
+        let eose = |sub: &str| format!(r#"["EOSE","{sub}"]"#);
+        let stored = event_msg(&fixtures::synthetic(1)[0]);
+        [
+            (vec![eose("gap"), eose("live")], false),
+            (vec![stored.clone(), eose("live"), eose("gap")], true),
+            (vec![stored, eose("gap"), eose("live")], true),
+        ]
+    }
+
+    /// Property (#1409): a recovery answered before the session of the live `REQ` that went out before it leaves no
+    /// gap once that session starts: the subscription was open at the relay from before the recovery request. So the
+    /// actor asks one recovery, as when the live `EOSE` comes first, and the gap of the next live end starts at that
+    /// end. Three orders in one write (same wake): the recovery `EOSE` then the live `EOSE`; a relay that ignores
+    /// `limit:0` (a stored event, the live `EOSE`, then the recovery `EOSE`, the sequence of relay 2 of
+    /// `restart_gap_hostile_answers`); the same with the recovery `EOSE` first. After the live session starts, the
+    /// relay refuses it 20 s later at E: the next `REQ` is the live one after the host pause, not a second recovery,
+    /// and the recovery after it asks `since` = E − 120 s (docs/spec/collect.md#live, "Recovery after a gap").
+    /// Source of truth: the frames written here by hand, the paused clock and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn live_asked_before_the_recovery_reads_its_gap() {
+        let w = BASE_MS - 3_600_000;
+        for (frames, replaced) in early_orders() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+            let (mut relay, first) = reconnect(&listener).await;
+            let (_, until) = gap_span(&first);
+            for f in &frames {
+                relay.feed(Message::text(f.as_str())).await.unwrap();
+            }
+            relay.flush().await.unwrap();
+            if replaced {
+                let live = next_req(&mut relay).await;
+                assert!(live.starts_with(r#"["REQ","live",{"since":"#), "{live}");
+                write(&mut relay, r#"["EOSE","live"]"#).await;
+            }
+            tokio::time::advance(Duration::from_secs(20)).await;
+            let e = unix_s(run.clock.unix_ms_at(Instant::now()));
+            assert!(e > until);
+            write(&mut relay, r#"["CLOSED","live","rate-limited: slow down"]"#).await;
+            assert_eq!(
+                next_req(&mut relay).await,
+                r#"["REQ","live",{"limit":0}]"#,
+                "{frames:?}"
+            );
+            write(&mut relay, r#"["EOSE","live"]"#).await;
+            let (again_since, _) = gap_span(&next_req(&mut relay).await);
+            assert_eq!(again_since, e - 120, "{frames:?}");
+        }
+    }
+
+    /// Property (#1409): only the live subscription that was open at the recovery request reads its gap. The
+    /// recovery's `EOSE` comes while the live `REQ` waits, then the relay refuses that `REQ` (`rate-limited:`): the
+    /// session of the live `REQ` after the host pause, a new subscription, does not end the gap. The relay drops the
+    /// socket 20 s later, with the second recovery not answered (hostile): the next connection asks `since` = the
+    /// first recovery's `until` − 120 s again, not the end of that live session − 120 s
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written here by hand and the
+    /// `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn new_subscription_does_not_read_the_gap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let (mut relay, first) = reconnect(&listener).await;
+        let (_, until) = gap_span(&first);
+        write(&mut relay, r#"["EOSE","gap"]"#).await;
+        write(&mut relay, r#"["CLOSED","live","rate-limited: slow down"]"#).await;
+        assert_eq!(next_req(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        assert_eq!(gap_span(&next_req(&mut relay).await).0, until - 120);
+        tokio::time::advance(Duration::from_secs(20)).await;
+        drop(relay);
+        let (_relay, next) = reconnect(&listener).await;
+        assert_eq!(gap_span(&next).0, until - 120);
+    }
+
+    /// Property (#1409): the session of a 24 h renewal does not end a gap that it did not read. The pause limit ends
+    /// the live session while the first recovery waits for its slot; that recovery goes out with reads held and gets
+    /// its `EOSE` while the 60 s restart waits, so no live `REQ` waits for an answer. The restart's recovery is
+    /// refused (`CLOSED`). The renewal 24 h later sends `CLOSE` and a new live `REQ`: after its `EOSE` the actor asks
+    /// the recovery again, `since` = the first recovery's `until` − 120 s (docs/spec/collect.md#live, "Recovery after
+    /// a gap"). Source of truth: the frames written here by hand, the paused clock and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn renewal_does_not_read_the_gap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        // One slot is left: the recovery waits a minute for the next.
+        take_slots(&run, REQUESTS_PER_MINUTE - 1);
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
+        tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        run.actor.hold_reads(true);
+        let (_, until) = gap_span(&next_text(&mut texts).await);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        run.actor.hold_reads(false);
+        tx.send(Message::text(r#"["EOSE","gap"]"#)).await.unwrap();
+        let (second, since, _) = gap_req(&next_text(&mut texts).await);
+        assert_eq!((second.as_str(), since), ("gap-1", until - 120));
+        tx.send(Message::text(format!(
+            r#"["CLOSED","{second}","error: no"]"#
+        )))
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_secs(24 * 3_600 - 30)).await;
+        take_slots(&run, REQUESTS_PER_MINUTE - 1);
+        assert_eq!(
+            next_text(&mut texts).await,
+            r#"["REQ","live-1",{"limit":0}]"#
+        );
+        tx.send(Message::text(r#"["EOSE","live-1"]"#))
+            .await
+            .unwrap();
+        assert_eq!(gap_span(&next_text(&mut texts).await).0, until - 120);
+    }
+
+    /// Property (#1409, hostile): a recovery that the relay refuses (`CLOSED`) answers nothing, so the session of the
+    /// live `REQ` that waited at its request ends no gap. The relay sends `CLOSED` for the recovery, then the live
+    /// `EOSE`, and drops the socket 20 s later: the next connection asks the gap from the same `since`
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written here by hand and the
+    /// `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn refused_recovery_keeps_the_gap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let (mut relay, first) = reconnect(&listener).await;
+        let (since, _) = gap_span(&first);
+        write(&mut relay, r#"["CLOSED","gap","error: no"]"#).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        drop(relay);
+        let (_relay, next) = reconnect(&listener).await;
+        assert_eq!(gap_span(&next).0, since);
+    }
+
+    /// The relay's side of a scripted socket whose reader runs on while the actor holds its reads: the writer, and
+    /// the texts of the actor.
+    async fn split_relay(
+        listener: &TcpListener,
+    ) -> (
+        futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        let (tcp, _) = listener.accept().await.unwrap();
+        tcp.set_nodelay(true).unwrap();
+        let relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let (tx, mut rx) = relay.split();
+        let (fwd, texts) = tokio::sync::mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            while let Some(Ok(m)) = rx.next().await {
+                if let Message::Text(t) = m {
+                    let _ = fwd.send(t.as_str().to_owned());
+                }
+            }
+        });
+        (tx, texts)
+    }
+
+    /// The next text of `split_relay` that is no `CLOSE`, within an hour of the paused clock.
+    async fn next_text(texts: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
+        loop {
+            let text = any_text(texts).await;
+            if !text.starts_with(r#"["CLOSE","#) {
+                return text;
+            }
+        }
+    }
+
+    /// The next text of `split_relay`, within an hour of the paused clock.
+    async fn any_text(texts: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
+        tokio::time::timeout(Duration::from_secs(3_600), texts.recv())
+            .await
+            .expect("no text from the actor")
+            .unwrap()
+    }
+
+    /// Every slot left in the minute of the host ceiling: the next request of the actor waits for the next minute.
+    fn take_all_slots(run: &Run) {
+        while run.table.try_request(&run.url).is_ok() {}
+    }
+
+    /// Property (#1409): a session that the 60 s restart opens after a recovery request does not read the time from
+    /// that request to its start. The pause limit ends the live session; the first recovery goes out with reads held;
+    /// the restart opens the next session, and its own recovery waits for a slot; then the first recovery's `EOSE`
+    /// comes, while that session runs. The recovery that follows asks `since` = the first recovery's `until` − 120 s
+    /// (docs/spec/collect.md#live, rule 2 and "Recovery after a gap"). Source of truth: the frames written here by
+    /// hand, the paused clock and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn restart_after_the_request_does_not_read_the_gap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        // One slot is left: the recovery waits a minute for the next.
+        take_slots(&run, REQUESTS_PER_MINUTE - 1);
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
+        tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        run.actor.hold_reads(true);
+        let (_, until) = gap_span(&next_text(&mut texts).await);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        run.actor.hold_reads(false);
+        // The restart comes 60 s after the release: its recovery finds no slot.
+        tokio::time::sleep(Duration::from_secs(57)).await;
+        take_all_slots(&run);
+        tokio::time::sleep(Duration::from_secs(13)).await;
+        tx.send(Message::text(r#"["EOSE","gap"]"#)).await.unwrap();
+        assert_eq!(gap_span(&next_text(&mut texts).await).0, until - 120);
+    }
+
+    /// Property (#1409): a recovery leaves the gap from the first live end after its request, not from the last. A
+    /// live session runs when the recovery goes out. The pause limit ends it at E1; the 60 s restart opens the next
+    /// session, and its recovery waits for a slot; the pause limit ends that session too, at E2; then the first
+    /// recovery's `EOSE` comes. No session read E1 to the restart, so the recovery that follows asks `since` =
+    /// E1 − 120 s, not E2 − 120 s (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames
+    /// written here by hand, the paused clock and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn first_end_after_the_request_starts_the_gap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
+        tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+        let (_, until) = gap_span(&next_text(&mut texts).await);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let e1 = unix_s(run.clock.unix_ms_at(Instant::now()));
+        assert!(e1 > until);
+        run.actor.hold_reads(true);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        run.actor.hold_reads(false);
+        // The restart comes 60 s after the release: its recovery finds no slot.
+        tokio::time::sleep(Duration::from_secs(57)).await;
+        take_all_slots(&run);
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        run.actor.hold_reads(true);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        run.actor.hold_reads(false);
+        tx.send(Message::text(r#"["EOSE","gap"]"#)).await.unwrap();
+        assert_eq!(gap_span(&next_text(&mut texts).await).0, e1 - 120);
+    }
+
+    /// What the scripted relay of `replaced_recovery_answers_nothing` sends for the first recovery after it read the
+    /// `REQ` of the recovery that replaced it.
+    #[derive(Clone, Copy, Debug)]
+    enum Stale {
+        /// Its `EOSE`: the relay answered it before the `CLOSE` and the new `REQ` came.
+        Eose,
+        /// Two events of its answer, then its `EOSE`.
+        Events,
+        /// A `CLOSED`, as some relays answer a `CLOSE`.
+        Closed,
+    }
+
+    /// Property (#1555): a frame of a recovery that the actor replaced answers nothing. After a restart the first
+    /// recovery R1 (`gap`) goes out with a live session running; the pause limit ends that session, and the 60 s
+    /// restart opens the next one and sends `CLOSE` of R1, then R2 (`gap-1`) from the same `since`. The relay then
+    /// sends the `EOSE`, events or a `CLOSED` of R1: the session of R2 stays open with no copy and no refusal. A relay
+    /// that then drops the socket leaves the gap where it was: the next connection asks from the `since` of R2, not
+    /// from the drop. A relay that answers R2 (its `EOSE` twice, in the same write as the stale frames: one wake) ends
+    /// R2 once and gets `CLOSE` of `gap-1`; a session ran at R2's request, so the gap ends, and the next connection
+    /// asks from the drop (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written
+    /// here by hand, the paused clock and the texts the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn replaced_recovery_answers_nothing() {
+        let w = BASE_MS - 3_600_000;
+        for stale in [Stale::Eose, Stale::Events, Stale::Closed] {
+            for answered in [false, true] {
+                let case = format!("{stale:?}, R2 answered: {answered}");
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let mut run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+                let (mut tx, mut texts) = split_relay(&listener).await;
+                assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
+                tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+                let (r1, since, _) = gap_req(&next_text(&mut texts).await);
+                assert_eq!((r1.as_str(), since), ("gap", unix_s(w) - 120));
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                run.actor.hold_reads(true);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                run.actor.hold_reads(false);
+                let mut before = Vec::new();
+                let r2 = loop {
+                    let text = any_text(&mut texts).await;
+                    if text.starts_with(r#"["REQ","gap"#) {
+                        break text;
+                    }
+                    before.push(text);
+                };
+                assert_eq!(before, [r#"["CLOSE","gap"]"#], "{case}");
+                assert_eq!(gap_req(&r2).0, "gap-1", "{case}");
+                assert_eq!(gap_req(&r2).1, since, "{case}");
+                let mut reports = drain(&mut run).await;
+                let Some(r2_session) = reports.iter().rev().find_map(|r| match r {
+                    Report::SessionOpen(o) if o.method == Method::Req => Some(o.session),
+                    _ => None,
+                }) else {
+                    panic!("want the session of R2: {reports:?}");
+                };
+                let mut frames = Vec::new();
+                if let Stale::Events = stale {
+                    for e in fixtures::synthetic(2) {
+                        frames.push(event_msg(&e).replacen(r#""live""#, r#""gap""#, 1));
+                    }
+                }
+                frames.push(match stale {
+                    Stale::Eose | Stale::Events => r#"["EOSE","gap"]"#.to_owned(),
+                    Stale::Closed => r#"["CLOSED","gap","error: closed"]"#.to_owned(),
+                });
+                if answered {
+                    frames.extend([
+                        r#"["EOSE","gap-1"]"#.to_owned(),
+                        r#"["EOSE","gap-1"]"#.to_owned(),
+                    ]);
+                }
+                for f in &frames {
+                    tx.feed(Message::text(f.as_str())).await.unwrap();
+                }
+                tx.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let after = drain(&mut run).await;
+                let r2_ends: Vec<Status> = after
+                    .iter()
+                    .filter_map(|r| match r {
+                        Report::SessionEnd(e) if e.session == r2_session => Some(e.status),
+                        _ => None,
+                    })
+                    .collect();
+                let want: &[Status] = if answered {
+                    &[Status::Interrupted]
+                } else {
+                    &[]
+                };
+                assert_eq!(r2_ends, want, "{case}: {after:?}");
+                assert!(
+                    !after
+                        .iter()
+                        .any(|r| matches!(r, Report::Copy { .. } | Report::Refused { .. })),
+                    "{case}: {after:?}"
+                );
+                if answered {
+                    assert_eq!(any_text(&mut texts).await, r#"["CLOSE","gap-1"]"#, "{case}");
+                }
+                reports.extend(after);
+                let dropped = unix_s(run.clock.unix_ms_at(Instant::now()));
+                tx.close().await.unwrap();
+                let (_relay, next) = reconnect(&listener).await;
+                let want = if answered { dropped - 120 } else { since };
+                assert_eq!(gap_span(&next).0, want, "{case}");
+            }
+        }
+    }
+
+    /// What the scripted relay of `renewal_survives_the_closed_of_its_close` sends, in one write (one wake of the
+    /// actor), after it read the `CLOSE` of `live` and the `REQ` of `live-1` of the 24 h renewal.
+    #[derive(Clone, Copy, Debug)]
+    enum Renewed {
+        /// A `CLOSED` of `live`, as NIP-01 allows in answer to a `CLOSE`, then the `EOSE` of `live-1`.
+        Closed,
+        /// Two events of `live` that it sent before it read the `CLOSE`, its `CLOSED`, then the `EOSE` of `live-1`.
+        Events,
+        /// A `CLOSED` of `live`, then a `CLOSED` of `live-1`: it refuses the new subscription.
+        Refused,
+    }
+
+    /// Property (#1582): a `CLOSED` that answers the `CLOSE` of the 24 h renewal ends nothing. The relay answers the
+    /// `CLOSE` with `CLOSED` of the old id, then the new `REQ` with `EOSE`, in one wake: the new live session opens at
+    /// that `EOSE` and stays open, the socket stays, and in 2 min the actor sends only the one recovery of the switch. Events of
+    /// the old id before the new `EOSE` are copies of the switch in the new session's id; one of the old id after it
+    /// answers nothing, one of the new id is a copy of the new session. A `CLOSED` of the new id still ends the new
+    /// subscription and the socket, as before (docs/spec/collect.md#live). Source of truth: the frames written here
+    /// by hand, the paused clock and the texts the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn renewal_survives_the_closed_of_its_close() {
+        for case in [Renewed::Closed, Renewed::Events, Renewed::Refused] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+            let (mut tx, mut texts) = split_relay(&listener).await;
+            assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
+            tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(24 * 3_600 + 5)).await;
+            assert_eq!(
+                any_text(&mut texts).await,
+                r#"["CLOSE","live"]"#,
+                "{case:?}"
+            );
+            assert_eq!(
+                any_text(&mut texts).await,
+                r#"["REQ","live-1",{"limit":0}]"#,
+                "{case:?}"
+            );
+            let before = drain(&mut run).await;
+            let Some(renewed_ms) = before.iter().find_map(|r| match r {
+                Report::SessionEnd(e) if e.method == Method::Live && e.status == Status::Ok => {
+                    Some(e.ended_ms)
+                }
+                _ => None,
+            }) else {
+                panic!("{case:?}: the first session ends ok: {before:?}");
+            };
+            let events = fixtures::synthetic(4);
+            let mut frames = Vec::new();
+            if let Renewed::Events = case {
+                frames.extend(events[..2].iter().map(event_msg));
+            }
+            frames.push(r#"["CLOSED","live",""]"#.to_owned());
+            frames.push(match case {
+                Renewed::Closed | Renewed::Events => r#"["EOSE","live-1"]"#.to_owned(),
+                Renewed::Refused => r#"["CLOSED","live-1","error: no"]"#.to_owned(),
+            });
+            for f in &frames {
+                tx.feed(Message::text(f.as_str())).await.unwrap();
+            }
+            tx.flush().await.unwrap();
+            let after = drain(&mut run).await;
+            if let Renewed::Refused = case {
+                assert!(
+                    after.iter().any(|r| matches!(
+                        r,
+                        Report::SessionEnd(e) if e.method == Method::Live && e.status == Status::Interrupted
+                    )),
+                    "{case:?}: {after:?}"
+                );
+                // The socket ends and the actor dials again.
+                let _ = reconnect(&listener).await;
+                continue;
+            }
+            let opened: Vec<SessionId> = after
+                .iter()
+                .filter_map(|r| match r {
+                    Report::SessionOpen(o) if o.method == Method::Live => Some(o.session),
+                    _ => None,
+                })
+                .collect();
+            let [renewed] = opened[..] else {
+                panic!("{case:?}: want one new live session: {after:?}");
+            };
+            assert!(
+                !after.iter().any(|r| matches!(r, Report::SessionEnd(_))),
+                "{case:?}: {after:?}"
+            );
+            let switch = match case {
+                Renewed::Events => 2,
+                _ => 0,
+            };
+            let switched: Vec<(Method, u64)> =
+                copies(&after).into_iter().map(|(_, m, s)| (m, s)).collect();
+            assert_eq!(
+                switched,
+                vec![(Method::Live, renewed.0); switch],
+                "{case:?}"
+            );
+            // After the new `EOSE`: an event of the old id answers nothing, one of the new id is a live copy.
+            tx.send(Message::text(event_msg(&events[2]))).await.unwrap();
+            tx.send(Message::text(event_msg(&events[3]).replacen(
+                r#""live""#,
+                r#""live-1""#,
+                1,
+            )))
+            .await
+            .unwrap();
+            let later = drain(&mut run).await;
+            assert_eq!(
+                copies(&later),
+                [(events[3].id, Method::Live, renewed.0)],
+                "{case:?}: {later:?}"
+            );
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            let quiet = drain(&mut run).await;
+            assert!(
+                !quiet
+                    .iter()
+                    .any(|r| matches!(r, Report::SessionEnd(_) | Report::SessionOpen(_))),
+                "{case:?}: {quiet:?}"
+            );
+            // The one recovery of the switch, from the end of the first session, and nothing else: the socket is
+            // still open (its reader still runs).
+            let (sub, since, _) = gap_req(&any_text(&mut texts).await);
+            assert_eq!(
+                (sub.as_str(), since),
+                ("gap", unix_s(renewed_ms) - 120),
+                "{case:?}"
+            );
+            let text = texts.try_recv();
+            assert!(
+                matches!(text, Err(tokio::sync::mpsc::error::TryRecvError::Empty)),
+                "{case:?}: {text:?}"
+            );
+        }
+    }
+
+    /// Property (#1409): a live subscription asked after a recovery request does not read the time from that request
+    /// on. The relay refuses the live `REQ` (`rate-limited:`) and leaves the recovery open over the host pause; the
+    /// new live `REQ` goes out with the one slot of the minute, and the next recovery waits for its own. The first recovery's
+    /// `EOSE` and the new subscription's `EOSE` come in both orders: the next recovery asks `since` = the first
+    /// recovery's `until` − 120 s (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames
+    /// written here by hand and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn later_subscription_does_not_read_the_gap() {
+        for frames in [
+            [r#"["EOSE","gap"]"#, r#"["EOSE","live"]"#],
+            [r#"["EOSE","live"]"#, r#"["EOSE","gap"]"#],
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let run = spawn_at(
+                Some(listener.local_addr().unwrap()),
+                Some(BASE_MS - 3_600_000),
+            );
+            let (mut relay, first) = reconnect(&listener).await;
+            let (_, until) = gap_span(&first);
+            // Other relays of the host were refused: its ceiling is at the floor, one request a minute, whatever
+            // the spread of the host pause. So the new live `REQ` goes out alone, a minute before the recovery.
+            while run.table.ceiling(&run.url) > REQUESTS_FLOOR {
+                run.table.on_refused(&run.url);
+            }
+            write(&mut relay, r#"["CLOSED","live","rate-limited: slow down"]"#).await;
+            assert_eq!(next_req(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+            let asked = Instant::now();
+            for f in frames {
+                write(&mut relay, f).await;
+            }
+            let again = next_req(&mut relay).await;
+            assert_eq!(asked.elapsed(), Duration::from_secs(60));
+            assert_eq!(gap_span(&again).0, until - 120, "{frames:?}");
+        }
+    }
+
+    /// Property (#1409): a recovery answered after a live session that ended after its request keeps the gap from the
+    /// end of that session, not from the request: the live session read the time from the request to its end
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). A restart sends the live and the recovery `REQ` at S; the
+    /// live session starts, the relay refuses it 20 s later at E with `rate-limited:`, and the recovery's `EOSE` comes
+    /// with no live session running. The next recovery asks `since` = E − 120 s, not S − 120 s. Source of truth: the
+    /// frames written here by hand, the paused clock and the `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn refused_live_after_the_request_keeps_its_end() {
+        let w = BASE_MS - 3_600_000;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+        let (mut relay, first) = reconnect(&listener).await;
+        let (_, until) = gap_span(&first);
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        let e = unix_s(run.clock.unix_ms_at(Instant::now()));
+        assert!(e > until);
+        write(&mut relay, r#"["CLOSED","live","rate-limited: slow down"]"#).await;
+        write(&mut relay, r#"["EOSE","gap"]"#).await;
+        assert_eq!(next_req(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let (again_since, _) = gap_span(&next_req(&mut relay).await);
+        assert_eq!(again_since, e - 120);
+    }
+
+    /// Property (#1409, case 4): a violation in the recovery moves the violation ladder like any other: the live
+    /// session that it ends on the socket resets nothing. A relay that forges every copy of its recovery answer
+    /// ends each recovery `violation`; the waits before the second and the third connection are 15 min and 30 min,
+    /// ±20% (docs/spec/collect.md#backoff). Source of truth: the replay relay's upgrade times.
+    #[tokio::test(start_paused = true)]
+    async fn recovery_violations_move_the_ladder() {
+        let net = replay(config(
+            fixtures::synthetic(20),
+            0,
+            vec![Hostile::ForgedCopy],
+        ))
+        .await;
+        let mut run = spawn(Some((&net, 0)), Some(BASE_MS));
+        let mut ends = Vec::new();
+        while ends.len() < 6 {
+            if let Report::SessionEnd(e) = run.next().await {
+                ends.push((e.method, e.status));
+            }
+        }
+        let per_socket = [
+            (Method::Req, Status::Violation),
+            (Method::Live, Status::Interrupted),
+        ];
+        for socket in ends.chunks(2) {
+            let mut got = socket.to_vec();
+            got.sort_by_key(|&(m, _)| m == Method::Live);
+            assert_eq!(got, per_socket);
+        }
+        let ups = net.counters(0).upgrades;
+        assert!(ups.len() >= 3, "{ups:?}");
+        for (k, (lo, hi)) in [(720, 1_080), (1_440, 2_160)].into_iter().enumerate() {
+            let waited = ups[k + 1] - ups[k];
+            assert!(
+                (Duration::from_secs(lo)..=Duration::from_secs(hi)).contains(&waited),
+                "wait {}: {waited:?}",
+                k + 1
+            );
+        }
     }
 
     /// The start values of docs/spec/collect.md#live, docs/spec/config.md#event-size, docs/spec/flow.md#path and

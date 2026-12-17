@@ -1,0 +1,416 @@
+//! The flow control of collect (docs/spec/flow.md#permits, docs/spec/flow.md#governor,
+//! docs/spec/flow.md#cold-quota): the byte pools that `Derived` sizes, the governor loop on a store of its own, and the
+//! steering of the actors by what it decides and by the cold bytes of the writer. Three rules meet here:
+//!
+//! - the history pool gives a permit only up to the governor's credit, and to none while the cold total holds; the
+//!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
+//! - a relay with `COLD_PER_RELAY` bytes in the cold buffers is not read until they go out;
+//! - the live state of the governor closes the live subscriptions: every one at `closed`, the relays above the
+//!   sole-source value at `sole_closed`; each opens again, with its gap asked as `req`, when the state allows it.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_core::metrics::PermitMetrics;
+use bigbrotr_core::permit::{Credit, Pool};
+use bigbrotr_core::{EventId, Method, RelayId};
+use bigbrotr_net::actor::{Handle, LiveSub};
+use bigbrotr_store::governor::{self, Clock, Governor, Live};
+use bigbrotr_store::writer::{Ack, ColdBytes};
+use bigbrotr_store::{Error, Store, disk};
+use tokio::sync::{mpsc, watch};
+
+use crate::config::{self, Derived};
+
+/// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
+/// subscription first past the history guard (start value).
+pub(super) const SOLE_SOURCE_HIGH: f64 = 0.25;
+/// The sole-source share is counted in buckets of this many milliseconds, over `SHARE_BUCKETS` of them.
+const SHARE_BUCKET_MS: i64 = 3_600_000;
+const SHARE_BUCKETS: usize = 24;
+/// The chain times of acknowledged epochs that wait for the next governor tick; past it a time is dropped, never
+/// waited for (the governor takes the median of a tick).
+const CHAIN_TIMES: usize = 64;
+
+/// The three pools of collect: live and the message pool at their size, history at the cap, its credit 0 until the
+/// governor raises it (docs/spec/flow.md#permits). The gauges of `metrics` show them on `/metrics`: one call per
+/// process, as a second pool on the same handle would write into the same series.
+pub(super) fn pools(d: &Derived, metrics: &PermitMetrics) -> Pool {
+    Pool::with_metrics(
+        d.collect.live_bytes,
+        d.collect.history_cap,
+        config::MESSAGE_POOL,
+        metrics,
+    )
+}
+
+/// The governor's limits from the configuration: the cap of the history pool, `disk_free_min` and
+/// `transfer_per_month` (0: no limit).
+pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governor::Limits {
+    governor::Limits {
+        max: d.collect.history_cap,
+        disk_free_min: match disk_free_min {
+            config::DiskFreeMin::Auto => disk::DiskFreeMin::Auto,
+            config::DiskFreeMin::Bytes(b) => disk::DiskFreeMin::Bytes(b),
+            config::DiskFreeMin::Percent(p) => disk::DiskFreeMin::Percent(p),
+        },
+        transfer_per_month: d.transfer_per_month.unwrap_or(0),
+    }
+}
+
+/// The sample of the sole-source share: 1 id in `every`, and no share while fewer than `floor` sampled ids are in
+/// the 24 h (docs/spec/flow.md#sole-source).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sample {
+    pub(super) every: u64,
+    pub(super) floor: u64,
+}
+
+/// The sample of docs/spec/flow.md#sole-source: 1 id in 64, at least 1,000 ids.
+pub(super) const SAMPLE: Sample = Sample {
+    every: 64,
+    floor: 1_000,
+};
+
+/// The sole-source share of each relay (docs/spec/flow.md#sole-source): of the sampled bodies that a live copy made
+/// new in the last 24 h, the share whose first copy came on the relay's live subscription and of which no other
+/// relay gave a copy since. The admission stage tells it every copy; the flow reads. Clones share the counts.
+#[derive(Clone)]
+pub(super) struct Shares(Arc<Mutex<Sampled>>);
+
+impl Default for Shares {
+    fn default() -> Shares {
+        Shares::new(SAMPLE)
+    }
+}
+
+struct Sampled {
+    sample: Sample,
+    /// The key of the process: a relay cannot choose ids that fall in the sample.
+    key: RandomState,
+    /// Each sampled id that live made new in the 24 h: the relay of its first copy, its hour, and whether that relay
+    /// is still alone on it.
+    ids: HashMap<EventId, First>,
+    /// The hours of the 24 h, oldest first.
+    hours: VecDeque<Hour>,
+}
+
+#[derive(Clone, Copy)]
+struct First {
+    relay: RelayId,
+    hour: i64,
+    alone: bool,
+}
+
+/// One hour: its number since 1970, the sampled ids that live made new in it, and those still alone, by relay.
+struct Hour {
+    hour: i64,
+    new: u64,
+    alone: HashMap<RelayId, u64>,
+}
+
+impl Shares {
+    pub(super) fn new(sample: Sample) -> Shares {
+        Shares(Arc::new(Mutex::new(Sampled {
+            sample,
+            key: RandomState::new(),
+            ids: HashMap::new(),
+            hours: VecDeque::new(),
+        })))
+    }
+
+    /// A copy of `id` from `relay` at `now_ms`, by `method`; `new`: it made the body new. Every copy that reaches
+    /// admission comes here, whatever its method and its verdict.
+    pub(super) fn copy(
+        &self,
+        relay: RelayId,
+        id: &EventId,
+        method: Method,
+        new: bool,
+        now_ms: i64,
+    ) {
+        let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !s.key.hash_one(id).is_multiple_of(s.sample.every.max(1)) {
+            return;
+        }
+        if new && method == Method::Live {
+            s.first(relay, *id, now_ms.div_euclid(SHARE_BUCKET_MS));
+        } else {
+            s.also(relay, id);
+        }
+    }
+
+    /// The relays whose share in the 24 h before `now_ms` is above `share`; none while the sample is under its floor.
+    pub(super) fn above(&self, share: f64, now_ms: i64) -> HashSet<RelayId> {
+        let first = now_ms.div_euclid(SHARE_BUCKET_MS) - i64::try_from(SHARE_BUCKETS).unwrap_or(0);
+        let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut alone: HashMap<RelayId, u64> = HashMap::new();
+        let mut new = 0;
+        for h in s.hours.iter().filter(|h| h.hour > first) {
+            new += h.new;
+            for (relay, n) in &h.alone {
+                *alone.entry(*relay).or_default() += n;
+            }
+        }
+        if new < s.sample.floor {
+            return HashSet::new();
+        }
+        alone
+            .into_iter()
+            .filter(|&(_, n)| ratio(n, new) > share)
+            .map(|(relay, _)| relay)
+            .collect()
+    }
+}
+
+impl Sampled {
+    /// A sampled id that a live copy of `relay` made new in `hour`.
+    fn first(&mut self, relay: RelayId, id: EventId, hour: i64) {
+        if self.hours.back().is_none_or(|h| h.hour < hour) {
+            self.hours.push_back(Hour {
+                hour,
+                new: 0,
+                alone: HashMap::new(),
+            });
+            // The hours that left the 24 h leave with their ids: the sample holds one day.
+            let first = hour - i64::try_from(SHARE_BUCKETS).unwrap_or(0);
+            if self.hours.front().is_some_and(|h| h.hour <= first) {
+                self.hours.retain(|h| h.hour > first);
+                self.ids.retain(|_, f| f.hour > first);
+            }
+        }
+        let Some(h) = self.hours.back_mut() else {
+            return;
+        };
+        // A body that the dedupe map made new twice (its id left the map) keeps its first relay.
+        if self.ids.contains_key(&id) {
+            return;
+        }
+        h.new += 1;
+        *h.alone.entry(relay).or_default() += 1;
+        self.ids.insert(
+            id,
+            First {
+                relay,
+                hour: h.hour,
+                alone: true,
+            },
+        );
+    }
+
+    /// A copy of a sampled id from `relay`: when another relay made it new, that relay is no longer alone on it.
+    fn also(&mut self, relay: RelayId, id: &EventId) {
+        let Some(f) = self.ids.get_mut(id) else {
+            return;
+        };
+        if !f.alone || f.relay == relay {
+            return;
+        }
+        f.alone = false;
+        let (of, hour) = (f.relay, f.hour);
+        if let Some(n) = self
+            .hours
+            .iter_mut()
+            .find(|h| h.hour == hour)
+            .and_then(|h| h.alone.get_mut(&of))
+        {
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
+// The lint guards against a silent cut; a share needs a float, and its last bits change no comparison.
+#[allow(clippy::as_conversions)]
+fn ratio(a: u64, b: u64) -> f64 {
+    if b == 0 { 0.0 } else { a as f64 / b as f64 }
+}
+
+/// The running actors of the role, by relay. The history runner adds and removes them at each read of the registry
+/// (docs/spec/collect.md#relays); the steering reads them. No guard lives across an await.
+pub(super) type Actors = Arc<RwLock<BTreeMap<RelayId, Handle>>>;
+
+/// The actors to read; a panic aborts a release build, so only a test sees the lock poisoned.
+pub(super) fn read_actors(actors: &Actors) -> RwLockReadGuard<'_, BTreeMap<RelayId, Handle>> {
+    actors.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What collect asks of its actors and of the history pool, kept so that each order goes out once, at its change.
+pub(super) struct Steer {
+    /// The credit of the history pool of the actors.
+    pub(super) credit: Credit,
+    /// The credit that the governor sets: a register outside the pool, so that a cold hold sets the pool to 0 while
+    /// the governor's value stays (docs/spec/flow.md#cold-quota, item 1).
+    pub(super) wanted: Credit,
+    pub(super) actors: Actors,
+    pub(super) shares: Shares,
+    /// The relays whose reads wait for their cold rows, and those whose live subscription is closed.
+    held: HashSet<RelayId>,
+    closed: HashSet<RelayId>,
+    live: Live,
+}
+
+impl Steer {
+    pub(super) fn new(credit: Credit, wanted: Credit, actors: Actors, shares: Shares) -> Steer {
+        Steer {
+            credit,
+            wanted,
+            actors,
+            shares,
+            held: HashSet::new(),
+            closed: HashSet::new(),
+            live: Live::Reading,
+        }
+    }
+
+    /// The history pool takes the governor's credit, or 0 while the cold total holds.
+    pub(super) fn credit(&self, cold: &ColdBytes) {
+        self.credit
+            .set(if cold.hold { 0 } else { self.wanted.get() });
+    }
+
+    /// Each relay at `COLD_PER_RELAY` cold bytes or more stops its reads; below, it reads again.
+    pub(super) fn cold(&mut self, cold: &ColdBytes) {
+        for (relay, actor) in read_actors(&self.actors).iter() {
+            let over = cold
+                .relays
+                .get(relay)
+                .is_some_and(|&b| b >= config::COLD_PER_RELAY);
+            if over != self.held.contains(relay) {
+                actor.hold_reads(over);
+                if over {
+                    self.held.insert(*relay);
+                } else {
+                    self.held.remove(relay);
+                }
+            }
+        }
+    }
+
+    /// The live state of the governor at `now_ms`: `closed` closes every live subscription, `sole_closed` those of
+    /// the relays above `SOLE_SOURCE_HIGH`, `reading` none. A subscription that the state no longer closes opens
+    /// again, and its actor asks the gap as `req` (docs/spec/collect.md#live, rule 4).
+    pub(super) fn live(&mut self, live: Live, now_ms: i64) {
+        let closed: HashSet<RelayId> = match live {
+            Live::Reading => HashSet::new(),
+            Live::Closed => read_actors(&self.actors).keys().copied().collect(),
+            Live::SoleClosed => self.shares.above(SOLE_SOURCE_HIGH, now_ms),
+        };
+        let actors = read_actors(&self.actors);
+        for (relay, actor) in actors.iter() {
+            let close = closed.contains(relay);
+            if close != self.closed.contains(relay) {
+                actor.live(if close { LiveSub::Close } else { LiveSub::Open });
+            }
+        }
+        self.closed = closed
+            .into_iter()
+            .filter(|r| actors.contains_key(r))
+            .collect();
+        drop(actors);
+        if live != self.live {
+            tracing::info!(
+                live = live.as_str(),
+                closed = self.closed.len(),
+                "live subscriptions follow the governor"
+            );
+            self.live = live;
+        }
+    }
+}
+
+/// A new store for the governor after its connection failed: the PostgreSQL connection of a `Store` is never opened
+/// again, so without a new one the `governor` row would stop at the first restart of PostgreSQL.
+pub(super) type Connect =
+    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Store, Error>> + Send>> + Send>;
+
+/// The governor loop of collect and the steering of the actors by its state and by the cold bytes.
+pub(super) struct Flow {
+    pub(super) governor: Governor,
+    pub(super) steer: Steer,
+    pub(super) cold: watch::Receiver<ColdBytes>,
+    /// The acknowledgements of the chain: each gives the governor its chain time.
+    pub(super) acks: watch::Receiver<Option<Ack>>,
+    pub(super) chain_times: mpsc::Sender<Duration>,
+    pub(super) connect: Connect,
+}
+
+impl Flow {
+    /// Runs until `clock` ends. The cold bytes act at once, never at the tick: the quota protects memory
+    /// (docs/spec/flow.md#cold-quota). A tick whose row was not written opens a new store for the next one.
+    pub(super) async fn run(mut self, mut store: Store, mut clock: impl Clock) {
+        let mut cold_open = true;
+        let mut acks_open = true;
+        self.on_cold();
+        loop {
+            tokio::select! {
+                at = clock.tick() => {
+                    let Some(at) = at else { return };
+                    if let Some(fresh) = self.tick(&store, at).await {
+                        store = fresh;
+                    }
+                }
+                changed = self.cold.changed(), if cold_open => match changed {
+                    Ok(()) => self.on_cold(),
+                    Err(_) => cold_open = false,
+                },
+                changed = self.acks.changed(), if acks_open => match changed {
+                    Ok(()) => {
+                        let ack = *self.acks.borrow_and_update();
+                        if let Some(a) = ack {
+                            // A full channel drops the time: the chain never waits for the governor.
+                            let _ = self.chain_times.try_send(Duration::from_millis(u64::from(a.chain_ms)));
+                        }
+                    }
+                    Err(_) => acks_open = false,
+                },
+            }
+        }
+    }
+
+    fn on_cold(&mut self) {
+        let cold = self.cold.borrow_and_update().clone();
+        self.steer.cold(&cold);
+        self.steer.credit(&cold);
+    }
+
+    /// One governor tick at `at`; a new store when the row was not written and one could be opened.
+    async fn tick(&mut self, store: &Store, at: SystemTime) -> Option<Store> {
+        let fresh = match self.governor.tick(store, at).await {
+            Ok(state) => {
+                self.steer.live(state.live, unix_ms(at));
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "governor row not written; the governor opens a new store");
+                match (self.connect)().await {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "the governor has no new store yet");
+                        None
+                    }
+                }
+            }
+        };
+        self.steer.credit(&self.cold.borrow());
+        fresh
+    }
+}
+
+fn unix_ms(at: SystemTime) -> i64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// The channel of the chain times, sized as the governor takes them.
+pub(super) fn chain_times() -> (mpsc::Sender<Duration>, mpsc::Receiver<Duration>) {
+    mpsc::channel(CHAIN_TIMES)
+}
+
+#[cfg(test)]
+mod tests;

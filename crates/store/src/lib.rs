@@ -20,6 +20,7 @@ mod url;
 pub mod writer;
 
 use std::fmt;
+use std::future::Future;
 
 use bigbrotr_core::doc::Document;
 use schemars::JsonSchema;
@@ -78,18 +79,25 @@ pub enum Error {
         ledger: u32,
         known: u32,
     },
-    /// Another process holds the collect lock of this database (docs/spec/collect.md#role).
+    /// Another process holds the collect lock of this database (docs/spec/collect.md#role), or held it after this writer
+    /// opened and left a journal row with the number of an epoch of this writer.
     CollectLocked,
     /// A row of an epoch cites a relay id that the registry does not hold, so its `relays` copy cannot be written.
     NoRelay { relay: u32 },
-    /// The PostgreSQL transaction of an epoch did not answer in 5 s (docs/spec/flow.md#epoch).
-    Timeout { at: String },
+    /// PostgreSQL did not answer a step in `after_s` seconds: the transaction of an epoch (5 s,
+    /// docs/spec/flow.md#epoch) or a new connection (its connect timeout).
+    Timeout { at: String, after_s: u64 },
     /// Collect holds this database and acknowledged no epoch after `after` in `waited_s` seconds, so `doctor` cannot
     /// tell the bodies of the epoch in flight from a fault (docs/spec/data.md#write-chain).
     EpochInFlight { after: i64, waited_s: u64 },
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
+    /// `backup run` refused before it wrote anything: no target or credentials that cannot be read, or a `file://`
+    /// target on the file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
+    BackupRefused { reason: String, fix: String },
+    /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
+    BackupFailed { detail: String, fix: String },
     /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
     /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on.
     PruneRefused { reason: String, fix: String },
@@ -109,6 +117,7 @@ impl Error {
             Error::Url { .. }
             | Error::Changed { .. }
             | Error::Newer { .. }
+            | Error::BackupRefused { .. }
             | Error::PruneRefused { .. } => 2,
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
@@ -116,6 +125,7 @@ impl Error {
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
+            | Error::BackupFailed { .. }
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. } => 1,
             Error::Behind { .. } => 3,
@@ -147,13 +157,15 @@ impl fmt::Display for Error {
             ),
             Error::CollectLocked => f.write_str("another collect holds this database"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
-            Error::Timeout { at } => write!(f, "postgres: {at}: no answer in 5 s"),
+            Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
             Error::EpochInFlight { after, waited_s } => write!(
                 f,
                 "collect acknowledged no epoch after epoch {after} in {waited_s} s: the epoch in flight can have its \
                  events written and its sightings not yet, so the events without sighting cannot be counted now"
             ),
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
+            Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
+            Error::BackupFailed { detail, .. } => f.write_str(detail),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
             Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
             Error::ChainHeld { table } => write!(
@@ -177,6 +189,8 @@ impl std::error::Error for Error {
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
             | Error::Behind { .. }
+            | Error::BackupRefused { .. }
+            | Error::BackupFailed { .. }
             | Error::PruneRefused { .. }
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. } => None,
@@ -197,13 +211,14 @@ pub(crate) fn pg_error(at: impl Into<String>) -> impl FnOnce(tokio_postgres::Err
 /// One installation: the ClickHouse database of the record and the PostgreSQL database of coordination.
 pub struct Store {
     ch: clickhouse::Client,
-    /// One connection: `migrate` holds its advisory lock and its transactions on it.
-    pg: tokio_postgres::Client,
+    /// One connection that the requests of the store share, opened again after it ended: each read and write of the
+    /// store runs on it through `pg::Shared::run`. `migrate` holds its advisory lock and its transactions on it.
+    pg: pg::Shared,
     /// The PostgreSQL URL: the writer opens its own connection with it, for its transactions.
     pg_config: tokio_postgres::Config,
     /// The connection of the transactions of the store itself (`Store::fetch_failed`): a transaction on `pg` would
     /// take in every request that another task sends on it meanwhile. Opened at its first use.
-    pg_tx: tokio::sync::Mutex<pg::Connection>,
+    pg_tx: pg::Slot,
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
     /// secret files (v0.3, docs/spec/code.md#isolation).
     ch_password: String,
@@ -230,9 +245,9 @@ impl Store {
             .map_err(ch_error("connect"))?;
         Ok(Store {
             ch: client,
-            pg: postgres_client(pg).await?,
+            pg: pg::Shared::open(pg).await?,
             pg_config: pg.clone(),
-            pg_tx: tokio::sync::Mutex::new(pg::Connection::new(pg.clone(), false)),
+            pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
         })
     }
@@ -253,7 +268,8 @@ impl Store {
     /// is 0 and nobody holds the collect lock (docs/spec/data.md#writer-stopped). It needs the column `query_id` of
     /// `system.processes`; a user without it gets the engine's `ACCESS_DENIED`, never 0.
     pub async fn chain_inserts_running(&self) -> Result<u64, Error> {
-        writer::ChainIds::read(&self.ch, &self.pg)
+        self.pg
+            .run(pg::Again::Always, |c| writer::ChainIds::read(&self.ch, c))
             .await?
             .running(&self.ch)
             .await
@@ -263,8 +279,23 @@ impl Store {
         &self.ch
     }
 
+    /// The newest connection of the store, open or not: it never opens one. The doors of the sub-lanes (`migrate`,
+    /// `ops`) take it; a call through `postgres_run` opens a new one.
     pub(crate) fn postgres(&self) -> &tokio_postgres::Client {
-        &self.pg
+        self.pg.client()
+    }
+
+    /// Runs `call` on the connection of the store, opened again when it ended (`pg::Shared::run`).
+    pub(crate) async fn postgres_run<'s, T, F, Fut>(
+        &'s self,
+        again: pg::Again,
+        call: F,
+    ) -> Result<T, Error>
+    where
+        F: Fn(&'s tokio_postgres::Client) -> Fut,
+        Fut: Future<Output = Result<T, Error>>,
+    {
+        self.pg.run(again, call).await
     }
 }
 
@@ -289,20 +320,48 @@ pub(crate) fn postgres_config(url: &str) -> Result<tokio_postgres::Config, Error
         })
 }
 
-/// The client of one PostgreSQL connection, whose connection task runs until the client drops or the server ends it.
+/// The longest wait for a new PostgreSQL connection when the URL sets no `connect_timeout`. A started server answers
+/// in milliseconds; a stopped or hung one makes each call that needs a new connection fail in this time, not hang.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn connect_wait(config: &tokio_postgres::Config) -> std::time::Duration {
+    config
+        .get_connect_timeout()
+        .copied()
+        .unwrap_or(CONNECT_TIMEOUT)
+}
+
+/// The error of a new connection that PostgreSQL did not answer in the connect timeout of `config`.
+pub(crate) fn connect_timed_out(config: &tokio_postgres::Config) -> Error {
+    Error::Timeout {
+        at: "connect".to_owned(),
+        after_s: connect_wait(config).as_secs(),
+    }
+}
+
+/// The client of one PostgreSQL connection, whose connection task runs until the client drops or the server ends it,
+/// and how that task ended (`pg::Ended`). The connect timeout of the URL, else `CONNECT_TIMEOUT`, bounds the whole
+/// connect: `tokio-postgres` bounds only the TCP connect with it, and a server that takes the socket and never answers
+/// would hang the call.
 pub(crate) async fn postgres_client(
     config: &tokio_postgres::Config,
-) -> Result<tokio_postgres::Client, Error> {
-    let (client, connection) = config
-        .connect(tokio_postgres::NoTls)
+) -> Result<(tokio_postgres::Client, pg::Ended), Error> {
+    let wait = connect_wait(config);
+    let (client, connection) = tokio::time::timeout(wait, config.connect(tokio_postgres::NoTls))
         .await
+        .map_err(|_| connect_timed_out(config))?
         .map_err(pg_error("connect"))?;
+    let (end, ended) = tokio::sync::watch::channel(None);
     tokio::spawn(async move {
-        if let Err(e) = connection.await {
+        let done = connection.await;
+        if let Err(e) = &done {
             tracing::warn!(error = %e, "postgres connection ended");
         }
+        // The task fails with an answer that ends the session only when no request waited for it: the answer of a
+        // request goes to that request.
+        end.send_replace(Some(done.is_err_and(|e| pg::server_end(&e))));
     });
-    Ok(client)
+    Ok((client, pg::Ended::new(ended)))
 }
 
 /// The hosts of the two engine URLs, for the dial guard, which refuses an engine address on every port

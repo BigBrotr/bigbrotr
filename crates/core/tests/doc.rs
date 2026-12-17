@@ -493,11 +493,39 @@ fn presence_counts_add_up() {
     assert!(round_trip("sightings", &bad.to_string()).is_err());
 }
 
-/// The values whose source comes in a later stage (the Design of issue #552): set to `null` in a golden document,
-/// each is read and written as `null`, never `0` and never absent.
+/// The values whose source comes in a later stage (the Design of issue #552), and the values that `status` did not read
+/// (#1547, docs/spec/api.md#res-status): set to `null` in a golden document, each is read and written as `null`, never
+/// `0` and never absent.
 #[test]
 fn value_without_source_is_null() {
-    let cases: [(&str, &[&str]); 4] = [
+    let cases: [(&str, &[&str]); 5] = [
+        (
+            "status",
+            &[
+                "/setup",
+                "/config_hash",
+                "/config_applied",
+                "/generated_current",
+                "/schema/clickhouse",
+                "/schema/postgres",
+                "/roles/collect/governor/credit_ratio",
+                "/roles/collect/governor/parts_max",
+                "/roles/collect/governor/merge_pool_ratio",
+                "/lag/admit_s",
+                "/lag/epoch_s",
+                "/lag/chain_s",
+                "/lag/derived_s",
+                "/lag/live_p95_s",
+                "/memory/collect/used_bytes",
+                "/memory/clickhouse/used_bytes",
+                "/memory/postgres/used_bytes",
+                "/backup",
+                "/notify",
+                "/heartbeat",
+                "/alerts",
+                "/warnings",
+            ],
+        ),
         (
             "event",
             &[
@@ -551,6 +579,32 @@ fn value_without_source_is_null() {
             assert_eq!(object.get(key), Some(&Value::Null), "{name}{path}");
         }
         assert_eq!(schema_errors(name, &back), Vec::<String>::new(), "{name}");
+    }
+    // `memory` always has its three services: one that is absent is refused, by the type and by the schema.
+    let mut status: Value = serde_json::from_str(&golden("status")).unwrap();
+    status["memory"]
+        .as_object_mut()
+        .unwrap()
+        .remove("clickhouse");
+    assert!(round_trip("status", &status.to_string()).is_err());
+    assert!(!schema_errors("status", &status).is_empty());
+    // The key of a value not read stays: the schema refuses a status document without it.
+    for path in [
+        "/alerts",
+        "/config_hash",
+        "/lag/chain_s",
+        "/roles/collect/governor/parts_max",
+        "/memory/collect/used_bytes",
+    ] {
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        let mut without: Value = serde_json::from_str(&golden("status")).unwrap();
+        let object = if parent.is_empty() {
+            without.as_object_mut()
+        } else {
+            without.pointer_mut(parent).and_then(Value::as_object_mut)
+        };
+        object.unwrap().remove(key);
+        assert!(!schema_errors("status", &without).is_empty(), "{path}");
     }
     // A `null` that no stage fills is never read as a value: `latest.net` holds nothing but `null`.
     let mut relay: Value = serde_json::from_str(&golden("relay")).unwrap();
@@ -652,15 +706,16 @@ fn status_of_cli_md() {
 }
 
 /// Every key of `bigbrotr.status/1` at v0.2, objects and their keys; `[]` stands for the items of an array. The
-/// committed schema keeps each with its type (docs/spec/code.md#migrations).
+/// committed schema keeps each with its type (docs/spec/code.md#migrations); a value that `status` may not read takes
+/// `null` too (the `DECISIONS.md` row of "not read", docs/spec/api.md#res-status).
 const V02: &[(&str, &str)] = &[
     ("format", "string"),
     ("bigbrotr", "string"),
     ("as_of_ms", "integer"),
-    ("config_hash", "string"),
+    ("config_hash", "null|string"),
     ("schema", "object"),
-    ("schema.clickhouse", "integer"),
-    ("schema.postgres", "integer"),
+    ("schema.clickhouse", "integer|null"),
+    ("schema.postgres", "integer|null"),
     ("roles", "object"),
     ("roles.collect", "object"),
     ("roles.collect.state", "string"),
@@ -681,16 +736,16 @@ const V02: &[(&str, &str)] = &[
     ("roles.collect.ingest.dedupe_hit_ratio", "number"),
     ("roles.collect.ingest.repeated_bodies_ratio", "number"),
     ("roles.collect.governor", "object"),
-    ("roles.collect.governor.credit_ratio", "number"),
-    ("roles.collect.governor.parts_max", "integer"),
-    ("roles.collect.governor.merge_pool_ratio", "number"),
+    ("roles.collect.governor.credit_ratio", "null|number"),
+    ("roles.collect.governor.parts_max", "integer|null"),
+    ("roles.collect.governor.merge_pool_ratio", "null|number"),
     ("roles.collect.governor.wanted", "integer"),
     ("lag", "object"),
-    ("lag.admit_s", "number"),
-    ("lag.epoch_s", "number"),
-    ("lag.chain_s", "number"),
-    ("lag.derived_s", "number"),
-    ("lag.live_p95_s", "number"),
+    ("lag.admit_s", "null|number"),
+    ("lag.epoch_s", "null|number"),
+    ("lag.chain_s", "null|number"),
+    ("lag.derived_s", "null|number"),
+    ("lag.live_p95_s", "null|number"),
     ("disk", "object"),
     ("disk.used_bytes", "integer"),
     ("disk.free_bytes", "integer"),
@@ -700,9 +755,9 @@ const V02: &[(&str, &str)] = &[
     ("disk.days_to_history_stop", "integer|null"),
     ("memory", "object"),
     ("memory.collect", "object"),
-    ("memory.collect.used_bytes", "integer"),
+    ("memory.collect.used_bytes", "integer|null"),
     ("memory.collect.limit_bytes", "integer"),
-    ("alerts", "array"),
+    ("alerts", "array|null"),
     ("alerts[]", "object"),
     ("alerts[].name", "string"),
     ("alerts[].since_ms", "integer"),
@@ -710,7 +765,7 @@ const V02: &[(&str, &str)] = &[
     ("alerts[].fix", "array"),
     ("alerts[].fix[]", "string"),
     ("alerts[].doc", "string"),
-    ("warnings", "array"),
+    ("warnings", "array|null"),
     ("warnings[]", "object"),
     ("warnings[].name", "string"),
     ("warnings[].since_ms", "integer"),

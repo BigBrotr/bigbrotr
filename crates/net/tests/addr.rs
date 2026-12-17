@@ -17,8 +17,9 @@ mod addr {
     use bigbrotr_core::refusal::{Pause, Refusal};
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
-        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_SOCKETS, OPENS_PER_SECOND,
-        OTHER_SOCKETS, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table,
+        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
+        LIVE_SOCKETS, OPENS_PER_SECOND, OTHER_SOCKETS, REQUESTS_FLOOR, REQUESTS_PER_MINUTE,
+        RISE_EVERY, SocketSlot, Table,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
@@ -801,5 +802,130 @@ mod addr {
         clock.advance(Duration::from_secs(50));
         assert_eq!(waiting.await.unwrap(), Some(pause));
         assert!(table.request(&r).await.is_err());
+    }
+
+    /// The ranges of the test file, in the form that `gates/seeds/` writes.
+    fn test_ranges() -> CdnRanges {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cdn-ranges.txt"),
+        )
+        .unwrap();
+        CdnRanges::parse(&text).unwrap()
+    }
+
+    /// Property: an address inside a range of the file has no socket cap of either kind and keeps the open rate of
+    /// every address, 4 a second; an address outside has both caps; the provider of the range names the `cdn` field.
+    /// Sources of truth: the ranges of tests/data/cdn-ranges.txt (104.16.0.0/13 is 104.16.0.0 to 104.23.255.255) and
+    /// the table of docs/spec/collect.md#limits ("exempt from the socket caps, not from the open rate").
+    #[test]
+    fn cdn_exempt() {
+        let clock = FakeClock::new();
+        let table = Table::with_cdn(clock.clone(), &NetMetrics::default(), test_ranges());
+        let cdn: IpAddr = "104.23.255.254".parse().unwrap();
+        let outside: IpAddr = "104.24.0.1".parse().unwrap();
+        assert_eq!(table.cdn(cdn), Some("cloudflare"));
+        assert_eq!(
+            table.cdn("::ffff:104.16.0.1".parse().unwrap()),
+            Some("cloudflare")
+        );
+        assert_eq!(
+            table.cdn("2606:4700::1".parse().unwrap()),
+            Some("cloudflare")
+        );
+        assert_eq!(table.cdn(outside), None);
+        assert_eq!(table.cdn("2606:4701::1".parse().unwrap()), None);
+
+        let mut held = Vec::new();
+        for kind in [Kind::Live, Kind::Other] {
+            for _ in 0..3 * LIVE_SOCKETS {
+                held.push(table.socket(cdn, kind).expect("a CDN address has no cap"));
+            }
+        }
+        // A live dial to the CDN address still gets its place: no `revisit`.
+        let relay = relay(0, 0);
+        let places = table
+            .try_admit(&relay, &[SocketAddr::new(cdn, 443)], Kind::Live)
+            .unwrap();
+        assert_eq!(places.len(), 1);
+        for (kind, cap) in [(Kind::Live, LIVE_SOCKETS), (Kind::Other, OTHER_SOCKETS)] {
+            for _ in 0..cap {
+                held.push(table.socket(outside, kind).unwrap());
+            }
+            assert!(
+                table.socket(outside, kind).is_none(),
+                "{kind:?} past its cap"
+            );
+        }
+        for ip in [cdn, outside] {
+            for _ in 0..OPENS_PER_SECOND {
+                table.try_open(ip).unwrap();
+            }
+            assert_eq!(table.try_open(ip), Err(SECOND), "{ip}");
+        }
+        clock.advance(SECOND);
+        assert_eq!(table.try_open(cdn), Ok(()));
+        // A table with no ranges caps every address.
+        let plain = Table::with_cdn(clock.clone(), &NetMetrics::default(), CdnRanges::default());
+        assert_eq!(plain.cdn(cdn), None);
+    }
+
+    /// Property: the parse refuses the whole file at its first bad line and names the line, counted from 1 with the
+    /// comments and the blank lines; a line with no source is refused. Source of truth: the line form
+    /// `<CIDR> <provider> <source URL>` of docs/spec/census.md#seeds, "Refresh".
+    #[test]
+    fn cdn_ranges_parse() {
+        let head =
+            "# date: 2026-12-17\n\n104.16.0.0/13 cloudflare https://www.cloudflare.com/ips-v4\n";
+        let bad = [
+            ("104.16.0.0/13 cloudflare", "no source"),
+            ("104.16.0.0/13", "no provider"),
+            (
+                "104.16.0.0/13 cloudflare https://a.example/ips extra",
+                "more than three fields",
+            ),
+            (
+                "104.16.0.0/13 cloudflare http://a.example/ips",
+                "the source is not an https URL",
+            ),
+            (
+                "104.16.0.0 cloudflare https://a.example/ips",
+                "not a CIDR range",
+            ),
+            (
+                "104.16.0/13 cloudflare https://a.example/ips",
+                "not an address",
+            ),
+            (
+                "104.16.0.0/x cloudflare https://a.example/ips",
+                "not a prefix length",
+            ),
+            (
+                "104.16.0.0/33 cloudflare https://a.example/ips",
+                "prefix length too long",
+            ),
+            (
+                "2606:4700::/129 cloudflare https://a.example/ips",
+                "prefix length too long",
+            ),
+            (
+                "104.16.0.1/13 cloudflare https://a.example/ips",
+                "host bits set",
+            ),
+            (
+                "2606:4700::1/32 cloudflare https://a.example/ips",
+                "host bits set",
+            ),
+        ];
+        for (line, why) in bad {
+            let got = CdnRanges::parse(&format!("{head}{line}\n# after\n"));
+            assert_eq!(got, Err(CdnError { line: 4, why }), "{line}");
+            assert_eq!(got.unwrap_err().to_string(), format!("line 4: {why}"));
+        }
+        // Only comments and blank lines: no range, every address capped.
+        assert_eq!(
+            CdnRanges::parse("# date: 2026-12-17\n\n"),
+            Ok(CdnRanges::default())
+        );
+        assert_ne!(test_ranges(), CdnRanges::default());
     }
 }

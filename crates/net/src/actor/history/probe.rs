@@ -38,6 +38,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let probe = probe::classify(&Answers::of(&steps), page);
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);
         self.ctx.broad.send_replace(probe.broad_filters_refused);
+        let broad = probe.broad_filters_refused;
+        self.ctx.note(|s| s.broad_filters_refused = Some(broad));
         let _ = reply.send(Probed { probe, steps });
     }
 
@@ -63,6 +65,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
         let until = now.saturating_sub(HOUR);
         let filter = Filter {
+            kinds: None,
             since: None,
             until: Some(until),
             limit: Some(1),

@@ -1,56 +1,215 @@
-//! `Coordination`: the reads of the status rows, from PostgreSQL alone, so `status` works while ClickHouse is down
-//! and shows the last state while collect is stopped (docs/spec/flow.md#status, DECISIONS.md "The status rows").
+//! `Coordination`: the status rows, from PostgreSQL alone, so `status` works while ClickHouse is down and shows the
+//! last state while collect is stopped (docs/spec/flow.md#status, DECISIONS.md "The status rows"): their reads, and
+//! the writes of collect into `relay_status`, the tick and the host pause (docs/spec/collect.md#backoff).
+//!
+//! One connection, opened again after it ended (a restart of PostgreSQL, a terminated backend): a read or an
+//! idempotent write runs again once on the new connection, a count only when PostgreSQL answered that it ended the
+//! session (`pg::Again`). Calls take the connection one at a time; a connect that timed out is the answer of each call
+//! that waited for it (`pg::Timeouts`), so no call waits for more than one connect timeout of other calls.
+//!
+//! A read of more than one statement runs in one REPEATABLE READ READ ONLY transaction: its rows come from one
+//! committed state, and it writes nothing. A call cancelled in flight leaves no transaction open: it drops the client,
+//! so the connection closes and the next call opens a new one (`pg::Connection::run`).
+
+use std::future::Future;
+use std::time::SystemTime;
+
+use bigbrotr_core::RelayId;
+use bigbrotr_core::url::RelayUrl;
+use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
-use crate::pg::rows::relay_status::{self, Listed, RelayStatus};
+use crate::pg::rows::relay_status::{self, Listed, RelayStatus, Tick};
+use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::{Error, pg, pg_error};
 
 /// The writer name of the `batch` rows of collect.
 const COLLECT: &str = "collect";
 
-/// One PostgreSQL connection of the coordination database. Each read is one statement.
+/// One PostgreSQL connection of the coordination database.
 pub struct Coordination {
-    pg: tokio_postgres::Client,
+    pg: Slot,
+}
+
+/// The rows of `status` from one committed state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    /// The `governor` row, or `None` before the first tick of a governor.
+    pub governor: Option<Governor>,
+    /// The newest `batch` rows of collect, the highest epoch first.
+    pub epochs: Vec<Batch>,
+    /// The insert days marked for a locator rebuild, by table and day.
+    pub marked_days: Vec<Mark>,
+}
+
+/// The answer for one relay URL. "Not found" and "cannot answer" are different exits (docs/spec/cli.md#exit-codes).
+#[derive(Clone, Debug, PartialEq)]
+pub enum RelayLookup {
+    /// No `relay` row has the URL.
+    NoRelay,
+    /// A relay with no `relay_status` row: collect has not written one for it yet.
+    NoRow,
+    Row(Box<RelayStatus>),
 }
 
 impl Coordination {
     /// `postgres_url`: a libpq URL, as for `Store::connect`. No ClickHouse request: the connection is the only I/O.
     pub async fn connect(postgres_url: &str) -> Result<Coordination, Error> {
-        let config = crate::postgres_config(postgres_url)?;
-        Ok(Coordination {
-            pg: crate::postgres_client(&config).await?,
-        })
+        let mut pg = Connection::new(crate::postgres_config(postgres_url)?, false);
+        pg.client().await?;
+        Ok(Coordination { pg: Slot::new(pg) })
     }
 
-    /// The `governor` row, or `None` before the first tick of a governor.
-    pub async fn governor(&self) -> Result<Option<Governor>, Error> {
-        governor::read(&self.pg).await
+    /// The governor row, the newest `n` epochs of collect and the marked days, from one snapshot: a tick that commits
+    /// while the read runs is in all three or in none.
+    pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
+        self.run(Again::Always, |mut c| async move {
+            let snapshot = snapshot(&mut c, n).await;
+            (c, snapshot)
+        })
+        .await
     }
 
     /// Every `relay_status` row with the URL of its relay, in relay order, from one snapshot.
     pub async fn relay_statuses(&self) -> Result<Vec<Listed>, Error> {
-        relay_status::list(&self.pg).await
+        self.run(Again::Always, |c| async move {
+            let rows = relay_status::list(&c).await;
+            (c, rows)
+        })
+        .await
     }
 
-    /// The row of the relay whose stored URL is `url`; `None` for a URL of no relay, or a relay with no row yet.
-    pub async fn relay_status(&self, url: &str) -> Result<Option<RelayStatus>, Error> {
-        relay_status::read_url(&self.pg, url).await
-    }
-
-    /// The newest `n` `batch` rows of collect, the highest epoch first.
-    pub async fn epochs(&self, n: u32) -> Result<Vec<Batch>, Error> {
-        batch::newest(&self.pg, COLLECT, n).await
+    /// The status of the relay whose stored URL is `url`, in one statement. `RelayUrl` is the canonical form that the
+    /// `relay` table stores, so two spellings of one URL find one relay.
+    pub async fn relay(&self, url: &RelayUrl) -> Result<RelayLookup, Error> {
+        let row = self
+            .run(Again::Always, |c| async move {
+                let row = relay_status::read_url(&c, url.as_str()).await;
+                (c, row)
+            })
+            .await?;
+        Ok(match row {
+            None => RelayLookup::NoRelay,
+            Some(None) => RelayLookup::NoRow,
+            Some(Some(row)) => RelayLookup::Row(Box::new(row)),
+        })
     }
 
     /// W, in Unix milliseconds: the highest `w` of collect, as `Store::w_ms` reads it; `None` before its first epoch.
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
-        pg::w_ms(&self.pg).await.map_err(pg_error("read W"))
+        self.run(Again::Always, |c| async move {
+            let w = pg::w_ms(&c).await.map_err(pg_error("read W"));
+            (c, w)
+        })
+        .await
     }
 
-    /// The insert days marked for a locator rebuild, by table and day.
-    pub async fn marked_days(&self) -> Result<Vec<Mark>, Error> {
-        marked_day::list(&self.pg).await
+    /// The highest `version` of the PostgreSQL ledger `schema_migrations` (docs/spec/data.md#migrations); `None` with
+    /// no row.
+    pub async fn postgres_schema(&self) -> Result<Option<i32>, Error> {
+        self.run(Again::Always, |c| async move {
+            let version = c
+                .query_one("SELECT max(version) FROM schema_migrations", &[])
+                .await
+                .and_then(|r| r.try_get(0))
+                .map_err(pg_error("read the PostgreSQL schema version"));
+            (c, version)
+        })
+        .await
     }
+
+    /// Writes the pause of the host of `relay`, its end `until` and its wait `wait_s` in seconds, into the row of every
+    /// relay of that host, at `at` (docs/spec/collect.md#backoff, rule 1). A row keeps the later end of two pauses,
+    /// with the wait of that end, so a pause written late never shortens a newer one. A relay without a row gets one.
+    /// Returns the rows written; `Error::NoRelay` when the registry has no `relay`.
+    pub async fn pause_host(
+        &self,
+        relay: RelayId,
+        at: SystemTime,
+        until: SystemTime,
+        wait_s: i32,
+    ) -> Result<u64, Error> {
+        // Both statements give the same rows again: the call runs again whole.
+        self.run(Again::Always, |c| async move {
+            let written = pause(&c, relay, at, until, wait_s).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// Writes the tick of collect at `at`: the tick columns of each relay of `ticks` whose values changed
+    /// (docs/spec/flow.md#status). The pause and the counters of a row keep their values. Returns the rows written.
+    pub async fn upsert_relay_status(&self, at: SystemTime, ticks: &[Tick]) -> Result<u64, Error> {
+        self.run(Again::Always, |c| async move {
+            let written = relay_status::upsert_changed(&c, at, ticks).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// Counts one new connection attempt to `relay` at `at`, in its hour and its day (docs/spec/collect.md#limits). A
+    /// count whose connection ended with no answer is not sent again: it can have counted. Its error is the answer,
+    /// and the next call opens a new connection.
+    pub async fn count_connection(&self, relay: RelayId, at: SystemTime) -> Result<(), Error> {
+        let key = relay_key(relay)?;
+        self.run(Again::Unless, |c| async move {
+            let counted = relay_status::count_connection(&c, key, at).await;
+            (c, counted)
+        })
+        .await
+    }
+
+    async fn run<T, F, Fut>(&self, again: Again, call: F) -> Result<T, Error>
+    where
+        F: Fn(Client) -> Fut,
+        Fut: Future<Output = (Client, Result<T, Error>)>,
+    {
+        let (mut pg, seen) = self.pg.lock().await;
+        pg.run(again, seen, call).await
+    }
+}
+
+/// The three reads of `Coordination::snapshot`, in one REPEATABLE READ READ ONLY transaction.
+async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
+    let tx = c
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await
+        .map_err(pg_error("start a read-only transaction"))?;
+    let snapshot = Snapshot {
+        governor: governor::read(&tx).await?,
+        epochs: batch::newest(&tx, COLLECT, n).await?,
+        marked_days: marked_day::list(&tx).await?,
+    };
+    end(tx).await?;
+    Ok(snapshot)
+}
+
+/// The pause of `Coordination::pause_host`: the host of `relay`, then the rows of that host.
+async fn pause(
+    c: &Client,
+    relay: RelayId,
+    at: SystemTime,
+    until: SystemTime,
+    wait_s: i32,
+) -> Result<u64, Error> {
+    let key = relay_key(relay)?;
+    let host: i32 = c
+        .query_opt("SELECT host FROM relay WHERE id = $1", &[&key])
+        .await
+        .map_err(pg_error("read the host of a relay"))?
+        .ok_or(Error::NoRelay { relay: relay.0 })?
+        .get(0);
+    relay_status::pause_host(c, host, at, until, wait_s).await
+}
+
+/// Ends a read-only transaction. It wrote nothing, so `COMMIT` only frees its snapshot.
+async fn end(tx: Transaction<'_>) -> Result<(), Error> {
+    tx.commit()
+        .await
+        .map_err(pg_error("end a read-only transaction"))
 }

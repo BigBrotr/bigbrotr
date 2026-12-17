@@ -1,0 +1,332 @@
+//! The live filter and the brakes of a live socket as pure state on an injected clock (docs/spec/collect.md#live):
+//! the kinds that the live `REQ` asks for, the token bucket of a relay, and the spans in which the actor did not read
+//! the socket, with the pause limit and the 60 s restart. No socket, no task: the actor gives each the time of its
+//! clock (`addr::Clock::now`) and asks what to do.
+
+use std::collections::VecDeque;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bigbrotr_core::{Kind, KindPolicy, Level};
+
+/// The most kinds that a live `REQ` lists (start value, docs/spec/config.md#filters).
+pub const KEPT_MAX: usize = 64;
+/// The most runs that the `skipped` note of a session row holds (docs/spec/collect.md#sessions). Past it the two runs
+/// with the fewest kept kinds between them become one: the note can name a kept kind as skipped, which makes only its
+/// absence unknown, never a skipped kind as kept. So the note is at most 907 B: 64 runs of at most 13 B
+/// (`[65534,65535]`), 63 commas, 2 brackets and the 10 B of `"skipped":`.
+pub const RUNS_MAX: usize = 64;
+
+/// What the live `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the
+/// `filter` column of each live session (docs/spec/collect.md#sessions).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kinds {
+    /// At most `KEPT_MAX` kinds are at a level other than `skip`: the `REQ` lists them, so the relay sends nothing
+    /// else, and every other kind is skipped.
+    Kept(Arc<[Kind]>),
+    /// More kinds are kept: the `REQ` asks for all kinds, and admission drops the skipped ones. NIP-01 filters have no
+    /// negation. The skipped kinds as at most `RUNS_MAX` sorted runs: the ephemeral kinds alone are 10,000.
+    Skipped(Vec<RangeInclusive<u16>>),
+}
+
+impl Kinds {
+    /// The kinds of `policy`. A `KindPolicy` holds the resolved level of each kind, not its `default`: the kinds
+    /// listed are those at a level other than `skip`, which are at most `KEPT_MAX` with `default = "skip"` and a short
+    /// list, and with another default only when its rules skip all but `KEPT_MAX` kinds.
+    pub fn of(policy: &KindPolicy) -> Self {
+        // Only the first `KEPT_MAX` + 1 kept kinds: one more says that the `REQ` asks for all kinds.
+        let kept: Vec<Kind> = (0..=u16::MAX)
+            .map(Kind)
+            .filter(|&k| policy.level(k) != Level::Skip)
+            .take(KEPT_MAX + 1)
+            .collect();
+        if kept.len() <= KEPT_MAX {
+            return Self::Kept(kept.into());
+        }
+        let skipped = (0..=u16::MAX).filter(|&k| policy.level(Kind(k)) == Level::Skip);
+        Self::Skipped(at_most(runs(skipped), RUNS_MAX))
+    }
+
+    /// The `kinds` of the live `REQ` and of its recovery; `None` asks for all kinds.
+    pub fn asked(&self) -> Option<Arc<[Kind]>> {
+        match self {
+            Self::Kept(kinds) => Some(Arc::clone(kinds)),
+            Self::Skipped(_) => None,
+        }
+    }
+
+    /// The member of the `filter` column: `"kept":[[a,b],...]`, or `"skipped":[[a,b],...]`, the kinds as sorted
+    /// closed runs; empty when no kind is skipped.
+    pub fn note(&self) -> String {
+        let (key, runs) = match self {
+            Self::Kept(kinds) => ("kept", runs(kinds.iter().map(|k| k.0))),
+            Self::Skipped(runs) if runs.is_empty() => return String::new(),
+            Self::Skipped(runs) => ("skipped", runs.clone()),
+        };
+        let runs: Vec<String> = runs
+            .iter()
+            .map(|r| format!("[{},{}]", r.start(), r.end()))
+            .collect();
+        format!(r#""{key}":[{}]"#, runs.join(","))
+    }
+}
+
+/// The sorted kinds `kinds` as closed runs.
+fn runs(kinds: impl Iterator<Item = u16>) -> Vec<RangeInclusive<u16>> {
+    let mut runs: Vec<RangeInclusive<u16>> = Vec::new();
+    for k in kinds {
+        match runs.last_mut() {
+            Some(run) if run.end().checked_add(1) == Some(k) => *run = *run.start()..=k,
+            _ => runs.push(k..=k),
+        }
+    }
+    runs
+}
+
+/// `runs` (sorted, apart) in at most `max` runs: the gaps with the fewest kinds are filled, the first one on a tie.
+fn at_most(runs: Vec<RangeInclusive<u16>>, max: usize) -> Vec<RangeInclusive<u16>> {
+    if runs.len() <= max {
+        return runs;
+    }
+    let fill = runs.len() - max;
+    let mut gaps: Vec<(u16, usize)> = runs
+        .windows(2)
+        .enumerate()
+        .map(|(i, w)| (*w[1].start() - *w[0].end(), i))
+        .collect();
+    gaps.sort_unstable();
+    let mut filled = vec![false; gaps.len()];
+    for &(_, i) in &gaps[..fill] {
+        filled[i] = true;
+    }
+    let mut out: Vec<RangeInclusive<u16>> = Vec::with_capacity(max);
+    for (i, run) in runs.into_iter().enumerate() {
+        match out.last_mut() {
+            Some(last) if filled[i - 1] => *last = *last.start()..=*run.end(),
+            _ => out.push(run),
+        }
+    }
+    out
+}
+
+/// The live pause limit: more unread time than this within `PAUSE_WINDOW` ends the live session (start values).
+pub const PAUSE_LIMIT: Duration = Duration::from_secs(10);
+pub const PAUSE_WINDOW: Duration = Duration::from_secs(60);
+/// After the pause limit ended a session, the next one starts after this much reading without a pause.
+pub const RESTART: Duration = Duration::from_secs(60);
+/// "More than" the limit, at the step of the tokio timer: an unread total of exactly `PAUSE_LIMIT` is not over it, so
+/// a brake that frees at that instant keeps the session.
+const TICK: Duration = Duration::from_millis(1);
+/// The unread spans that `Pauses` keeps. Past it the two spans with the shortest read between them become one: the
+/// read time between them counts as unread, so the sum can only grow and a session can only end earlier, never cover
+/// more. A relay above the bucket stops the reads about 500 times a second; without the cap each socket would hold
+/// tens of thousands of spans.
+const SPANS: usize = 64;
+
+/// A token bucket in time: each event costs `1 s / per_s`, and the bucket holds `burst` events of credit. Integer
+/// nanoseconds, so 500 a second is exactly 2 ms an event.
+#[derive(Clone, Debug)]
+pub struct Bucket {
+    cost: Duration,
+    cap: Duration,
+    credit: Duration,
+    at: Duration,
+}
+
+impl Bucket {
+    /// A full bucket at `now`. A rate of 0 counts as 1 a second, a burst of 0 as 1 event.
+    pub fn new(per_s: u32, burst: u32, now: Duration) -> Self {
+        let cost = Duration::from_secs(1) / per_s.max(1);
+        let cap = cost.saturating_mul(burst.max(1));
+        Self {
+            cost,
+            cap,
+            credit: cap,
+            at: now,
+        }
+    }
+
+    fn fill(&mut self, now: Duration) {
+        let earned = now.saturating_sub(self.at);
+        self.credit = self.credit.saturating_add(earned).min(self.cap);
+        self.at = self.at.max(now);
+    }
+
+    /// `None` while one event may pass at `now`; else the instant at which the next one may.
+    pub fn wait(&mut self, now: Duration) -> Option<Duration> {
+        self.fill(now);
+        (self.credit < self.cost).then(|| now + (self.cost - self.credit))
+    }
+
+    /// One event read at `now`. It is taken also from an empty bucket: the event is read, and the next read waits.
+    pub fn take(&mut self, now: Duration) {
+        self.fill(now);
+        self.credit = self.credit.saturating_sub(self.cost);
+    }
+
+    /// The events that the bucket holds at `now`, from 0 to its burst.
+    pub fn level(&mut self, now: Duration) -> f64 {
+        self.fill(now);
+        self.credit.as_secs_f64() / self.cost.as_secs_f64()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Unread {
+    from: Duration,
+    to: Duration,
+    /// Unix milliseconds of `from`: the instant that a session ended by the limit writes.
+    from_ms: i64,
+}
+
+impl Unread {
+    /// The part of this span in the window that ends at `now`.
+    fn within(&self, now: Duration) -> Duration {
+        let start = self.from.max(now.saturating_sub(PAUSE_WINDOW));
+        self.to.min(now).saturating_sub(start)
+    }
+}
+
+/// The spans in which the actor did not read one live socket, for the pause limit (docs/spec/collect.md#live, rules
+/// 1 and 2).
+#[derive(Clone, Debug)]
+pub struct Pauses {
+    /// Ended spans that still reach into the window, oldest first.
+    spans: VecDeque<Unread>,
+    /// The stop that runs: reading stopped then (clock time, Unix milliseconds) and has not resumed.
+    stop: Option<(Duration, i64)>,
+    /// The part of that stop that counts: all of it until a pass of the limit, none after. So a long stop passes
+    /// the limit once, and a relay above the bucket, whose reads stop again after each token, passes it every 10 s.
+    counts: Option<(Duration, i64)>,
+    /// The start of the reading that runs; meaningful while no stop runs.
+    read_since: Duration,
+}
+
+impl Pauses {
+    /// A socket read from `now` on.
+    pub fn new(now: Duration) -> Self {
+        Self {
+            spans: VecDeque::new(),
+            stop: None,
+            counts: None,
+            read_since: now,
+        }
+    }
+
+    /// Reading stops at `now` (`now_ms` in Unix milliseconds). `false` when it was stopped already.
+    pub fn stop(&mut self, now: Duration, now_ms: i64) -> bool {
+        if self.stop.is_some() {
+            return false;
+        }
+        self.stop = Some((now, now_ms));
+        self.counts = self.stop;
+        true
+    }
+
+    /// Reading resumes at `now`. The length of the stop that ends, `None` when reading ran.
+    pub fn resume(&mut self, now: Duration) -> Option<Duration> {
+        let (from, _) = self.stop.take()?;
+        let counted = self.counts.take();
+        let to = now.max(from);
+        // A stop that freed at the instant it began read nothing less: it is no pause, and no restart waits for it.
+        if to > from {
+            self.read_since = now;
+        }
+        if let Some((from, from_ms)) = counted
+            && to > from
+        {
+            self.keep(Unread { from, to, from_ms }, now);
+        }
+        Some(to - from)
+    }
+
+    /// While reading is stopped: the Unix milliseconds at which it stopped, the last instant read.
+    pub fn stopped_ms(&self) -> Option<i64> {
+        self.stop.map(|(_, ms)| ms)
+    }
+
+    fn keep(&mut self, span: Unread, now: Duration) {
+        self.spans
+            .retain(|s| s.to > now.saturating_sub(PAUSE_WINDOW));
+        self.spans.push_back(span);
+        if self.spans.len() > SPANS {
+            let closest = (1..self.spans.len())
+                .min_by_key(|&i| self.spans[i].from.saturating_sub(self.spans[i - 1].to))
+                .unwrap_or(1);
+            let later = self.spans.remove(closest);
+            if let (Some(later), Some(earlier)) = (later, self.spans.get_mut(closest - 1)) {
+                earlier.to = later.to;
+            }
+        }
+    }
+
+    /// The unread time that counts in the window that ends at `now`.
+    pub fn unread(&self, now: Duration) -> Duration {
+        let ended: Duration = self.spans.iter().map(|s| s.within(now)).sum();
+        let running = self.counts.map_or(Duration::ZERO, |(from, from_ms)| {
+            Unread {
+                from,
+                to: now,
+                from_ms,
+            }
+            .within(now)
+        });
+        ended + running
+    }
+
+    /// While a stop that counts runs: the instant at which the unread total passes the limit if it goes on. The
+    /// running span grows at rate 1; an ended span leaves the window at rate 1 from 60 s after its start to 60 s after
+    /// its end. The ended spans are disjoint, oldest first, and all before the running one, so at most one leaves at a
+    /// time: the total grows at rate 1 outside those leaving times and stays flat inside them. The walk goes over
+    /// them in order, so a long flat time costs one step, not one step per millisecond.
+    pub fn over_at(&self, now: Duration) -> Option<Duration> {
+        self.counts?;
+        let need = PAUSE_LIMIT + TICK;
+        let mut t = now;
+        let mut total = self.unread(now);
+        for s in &self.spans {
+            let leaves_from = (s.from + PAUSE_WINDOW).max(t);
+            let leaves_to = s.to + PAUSE_WINDOW;
+            if leaves_to <= t {
+                continue;
+            }
+            let rise = leaves_from - t;
+            if total + rise >= need {
+                break;
+            }
+            total += rise;
+            t = leaves_to;
+        }
+        Some(t + need.saturating_sub(total))
+    }
+
+    /// The pause limit passed at `now`: the Unix milliseconds at which reading first stopped in the window, which is
+    /// where the live session ends. The sum starts again with the next stop, so each pass counts once (the no-thrash
+    /// rule counts them).
+    pub fn passed(&mut self, now: Duration) -> Option<i64> {
+        if self.unread(now) <= PAUSE_LIMIT {
+            return None;
+        }
+        let first = self
+            .spans
+            .iter()
+            .find(|s| !s.within(now).is_zero())
+            .map(|s| s.from_ms)
+            .or(self.counts.map(|(_, ms)| ms));
+        self.spans.clear();
+        self.counts = None;
+        first
+    }
+
+    /// While reading runs: the instant at which it has run `RESTART` without a pause.
+    pub fn may_start(&self) -> Option<Duration> {
+        match self.stop {
+            Some(_) => None,
+            None => Some(self.read_since + RESTART),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

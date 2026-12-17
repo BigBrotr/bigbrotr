@@ -3,8 +3,9 @@
 //! to start. No I/O and no clock of its own: the role reads the inputs, calls `next` and applies the steps in order.
 //!
 //! An open window is a range of `created_at` that the dedupe map holds, loaded with one scan; every history session
-//! runs inside one, so its local set and its known ids are in RAM. Windows never overlap and each lies in one UTC
-//! month, because the hot months are counted by month.
+//! runs inside one, so its local set and its known ids are in RAM. Windows never overlap and each lies in one month,
+//! because the hot months are counted by month. A month is a partition of docs/spec/data.md#partitions: a UTC month
+//! from 2020-01-01, and one month `[0, 2020-01-01)` before it.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -20,6 +21,8 @@ pub(crate) const CLOSE_AFTER_S: u64 = 600;
 pub(crate) const WANTED_CAP: u64 = 1_000_000;
 
 const DAY_S: u64 = 86_400;
+/// 2020-01-01 00:00 UTC: every second before it is in one month, partition 0 (docs/spec/data.md#partitions).
+const PARTITION_0_END: u64 = 1_577_836_800;
 
 /// One relay as the plan sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,8 +301,15 @@ fn load(density: &[(Window, u64)], w: Window) -> u64 {
     u64::try_from(total).unwrap_or(u64::MAX)
 }
 
-/// The UTC calendar month that holds `t`.
+/// The month that holds `t`: `[0, 2020-01-01)` before 2020, as partition 0 holds every second there, else its UTC
+/// month. One window per relay down to 1970 rather than 600 that add no part (docs/spec/collect.md#scheduler, rule 2).
 fn month(t: u64) -> Window {
+    if t < PARTITION_0_END {
+        return Window {
+            t_from: 0,
+            t_to: PARTITION_0_END,
+        };
+    }
     let day = Date::from_days(i64::try_from(t / DAY_S).unwrap_or(i64::MAX));
     let next = day.next_month();
     Window {
@@ -330,7 +340,9 @@ mod tests {
     use bigbrotr_core::{Class, RelayId, Window};
     use proptest::prelude::*;
 
-    use super::{Assign, Inputs, Open, Relay, fit_around, load, next};
+    use super::{
+        Assign, CLOSE_AFTER_S, Inputs, Open, Relay, fit_around, load, month, months, next,
+    };
 
     const DAY: u64 = 86_400;
     /// 2026-12-15 12:00 UTC.
@@ -339,9 +351,10 @@ mod tests {
     const DEC: u64 = 1_796_083_200;
     const NOV: u64 = 1_793_491_200;
 
-    /// The start of the UTC month of `t`, counted day by day from 1970 with the Gregorian leap rule: written apart from
-    /// the civil-date algorithm of the plan, so a month boundary is checked against a second source.
-    fn month_start(t: u64) -> u64 {
+    /// The start, the year and the month of the UTC month of `t`, counted day by day from 1970 with the Gregorian leap
+    /// rule: written apart from the civil-date algorithm of the plan, so a month boundary is checked against a second
+    /// source.
+    fn calendar(t: u64) -> (u64, u64, u64) {
         let leap =
             |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
         let mut start = 0;
@@ -355,12 +368,39 @@ mod tests {
                     _ => 31,
                 };
                 if t < start + days * DAY {
-                    return start;
+                    return (start, year, m);
                 }
                 start += days * DAY;
             }
             year += 1;
         }
+    }
+
+    /// The start of the UTC month of `t`.
+    fn month_start(t: u64) -> u64 {
+        calendar(t).0
+    }
+
+    /// 2020-01-01 00:00 UTC, the end of partition 0 (docs/spec/data.md#partitions).
+    const Y2020: u64 = 1_577_836_800;
+
+    /// The start of the scheduler month of `t`: 0 before 2020, as partition 0 holds every second there, else the UTC
+    /// month of `month_start` (docs/spec/collect.md#scheduler, rule 2).
+    fn plan_month(t: u64) -> u64 {
+        if t < Y2020 { 0 } else { month_start(t) }
+    }
+
+    /// The partition of `events` by the rule of `store::writer::partition`, written again: 0 before 2020, 1 from
+    /// 2040-01-01, else `YYYYMM` of the day count of `calendar`.
+    fn partition(t: u64) -> u32 {
+        if t < Y2020 {
+            return 0;
+        }
+        if t >= 2_208_988_800 {
+            return 1;
+        }
+        let (_, year, month) = calendar(t);
+        u32::try_from(year * 100 + month).unwrap()
     }
 
     fn w(t_from: u64, t_to: u64) -> Window {
@@ -474,8 +514,8 @@ mod tests {
                 Assign::Open(n) => {
                     assert!(!n.is_empty());
                     assert_eq!(
-                        month_start(n.t_from),
-                        month_start(n.t_to - 1),
+                        plan_month(n.t_from),
+                        plan_month(n.t_to - 1),
                         "{n:?} spans months"
                     );
                     assert!(
@@ -552,10 +592,10 @@ mod tests {
     /// opened or got a session since the current month began. A window whose sessions all started before the month
     /// changed only drains: no session starts in it, and it closes when they end.
     fn hot_months(open: &[Window], worked: &HashMap<Window, u64>, clock: u64) -> BTreeSet<u64> {
-        let current = month_start(clock);
-        let mut hot = BTreeSet::from([current, month_start(current - 1)]);
+        let current = plan_month(clock);
+        let mut hot = BTreeSet::from([current, plan_month(current - 1)]);
         for o in open.iter().filter(|o| worked[o] >= current) {
-            hot.insert(month_start(o.t_from));
+            hot.insert(plan_month(o.t_from));
         }
         hot
     }
@@ -1056,5 +1096,224 @@ mod tests {
                 (RelayId(8), w(starts[0], starts[0] + DAY)),
             ]
         );
+    }
+
+    /// One relay walked by the plan from `input` until it asks nothing more, each session closed `ok` at once with its
+    /// whole window written, the clock 10 min later at each step so the window of the step before closes. Every step
+    /// keeps `check_step` and at most 4 hot months. Returns the windows asked, in order.
+    fn walk(mut input: Inputs) -> Vec<Window> {
+        let mut worked: HashMap<Window, u64> = HashMap::new();
+        let mut asked = Vec::new();
+        for _ in 0..1_000 {
+            let steps = next(&input);
+            let after = check_step(&input, &steps);
+            let clock = input.clock;
+            for s in &steps {
+                match s {
+                    Assign::Close(c) => input.open.retain(|o| o.window != *c),
+                    Assign::Open(n) => {
+                        input.open.push(Open {
+                            window: *n,
+                            relays: Vec::new(),
+                            idle_since: clock,
+                        });
+                        worked.insert(*n, clock);
+                    }
+                    Assign::History { relay, window, .. } => {
+                        asked.push(*window);
+                        let r = input.relays.iter_mut().find(|r| r.id == *relay).unwrap();
+                        r.covered.push(*window);
+                        r.cursor = Some(r.cursor.unwrap_or(window.t_to).min(window.t_from));
+                        let o = input
+                            .open
+                            .iter_mut()
+                            .find(|o| {
+                                o.window.t_from <= window.t_from && window.t_to <= o.window.t_to
+                            })
+                            .unwrap();
+                        o.idle_since = clock;
+                        worked.insert(o.window, clock);
+                    }
+                }
+            }
+            let hot = hot_months(&after, &worked, clock);
+            assert!(hot.len() <= 4, "hot months {hot:?} at {clock}");
+            if steps.is_empty() && input.open.is_empty() {
+                return asked;
+            }
+            input.clock += CLOSE_AFTER_S;
+        }
+        panic!("the walk did not end: {} windows", asked.len());
+    }
+
+    // Property: the month of the plan is a partition. Of 10,000 `created_at` values in [0, 2^33), the edges among them,
+    // `month(t)` holds `t`; it is `[0, 2020-01-01)` below 2020 and the UTC month of the day count from 2020; every
+    // second of it is in one partition of `events`. The month after partition 0 is 2020-01, so 2020-01's previous month
+    // is partition 0. Source of truth: docs/spec/data.md#partitions, docs/spec/collect.md#scheduler rule 2; the months
+    // from the day count of `calendar`, the partition by the rule of `store::writer::partition` written again here.
+    #[test]
+    fn partition_windows() {
+        let edges = [
+            0,
+            1,
+            946_684_800,
+            Y2020 - 1,
+            Y2020,
+            1_582_934_399,
+            1_582_934_400,
+            1_583_020_799,
+            1_583_020_800,
+            2_208_988_799,
+            2_208_988_800,
+            (1 << 33) - 1,
+        ];
+        let mut rng = 1480;
+        let values: Vec<u64> = edges
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_with(|| draw(&mut rng) % (1 << 33)))
+            .take(10_000)
+            .collect();
+        for t in values {
+            let m = month(t);
+            assert!(m.contains(t), "{t}: {m:?}");
+            if t < Y2020 {
+                assert_eq!(m, w(0, Y2020), "{t}");
+            } else {
+                assert_eq!(m.t_from, month_start(t), "{t}");
+                assert_eq!(month_start(m.t_to - 1), m.t_from, "{t}: {m:?} ends late");
+                assert_eq!(month_start(m.t_to), m.t_to, "{t}: {m:?} ends early");
+            }
+            assert_eq!(partition(m.t_from), partition(m.t_to - 1), "{t}: {m:?}");
+            assert_eq!(partition(m.t_from), partition(t), "{t}: {m:?}");
+        }
+        assert_eq!(
+            month(1_582_934_400),
+            w(1_580_515_200, 1_583_020_800),
+            "2020-02"
+        );
+        assert_eq!(month(Y2020), w(Y2020, 1_580_515_200), "2020-01");
+        assert_eq!(months(w(0, Y2020 + 1)).collect::<Vec<_>>(), vec![0, Y2020]);
+        assert_eq!(months(w(5, Y2020)).collect::<Vec<_>>(), vec![0]);
+    }
+
+    // Property: with `since = "all"` a fresh relay at 2026-12-15 gets exactly 85 history sessions: 84 UTC months from
+    // 2026-12 back to 2020-01, then `[0, 2020-01-01)`; their union is `[0, clock)` and each step keeps the rules.
+    // Source of truth: docs/spec/collect.md#scheduler rule 2 ("85 months at 2026-12, not 684"); the count by hand: 7
+    // years of 12 months and partition 0.
+    #[test]
+    fn bottom_in_85_windows() {
+        let asked = walk(inputs(vec![relay(1, Class::Paged, 0)]));
+        assert_eq!(asked.len(), 85, "{asked:?}");
+        assert_eq!(asked[0], w(DEC, NOW));
+        assert_eq!(asked.last(), Some(&w(0, Y2020)));
+        assert!(all_covered(&asked, 0, NOW));
+        let total: u64 = asked.iter().map(|a| a.t_to - a.t_from).sum();
+        assert_eq!(total, NOW, "the windows overlap");
+    }
+
+    // Property (hostile bounds of partition 0): `since` 1999-06-01 gives `[since, 2020-01-01)`; a depth limit at
+    // 2005-01-01 gives `[2005-01-01, 2020-01-01)`; a memory that fits 1/8 of the load of partition 0 cuts it into pieces
+    // inside it that tile it, each that fits; at a clock in 2020-01, partition 0 is the previous month: a window opens
+    // there between other windows of it, up to them, and no month of history is counted. Source of truth:
+    // docs/spec/collect.md#scheduler rule 2, #dedupe-map ("a window that does not fit is split"), #spot-checks ("Depth
+    // limit"); the dates by hand: 1999-06-01 is 928,195,200 and 2005-01-01 is 1,104,537,600.
+    #[test]
+    fn overflow_edges() {
+        let mut done = relay(1, Class::Paged, 0);
+        done.cursor = Some(Y2020);
+        done.covered = vec![w(Y2020, NOW)];
+
+        let input = Inputs {
+            since: 928_195_200,
+            ..inputs(vec![done.clone()])
+        };
+        let steps = next(&input);
+        check_step(&input, &steps);
+        assert_eq!(sessions(&steps), vec![(RelayId(1), w(928_195_200, Y2020))]);
+
+        let mut deep = done.clone();
+        deep.depth_limit = Some(1_104_537_600);
+        let input = inputs(vec![deep]);
+        let steps = next(&input);
+        check_step(&input, &steps);
+        assert_eq!(
+            sessions(&steps),
+            vec![(RelayId(1), w(1_104_537_600, Y2020))]
+        );
+
+        let density = vec![(w(0, Y2020), 8 * Y2020)];
+        let pieces = walk(Inputs {
+            memory: Y2020,
+            density: density.clone(),
+            ..inputs(vec![done.clone()])
+        });
+        assert!(pieces.len() >= 8, "{pieces:?}");
+        assert_eq!(pieces[0], w(Y2020 - Y2020 / 8, Y2020));
+        for p in &pieces {
+            assert!(p.t_to <= Y2020 && load(&density, *p) <= Y2020, "{p:?}");
+        }
+        assert!(all_covered(&pieces, 0, Y2020));
+        assert_eq!(pieces.iter().map(|p| p.t_to - p.t_from).sum::<u64>(), Y2020);
+
+        let jan = Y2020 + 14 * DAY;
+        let busy = |window, id| Open {
+            window,
+            relays: vec![RelayId(id)],
+            idle_since: 0,
+        };
+        let mut low = relay(1, Class::Nip77, 0);
+        low.cursor = Some(1_000_000_000);
+        let input = Inputs {
+            clock: jan,
+            open: vec![
+                busy(w(Y2020, Y2020 + 7 * DAY), 7),
+                busy(w(1_100_000_000, Y2020), 8),
+                busy(w(200_000_000, 300_000_000), 9),
+            ],
+            ..inputs(vec![low])
+        };
+        let steps = next(&input);
+        let after = check_step(&input, &steps);
+        assert_eq!(
+            steps,
+            vec![
+                Assign::Open(w(300_000_000, 1_100_000_000)),
+                Assign::History {
+                    relay: RelayId(1),
+                    window: w(300_000_000, 1_000_000_000),
+                    class: Class::Nip77
+                },
+            ]
+        );
+        let worked: HashMap<Window, u64> = after.iter().map(|o| (*o, jan)).collect();
+        assert_eq!(hot_months(&after, &worked, jan), BTreeSet::from([0, Y2020]));
+    }
+
+    // Property (the race of a stop in partition 0): a session of `[0, 2020-01-01)` stopped before it wrote a cover is
+    // asked again whole at the next step, as after a restart with the same cursor; one stopped after it wrote
+    // `[10^9, 2020-01-01)` gets `[0, 10^9)`; a relay covered down to `created_at` 0 gets nothing more. Source of truth:
+    // docs/spec/collect.md#sessions (a written window is covered, nothing else), #scheduler ("History walks from the
+    // most recent month back to since").
+    #[test]
+    fn partition_zero_after_a_stop() {
+        let mut r = relay(1, Class::Paged, 0);
+        r.cursor = Some(Y2020);
+        r.covered = vec![w(Y2020, NOW)];
+        assert_eq!(
+            sessions(&next(&inputs(vec![r.clone()]))),
+            vec![(RelayId(1), w(0, Y2020))]
+        );
+
+        r.covered.push(w(1_000_000_000, Y2020));
+        r.cursor = Some(1_000_000_000);
+        let input = inputs(vec![r.clone()]);
+        let steps = next(&input);
+        check_step(&input, &steps);
+        assert_eq!(sessions(&steps), vec![(RelayId(1), w(0, 1_000_000_000))]);
+
+        r.covered.push(w(0, 1_000_000_000));
+        r.cursor = Some(0);
+        assert_eq!(sessions(&next(&inputs(vec![r]))), vec![]);
     }
 }

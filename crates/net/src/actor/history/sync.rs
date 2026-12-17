@@ -19,7 +19,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, AtZero, Carved, History};
+use super::{Answer, AtZero, Carved, History, starving};
 use crate::actor::{LocalSet, Report, Running, request, stop_signal, write};
 use crate::dial::{Resolve, Socket};
 use crate::limit::Mark;
@@ -126,6 +126,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// answer beside it can never run: `budget`, as with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, mut local: LocalSet) {
         let asked = Filter {
+            kinds: None,
             since: Some(w.t_from),
             until: Some(w.t_to.saturating_sub(1)),
             limit: None,
@@ -149,11 +150,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Status::Budget
         } else {
             match self.reserve(held).await {
-                Some(_held) => self.pieces(w, &local.0, session, &mut s).await,
+                Some(held) => {
+                    self.local = held.bytes();
+                    let status = self.pieces(w, &local.0, session, &mut s).await;
+                    self.local = 0;
+                    status
+                }
                 None => Status::Interrupted,
             }
         };
         drop(local);
+        self.credit(&None);
         if let Some(socket) = self.socket.as_mut() {
             socket
                 .ws
@@ -275,18 +282,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             since: p.from,
             until: p.to - 1,
         };
-        let mut socket = match self.request(msg.encode()).await {
+        let mut socket = match self.request(msg.encode(), 0).await {
             Ok(socket) => socket,
             Err(status) => return Counted::End(status),
         };
-        let deadline = self.deadline();
+        let mut deadline = self.deadline();
         let mut none = None;
         loop {
-            let (text, _permit) = match self.read(&mut socket, None, &mut none, deadline).await {
+            let (text, _permit) = match self.read(&mut socket, None, &mut none, &mut deadline).await
+            {
                 Read::Text(text, permit) => (text, permit),
                 Read::Silent => {
                     // The socket is sound: the relay only does not answer `COUNT`.
-                    self.socket = Some(socket);
+                    self.keep(socket);
                     return Counted::Unsupported;
                 }
                 Read::Closed | Read::Limit | Read::Stopped => {
@@ -340,7 +348,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 // A late frame of an earlier request.
                 _ => continue,
             };
-            self.socket = Some(socket);
+            self.keep(socket);
             return answer;
         }
     }
@@ -372,7 +380,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut reserve = Some(permit);
         let open = client.open().encode();
         let sent = open.len();
-        let mut socket = match self.request(open).await {
+        let mut socket = match self
+            .request(open, reserve.as_ref().map_or(0, Permit::bytes))
+            .await
+        {
             Ok(socket) => socket,
             Err(status) => return Reconciled::End(status),
         };
@@ -387,7 +398,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut rounds = 0u32;
         loop {
             let (text, _permit) = match self
-                .read(&mut socket, Some(s), &mut reserve, deadline)
+                .read(&mut socket, Some(s), &mut reserve, &mut deadline)
                 .await
             {
                 Read::Text(text, permit) => (text, permit),
@@ -397,7 +408,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     return Reconciled::End(Status::Interrupted);
                 }
-                Read::Silent | Read::Limit | Read::Stopped => {
+                Read::Silent => {
+                    self.ctx.silence();
+                    return Reconciled::End(Status::Interrupted);
+                }
+                Read::Limit | Read::Stopped => {
                     return Reconciled::End(Status::Interrupted);
                 }
             };
@@ -451,11 +466,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     else {
                         return Reconciled::End(Status::Interrupted);
                     };
+                    // A `NEG-MSG` is a request of its own for the budget: what the answer before it did not read
+                    // goes back, and its first take is its permit.
+                    socket.ws.get_mut().settle();
+                    let Some(take) = self.budget(permit.bytes()).await else {
+                        return Reconciled::End(Status::Interrupted);
+                    };
                     reserve = Some(permit);
                     let next = next.encode();
                     s.frame(next.len());
                     if write(&mut socket, Message::text(next)).await.is_err() {
                         return Reconciled::End(Status::Interrupted);
+                    }
+                    if let Some(take) = take {
+                        socket.ws.get_mut().allow(take);
                     }
                     fresh = true;
                     deadline = self.deadline();
@@ -479,13 +503,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Step::Blocked { max, .. } => {
                     // The relay closed the subscription with its `NEG-ERR` (NIP-77).
-                    self.socket = Some(socket);
+                    self.keep(socket);
                     return Reconciled::Blocked(max);
                 }
                 // A `NEG-ERR` closes the reconciliation as a `CLOSED` closes a subscription (NIP-77), and with
                 // `rate-limited:` it refuses as one: the host pauses.
                 Step::Error(NegError::Closed { reason }) => {
-                    self.socket = Some(socket);
+                    self.keep(socket);
                     let answer = refused::Answer::Closed {
                         message: &reason,
                         params: None,
@@ -518,10 +542,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// A `COUNT` or a `NEG-OPEN`: on the history socket, dialled when there is none, with the NIP-77 message limit,
-    /// after the slot of the host ceiling. `Err`: `refused` for a refused upgrade (the host pause began), or for a
-    /// pause that began while the request waited for its slot (the socket stays); else `interrupted`: the dial or the
-    /// send failed, or `stop`, and the socket is gone.
-    async fn request(&mut self, text: String) -> Result<Socket, Status> {
+    /// after its first take of `reserved` bytes from the bandwidth budget and the slot of the host ceiling. `Err`:
+    /// `refused` for a refused upgrade (the host pause began), or for a pause that began while the request waited for
+    /// its slot (the socket stays); else `interrupted`: the dial or the send failed, or `stop`, and the socket is gone.
+    async fn request(&mut self, text: String, reserved: u64) -> Result<Socket, Status> {
         let mut socket = match self.socket.take() {
             Some(socket) => socket,
             None => self.dial().await.map_err(|answer| match answer {
@@ -530,19 +554,26 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             })?,
         };
         let most = self.ctx.shared.limits.neg_message_max;
-        socket.ws.get_mut().set_max(most);
-        let slot = tokio::select! {
-            biased;
-            () = stop_signal(&mut self.stopped) => return Err(Status::Interrupted),
-            slot = self.ctx.slot() => slot,
+        let received = self.ctx.shared.table.metrics().received(Method::Neg);
+        let limit = socket.ws.get_mut();
+        limit.set_max(most);
+        limit.count(received);
+        let Some(take) = self.budget(reserved).await else {
+            return Err(Status::Interrupted);
+        };
+        let Some(slot) = self.slot().await else {
+            return Err(Status::Interrupted);
         };
         let Ok(slot) = slot else {
-            self.socket = Some(socket);
+            self.keep(socket);
             return Err(Status::Refused);
         };
         request(&mut socket, slot, text)
             .await
             .map_err(|()| Status::Interrupted)?;
+        if let Some(take) = take {
+            socket.ws.get_mut().allow(take);
+        }
         Ok(socket)
     }
 
@@ -554,25 +585,37 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The next text frame before `deadline`, with the permit of its bytes out of `reserve`. A dropped message above
-    /// the limit counts in `s`, when given, as in a walk.
+    /// the limit counts in `s`, when given, as in a walk. A wait for the budget moves `deadline` for the caller too, so
+    /// the read after a late frame of an earlier request does not start past it.
     async fn read(
         &mut self,
         socket: &mut Socket,
         s: Option<&mut Running>,
         reserve: &mut Option<Permit>,
-        deadline: Duration,
+        deadline: &mut Duration,
     ) -> Read {
         let clock = self.ctx.shared.clock.clone();
+        self.credit(reserve);
+        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
         let text = loop {
             let wait = deadline.saturating_sub(clock.now());
+            let starved = socket.ws.get_ref().starved();
             let frame = tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return Read::Stopped,
                 f = socket.ws.next() => Some(f),
                 () = clock.sleep(wait) => None,
             };
+            // A wait for the budget is not silence: the silence clock starts again after it.
+            if frame.is_none() && starving(socket, starved) {
+                *deadline = clock.now() + silent;
+                continue;
+            }
             match frame {
-                Some(Some(Ok(Message::Text(text)))) => break Bytes::from(text),
+                Some(Some(Ok(Message::Text(text)))) => {
+                    self.ctx.served(text.len());
+                    break Bytes::from(text);
+                }
                 // A mark of `limit::Limit`: the `Head` of a message above the limit.
                 Some(Some(Ok(Message::Binary(_)))) => {
                     let limit = socket.ws.get_mut();
@@ -612,7 +655,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .await
             .is_ok()
         {
-            self.socket = Some(socket);
+            self.keep(socket);
         }
     }
 

@@ -30,6 +30,12 @@ clickhouse = { version = "=0.15.3", default-features = false }
 # builds the crate with the same features, so the tree gains none.
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 hex = "=0.4.3"
+# The HTTP client of the backup target (DECISIONS.md, "Object-store client of backup"; notify and the heartbeat reuse
+# it): HTTP/1 only; TLS by the ring provider of rustls with the webpki roots, as a relay socket.
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", default-features = false, features = ["client", "http1"] }
+hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-roots"] }
+hyper-util = { version = "=0.1.22", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 hickory-resolver = "=0.26.4"  # the defaults are the need: system-config (/etc/resolv.conf, /etc/hosts) and tokio
 idna = "=1.1.0"
 negentropy = "=0.5.3"
@@ -37,6 +43,9 @@ nostr = { version = "=0.45.10", default-features = false, features = ["std"] }  
 prometheus-client = "=0.26.0"
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 rand = "=0.10.5"
+# Signs the requests to an s3:// backup target; the bytes go through hyper (DECISIONS.md). The default features: SHA-2
+# and HMAC of RustCrypto, and the XML of a list.
+rusty-s3 = "=0.12.0"
 # ring, never aws-lc-rs: a C library built from vendored source with no cmake (docs/spec/code.md#admission).
 # tls12: a relay that offers only TLS 1.2 still gets a session.
 rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
@@ -58,6 +67,10 @@ tracing = "=0.1.44"
 # filter::Targets, so no env-filter and its regex engine.
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["ansi", "fmt", "json", "std"] }
 webpki-roots = "=1.0.12"
+# The endpoint of an s3:// backup target, as rusty-s3 takes it.
+url = "=2.5.9"
+# The PostgreSQL copies of a backup (DECISIONS.md, "Compression of the backup files"): vendored libzstd.
+zstd = "=0.14.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

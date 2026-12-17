@@ -9,6 +9,7 @@ mod logs;
 mod metrics;
 mod probe;
 mod render;
+mod status;
 
 use std::process::ExitCode;
 
@@ -85,9 +86,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             role: Role::Collect,
         } => collect::health(out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
-        // The parsed arguments go to their owners: status to the status module (#555), `relay sync` to the collect
-        // scheduler (#1439). Until each is built, the command says so and does nothing.
-        Command::Status(_) => unbuilt("status", out),
+        Command::Status(args) => status::command(&args, global, out),
+        // `relay sync` goes to the collect scheduler (#1439). Until it is built, the command says so and does nothing.
         Command::Relay(RelayCmd::Sync { .. }) => unbuilt("relay sync", out),
     }
 }
@@ -156,6 +156,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             OpsReport::Doctor(doc) => render::doctor(doc, style),
             OpsReport::Scrub(doc) => render::scrub(doc, style),
             OpsReport::Reconcile(doc) => doc.text(),
+            OpsReport::Backup(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
             OpsReport::Prune(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
         }) {
             0 => report.exit_code(),
@@ -295,6 +296,18 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the schema does not match this binary".into(),
             409,
             "bigbrotr doctor",
+        ),
+        Error::BackupRefused { fix, .. } => (
+            "backup-refused",
+            "the backup was refused".into(),
+            400,
+            fix.as_str(),
+        ),
+        Error::BackupFailed { fix, .. } => (
+            "backup-failed",
+            "the backup did not end".into(),
+            503,
+            fix.as_str(),
         ),
         Error::PruneRefused { fix, .. } => {
             ("prune-refused", "prune refused".into(), 400, fix.as_str())

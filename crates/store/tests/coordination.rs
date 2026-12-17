@@ -3,13 +3,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::future::Future;
-use std::pin::pin;
-use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::Error;
-use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -43,16 +42,43 @@ fn gov(v: u64) -> Governor {
     }
 }
 
-/// Polls `f` `n` times, then drops it: a read cancelled in flight.
-async fn cancel_after<F: Future>(f: F, n: usize) {
-    let mut f = pin!(f);
-    for _ in 0..n {
-        let polled = std::future::poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx).is_ready())).await;
-        if polled {
-            return;
-        }
-        tokio::task::yield_now().await;
+/// Holds `table` on `lock` until `read` waits on it, drops `read` there, then frees the table: a read cancelled
+/// between its statements, after the ones before the statement on `table` ran.
+async fn cancel_blocked<F: Future>(
+    read: F,
+    table: &str,
+    lock: &tokio_postgres::Client,
+    watch: &tokio_postgres::Client,
+) {
+    lock.batch_execute(&format!(
+        "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+    ))
+    .await
+    .unwrap();
+    tokio::select! {
+        biased;
+        () = until_blocked(watch, table) => {}
+        _ = read => panic!("a read of {table} ended under the lock"),
     }
+    lock.batch_execute("COMMIT").await.unwrap();
+}
+
+/// After one round trip on `c`, which ends after any message that a cancelled read left queued, no backend of this
+/// database is inside a transaction while idle: a cancelled read left none open.
+async fn no_open_transaction(c: &Coordination, watch: &tokio_postgres::Client) {
+    c.w_ms().await.unwrap();
+    let open: Vec<String> = watch
+        .query(
+            "SELECT state FROM pg_stat_activity WHERE datname = current_database() \
+             AND state LIKE 'idle in transaction%'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(open, Vec::<String>::new(), "a transaction left open");
 }
 
 /// The `batch` rows of collect by SQL, the highest epoch first.
@@ -87,13 +113,64 @@ async fn max_w(db: &TempDb) -> Option<i64> {
         .get(0)
 }
 
+/// The URL of this database with every transaction read-only: a read through it that writes fails.
+fn read_only_url(db: &TempDb) -> String {
+    let url = db.postgres_url();
+    if url.contains("://") {
+        format!("{url}&options=-c%20default_transaction_read_only%3Don")
+    } else {
+        format!("{url} options='-c default_transaction_read_only=on'")
+    }
+}
+
+/// A connection of its own to the database of `db`, outside the store.
+async fn connect(url: &str) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+/// Every read of `c` equals the read through the store's connection, and the relay of `keys[i]` is
+/// `wss://status{i}.example.com`.
+async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
+    let pg = db.postgres();
+    assert_eq!(
+        c.snapshot(10).await.unwrap(),
+        Snapshot {
+            governor: row::read(pg).await.unwrap(),
+            epochs: batches(db).await,
+            marked_days: marked_day::list(pg).await.unwrap(),
+        }
+    );
+    let listed = c.relay_statuses().await.unwrap();
+    assert_eq!(listed, relay_status::list(pg).await.unwrap());
+    assert_eq!(listed.len(), 2);
+    for (i, l) in listed.iter().enumerate() {
+        let read = relay_status::read(pg, keys[i]).await.unwrap().unwrap();
+        assert_eq!(l.row, read);
+        assert_eq!(l.url, format!("wss://status{i}.example.com"));
+        let url = canonical(&l.url).unwrap();
+        assert_eq!(
+            c.relay(&url).await.unwrap(),
+            RelayLookup::Row(Box::new(read))
+        );
+    }
+    assert_eq!(c.w_ms().await.unwrap(), db.store().w_ms().await.unwrap());
+    assert_eq!(c.w_ms().await.unwrap(), max_w(db).await);
+}
+
 // Property: `Coordination::connect` takes a PostgreSQL URL alone and gives each read equal to the read through the
-// store's connection: the governor row, every relay status row with its URL and the row of one URL, the newest epochs
-// of collect, W and the marked days; W stays the highest `w` by SQL. The ClickHouse database is dropped first, so no
-// read can need it. A read cancelled in flight, after each number of polls, leaves the connection whole for the next
-// read; a read while the governor row is written again and again gives one whole row each time, never older than the
-// last read. A URL that is not one is a usage error; a database that does not exist an engine error. Source of
-// truth: the rows written here, read by SQL and by the row functions on the store's connection.
+// store's connection: the snapshot (governor row, newest epochs of collect, marked days), every relay status row with
+// its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse database is dropped first, so
+// no read can need it, and the session is read-only, so no read writes. A read cancelled in flight leaves no
+// transaction open: each read is dropped while a statement of it waits on a table lock, the snapshot once at each of
+// its three statements; then no backend of the database is idle in a transaction (`pg_stat_activity`), and the next
+// snapshot sees a governor row written after the cancel. A read while
+// the governor row is written again and again gives one whole row each time, never older than the last read. A URL
+// that is not one is a usage error; a database that does not exist an engine error. Source of truth: the rows
+// written here, read by SQL and by the row functions on the store's connection.
 #[tokio::test]
 async fn reads_equal_store() {
     let db = TempDb::new().await;
@@ -103,15 +180,15 @@ async fn reads_equal_store() {
         let url = canonical(&format!("wss://status{i}.example.com")).unwrap();
         relays.push(db.store().relay_id(&url, "operator").await.unwrap());
     }
-    let key = |i: usize| i32::try_from(relays[i].0).unwrap();
+    let keys: Vec<i32> = relays.iter().map(|r| i32::try_from(r.0).unwrap()).collect();
     let ticks = [
         Tick {
             socket: Socket::Connected,
             attempts: 2,
             invalid: Some(json!({"bad_sig": 1})),
-            ..Tick::new(key(0))
+            ..Tick::new(keys[0])
         },
-        Tick::new(key(1)),
+        Tick::new(keys[1]),
     ];
     relay_status::upsert_changed(pg, t(1_000), &ticks)
         .await
@@ -133,51 +210,46 @@ async fn reads_equal_store() {
         .await
         .unwrap();
 
-    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let check = || async {
-        assert_eq!(c.governor().await.unwrap(), row::read(pg).await.unwrap());
-        let listed = c.relay_statuses().await.unwrap();
-        assert_eq!(listed, relay_status::list(pg).await.unwrap());
-        assert_eq!(listed.len(), 2);
-        for (i, l) in listed.iter().enumerate() {
-            let read = relay_status::read(pg, key(i)).await.unwrap().unwrap();
-            assert_eq!(l.row, read);
-            assert_eq!(l.url, format!("wss://status{i}.example.com"));
-            assert_eq!(c.relay_status(&l.url).await.unwrap(), Some(read));
-        }
-        assert_eq!(
-            c.relay_status("wss://status2.example.com").await.unwrap(),
-            None
-        );
-        assert_eq!(
-            c.relay_status("wss://nowhere.example.com").await.unwrap(),
-            None
-        );
-        assert_eq!(c.epochs(10).await.unwrap(), batches(&db).await);
-        assert_eq!(c.w_ms().await.unwrap(), db.store().w_ms().await.unwrap());
-        assert_eq!(c.w_ms().await.unwrap(), max_w(&db).await);
-        assert_eq!(
-            c.marked_days().await.unwrap(),
-            marked_day::list(pg).await.unwrap()
-        );
-    };
-    check().await;
+    let url = read_only_url(&db);
+    let e = connect(&url)
+        .await
+        .batch_execute("CREATE TABLE written (x int)")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION)
+    );
+    let mut c = Coordination::connect(&url).await.unwrap();
+    check(&mut c, &db, &keys).await;
+    let s = c.snapshot(10).await.unwrap();
+    assert_eq!(s.governor, Some(gov(1)));
+    assert_eq!(s.epochs.len(), 2);
+    assert_eq!(s.marked_days.len(), 1);
     assert_eq!(c.w_ms().await.unwrap(), Some(9_000));
-    assert_eq!(c.epochs(10).await.unwrap().len(), 2);
+    let status2 = canonical("wss://status2.example.com").unwrap();
+    assert_eq!(c.relay(&status2).await.unwrap(), RelayLookup::NoRow);
 
-    // Cancelled reads, each after 1 to 5 polls.
-    for n in 1..=5 {
-        cancel_after(c.relay_statuses(), n).await;
-        cancel_after(c.governor(), n).await;
-        cancel_after(c.epochs(10), n).await;
-        check().await;
+    // Cancelled reads, each at a statement held by a lock, then a governor row that only a new snapshot can see.
+    let lock = connect(&db.postgres_url()).await;
+    let watch = connect(&db.postgres_url()).await;
+    for (v, table) in (101..).zip(["governor", "batch", "marked_day"]) {
+        cancel_blocked(c.snapshot(10), table, &lock, &watch).await;
+        no_open_transaction(&c, &watch).await;
+        row::upsert(pg, &gov(v)).await.unwrap();
+        assert_eq!(c.snapshot(10).await.unwrap().governor, Some(gov(v)));
     }
+    cancel_blocked(c.relay(&status2), "relay_status", &lock, &watch).await;
+    no_open_transaction(&c, &watch).await;
+    cancel_blocked(c.relay_statuses(), "relay_status", &lock, &watch).await;
+    no_open_transaction(&c, &watch).await;
+    check(&mut c, &db, &keys).await;
 
     // The governor row written again and again on the store's connection while `Coordination` reads it.
-    let versions = 50;
+    let versions = 250;
     let done = std::cell::Cell::new(false);
     let write = async {
-        for v in 2..=versions {
+        for v in 200..=versions {
             row::upsert(pg, &gov(v)).await.unwrap();
         }
         done.set(true);
@@ -185,7 +257,7 @@ async fn reads_equal_store() {
     let read = async {
         let mut seen = Vec::new();
         while !done.get() {
-            let r = c.governor().await.unwrap().unwrap();
+            let r = c.snapshot(1).await.unwrap().governor.unwrap();
             let v = r.stages["collect"]["at_ms"].as_u64().unwrap();
             assert_eq!(r, gov(v), "one whole row");
             seen.push(v);
@@ -195,7 +267,7 @@ async fn reads_equal_store() {
     };
     let ((), seen) = tokio::join!(write, read);
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
-    assert_eq!(c.governor().await.unwrap(), Some(gov(versions)));
+    assert_eq!(c.snapshot(1).await.unwrap().governor, Some(gov(versions)));
 
     let e = Coordination::connect("http://user:password@clickhouse.invalid:8123/db")
         .await
@@ -210,6 +282,268 @@ async fn reads_equal_store() {
     );
 }
 
+// Property: a read of one relay URL gives three answers: `NoRelay` when no `relay` row has the URL, `NoRow` for a
+// relay that `Store::relay_id` registered and no tick has written a row for, and `Row` with the row once a tick wrote
+// it. Hostile URLs: spellings that differ by case, a trailing slash or the default port find the same relay through
+// the canonical form; another path or port is another URL, so `NoRelay`. A `relay_status` row of no relay cannot be
+// written (the foreign key). Restricted: a read-only session. Source of truth: the rows written here and read by SQL.
+#[tokio::test]
+async fn relay_lookup_three_answers() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let c = Coordination::connect(&read_only_url(&db)).await.unwrap();
+    let id = db
+        .store()
+        .relay_id(&canonical("wss://Lookup.Example.com/").unwrap(), "operator")
+        .await
+        .unwrap();
+    let id = i32::try_from(id.0).unwrap();
+    let stored: String = pg
+        .query_one("SELECT url FROM relay WHERE id = $1", &[&id])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, "wss://lookup.example.com");
+    let found = [
+        "wss://lookup.example.com",
+        "WSS://LOOKUP.EXAMPLE.COM",
+        "wss://lookup.example.com/",
+        "wss://lookup.example.com:443",
+        " wss://Lookup.example.com/? ",
+    ];
+    let missing = [
+        "wss://nowhere.example.com",
+        "wss://lookup.example.com/x",
+        "wss://lookup.example.com:444",
+        "ws://lookup.example.com",
+    ];
+    for u in found {
+        let u = canonical(u).unwrap();
+        assert_eq!(u.as_str(), stored);
+        assert_eq!(c.relay(&u).await.unwrap(), RelayLookup::NoRow, "{u}");
+    }
+    for u in missing {
+        let u = canonical(u).unwrap();
+        assert_eq!(c.relay(&u).await.unwrap(), RelayLookup::NoRelay, "{u}");
+    }
+
+    let tick = Tick {
+        socket: Socket::Backoff,
+        attempts: 7,
+        last_error: Some("refused".to_owned()),
+        ..Tick::new(id)
+    };
+    relay_status::upsert_changed(pg, t(5_000), std::slice::from_ref(&tick))
+        .await
+        .unwrap();
+    let read = relay_status::read(pg, id).await.unwrap().unwrap();
+    assert_eq!(read.tick, tick);
+    for u in found {
+        let got = c.relay(&canonical(u).unwrap()).await.unwrap();
+        assert_eq!(got, RelayLookup::Row(Box::new(read.clone())), "{u}");
+    }
+    for u in missing {
+        let got = c.relay(&canonical(u).unwrap()).await.unwrap();
+        assert_eq!(got, RelayLookup::NoRelay, "{u}");
+    }
+
+    let max: i32 = pg
+        .query_one("SELECT max(id) FROM relay", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let e = relay_status::upsert_changed(pg, t(6_000), &[Tick::new(max + 1)])
+        .await
+        .unwrap_err();
+    let Error::Postgres { source, .. } = &e else {
+        panic!("{e}")
+    };
+    assert_eq!(
+        source.code(),
+        Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+    );
+}
+
+/// Commits state `v` in one transaction on `pg`, as one tick of collect would: the governor row `gov(v)`, the `batch`
+/// row of epoch `v` and the marked day `20_000 + v`. Under `hold`, the transaction first takes the `marked_day` table,
+/// and the caller commits it.
+async fn write_state(pg: &tokio_postgres::Client, v: u64, hold: bool) {
+    pg.batch_execute("BEGIN").await.unwrap();
+    if hold {
+        pg.batch_execute("LOCK TABLE marked_day IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+    }
+    row::upsert(pg, &gov(v)).await.unwrap();
+    let epoch = i64::try_from(v).unwrap();
+    pg.execute(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+         VALUES ($1, 'collect', to_timestamp($1::bigint), 20000, 1, 1)",
+        &[&epoch],
+    )
+    .await
+    .unwrap();
+    let day = 20_000 + i32::try_from(v).unwrap();
+    marked_day::mark(pg, Locator::Tags, day, t(v))
+        .await
+        .unwrap();
+    if !hold {
+        pg.batch_execute("COMMIT").await.unwrap();
+    }
+}
+
+/// The state number of a snapshot: the governor version, the newest epoch and the count of marked days, which are
+/// one number when the three come from one committed state.
+fn state(s: &Snapshot) -> (u64, u64, usize) {
+    let g = s
+        .governor
+        .as_ref()
+        .map_or(0, |g| g.stages["collect"]["at_ms"].as_u64().unwrap());
+    let e = s
+        .epochs
+        .first()
+        .map_or(0, |b| u64::try_from(b.epoch).unwrap());
+    (g, e, s.marked_days.len())
+}
+
+/// Waits, without a clock, until a statement of this database waits on a lock of `table`.
+async fn until_blocked(watch: &tokio_postgres::Client, table: &str) {
+    loop {
+        let n: i64 = watch
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted AND database = \
+                   (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND relation = $1::text::regclass",
+                &[&table],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if n > 0 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property: `snapshot` gives the governor row, the newest epochs and the marked days of one committed state. A
+// writer commits state 2 between the statements of a read: it holds `marked_day` until the read waits on it, so the
+// governor and epoch statements ran on state 1 and the marked-day statement runs after the commit. The snapshot
+// gives state 1 whole; the same three row reads as separate statements give a mix, the governor of state 1 and the
+// marked days of state 2, so the arrangement catches a read that is not one snapshot. Then 60 states committed while
+// snapshots run: each snapshot is one state, never older than the one before. Source of truth: the state numbers
+// written here, each in one transaction.
+#[tokio::test]
+async fn snapshot_is_one_state() {
+    let db = TempDb::new().await;
+    let url = read_only_url(&db);
+    let writer = connect(&db.postgres_url()).await;
+    let watch = connect(&db.postgres_url()).await;
+    let mut c = Coordination::connect(&url).await.unwrap();
+    assert_eq!(state(&c.snapshot(5).await.unwrap()), (0, 0, 0));
+    write_state(&writer, 1, false).await;
+    assert_eq!(state(&c.snapshot(5).await.unwrap()), (1, 1, 1));
+
+    write_state(&writer, 2, true).await;
+    let commit = async {
+        until_blocked(&watch, "marked_day").await;
+        writer.batch_execute("COMMIT").await.unwrap();
+    };
+    let (s, ()) = tokio::join!(c.snapshot(5), commit);
+    let s = s.unwrap();
+    assert_eq!(state(&s), (1, 1, 1));
+    assert_eq!(s.governor, Some(gov(1)));
+    assert_eq!(s.epochs.iter().map(|b| b.epoch).collect::<Vec<_>>(), [1]);
+    assert_eq!(state(&c.snapshot(5).await.unwrap()), (2, 2, 2));
+
+    // The control: three statements outside one transaction.
+    let plain = connect(&url).await;
+    write_state(&writer, 3, true).await;
+    let separate = async {
+        Snapshot {
+            governor: row::read(&plain).await.unwrap(),
+            epochs: bigbrotr_store::pg::rows::batch::newest(&plain, "collect", 5)
+                .await
+                .unwrap(),
+            marked_days: marked_day::list(&plain).await.unwrap(),
+        }
+    };
+    let commit = async {
+        until_blocked(&watch, "marked_day").await;
+        writer.batch_execute("COMMIT").await.unwrap();
+    };
+    let (mixed, ()) = tokio::join!(separate, commit);
+    assert_eq!(state(&mixed), (2, 2, 3));
+
+    let last = 63;
+    let done = std::cell::Cell::new(false);
+    let write = async {
+        for v in 4..=last {
+            write_state(&writer, v, false).await;
+            tokio::task::yield_now().await;
+        }
+        done.set(true);
+    };
+    let read = async {
+        let mut seen = Vec::new();
+        while !done.get() {
+            let (g, e, m) = state(&c.snapshot(1).await.unwrap());
+            assert_eq!((e, u64::try_from(m).unwrap()), (g, g), "one state");
+            seen.push(g);
+            tokio::task::yield_now().await;
+        }
+        seen
+    };
+    let ((), seen) = tokio::join!(write, read);
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+    assert_eq!(
+        state(&c.snapshot(1).await.unwrap()),
+        (last, last, usize::try_from(last).unwrap())
+    );
+}
+
+// Property: `postgres_schema` is the highest `version` of the PostgreSQL ledger. After `migrate` it is the number of
+// the last file of `migrations/postgres/`, read from that folder; rows written out of order give their highest
+// number; with no ledger row it is `None`. Restricted: a read-only session. Source of truth: the file names of the
+// folder and the ledger rows written here.
+#[tokio::test]
+async fn postgres_schema_is_the_last_file() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let last = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            let (number, rest) = name.split_once('_')?;
+            rest.ends_with(".sql")
+                .then(|| number.parse::<i32>().unwrap())
+        })
+        .max()
+        .unwrap();
+    assert!(last >= 5, "{last}");
+
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let c = Coordination::connect(&read_only_url(&db)).await.unwrap();
+    assert_eq!(c.postgres_schema().await.unwrap(), Some(last));
+
+    pg.batch_execute("DELETE FROM schema_migrations")
+        .await
+        .unwrap();
+    assert_eq!(c.postgres_schema().await.unwrap(), None);
+    pg.batch_execute(
+        "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES \
+           (9, 'nine', repeat('0', 64), now()), (2, 'two', repeat('0', 64), now()), \
+           (2147483647, 'max', repeat('0', 64), now())",
+    )
+    .await
+    .unwrap();
+    assert_eq!(c.postgres_schema().await.unwrap(), Some(i32::MAX));
+    pg.batch_execute("DELETE FROM schema_migrations WHERE version = 2147483647")
+        .await
+        .unwrap();
+    assert_eq!(c.postgres_schema().await.unwrap(), Some(9));
+}
+
 // Property: the newest epochs of collect come by epoch, the highest first, not by `w`: after a restart whose first
 // epoch has W 0, `epochs(2)` gives that epoch, then the one before it, and W stays the highest `w`. `epochs(0)` gives
 // none, a count above the rows gives them all, and a `batch` row of another writer is never one. Hostile rows: an
@@ -219,8 +553,8 @@ async fn reads_equal_store() {
 #[tokio::test]
 async fn epochs_newest_first() {
     let db = TempDb::new().await;
-    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
-    assert_eq!(c.epochs(2).await.unwrap(), []);
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    assert_eq!(c.snapshot(2).await.unwrap().epochs, []);
     assert_eq!(c.w_ms().await.unwrap(), None);
     let commit = |n: u64, w_ms: i64| {
         let db = &db;
@@ -236,12 +570,12 @@ async fn epochs_newest_first() {
     commit(3, 0).await;
     let rows = batches(&db).await;
     assert_eq!(rows.iter().map(|b| b.epoch).collect::<Vec<_>>(), [3, 2, 1]);
-    let got = c.epochs(2).await.unwrap();
+    let got = c.snapshot(2).await.unwrap().epochs;
     assert_eq!(got, rows[..2]);
     assert_eq!((got[0].epoch, got[0].w), (3, UNIX_EPOCH));
     assert_eq!(c.w_ms().await.unwrap(), Some(1_796_000_001_000));
-    assert_eq!(c.epochs(0).await.unwrap(), []);
-    assert_eq!(c.epochs(u32::MAX).await.unwrap(), rows);
+    assert_eq!(c.snapshot(0).await.unwrap().epochs, []);
+    assert_eq!(c.snapshot(u32::MAX).await.unwrap().epochs, rows);
 
     db.postgres()
         .batch_execute(
@@ -253,7 +587,7 @@ async fn epochs_newest_first() {
         .await
         .unwrap();
     let rows = batches(&db).await;
-    let got = c.epochs(3).await.unwrap();
+    let got = c.snapshot(3).await.unwrap().epochs;
     assert_eq!(got, rows[..3]);
     assert_eq!(got.iter().map(|b| b.epoch).collect::<Vec<_>>(), [5, 4, 3]);
     assert_eq!(
@@ -263,4 +597,229 @@ async fn epochs_newest_first() {
     assert_eq!(got[0].w, UNIX_EPOCH - Duration::from_secs(2_208_988_800));
     assert_eq!(c.w_ms().await.unwrap(), Some(253_402_300_799_999));
     assert_eq!(c.w_ms().await.unwrap(), max_w(&db).await);
+}
+
+/// The columns of the three writers of `relay_status` in the rows of `relays`, in relay order, by SQL: the pause
+/// (`refused_until`, `refused_wait`), the tick (`socket`, `attempts`) and the counts (`conns_day`).
+type Columns = (Option<SystemTime>, Option<i32>, String, i32, i32);
+
+async fn columns(db: &TempDb, relays: &[RelayId]) -> Vec<Option<Columns>> {
+    let mut out = Vec::new();
+    for r in relays {
+        let key = i32::try_from(r.0).unwrap();
+        out.push(
+            db.postgres()
+                .query_opt(
+                    "SELECT refused_until, refused_wait, socket, attempts, conns_day FROM relay_status \
+                     WHERE relay = $1",
+                    &[&key],
+                )
+                .await
+                .unwrap()
+                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))),
+        );
+    }
+    out
+}
+
+/// The tick of `relay` with `attempts` and `socket`.
+fn tick(relay: RelayId, attempts: i32, socket: Socket) -> Tick {
+    Tick {
+        socket,
+        attempts,
+        ..Tick::new(i32::try_from(relay.0).unwrap())
+    }
+}
+
+/// Three relays of one host, and one of another host.
+async fn host_relays(db: &TempDb) -> (Vec<RelayId>, RelayId) {
+    let mut host = Vec::new();
+    for path in ["a", "b", "c"] {
+        let url = canonical(&format!("wss://pause.example.com/{path}")).unwrap();
+        host.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    let url = canonical("wss://other.example.com").unwrap();
+    (host, db.store().relay_id(&url, "operator").await.unwrap())
+}
+
+// Property: a pause of one relay writes its end and its wait into the row of every relay of its host, also one with no
+// row yet, and no other row; a later tick and an older pause leave both as they were; of two pauses with one end the
+// larger wait stays, and a later end wins with its own wait, also a shorter one. The tick columns and the counts of
+// another writer keep their values through each pause. A relay that the registry does not hold is `Error::NoRelay`.
+// Source of truth: the rows by SQL, and rule 1 of docs/spec/collect.md#backoff ("a write keeps the later end of two
+// pauses of a host").
+#[tokio::test]
+async fn pause_host_writes_every_row() {
+    let db = TempDb::new().await;
+    let (r, other) = host_relays(&db).await;
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = 1_800_000_000_000;
+    c.upsert_relay_status(
+        t(base),
+        &[
+            tick(r[0], 1, Socket::Connected),
+            tick(r[1], 2, Socket::Backoff),
+        ],
+    )
+    .await
+    .unwrap();
+    c.count_connection(r[1], t(base)).await.unwrap();
+    c.count_connection(other, t(base)).await.unwrap();
+    let paused = |end: u64, wait: i32| (Some(t(base + end)), Some(wait));
+    let row = |(until, wait): (Option<SystemTime>, Option<i32>), socket: &str, attempts, conns| {
+        Some((until, wait, socket.to_owned(), attempts, conns))
+    };
+
+    assert_eq!(
+        c.pause_host(r[0], t(base + 1), t(base + 600_000), 600)
+            .await
+            .unwrap(),
+        3
+    );
+    let first = vec![
+        row(paused(600_000, 600), "connected", 1, 0),
+        row(paused(600_000, 600), "backoff", 2, 1),
+        row(paused(600_000, 600), "probe", 0, 0),
+    ];
+    assert_eq!(columns(&db, &r).await, first);
+    assert_eq!(
+        columns(&db, &[other]).await,
+        vec![row((None, None), "probe", 0, 1)]
+    );
+
+    // A later tick of every relay: the pause stays.
+    let ticks: Vec<Tick> = r.iter().map(|x| tick(*x, 9, Socket::Refused)).collect();
+    assert_eq!(c.upsert_relay_status(t(base + 2), &ticks).await.unwrap(), 3);
+    let ticked: Vec<_> = [0, 1, 0]
+        .iter()
+        .map(|conns| row(paused(600_000, 600), "refused", 9, *conns))
+        .collect();
+    assert_eq!(columns(&db, &r).await, ticked);
+
+    // An older pause written after them, through another relay of the host: both stay.
+    assert_eq!(
+        c.pause_host(r[1], t(base + 3), t(base + 300_000), 300)
+            .await
+            .unwrap(),
+        3
+    );
+    assert_eq!(columns(&db, &r).await, ticked);
+
+    // The same end with a larger wait, then a smaller one: the larger stays.
+    c.pause_host(r[2], t(base + 4), t(base + 600_000), 900)
+        .await
+        .unwrap();
+    c.pause_host(r[2], t(base + 5), t(base + 600_000), 60)
+        .await
+        .unwrap();
+    let same: Vec<_> = [0, 1, 0]
+        .iter()
+        .map(|conns| row(paused(600_000, 900), "refused", 9, *conns))
+        .collect();
+    assert_eq!(columns(&db, &r).await, same);
+
+    // A later end with a shorter wait: the later end and its wait.
+    c.pause_host(r[0], t(base + 6), t(base + 700_000), 60)
+        .await
+        .unwrap();
+    let later: Vec<_> = [0, 1, 0]
+        .iter()
+        .map(|conns| row(paused(700_000, 60), "refused", 9, *conns))
+        .collect();
+    assert_eq!(columns(&db, &r).await, later);
+    assert_eq!(
+        columns(&db, &[other]).await,
+        vec![row((None, None), "probe", 0, 1)]
+    );
+
+    let none = RelayId(u32::try_from(i32::MAX).unwrap());
+    assert!(matches!(
+        c.pause_host(none, t(base), t(base + 1), 60).await,
+        Err(Error::NoRelay { .. })
+    ));
+    assert!(matches!(
+        c.pause_host(RelayId(u32::MAX), t(base), t(base + 1), 60)
+            .await,
+        Err(Error::NoRelay { .. })
+    ));
+}
+
+// Property: a pause and a tick of one host at once, from two processes, 100 times: each time every row of the host
+// ends with the pause and with the tick, whichever commits first, also a row that one of them creates. Race: the two
+// statements on two connections at once; the rows are new in the first round. Source of truth: the rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pause_and_tick_at_once() {
+    let db = TempDb::new().await;
+    let (r, _) = host_relays(&db).await;
+    let one = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let two = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = 1_800_000_000_000;
+    for i in 1..=100_u64 {
+        let attempts = i32::try_from(i).unwrap();
+        let ticks: Vec<Tick> = r
+            .iter()
+            .map(|x| tick(*x, attempts, Socket::Refused))
+            .collect();
+        let relay = r[usize::try_from(i % 3).unwrap()];
+        let (paused, ticked) = tokio::join!(
+            one.pause_host(relay, t(base + i), t(base + i * 1_000), attempts),
+            two.upsert_relay_status(t(base + i), &ticks),
+        );
+        assert_eq!(paused.unwrap(), 3);
+        assert_eq!(ticked.unwrap(), 3);
+        let want = Some((
+            Some(t(base + i * 1_000)),
+            Some(attempts),
+            "refused".to_owned(),
+            attempts,
+            0,
+        ));
+        assert_eq!(columns(&db, &r).await, vec![want; 3], "round {i}");
+    }
+}
+
+// Property: two pauses of one host at once, from two processes, 100 times, never deadlock: both statements take the
+// rows of the host in relay order. Each time both succeed, and every row of the host ends with the later end and the
+// wait of that end, whichever commits first. Race: the two statements on two connections at once, through a different
+// relay of the host each, the later end on either side by turns; the rows are new in the first round. Source of truth:
+// PostgreSQL, which ends one of two statements that wait on each other with 40P01 (`deadlock_timeout`, 1 s), and the
+// rows by SQL against rule 1 of docs/spec/collect.md#backoff.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_pauses_of_one_host_at_once() {
+    let db = TempDb::new().await;
+    let (r, _) = host_relays(&db).await;
+    let one = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let two = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = 1_800_000_000_000;
+    for i in 1..=100_u64 {
+        let wait = i32::try_from(i).unwrap();
+        let (early, late) = (t(base + i * 1_000), t(base + i * 1_000 + 500));
+        let (first, second) = if i % 2 == 0 {
+            (early, late)
+        } else {
+            (late, early)
+        };
+        let (a, b) = tokio::join!(
+            one.pause_host(r[usize::try_from(i % 3).unwrap()], t(base + i), first, wait),
+            two.pause_host(
+                r[usize::try_from((i + 1) % 3).unwrap()],
+                t(base + i),
+                second,
+                wait + 1
+            ),
+        );
+        assert_eq!(a.unwrap(), 3, "round {i}");
+        assert_eq!(b.unwrap(), 3, "round {i}");
+        let later_wait = if i % 2 == 0 { wait + 1 } else { wait };
+        let got: Vec<_> = columns(&db, &r)
+            .await
+            .into_iter()
+            .map(|row| row.map(|(until, wait, ..)| (until, wait)))
+            .collect();
+        assert_eq!(
+            got,
+            vec![Some((Some(late), Some(later_wait))); 3],
+            "round {i}"
+        );
+    }
 }
