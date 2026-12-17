@@ -298,6 +298,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         t_from: stretch.from,
                         t_to: stretch.to,
                     };
+                    self.credit(&reserve);
                     self.ctx
                         .report(Report::Checkpoint {
                             session,
@@ -305,7 +306,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             saturated,
                         })
                         .await;
-                    self.credit(&reserve);
                     let Some(ids) = self.answer(session).await else {
                         walk.on_silence();
                         continue;
