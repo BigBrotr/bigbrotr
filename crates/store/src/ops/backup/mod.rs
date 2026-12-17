@@ -8,7 +8,9 @@ pub mod manifest;
 pub mod target;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::io::Read;
+use std::pin::Pin;
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
@@ -272,13 +274,52 @@ fn expiry_line(when: &str, e: Expired) -> String {
 
 /// One backup to `target`. A `file://` target on the file system of the ClickHouse data is refused before the lock.
 pub async fn run(store: &Store, target: &Target, run: Run) -> Result<RunDoc, Error> {
+    act(store, target, run, None).await
+}
+
+/// `run`, which awaits `then` once at the point `at` and then goes on: the test acts in the middle of a run.
+#[cfg(feature = "testkit")]
+pub async fn run_awaiting_at(
+    store: &Store,
+    target: &Target,
+    run: Run,
+    at: Point,
+    then: impl Future<Output = ()> + Send,
+) -> Result<RunDoc, Error> {
+    act(store, target, run, Some((at, Box::pin(then)))).await
+}
+
+/// A point of the copy of the record tables; only the testkit names one, so a release build constructs no variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Point {
+    /// After the `count()` of this table, before the first `BACKUP` of its partitions.
+    Counted(&'static str),
+    /// After the second read of the partitions, before the manifest.
+    Checked,
+}
+
+type Pause<'a> = Option<(Point, Pin<Box<dyn Future<Output = ()> + Send + 'a>>)>;
+
+/// Awaits the future of `pause` once, when the run is at its point.
+async fn reached(pause: &mut Pause<'_>, here: impl Fn(Point) -> bool) {
+    if let Some((_, then)) = pause.take_if(|(at, _)| here(*at)) {
+        then.await;
+    }
+}
+
+async fn act(
+    store: &Store,
+    target: &Target,
+    run: Run,
+    mut pause: Pause<'_>,
+) -> Result<RunDoc, Error> {
     let started = Instant::now();
     if matches!(target, Target::File { .. }) {
         refuse_same_file_system(store).await?;
     }
     let (id, cutoff) = ids(store, run.at).await?;
     let lock = Lock::take(store, run.lock_wait, &id, run.tag.as_deref()).await?;
-    let result = backup(store, target, &run, &id, &cutoff, &lock).await;
+    let result = backup(store, target, &run, &id, &cutoff, &lock, &mut pause).await;
     let ended = lock.end(result.is_ok()).await;
     let mut doc = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
@@ -572,6 +613,7 @@ async fn backup(
     id: &str,
     cutoff: &str,
     lock: &Lock,
+    pause: &mut Pause<'_>,
 ) -> Result<RunDoc, Error> {
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
@@ -589,7 +631,7 @@ async fn backup(
     let newest = existing.last();
 
     let (postgres, files, pg_schema, cut) = copy_postgres(&lock.pg, target, id).await?;
-    let (tables, entries, rebased) = copy_clickhouse(store, target, id, newest).await?;
+    let (tables, entries, rebased) = copy_clickhouse(store, target, id, newest, pause).await?;
 
     let mut config = Vec::new();
     for file in &run.config {
@@ -744,33 +786,47 @@ struct Partition {
     partition_id: String,
     /// A part was written at or after the start minute of the newest complete manifest.
     changed: u8,
+    /// The highest block number of its parts.
+    top: i64,
 }
 
 type Copied = (Vec<TableDone>, Vec<TableEntry>, Vec<(String, String)>);
 
+/// The active parts by partition of the record tables: those on the storage policy record, and the ledger, so a
+/// restore brings its migrations.
+const RECORD_PARTS: &str = "FROM system.parts \
+     WHERE database = currentDatabase() AND active AND table IN ( \
+         SELECT name FROM system.tables WHERE database = currentDatabase() \
+         AND (storage_policy = 'record' OR name = 'schema_migrations')) \
+     GROUP BY table, partition_id ORDER BY table, partition_id";
+
 /// Each partition of each record table: the same piece as the newest complete manifest, or a `BACKUP` as a base or an
 /// increment on that manifest's piece. Returns the tables done, the manifest entries and the partitions that left a
 /// bad chain.
+///
+/// `prune` and `keep` hold another lock, so a partition can go while the run copies: after its `count()` (its `BACKUP`
+/// then passes and copies nothing, measured) or, unchanged, after the first read (its old piece then holds a pruned
+/// month). So the partitions are read again after the last `BACKUP`, and an entry stays only when a part that the
+/// first read saw, or a merge or mutation of one, is still active. A drop takes every part, and a part written after
+/// it has a higher block number (measured: 1 to 3 before, 6 after), so a partition that was dropped and got a row
+/// again leaves this manifest too; the next run copies it as a base. A drop after the second read leaves a named
+/// piece that holds its rows.
 async fn copy_clickhouse(
     store: &Store,
     target: &Target,
     id: &str,
     newest: Option<&Manifest>,
+    pause: &mut Pause<'_>,
 ) -> Result<Copied, Error> {
     let ch = store.clickhouse();
     let since = newest.map_or_else(
         || "toDateTime(0)".to_owned(),
         |m| format!("parseDateTime('{}', '%Y-%m-%dT%H%iZ', 'UTC')", m.id),
     );
-    // The record tables are those on the storage policy record, and the ledger, so a restore brings its migrations.
     let partitions: Vec<Partition> = ch
         .query(&format!(
-            "SELECT table, partition_id, toUInt8(max(modification_time) >= {since}) AS changed \
-             FROM system.parts \
-             WHERE database = currentDatabase() AND active AND table IN ( \
-                 SELECT name FROM system.tables WHERE database = currentDatabase() \
-                 AND (storage_policy = 'record' OR name = 'schema_migrations')) \
-             GROUP BY table, partition_id ORDER BY table, partition_id"
+            "SELECT table, partition_id, toUInt8(max(modification_time) >= {since}) AS changed, \
+                    max(max_block_number) AS top {RECORD_PARTS}"
         ))
         .fetch_all()
         .await
@@ -787,6 +843,10 @@ async fn copy_clickhouse(
         .map(|r| (r.get(0), r.get(1)))
         .collect();
     let last = manifest::entries(newest);
+    let tops: BTreeMap<(String, String), i64> = partitions
+        .iter()
+        .map(|p| ((p.table.clone(), p.partition_id.clone()), p.top))
+        .collect();
     let mut by_table: BTreeMap<String, Vec<Partition>> = BTreeMap::new();
     for p in partitions {
         by_table.entry(p.table.clone()).or_default().push(p);
@@ -809,9 +869,10 @@ async fn copy_clickhouse(
     for table in order {
         let parts = by_table.remove(&table).unwrap_or_default();
         let counts = counts(store, &table).await?;
+        reached(pause, |at| matches!(at, Point::Counted(t) if t == table)).await;
         let mut done = TableDone {
             table: table.clone(),
-            partitions: u64::try_from(parts.len()).unwrap_or(u64::MAX),
+            partitions: 0,
             bases: Vec::new(),
             increments: Vec::new(),
         };
@@ -865,6 +926,30 @@ async fn copy_clickhouse(
             });
         }
         tables.push(done);
+    }
+
+    let lowest: BTreeMap<(String, String), i64> = ch
+        .query(&format!(
+            "SELECT table, partition_id, min(min_block_number) {RECORD_PARTS}"
+        ))
+        .fetch_all::<(String, String, i64)>()
+        .await
+        .map_err(ch_error("read the partitions of system.parts again"))?
+        .into_iter()
+        .map(|(table, partition, low)| ((table, partition), low))
+        .collect();
+    reached(pause, |at| at == Point::Checked).await;
+    let stays = |table: &str, partition: &str| {
+        let key = (table.to_owned(), partition.to_owned());
+        matches!((lowest.get(&key), tops.get(&key)), (Some(low), Some(top)) if low <= top)
+    };
+    entries.retain(|e| stays(&e.table, &e.partition));
+    rebased.retain(|(table, partition)| stays(table, partition));
+    for done in &mut tables {
+        done.bases.retain(|p| stays(&done.table, p));
+        done.increments.retain(|p| stays(&done.table, p));
+        let named = entries.iter().filter(|e| e.table == done.table).count();
+        done.partitions = u64::try_from(named).unwrap_or(u64::MAX);
     }
     Ok((tables, entries, rebased))
 }

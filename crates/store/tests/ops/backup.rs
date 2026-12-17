@@ -1026,14 +1026,18 @@ fn pruned_entries(m: &Manifest) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// Every file at the target under the pieces of the dropped partitions of `events`.
+/// Every file at the target under the pieces of the dropped partitions of `events`, `sightings` and `samples`.
 async fn pruned_pieces(target: &Target) -> Vec<String> {
     files(target)
         .await
         .into_iter()
         .map(|(p, _)| p)
         .filter(|p| {
-            p.starts_with("pieces/events/202411/") || p.starts_with("pieces/events/202412/")
+            ["events", "sightings", "samples"].iter().any(|t| {
+                ["202411", "202412"]
+                    .iter()
+                    .any(|m| p.starts_with(&format!("pieces/{t}/{m}/")))
+            })
         })
         .collect()
 }
@@ -1125,8 +1129,9 @@ async fn pruned_partition_leaves_the_manifest() {
 // between the steps of a prune and at the same time as one, and partitions go while it copies. A backup between step
 // 2 and step 3 passes and names what is active then: the events of the months, no sightings of them, and the
 // `running` row of `prune_log`. A backup started together with a prune and with an insert into a kept month passes
-// too. After each prune ends, the next backup names no dropped partition and every piece of `events` it names
-// restores to its `rows`. Source of truth: the steps of docs/spec/data.md#prune-restart (step 2 drops `sightings`,
+// too, and each piece of `events` that its manifest names holds its `rows` (more only in the month of the insert).
+// After each prune ends, the next backup names no dropped partition and every piece of `events` it names restores
+// to its `rows`. Source of truth: the steps of docs/spec/data.md#prune-restart (step 2 drops `sightings`,
 // step 3 `events`), the record of `prune::setup`, and ClickHouse's RESTORE of each piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_while_a_prune_runs() {
@@ -1175,7 +1180,16 @@ async fn backup_while_a_prune_runs() {
         insert(&twin, feb, 7, 5_000)
     );
     pruned.unwrap();
-    copied.unwrap();
+    let beside = manifest(&target, &copied.unwrap().id).await;
+    let events = beside.tables.iter().filter(|t| t.table == "events");
+    for (i, e) in events.enumerate() {
+        let held = restored(&twin, &e.piece, &format!("r_c{i}")).await;
+        if e.partition == "202502" {
+            assert!(held >= e.rows, "{e:?} holds {held}");
+        } else {
+            assert_eq!(held, e.rows, "{e:?}");
+        }
+    }
     let last = run(twin.store(), &target, plan(t0 + 120)).await.unwrap();
     let m = manifest(&target, &last.id).await;
     assert!(pruned_entries(&m).is_empty(), "{m:?}");
@@ -1186,5 +1200,162 @@ async fn backup_while_a_prune_runs() {
     for (i, e) in m.tables.iter().filter(|t| t.table == "events").enumerate() {
         assert_eq!(restored(&twin, &e.piece, &format!("r_b{i}")).await, e.rows);
     }
+    clean(&target).await;
+}
+
+/// 2025-01-01 and 2025-02-01, UTC.
+const JAN: u64 = 1_735_689_600;
+const FEB: u64 = 1_738_368_000;
+
+async fn drop_events(db: &TempDb, partition: &str) {
+    db.clickhouse()
+        .query(&format!(
+            "ALTER TABLE events DROP PARTITION ID '{partition}'"
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
+async fn chain_bad(db: &TempDb, partition: &str) -> bool {
+    db.postgres()
+        .query_one(
+            "SELECT chain_bad FROM backup_proof WHERE tbl = 'events' AND partition = $1",
+            &[&partition],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property (docs/spec/deploy.md#backup: the manifest names "every partition that exists at backup time ... the piece
+// that holds its data"; race, hostile, restricted): a partition dropped after the `count()` of its table and before
+// its `BACKUP` leaves the manifest of that run, whatever the run chose for it: an increment (202411), the same piece
+// (202412, which also gets a row again after the drop), a new base for a bad chain (202501, whose mark stays). The
+// pieces the run wrote for them go in its own expiry, the partition that stayed (202502) restores to its `rows`,
+// and the next run names 202412 with the one row it has. A drop by `collect` at that point is refused and changes
+// nothing. Source of truth: the rows inserted and the partitions dropped here, at a point of the run that the test
+// holds (no clock), and ClickHouse's RESTORE of each piece with its chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partition_dropped_under_the_run() {
+    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    for month in [NOV, DEC, JAN, FEB] {
+        insert(&db, month, 5, 0).await;
+    }
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    insert(&db, NOV, 3, 100).await;
+    insert(&db, FEB, 2, 100).await;
+    db.postgres()
+        .execute(
+            "INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result, chain_bad) \
+             VALUES ('events', '202501', $1, $2, 1, now(), 'fail', true)",
+            &[&first.id, &entry(&m1, "events", "202501").piece],
+        )
+        .await
+        .unwrap();
+
+    let other = super::another_store(&db).await;
+    let at = Point::Counted("events");
+    let second = run_awaiting_at(&other, &target, plan(t0 + 60), at, async {
+        let refused = db
+            .clickhouse_as("collect")
+            .query("ALTER TABLE events DROP PARTITION ID '202502'")
+            .execute()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("ACCESS_DENIED"), "{refused}");
+        for partition in ["202411", "202412", "202501"] {
+            drop_events(&db, partition).await;
+        }
+        insert(&db, DEC, 1, 200).await;
+    })
+    .await
+    .unwrap();
+    let m2 = manifest(&target, &second.id).await;
+    let named: Vec<&str> = m2
+        .tables
+        .iter()
+        .filter(|t| t.table == "events")
+        .map(|t| t.partition.as_str())
+        .collect();
+    assert_eq!(named, ["202502"], "{m2:?}");
+    let feb = entry(&m2, "events", "202502");
+    assert_eq!(feb.rows, 7);
+    assert_eq!(restored(&db, &feb.piece, "r_feb").await, 7);
+    let events = second.tables.iter().find(|t| t.table == "events").unwrap();
+    assert_eq!(
+        (
+            events.partitions,
+            events.bases.len(),
+            events.increments.as_slice()
+        ),
+        (1, 0, ["202502".to_owned()].as_slice()),
+        "{events:?}"
+    );
+    // The increment of 202411 and the base of 202501: written by this run, named by no manifest.
+    assert_eq!(second.expiry_after.pieces, 2, "{second:?}");
+    assert!(chain_bad(&db, "202501").await);
+    // `sightings` lost no partition: its four months stay named.
+    assert_eq!(
+        m2.tables.iter().filter(|t| t.table == "sightings").count(),
+        4
+    );
+
+    let third = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    let m3 = manifest(&target, &third.id).await;
+    let named: Vec<(&str, u64)> = m3
+        .tables
+        .iter()
+        .filter(|t| t.table == "events")
+        .map(|t| (t.partition.as_str(), t.rows))
+        .collect();
+    assert_eq!(named, [("202412", 1), ("202502", 7)], "{m3:?}");
+    let dec = entry(&m3, "events", "202412");
+    assert!(dec.chain.is_empty(), "{dec:?}");
+    assert_eq!(restored(&db, &dec.piece, "r_dec").await, 1);
+    clean(&target).await;
+}
+
+// Property (race): a partition dropped after the second read of the partitions stays in the manifest of that run, and
+// the manifest is true: its piece was copied before the drop and restores to its `rows`. The next run does not name
+// it. Source of truth: the 8 rows inserted here, the drop at a point of the run that the test holds, and
+// ClickHouse's RESTORE of the piece with its chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partition_dropped_after_the_second_read() {
+    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, NOV, 5, 0).await;
+    insert(&db, DEC, 5, 0).await;
+    let t0 = start();
+    run(db.store(), &target, plan(t0)).await.unwrap();
+    insert(&db, NOV, 3, 100).await;
+
+    let other = super::another_store(&db).await;
+    let second = run_awaiting_at(&other, &target, plan(t0 + 60), Point::Checked, async {
+        drop_events(&db, "202411").await;
+        drop_events(&db, "202412").await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(rows(&db, "202411").await + rows(&db, "202412").await, 0);
+    let m2 = manifest(&target, &second.id).await;
+    let nov = entry(&m2, "events", "202411");
+    assert_eq!((nov.rows, nov.chain.len()), (8, 1), "{nov:?}");
+    assert_eq!(restored(&db, &nov.piece, "r_nov").await, 8);
+    let dec = entry(&m2, "events", "202412");
+    assert_eq!(dec.rows, 5);
+    assert_eq!(restored(&db, &dec.piece, "r_dec").await, 5);
+
+    let third = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    let m3 = manifest(&target, &third.id).await;
+    assert!(m3.tables.iter().all(|t| t.table != "events"), "{m3:?}");
     clean(&target).await;
 }
