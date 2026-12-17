@@ -3,12 +3,13 @@
 
 use std::future::Future;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::watch;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 
-use crate::{Error, postgres_client};
+use crate::{Error, connect_timed_out, postgres_client};
 
 /// When a call runs again, once, on a new connection after its connection ended in the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +71,38 @@ impl Ended {
     }
 }
 
+/// The new connections of one connection slot that PostgreSQL did not answer in the connect timeout, counted. The calls
+/// that wait for a connect share its timeout: a call that read the count before a connect that timed out does not try
+/// again, and returns that timeout. So with a hung server, each call that needs a connection returns within one connect
+/// timeout after it starts to wait, not after one timeout for each call queued before it. Only a timeout is shared: a
+/// connect that PostgreSQL refuses or answers with an error ends in one round trip, so a call that tries again waits
+/// no longer, and returns its own error (an `Error::Postgres` cannot be copied).
+#[derive(Debug, Default)]
+pub(crate) struct Timeouts(AtomicU64);
+
+impl Timeouts {
+    /// The count now: a call reads it before it waits for the slot.
+    pub(crate) fn seen(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// A new connection, or the timeout of a connect that ended after the count was `seen`, without a try.
+    pub(crate) async fn connect(
+        &self,
+        seen: u64,
+        config: &tokio_postgres::Config,
+    ) -> Result<(Client, Ended), Error> {
+        if self.seen() != seen {
+            return Err(connect_timed_out(config));
+        }
+        let opened = postgres_client(config).await;
+        if matches!(opened, Err(Error::Timeout { .. })) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+        opened
+    }
+}
+
 /// One connection that many tasks use at once: `tokio-postgres` sends their requests in a pipeline. A request finds
 /// the newest connection; when it is closed, the first request opens a new one and the others wait for it. An ended
 /// connection stays in the chain until the store drops (a few hundred bytes for each end of the connection), so a
@@ -79,6 +112,7 @@ pub(crate) struct Shared {
     first: Link,
     /// One new connection at a time.
     opening: tokio::sync::Mutex<()>,
+    timeouts: Timeouts,
 }
 
 struct Link {
@@ -92,8 +126,9 @@ impl Shared {
     pub(crate) async fn open(config: &tokio_postgres::Config) -> Result<Shared, Error> {
         Ok(Shared {
             config: config.clone(),
-            first: Link::open(config).await?,
+            first: Link::from(postgres_client(config).await?),
             opening: tokio::sync::Mutex::new(()),
+            timeouts: Timeouts::default(),
         })
     }
 
@@ -133,28 +168,29 @@ impl Shared {
         }
     }
 
-    /// A new connection in the place of `ended`, or the one that another call opened in its place meanwhile. Only
-    /// this function appends to the chain, under `opening`, so the newest link has no next one yet.
+    /// A new connection in the place of `ended`, or the one that another call opened in its place meanwhile, or the
+    /// timeout of a connect that ended while this call waited (`Timeouts`). Only this function appends to the chain,
+    /// under `opening`, so the newest link has no next one yet.
     async fn reopen(&self, ended: &Link) -> Result<&Link, Error> {
+        let seen = self.timeouts.seen();
         let _one = self.opening.lock().await;
         let last = self.newest();
         if !std::ptr::eq(last, ended) && !last.client.is_closed() {
             return Ok(last);
         }
-        let new = Link::open(&self.config).await?;
+        let new = Link::from(self.timeouts.connect(seen, &self.config).await?);
         tracing::info!("the postgres connection of the store is open again");
         Ok(last.next.get_or_init(|| Box::new(new)))
     }
 }
 
-impl Link {
-    async fn open(config: &tokio_postgres::Config) -> Result<Link, Error> {
-        let (client, ended) = postgres_client(config).await?;
-        Ok(Link {
+impl From<(Client, Ended)> for Link {
+    fn from((client, ended): (Client, Ended)) -> Link {
+        Link {
             client,
             ended,
             next: OnceLock::new(),
-        })
+        }
     }
 }
 

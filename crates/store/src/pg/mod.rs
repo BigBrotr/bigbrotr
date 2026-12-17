@@ -5,7 +5,7 @@
 pub mod rows;
 mod shared;
 
-pub(crate) use shared::{Again, Ended, Shared, server_end};
+pub(crate) use shared::{Again, Ended, Shared, Timeouts, server_end};
 
 use std::future::Future;
 use std::sync::Arc;
@@ -306,10 +306,12 @@ impl Store {
         let mut ids: Vec<&[u8]> = ids.iter().map(|id| &id.0[..]).collect();
         ids.sort_unstable();
         ids.dedup();
-        let mut slot = self.pg_tx.lock().await;
-        let gone = match fetch_failed(&mut slot, &ids).await {
+        let (mut slot, seen) = self.pg_tx.lock().await;
+        let gone = match fetch_failed(&mut slot, seen, &ids).await {
             Err((e, false)) if slot.again(Again::Always, &e).await => {
-                fetch_failed(&mut slot, &ids).await.map_err(|(e, _)| e)?
+                fetch_failed(&mut slot, seen, &ids)
+                    .await
+                    .map_err(|(e, _)| e)?
             }
             done => done.map_err(|(e, _)| e)?,
         };
@@ -335,17 +337,19 @@ impl Store {
     }
 }
 
-/// The transaction of `Store::fetch_failed` on the connection of `slot`, a new one when it ended. The error says
-/// whether the `COMMIT` went out. An error before `put_client` drops the client: its connection closes, PostgreSQL
-/// rolls the transaction back, and the next call opens a new connection.
+/// The transaction of `Store::fetch_failed` on the connection of `slot`, a new one when it ended (`seen`: the count of
+/// `Timeouts` before the call waited for the slot). The error says whether the `COMMIT` went out. An error before
+/// `put_client` drops the client: its connection closes, PostgreSQL rolls the transaction back, and the next call
+/// opens a new connection.
 async fn fetch_failed(
     slot: &mut Connection,
+    seen: u64,
     ids: &[&[u8]],
 ) -> Result<Vec<[u8; 32]>, (Error, bool)> {
     let at = "count a failed fetch";
     let before = |e: Error| (e, false);
     let failed = |e: tokio_postgres::Error| (pg_error(at)(e), false);
-    let mut client = slot.take_client().await.map_err(before)?;
+    let mut client = slot.take_client(seen).await.map_err(before)?;
     let tx = client.transaction().await.map_err(failed)?;
     let rows = tx
         .query(
@@ -497,6 +501,28 @@ impl SessionIds {
 #[must_use = "the collect lock is released when it drops"]
 pub struct CollectLock(pub(crate) Connection);
 
+/// A `Connection` that calls take one at a time. A call reads the count of its connect timeouts before it waits, so a
+/// connect that timed out while it waited is its answer too (`Timeouts`).
+pub(crate) struct Slot {
+    connection: Mutex<Connection>,
+    timeouts: Arc<Timeouts>,
+}
+
+impl Slot {
+    pub(crate) fn new(connection: Connection) -> Slot {
+        Slot {
+            timeouts: Arc::clone(&connection.timeouts),
+            connection: Mutex::new(connection),
+        }
+    }
+
+    /// The connection, and the count of `Timeouts` before this call waited for it.
+    pub(crate) async fn lock(&self) -> (tokio::sync::MutexGuard<'_, Connection>, u64) {
+        let seen = self.timeouts.seen();
+        (self.connection.lock().await, seen)
+    }
+}
+
 /// A PostgreSQL connection of its own, opened again on the first request after it ended or after `reset`. With the
 /// collect lock, each new connection takes the lock before it serves a request: no request runs on a connection
 /// without the lock, and an epoch transaction commits only while its session holds the lock
@@ -506,6 +532,8 @@ pub(crate) struct Connection {
     client: Option<Client>,
     /// How the connection of `client`, or of the last one, ended.
     ended: Option<Ended>,
+    /// Shared with the `Slot` of this connection, which reads the count before a call waits.
+    timeouts: Arc<Timeouts>,
     /// `Some` with the collect lock: the backend that took it last, `None` before the first take.
     lock: Option<Option<Backend>>,
 }
@@ -525,31 +553,39 @@ impl Connection {
             config,
             client: None,
             ended: None,
+            timeouts: Arc::default(),
             lock: collect_lock.then_some(None),
         }
     }
 
     /// The open connection, or a new one.
     pub(crate) async fn client(&mut self) -> Result<&mut Client, Error> {
-        let client = self.take_client().await?;
+        let client = self.take_client(self.timeouts.seen()).await?;
         Ok(self.client.insert(client))
     }
 
     /// Runs `call` on the open connection, or on a new one; after an end of the connection in the call, runs it once
-    /// more on a new connection when `again` allows it (`Again`). `call` takes the client and gives it back with its
-    /// result, so it can hold a transaction and its future stays `Send`. A call dropped before its end drops the
-    /// client: its connection closes, PostgreSQL rolls back what it left open, and the next call opens a new one.
-    pub(crate) async fn run<T, F, Fut>(&mut self, again: Again, call: F) -> Result<T, Error>
+    /// more on a new connection when `again` allows it (`Again`). `seen`: the count of `Timeouts` before the call waited
+    /// for this connection; a connect that timed out since then is the answer of the call. `call` takes the client and
+    /// gives it back with its result, so it can hold a transaction and its future stays `Send`. A call dropped before
+    /// its end drops the client: its connection closes, PostgreSQL rolls back what it left open, and the next call
+    /// opens a new one.
+    pub(crate) async fn run<T, F, Fut>(
+        &mut self,
+        again: Again,
+        seen: u64,
+        call: F,
+    ) -> Result<T, Error>
     where
         F: Fn(Client) -> Fut,
         Fut: Future<Output = (Client, Result<T, Error>)>,
     {
-        let (client, done) = call(self.take_client().await?).await;
+        let (client, done) = call(self.take_client(seen).await?).await;
         self.put_client(client);
         match done {
             Err(e) if self.again(again, &e).await => {
                 self.reset();
-                let (client, done) = call(self.take_client().await?).await;
+                let (client, done) = call(self.take_client(seen).await?).await;
                 self.put_client(client);
                 done
             }
@@ -572,10 +608,10 @@ impl Connection {
 
     /// The open connection, or a new one, taken out for one transaction. A caller that drops it before `put` (an
     /// error, a cancel) closes it, and PostgreSQL rolls its transaction back: no later request runs inside it.
-    async fn take_client(&mut self) -> Result<Client, Error> {
+    async fn take_client(&mut self, seen: u64) -> Result<Client, Error> {
         match self.client.take() {
             Some(c) if !c.is_closed() => Ok(c),
-            _ => self.open().await,
+            _ => self.open(seen).await,
         }
     }
 
@@ -583,8 +619,8 @@ impl Connection {
         self.client = Some(client);
     }
 
-    async fn open(&mut self) -> Result<Client, Error> {
-        let (client, ended) = crate::postgres_client(&self.config).await?;
+    async fn open(&mut self, seen: u64) -> Result<Client, Error> {
+        let (client, ended) = self.timeouts.connect(seen, &self.config).await?;
         self.ended = Some(ended);
         if let Some(last) = &mut self.lock {
             let taken = take(&client, *last).await?;

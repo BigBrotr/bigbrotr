@@ -4,7 +4,8 @@
 //!
 //! One connection, opened again after it ended (a restart of PostgreSQL, a terminated backend): a read or an
 //! idempotent write runs again once on the new connection, a count only when PostgreSQL answered that it ended the
-//! session (`pg::Again`). Calls take the connection one at a time.
+//! session (`pg::Again`). Calls take the connection one at a time; a connect that timed out is the answer of each call
+//! that waited for it (`pg::Timeouts`), so no call waits for more than one connect timeout of other calls.
 //!
 //! A read of more than one statement runs in one REPEATABLE READ READ ONLY transaction: its rows come from one
 //! committed state, and it writes nothing. A call cancelled in flight leaves no transaction open: it drops the client,
@@ -15,14 +16,13 @@ use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::RelayUrl;
-use tokio::sync::Mutex;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::relay_status::{self, Listed, RelayStatus, Tick};
-use crate::pg::{Again, Connection, relay_key};
+use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::{Error, pg, pg_error};
 
 /// The writer name of the `batch` rows of collect.
@@ -30,7 +30,7 @@ const COLLECT: &str = "collect";
 
 /// One PostgreSQL connection of the coordination database.
 pub struct Coordination {
-    pg: Mutex<Connection>,
+    pg: Slot,
 }
 
 /// The rows of `status` from one committed state.
@@ -59,19 +59,17 @@ impl Coordination {
     pub async fn connect(postgres_url: &str) -> Result<Coordination, Error> {
         let mut pg = Connection::new(crate::postgres_config(postgres_url)?, false);
         pg.client().await?;
-        Ok(Coordination { pg: Mutex::new(pg) })
+        Ok(Coordination { pg: Slot::new(pg) })
     }
 
     /// The governor row, the newest `n` epochs of collect and the marked days, from one snapshot: a tick that commits
     /// while the read runs is in all three or in none.
     pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
-        self.pg
-            .get_mut()
-            .run(Again::Always, |mut c| async move {
-                let snapshot = snapshot(&mut c, n).await;
-                (c, snapshot)
-            })
-            .await
+        self.run(Again::Always, |mut c| async move {
+            let snapshot = snapshot(&mut c, n).await;
+            (c, snapshot)
+        })
+        .await
     }
 
     /// Every `relay_status` row with the URL of its relay, in relay order, from one snapshot.
@@ -168,7 +166,8 @@ impl Coordination {
         F: Fn(Client) -> Fut,
         Fut: Future<Output = (Client, Result<T, Error>)>,
     {
-        self.pg.lock().await.run(again, call).await
+        let (mut pg, seen) = self.pg.lock().await;
+        pg.run(again, seen, call).await
     }
 }
 

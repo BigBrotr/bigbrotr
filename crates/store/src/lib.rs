@@ -218,7 +218,7 @@ pub struct Store {
     pg_config: tokio_postgres::Config,
     /// The connection of the transactions of the store itself (`Store::fetch_failed`): a transaction on `pg` would
     /// take in every request that another task sends on it meanwhile. Opened at its first use.
-    pg_tx: tokio::sync::Mutex<pg::Connection>,
+    pg_tx: pg::Slot,
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
     /// secret files (v0.3, docs/spec/code.md#isolation).
     ch_password: String,
@@ -247,7 +247,7 @@ impl Store {
             ch: client,
             pg: pg::Shared::open(pg).await?,
             pg_config: pg.clone(),
-            pg_tx: tokio::sync::Mutex::new(pg::Connection::new(pg.clone(), false)),
+            pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
         })
     }
@@ -324,6 +324,21 @@ pub(crate) fn postgres_config(url: &str) -> Result<tokio_postgres::Config, Error
 /// in milliseconds; a stopped or hung one makes each call that needs a new connection fail in this time, not hang.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+fn connect_wait(config: &tokio_postgres::Config) -> std::time::Duration {
+    config
+        .get_connect_timeout()
+        .copied()
+        .unwrap_or(CONNECT_TIMEOUT)
+}
+
+/// The error of a new connection that PostgreSQL did not answer in the connect timeout of `config`.
+pub(crate) fn connect_timed_out(config: &tokio_postgres::Config) -> Error {
+    Error::Timeout {
+        at: "connect".to_owned(),
+        after_s: connect_wait(config).as_secs(),
+    }
+}
+
 /// The client of one PostgreSQL connection, whose connection task runs until the client drops or the server ends it,
 /// and how that task ended (`pg::Ended`). The connect timeout of the URL, else `CONNECT_TIMEOUT`, bounds the whole
 /// connect: `tokio-postgres` bounds only the TCP connect with it, and a server that takes the socket and never answers
@@ -331,16 +346,10 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) async fn postgres_client(
     config: &tokio_postgres::Config,
 ) -> Result<(tokio_postgres::Client, pg::Ended), Error> {
-    let wait = config
-        .get_connect_timeout()
-        .copied()
-        .unwrap_or(CONNECT_TIMEOUT);
+    let wait = connect_wait(config);
     let (client, connection) = tokio::time::timeout(wait, config.connect(tokio_postgres::NoTls))
         .await
-        .map_err(|_| Error::Timeout {
-            at: "connect".to_owned(),
-            after_s: wait.as_secs(),
-        })?
+        .map_err(|_| connect_timed_out(config))?
         .map_err(pg_error("connect"))?;
     let (end, ended) = tokio::sync::watch::channel(None);
     tokio::spawn(async move {

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::pin::pin;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1222,6 +1222,8 @@ enum Fault {
 struct Proxy {
     port: u16,
     fault: Arc<Mutex<Fault>>,
+    /// The connections taken under `Fault::Hung`.
+    hung: Arc<AtomicUsize>,
     accept: tokio::task::JoinHandle<()>,
 }
 
@@ -1239,13 +1241,18 @@ impl Proxy {
         let port = listener.local_addr().unwrap().port();
         let fault = Arc::new(Mutex::new(Fault::Pass));
         let shared = Arc::clone(&fault);
+        let hung = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&hung);
         let accept = tokio::spawn(async move {
-            let mut hung = Vec::new();
+            let mut held = Vec::new();
             while let Ok((socket, _)) = listener.accept().await {
                 let now = *shared.lock().unwrap();
                 match now {
                     Fault::Stopped => drop(socket),
-                    Fault::Hung => hung.push(socket),
+                    Fault::Hung => {
+                        held.push(socket);
+                        counted.fetch_add(1, Ordering::SeqCst);
+                    }
                     Fault::Pass | Fault::DropAnswer(_) => {
                         tokio::spawn(pipe(socket, target.clone(), Arc::clone(&shared)));
                     }
@@ -1255,6 +1262,7 @@ impl Proxy {
         Proxy {
             port,
             fault,
+            hung,
             accept,
         }
     }
@@ -1463,6 +1471,66 @@ async fn lock_never_taken_again_and_postgres_down() {
     assert_eq!(store.relays().await.unwrap().len(), 1);
     assert_eq!(store.want(a, at, &ids(0..1)).await.unwrap(), 1);
     c.snapshot(10).await.unwrap();
+    c.count_connection(a, at).await.unwrap();
+    assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
+}
+
+// Property: with PostgreSQL hung, calls that wait at once for a new connection share one connect: each connection of
+// the store and of the `Coordination` makes one connect attempt, whatever the number of calls, and each call returns
+// the `Error::Timeout` of that connect, so no call waits for a connect timeout of each call before it. Then PostgreSQL
+// answers again and each kind of call succeeds: a timeout counted earlier stops no later call. Race: 3 calls on each
+// of the 3 connections at once on a multi-thread runtime: the shared, pipelined one of the store (`relays`), the one
+// of its transactions (`fetch_failed`, one call at a time) and the one of the `Coordination` (`count_connection`, one
+// call at a time). Source of truth: the connections that the proxy takes while it hangs; the elapsed time of each call
+// is only in the message (a wall-clock assertion is not allowed in the gate).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hung_server_one_connect_for_the_calls_that_wait() {
+    let db = TempDb::new().await;
+    let a = relays(&db, 1).await[0];
+    let proxy = Proxy::start().await;
+    // Long enough that the 9 calls wait before the first connect ends, also on a loaded host.
+    let url = proxy.url(&db, "connect_timeout=2");
+    let store = Arc::new(
+        Store::connect(&ch_url(&db, Some("collect")), &url)
+            .await
+            .unwrap(),
+    );
+    let c = Arc::new(Coordination::connect(&url).await.unwrap());
+    let at = t(DAY_START);
+    proxy.set(Fault::Hung);
+    end_backends(&db).await;
+    let calls: Vec<_> = (0..9)
+        .map(|i| {
+            let (store, c) = (Arc::clone(&store), Arc::clone(&c));
+            tokio::spawn(async move {
+                let start = std::time::Instant::now();
+                let e = match i % 3 {
+                    0 => store.relays().await.map(drop).unwrap_err(),
+                    1 => store.fetch_failed(&[id(1)]).await.map(drop).unwrap_err(),
+                    _ => c.count_connection(a, at).await.unwrap_err(),
+                };
+                (i, e, start.elapsed())
+            })
+        })
+        .collect();
+    let mut took = Vec::new();
+    for call in calls {
+        let (i, e, elapsed) = call.await.unwrap();
+        assert!(
+            matches!(e, Error::Timeout { after_s: 2, .. }),
+            "call {i}: {e}"
+        );
+        took.push(elapsed);
+    }
+    assert_eq!(
+        proxy.hung.load(Ordering::SeqCst),
+        3,
+        "one connect of each connection; elapsed {took:?}"
+    );
+
+    proxy.set(Fault::Pass);
+    assert_eq!(store.relays().await.unwrap().len(), 1);
+    assert_eq!(store.fetch_failed(&[id(1)]).await.unwrap(), []);
     c.count_connection(a, at).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
 }

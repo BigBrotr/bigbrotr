@@ -777,3 +777,49 @@ async fn pause_and_tick_at_once() {
         assert_eq!(columns(&db, &r).await, vec![want; 3], "round {i}");
     }
 }
+
+// Property: two pauses of one host at once, from two processes, 100 times, never deadlock: both statements take the
+// rows of the host in relay order. Each time both succeed, and every row of the host ends with the later end and the
+// wait of that end, whichever commits first. Race: the two statements on two connections at once, through a different
+// relay of the host each, the later end on either side by turns; the rows are new in the first round. Source of truth:
+// PostgreSQL, which ends one of two statements that wait on each other with 40P01 (`deadlock_timeout`, 1 s), and the
+// rows by SQL against rule 1 of docs/spec/collect.md#backoff.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_pauses_of_one_host_at_once() {
+    let db = TempDb::new().await;
+    let (r, _) = host_relays(&db).await;
+    let one = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let two = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = 1_800_000_000_000;
+    for i in 1..=100_u64 {
+        let wait = i32::try_from(i).unwrap();
+        let (early, late) = (t(base + i * 1_000), t(base + i * 1_000 + 500));
+        let (first, second) = if i % 2 == 0 {
+            (early, late)
+        } else {
+            (late, early)
+        };
+        let (a, b) = tokio::join!(
+            one.pause_host(r[usize::try_from(i % 3).unwrap()], t(base + i), first, wait),
+            two.pause_host(
+                r[usize::try_from((i + 1) % 3).unwrap()],
+                t(base + i),
+                second,
+                wait + 1
+            ),
+        );
+        assert_eq!(a.unwrap(), 3, "round {i}");
+        assert_eq!(b.unwrap(), 3, "round {i}");
+        let later_wait = if i % 2 == 0 { wait + 1 } else { wait };
+        let got: Vec<_> = columns(&db, &r)
+            .await
+            .into_iter()
+            .map(|row| row.map(|(until, wait, ..)| (until, wait)))
+            .collect();
+        assert_eq!(
+            got,
+            vec![Some((Some(late), Some(later_wait))); 3],
+            "round {i}"
+        );
+    }
+}
