@@ -5,34 +5,28 @@
 //! loaded at the start, and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
-//! bytes of the writer (`flow`); the scheduler comes with its issue.
+//! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`).
 
 mod admit;
 mod flow;
 mod health;
+mod history;
 pub(crate) mod metrics;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the role runs the plan with #584 and asks the samples with #586"
-    )
-)]
 mod scheduler;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, Level, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Handle, Ids, Limits, Shared};
+use bigbrotr_net::actor::{self, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
@@ -155,7 +149,22 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     let admitting = (limits, policy);
     let pools = (pool, limits_of_governor);
-    match runtime.block_on(run(&ch, &pg, urls, admitting, pools, config.provenance, &handles)) {
+    let setup = history::Setup {
+        listed: urls
+            .iter()
+            .map(|u| u.as_str().to_owned())
+            .collect::<BTreeSet<_>>(),
+        networks: config.networks.clone(),
+        since: match derived.since {
+            config::Window::All => Some(0),
+            config::Window::LiveOnly => None,
+            config::Window::From(d) => Some(u64::try_from(d.days()).unwrap_or(0) * 86_400),
+        },
+        provenance: config.provenance,
+        every: history::READ_EVERY,
+        clock: Arc::new(std::time::SystemTime::now),
+    };
+    match runtime.block_on(run(&ch, &pg, urls, admitting, pools, setup, &handles)) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Failure::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -203,9 +212,10 @@ async fn run(
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
     (pool, governed): (Pool, governor::Limits),
-    provenance: bool,
+    setup: history::Setup,
     handles: &Handles,
 ) -> Result<Stopped, Failure> {
+    let provenance = setup.provenance;
     // Before any step: a SIGTERM during the start ends the role with nothing written.
     let mut signals = Signals::new()?;
     let resolver = Resolver::new().map_err(|e| Failure::Host("the DNS resolver", e))?;
@@ -230,6 +240,7 @@ async fn run(
     } = started;
     let store = Arc::new(store);
     let map: admit::SharedMap = Arc::new(RwLock::new(map));
+    let map_of_runner = Arc::clone(&map);
     let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
     let shared = Shared {
         guard: Guard::default().with_engines(engines),
@@ -255,6 +266,7 @@ async fn run(
     // (#1329, then #1396).
     let mut registry = Registry::default();
     let shares = flow::Shares::default();
+    let (hub, toward) = admit::Hub::new();
     let admission = admit::Admission {
         read: admit::read_of(Arc::clone(&store)),
         want: admit::want_of(Arc::clone(&store)),
@@ -263,10 +275,13 @@ async fn run(
         map,
         loaded: Some(loaded),
         shares: shares.clone(),
+        hub: Some(hub.clone()),
     };
+    let unserved = admission.metrics.unserved_ids.clone();
     let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
     tracing::info!(relays = relays.len(), "collect starts");
-    let actors: Arc<BTreeMap<RelayId, Handle>> = Arc::new(
+    let urls: BTreeMap<RelayId, RelayUrl> = relays.iter().cloned().collect();
+    let actors: flow::Actors = Arc::new(RwLock::new(
         relays
             .into_iter()
             .map(|(id, url)| {
@@ -281,7 +296,7 @@ async fn run(
                 (id, a)
             })
             .collect(),
-    );
+    ));
     let flow = tokio::spawn(
         governed_flow(
             (ch, pg),
@@ -294,6 +309,32 @@ async fn run(
         )
         .run(of_governor, governor::Every::new()),
     );
+    let runner = history::Runner::new(
+        history::Parts {
+            store: Arc::clone(&store),
+            hub,
+            toward,
+            stage: reports.clone(),
+            actors: Arc::clone(&actors),
+            urls,
+            spawn: {
+                let (shared, pool, reports) = (shared.clone(), pool.clone(), reports.clone());
+                // A relay that becomes `active` starts from its probe, with no gap of its own
+                // (docs/spec/collect.md#relays).
+                Box::new(move |id, url| {
+                    actor::spawn(id, url, None, shared.clone(), pool.clone(), reports.clone())
+                })
+            },
+            ids: Arc::clone(&shared.ids),
+            map: map_of_runner,
+            credit: pool.credit(),
+            table: shared.table.clone(),
+            unserved,
+        },
+        setup,
+    );
+    let (runner_stop, runner_stopped) = oneshot::channel();
+    let runner = tokio::spawn(runner.run(runner_stopped));
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(admit::stage(
         reports_rx,
@@ -317,7 +358,10 @@ async fn run(
     // The governor stops first: a state that it set after this would open a live subscription again.
     flow.abort();
     let _ = flow.await;
-    let actors = Arc::into_inner(actors).unwrap_or_default();
+    // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
+    let _ = runner_stop.send(());
+    joined(runner).await;
+    let actors = std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
     for a in actors.values() {
         a.stop(actor::Stop::Clean);
     }
@@ -343,7 +387,7 @@ fn governed_flow(
     (ch, pg): (&str, &str),
     limits: governor::Limits,
     pool: &Pool,
-    actors: Arc<BTreeMap<RelayId, Handle>>,
+    actors: flow::Actors,
     shares: flow::Shares,
     (cold, acks): (
         watch::Receiver<bigbrotr_store::writer::ColdBytes>,

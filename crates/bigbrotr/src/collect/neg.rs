@@ -169,6 +169,7 @@ impl<'a> Harness<'a> {
             map: Arc::clone(&map),
             loaded: None,
             shares: super::flow::Shares::default(),
+            hub: None,
         };
         let unserved_ids = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);

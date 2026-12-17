@@ -8,8 +8,8 @@ use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
 
-use super::common::role::{Collect, RELAYS_AT, count, live_open, urls, wait_until};
-use super::{assert_invariants_zero, invariants};
+use super::common::role::{RELAYS_AT, count, live_open, urls, wait_until};
+use super::{assert_invariants_zero, invariants, live_only};
 
 /// The messages that a `Malformed` relay sends first on each `REQ`: one per reject reason of the verification chain
 /// (`bad_json`, `duplicate_key`, `missing_field`, `bad_field`, `too_large`, `bad_id`, `bad_sig`), then one valid copy
@@ -39,7 +39,7 @@ async fn verdicts_sum_to_copies_read() {
     )
     .await
     .unwrap();
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 4).await;
 
     // Events of now: the `Malformed` relay sent events on the live `REQ` with `limit:0`, so the actor asked it again
@@ -127,7 +127,7 @@ async fn ephemeral_kinds_skipped() {
     )
     .await
     .unwrap();
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 1).await;
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)

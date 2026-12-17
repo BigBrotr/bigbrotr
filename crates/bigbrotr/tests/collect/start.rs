@@ -13,8 +13,8 @@ use bigbrotr_replay::Rate;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::testkit::TempDb;
 
-use super::common::role::{Collect, DEADLINE, count, env, live_open, replay, urls, wait_until};
-use super::{assert_doctor_zero, doctor};
+use super::common::role::{Collect, DEADLINE, count, live_open, replay, urls, wait_until};
+use super::{assert_doctor_zero, doctor, env, live_only};
 
 fn now_ms() -> i64 {
     i64::try_from(
@@ -225,7 +225,7 @@ async fn repair_after_unclean_stop() {
     let relays = [s.held, s.lost, s.hostile, s.none, s.ahead];
     let before = seeded_ids(&db).await;
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 1).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -296,7 +296,7 @@ async fn repair_stopped_midway_runs_again() {
     let net = replay(1, Vec::new(), Rate::off()).await;
 
     refuse_journal_delete(&db, true).await;
-    let (status, log) = exited(Collect::start(&db, &urls(&net))).await;
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
     assert_eq!(status.code(), Some(1), "log:\n{log}");
     assert!(completed(&log).is_empty(), "log:\n{log}");
     assert_eq!(journal(&db).await, cut);
@@ -307,7 +307,7 @@ async fn repair_stopped_midway_runs_again() {
 
     refuse_journal_delete(&db, false).await;
     db.revoke_insert("sessions").await;
-    let (status, log) = exited(Collect::start(&db, &urls(&net))).await;
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
     assert_eq!(status.code(), Some(1), "log:\n{log}");
     assert_eq!(completed(&log), [(2, 10, 1)], "log:\n{log}");
     assert!(journal(&db).await.is_empty());
@@ -321,7 +321,7 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(session(&db, s.open_id).await.0, "open");
 
     db.grant_insert("sessions").await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 1).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -609,7 +609,7 @@ async fn live(db: &TempDb, status: &str) -> u64 {
 /// `sightings` to the user `collect`, so the chain sends that epoch again and again and its journal row stays. Returns
 /// the process, still running, once the row is there and every body of it is in `events`.
 async fn cut_epoch(db: &TempDb, net: &bigbrotr_replay::Handle, n: usize) -> Collect {
-    let c = Collect::start(db, &urls(net));
+    let c = live_only(db, &urls(net));
     live_open(db, &c, 1).await;
     db.revoke_insert("sightings").await;
     let now_s = u64::try_from(now_ms() / 1000).unwrap();
@@ -669,7 +669,7 @@ async fn cut_epoch_completed_at_start() {
     let net = replay(1, Vec::new(), Rate::off()).await;
     let first = cut_epoch(&db, &net, 20).await;
     let cut = journal(&db).await;
-    let (status, log) = exited(Collect::start(&db, &urls(&net))).await;
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
     assert_eq!(status.code(), Some(1), "log:\n{log}");
     assert!(
         log.contains("another collect holds this database"),
@@ -690,7 +690,7 @@ async fn cut_epoch_completed_at_start() {
         .unwrap();
     drop(net);
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     repaired_and_live(&db, &c).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -767,7 +767,7 @@ async fn cut_epoch_completed_at_start() {
     db.grant_insert("sightings").await;
     drop(net);
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     repaired_and_live(&db, &c).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -831,7 +831,7 @@ async fn replace_refused_stops_the_start() {
     })
     .await;
 
-    let (status, log) = exited(Collect::start(&db, &urls(&net))).await;
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
     assert_eq!(status.code(), Some(1), "log:\n{log}");
     assert!(log.contains("chain id of events"), "log:\n{log}");
     assert!(!log.contains(&token), "the log holds the token");
@@ -844,7 +844,7 @@ async fn replace_refused_stops_the_start() {
     assert!(held.await.unwrap().is_err());
     drop(net);
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     repaired_and_live(&db, &c).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -890,7 +890,7 @@ fn config_with(db: &TempDb, urls: &[String], provenance: &str) -> String {
     std::fs::write(
         &path,
         format!(
-            "[collect]\nrelays = [{}]\nprovenance = \"{provenance}\"\n\n[resources]\nmemory = \"8GB\"\n",
+            "[collect]\nrelays = [{}]\nprovenance = \"{provenance}\"\nsince = \"none\"\n\n[resources]\nmemory = \"8GB\"\n",
             list.join(", ")
         ),
     )
@@ -915,7 +915,7 @@ async fn map_loaded_before_dial() {
         let recent: Vec<Event> = synthetic_at(20, now_s - 7_200);
         let old: Event = synthetic_at(1, now_s - 49 * 3_600).remove(0);
 
-        let first = Collect::start(&db, &urls(&net));
+        let first = live_only(&db, &urls(&net));
         live_open(&db, &first, 2).await;
         for e in recent.iter().chain([&old]) {
             net.publish(0, e.clone());
