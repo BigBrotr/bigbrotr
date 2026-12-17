@@ -118,6 +118,14 @@
     "collect": {
       "used_bytes": 402653184,
       "limit_bytes": 1638924288
+    },
+    "clickhouse": {
+      "used_bytes": 2900000000,
+      "limit_bytes": 3629046637
+    },
+    "postgres": {
+      "used_bytes": 120000000,
+      "limit_bytes": 175599030
     }
   },
   "backup": {

@@ -407,8 +407,41 @@ async fn round_after_its_checks() {
     assert_eq!(orphans(&db).await, []);
 }
 
-/// The inserts of the user `census` in `db` that finished: table, start and end in microseconds, rows written.
-async fn census_inserts(db: &TempDb) -> Vec<(String, i64, i64, u64)> {
+/// The inserts of the user `census` in `db` that finished: table, start and end in microseconds, rows written. The
+/// test knows `n`, the number of inserts it waits for. ClickHouse sends the answer of an insert before it adds the
+/// `QueryFinish` row of that insert to the query log (`finishExecutedQuery`: the answer, then `onFinish`), so a
+/// `SYSTEM FLUSH LOGS` just after the last answer can come before that row: the read is made again until it has `n`
+/// inserts, at most 100 times; then the caller's assertions show the log as it is.
+async fn census_inserts(db: &TempDb, n: usize) -> Vec<(String, i64, i64, u64)> {
+    let mut log = Vec::new();
+    for _ in 0..100 {
+        db.clickhouse()
+            .query("SYSTEM FLUSH LOGS")
+            .execute()
+            .await
+            .unwrap();
+        log = db
+            .clickhouse()
+            .query(
+                "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
+                 toUnixTimestamp64Micro(event_time_microseconds), written_rows FROM system.query_log \
+                 WHERE current_database = ? AND user = 'census' AND query_kind = 'Insert' AND type = 'QueryFinish' \
+                 ORDER BY query_start_time_microseconds",
+            )
+            .bind(db.name())
+            .fetch_all()
+            .await
+            .unwrap();
+        if log.len() >= n {
+            break;
+        }
+    }
+    log
+}
+
+/// The inserts of the user `census` into `table` of `db` that ClickHouse refused for a missing right (`ACCESS_DENIED`,
+/// 497). A refused insert names no table in the log, so its text names it.
+async fn refused_inserts(db: &TempDb, table: &str) -> u64 {
     db.clickhouse()
         .query("SYSTEM FLUSH LOGS")
         .execute()
@@ -416,13 +449,12 @@ async fn census_inserts(db: &TempDb) -> Vec<(String, i64, i64, u64)> {
         .unwrap();
     db.clickhouse()
         .query(
-            "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
-             toUnixTimestamp64Micro(event_time_microseconds), written_rows FROM system.query_log \
-             WHERE current_database = ? AND user = 'census' AND query_kind = 'Insert' AND type = 'QueryFinish' \
-             ORDER BY query_start_time_microseconds",
+            "SELECT count() FROM system.query_log WHERE current_database = ? AND user = 'census' \
+             AND exception_code = 497 AND startsWith(query, ?)",
         )
         .bind(db.name())
-        .fetch_all()
+        .bind(format!("INSERT INTO `{table}`"))
+        .fetch_one()
         .await
         .unwrap()
 }
@@ -438,7 +470,7 @@ async fn steps_in_order() {
         .commit_census(&mut fixture())
         .await
         .unwrap();
-    let log = census_inserts(&db).await;
+    let log = census_inserts(&db, 6).await;
     let span = |at: u8| -> (i64, i64) {
         let of: Vec<&(String, i64, i64, u64)> = log
             .iter()
@@ -488,8 +520,10 @@ async fn full_chain_waits() {
         .wait_for(|d| *d == Some(T0 + 2 * epoch_ms))
         .await
         .unwrap();
-    // Its checks are stored: the chain is at the refused `rounds` step.
-    while count(&db, "SELECT count() FROM checks").await == 0 {
+    // The chain is at the refused `rounds` step: ClickHouse refused its round. Stored checks are not enough: the chain
+    // sends `rounds` after `relay_state_log` too, so the grant below can come before the first `rounds` insert, and
+    // then no epoch is ever refused.
+    while refused_inserts(&db, "rounds").await == 0 {
         tokio::task::yield_now().await;
     }
 
@@ -514,7 +548,8 @@ async fn full_chain_waits() {
     drop(tx);
     chain.await.unwrap();
 
-    let log = census_inserts(&db).await;
+    // Epoch 1: hosts, relays, checks, relay_state_log, rounds, relay_latest; epoch 2: its checks (its copies exist).
+    let log = census_inserts(&db, 7).await;
     let rounds: Vec<_> = log.iter().filter(|(t, ..)| t == "rounds").collect();
     let checks: Vec<_> = log.iter().filter(|(t, ..)| t == "checks").collect();
     assert_eq!((rounds.len(), checks.len()), (1, 2), "{log:?}");
@@ -568,6 +603,10 @@ async fn latest_in_a_later_epoch() {
         .wait_for(|d| *d == Some(T0 + 2 * epoch_ms))
         .await
         .unwrap();
+    // The chain is at the refused `checks` step.
+    while refused_inserts(&db, "checks").await == 0 {
+        tokio::task::yield_now().await;
+    }
 
     // The next epoch holds only the derived rows of the check: no copy, no check.
     let mut second = CensusEpoch::new();
@@ -583,7 +622,8 @@ async fn latest_in_a_later_epoch() {
     drop(tx);
     chain.await.unwrap();
 
-    let log = census_inserts(&db).await;
+    // Epoch 1: hosts, relays, checks; epoch 2: rounds, relay_latest.
+    let log = census_inserts(&db, 5).await;
     let end_of = |table: &str| log.iter().find(|(t, ..)| t == table).unwrap().2;
     let start_of = |table: &str| log.iter().find(|(t, ..)| t == table).unwrap().1;
     assert!(end_of("checks") <= start_of("rounds"), "{log:?}");

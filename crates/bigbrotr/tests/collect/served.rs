@@ -15,7 +15,7 @@ use super::live_only;
 
 /// One GET of `/metrics`: the samples by their name with labels, or `None` when the port does not answer. A whole
 /// answer only: the body has the bytes of its `Content-Length` and ends with `# EOF`.
-async fn scrape(addr: SocketAddr) -> Option<HashMap<String, f64>> {
+pub(super) async fn scrape(addr: SocketAddr) -> Option<HashMap<String, f64>> {
     let mut s = TcpStream::connect(addr).await.ok()?;
     s.write_all(b"GET /metrics HTTP/1.1\r\nHost: collect\r\n\r\n")
         .await
@@ -48,7 +48,7 @@ async fn scrape(addr: SocketAddr) -> Option<HashMap<String, f64>> {
 }
 
 /// The address of the endpoints, from the log line of the role.
-async fn listening(c: &Collect) -> SocketAddr {
+pub(super) async fn listening(c: &Collect) -> SocketAddr {
     wait_until("the endpoints listen", c, || async {
         c.count("metrics endpoints listen") > 0
     })

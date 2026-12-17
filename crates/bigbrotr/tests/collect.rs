@@ -19,6 +19,8 @@ use bigbrotr_store::testkit::TempDb;
 #[path = "collect/admit.rs"]
 mod admit;
 mod common;
+#[path = "collect/flow.rs"]
+mod flow;
 #[path = "collect/history.rs"]
 mod history;
 #[path = "collect/served.rs"]

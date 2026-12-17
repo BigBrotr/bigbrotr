@@ -35,10 +35,11 @@ pub fn relay_url(i: usize, port: u16) -> String {
     format!("ws://r{i}.replay.test:{port}")
 }
 
-/// The stack of one run: the compose file, the folder of its files and its ports.
+/// The stack of one run: the compose files, the folder of its files and its ports.
 #[derive(Clone)]
 pub struct Stack {
-    compose: PathBuf,
+    /// The compose file, then the files that change it (the crash drill's `tests/load/crash.yaml`).
+    compose: Vec<PathBuf>,
     dir: PathBuf,
     env: Vec<(&'static str, String)>,
     ch_port: u16,
@@ -116,7 +117,7 @@ impl Stack {
         );
         std::fs::write(dir.join("collect.env"), env)?;
         Ok(Stack {
-            compose: compose.to_owned(),
+            compose: vec![compose.to_owned()],
             dir: dir.to_owned(),
             env: vec![
                 ("BB_LOAD_DIR", dir.display().to_string()),
@@ -128,19 +129,34 @@ impl Stack {
         })
     }
 
-    fn compose(&self, args: &[&str]) -> Command {
+    /// Reads `file` after the files before it: Compose merges each service of it into theirs.
+    pub fn and_file(mut self, file: &Path) -> Stack {
+        self.compose.push(file.to_owned());
+        self
+    }
+
+    /// Sets `name` for every Compose command from now on: a variable of the compose files.
+    pub fn set_env(&mut self, name: &'static str, value: String) {
+        self.env.push((name, value));
+    }
+
+    /// The command `docker compose <args>` on this stack, not started.
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
         let project = std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| PROJECT.to_owned());
         let mut c = Command::new("docker");
-        c.args(["compose", "-p", &project, "-f"])
-            .arg(&self.compose)
-            .args(args)
+        c.args(["compose", "-p", &project]);
+        for file in &self.compose {
+            c.arg("-f").arg(file);
+        }
+        c.args(args)
             .envs(self.env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null());
         c
     }
 
-    fn run(&self, args: &[&str]) -> io::Result<String> {
-        let out = self.compose(args).stderr(Stdio::piped()).output()?;
+    /// `docker compose <args>` on this stack; its standard output, or its standard error as the error.
+    pub fn run(&self, args: &[&str]) -> io::Result<String> {
+        let out = self.command(args).stderr(Stdio::piped()).output()?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             return Err(failed(

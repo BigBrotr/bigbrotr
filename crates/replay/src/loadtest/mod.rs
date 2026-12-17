@@ -9,6 +9,7 @@
 //! mechanism.
 
 pub mod ch;
+pub mod crash;
 pub mod feed;
 pub mod pass;
 pub mod report;
@@ -75,6 +76,9 @@ const CORPUS_R: f64 = 9.69;
 pub enum Cli {
     /// Load test L against a Compose stack (docs/spec/code.md#load-test); prints `rows_passed <n>` last.
     Loadtest(Args),
+    /// The crash drill on the load test stack with ClickHouse on LazyFS (docs/spec/code.md#crash-drill); prints
+    /// `acked_epochs_checked <n>` last.
+    CrashDrill(crash::Args),
 }
 
 #[derive(clap::Args, Clone, Debug)]
