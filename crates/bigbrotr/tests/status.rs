@@ -233,6 +233,21 @@ fn validate(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut 
     }
 }
 
+/// `doc` is valid under the committed `crates/core/schemas/status-1.json`.
+fn assert_valid(doc: &Value) {
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(format!(
+            "{}/../core/schemas/status-1.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut errors = Vec::new();
+    validate(&schema, &schema, doc, "$", &mut errors);
+    assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
+}
+
 fn is_type(value: &Value, t: &str) -> bool {
     match t {
         "null" => value.is_null(),
@@ -258,17 +273,7 @@ async fn document_matches_schema() {
     let pg = db.postgres_url();
     let out = bigbrotr(&["status", "--json"], &[("BIGBROTR_POSTGRES_URL", &pg)]);
     let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
-    let schema: Value = serde_json::from_str(
-        &std::fs::read_to_string(format!(
-            "{}/../core/schemas/status-1.json",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap(),
-    )
-    .unwrap();
-    let mut errors = Vec::new();
-    validate(&schema, &schema, &doc, "$", &mut errors);
-    assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
+    assert_valid(&doc);
     let collect = &doc["roles"]["collect"];
     assert_eq!(collect["ingest"], part(0)["ingest"]);
     assert_eq!(collect["relays"], part(0)["relays"]);
@@ -443,5 +448,244 @@ async fn problems_when_rows_cannot_answer() {
     assert_eq!(
         (code, kind.as_str()),
         (Some(2), "/docs/problems#engine-url")
+    );
+}
+
+/// A governor row at `at` that read nothing of the engine (`p`, `m` and `l` NULL) with a history cap of 0, and
+/// `collect` as its part.
+fn unread_row(at: SystemTime, collect: Option<Value>) -> Governor {
+    let mut stages = json!({ "transfer": {},
+                             "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64 } });
+    if let Some(c) = collect {
+        stages["collect"] = c;
+    }
+    Governor {
+        at,
+        credit: 0,
+        cap: 0,
+        epoch_ms: 2000,
+        live: Live::Reading,
+        bulk: Bulk::MayStart,
+        guard: Guard::None,
+        p: None,
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 212_118_002_176,
+        wanted: 0,
+        reason: "start".to_owned(),
+        stages,
+    }
+}
+
+/// The values that no v0.2 source gives: `null` on every row (docs/spec/api.md#res-status).
+const NEVER_READ: &[&str] = &[
+    "/setup",
+    "/config_hash",
+    "/config_applied",
+    "/generated_current",
+    "/schema/clickhouse",
+    "/memory/clickhouse/used_bytes",
+    "/memory/postgres/used_bytes",
+    "/backup",
+    "/notify",
+    "/heartbeat",
+    "/alerts",
+    "/warnings",
+];
+
+/// Each path of `paths` is a key of `doc` with the value `null`.
+fn null_at(doc: &Value, paths: &[&str]) {
+    for path in paths {
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        let object = doc
+            .pointer(parent)
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("{path}: no object {parent}: {doc:#}"));
+        assert_eq!(object.get(key), Some(&Value::Null), "{path}: {doc:#}");
+    }
+}
+
+// Property: a value that `status` did not read is a key with `null`, never 0, false, "" or []: on a governor row
+// that could not read the engine (`p`, `m`, `l` NULL), with a cap of 0 and no `batch` row, the governor values and
+// `lag.chain_s` are null; without `stages.collect` the lags of collect and the memory reading of collect are null too;
+// the values with no v0.2 source are null on both; the document is valid under the committed schema, and
+// `--why credit` says "not read" for the same values. A `store` part without `record_bytes` or `volume_bytes` exits 1
+// with `status-row`, never `disk.used_bytes` 0. Source of truth: docs/spec/api.md#res-status ("Not read is null") and
+// the `DECISIONS.md` row of "not read".
+#[tokio::test]
+async fn not_read_is_null() {
+    let now = SystemTime::now();
+    let json = |db: &TempDb| -> Value {
+        let pg = db.postgres_url();
+        let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+        let doc: Value =
+            serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+        assert_valid(&doc);
+        doc
+    };
+    let credit = |db: &TempDb| -> String {
+        let pg = db.postgres_url();
+        stdout(&bigbrotr(
+            &["status", "--why", "credit"],
+            &[("BIGBROTR_POSTGRES_URL", pg.as_str())],
+        ))
+    };
+
+    let with_part = TempDb::new().await;
+    row::upsert(with_part.postgres(), &unread_row(now, Some(part(ms(now)))))
+        .await
+        .unwrap();
+    let doc = json(&with_part);
+    null_at(&doc, NEVER_READ);
+    null_at(
+        &doc,
+        &[
+            "/roles/collect/governor/credit_ratio",
+            "/roles/collect/governor/parts_max",
+            "/roles/collect/governor/merge_pool_ratio",
+            "/lag/chain_s",
+        ],
+    );
+    assert_eq!(doc["lag"]["live_p95_s"], 1.8);
+    assert_eq!(doc["memory"]["collect"]["used_bytes"], 402_653_184u64);
+    let text = credit(&with_part);
+    for input in ["governor", "parts max", "merges", "chain"] {
+        let line = text.lines().find(|l| l.starts_with(input)).unwrap();
+        assert!(line.contains("not read"), "{input}: {text}");
+    }
+
+    let no_part = TempDb::new().await;
+    row::upsert(no_part.postgres(), &unread_row(now, None))
+        .await
+        .unwrap();
+    let doc = json(&no_part);
+    null_at(&doc, NEVER_READ);
+    null_at(
+        &doc,
+        &[
+            "/lag/admit_s",
+            "/lag/chain_s",
+            "/lag/derived_s",
+            "/lag/live_p95_s",
+            "/memory/collect/used_bytes",
+        ],
+    );
+    assert!(doc["roles"].get("collect").is_none(), "{doc:#}");
+    assert_eq!(doc["lag"]["epoch_s"], 2.0);
+    assert!(credit(&no_part).starts_with("governor  credit not read"));
+
+    for key in ["record_bytes", "volume_bytes"] {
+        let db = TempDb::new().await;
+        let mut g = unread_row(now, Some(part(ms(now))));
+        g.stages["store"].as_object_mut().unwrap().remove(key);
+        row::upsert(db.postgres(), &g).await.unwrap();
+        let pg = db.postgres_url();
+        let out = bigbrotr(
+            &["status", "--json"],
+            &[("BIGBROTR_POSTGRES_URL", pg.as_str())],
+        );
+        let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (out.status.code(), problem["type"].as_str()),
+            (Some(1), Some("/docs/problems#status-row")),
+            "{key}: {problem}"
+        );
+        assert!(
+            problem["detail"].as_str().unwrap().contains(key),
+            "{problem}"
+        );
+    }
+}
+
+/// The number of the last file of `migrations/postgres/`, read from the folder.
+fn last_postgres_migration() -> u64 {
+    let dir = format!("{}/../../migrations/postgres", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            name.split('_').next().and_then(|n| n.parse().ok())
+        })
+        .max()
+        .unwrap()
+}
+
+// Property: `schema.postgres` is the version of the last PostgreSQL migration, read from the ledger; a user without
+// the grant on the ledger gets `null` there and the rest of the document; a ledger read that times out prints no
+// document (exit 1), never a version. `memory` has `collect`, `clickhouse` and `postgres`, the last two with
+// `used_bytes` null and `limit_bytes` the shares that `config check --json` gives for the same file. Source of truth:
+// the files of migrations/postgres/, the output of `bigbrotr config check --json`, docs/spec/api.md#res-status.
+#[tokio::test]
+async fn schema_and_memory_keys() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let pg = db.postgres_url();
+    let doc: Value = serde_json::from_str(&stdout(&bigbrotr(
+        &["status", "--json"],
+        &[("BIGBROTR_POSTGRES_URL", &pg)],
+    )))
+    .unwrap();
+    assert_eq!(doc["schema"]["postgres"], last_postgres_migration());
+    assert_eq!(doc["schema"]["clickhouse"], Value::Null);
+    let check: Value =
+        serde_json::from_str(&stdout(&bigbrotr(&["config", "check", "--json"], &[]))).unwrap();
+    let memory = doc["memory"].as_object().unwrap();
+    assert_eq!(
+        memory.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["clickhouse", "collect", "postgres"]
+    );
+    for service in ["clickhouse", "postgres"] {
+        assert_eq!(memory[service]["used_bytes"], Value::Null, "{service}");
+        assert_eq!(
+            memory[service]["limit_bytes"],
+            check["memory"][format!("{service}_bytes")],
+            "{service}"
+        );
+    }
+
+    // A login that reads the rows of the roles and not the ledger.
+    let user = format!("{}_ro", db.name());
+    db.postgres()
+        .batch_execute(&format!(
+            "CREATE ROLE {user} LOGIN PASSWORD 'ro'; GRANT SELECT ON ALL TABLES IN SCHEMA public TO {user}; \
+             REVOKE SELECT ON schema_migrations FROM {user}"
+        ))
+        .await
+        .unwrap();
+    // The URL of the tests with this login in place of its user: `scheme://user:password@rest`.
+    let (scheme, rest) = pg.split_once("://").unwrap();
+    let restricted = format!("{scheme}://{user}:ro@{}", rest.split_once('@').unwrap().1);
+    let out = bigbrotr(
+        &["status", "--json"],
+        &[("BIGBROTR_POSTGRES_URL", &restricted)],
+    );
+    db.postgres()
+        .batch_execute(&format!("DROP OWNED BY {user}; DROP ROLE {user}"))
+        .await
+        .unwrap();
+    let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_valid(&doc);
+    assert_eq!(doc["schema"]["postgres"], Value::Null, "{doc:#}");
+    assert_eq!(doc["roles"]["collect"]["relays"]["live"], 18);
+
+    // The ledger held by a migration that does not end: the read of its version reaches `statement_timeout`.
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let slow = format!("{pg}&options=-c%20statement_timeout%3D300");
+    let out = bigbrotr(&["status", "--json"], &[("BIGBROTR_POSTGRES_URL", &slow)]);
+    db.postgres().batch_execute("ROLLBACK").await.unwrap();
+    let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{problem}");
+    assert!(
+        problem["detail"]
+            .as_str()
+            .unwrap()
+            .contains("schema version: canceling statement due to statement timeout"),
+        "{problem}"
     );
 }

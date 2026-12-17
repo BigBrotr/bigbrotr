@@ -95,6 +95,7 @@ fn rows(g: Governor) -> Rows {
         governor: Some(g),
         epochs: Vec::new(),
         marked_days: 0,
+        postgres_schema: Some(5),
     }
 }
 
@@ -359,7 +360,7 @@ async fn one_tick_per_read() {
             let version = i64::from(role.relays.live);
             assert_eq!(v.governor.credit, unsigned(version));
             assert_eq!(v.governor.wanted, unsigned(version));
-            assert_eq!(v.doc.memory.collect.used_bytes, unsigned(version));
+            assert_eq!(v.doc.memory.collect.used_bytes, Some(unsigned(version)));
             assert_eq!(v.collect.unwrap().at_ms, NOW + version);
             seen.push(version);
         }
@@ -384,7 +385,8 @@ fn limits_and_chain() {
         .collect();
     let v = build(&r, &d, NOW).unwrap();
     // Nearest rank: the 19th of 20 sorted values.
-    assert!((v.doc.lag.chain_s - 1.9).abs() < 1e-9);
+    assert!((v.doc.lag.chain_s.unwrap() - 1.9).abs() < 1e-9);
+    assert_eq!(chain_p95(&[]), None);
     assert_eq!(v.doc.disk.used_bytes, 412_004_118_000);
     assert_eq!(v.limits.cold_quota, d.collect.cold_total);
     assert_eq!(
@@ -395,4 +397,87 @@ fn limits_and_chain() {
         )
     );
     assert_eq!(free_bytes(Free::BasisPoints(1500), 1_000 * MB), 150 * MB);
+}
+
+// Property: a value that the rows do not give is `null` in the document and `—` in each line of the default text
+// that prints it, and "not read" in `--why credit`, never 0: `p` and `m` NULL (the governor could not read the engine),
+// `l` NULL, a cap of 0, no `batch` row. The same values read give numbers. Source of truth: docs/spec/api.md#res-status
+// ("Not read is null") and the finding on #1547 (the `governor` and `lag` lines printed 0).
+#[test]
+fn not_read_lines() {
+    let d = derived();
+    let mut g = governor(NOW, Some(part(NOW)));
+    (g.p, g.m, g.l, g.cap) = (None, None, None, 0);
+    let v = build(&rows(g), &d, NOW).unwrap();
+    let doc = &v.doc.roles.collect.as_ref().unwrap().governor;
+    assert_eq!(
+        (doc.credit_ratio, doc.parts_max, doc.merge_pool_ratio),
+        (None, None, None)
+    );
+    assert_eq!(v.doc.lag.chain_s, None);
+    for style in [PIPE, TTY] {
+        let out = text::status(&v, Variant::Lines, &style);
+        let line = |label: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(label))
+                .unwrap_or_else(|| panic!("{label}: {out}"))
+                .to_owned()
+        };
+        assert!(
+            line("governor").contains("credit — · parts max — · merges — · wanted"),
+            "{out}"
+        );
+        assert!(
+            line("lag").contains("live p95 1.9 s · chain — of the 2 s epoch (—)"),
+            "{out}"
+        );
+        assert!(
+            line("memory").contains("clickhouse — / ") && line("memory").contains("postgres — / "),
+            "{out}"
+        );
+        let stages = text::status(&v, Variant::Stages, &style);
+        assert!(!stages.contains("0.00 s"), "{stages}");
+        let credit = text::status(&v, Variant::Credit, &style);
+        for input in ["credit not read", "parts max", "merges", "chain"] {
+            let l = credit.lines().find(|l| l.contains(input)).unwrap();
+            assert!(l.contains("not read"), "{input}: {credit}");
+        }
+    }
+
+    let mut r = rows(governor(NOW, Some(part(NOW))));
+    r.epochs = vec![Batch {
+        epoch: 1,
+        w: at(NOW),
+        ins: 0,
+        rows: 1,
+        chain_ms: 310,
+    }];
+    let out = text::status(&build(&r, &d, NOW).unwrap(), Variant::Lines, &PIPE);
+    assert!(
+        out.contains("credit 100 % · parts max 87 · merges 0.31 · wanted 12408"),
+        "{out}"
+    );
+    assert!(
+        out.contains("live p95 1.9 s · chain 0.31 s of the 2 s epoch (16 %)"),
+        "{out}"
+    );
+}
+
+// Property: a `governor` row whose `store` part lacks `record_bytes` or `volume_bytes` is refused, never read as 0
+// bytes; the governor writes both with each row. Source of truth: docs/spec/api.md#res-status and
+// crates/store/src/governor.rs (the row it writes).
+#[test]
+fn store_part_without_sizes() {
+    let d = derived();
+    for key in ["record_bytes", "volume_bytes"] {
+        let mut g = governor(NOW, Some(part(NOW)));
+        g.stages["store"].as_object_mut().unwrap().remove(key);
+        assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store(key)));
+    }
+    let mut g = governor(NOW, Some(part(NOW)));
+    g.stages["store"]["record_bytes"] = json!("412");
+    assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));
+    let mut g = governor(NOW, None);
+    g.stages.as_object_mut().unwrap().remove("store");
+    assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));
 }

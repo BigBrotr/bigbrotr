@@ -5,8 +5,11 @@
   "type": "object",
   "properties": {
     "alerts": {
-      "description": "The firing alerts; empty until maintain evaluates the rules (v0.3, docs/spec/flow.md#alerts).",
-      "type": "array",
+      "description": "The firing alerts, evaluated by maintain (v0.3, docs/spec/flow.md#alerts). `[]`: read, and none.",
+      "type": [
+        "array",
+        "null"
+      ],
       "items": {
         "$ref": "#/$defs/Alert"
       }
@@ -16,7 +19,14 @@
       "format": "int64"
     },
     "backup": {
-      "$ref": "#/$defs/BackupStatus"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BackupStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "bigbrotr": {
       "description": "The version of the binary that built the document.",
@@ -24,10 +34,16 @@
     },
     "config_applied": {
       "description": "The running roles use the configuration of `config_hash`.",
-      "type": "boolean"
+      "type": [
+        "boolean",
+        "null"
+      ]
     },
     "config_hash": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "disk": {
       "$ref": "#/$defs/Disk"
@@ -37,10 +53,20 @@
     },
     "generated_current": {
       "description": "No input of `config env` changed after its last run.",
-      "type": "boolean"
+      "type": [
+        "boolean",
+        "null"
+      ]
     },
     "heartbeat": {
-      "$ref": "#/$defs/Delivery"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delivery"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "lag": {
       "$ref": "#/$defs/Lag"
@@ -49,7 +75,14 @@
       "$ref": "#/$defs/Memory"
     },
     "notify": {
-      "$ref": "#/$defs/Delivery"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delivery"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "roles": {
       "$ref": "#/$defs/Roles"
@@ -58,8 +91,11 @@
       "$ref": "#/$defs/SchemaVersions"
     },
     "setup": {
-      "description": "The parts of the installation that are not set up; they never set the verdict.",
-      "type": "array",
+      "description": "The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.",
+      "type": [
+        "array",
+        "null"
+      ],
       "items": {
         "$ref": "#/$defs/SetupGap"
       }
@@ -69,7 +105,10 @@
     },
     "warnings": {
       "description": "The firing warnings, with the fields of an alert; they wake nobody.",
-      "type": "array",
+      "type": [
+        "array",
+        "null"
+      ],
       "items": {
         "$ref": "#/$defs/Alert"
       }
@@ -80,20 +119,11 @@
     "bigbrotr",
     "as_of_ms",
     "verdict",
-    "setup",
-    "config_hash",
-    "config_applied",
-    "generated_current",
     "schema",
     "roles",
     "lag",
     "disk",
-    "memory",
-    "backup",
-    "notify",
-    "heartbeat",
-    "alerts",
-    "warnings"
+    "memory"
   ],
   "$defs": {
     "AccessMode": {
@@ -427,15 +457,26 @@
       "type": "object",
       "properties": {
         "credit_ratio": {
-          "type": "number",
+          "description": "Null when the history cap is 0.",
+          "type": [
+            "number",
+            "null"
+          ],
           "format": "double"
         },
         "merge_pool_ratio": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "format": "double"
         },
         "parts_max": {
-          "type": "integer",
+          "description": "Null when the last governor tick could not read the engine, as `merge_pool_ratio`.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
@@ -447,9 +488,6 @@
         }
       },
       "required": [
-        "credit_ratio",
-        "parts_max",
-        "merge_pool_ratio",
         "wanted"
       ]
     },
@@ -484,37 +522,45 @@
       ]
     },
     "Lag": {
-      "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it.",
+      "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A\nstage with no sample is null.",
       "type": "object",
       "properties": {
         "admit_s": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "format": "double"
         },
         "chain_s": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "format": "double"
         },
         "derived_s": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "format": "double"
         },
         "epoch_s": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "format": "double"
         },
         "live_p95_s": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "format": "double"
         }
-      },
-      "required": [
-        "admit_s",
-        "epoch_s",
-        "chain_s",
-        "derived_s",
-        "live_p95_s"
-      ]
+      }
     },
     "LargestPart": {
       "type": "object",
@@ -592,7 +638,7 @@
       ]
     },
     "Memory": {
-      "description": "The cgroup reading and the limit per service.",
+      "description": "The cgroup reading and the limit per service: the three services are always present, each with its limit.",
       "type": "object",
       "properties": {
         "clickhouse": {
@@ -606,25 +652,31 @@
         }
       },
       "required": [
-        "collect"
+        "collect",
+        "clickhouse",
+        "postgres"
       ]
     },
     "MemoryUse": {
       "type": "object",
       "properties": {
         "limit_bytes": {
+          "description": "The share of `memory` of the service (docs/spec/config.md#shares).",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "used_bytes": {
-          "type": "integer",
+          "description": "Null while the service gave no reading.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         }
       },
       "required": [
-        "used_bytes",
         "limit_bytes"
       ]
     },
@@ -720,20 +772,22 @@
       "type": "object",
       "properties": {
         "clickhouse": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
         "postgres": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         }
-      },
-      "required": [
-        "clickhouse",
-        "postgres"
-      ]
+      }
     },
     "ServeStatus": {
       "description": "The status row of serve.",

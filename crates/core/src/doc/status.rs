@@ -1,6 +1,9 @@
 //! `bigbrotr.status/1` as `bigbrotr status --json` prints it (docs/spec/api.md#res-status, docs/spec/cli.md#status):
 //! the keys of v0.2, and the keys of v0.3 added to them (`verdict`, `setup`, the other roles, `backup`, `notify`,
 //! `heartbeat`). `maintain.text_index` (v0.9) and `maintain.rank` (v0.10) are `null` until their source exists.
+//!
+//! A value that `status` did not read is `null` and its key stays, never 0, `false`, `""` or `[]`: each `Option`
+//! below that has no other comment is that "not read" (docs/spec/api.md#res-status).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,25 +18,25 @@ pub struct StatusDoc {
     pub bigbrotr: String,
     pub as_of_ms: i64,
     pub verdict: Verdict,
-    /// The parts of the installation that are not set up; they never set the verdict.
-    pub setup: Vec<SetupGap>,
-    pub config_hash: String,
+    /// The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.
+    pub setup: Option<Vec<SetupGap>>,
+    pub config_hash: Option<String>,
     /// The running roles use the configuration of `config_hash`.
-    pub config_applied: bool,
+    pub config_applied: Option<bool>,
     /// No input of `config env` changed after its last run.
-    pub generated_current: bool,
+    pub generated_current: Option<bool>,
     pub schema: SchemaVersions,
     pub roles: Roles,
     pub lag: Lag,
     pub disk: Disk,
     pub memory: Memory,
-    pub backup: BackupStatus,
-    pub notify: Delivery,
-    pub heartbeat: Delivery,
-    /// The firing alerts; empty until maintain evaluates the rules (v0.3, docs/spec/flow.md#alerts).
-    pub alerts: Vec<Alert>,
+    pub backup: Option<BackupStatus>,
+    pub notify: Option<Delivery>,
+    pub heartbeat: Option<Delivery>,
+    /// The firing alerts, evaluated by maintain (v0.3, docs/spec/flow.md#alerts). `[]`: read, and none.
+    pub alerts: Option<Vec<Alert>>,
     /// The firing warnings, with the fields of an alert; they wake nobody.
-    pub warnings: Vec<Alert>,
+    pub warnings: Option<Vec<Alert>>,
 }
 
 format_word!(StatusFormat, "bigbrotr.status/1");
@@ -85,8 +88,8 @@ pub enum SetupState {
 /// The last migration applied to each engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SchemaVersions {
-    pub clickhouse: u32,
-    pub postgres: u32,
+    pub clickhouse: Option<u32>,
+    pub postgres: Option<u32>,
 }
 
 /// Keyed by role name; a role that does not run is absent.
@@ -264,21 +267,24 @@ pub struct Ingest {
 /// The inputs and the output of the governor tick (docs/spec/flow.md#governor).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Governor {
-    pub credit_ratio: f64,
-    pub parts_max: u32,
-    pub merge_pool_ratio: f64,
+    /// Null when the history cap is 0.
+    pub credit_ratio: Option<f64>,
+    /// Null when the last governor tick could not read the engine, as `merge_pool_ratio`.
+    pub parts_max: Option<u32>,
+    pub merge_pool_ratio: Option<f64>,
     /// Ids announced by NIP-77 whose body is still missing.
     pub wanted: u64,
 }
 
-/// Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it.
+/// Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A
+/// stage with no sample is null.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Lag {
-    pub admit_s: f64,
-    pub epoch_s: f64,
-    pub chain_s: f64,
-    pub derived_s: f64,
-    pub live_p95_s: f64,
+    pub admit_s: Option<f64>,
+    pub epoch_s: Option<f64>,
+    pub chain_s: Option<f64>,
+    pub derived_s: Option<f64>,
+    pub live_p95_s: Option<f64>,
 }
 
 /// The data folder's file system and the thresholds of `disk_free_min` (docs/spec/flow.md#disk).
@@ -294,22 +300,19 @@ pub struct Disk {
     pub days_to_history_stop: Option<u32>,
 }
 
-/// The cgroup reading and the limit per service.
+/// The cgroup reading and the limit per service: the three services are always present, each with its limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Memory {
     pub collect: MemoryUse,
-    // Absent, never null, when the service has no reading, as a role that does not run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "MemoryUse")]
-    pub clickhouse: Option<MemoryUse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "MemoryUse")]
-    pub postgres: Option<MemoryUse>,
+    pub clickhouse: MemoryUse,
+    pub postgres: MemoryUse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryUse {
-    pub used_bytes: u64,
+    /// Null while the service gave no reading.
+    pub used_bytes: Option<u64>,
+    /// The share of `memory` of the service (docs/spec/config.md#shares).
     pub limit_bytes: u64,
 }
 
