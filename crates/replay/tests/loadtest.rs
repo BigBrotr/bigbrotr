@@ -920,7 +920,10 @@ struct TempPg(String);
 
 impl Drop for TempPg {
     fn drop(&mut self) {
-        psql("postgres", &format!("DROP DATABASE IF EXISTS {}", self.0));
+        psql(
+            "postgres",
+            &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.0),
+        );
     }
 }
 

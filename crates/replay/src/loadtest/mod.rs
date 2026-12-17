@@ -2,8 +2,8 @@
 //! test-dial build of collect, the replay server serving the test corpus (or generated events, `--quick`) as 1,984
 //! fed relays and 16 hostile ones, and the report of rows 0 to 5, judged by the pass values of
 //! docs/EXIT.md#load-test. A run does the steps of rows 1 and 2, then row 4 (`row4`), then row 5 (`row5`), which
-//! starts the hostile relays and collect again, so every hostile relay is new to it; row 0 after each step and
-//! during rows 4 and 5.
+//! starts the hostile relays and makes them `active`, so every hostile relay is new to collect; row 0 after each
+//! step and during rows 4 and 5.
 //!
 //! Row 3 needs history in collect and fed relays that hold history; until both exist it prints `not run` with the
 //! mechanism.
@@ -365,8 +365,8 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     let corpus = row5::corpus(now_s);
     let hostiles = row5::Hostiles::spawn(hostile_address(), &corpus.events, &served_log).await?;
     // Stopped until row 5, the last row: the flood and the false signatures stream from their start. Up to then, and
-    // for the whole run without row 5, they are in the registry and collect fails to reach them: the fed relays
-    // alone carry the steps and row 4.
+    // for the whole run without row 5, they are `dormant` in the registry (`measure`): the fed relays alone carry
+    // the steps and row 4.
     hostiles.stop().await;
     let plan5 = row5.then(|| Row5Plan {
         corpus,
@@ -1134,6 +1134,9 @@ async fn measure(
         ))?;
         hostile_ids[j] = u32::try_from(whole(id)).unwrap_or(0);
     }
+    // Out of `active` until row 5: collect stops their actors at its next read of the registry, and dials them no
+    // more (docs/spec/collect.md#relays).
+    stack.set_state(&hostile_ids, "dormant")?;
     let sampler = Sampler::start(
         stack.cgroup("collect")?,
         stack.cgroup("clickhouse")?,
@@ -1164,11 +1167,7 @@ async fn measure(
     };
     // Row 5 is the last row: the idle pools of v0.2 are read after it (docs/spec/code.md#load-report, `idle`).
     let row5 = match &plan.row5 {
-        Some(r5) => {
-            let (r5, restart) = row5_run(&mut run, source, r5, plan.step_s).await?;
-            restarts.push(restart);
-            Some(r5)
-        }
+        Some(r5) => Some(row5_run(&mut run, source, r5, plan.step_s).await?),
         None => None,
     };
     // Row 3 needs both: collect walks no history before its history issue (it asks only the gap of its live
@@ -1286,7 +1285,7 @@ async fn row4_run(run: &mut Run<'_>, source: &mut Source) -> io::Result<(Row4, s
     let (before, restart) = stopped.map_err(io::Error::other)??;
     let (completeness, t2, _) = run.settle(DURING + 4, t0, "1").await?;
     let pauses = run.sampler.series(sample::METRICS[0], t0, t2 + 1);
-    let pause = row4::pause(&pauses, restart.stop_ms, t2 + 1);
+    let pause = row4::pause(&pauses, restart.start_ms, t2 + 1);
     let ch = &run.ch;
     let not_ended = row4::not_ended(
         &row4::stop_sessions(ch, RECORD, restart.stop_ms, "1")?,
@@ -1317,26 +1316,23 @@ struct Row5Plan {
     burst: Vec<bigbrotr_core::Event>,
 }
 
-/// Row 5: the hostile relays, stopped until now, start, and collect starts again (`Stack::stop_for`): after a restart
-/// collect starts every active relay again from `probe` (docs/spec/collect.md#backoff), while the failure wait of
-/// a relay it could not reach grows to one hour over the rows before, so every hostile relay is new to the collect
-/// that runs the row. The corpus goes to fed relays (held elsewhere), the burst to the slow reader once it has a
-/// live subscription; `step_s` at 1 × live; then the hostile relays stop and `step_s` more at 1 × live are the
-/// baseline of the others; then row 0 and the parts.
+/// Row 5: the hostile relays, stopped and `dormant` until now, start and become `active`. collect reads the
+/// registry every 30 s, and gives a relay that becomes `active` a new actor that starts from the probe
+/// (docs/spec/collect.md#relays), so every hostile relay is new to the one collect process of the run. The corpus
+/// goes to fed relays (held elsewhere), the burst to the slow reader once it has a live subscription; `step_s` at
+/// 1 × live; then the hostile relays stop and `step_s` more at 1 × live are the baseline of the others; then row 0
+/// and the parts.
 async fn row5_run(
     run: &mut Run<'_>,
     source: &mut Source,
     plan: &Row5Plan,
     step_s: u64,
-) -> io::Result<(Row5, stack::Restart)> {
+) -> io::Result<Row5> {
     use row5::Role;
     let h = run.hostiles;
     let at = |role| row5::index(role);
     h.start().await?;
-    let stack = run.stack.clone();
-    let restart = tokio::task::spawn_blocking(move || stack.stop_for("collect", Duration::ZERO))
-        .await
-        .map_err(io::Error::other)??;
+    run.stack.set_state(&run.hostile_ids, "active")?;
     row5::hold(&run.ch, HARNESS, "corpus", &plan.corpus.events)?;
     row5::hold(&run.ch, HARNESS, "burst", &plan.burst)?;
     let mut notes = Vec::new();
@@ -1437,14 +1433,11 @@ async fn row5_run(
     };
     let (measures, more) = row5::judge(&facts);
     notes.extend(more);
-    Ok((
-        Row5 {
-            measures,
-            notes,
-            completeness,
-        },
-        restart,
-    ))
+    Ok(Row5 {
+        measures,
+        notes,
+        completeness,
+    })
 }
 
 /// The registry name of hostile relay `j`: the relays after the fed ones (`stack::relay_url`).

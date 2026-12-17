@@ -201,6 +201,11 @@ impl Stack {
                     .unwrap_or_default();
                 failed(&e.to_string(), logs)
             })?;
+        self.psql(BATCH_VIEW)
+    }
+
+    /// `sql` in psql of the PostgreSQL container, on the database of the stack.
+    fn psql(&self, sql: &str) -> io::Result<()> {
         self.run(&[
             "exec",
             "-T",
@@ -213,30 +218,44 @@ impl Stack {
             "-d",
             "bigbrotr",
             "-c",
-            BATCH_VIEW,
+            sql,
         ])
         .map(drop)
     }
 
-    /// The one way a row stops a service and starts it again (load test row 4 stops ClickHouse, row 5 collect):
-    /// `docker compose stop`, `down` with the service stopped, `docker compose start`. Returns the Unix ms of the
-    /// stop command and of the start command, the container as it was stopped, read before the start (a start
-    /// clears `OOMKilled` and sets `StartedAt`), and the raw `State.StartedAt` of the start it made, which
-    /// `memory_errors` takes as no error after a clean stop. Blocking: an async caller runs it on a thread of its
-    /// own, so the feed goes on.
+    /// Sets the registry state of the relays `ids`, as the census or the user would. collect reads the registry
+    /// every 30 s: it stops the actor of a relay that left `active` and starts a new one for a relay that became
+    /// `active` (docs/spec/collect.md#relays).
+    pub fn set_state(&self, ids: &[u32], state: &str) -> io::Result<()> {
+        let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
+        self.psql(&format!(
+            "UPDATE relay SET state = '{state}', state_at = now() WHERE id IN ({})",
+            ids.join(",")
+        ))
+    }
+
+    /// The one way a row stops a service and starts it again (load test row 4 stops ClickHouse): `docker compose
+    /// stop`, `down` with the service stopped, `docker compose start`. Returns the Unix ms of the stop command and of
+    /// the start command, the container as it was before the stop and after it (a start clears `OOMKilled` and sets
+    /// `StartedAt`), and the raw `State.StartedAt` of the start it made, which `memory_errors` takes as no error
+    /// only after a clean stop of a running container. Blocking: an async caller runs it on a thread of its own, so
+    /// the feed goes on.
     pub fn stop_for(&self, service: &'static str, down: Duration) -> io::Result<Restart> {
+        let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
+        let id = id.trim();
+        let before = inspect(service, id)?;
         let stop_ms = super::now_ms();
         self.run(&["stop", service])?;
-        let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
-        let stopped = inspect(service, id.trim())?;
+        let stopped = inspect(service, id)?;
         std::thread::sleep(down);
         let start_ms = super::now_ms();
         self.run(&["start", service])?;
-        let started = inspect(service, id.trim())?;
+        let started = inspect(service, id)?;
         Ok(Restart {
             service,
             stop_ms,
             start_ms,
+            before,
             stopped,
             started_at: started.started_at,
         })
@@ -294,6 +313,8 @@ pub struct Restart {
     pub service: &'static str,
     pub stop_ms: u64,
     pub start_ms: u64,
+    /// The container just before the stop.
+    pub before: Container,
     /// The container after the stop, before the start.
     pub stopped: Container,
     /// The raw `State.StartedAt` of the start.
@@ -370,13 +391,19 @@ pub fn memory_errors(
 }
 
 /// The `StartedAt` that the container `a` has when only the rows started it again: that of `a`, then the start of
-/// each stop of `made` in order while that stop found the container of `a` as the start before left it (its
-/// `StartedAt`) and not ended by the OOM killer. A kill before a row's stop, or a start by anything else, breaks the
-/// chain, and the start of the row after it counts as no made start: the made start then hides no kill.
+/// each stop of `made` in order while that stop found the container of `a` running, as the start before left it
+/// (its `StartedAt`), and its stop ended it with no OOM kill. A crash or a kill before a row's stop, or a start by
+/// anything else, breaks the chain, and the start of the row after it counts as no made start: the made start then
+/// hides no exit.
 fn made_start<'a>(a: &'a Container, made: &'a [Restart]) -> &'a str {
     let mut at = a.started_at.as_str();
     for m in made.iter().filter(|m| m.service == a.service) {
-        if m.stopped.id != a.id || m.stopped.started_at != at || m.stopped.oom_killed {
+        let clean = m.before.id == a.id
+            && m.before.status == "running"
+            && m.before.started_at == at
+            && m.stopped.started_at == at
+            && !m.stopped.oom_killed;
+        if !clean {
             break;
         }
         at = &m.started_at;
@@ -484,20 +511,22 @@ mod tests {
     // Property: the start that a row made (row 4 stops ClickHouse and starts it) is no memory error; a start after it
     // that the row did not make is one (an OOM kill and a start by anything else), and so is the made start of
     // another service, or a made start whose container is no longer running. A made start excuses only a clean stop:
-    // the stopped container still has the StartedAt of the start before it and no OOM kill; else a kill before the
-    // stop, or a start in between, is hidden by it and counts. Two made starts in a row chain. Source of truth: the
+    // the container ran before the stop with the StartedAt of the start before it, and had no OOM kill after it;
+    // else a crash or a kill before the stop, or a start in between, is hidden by it and counts. Two made starts in a row chain. Source of truth: the
     // pairs written here.
     #[test]
     fn only_a_start_that_a_row_made_is_no_memory_error() {
         let start = [at("clickhouse", "b", "2026-12-15T00:00:00.2Z")];
         let made = |service, stopped_at: &str, oom: bool, started_at: &str| {
-            let mut stopped = at(service, "b", stopped_at);
+            let before = at(service, "b", stopped_at);
+            let mut stopped = before.clone();
             stopped.status = "exited".into();
             stopped.oom_killed = oom;
             Restart {
                 service,
                 stop_ms: 1,
                 start_ms: 2,
+                before,
                 stopped,
                 started_at: started_at.into(),
             }
@@ -521,6 +550,10 @@ mod tests {
         // The OOM killer ended it around the stop: the stopped container says so, and the made start hides nothing.
         let killed = [made("clickhouse", first, true, "2026-12-15T00:05:00.0Z")];
         assert_eq!(memory_errors(&start, &again, &killed), vec!["clickhouse"]);
+        // Exited before the stop (a panic or an abort, no OOM kill): not running when the row stopped it.
+        let mut crashed = ours.clone();
+        crashed[0].before.status = "exited".into();
+        assert_eq!(memory_errors(&start, &again, &crashed), vec!["clickhouse"]);
         // Started by something else before the row stopped it: the stopped container has another StartedAt.
         let moved = [made(
             "clickhouse",

@@ -27,31 +27,34 @@ const SLACK_MS: u64 = 1_000;
 /// second. collect adds each pause of a live socket to it when the socket is read again (docs/spec/flow.md#metrics).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pause {
-    /// The last sample of the span at which the counter rose: every socket of the stop is read again by then.
+    /// The last rise of the resume (`pause`): every socket of the stop is read again by then.
     pub resumed: u64,
-    /// The rise of the counter from the start of the span up to `resumed`: the seconds the live sockets were not
-    /// read. A fall (a counter that started again) adds nothing.
+    /// The rise of the counter over the resume: the seconds the live sockets of the stop were not read.
     pub rise_s: f64,
 }
 
-/// The pauses that ended in `[from, to)`; `None`: the counter never rose there, so reading never stopped.
-pub fn pause(samples: &[(u64, f64)], from: u64, to: u64) -> Option<Pause> {
-    let resumed = resumed(samples, from, to)?;
-    let rise_s = samples
-        .windows(2)
-        .filter(|w| w[1].0 >= from && w[1].0 <= resumed)
-        .map(|w| (w[1].1 - w[0].1).max(0.0))
-        .sum();
-    Some(Pause { resumed, rise_s })
-}
+/// The longest flat time inside one resume: the sockets of a stop are read again as the chain confirms, each a few
+/// seconds after the other; a rise later than this after the one before is another pause.
+const RESUME_GAP_MS: u64 = PAUSE_LIMIT_MS;
 
-/// The last sample in `[from, to)` at which the counter rose.
-fn resumed(samples: &[(u64, f64)], from: u64, to: u64) -> Option<u64> {
-    samples
+/// The resume of the stop in `[from, to)`, `from` the start of ClickHouse: no socket paused by the stop is read
+/// again before it. It is the first run of rises of the counter there, each less than `RESUME_GAP_MS` after the one
+/// before; a later pause of any socket is not of the stop and moves neither its instant nor its seconds. A fall (a
+/// counter that started again) is no rise. `None`: the counter never rose there, so reading never stopped.
+pub fn pause(samples: &[(u64, f64)], from: u64, to: u64) -> Option<Pause> {
+    let mut rises = samples
         .windows(2)
-        .rev()
-        .find(|w| w[1].0 >= from && w[1].0 < to && w[1].1 > w[0].1)
-        .map(|w| w[1].0)
+        .filter(|w| w[1].0 >= from && w[1].0 < to && w[1].1 > w[0].1)
+        .map(|w| (w[1].0, w[1].1 - w[0].1));
+    let (mut resumed, mut rise_s) = rises.next()?;
+    for (at, by) in rises {
+        if at.saturating_sub(resumed) > RESUME_GAP_MS {
+            break;
+        }
+        resumed = at;
+        rise_s += by;
+    }
+    Some(Pause { resumed, rise_s })
 }
 
 /// The live sessions of `record` that ran when ClickHouse stopped (`started` before `stop_ms`), as `(open, ended)`
@@ -180,11 +183,11 @@ fn bad(line: &str) -> io::Error {
 mod tests {
     use super::*;
 
-    // Property: reading resumed at the last rise of the pause counter inside the span; a flat counter is no pause, a
-    // rise before the span is not of the stop, and a fall (collect started again, its counter at 0) is no rise.
-    // Source of truth: the samples written here.
+    // Property: reading resumed at the last rise of the first run of rises inside the span; a flat counter is no
+    // pause, a rise before the span is not of the stop, a rise more than 10 s after the run is another pause, and a
+    // fall (collect started again, its counter at 0) is no rise. Source of truth: the samples written here.
     #[test]
-    fn reading_resumed_at_the_last_rise() {
+    fn reading_resumed_at_the_end_of_the_first_rises() {
         let s = [
             (1_000, 5.0),
             (2_000, 7.0), // a rise before the span
@@ -193,23 +196,39 @@ mod tests {
             (5_000, 900.0), // the sockets of the stop resume
             (6_000, 960.0),
             (7_000, 960.0),
-            (8_000, 0.0), // a fall
+            (8_000, 0.0),  // a fall
+            (30_000, 5.0), // another pause, later
         ];
-        assert_eq!(resumed(&s, 3_000, 9_000), Some(6_000));
-        assert_eq!(resumed(&s, 6_500, 9_000), None);
-        assert_eq!(resumed(&s[..4], 3_000, 9_000), None);
-        assert_eq!(resumed(&[], 0, 9_000), None);
-        // The end of the span is outside it.
-        assert_eq!(resumed(&s, 3_000, 6_000), Some(5_000));
-        // The rise up to the resume, from the start of the span on: 893 + 60 s.
-        assert_eq!(
-            pause(&s, 3_000, 9_000),
-            Some(Pause {
-                resumed: 6_000,
-                rise_s: 953.0
-            })
-        );
+        let at = |resumed, rise_s| Some(Pause { resumed, rise_s });
+        assert_eq!(pause(&s, 3_000, 40_000), at(6_000, 953.0));
         assert_eq!(pause(&s, 6_500, 9_000), None);
+        assert_eq!(pause(&s[..4], 3_000, 9_000), None);
+        assert_eq!(pause(&[], 0, 9_000), None);
+        // The end of the span is outside it.
+        assert_eq!(pause(&s, 3_000, 6_000), at(5_000, 893.0));
+        // A first rise after the run is the pause of its span.
+        assert_eq!(pause(&s, 6_500, 40_000), at(30_000, 5.0));
+    }
+
+    // Property: a later pause of one socket does not hide sessions that all end where reading resumed: 1,984 sessions
+    // end at R0, the true resume, and the counter rises 1,984 × 60 s there; one socket pauses 5 s more, read again
+    // at R0 + 100 s. Source of truth: the reviewer's input of #1616, round 2.
+    #[test]
+    fn a_later_pause_hides_no_late_end() {
+        let r0 = 200_000;
+        let s = [
+            (r0 - 1_000, 0.0),
+            (r0, 1_984.0 * 60.0),
+            (r0 + 1_000, 1_984.0 * 60.0),
+            (r0 + 100_000, 1_984.0 * 60.0 + 5.0),
+        ];
+        let p = pause(&s, r0 - 60_000, r0 + 200_000).unwrap();
+        assert_eq!(p.resumed, r0);
+        let sessions = vec![(false, r0); 1_984];
+        assert_eq!(
+            not_ended(&sessions, r0 - 120_000, r0 - 60_000, Some(&p)),
+            Some(1_984)
+        );
     }
 
     // Property: a session of the stop counts when it is still open, when it ends within the pause limit of the resume
