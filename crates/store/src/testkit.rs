@@ -7,11 +7,18 @@
     reason = "a failure of the test kit ends the test that uses it"
 )]
 
+use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio::sync::watch;
+
+use crate::chain::Clock;
+
 use crate::migrations::{Mode, migrate};
+use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
 use crate::writer::{Epoch, Writer};
 use crate::{Store, clickhouse_client};
@@ -33,6 +40,8 @@ pub struct TempDb {
     /// The URLs of the admin user, with no database: they make and remove the pair.
     ch_admin: ClickHouseUrl,
     pg_admin: tokio_postgres::Config,
+    /// The PostgreSQL URL of the admin user as given: `postgres_url` names this database in it.
+    pg_url: String,
 }
 
 impl TempDb {
@@ -100,6 +109,7 @@ impl TempDb {
             store,
             ch_admin,
             pg_admin,
+            pg_url,
         }
     }
 
@@ -120,6 +130,38 @@ impl TempDb {
     /// The connection of the store, in this database.
     pub fn postgres(&self) -> &tokio_postgres::Client {
         self.store.postgres()
+    }
+
+    /// The PostgreSQL URL of this database, for a client that connects by URL (`Coordination::connect`). The database
+    /// is a parameter after the URL: the last value of a key wins, in both forms of a libpq URL.
+    pub fn postgres_url(&self) -> String {
+        let name = &self.name;
+        if self.pg_url.contains("://") {
+            let sep = if self.pg_url.contains('?') { '&' } else { '?' };
+            format!("{}{sep}dbname={name}", self.pg_url)
+        } else {
+            format!("{} dbname={name}", self.pg_url)
+        }
+    }
+
+    /// Lets new connections into the PostgreSQL database of this pair, or refuses them (`ALTER DATABASE …
+    /// ALLOW_CONNECTIONS`, on an admin connection: PostgreSQL refuses it on the database itself). The open connections
+    /// stay: a PostgreSQL that takes no new connection, for this database only.
+    pub async fn allow_connections(&self, on: bool) {
+        let (pg, connection) = self
+            .pg_admin
+            .connect(tokio_postgres::NoTls)
+            .await
+            .expect("PostgreSQL of BB_TEST_POSTGRES");
+        let connection = tokio::spawn(connection);
+        pg.batch_execute(&format!(
+            "ALTER DATABASE {} ALLOW_CONNECTIONS {on}",
+            self.name
+        ))
+        .await
+        .expect("ALTER DATABASE ALLOW_CONNECTIONS");
+        drop(pg);
+        let _ = connection.await;
     }
 
     /// The password of the ClickHouse URL: the parameter `{password:String}` of a migration statement run by hand.
@@ -153,27 +195,46 @@ impl TempDb {
     /// The writer as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
     /// connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
-        match Writer::open(self.clickhouse_as("collect"), self.store.pg_config.clone()).await {
+        let pg = Connection::new(self.store.pg_config.clone(), false);
+        match Writer::open(self.clickhouse_as("collect"), pg).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
+        }
+    }
+
+    /// The writer as the user `census`, the user of the census role, with its own PostgreSQL connection.
+    pub async fn census_writer(&self) -> Writer {
+        let pg = Connection::new(self.store.pg_config.clone(), false);
+        match Writer::open(self.clickhouse_as("census"), pg).await {
+            Ok(w) => w,
+            Err(e) => panic!("census writer of {}: {e}", self.name),
         }
     }
 
     /// Revokes INSERT on the ClickHouse `table` of this database from the user `collect`: the engine refuses the
     /// writer's insert for real (docs/spec/code.md#integration).
     pub async fn revoke_insert(&self, table: &str) {
+        self.revoke_insert_from("collect", table).await;
+    }
+
+    pub async fn grant_insert(&self, table: &str) {
+        self.grant_insert_to("collect", table).await;
+    }
+
+    /// Revokes INSERT on the ClickHouse `table` of this database from `user`, a user that a migration created.
+    pub async fn revoke_insert_from(&self, user: &str, table: &str) {
         let name = &self.name;
         self.clickhouse()
-            .query(&format!("REVOKE INSERT ON {name}.{table} FROM collect"))
+            .query(&format!("REVOKE INSERT ON {name}.{table} FROM {user}"))
             .execute()
             .await
             .expect("REVOKE INSERT");
     }
 
-    pub async fn grant_insert(&self, table: &str) {
+    pub async fn grant_insert_to(&self, user: &str, table: &str) {
         let name = &self.name;
         self.clickhouse()
-            .query(&format!("GRANT INSERT ON {name}.{table} TO collect"))
+            .query(&format!("GRANT INSERT ON {name}.{table} TO {user}"))
             .execute()
             .await
             .expect("GRANT INSERT");
@@ -197,6 +258,55 @@ impl TempDb {
             .batch_execute(&format!("DROP TRIGGER refuse_insert ON {table}"))
             .await
             .expect("DROP TRIGGER");
+    }
+}
+
+/// The clock of a chain that a test moves (`chain::Clock`): no epoch is due and no cold buffer ages until the test
+/// sets a later time. It shows the deadline of the open epoch, so a test reads the epoch length without a wall clock.
+#[derive(Clone)]
+pub struct Manual {
+    now: watch::Sender<i64>,
+    asked: watch::Sender<Option<i64>>,
+}
+
+impl Manual {
+    pub fn new(start_ms: i64) -> Manual {
+        Manual {
+            now: watch::Sender::new(start_ms),
+            asked: watch::Sender::new(None),
+        }
+    }
+
+    pub fn now(&self) -> i64 {
+        *self.now.borrow()
+    }
+
+    pub fn set(&self, ms: i64) {
+        self.now.send_replace(ms);
+    }
+
+    /// The last deadline the chain waits for: the end of its open epoch.
+    pub fn deadline(&self) -> watch::Receiver<Option<i64>> {
+        self.asked.subscribe()
+    }
+}
+
+impl Clock for Manual {
+    fn now_ms(&self) -> i64 {
+        self.now()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.asked.send_if_modified(|asked| {
+            let new = *asked != Some(at_ms);
+            *asked = Some(at_ms);
+            new
+        });
+        let mut now = self.now.subscribe();
+        Box::pin(async move {
+            // The sender lives in `self`, which outlives the wait.
+            let _ = now.wait_for(|&n| n >= at_ms).await;
+        })
     }
 }
 

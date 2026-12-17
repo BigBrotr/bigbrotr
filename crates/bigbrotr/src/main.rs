@@ -6,20 +6,20 @@ mod config;
 mod date;
 mod doc;
 mod logs;
+mod metrics;
+mod probe;
 mod render;
 
 use std::process::ExitCode;
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
 
 use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, Role, SchemaCmd};
-use doc::{ConfigCheckDoc, ProblemDoc};
-
-// The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
-use prometheus_client as _;
+use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -73,15 +73,21 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             }
         }
         Command::Schema(SchemaCmd::Json { command }) => schema_json(&command, out),
+        Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
+            &metrics::reference_registry(),
+        ))),
         Command::Store(cmd) => store(cmd, out),
-        Command::Collect => collect::role(&global.config, out),
+        // collect counts into the handles with #1286 (lane collect).
+        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
+            collect::role(&global.config, out, handles)
+        }),
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
-        // The parsed arguments go to their owners: status to the status module (#555), the relay commands to the
-        // collect scheduler (#584). Until each is built, the command says so and does nothing.
+        Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
+        // The parsed arguments go to their owners: status to the status module (#555), `relay sync` to the collect
+        // scheduler (#1439). Until each is built, the command says so and does nothing.
         Command::Status(_) => unbuilt("status", out),
-        Command::Relay(RelayCmd::Probe { .. }) => unbuilt("relay probe", out),
         Command::Relay(RelayCmd::Sync { .. }) => unbuilt("relay sync", out),
     }
 }
@@ -150,6 +156,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             OpsReport::Doctor(doc) => render::doctor(doc, style),
             OpsReport::Scrub(doc) => render::scrub(doc, style),
             OpsReport::Reconcile(doc) => doc.text(),
+            OpsReport::Prune(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
         }) {
             0 => report.exit_code(),
             failed => failed,
@@ -247,7 +254,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "check the user and password in BIGBROTR_POSTGRES_URL",
         ),
-        Error::ClickHouse { .. } => (
+        Error::ClickHouse { .. } | Error::ChainHeld { .. } => (
             "store-unavailable",
             "ClickHouse does not answer".into(),
             503,
@@ -265,15 +272,36 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "docker compose ps collect",
         ),
+        Error::EpochInFlight { .. } => (
+            "epoch-in-flight",
+            "an epoch of collect is still in flight".into(),
+            503,
+            "run bigbrotr doctor again; if the same epoch stays in flight: docker compose logs collect --tail 50",
+        ),
         Error::NoRelay { .. } => (
             "internal",
             "an epoch cites a relay that the registry does not hold".into(),
             500,
             "bigbrotr doctor",
         ),
+        Error::Behind { .. } => (
+            "schema-mismatch",
+            "the schema is older than this binary".into(),
+            409,
+            "bigbrotr migrate",
+        ),
         Error::Changed { .. } | Error::Newer { .. } => (
             "schema-mismatch",
             "the schema does not match this binary".into(),
+            409,
+            "bigbrotr doctor",
+        ),
+        Error::PruneRefused { fix, .. } => {
+            ("prune-refused", "prune refused".into(), 400, fix.as_str())
+        }
+        Error::PruneRunning { .. } => (
+            "prune-running",
+            "another prune runs on this database".into(),
             409,
             "bigbrotr doctor",
         ),

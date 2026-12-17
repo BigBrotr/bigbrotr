@@ -1,0 +1,1116 @@
+//! The v0.3 coordination row functions of `store::pg::rows` on a migrated `TempDb` (docs/spec/data.md#postgresql):
+//! what each one writes, what a hostile input leaves (a typed error and no row changed), and what two writers of one
+//! row at once leave. The checks read the rows with SQL written here, never with the functions under test.
+
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::time::SystemTime;
+
+use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::relay_state::Outcome;
+use bigbrotr_core::url::canonical;
+use bigbrotr_store::Error;
+use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
+use bigbrotr_store::pg::rows::backup_proof::{self, Proof};
+use bigbrotr_store::pg::rows::candidate::{self, Attempt, Candidate, Status};
+use bigbrotr_store::pg::rows::derived::{self, Derived};
+use bigbrotr_store::pg::rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
+use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
+use bigbrotr_store::pg::rows::level_raise::{self, LevelRaise};
+use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
+use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
+use bigbrotr_store::pg::rows::relay_state::{self, Change};
+use bigbrotr_store::pg::rows::repeats::{self, Table};
+use bigbrotr_store::testkit::TempDb;
+
+use crate::rows::{DAY_START, host, t};
+
+/// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_POSTGRES`.
+const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
+
+/// A second connection to the PostgreSQL database of `db`: with the one of `db`, the 2 of a test.
+pub(crate) async fn second(db: &TempDb) -> tokio_postgres::Client {
+    let url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
+    let mut config: tokio_postgres::Config = url.parse().unwrap();
+    config.dbname(db.name());
+    let (client, connection) = config.connect(tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+/// The SQLSTATE of a PostgreSQL error, else `None`.
+fn sqlstate<T: std::fmt::Debug>(r: &Result<T, Error>) -> Option<String> {
+    match r {
+        Err(Error::Postgres { source, .. }) => source.code().map(|c| c.code().to_owned()),
+        _ => None,
+    }
+}
+
+/// Every row of `table` as text, times in UTC, in byte order: what a failed call must leave as it was.
+async fn dump(pg: &tokio_postgres::Client, table: &str) -> Vec<String> {
+    pg.batch_execute("SET TimeZone = 'UTC'").await.unwrap();
+    pg.query(
+        &format!("SELECT t::text FROM {table} t ORDER BY t::text COLLATE \"C\""),
+        &[],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| r.get(0))
+    .collect()
+}
+
+/// Waits until a backend of this database other than `pg` waits on a lock that the open transaction of `pg` holds.
+/// No sleep: each round is one query. Panics if `call` ends first.
+async fn until_blocked<T: std::fmt::Debug>(
+    pg: &tokio_postgres::Client,
+    call: &mut Pin<&mut impl Future<Output = T>>,
+) {
+    loop {
+        let waiting = async {
+            // The statistics of the open transaction are a snapshot: clear it, so each round reads them again.
+            pg.query_one("SELECT pg_stat_clear_snapshot()", &[])
+                .await
+                .unwrap();
+            let n: i64 = pg
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                     AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            n > 0
+        };
+        tokio::select! {
+            r = call.as_mut() => panic!("the call ended before it waited: {r:?}"),
+            blocked = waiting => if blocked { return },
+        }
+    }
+}
+
+fn change(relay: i32, at: SystemTime, state: RelayState, health: Health) -> Change {
+    Change {
+        relay,
+        at,
+        state,
+        health,
+        alias_of: None,
+        round_outcome: None,
+        reason: "round".to_owned(),
+        round: None,
+    }
+}
+
+/// `relay` as (state, health, alias_of, state_at).
+async fn relay_row(
+    pg: &tokio_postgres::Client,
+    relay: i32,
+) -> (String, String, Option<i32>, SystemTime) {
+    let r = pg
+        .query_one(
+            "SELECT state, health, alias_of, state_at FROM relay WHERE id = $1",
+            &[&relay],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1), r.get(2), r.get(3))
+}
+
+/// The log rows of `relay` as (at, from_state, to_state, health, round_outcome, alias_of, reason, round), by time.
+type LogRow = (
+    SystemTime,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    String,
+    Option<i32>,
+);
+
+async fn log_rows(pg: &tokio_postgres::Client, relay: i32) -> Vec<LogRow> {
+    pg.query(
+        "SELECT at, from_state, to_state, health, round_outcome, alias_of, reason, round FROM relay_state_log \
+         WHERE relay = $1 ORDER BY at",
+        &[&relay],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| {
+        (
+            r.get(0),
+            r.get(1),
+            r.get(2),
+            r.get(3),
+            r.get(4),
+            r.get(5),
+            r.get(6),
+            r.get(7),
+        )
+    })
+    .collect()
+}
+
+fn s(text: &str) -> String {
+    text.to_owned()
+}
+
+// Property: a change of a relay and its log row are written together or not at all. A clean call writes both, with
+// the state before it as from_state and round_outcome NULL when no round wrote it; state_at moves only with the state.
+// A backend killed inside the call, a log row of the same relay and time, a text the engine refuses and an unknown
+// relay each leave neither, with a typed error; two changes of one relay at once both log, the second from the state
+// the first wrote. Source of truth: the rules of docs/spec/data.md#relays and #postgresql ("the census writes the
+// PostgreSQL row in the transaction of the change"; "round_outcome NULL when no round wrote the row") and the rows
+// read here with SQL.
+#[tokio::test]
+async fn relay_state_apply_is_atomic() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (_, relays) = host(&db, "state.example.com", 1).await;
+    let r = relays[0];
+
+    // Clean: active to dormant, no round.
+    let to_dormant = Change {
+        reason: s("down-7d"),
+        ..change(r, t(DAY_START), RelayState::Dormant, Health::Unknown)
+    };
+    assert_eq!(
+        relay_state::apply(pg, &to_dormant).await.unwrap(),
+        RelayState::Active
+    );
+    assert_eq!(
+        relay_row(pg, r).await,
+        (s("dormant"), s("unknown"), None, t(DAY_START))
+    );
+    let first = (
+        t(DAY_START),
+        Some(s("active")),
+        s("dormant"),
+        Some(s("unknown")),
+        None,
+        None,
+        s("down-7d"),
+        None,
+    );
+    assert_eq!(log_rows(pg, r).await, [first]);
+
+    // A round that answers: the state moves; a second answered round changes only the health, so state_at stays.
+    let back = Change {
+        round_outcome: Some(Outcome::Answered),
+        round: Some(7),
+        ..change(r, t(DAY_START + 60), RelayState::Active, Health::Up)
+    };
+    assert_eq!(
+        relay_state::apply(pg, &back).await.unwrap(),
+        RelayState::Dormant
+    );
+    let flaky = Change {
+        round_outcome: Some(Outcome::Failed),
+        round: Some(8),
+        ..change(r, t(DAY_START + 120), RelayState::Active, Health::Flaky)
+    };
+    assert_eq!(
+        relay_state::apply(pg, &flaky).await.unwrap(),
+        RelayState::Active
+    );
+    assert_eq!(
+        relay_row(pg, r).await,
+        (s("active"), s("flaky"), None, t(DAY_START + 60))
+    );
+    let logged = log_rows(pg, r).await;
+    assert_eq!(logged.len(), 3);
+    assert_eq!(
+        logged[2],
+        (
+            t(DAY_START + 120),
+            Some(s("active")),
+            s("active"),
+            Some(s("flaky")),
+            Some(s("failed")),
+            None,
+            s("round"),
+            Some(8)
+        )
+    );
+
+    // Hostile: the same relay and time again, a NUL byte in the reason, an unknown relay. Each fails typed and
+    // writes nothing.
+    let (relay_before, log_before) = (dump(pg, "relay").await, dump(pg, "relay_state_log").await);
+    let again = change(r, t(DAY_START + 120), RelayState::Dormant, Health::Unknown);
+    assert_eq!(
+        sqlstate(&relay_state::apply(pg, &again).await),
+        Some(s("23505"))
+    );
+    let nul = Change {
+        reason: s("round\0"),
+        ..change(r, t(DAY_START + 180), RelayState::Dormant, Health::Unknown)
+    };
+    assert_eq!(
+        sqlstate(&relay_state::apply(pg, &nul).await),
+        Some(s("22021"))
+    );
+    let unknown = change(r + 1000, t(DAY_START + 180), RelayState::Active, Health::Up);
+    assert!(matches!(
+        relay_state::apply(pg, &unknown).await,
+        Err(Error::NoRelay { relay }) if relay == u32::try_from(r + 1000).unwrap()
+    ));
+    assert_eq!(dump(pg, "relay").await, relay_before);
+    assert_eq!(dump(pg, "relay_state_log").await, log_before);
+
+    // A kill inside the call: an open transaction of the test holds a log row of the same key, so the call has
+    // updated the relay and waits at its insert; its backend is ended there.
+    let held = t(DAY_START + 240);
+    pg.batch_execute("BEGIN").await.unwrap();
+    pg.execute(
+        "INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
+        &[&r, &held],
+    )
+    .await
+    .unwrap();
+    {
+        let killed = second(&db).await;
+        let gone = change(r, held, RelayState::Dormant, Health::Unknown);
+        let mut call = pin!(relay_state::apply(&killed, &gone));
+        until_blocked(pg, &mut call).await;
+        let ended: i64 = pg
+            .query_one(
+                "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() \
+                 AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(ended, 1);
+        assert!(call.await.is_err());
+    }
+    pg.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(dump(pg, "relay").await, relay_before);
+    assert_eq!(dump(pg, "relay_state_log").await, log_before);
+
+    // Two changes at once: the first holds the relay row in an open transaction, the second waits on it and logs
+    // the state the first wrote.
+    let other = second(&db).await;
+    pg.batch_execute("BEGIN").await.unwrap();
+    let down = change(r, t(DAY_START + 300), RelayState::Active, Health::Down);
+    assert_eq!(
+        relay_state::apply(pg, &down).await.unwrap(),
+        RelayState::Active
+    );
+    let blocked = change(r, t(DAY_START + 301), RelayState::Dormant, Health::Unknown);
+    let mut call = pin!(relay_state::apply(&other, &blocked));
+    until_blocked(pg, &mut call).await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(call.await.unwrap(), RelayState::Active);
+    let logged = log_rows(pg, r).await;
+    assert_eq!(
+        logged[logged.len() - 2..]
+            .iter()
+            .map(|l| (l.1.clone(), l.2.clone(), l.3.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (Some(s("active")), s("active"), Some(s("down"))),
+            (Some(s("active")), s("dormant"), Some(s("unknown")))
+        ]
+    );
+    assert_eq!(
+        relay_row(pg, r).await,
+        (s("dormant"), s("unknown"), None, t(DAY_START + 301))
+    );
+}
+
+/// `repeats` as (tbl, part, rows, pruned_at), by key.
+async fn repeat_rows(pg: &tokio_postgres::Client) -> Vec<(String, i32, i64, Option<SystemTime>)> {
+    pg.query(
+        "SELECT tbl, part, rows, pruned_at FROM repeats ORDER BY tbl, part",
+        &[],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+    .collect()
+}
+
+// Property: `repeats::add` inside an epoch transaction that rolls back adds nothing, and inside one that commits, and
+// on a plain connection, adds to the sum; two adds at once both count; `mark_pruned` sets pruned_at; `reset` clears
+// rows and pruned_at. A sum or a value past bigint fails typed and leaves the row. Source of truth: the rules of
+// docs/spec/data.md#postgresql (repeats: "added in the epoch transaction", "rows and pruned_at are reset when the
+// partition is compacted") and the rows read here with SQL.
+#[tokio::test]
+async fn repeats_in_epoch_transaction() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let mut own = second(&db).await;
+
+    let tx = own.transaction().await.unwrap();
+    repeats::add(&tx, Table::Events, 202_612, 5).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(repeat_rows(pg).await, []);
+
+    let tx = own.transaction().await.unwrap();
+    repeats::add(&tx, Table::Events, 202_612, 5).await.unwrap();
+    tx.commit().await.unwrap();
+    repeats::add(&own, Table::Events, 202_612, 3).await.unwrap();
+    repeats::add(&own, Table::Sightings, 0, 2).await.unwrap();
+    assert_eq!(
+        repeat_rows(pg).await,
+        [
+            (s("events"), 202_612, 8, None),
+            (s("sightings"), 0, 2, None)
+        ]
+    );
+
+    // Two adds at once: the second waits on the row lock of the first and adds to its sum.
+    pg.batch_execute("BEGIN").await.unwrap();
+    repeats::add(pg, Table::Events, 202_612, 3).await.unwrap();
+    let mut call = pin!(repeats::add(&own, Table::Events, 202_612, 4));
+    until_blocked(pg, &mut call).await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    call.await.unwrap();
+    assert_eq!(repeat_rows(pg).await[0].2, 15);
+
+    // Hostile: past bigint as a value, and as a sum.
+    let before = repeat_rows(pg).await;
+    assert_eq!(
+        sqlstate(&repeats::add(pg, Table::Events, 202_612, u64::MAX).await),
+        Some(s("22003"))
+    );
+    let max = u64::try_from(i64::MAX).unwrap();
+    assert_eq!(
+        sqlstate(&repeats::add(pg, Table::Events, 202_612, max).await),
+        Some(s("22003"))
+    );
+    assert_eq!(repeat_rows(pg).await, before);
+
+    repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START))
+        .await
+        .unwrap();
+    repeats::mark_pruned(pg, Table::Transitions, 1, t(DAY_START))
+        .await
+        .unwrap();
+    assert_eq!(
+        repeat_rows(pg).await,
+        [
+            (s("events"), 202_612, 15, Some(t(DAY_START))),
+            (s("sightings"), 0, 2, None),
+            (s("transitions"), 1, 0, Some(t(DAY_START)))
+        ]
+    );
+    assert!(repeats::reset(pg, Table::Events, 202_612).await.unwrap());
+    assert!(!repeats::reset(pg, Table::Events, 202_601).await.unwrap());
+    assert_eq!(repeat_rows(pg).await[0], (s("events"), 202_612, 0, None));
+}
+
+// Property: migration_announce holds at most one row, `id = 1`: a second write replaces it, also when two writes
+// come at once; `read` gives it back; `delete` leaves the table empty and says whether there was a row. Source of
+// truth: docs/spec/data.md#postgresql (`id smallint PRIMARY KEY CHECK (id = 1)`, "migrate deletes the row") and the
+// rows read here with SQL.
+#[tokio::test]
+async fn announce_is_one_row() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let rows = || async {
+        pg.query("SELECT id, version, at FROM migration_announce", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r.get::<_, i16>(0),
+                    r.get::<_, String>(1),
+                    r.get::<_, SystemTime>(2),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(migration_announce::read(pg).await.unwrap(), None);
+    let first = Announce {
+        version: s("0004_census"),
+        at: t(DAY_START),
+    };
+    let next = Announce {
+        version: s("0005_relay_alias"),
+        at: t(DAY_START + 60),
+    };
+    migration_announce::write(pg, &first).await.unwrap();
+    migration_announce::write(pg, &next).await.unwrap();
+    assert_eq!(
+        rows().await,
+        [(1, s("0005_relay_alias"), t(DAY_START + 60))]
+    );
+    assert_eq!(migration_announce::read(pg).await.unwrap(), Some(next));
+
+    // Two writes at once: the second waits on the first and replaces its row.
+    let other = second(&db).await;
+    pg.batch_execute("BEGIN").await.unwrap();
+    migration_announce::delete(pg).await.unwrap();
+    migration_announce::write(pg, &first).await.unwrap();
+    let later = Announce {
+        version: s("0006_reader"),
+        at: t(DAY_START + 120),
+    };
+    let mut call = pin!(migration_announce::write(&other, &later));
+    until_blocked(pg, &mut call).await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    call.await.unwrap();
+    assert_eq!(rows().await, [(1, s("0006_reader"), t(DAY_START + 120))]);
+
+    assert!(migration_announce::delete(pg).await.unwrap());
+    assert_eq!(rows().await, []);
+    assert!(!migration_announce::delete(pg).await.unwrap());
+    assert_eq!(migration_announce::read(pg).await.unwrap(), None);
+}
+
+/// A Tor candidate.
+const B: &str = "ws://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.onion";
+
+fn cand(url: &str, mentioned: u64) -> Candidate {
+    Candidate {
+        url: canonical(url).unwrap(),
+        discovered_at: t(DAY_START),
+        discovered_source: s("event"),
+        discovered_from: Some([7; 32]),
+        last_mentioned_at: t(mentioned),
+        attempts: 0,
+        next_attempt_at: Some(t(DAY_START)),
+        last_reason: None,
+        status: Status::Waiting,
+    }
+}
+
+/// `candidate` as (url, network, discovered_at, discovered_source, discovered_from, last_mentioned_at, attempts,
+/// next_attempt_at, last_reason, status), by URL.
+type CandRow = (
+    String,
+    String,
+    SystemTime,
+    String,
+    Option<Vec<u8>>,
+    SystemTime,
+    i16,
+    Option<SystemTime>,
+    Option<String>,
+    String,
+);
+
+async fn cand_rows(pg: &tokio_postgres::Client) -> Vec<CandRow> {
+    pg.query(
+        "SELECT url, network, discovered_at, discovered_source, discovered_from, last_mentioned_at, attempts, \
+           next_attempt_at, last_reason, status FROM candidate ORDER BY url COLLATE \"C\"",
+        &[],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| {
+        (
+            r.get(0),
+            r.get(1),
+            r.get(2),
+            r.get(3),
+            r.get(4),
+            r.get(5),
+            r.get(6),
+            r.get(7),
+            r.get(8),
+            r.get(9),
+        )
+    })
+    .collect()
+}
+
+/// The row of `url` in `rows`.
+fn cand_row<'a>(rows: &'a [CandRow], url: &str) -> &'a CandRow {
+    rows.iter().find(|r| r.0 == url).unwrap()
+}
+
+/// The attempt columns and status of a row: (attempts, next_attempt_at, last_reason, status).
+fn attempt_cols(r: &CandRow) -> (i16, Option<SystemTime>, Option<String>, String) {
+    (r.6, r.7, r.8.clone(), r.9.clone())
+}
+
+// Property: a candidate URL has one row. Its first write sets the discovery columns for good. A later mention moves
+// only last_mentioned_at, to the later of the two: it never changes the attempt columns or the status, also of an
+// expired row. `attempt` writes only the attempt columns and the status, and writes nothing for an unknown URL. `due`
+// gives the waiting rows whose attempt is due, oldest first, and never an expired row or one with no attempt planned;
+// `expire` changes only a waiting row. Two first writes of one URL at once give one row, and a mention racing an
+// attempt on one row keeps both, in either order. A NUL byte in a reason fails typed and changes nothing; a stored URL
+// that is not canonical fails the read. Source of truth: docs/spec/census.md#sources ("a URL already in the
+// candidate table only updates last_mentioned_at") and #validation (the attempt ladder, expired after the fifth
+// failure), the DDL of docs/spec/data.md#postgresql, and the rows read here with SQL.
+#[tokio::test]
+async fn candidate_rows() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    const A: &str = "wss://a.example.com";
+    let a = cand(A, DAY_START + 100);
+    assert!(candidate::upsert(pg, &a).await.unwrap());
+    let failed = Attempt {
+        attempts: 1,
+        next_attempt_at: Some(t(DAY_START + 600)),
+        last_reason: Some(s("timeout")),
+        status: Status::Waiting,
+    };
+    assert!(candidate::attempt(pg, &a.url, &failed).await.unwrap());
+    let none = canonical("wss://none.example.com").unwrap();
+    assert!(!candidate::attempt(pg, &none, &failed).await.unwrap());
+
+    // A mention from another source, older than the stored one, with the columns of a fresh candidate: nothing moves.
+    let mention = Candidate {
+        discovered_at: t(DAY_START + 50),
+        discovered_source: s("nip66"),
+        discovered_from: None,
+        last_mentioned_at: t(DAY_START + 10),
+        ..cand(A, DAY_START)
+    };
+    assert!(!candidate::upsert(pg, &mention).await.unwrap());
+    let a_row = (
+        s(A),
+        s("clearnet"),
+        t(DAY_START),
+        s("event"),
+        Some(vec![7; 32]),
+        t(DAY_START + 100),
+        1,
+        Some(t(DAY_START + 600)),
+        Some(s("timeout")),
+        s("waiting"),
+    );
+    assert_eq!(cand_rows(pg).await, std::slice::from_ref(&a_row));
+    // A newer mention moves last_mentioned_at alone.
+    let newer = Candidate {
+        last_mentioned_at: t(DAY_START + 200),
+        ..mention.clone()
+    };
+    assert!(!candidate::upsert(pg, &newer).await.unwrap());
+    assert_eq!(
+        cand_rows(pg).await,
+        [(
+            s(A),
+            s("clearnet"),
+            t(DAY_START),
+            s("event"),
+            Some(vec![7; 32]),
+            t(DAY_START + 200),
+            1,
+            Some(t(DAY_START + 600)),
+            Some(s("timeout")),
+            s("waiting"),
+        )]
+    );
+
+    let b = Candidate {
+        next_attempt_at: Some(t(DAY_START + 300)),
+        ..cand(B, DAY_START)
+    };
+    let c = Candidate {
+        next_attempt_at: None,
+        ..cand("wss://c.example.com", DAY_START)
+    };
+    candidate::upsert(pg, &b).await.unwrap();
+    candidate::upsert(pg, &c).await.unwrap();
+    let due = |at: u64, limit: i64| async move {
+        candidate::due(pg, t(at), limit)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.url.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(due(DAY_START + 299, 10).await, Vec::<String>::new());
+    assert_eq!(due(DAY_START + 600, 10).await, [B, A]);
+    assert_eq!(due(DAY_START + 600, 1).await, [B]);
+    let read = candidate::due(pg, t(DAY_START + 600), 10).await.unwrap();
+    assert_eq!(
+        read[1],
+        Candidate {
+            last_mentioned_at: t(DAY_START + 200),
+            attempts: 1,
+            next_attempt_at: Some(t(DAY_START + 600)),
+            last_reason: Some(s("timeout")),
+            ..a.clone()
+        }
+    );
+    assert_eq!(cand_row(&cand_rows(pg).await, B).1, "tor");
+
+    // An expired row stays expired when it is mentioned again: only the census makes it waiting.
+    assert!(candidate::expire(pg, &b.url).await.unwrap());
+    assert!(!candidate::expire(pg, &b.url).await.unwrap());
+    assert!(!candidate::expire(pg, &none).await.unwrap());
+    let b_again = Candidate {
+        last_mentioned_at: t(DAY_START + 500),
+        ..b.clone()
+    };
+    assert!(!candidate::upsert(pg, &b_again).await.unwrap());
+    let b_row = cand_row(&cand_rows(pg).await, B).clone();
+    assert_eq!((b_row.5, b_row.9.as_str()), (t(DAY_START + 500), "expired"));
+    assert_eq!(due(DAY_START + 600, 10).await, [A]);
+
+    // Hostile: a NUL byte from a relay's answer in the reason of an attempt, and of a new row.
+    let before = cand_rows(pg).await;
+    let nul = Attempt {
+        last_reason: Some(s("CLOSED\0")),
+        ..failed.clone()
+    };
+    assert_eq!(
+        sqlstate(&candidate::attempt(pg, &a.url, &nul).await),
+        Some(s("22021"))
+    );
+    let nul_new = Candidate {
+        last_reason: Some(s("CLOSED\0")),
+        ..cand("wss://nul.example.com", DAY_START)
+    };
+    assert_eq!(
+        sqlstate(&candidate::upsert(pg, &nul_new).await),
+        Some(s("22021"))
+    );
+    assert_eq!(cand_rows(pg).await, before);
+
+    // Two first writes of one URL at once: the second waits on the first and moves only the mention.
+    let other = second(&db).await;
+    pg.batch_execute("BEGIN").await.unwrap();
+    let d = cand("wss://d.example.com", DAY_START + 5);
+    assert!(candidate::upsert(pg, &d).await.unwrap());
+    let d2 = Candidate {
+        discovered_source: s("seed"),
+        attempts: 2,
+        ..cand("wss://d.example.com", DAY_START + 9)
+    };
+    let mut call = pin!(candidate::upsert(&other, &d2));
+    until_blocked(pg, &mut call).await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    assert!(!call.await.unwrap());
+    let rows = cand_rows(pg).await;
+    assert_eq!(
+        rows.iter().filter(|r| r.0 == "wss://d.example.com").count(),
+        1
+    );
+    let d_row = cand_row(&rows, "wss://d.example.com");
+    assert_eq!(
+        (&d_row.3, d_row.5, d_row.6),
+        (&s("event"), t(DAY_START + 9), 0)
+    );
+
+    // A mention racing an attempt on one row, in both orders: the second waits on the row lock of the first, and the
+    // row keeps the attempt of one and the mention of the other.
+    let second_try = Attempt {
+        attempts: 2,
+        next_attempt_at: Some(t(DAY_START + 3_600)),
+        last_reason: Some(s("dns")),
+        status: Status::Waiting,
+    };
+    pg.batch_execute("BEGIN").await.unwrap();
+    assert!(candidate::attempt(pg, &a.url, &second_try).await.unwrap());
+    let at_300 = Candidate {
+        last_mentioned_at: t(DAY_START + 300),
+        ..mention.clone()
+    };
+    let mut call = pin!(candidate::upsert(&other, &at_300));
+    until_blocked(pg, &mut call).await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    assert!(!call.await.unwrap());
+    let a_now = cand_row(&cand_rows(pg).await, A).clone();
+    assert_eq!(a_now.5, t(DAY_START + 300));
+    assert_eq!(
+        attempt_cols(&a_now),
+        (2, Some(t(DAY_START + 3_600)), Some(s("dns")), s("waiting"))
+    );
+
+    let third_try = Attempt {
+        attempts: 3,
+        next_attempt_at: Some(t(DAY_START + 86_400)),
+        last_reason: Some(s("tls")),
+        status: Status::Waiting,
+    };
+    pg.batch_execute("BEGIN").await.unwrap();
+    let at_400 = Candidate {
+        last_mentioned_at: t(DAY_START + 400),
+        ..mention.clone()
+    };
+    assert!(!candidate::upsert(pg, &at_400).await.unwrap());
+    let mut call = pin!(candidate::attempt(&other, &a.url, &third_try));
+    until_blocked(pg, &mut call).await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    assert!(call.await.unwrap());
+    let a_now = cand_row(&cand_rows(pg).await, A).clone();
+    assert_eq!(a_now.5, t(DAY_START + 400));
+    assert_eq!(
+        attempt_cols(&a_now),
+        (3, Some(t(DAY_START + 86_400)), Some(s("tls")), s("waiting"))
+    );
+    assert_eq!((a_now.2, &a_now.3), (a_row.2, &a_row.3));
+
+    // A row that is no canonical URL, written by hand, fails the read.
+    pg.execute(
+        "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, \
+           next_attempt_at, status) VALUES ('WSS://E.example.com', 'clearnet', $1, 'seed', $1, $1, 'waiting')",
+        &[&t(DAY_START)],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        candidate::due(pg, t(DAY_START + 600), 10).await,
+        Err(Error::Postgres { .. })
+    ));
+}
+
+// Property: an endpoint row holds the result of step 1 and only a catch-all endpoint holds the answers of its random
+// path; a second write replaces the row; an endpoint of a host that the registry lacks fails typed and writes
+// nothing. Source of truth: the DDL and rule of docs/spec/data.md#postgresql ("all NULL when catch_all is not true,
+// random_doc_norm also with no document") and the rows read here with SQL.
+#[tokio::test]
+async fn endpoint_rows() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (h, _) = host(&db, "path.example.com", 0).await;
+    let rows = || async {
+        pg.query(
+            "SELECT host, scheme, port, parent, catch_all, catch_all_at, random_access, random_event, \
+               random_doc_norm FROM endpoint",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r.get::<_, i32>(0),
+                r.get::<_, String>(1),
+                r.get::<_, i32>(2),
+                r.get::<_, String>(3),
+                r.get::<_, Option<bool>>(4),
+                r.get::<_, Option<SystemTime>>(5),
+                r.get::<_, Option<String>>(6),
+                r.get::<_, Option<bool>>(7),
+                r.get::<_, Option<Vec<u8>>>(8),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    let e = Endpoint {
+        host: h,
+        scheme: Scheme::Wss,
+        port: 443,
+        parent: s("/relay"),
+        step1: Step1::NoResult,
+        catch_all_at: Some(t(DAY_START)),
+    };
+    endpoint::upsert(pg, &e).await.unwrap();
+    assert_eq!(
+        rows().await,
+        [(
+            h,
+            s("wss"),
+            443,
+            s("/relay"),
+            None,
+            Some(t(DAY_START)),
+            None,
+            None,
+            None
+        )]
+    );
+    let catch_all = Endpoint {
+        step1: Step1::CatchAll(Random {
+            access: s("auth"),
+            event: true,
+            doc_norm: Some([3; 32]),
+        }),
+        catch_all_at: Some(t(DAY_START + 60)),
+        ..e.clone()
+    };
+    endpoint::upsert(pg, &catch_all).await.unwrap();
+    assert_eq!(
+        rows().await,
+        [(
+            h,
+            s("wss"),
+            443,
+            s("/relay"),
+            Some(true),
+            Some(t(DAY_START + 60)),
+            Some(s("auth")),
+            Some(true),
+            Some(vec![3; 32])
+        )]
+    );
+    let by_path = Endpoint {
+        step1: Step1::ByPath,
+        ..e.clone()
+    };
+    endpoint::upsert(pg, &by_path).await.unwrap();
+    assert_eq!(
+        rows().await,
+        [(
+            h,
+            s("wss"),
+            443,
+            s("/relay"),
+            Some(false),
+            Some(t(DAY_START)),
+            None,
+            None,
+            None
+        )]
+    );
+
+    let before = rows().await;
+    let unknown = Endpoint {
+        host: h + 1000,
+        ..e.clone()
+    };
+    assert_eq!(
+        sqlstate(&endpoint::upsert(pg, &unknown).await),
+        Some(s("23503"))
+    );
+    assert_eq!(rows().await, before);
+}
+
+// Property: the checkpoint rows of maintain and the jobs come back as written, one row per key, and a second write
+// replaces it: derived (with its month list), level_raise, invariant_day, alert_state. A backup proof sets chain_bad
+// when it fails and keeps it when it passes, until clear_chain_bad. The part snapshot is replaced whole, and a snapshot
+// with two parts of one key keeps the old one whole. A key past the size the index takes fails typed and writes
+// nothing. Source of truth: the DDL and rules of docs/spec/data.md#postgresql (backup_proof, part_snapshot) and the
+// rows read here with SQL.
+#[tokio::test]
+async fn checkpoint_rows() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+
+    // derived
+    assert_eq!(derived::get(pg, "relay_day").await.unwrap(), None);
+    let d = Derived {
+        tbl: s("relay_day"),
+        done_ins: 20_796,
+        epoch: 2,
+        canon: 3,
+        canon_removed: 0,
+        kept_months: vec![202_611, 202_612],
+        rolled: 20_700,
+        state: derived::State::Rebuilding,
+        updated: t(DAY_START),
+    };
+    derived::put(pg, &d).await.unwrap();
+    let done = Derived {
+        kept_months: vec![],
+        state: derived::State::Ok,
+        ..d.clone()
+    };
+    derived::put(pg, &done).await.unwrap();
+    assert_eq!(derived::get(pg, "relay_day").await.unwrap(), Some(done));
+    assert_eq!(
+        dump(pg, "derived").await,
+        ["(relay_day,20796,2,3,0,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
+    );
+
+    // level_raise
+    let raise = LevelRaise {
+        tbl: level_raise::Table::Current,
+        kind: 30_023,
+        raised: t(DAY_START),
+        state: level_raise::State::Waiting,
+        late: 0,
+        rebuilt_at: None,
+    };
+    level_raise::put(pg, &raise).await.unwrap();
+    level_raise::put(
+        pg,
+        &LevelRaise {
+            state: level_raise::State::Done,
+            late: 12,
+            rebuilt_at: Some(t(DAY_START + 60)),
+            ..raise.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        dump(pg, "level_raise").await,
+        ["(current,30023,\"2026-12-09 00:00:00+00\",done,12,\"2026-12-09 00:01:00+00\")"]
+    );
+
+    // invariant_day
+    let check = Check {
+        ins: 20_796,
+        name: Invariant::SightingsWithoutEvent,
+        value: 4,
+        checked_at: t(DAY_START),
+        ms: 1_200,
+    };
+    invariant_day::put(pg, &check).await.unwrap();
+    invariant_day::put(
+        pg,
+        &Check {
+            value: 0,
+            ..check.clone()
+        },
+    )
+    .await
+    .unwrap();
+    invariant_day::put(
+        pg,
+        &Check {
+            name: Invariant::EventsWithoutSighting,
+            ..check.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        dump(pg, "invariant_day").await,
+        [
+            "(20796,events_without_sighting,4,\"2026-12-09 00:00:00+00\",1200)",
+            "(20796,sightings_without_event,0,\"2026-12-09 00:00:00+00\",1200)"
+        ]
+    );
+
+    // alert_state
+    let firing = Alert {
+        alert: s("DiskLow"),
+        severity: Severity::Critical,
+        state: alert_state::State::Firing,
+        since: Some(t(DAY_START)),
+        value: Some(s("4% free")),
+        resolved_at: None,
+        notified_at: None,
+        notify_error: Some(s("connection refused")),
+    };
+    alert_state::put(pg, &firing).await.unwrap();
+    alert_state::put(
+        pg,
+        &Alert {
+            state: alert_state::State::Resolved,
+            resolved_at: Some(t(DAY_START + 60)),
+            notified_at: Some(t(DAY_START + 61)),
+            notify_error: None,
+            ..firing.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        dump(pg, "alert_state").await,
+        [
+            "(DiskLow,critical,resolved,\"2026-12-09 00:00:00+00\",\"4% free\",\"2026-12-09 00:01:00+00\",\
+             \"2026-12-09 00:01:01+00\",)"
+        ]
+    );
+
+    // backup_proof: a failed proof marks the chain, a passing one keeps the mark, a new base clears it.
+    let chain_bad = || async {
+        pg.query_one(
+            "SELECT result, chain_bad FROM backup_proof WHERE tbl = 'events' AND partition = '202612'",
+            &[],
+        )
+        .await
+        .unwrap()
+    };
+    let proof = Proof {
+        tbl: s("events"),
+        partition: s("202612"),
+        backup: s("2026-12-09"),
+        piece: s("events-202612-3"),
+        cycle: 4,
+        proven_at: t(DAY_START),
+        result: backup_proof::Outcome::Fail,
+        detail: Some(s("count")),
+    };
+    backup_proof::put(pg, &proof).await.unwrap();
+    let r = chain_bad().await;
+    assert_eq!(
+        (r.get::<_, String>(0), r.get::<_, bool>(1)),
+        (s("fail"), true)
+    );
+    let ok = Proof {
+        result: backup_proof::Outcome::Ok,
+        detail: None,
+        cycle: 5,
+        ..proof.clone()
+    };
+    backup_proof::put(pg, &ok).await.unwrap();
+    let r = chain_bad().await;
+    assert_eq!(
+        (r.get::<_, String>(0), r.get::<_, bool>(1)),
+        (s("ok"), true)
+    );
+    assert!(
+        backup_proof::clear_chain_bad(pg, "events", "202612")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !backup_proof::clear_chain_bad(pg, "events", "202612")
+            .await
+            .unwrap()
+    );
+    backup_proof::put(pg, &ok).await.unwrap();
+    assert!(!chain_bad().await.get::<_, bool>(1));
+    assert_eq!(dump(pg, "backup_proof").await.len(), 1);
+
+    // Hostile: a partition id of 10,000 bytes that do not compress is past the largest key that the index takes.
+    let before = dump(pg, "backup_proof").await;
+    let mut x: u32 = 1;
+    let long: String = (0..10_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            char::from(b'a' + u8::try_from(x % 26).unwrap())
+        })
+        .collect();
+    let huge = Proof {
+        partition: long,
+        ..proof.clone()
+    };
+    assert_eq!(
+        sqlstate(&backup_proof::put(pg, &huge).await),
+        Some(s("54000"))
+    );
+    assert_eq!(dump(pg, "backup_proof").await, before);
+
+    // part_snapshot
+    let part = |partition: &str, min: i64| Part {
+        tbl: s("events"),
+        partition: s(partition),
+        min_block: min,
+        max_block: min + 9,
+        rows: 100,
+    };
+    let first = [part("202611", 1), part("202612", 1), part("202612", 11)];
+    assert_eq!(
+        part_snapshot::replace(pg, t(DAY_START), &first)
+            .await
+            .unwrap(),
+        3
+    );
+    // The next day: one part kept its key, the others merged into one new range.
+    let next = [part("202612", 1), part("202612", 21)];
+    assert_eq!(
+        part_snapshot::replace(pg, t(DAY_START + 86_400), &next)
+            .await
+            .unwrap(),
+        2
+    );
+    let snapshot = [
+        "(events,202612,1,10,100,\"2026-12-10 00:00:00+00\")",
+        "(events,202612,21,30,100,\"2026-12-10 00:00:00+00\")",
+    ];
+    assert_eq!(dump(pg, "part_snapshot").await, snapshot);
+    let twice = [part("202612", 31), part("202612", 31)];
+    assert_eq!(
+        sqlstate(&part_snapshot::replace(pg, t(DAY_START + 2 * 86_400), &twice).await),
+        Some(s("23505"))
+    );
+    assert_eq!(dump(pg, "part_snapshot").await, snapshot);
+    assert_eq!(
+        part_snapshot::replace(pg, t(DAY_START + 2 * 86_400), &[])
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(dump(pg, "part_snapshot").await, Vec::<String>::new());
+}

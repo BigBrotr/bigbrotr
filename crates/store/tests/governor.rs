@@ -11,6 +11,7 @@ use bigbrotr_store::governor::{
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::{Month, Received};
 use prometheus_client::registry::Registry;
@@ -422,11 +423,13 @@ fn sole_source_closes_first() {
 /// The chain time of a calm epoch: 0.1 of the 2 s epoch.
 const CALM_CHAIN: Duration = Duration::from_millis(200);
 
-/// The writer's side of a governor: the chain times, the chain in flight, the epoch length it reads.
+/// The writer's side of a governor: the chain times, the chain in flight, the epoch length it reads; and the summary
+/// that collect gives it.
 struct Writer {
     ended: mpsc::Sender<Duration>,
     running: watch::Sender<Option<SystemTime>>,
     epoch: watch::Receiver<Duration>,
+    collect: watch::Sender<serde_json::Value>,
 }
 
 /// A governor on its own pools, with guards that a test disk never reaches, and its writer.
@@ -444,6 +447,7 @@ fn transfer_governor(
     let (ended, ended_rx) = mpsc::channel(16);
     let (running, running_rx) = watch::channel(None);
     let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
+    let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let g = Governor::new(
         pool.credit(),
         Limits {
@@ -455,12 +459,14 @@ fn transfer_governor(
         ended_rx,
         running_rx,
         epoch_tx,
+        collect_rx,
         m,
     );
     let w = Writer {
         ended,
         running,
         epoch,
+        collect,
     };
     (g, w)
 }
@@ -497,9 +503,9 @@ async fn run(g: &mut Governor, db: &TempDb, at: &[u64]) {
 
 // Property: with merges stopped, 320 one-row insert blocks into one partition give P = 320 in the governor row and in
 // `bb_store_parts_max{table}`; the next tick halves the credit, sets it on the history pool and the row names the
-// reason; the epoch stays 2 s on the writer's channel.
-// Source of truth: the number of insert blocks (one part each while merges stop) and the credit law of
-// docs/spec/flow.md#governor.
+// reason; the epoch stays 2 s on the writer's channel; `bb_store_days_marked` counts the marked insert days.
+// Source of truth: the number of insert blocks (one part each while merges stop), the credit law of
+// docs/spec/flow.md#governor, and the marks the test wrote.
 #[tokio::test]
 async fn signals_from_engine() {
     let db = TempDb::new().await;
@@ -529,6 +535,17 @@ async fn signals_from_engine() {
     .await
     .unwrap();
     w.ended.try_send(CALM_CHAIN).unwrap();
+    // Two days of `tags` and one of `id_index`; a second mark of a day adds no row.
+    for (tbl, ins) in [
+        (Locator::Tags, 20_796),
+        (Locator::Tags, 20_797),
+        (Locator::IdIndex, 20_796),
+        (Locator::Tags, 20_796),
+    ] {
+        marked_day::mark(db.postgres(), tbl, ins, time(t))
+            .await
+            .unwrap();
+    }
     run(&mut g, &db, &[t]).await;
 
     assert_eq!(pool.credit().get(), before / 2);
@@ -578,6 +595,7 @@ async fn signals_from_engine() {
         "bb_store_inserts_delayed_total",
         "bb_store_inserts_rejected_total",
         "bb_store_wanted_rows",
+        "bb_store_days_marked",
         "bb_store_disk_free_ratio",
         "bb_store_disk_free_min_bytes",
     ] {
@@ -594,6 +612,7 @@ async fn signals_from_engine() {
         );
     }
     assert!(text.contains("bb_store_epoch_seconds 2.0\n"), "{text}");
+    assert!(text.contains("bb_store_days_marked 3\n"), "{text}");
 }
 
 // Property: a tick that cannot read ClickHouse halves the credit (no signal is no proof of calm), still writes the
@@ -926,5 +945,174 @@ async fn transfer_survives_a_restart() {
             m.quota(cap)
         ),
         (20_801, 110 * MB, 0, 10 * MB, 1_790 * MB / 18 - 10 * MB)
+    );
+}
+
+/// The `stages` column of the governor row as JSON text by SQL, parsed here, or `None` when the column is NULL.
+async fn stages_by_sql(db: &TempDb) -> Option<serde_json::Value> {
+    let text: Option<String> = db
+        .postgres()
+        .query_one("SELECT stages::text FROM governor", &[])
+        .await
+        .unwrap()
+        .get(0);
+    text.map(|t| serde_json::from_str(&t).unwrap())
+}
+
+/// Stops the merges of every table of the database: the active parts stay those that the tick read.
+async fn stop_merges(db: &TempDb) {
+    let ch = db.clickhouse();
+    let tables: Vec<String> = ch
+        .query("SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'")
+        .fetch_all()
+        .await
+        .unwrap();
+    for table in tables {
+        ch.query(&format!("SYSTEM STOP MERGES `{table}`"))
+            .execute()
+            .await
+            .unwrap();
+    }
+}
+
+// Property: a value sent on `collect` is `stages.collect` of the next row by SQL, also the last value sent before the
+// sender drops; a tick with a `null` value, the ticks after the sender drops and the tick of a new governor (a restart)
+// keep it, and the row is new at each; a first row from a `null` value has `stages` not NULL with `transfer` and
+// `store` and no `collect` key. `stages.store` holds the sum of `bytes_on_disk` of the active parts of the tables of
+// the storage policy `record` (an unpartitioned one too, never a derived one) and the size of the volume, by SQL;
+// `stages.transfer` keeps the month across the restart. Hostile rows: a `stages` that is a JSON string `"collect"` or
+// `null` is replaced whole, never NULL, and a restart on it starts a new month; a `collect` part of 1 MB with other
+// keys keeps the part and drops the rest. Source of truth: docs/spec/flow.md#status ("the bytes of the active record
+// parts"; "a governor that no collect feeds writes no collect key, and the upsert keeps the collect part"), the rows
+// by SQL, system.parts, system.tables and system.disks.
+#[tokio::test]
+async fn row_carries_collect_part() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    stop_merges(&db).await;
+    for i in 0..2 {
+        ch.query(&format!(
+            "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd', 1)"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    }
+    // `config_log` is a record table with no partition key, as `sessions` and `relays`; `tags` is derived.
+    ch.query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+    let (record, all): (u64, u64) = ch
+        .query(
+            "SELECT sumIf(bytes_on_disk, table IN (SELECT name FROM system.tables \
+               WHERE database = currentDatabase() AND storage_policy = 'record')), sum(bytes_on_disk) \
+             FROM system.parts WHERE database = currentDatabase() AND active",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(record > 0 && all > record, "{record} {all}");
+    let volume: u64 = ch
+        .query(
+            "SELECT argMin(total_space, free_space) FROM system.disks WHERE name IN \
+             (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name IN ('record', 'derived'))",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+
+    let pool = Pool::new(MB, MAX, MB);
+    let received = Received::default();
+    let (mut g, w) =
+        transfer_governor(&pool, 0, received.clone(), metrics::StoreMetrics::default());
+    // A first row from a `null` value.
+    received.live(7 * MB);
+    g.tick(db.store(), time(DEC_13_NOON)).await.unwrap();
+    let s = stages_by_sql(&db).await.unwrap();
+    assert!(s.get("collect").is_none(), "{s}");
+    assert_eq!(
+        s["store"],
+        serde_json::json!({"record_bytes": record, "volume_bytes": volume})
+    );
+    assert_eq!(month_of_row(&db).await.used, 7 * MB);
+
+    let v1 = serde_json::json!({"at_ms": 1, "relays": {"collected": 3}, "history": null});
+    w.collect.send_replace(v1.clone());
+    g.tick(db.store(), time(DEC_13_NOON + 10)).await.unwrap();
+    assert_eq!(stages_by_sql(&db).await.unwrap()["collect"], v1);
+    w.collect.send_replace(serde_json::Value::Null);
+    g.tick(db.store(), time(DEC_13_NOON + 20)).await.unwrap();
+    assert_eq!(stages_by_sql(&db).await.unwrap()["collect"], v1);
+    let v2 = serde_json::json!({"at_ms": 2});
+    w.collect.send_replace(v2.clone());
+    g.tick(db.store(), time(DEC_13_NOON + 30)).await.unwrap();
+    assert_eq!(stages_by_sql(&db).await.unwrap()["collect"], v2);
+    // The last value before the sender drops, sent after the last tick, is written at the next tick.
+    let v3 = serde_json::json!({"at_ms": 3});
+    w.collect.send_replace(v3.clone());
+    drop(w);
+    g.tick(db.store(), time(DEC_13_NOON + 40)).await.unwrap();
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!((r.at, &r.stages["collect"]), (time(DEC_13_NOON + 40), &v3));
+    g.tick(db.store(), time(DEC_13_NOON + 45)).await.unwrap();
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!((r.at, &r.stages["collect"]), (time(DEC_13_NOON + 45), &v3));
+
+    // A restart: a new governor, whose collect has sent nothing yet.
+    let received = Received::default();
+    let (mut g, _w) =
+        transfer_governor(&pool, 0, received.clone(), metrics::StoreMetrics::default());
+    received.live(3 * MB);
+    g.tick(db.store(), time(DEC_13_NOON + 50)).await.unwrap();
+    let s = stages_by_sql(&db).await.unwrap();
+    assert_eq!(s["collect"], v3);
+    assert_eq!(s["store"]["record_bytes"], record);
+    assert_eq!(month_of_row(&db).await.used, 10 * MB);
+
+    // A first row again: the row deleted, the value `null`.
+    db.postgres()
+        .execute("DELETE FROM governor", &[])
+        .await
+        .unwrap();
+    g.tick(db.store(), time(DEC_13_NOON + 60)).await.unwrap();
+    let s = stages_by_sql(&db).await.unwrap();
+    assert!(
+        s.get("collect").is_none() && s.get("transfer").is_some() && s.get("store").is_some(),
+        "{s}"
+    );
+
+    // Hostile `stages`.
+    for odd in ["\"collect\"", "null", "[\"collect\"]"] {
+        db.postgres()
+            .execute("UPDATE governor SET stages = $1::text::jsonb", &[&odd])
+            .await
+            .unwrap();
+        let (mut g, _w) = transfer_governor(
+            &pool,
+            0,
+            Received::default(),
+            metrics::StoreMetrics::default(),
+        );
+        g.tick(db.store(), time(DEC_13_NOON + 70)).await.unwrap();
+        let s = stages_by_sql(&db).await.unwrap();
+        assert!(s.get("collect").is_none(), "{odd}: {s}");
+        assert_eq!(month_of_row(&db).await.used, 0, "{odd}: a new month");
+    }
+    let big = serde_json::json!({"rows": "x".repeat(1 << 20)});
+    let stored = serde_json::json!({"collect": big, "junk": 1});
+    db.postgres()
+        .execute(
+            "UPDATE governor SET stages = $1::text::jsonb",
+            &[&stored.to_string()],
+        )
+        .await
+        .unwrap();
+    g.tick(db.store(), time(DEC_13_NOON + 80)).await.unwrap();
+    let s = stages_by_sql(&db).await.unwrap();
+    assert_eq!(s["collect"], big);
+    assert!(
+        s.get("junk").is_none() && s.get("transfer").is_some(),
+        "{s}"
     );
 }

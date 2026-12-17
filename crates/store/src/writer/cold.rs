@@ -1,0 +1,421 @@
+//! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
+//! of a month outside the hot set wait here, one buffer per month, until 8,192 rows or 300 s, and then go out at most
+//! 4 parts per epoch, the buffer that waited longest first. While a relay has cold rows, its live cursor holds
+//! `pinned`, the receive time of its oldest unwritten one; the final row of a session waits for the cold rows of its
+//! relay received before it ended (docs/spec/flow.md#cold-wait).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+
+use bigbrotr_core::session::Status;
+use bigbrotr_core::verify::Admitted;
+use bigbrotr_core::{Access, RelayId};
+use prometheus_client::metrics::gauge::Gauge;
+use tokio::sync::watch;
+
+use super::{CursorMove, Epoch, Pinned, SIGHTING_BYTES, SessionRow, Stream, Writer, partition};
+use crate::dedupe::{KnownId, Seen};
+
+/// A cold month goes out at this many rows in its larger table.
+const COLD_ROWS: usize = 8_192;
+/// Or when its first row has waited this long.
+const COLD_AGE_MS: i64 = 300_000;
+/// The cold parts of one epoch.
+const COLD_PARTS: usize = 4;
+/// The hot months of history windows, besides the current and the previous month.
+const HISTORY_HOT: usize = 2;
+
+/// The months whose rows go out in every epoch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hot {
+    /// Every month: a producer with no history windows, as collect before its scheduler gives months.
+    Every,
+    /// The current and the previous month of the chain's clock, and the newest 2 of these months of history windows
+    /// (`partition` numbers), which the scheduler gives (docs/spec/collect.md#scheduler).
+    History(BTreeSet<u32>),
+}
+
+impl Hot {
+    fn holds(&self, month: u32, now_ms: i64) -> bool {
+        let Hot::History(history) = self else {
+            return true;
+        };
+        let current = partition(u64::try_from(now_ms.div_euclid(1_000)).unwrap_or(0));
+        let previous = previous(current);
+        month == current
+            || month == previous
+            || history
+                .iter()
+                .rev()
+                .filter(|&&m| m != current && m != previous)
+                .take(HISTORY_HOT)
+                .any(|&m| m == month)
+    }
+}
+
+/// The partition of the month before the month of `month`. An overflow partition is its own previous month: the clock
+/// of a running chain is in neither.
+fn previous(month: u32) -> u32 {
+    match month {
+        0 | 1 => month,
+        202_001 => 0,
+        m if m % 100 == 1 => (m / 100 - 1) * 100 + 12,
+        m => m - 1,
+    }
+}
+
+/// The cold bytes that the writer publishes at each change (docs/spec/flow.md#cold-quota).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ColdBytes {
+    pub total: u64,
+    /// The relays with cold rows.
+    pub relays: HashMap<RelayId, u64>,
+    /// The total reached its quota and is not yet below 3/4 of it: no new history permit, and the cold buffers go
+    /// out without their wait.
+    pub hold: bool,
+}
+
+/// The cold buffers of a chain, its held rows and the `pinned` times it has written.
+pub struct Cold {
+    hot: Hot,
+    buffers: BTreeMap<u32, Buffer>,
+    /// The bytes of each relay over all buffers.
+    relays: HashMap<RelayId, u64>,
+    total: u64,
+    quota: u64,
+    hold: bool,
+    /// Per relay, the final rows that wait for its cold rows and the cursor moves sent after one of them, in the
+    /// order they came.
+    held: HashMap<RelayId, VecDeque<Held>>,
+    /// The `pinned` time of each relay as the epochs sealed so far leave it.
+    pinned: HashMap<RelayId, i64>,
+    published: watch::Sender<ColdBytes>,
+    gauge: Gauge,
+}
+
+/// The rows of one cold month.
+struct Buffer {
+    /// An epoch of no number: its rows merge by key as in any epoch.
+    rows: Epoch,
+    /// The time its first row came.
+    since_ms: i64,
+    /// Per relay: its bytes here, and the receive time of its oldest row here.
+    relays: HashMap<RelayId, (u64, i64)>,
+}
+
+enum Held {
+    Final(SessionRow),
+    Move(CursorMove),
+}
+
+impl Cold {
+    /// The cold state of a chain of `w`, with the quota of its inputs. Each relay with a `pinned` time when `w`
+    /// opened gets it cleared by the first epoch, unless a cold row of this run sets it again.
+    pub fn of(w: &Writer) -> Cold {
+        Cold {
+            hot: w.inputs.hot.borrow().clone(),
+            buffers: BTreeMap::new(),
+            relays: HashMap::new(),
+            total: 0,
+            quota: w.inputs.cold_quota,
+            hold: false,
+            held: HashMap::new(),
+            pinned: w.pinned.iter().copied().collect(),
+            published: w.cold.clone(),
+            gauge: w.metrics().cold_bytes.clone(),
+        }
+    }
+
+    /// The hot months from now on.
+    pub fn set_hot(&mut self, hot: Hot) {
+        self.hot = hot;
+    }
+
+    /// A copy: into `open`, after the buffer of its month, when its month is hot at `now_ms`; else into that buffer.
+    pub fn copy(&mut self, open: &mut Epoch, a: Admitted, seen: Seen, now_ms: i64) {
+        let month = partition(a.event().created_at);
+        if self.goes_open(open, month, now_ms) {
+            open.push(a, seen);
+            return;
+        }
+        let (relay, recv) = (a.relay(), a.recv_ms());
+        let buffer = self.buffer(month, now_ms);
+        let bytes = buffer
+            .rows
+            .push_copy(&a, !matches!(seen, Seen::Known { .. }), None);
+        self.add(month, relay, bytes, recv);
+    }
+
+    /// A `neg` sighting, routed as a copy.
+    pub fn announced(
+        &mut self,
+        open: &mut Epoch,
+        id: KnownId,
+        relay: RelayId,
+        access: Access,
+        recv_ms: i64,
+        now_ms: i64,
+    ) {
+        let month = partition(id.created_at());
+        if self.goes_open(open, month, now_ms) {
+            open.push_announced(id, relay, access, recv_ms);
+            return;
+        }
+        self.buffer(month, now_ms)
+            .rows
+            .push_announced(id, relay, access, recv_ms);
+        self.add(month, relay, SIGHTING_BYTES, recv_ms);
+    }
+
+    /// A session row. A final row waits while its relay has a cold row received at or before its `ended`, or an
+    /// earlier held row: a final row is coverage evidence, so it never goes out before the rows it covers.
+    pub fn session(&mut self, open: &mut Epoch, s: SessionRow) {
+        let wait = s.status != Status::Open
+            && (self.held.contains_key(&s.relay)
+                || self.oldest(s.relay).is_some_and(|p| p <= s.ended_ms));
+        if wait {
+            self.held
+                .entry(s.relay)
+                .or_default()
+                .push_back(Held::Final(s));
+        } else {
+            open.push_session(s);
+        }
+    }
+
+    /// A cursor move: it waits behind the held rows of its relay, so it never lands before the final row that it
+    /// follows (docs/spec/flow.md#move-order).
+    pub fn cursor(&mut self, open: &mut Epoch, c: CursorMove) {
+        match self.held.get_mut(&c.relay) {
+            Some(queue) => queue.push_back(Held::Move(c)),
+            None => open.push_cursor(c),
+        }
+    }
+
+    /// Fills `open`, the epoch about to be sealed at `now_ms`: every buffer of a month that is hot now; then at most
+    /// 4 cold buffers, the longest waiting first, among those at 8,192 rows or 300 s old, or all of them while the
+    /// total holds or when `drain` (a stop writes every cold row); then the held rows that may go, and the `pinned`
+    /// moves of what stays.
+    pub fn fill(&mut self, open: &mut Epoch, now_ms: i64, drain: bool) {
+        let now_hot: Vec<u32> = self
+            .buffers
+            .keys()
+            .copied()
+            .filter(|&m| self.hot.holds(m, now_ms))
+            .collect();
+        for month in now_hot {
+            self.take(open, month);
+        }
+        let mut due: Vec<(i64, u32)> = self
+            .buffers
+            .iter()
+            .filter(|(_, b)| {
+                drain
+                    || self.hold
+                    || b.rows.part_rows() >= COLD_ROWS
+                    || now_ms - b.since_ms >= COLD_AGE_MS
+            })
+            .map(|(&m, b)| (b.since_ms, m))
+            .collect();
+        due.sort_unstable();
+        for (_, month) in due.into_iter().take(COLD_PARTS) {
+            self.take(open, month);
+        }
+        if self.total < self.quota / 4 * 3 {
+            self.hold = false;
+        }
+        self.publish_all();
+
+        let pinned = self.pinned_now();
+        self.held.retain(|relay, queue| {
+            while let Some(next) = queue.front() {
+                if let Held::Final(s) = next
+                    && pinned.get(relay).is_some_and(|&p| p <= s.ended_ms)
+                {
+                    break;
+                }
+                match queue.pop_front() {
+                    Some(Held::Final(s)) => open.push_session(s),
+                    Some(Held::Move(c)) => open.push_cursor(c),
+                    None => {}
+                }
+            }
+            !queue.is_empty()
+        });
+        let live = |relay, pinned| CursorMove {
+            relay,
+            stream: Stream::Live,
+            pos: None,
+            pinned,
+            wanted: Vec::new(),
+        };
+        for (&relay, &p) in &pinned {
+            if self.pinned.get(&relay) != Some(&p) {
+                open.push_cursor(live(relay, Pinned::Set(p)));
+            }
+        }
+        for &relay in self.pinned.keys() {
+            if !pinned.contains_key(&relay) {
+                open.push_cursor(live(relay, Pinned::Clear));
+            }
+        }
+        self.pinned = pinned;
+    }
+
+    /// No cold row and no held row.
+    pub fn is_empty(&self) -> bool {
+        self.buffers.is_empty() && self.held.is_empty()
+    }
+
+    /// Whether a row of `month` goes into `open` at `now_ms`: the month is hot. Its buffer goes first, so the row
+    /// never goes out before an older row of its month, such as the body of a sighting. The hot set at the seal
+    /// cannot decide this: the scheduler or the clock can turn a month hot and cold again inside one epoch.
+    fn goes_open(&mut self, open: &mut Epoch, month: u32, now_ms: i64) -> bool {
+        if !self.hot.holds(month, now_ms) {
+            return false;
+        }
+        if self.buffers.contains_key(&month) {
+            self.take(open, month);
+            self.publish_all();
+        }
+        true
+    }
+
+    fn buffer(&mut self, month: u32, now_ms: i64) -> &mut Buffer {
+        self.buffers.entry(month).or_insert_with(|| Buffer {
+            rows: Epoch::new(0),
+            since_ms: now_ms,
+            relays: HashMap::new(),
+        })
+    }
+
+    /// Counts `bytes` of `relay` received at `recv_ms` in the buffer of `month`; a copy of a `skip` kind holds none.
+    fn add(&mut self, month: u32, relay: RelayId, bytes: u64, recv_ms: i64) {
+        let Some(buffer) = self.buffers.get_mut(&month) else {
+            return;
+        };
+        if bytes == 0 {
+            if buffer.relays.is_empty() {
+                self.buffers.remove(&month);
+            }
+            return;
+        }
+        let share = buffer.relays.entry(relay).or_insert((0, recv_ms));
+        share.0 += bytes;
+        share.1 = share.1.min(recv_ms);
+        *self.relays.entry(relay).or_default() += bytes;
+        self.total += bytes;
+        if self.total >= self.quota {
+            self.hold = true;
+        }
+        let (total, hold, of_relay) = (self.total, self.hold, self.relays[&relay]);
+        self.published.send_modify(|c| {
+            c.total = total;
+            c.hold = hold;
+            c.relays.insert(relay, of_relay);
+        });
+        self.gauge.set(i64::try_from(total).unwrap_or(i64::MAX));
+    }
+
+    /// Moves the buffer of `month` into `open`.
+    fn take(&mut self, open: &mut Epoch, month: u32) {
+        let Some(buffer) = self.buffers.remove(&month) else {
+            return;
+        };
+        for (relay, (bytes, _)) in buffer.relays {
+            self.total -= bytes;
+            if let Some(left) = self.relays.get_mut(&relay) {
+                *left -= bytes;
+                if *left == 0 {
+                    self.relays.remove(&relay);
+                }
+            }
+        }
+        open.absorb(buffer.rows);
+    }
+
+    fn publish_all(&self) {
+        let c = ColdBytes {
+            total: self.total,
+            relays: self.relays.clone(),
+            hold: self.hold,
+        };
+        self.published.send_if_modified(|old| {
+            let changed = *old != c;
+            *old = c;
+            changed
+        });
+        self.gauge
+            .set(i64::try_from(self.total).unwrap_or(i64::MAX));
+    }
+
+    /// The receive time of the oldest cold row of `relay`.
+    fn oldest(&self, relay: RelayId) -> Option<i64> {
+        self.buffers
+            .values()
+            .filter_map(|b| b.relays.get(&relay).map(|s| s.1))
+            .min()
+    }
+
+    /// The receive time of the oldest cold row of each relay that has one.
+    fn pinned_now(&self) -> HashMap<RelayId, i64> {
+        let mut out: HashMap<RelayId, i64> = HashMap::new();
+        for b in self.buffers.values() {
+            for (&relay, &(_, oldest)) in &b.relays {
+                out.entry(relay)
+                    .and_modify(|p| *p = (*p).min(oldest))
+                    .or_insert(oldest);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{Hot, previous};
+    use crate::testkit::TempDb;
+
+    // Property: `previous` gives the partition of the month before, across a year and from the first month after
+    // the lower overflow partition. Source of truth: ClickHouse, the PARTITION BY expression of the events DDL
+    // applied to the first second of each month minus one second.
+    #[tokio::test]
+    async fn previous_month_equals_the_ddl() {
+        let db = TempDb::new().await;
+        let firsts: Vec<u64> = (0..300u64).map(|i| 1_577_836_800 + i * 2_629_746).collect();
+        let pairs: Vec<(u32, u32)> = db
+            .clickhouse()
+            .query(
+                "SELECT arrayMap(c -> (toUInt32(toYYYYMM(toDateTime(c))), \
+                 toUInt32(multiIf(c - 86400 * toDayOfMonth(toDateTime(c)) < 1577836800, 0, \
+                 toYYYYMM(toDateTime(c - 86400 * toDayOfMonth(toDateTime(c))))))), ?)",
+            )
+            .bind(&firsts)
+            .fetch_one()
+            .await
+            .unwrap();
+        for (month, before) in pairs.into_iter().filter(|&(m, _)| m < 204_000) {
+            assert_eq!(previous(month), before, "{month}");
+        }
+    }
+
+    // Property: at a clock in December 2026 the hot months are 2026-12, 2026-11 and the newest two history months
+    // that are neither; `Every` holds every month. Source of truth: docs/spec/flow.md#epoch, "Hot and cold months".
+    #[test]
+    fn hot_months_case_table() {
+        // 2026-12-10 00:00:00 UTC.
+        let now = 1_796_860_800_000;
+        let history = Hot::History(BTreeSet::from([202_001, 202_305, 202_611, 202_401]));
+        let hot: Vec<u32> = [
+            0, 1, 202_001, 202_305, 202_401, 202_610, 202_611, 202_612, 202_701,
+        ]
+        .into_iter()
+        .filter(|&m| history.holds(m, now))
+        .collect();
+        assert_eq!(hot, [202_305, 202_401, 202_611, 202_612]);
+        assert!(Hot::History(BTreeSet::new()).holds(202_611, now));
+        assert!(!Hot::History(BTreeSet::new()).holds(202_610, now));
+        assert!([0, 1, 202_001].iter().all(|&m| Hot::Every.holds(m, now)));
+    }
+}

@@ -8,28 +8,34 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpListener, ToSocketAddrs};
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::Event;
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
-use bigbrotr_replay::{Filter, Hostile, Rate};
+use bigbrotr_replay::{Filter, Hostile, Rate, Refusal};
 use bigbrotr_store::testkit::TempDb;
 
 #[path = "collect/admit.rs"]
 mod admit;
 mod common;
+#[path = "collect/served.rs"]
+mod served;
+#[path = "collect/start.rs"]
+mod start;
 
 use common::role::{
     Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, env, epochs, hosts, live_open,
     postgres_url, replay, urls, wait_until,
 };
 
-/// W: the `w` of the `batch` row of collect with the highest epoch, in Unix milliseconds; 0 before any.
+/// W: the highest `w` of the `batch` rows of collect, in Unix milliseconds; 0 before any. Not the `w` of the newest
+/// row: an epoch sealed before the first watermark of a process has `w` 0 and confirms no live row
+/// (docs/spec/collect.md#live, "a W of 0 writes nothing").
 async fn w_ms(db: &TempDb) -> i64 {
     db.postgres()
         .query_one(
-            "SELECT coalesce((SELECT (extract(epoch FROM w) * 1000)::bigint FROM batch \
-             WHERE writer = 'collect' ORDER BY epoch DESC LIMIT 1), 0)",
+            "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'",
             &[],
         )
         .await
@@ -51,14 +57,31 @@ async fn relay_ids(db: &TempDb, net: &bigbrotr_replay::Handle) -> Vec<u32> {
         .collect()
 }
 
-/// The (event, relay) pairs of the live sightings, the id in hex.
-async fn live_pairs(db: &TempDb) -> BTreeSet<(String, u32)> {
+/// The (event, relay) pairs of the sightings of `method`, the id in hex.
+async fn pairs(db: &TempDb, method: &str) -> BTreeSet<(String, u32)> {
     db.clickhouse()
-        .query("SELECT DISTINCT lower(hex(id)), relay FROM sightings WHERE method = 'live'")
+        .query("SELECT DISTINCT lower(hex(id)), relay FROM sightings WHERE method = ?")
+        .bind(method)
         .fetch_all::<(String, u32)>()
         .await
         .unwrap()
         .into_iter()
+        .collect()
+}
+
+/// The (event, relay) pair of each event of `events` at each relay of `relays`, the id in hex.
+fn copies(events: &[Event], relays: &[u32]) -> BTreeSet<(String, u32)> {
+    events
+        .iter()
+        .flat_map(|e| relays.iter().map(|&r| (hex::encode(e.id.0), r)))
+        .collect()
+}
+
+/// `calls` × `per` signed events with seconds from `end` − `per` − `calls` + 1 to `end` − 1: `calls` runs of
+/// `fixtures::synthetic_at`, one base each, so the ids differ, and a short span holds more events than one run.
+fn signed_before(end: u64, calls: u64, per: usize) -> Vec<Event> {
+    (0..calls)
+        .flat_map(|k| synthetic_at(per, end - u64::try_from(per).unwrap() - k))
         .collect()
 }
 
@@ -247,7 +270,7 @@ async fn replay_record_is_complete() {
 
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
-    assert_eq!(live_pairs(&db).await, pushed);
+    assert_eq!(pairs(&db, "live").await, pushed);
     assert_eq!(
         count(
             &db,
@@ -294,6 +317,292 @@ async fn second_instance_exits_1() {
     .await;
     let (status, log) = first.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
+}
+
+/// The pid of the backend that holds the collect lock of the test database, if one does. A bigint advisory key is in
+/// `pg_locks` as `classid`, its high half, and `objid`, its low half, with `objsubid` 1 (PostgreSQL manual, "Advisory
+/// Locks"); the key is the one of docs/spec/collect.md#role.
+async fn lock_holder(db: &TempDb) -> Option<i32> {
+    db.postgres()
+        .query_opt(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND classid = (x'6262636f'::bigint)::oid AND objid = (x'6c6c6563'::bigint)::oid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .map(|r| r.get(0))
+}
+
+/// Ends every backend of the test database but the test's own (the engine stays up); returns how many.
+async fn end_backends(db: &TempDb) -> usize {
+    db.postgres()
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap()
+        .len()
+}
+
+/// The value of the sequence `session_id`; 0 before its first `nextval`.
+async fn session_blocks(db: &TempDb) -> i64 {
+    db.postgres()
+        .query_one(
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM session_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property: every PostgreSQL connection of collect ended by pg_terminate_backend, three times, the engine up: each
+// time a new backend of collect holds the collect lock and collect goes on. The first block of session ids is taken
+// only after the ends (no relay answers before them), and gives the live sessions of both relays, which are written;
+// a copy pushed then is a live sighting; a second collect exits 1 with the line of collect.md#role; SIGTERM ends with
+// exit 0 and no open session; the log names neither the id nor the author of the pushed event.
+// Source of truth: `pg_locks` and `pg_stat_activity`; the sequence `session_id` (docs/spec/collect.md#sessions);
+// docs/spec/collect.md#role; the push list of the replay server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backends_ended_lock_taken_again() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    net.kill(0).await;
+    net.kill(1).await;
+    let c = Collect::start(&db, &urls(&net));
+    wait_until(
+        "collect holds the lock and starts its actors",
+        &c,
+        || async { lock_holder(&db).await.is_some() && c.count("collect starts") == 1 },
+    )
+    .await;
+    for round in 1..=3 {
+        let before = lock_holder(&db).await.unwrap();
+        assert!(end_backends(&db).await >= 1, "round {round}");
+        wait_until("a new backend holds the collect lock", &c, || async {
+            lock_holder(&db).await.is_some_and(|pid| pid != before)
+        })
+        .await;
+    }
+    let holder = lock_holder(&db).await;
+    assert_eq!(session_blocks(&db).await, 0);
+
+    net.restart(0).await.unwrap();
+    net.restart(1).await.unwrap();
+    live_open(&db, &c, 2).await;
+    assert_eq!(session_blocks(&db).await, 1);
+    let event = synthetic(1).remove(0);
+    net.publish(0, event.clone());
+    wait_until("the pushed copy is a live sighting", &c, || async {
+        count(&db, "SELECT count() FROM sightings WHERE method = 'live'").await >= 1
+    })
+    .await;
+
+    let second = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .arg("collect")
+        .envs(env(&db, &urls(&net)))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("another collect holds this database"),
+        "{stderr}"
+    );
+    assert_eq!(lock_holder(&db).await, holder);
+
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE status = 'open'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(lock_holder(&db).await, None);
+    for nostr in [hex::encode(event.id.0), hex::encode(event.pubkey.0)] {
+        assert!(!log.contains(&nostr), "log:\n{log}");
+    }
+}
+
+// Property: a second collect started while the PostgreSQL connections of the first are ended: exactly one of them
+// exits 1 with the line of collect.md#role, the other one goes on and holds the collect lock, and stops with exit 0.
+// Source of truth: docs/spec/collect.md#role; `pg_locks`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn second_collect_in_the_gap_one_holds() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let first = Collect::start(&db, &urls(&net));
+    live_open(&db, &first, 2).await;
+    let old = lock_holder(&db).await.unwrap();
+    assert!(end_backends(&db).await >= 2);
+    let second = Collect::start(&db, &urls(&net));
+    let started = Instant::now();
+    while !first.ended() && !second.ended() {
+        assert!(started.elapsed() < DEADLINE, "neither collect ended");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (ended, survivor) = if first.ended() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let (status, log) = ended.term().await;
+    assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert!(
+        log.contains("another collect holds this database"),
+        "log:\n{log}"
+    );
+    wait_until("the other collect holds the lock", &survivor, || async {
+        lock_holder(&db).await.is_some_and(|pid| pid != old)
+    })
+    .await;
+    assert!(!survivor.ended());
+    let (status, log) = survivor.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(lock_holder(&db).await, None);
+}
+
+// Property: another process that takes the collect lock in the gap after the connection of the collect writer ended:
+// collect exits 1 with the line of collect.md#role, with no clean stop and no `batch` row after the take, and the other
+// process keeps the lock. When collect takes it first, the other one is refused and collect goes on.
+// Source of truth: docs/spec/collect.md#role; `pg_locks`; `pg_try_advisory_lock` on the test's own connection; the
+// `batch` rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lock_taken_in_the_gap_ends_collect() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let c = Collect::start(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    let old = lock_holder(&db).await.unwrap();
+    // The rival is the test's own connection, open before the end, so it asks at once.
+    let rival = db.postgres();
+    let rival_pid: i32 = rival
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&old])
+        .await
+        .unwrap();
+    let try_lock = "SELECT pg_try_advisory_lock(x'6262636f6c6c6563'::bigint)";
+    let rival_won = loop {
+        if rival.query_one(try_lock, &[]).await.unwrap().get(0) {
+            break true;
+        }
+        if lock_holder(&db)
+            .await
+            .is_some_and(|p| p != old && p != rival_pid)
+        {
+            break false;
+        }
+    };
+    if rival_won {
+        let before = epochs(&db).await;
+        let first = Instant::now();
+        while !c.ended() {
+            assert!(
+                first.elapsed() < DEADLINE,
+                "collect did not end; log:\n{}",
+                c.log()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(1), "log:\n{log}");
+        assert!(
+            log.contains("another collect holds this database"),
+            "log:\n{log}"
+        );
+        assert!(!log.contains("collect stopped"), "log:\n{log}");
+        assert_eq!(lock_holder(&db).await, Some(rival_pid));
+        assert_eq!(epochs(&db).await, before);
+    } else {
+        assert!(
+            !rival
+                .query_one(try_lock, &[])
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(0), "log:\n{log}");
+    }
+}
+
+// Property: while another backend holds the collect lock and PostgreSQL refuses new connections, collect commits no
+// epoch: it sends its epoch again and again, and `batch` gets no row. A SIGTERM then runs no clean stop without the
+// lock: once PostgreSQL takes connections again, collect finds the lock held, exits 1 with the line of
+// collect.md#role, writes no `batch` row and no "collect stopped" line, and the other backend keeps the lock.
+// Source of truth: the `batch` rows (an epoch is acknowledged by its row, docs/spec/data.md#write-chain);
+// docs/spec/collect.md#role; `pg_try_advisory_lock` on the test's own connection, open before the end;
+// `ALLOW_CONNECTIONS` of the PostgreSQL manual (no new connection to the database), on the test database only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_epoch_while_another_holds_the_lock() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let c = Collect::start(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    let old = lock_holder(&db).await.unwrap();
+    let own: i32 = db
+        .postgres()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    db.allow_connections(false).await;
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&old])
+        .await
+        .unwrap();
+    let try_lock = "SELECT pg_try_advisory_lock(x'6262636f6c6c6563'::bigint)";
+    while !db
+        .postgres()
+        .query_one(try_lock, &[])
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {}
+    let before = epochs(&db).await;
+    let refused = c.count("epoch not acknowledged");
+    // Either collect sends its epoch again twice, or it wrote a `batch` row without the lock.
+    wait_until("collect sends its epoch again, twice", &c, || async {
+        c.count("epoch not acknowledged") >= refused + 2 || epochs(&db).await > before
+    })
+    .await;
+    assert_eq!(epochs(&db).await, before);
+
+    let sent = Command::new("kill")
+        .args(["-TERM", &c.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    db.allow_connections(true).await;
+    let first = Instant::now();
+    while !c.ended() {
+        assert!(
+            first.elapsed() < DEADLINE,
+            "collect did not end; log:\n{}",
+            c.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert!(
+        log.contains("another collect holds this database"),
+        "log:\n{log}"
+    );
+    assert!(!log.contains("collect stopped"), "log:\n{log}");
+    assert_eq!(epochs(&db).await, before);
+    assert_eq!(lock_holder(&db).await, Some(own));
 }
 
 // Property: SIGTERM while every relay floods ends collect with exit 0, no open session, and every session closed at
@@ -379,28 +688,44 @@ async fn engines_quiet(db: &TempDb) {
 }
 
 // Property: after SIGKILL, the next start closes every session that was open as `interrupted` at W of the last
-// acknowledged epoch (at its start, if it started after W), asks each relay one gap `REQ` from that W − 120 s, and
-// once the relays have pushed every event again the invariants are 0. The corpus has `created_at` in 2023, outside
-// the gap, so an event whose body the killed process wrote without its sightings (docs/spec/data.md, "a crash
-// between the two steps can leave a few") gets its sighting only from a later copy here.
-// Source of truth: docs/spec/collect.md#start-stop-crash (start steps 3.1 and 6); the `batch` rows after the killed
-// process's last request ended; the push list and the `REQ` log of the replay server.
+// acknowledged epoch (at its start, if it started after W) and asks each relay one gap `REQ` from that W − 120 s. The
+// corpus is signed at run time, so it falls in that gap: every event of it, and so every body that the kill left
+// without its sightings (docs/spec/data.md, "a crash between the two steps can leave a few") and every event that the
+// relays pushed while collect was stopped, has a `req` sighting of each relay from the gap answers, with no second
+// push; the invariants are 0.
+// Source of truth: docs/spec/collect.md#start-stop-crash (start steps 3.1 and 6) and #live ("Recovery after a gap":
+// events of the gap get method `req`); the `batch` rows after the killed process's last request ended; the corpus
+// that each replay relay holds and its `REQ` log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_9_then_restart() {
-    const CORPUS: usize = 500;
     let db = TempDb::new().await;
-    // Each relay pushes the whole corpus once in 5 s.
-    let net = replay(4, synthetic(CORPUS), Rate::live(100.0)).await;
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // 400 events with seconds from 39 s to 1 s before now: inside the gap of the restart while W − 120 s is at or
+    // before the first of them, which the test checks.
+    let corpus = signed_before(now_s, 20, 20);
+    let first_s = corpus.iter().map(|e| e.created_at).min().unwrap();
+    // Each relay pushes the whole corpus once in 4 s.
+    let net = replay(4, corpus.clone(), Rate::live(100.0)).await;
     let first = Collect::start(&db, &urls(&net));
     live_open(&db, &first, 4).await;
-    wait_until("live copies are in the record", &first, || async {
+    // W > 0 too: the epochs before the first watermark are sealed with `w` 0, and a W of 0 asks no gap.
+    wait_until("live copies and a W are in the record", &first, || async {
         count(&db, "SELECT count() FROM sightings WHERE method = 'live'").await > 200
+            && w_ms(&db).await > 0
     })
     .await;
     first.kill();
+    let stopped = tokio::time::Instant::now();
     engines_quiet(&db).await;
 
     let w = w_ms(&db).await;
+    assert!(
+        gap_since(w) <= first_s,
+        "the corpus starts before the gap: W {w} ms, first second {first_s}"
+    );
     let open: Vec<(u64, i64)> = db
         .clickhouse()
         .query(
@@ -411,6 +736,16 @@ async fn kill_9_then_restart() {
         .unwrap();
     assert!(open.len() >= 4, "{open:?}");
 
+    // The stop must miss copies, or the gap has nothing to bring back. A relay pushes once in 10 ms and the four tick
+    // together, and the stop can be shorter: wait for a push after the kill before the restart.
+    let first_poll = Instant::now();
+    while !net.pushed().iter().any(|p| p.at >= stopped) {
+        assert!(
+            first_poll.elapsed() < DEADLINE,
+            "no copy was pushed while collect was stopped"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let second = Collect::start(&db, &urls(&net));
     // The sessions of the killed process stay `open` until the repair: only a session of the second process counts.
     let killed: Vec<u64> = open.iter().map(|(id, _)| *id).collect();
@@ -433,37 +768,14 @@ async fn kill_9_then_restart() {
         assert_eq!(gaps.len(), 1, "relay {r}: {gaps:?}");
         assert_eq!(gaps[0].since, Some(gap_since(w)), "relay {r}");
     }
-    // Every push from now reaches an open live session: its row is in the record, so its EOSE came before.
-    let since = tokio::time::Instant::now();
-    let after = || {
-        net.pushed()
-            .into_iter()
-            .filter(|p| p.at >= since)
-            .collect::<Vec<_>>()
-    };
-    wait_until("the relays push every event again", &second, || async {
-        after()
-            .iter()
-            .map(|p| p.id.0)
-            .collect::<BTreeSet<_>>()
-            .len()
-            == CORPUS
-    })
-    .await;
-    let ids = relay_ids(&db, &net).await;
-    let again: BTreeSet<(String, u32)> = after()
-        .iter()
-        .map(|p| (hex::encode(p.id.0), ids[p.relay]))
-        .collect();
-    wait_until(
-        "the copies pushed again are in the record",
-        &second,
-        || async { live_pairs(&db).await.is_superset(&again) },
-    )
-    .await;
     let (status, log) = second.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 
+    let ids = relay_ids(&db, &net).await;
+    let req = pairs(&db, "req").await;
+    // Every copy that a relay pushed while collect was stopped, and every body that the kill left without its
+    // sightings, is a pair of the corpus, so the equality covers both.
+    assert_eq!(req, copies(&corpus, &ids));
     for (id, started) in open {
         let (status, ended): (String, i64) = db
             .clickhouse()
@@ -543,11 +855,13 @@ async fn first_start_asks_no_gap() {
 
 // Property: after a clean stop, the next start asks each relay one gap `REQ` with `since` = W − 120 s, W of the last
 // acknowledged epoch before the restart, and `until` = the time of the request, at or after W; its `req` session names
-// that window in its filter. Events that the relays got while collect was stopped with `created_at` before the gap
-// (the corpus is of 2023) come in no answer, so the record holds no sighting. After a clean stop every invariant of
-// doctor/1 is 0. ClickHouse is reached as the user `collect` (`common::role::env`).
-// Source of truth: docs/spec/collect.md#start-stop-crash (step 6) and #live ("Recovery after a gap"); W read from the
-// `batch` rows with the SQL of this file before the restart; the `REQ` log of the replay server.
+// that window in its filter. Every event that the relays got while collect was stopped with `created_at` in that
+// window (signed at run time, its first second included) has a `req` sighting of each relay, and the answer of each
+// gap counts them; an event before the gap (one second before it, and a corpus of 2023) has no sighting. After a clean
+// stop every invariant of doctor/1 is 0. ClickHouse is reached as the user `collect` (`common::role::env`).
+// Source of truth: docs/spec/collect.md#start-stop-crash (step 6) and #live ("Recovery after a gap": events of the gap
+// get method `req`); NIP-01 (`since` includes its second); W read from the `batch` rows with the SQL of this file
+// before the restart; the events published to the replay relays and their `REQ` log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_asks_gap_from_w() {
     let db = TempDb::new().await;
@@ -561,9 +875,15 @@ async fn restart_asks_gap_from_w() {
     for r in 0..2 {
         assert_eq!(gap_reqs(&net, r), [], "a first start asks no gap");
     }
-    for e in synthetic(50) {
+    let w_s = u64::try_from(w.div_euclid(1000)).unwrap();
+    // In the gap: 100 events with seconds from W − 18 s to W, and one at its first second.
+    let mut inside = signed_before(w_s + 1, 10, 10);
+    inside.extend(synthetic_at(1, gap_since(w)));
+    let mut outside = synthetic(50);
+    outside.extend(synthetic_at(1, gap_since(w) - 1));
+    for e in inside.iter().chain(&outside) {
         net.publish(0, e.clone());
-        net.publish(1, e);
+        net.publish(1, e.clone());
     }
 
     let second = Collect::start(&db, &urls(&net));
@@ -576,7 +896,7 @@ async fn restart_asks_gap_from_w() {
 
     let ids = relay_ids(&db, &net).await;
     let sessions = closed_req_sessions(&db).await;
-    let w_s = u64::try_from(w.div_euclid(1000)).unwrap();
+    let rows = gap_rows(&db).await;
     for (r, id) in ids.iter().enumerate() {
         let gaps = gap_reqs(&net, r);
         assert_eq!(gaps.len(), 1, "relay {r}: {gaps:?}");
@@ -586,8 +906,18 @@ async fn restart_asks_gap_from_w() {
         let (_, filter, started, ..) = sessions.iter().find(|s| s.0 == *id).unwrap();
         assert_eq!(filter, &format!(r#"{{"since":{since},"until":{until}}}"#));
         assert_eq!(until, u64::try_from(started.div_euclid(1000)).unwrap());
+        let row = rows.iter().find(|g| g.relay == *id).unwrap();
+        assert_eq!(row.found, u64::try_from(inside.len()).unwrap(), "relay {r}");
     }
-    assert_eq!(count(&db, "SELECT count() FROM sightings").await, 0);
+    assert_eq!(pairs(&db, "req").await, copies(&inside, &ids));
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM (SELECT DISTINCT id, relay, method FROM sightings)"
+        )
+        .await,
+        u64::try_from(2 * inside.len()).unwrap()
+    );
     assert_invariants_zero(&invariants(&db).await, &log);
     assert_doctor_zero(&db);
 }
@@ -866,18 +1196,233 @@ async fn gap_session_claims_no_window() {
     assert_doctor_zero(&db);
 }
 
-// Property: a writer that ClickHouse refuses stops the reads of every actor, so the memory of collect stays under
-// 2 × its value at the first acknowledged epoch while the relays push far more than that; when the grant returns,
-// every pushed copy is in the record.
-// Source of truth: docs/spec/flow.md#path (steps 3 and 7: a full queue stops the actor); /proc VmRSS; the push list.
+// Property: a kill while the relays still send the answer of a gap `REQ` loses no event of the gap: the next start
+// asks each relay from its new W − 120 s, and every event of the first gap (signed at run time, inside both gaps) has
+// a `req` sighting of each relay after it, the bodies that the kill left without their sightings too; the invariants
+// are 0. The relays write one frame a second (`Slow`), so the kill comes after the first `req` copy is in the record
+// and before the last one.
+// Source of truth: docs/spec/collect.md#start-stop-crash (steps 3.1 and 6) and #live ("Recovery after a gap");
+// docs/spec/data.md (a crash between bodies and sightings); W from the `batch` rows by the SQL of this file; the
+// events published to the replay relays and their `REQ` log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn full_channel_stops_reads() {
-    const PUSHED: usize = 100_000;
+async fn kill_in_gap_answer() {
+    const EVENTS: usize = 30;
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let events = synthetic(PUSHED + 10);
+    let first = Collect::start(&db, &urls(&net));
+    live_open(&db, &first, 2).await;
+    let (status, log) = first.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let w1 = w_ms(&db).await;
+    let w1_s = u64::try_from(w1.div_euclid(1000)).unwrap();
+    // Seconds from W1 − 29 s to W1.
+    let first_s = w1_s + 1 - u64::try_from(EVENTS).unwrap();
+    let events = synthetic_at(EVENTS, first_s);
+    for r in 0..2 {
+        for e in &events {
+            net.publish(r, e.clone());
+        }
+        // A frame of an event is below 64 KiB: one a second.
+        net.set_hostile(
+            r,
+            Some(Hostile::Slow {
+                bytes_per_s: 65_536,
+            }),
+        )
+        .unwrap();
+    }
+
+    let second = Collect::start(&db, &urls(&net));
+    wait_until(
+        "a req copy of a gap answer is in the record",
+        &second,
+        || async { count(&db, "SELECT count() FROM sightings WHERE method = 'req'").await > 0 },
+    )
+    .await;
+    second.kill();
+    engines_quiet(&db).await;
+    let w2 = w_ms(&db).await;
+    let cut = pairs(&db, "req").await;
+    assert!(
+        cut.len() < 2 * EVENTS,
+        "the kill came after the answers: {cut:?}"
+    );
+    assert!(
+        gap_since(w2) <= first_s,
+        "the events start before the second gap: W2 {w2} ms, first second {first_s}"
+    );
+
+    // The kill can come after the `req` copies of the second start are in ClickHouse and before its first epoch is
+    // acknowledged: then W2 is W1 and its gap sessions are not in the record. So the wait counts the gap sessions that
+    // are new after the kill, those of the third start.
+    let killed: BTreeSet<(u32, i64)> = gap_rows(&db)
+        .await
+        .iter()
+        .map(|g| (g.relay, g.started_ms))
+        .collect();
+    for r in 0..2 {
+        net.set_hostile(r, None).unwrap();
+    }
+    let third = Collect::start(&db, &urls(&net));
+    wait_until(
+        "every relay has answered its second gap",
+        &third,
+        || async {
+            let rows = gap_rows(&db).await;
+            rows.iter()
+                .filter(|g| !killed.contains(&(g.relay, g.started_ms)))
+                .count()
+                == 2
+                && rows.iter().all(|g| g.status != "open")
+        },
+    )
+    .await;
+    let (status, log) = third.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+
+    for r in 0..2 {
+        let since: Vec<Option<u64>> = gap_reqs(&net, r).iter().map(|f| f.since).collect();
+        assert_eq!(
+            since,
+            [Some(gap_since(w1)), Some(gap_since(w2))],
+            "relay {r}"
+        );
+    }
+    let ids = relay_ids(&db, &net).await;
+    assert_eq!(pairs(&db, "req").await, copies(&events, &ids));
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE status = 'open'"
+        )
+        .await,
+        0
+    );
+    assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
+}
+
+// Property: a hostile answer to the gap `REQ` of a restart costs only its own copies. Four relays hold 100 events of
+// the gap (signed at run time), relays 0 and 1 also 10 events an hour after W. Relay 0 answers as asked; relay 1
+// ignores `until` and also sends the 10, which admission drops as `out_of_filter`; relay 2 sends bad events first
+// (each reject reason of the verification, an invalid id and an invalid signature among them); relay 3 answers the
+// gap `REQ` with `CLOSED rate-limited:`. Relays 0 to 2 give a `req` sighting of each of the 100; relay 3's gap session
+// ends `refused` with nothing found and no window; no sighting is of an event outside the gap; the invariants are 0.
+// ClickHouse is reached as the user `collect` with the grants of its migration (`common::role::env`).
+// Source of truth: docs/spec/collect.md#live ("Recovery after a gap", "The session of a recovery"), #verification
+// (each copy checked, the 1% rule from 10 invalid copies), #backoff (rule 3: `CLOSED rate-limited:` ends the session
+// `refused`) and #sessions (`refused`); W from the `batch` rows by the SQL of this file; the events published to the
+// replay relays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_gap_hostile_answers() {
+    let db = TempDb::new().await;
+    let net = replay(4, Vec::new(), Rate::off()).await;
+    let all = urls(&net);
+    // Relay 3 joins at the restart: the first collect sends it no request, so its live `REQ` is its first request in
+    // a minute, which it serves, and its gap `REQ` the second, which it refuses.
+    let first = Collect::start(&db, &all[..3]);
+    live_open(&db, &first, 3).await;
+    let (status, log) = first.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let w = w_ms(&db).await;
+    let w_s = u64::try_from(w.div_euclid(1000)).unwrap();
+    let inside = signed_before(w_s + 1, 10, 10);
+    let after = synthetic_at(10, w_s + 3_600);
+    for r in 0..4 {
+        for e in &inside {
+            net.publish(r, e.clone());
+        }
+    }
+    // Relay 2 makes its bad events from an event that the filter matches, for the live `REQ` too, whose `limit` 0 it
+    // ignores: so it holds only events of the gap, and its copies before the live `EOSE` are of the gap too.
+    for r in [0, 1] {
+        for e in &after {
+            net.publish(r, e.clone());
+        }
+    }
+    net.set_hostile(1, Some(Hostile::IgnoreUntil)).unwrap();
+    net.set_hostile(2, Some(Hostile::Malformed)).unwrap();
+    net.set_hostile(
+        3,
+        Some(Hostile::Refuse(Refusal::RateLimited { per_minute: 1 })),
+    )
+    .unwrap();
+
+    let second = Collect::start(&db, &all);
+    wait_until("every relay has ended its gap session", &second, || async {
+        let rows = gap_rows(&db).await;
+        rows.len() == 4 && rows.iter().all(|g| g.status != "open")
+    })
+    .await;
+    let (status, log) = second.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+
+    let ids = relay_ids(&db, &net).await;
+    let rows = gap_rows(&db).await;
+    let row = |r: usize| rows.iter().find(|g| g.relay == ids[r]).unwrap();
+    for r in 0..4 {
+        let g = row(r);
+        assert_eq!(g.since, gap_since(w), "{g:?}");
+        assert_eq!((g.t_from, g.t_to), (g.until + 1, g.until + 1), "{g:?}");
+    }
+    let want = u64::try_from(inside.len()).unwrap();
+    assert_eq!(
+        (row(0).status.as_str(), row(0).found, row(0).out_of_filter),
+        ("interrupted", want, 0)
+    );
+    assert_eq!(
+        (row(1).status.as_str(), row(1).found, row(1).out_of_filter),
+        ("interrupted", want, 10)
+    );
+    assert_eq!(row(2).status, "interrupted");
+    let (bad_id, bad_sig): (u32, u32) = db
+        .clickhouse()
+        .query(
+            "SELECT rejected['bad_id'], rejected['bad_sig'] FROM sessions FINAL \
+             WHERE relay = ? AND method = 'req' AND position(filter, '\"since\"') > 0",
+        )
+        .bind(ids[2])
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!((bad_id, bad_sig), (1, 1));
+    assert_eq!((row(3).status.as_str(), row(3).found), ("refused", 0));
+
+    let req = pairs(&db, "req").await;
+    assert!(req.is_superset(&copies(&inside, &ids[..3])), "{req:?}");
+    let inside_ids: BTreeSet<String> = inside.iter().map(|e| hex::encode(e.id.0)).collect();
+    let all_ids: BTreeSet<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT lower(hex(id)) FROM sightings")
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert!(all_ids.is_subset(&inside_ids), "{all_ids:?}");
+    assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
+}
+
+// Property: a writer that ClickHouse refuses stops the reads of every actor, so the memory of collect stays under
+// 2 × its value at the first acknowledged epoch while the relays push far more than that; when the grant returns,
+// every pushed copy is in the record as a `live` copy.
+// The push is many relays at one burst each: a relay gets at most the burst of its live token bucket, so its reads
+// never wait for tokens and the brake of the stall is the full channel alone; a relay above the bucket would lose its
+// live subscription for an hour by the no-thrash rule. 20 relays: the memory of the config holds 20.
+// Source of truth: docs/spec/flow.md#path (steps 3 and 7: a full queue stops the actor); docs/spec/collect.md#live
+// (the live rate: burst 5,000 per relay); /proc VmRSS; the push list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn full_channel_stops_reads() {
+    const RELAYS: usize = 20;
+    const BURST: usize = 5_000;
+    let db = TempDb::new().await;
+    let net = replay(RELAYS, Vec::new(), Rate::off()).await;
+    // 10 events before the stall, then one burst for each relay; the 10 are read seconds before, and the bucket
+    // gains 500 tokens a second.
+    let events = synthetic(10 + RELAYS * BURST);
     let c = Collect::start(&db, &urls(&net));
-    live_open(&db, &c, 2).await;
+    live_open(&db, &c, u64::try_from(RELAYS).unwrap()).await;
     let start_kb = c.rss_kb();
 
     db.revoke_insert("events").await;
@@ -892,7 +1437,7 @@ async fn full_channel_stops_reads() {
     })
     .await;
     for (i, e) in events[10..].iter().enumerate() {
-        net.publish(i % 2, e.clone());
+        net.publish(i % RELAYS, e.clone());
     }
     // Two more refused commits, 8 s: the actors read until the channels are full.
     wait_until("two more refused commits", &c, || async {
@@ -924,7 +1469,7 @@ async fn full_channel_stops_reads() {
     .await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
-    assert_eq!(live_pairs(&db).await, pushed);
+    assert_eq!(pairs(&db, "live").await, pushed);
     assert_invariants_zero(&invariants(&db).await, &log);
     assert_doctor_zero(&db);
 }

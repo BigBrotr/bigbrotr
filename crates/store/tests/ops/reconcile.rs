@@ -14,7 +14,6 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, RelayId};
 use bigbrotr_store::ops::doctor::Invariants;
 use bigbrotr_store::ops::{OpsCmd, OpsReport, reconcile};
-use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{CursorMove, SessionMethod, SessionRow, Stream};
 use bigbrotr_store::{Store, StoreCmd};
@@ -129,10 +128,10 @@ fn repaired(i: &Invariants) -> [u64; 3] {
 async fn cursor_moves_back_to_sessions() {
     let db = TempDb::new().await;
     let r = relays(&db, 6).await;
-    let mut ids = SessionIds::default();
+    let mut ids = db.writer().await.session_ids();
     let mut id = Vec::new();
     for _ in 0..7 {
-        id.push(ids.next(db.store()).await.unwrap().0);
+        id.push(ids.next().await.unwrap().0);
     }
     let (req, neg) = (SessionMethod::Req, SessionMethod::Neg);
     let sessions = vec![
@@ -266,10 +265,10 @@ async fn next(db: &TempDb, sequence: &str) -> i64 {
 async fn relays_and_sequences() {
     let db = TempDb::new().await;
     let r = relays(&db, 3).await;
-    let mut ids = SessionIds::default();
+    let mut ids = db.writer().await.session_ids();
     let mut sessions = Vec::new();
     for &relay in &r {
-        let id = ids.next(db.store()).await.unwrap().0;
+        let id = ids.next().await.unwrap().0;
         sessions.push(session(
             id,
             relay,
@@ -378,7 +377,7 @@ async fn relays_and_sequences() {
         .await
         .unwrap();
     assert!(new.0 > 501, "{new:?}");
-    let session = SessionIds::default().next(db.store()).await.unwrap();
+    let session = db.writer().await.session_ids().next().await.unwrap();
     assert!(session.0 > 7_654_321, "{session:?}");
     assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
 

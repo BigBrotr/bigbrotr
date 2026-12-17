@@ -1,0 +1,629 @@
+//! The unit tests of the endpoint server, the module `tests` of `crates/bigbrotr/src/metrics/serve.rs`. They are a
+//! file of `tests/` because their clients open sockets, and under `src` only `net::dial` opens one
+//! (docs/spec/census.md#dial-guard, `dial::only_dial_opens_sockets`).
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bigbrotr_store::testkit::TempDb;
+use tokio::task::JoinHandle;
+
+use super::*;
+
+/// A server on a port of its own on 127.0.0.1, with the registry of the binary and `ready`.
+async fn server(ready: Readiness) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = State {
+        registry: super::super::registry().0,
+        ready,
+    };
+    let (stop, stopped) = oneshot::channel();
+    (addr, stop, tokio::spawn(serve(listener, state, stopped)))
+}
+
+fn unset() -> Readiness {
+    Readiness::new(Err("BIGBROTR_POSTGRES_URL not set".into()))
+}
+
+/// Sends `request` whole and reads until the server closes.
+async fn send(addr: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(request).await.unwrap();
+    read_all(&mut s).await
+}
+
+/// Everything until the end of the stream; a reset counts as the end.
+async fn read_all(s: &mut TcpStream) -> Vec<u8> {
+    let mut got = Vec::new();
+    let _ = s.read_to_end(&mut got).await;
+    got
+}
+
+/// The status and the body of an answer, after the check that the body has exactly `Content-Length` bytes.
+fn answer(raw: &[u8]) -> (u16, String) {
+    let text = String::from_utf8(raw.to_vec()).unwrap();
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("{text}"));
+    let status = head[9..12].parse().unwrap();
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(body.len(), length, "{text}");
+    (status, body.to_owned())
+}
+
+async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
+    answer(
+        &send(
+            addr,
+            format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+        )
+        .await,
+    )
+}
+
+// Property: `/metrics` gives the OpenMetrics text of the registry with every `bb_bigbrotr_spot_checks_total`
+// series, `/healthz` 200, `/readyz` 503 with the reason, any other path 404 and any other method 405, a query
+// string is no part of the path, and a line that is not HTTP/1 gets 400; each body has exactly `Content-Length`
+// bytes.
+// Source of truth: docs/spec/deploy.md#monitoring (the endpoint table); RFC 9112 (request line, Content-Length);
+// the OpenMetrics text format (ends with `# EOF`).
+#[tokio::test]
+async fn endpoints_answer() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let (status, body) = get(addr, "/metrics?x=1").await;
+    assert_eq!(status, 200);
+    for kind in ["need", "have", "walk", "elsewhere", "probe"] {
+        for result in ["passed", "failed", "not_checkable"] {
+            assert!(
+                body.contains(&format!(
+                    "bb_bigbrotr_spot_checks_total{{kind=\"{kind}\",result=\"{result}\"}} 0\n"
+                )),
+                "{body}"
+            );
+        }
+    }
+    assert!(body.ends_with("# EOF\n"), "{body}");
+    assert_eq!(get(addr, "/healthz").await, (200, "alive\n".into()));
+    assert_eq!(
+        get(addr, "/readyz").await,
+        (503, "BIGBROTR_POSTGRES_URL not set\n".into())
+    );
+    assert_eq!(get(addr, "/metricsx").await.0, 404);
+    let post = send(addr, b"POST /metrics HTTP/1.1\r\n\r\n").await;
+    assert_eq!(answer(&post).0, 405);
+    assert_eq!(answer(&send(addr, b"hello\r\n\r\n").await).0, 400);
+    assert_eq!(answer(&send(addr, b"GET / HTTP/2\r\n\r\n").await).0, 400);
+}
+
+// Property: a request head over 8 KiB, by a long path or by many header lines, gets 431 and never an echo of a
+// byte it sent; the server serves the next request.
+// Source of truth: RFC 6585 section 5 (431); `HEAD_MAX`; the marker bytes written here.
+#[tokio::test]
+async fn huge_head_gets_431() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let path = format!("GET /{} HTTP/1.1\r\n\r\n", "relay".repeat(4_000));
+    let headers = format!(
+        "GET /metrics HTTP/1.1\r\n{}",
+        "X-Relay: relay\r\n".repeat(1_000)
+    );
+    for request in [path, headers] {
+        let raw = send(addr, request.as_bytes()).await;
+        let (status, body) = answer(&raw);
+        assert_eq!(status, 431);
+        assert!(!String::from_utf8(raw).unwrap().contains("relay"), "{body}");
+    }
+    assert_eq!(get(addr, "/healthz").await.0, 200);
+}
+
+// Property: a client that never ends its head loses its connection after `CLIENT_WAIT` with no answer, and a
+// scrape meanwhile is answered.
+// Source of truth: `CLIENT_WAIT`; the paused tokio clock, which moves only when every task waits.
+#[tokio::test(start_paused = true)]
+async fn slow_client_is_dropped() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    slow.write_all(b"GET /metr").await.unwrap();
+    assert_eq!(get(addr, "/healthz").await.0, 200);
+    let first = tokio::time::Instant::now();
+    assert!(read_all(&mut slow).await.is_empty());
+    assert!(first.elapsed() >= CLIENT_WAIT);
+}
+
+// Property: with `CONNECTIONS` clients that send nothing, one more connection is closed unanswered at once; once
+// they go, a scrape is answered.
+// Source of truth: `CONNECTIONS`; accept order is the order of the connects (the listen queue is first in, first
+// out).
+#[tokio::test]
+async fn many_connections_are_capped() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let mut idle = Vec::new();
+    for _ in 0..CONNECTIONS {
+        idle.push(TcpStream::connect(addr).await.unwrap());
+    }
+    let mut over = TcpStream::connect(addr).await.unwrap();
+    assert!(read_all(&mut over).await.is_empty());
+    drop(idle);
+    // Each idle task ends at the end of its stream; a scrape before that is closed unanswered, as above.
+    let mut answered = None;
+    for _ in 0..10_000 {
+        let raw = send(addr, b"GET /healthz HTTP/1.1\r\n\r\n").await;
+        if !raw.is_empty() {
+            answered = Some(answer(&raw));
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(answered, Some((200, "alive\n".into())));
+}
+
+// Property: a client that announces a large body and sends it slowly gets its whole answer, never an echo of
+// its body, and holds its slot no longer than `CLIENT_WAIT` after the answer: `CONNECTIONS` such clients fill
+// the cap, and once that time is past a scrape is answered.
+// Source of truth: `CLIENT_WAIT`, `CONNECTIONS`; RFC 9112 (Content-Length); the paused tokio clock, which moves
+// only when every task waits; the marker bytes written here.
+#[tokio::test(start_paused = true)]
+async fn slow_body_is_bounded() {
+    let (addr, _stop, _task) = server(unset()).await;
+    let mut slow = Vec::new();
+    for _ in 0..CONNECTIONS {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /healthz HTTP/1.1\r\nContent-Length: 1000000\r\n\r\nrelay")
+            .await
+            .unwrap();
+        let raw = read_all(&mut s).await;
+        assert!(!String::from_utf8(raw.clone()).unwrap().contains("relay"));
+        assert_eq!(answer(&raw), (200, "alive\n".into()));
+        // The body goes on, slowly: the server reads it and drops it.
+        s.write_all(b"relay").await.unwrap();
+        slow.push(s);
+    }
+    let mut over = TcpStream::connect(addr).await.unwrap();
+    assert!(read_all(&mut over).await.is_empty());
+    tokio::time::sleep(CLIENT_WAIT + Duration::from_millis(1)).await;
+    assert_eq!(get(addr, "/healthz").await, (200, "alive\n".into()));
+    drop(slow);
+}
+
+// Property: a stop during a request lets that request end with a whole answer, then the port is closed.
+// Source of truth: `STOP_WAIT`; the kernel answers a connect to a closed port with a refusal.
+#[tokio::test]
+async fn scrape_during_stop_ends_whole() {
+    let (addr, stop, task) = server(unset()).await;
+    let mut during = TcpStream::connect(addr).await.unwrap();
+    during
+        .write_all(b"GET /metrics HTTP/1.1\r\n")
+        .await
+        .unwrap();
+    // Accepted in connect order: once this one is answered, `during` is accepted too.
+    assert_eq!(get(addr, "/healthz").await.0, 200);
+    stop.send(()).unwrap();
+    during.write_all(b"\r\n").await.unwrap();
+    let (status, body) = answer(&read_all(&mut during).await);
+    assert_eq!(status, 200);
+    assert!(body.ends_with("# EOF\n"));
+    drop(during);
+    task.await.unwrap();
+    assert!(TcpStream::connect(addr).await.is_err());
+}
+
+// Property: the default address is every address of the container on the port of the role, a port that needs no
+// capability; `BIGBROTR_METRICS_LISTEN` sets another, and text that is no address is refused.
+// Source of truth: docs/spec/deploy.md (collect: metrics 9464); Linux binds a port below 1024 only with
+// CAP_NET_BIND_SERVICE, which every role drops (`cap_drop: [ALL]`).
+#[test]
+fn listen_address() {
+    assert_eq!(
+        listen_addr(None, COLLECT_PORT),
+        Some(SocketAddr::from(([0, 0, 0, 0], 9464)))
+    );
+    assert_eq!(
+        listen_addr(Some("127.0.0.1:19464"), COLLECT_PORT),
+        Some(SocketAddr::from(([127, 0, 0, 1], 19464)))
+    );
+    assert_eq!(listen_addr(Some("collect:9464"), COLLECT_PORT), None);
+    const { assert!(COLLECT_PORT > 1023) };
+}
+
+// Property: W 30,000 ms before the clock value is ready, 30,001 ms is not, and the line gives the age; no W is
+// not ready.
+// Source of truth: docs/spec/collect.md#start-stop-crash ("acknowledged in the last 30 s").
+#[test]
+fn old_w_is_not_ready() {
+    let now = 1_800_000_000_000;
+    assert_eq!(ready(Some(now - 30_000), now), Ok(()));
+    assert_eq!(
+        ready(Some(now - 30_001), now),
+        Err("W is 30,001 ms old, over 30,000 ms".into())
+    );
+    assert!(ready(None, now).is_err());
+}
+
+/// A TCP proxy to PostgreSQL that the test turns off (every connection cut, every new one closed) and on.
+struct Proxy {
+    addr: SocketAddr,
+    up: Arc<AtomicBool>,
+    links: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Proxy {
+    async fn to(target: String) -> Proxy {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let up = Arc::new(AtomicBool::new(true));
+        let links = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (on, all) = (Arc::clone(&up), Arc::clone(&links));
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                if !on.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let target = target.clone();
+                all.lock().unwrap().push(tokio::spawn(async move {
+                    if let Ok(mut server) = TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                }));
+            }
+        });
+        Proxy { addr, up, links }
+    }
+
+    fn set(&self, up: bool) {
+        self.up.store(up, Ordering::SeqCst);
+        if !up {
+            for link in self.links.lock().unwrap().drain(..) {
+                link.abort();
+            }
+        }
+    }
+}
+
+// Property: `/readyz` follows the engine: ready with a W of now; not ready, naming PostgreSQL, while PostgreSQL
+// does not answer; ready again when it is back; not ready with the age when the `batch` row is 31 s old.
+// Source of truth: docs/spec/deploy.md#monitoring (`/readyz`: engines reachable and an epoch acknowledged in the
+// last 30 s; else 503 with the reason); `batch` rows written by this SQL with the clock of PostgreSQL, the clock
+// of this host.
+#[tokio::test]
+async fn readyz_follows_the_engine() {
+    let db = TempDb::new().await;
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
+    let pg = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".into());
+    let (login, rest) = pg.split_once('@').unwrap();
+    let target = rest.split_once('/').unwrap().0.to_owned();
+    let proxy = Proxy::to(target).await;
+    let ready = Readiness::new(Ok((
+        format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        format!("{login}@{}/{}", proxy.addr, db.name()),
+    )));
+    let (addr, _stop, _task) = server(ready).await;
+    db.postgres()
+        .execute(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now(), 0, 0, 0)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
+
+    proxy.set(false);
+    let (status, body) = get(addr, "/readyz").await;
+    assert_eq!(status, 503);
+    assert!(body.contains("PostgreSQL"), "{body}");
+    assert!(!body.contains("bigbrotr:bigbrotr"), "{body}");
+    proxy.set(true);
+    assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
+
+    db.postgres()
+        .execute("UPDATE batch SET w = now() - interval '31 s'", &[])
+        .await
+        .unwrap();
+    let (status, body) = get(addr, "/readyz").await;
+    assert_eq!(status, 503);
+    assert!(body.starts_with("collect is not ready: W is 31,"), "{body}");
+}
+
+/// A listener on a port of its own on 127.0.0.1, for `beside`.
+fn loopback() -> (std::net::TcpListener, SocketAddr) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    (listener, addr)
+}
+
+/// A scrape from the thread of the role, which has no runtime: the body of a 200 answer.
+fn scrape(addr: SocketAddr) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw);
+    let (status, body) = answer(&raw);
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+/// The value of the sample `name` (with its labels) in a scrape: an `f64`, or a `u64` for a count compared exactly.
+fn sample<T>(body: &str, name: &str) -> Option<T>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Debug,
+{
+    body.lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+        .map(|v| v.parse().unwrap())
+}
+
+// Property: a count into each handle that `serving` passes to the role shows in a scrape of `/metrics` of the same
+// process, with the value the role wrote. The handles are taken apart with no `..`, so a new handle that this test
+// does not count into stops the build of the test.
+// Source of truth: the values written here by hand; the OpenMetrics text format (a counter is sampled as `_total`, a
+// histogram as `_count` and `_sum`); the names of docs/spec/flow.md#metrics.
+#[test]
+fn handles_reach_the_role() {
+    use bigbrotr_core::permit::{Pool, PoolKind};
+    use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
+    use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
+
+    use crate::metrics::{BigbrotrMetrics, Handles, SpotKind, SpotLabel, SpotResult};
+
+    let (listener, addr) = loopback();
+    let code = beside(listener, unset(), move |handles: Handles| {
+        let Handles {
+            core,
+            net,
+            store,
+            bigbrotr,
+        } = handles;
+        // The core handle is set by a pool only.
+        let pool = Pool::with_metrics(41, 42, 43, &core);
+        let _held = pool.try_take(PoolKind::Message, 40).unwrap();
+        let NetMetrics {
+            requests,
+            connections_opened,
+            refused,
+            hosts_paused,
+            read_pause_seconds: _,
+            live_pause_ends: _,
+        } = net;
+        requests.inc_by(11);
+        connections_opened.inc_by(12);
+        refused
+            .get_or_create(&AnswerLabel {
+                answer: "429".into(),
+            })
+            .inc_by(13);
+        hosts_paused.set(14);
+        let StoreMetrics {
+            chain_seconds,
+            epoch_rows_total,
+            governor_credit_ratio,
+            epoch_seconds,
+            parts_max,
+            merge_pool_ratio,
+            inserts_delayed_total,
+            inserts_rejected_total,
+            wanted_rows,
+            days_marked,
+            cold_bytes,
+            disk_free_ratio,
+            disk_free_min_bytes,
+        } = store;
+        let events = TableLabel {
+            table: "events".into(),
+        };
+        chain_seconds
+            .get_or_create(&StepLabel {
+                step: "events".into(),
+            })
+            .observe(0.25);
+        epoch_rows_total.get_or_create(&events).inc_by(21);
+        governor_credit_ratio.set(0.5);
+        epoch_seconds.set(2.5);
+        parts_max.get_or_create(&events).set(23);
+        merge_pool_ratio.set(0.125);
+        inserts_delayed_total.inc_by(24);
+        inserts_rejected_total.inc_by(25);
+        wanted_rows.set(26);
+        days_marked.set(27);
+        cold_bytes.set(28);
+        disk_free_ratio.set(0.75);
+        disk_free_min_bytes.set(29);
+        let BigbrotrMetrics {
+            live_lag_seconds,
+            spot_checks,
+            relays_without_live,
+            clock_offset_seconds,
+        } = bigbrotr;
+        live_lag_seconds.set(1.5);
+        spot_checks
+            .get_or_create(&SpotLabel {
+                kind: SpotKind::Walk,
+                result: SpotResult::Failed,
+            })
+            .inc_by(31);
+        relays_without_live.set(32);
+        clock_offset_seconds.set(-0.375);
+        let body = scrape(addr);
+        for (name, value) in [
+            ("bb_core_permits_bytes{pool=\"message\"}", 40.0),
+            ("bb_core_permits_capacity_bytes{pool=\"history\"}", 42.0),
+            ("bb_net_requests_total", 11.0),
+            ("bb_net_connections_opened_total", 12.0),
+            ("bb_net_refused_total{answer=\"429\"}", 13.0),
+            ("bb_net_hosts_paused", 14.0),
+            ("bb_store_chain_seconds_count{step=\"events\"}", 1.0),
+            ("bb_store_chain_seconds_sum{step=\"events\"}", 0.25),
+            ("bb_store_epoch_rows_total{table=\"events\"}", 21.0),
+            ("bb_store_governor_credit_ratio", 0.5),
+            ("bb_store_epoch_seconds", 2.5),
+            ("bb_store_parts_max{table=\"events\"}", 23.0),
+            ("bb_store_merge_pool_ratio", 0.125),
+            ("bb_store_inserts_delayed_total", 24.0),
+            ("bb_store_inserts_rejected_total", 25.0),
+            ("bb_store_wanted_rows", 26.0),
+            ("bb_store_days_marked", 27.0),
+            ("bb_store_cold_bytes", 28.0),
+            ("bb_store_disk_free_ratio", 0.75),
+            ("bb_store_disk_free_min_bytes", 29.0),
+            ("bb_bigbrotr_live_lag_seconds", 1.5),
+            (
+                "bb_bigbrotr_spot_checks_total{kind=\"walk\",result=\"failed\"}",
+                31.0,
+            ),
+            ("bb_bigbrotr_relays_without_live", 32.0),
+            ("bb_bigbrotr_clock_offset_seconds", -0.375),
+        ] {
+            assert_eq!(sample(&body, name), Some(value), "{name}: {body}");
+        }
+        7
+    });
+    assert_eq!(code, 7);
+    // The endpoints stop with the role: the port is closed.
+    assert!(std::net::TcpStream::connect(addr).is_err());
+}
+
+// Property: a pool built with the `core` handle that `serving` passes to the role shows on `/metrics`: no pool before
+// it is built, then the capacity of each pool as given to the constructor (history: its cap), the bytes of a live
+// take of 1,000 while the permit is held, and 0 for every pool after the drop. The scrape is the one way the
+// load test reads the pools (docs/spec/flow.md#idle-pools); a pool label is one of three fixed words.
+// Source of truth: the sizes and the take written here by hand; docs/spec/flow.md#metrics (row "permits").
+#[test]
+fn permit_gauges_served() {
+    use bigbrotr_core::permit::{Pool, PoolKind};
+
+    const POOLS: [(&str, u64); 3] = [("live", 4_096), ("history", 8_192), ("message", 2_048)];
+    let bytes = |pool: &str| format!("bb_core_permits_bytes{{pool=\"{pool}\"}}");
+    let capacity = |pool: &str| format!("bb_core_permits_capacity_bytes{{pool=\"{pool}\"}}");
+    let (listener, addr) = loopback();
+    let code = beside(listener, unset(), move |handles| {
+        let before = scrape(addr);
+        assert!(!before.contains("bb_core_permits_bytes{"), "{before}");
+        let pool = Pool::with_metrics(4_096, 8_192, 2_048, &handles.core);
+        let permit = pool.try_take(PoolKind::Live, 1_000).unwrap();
+        let body = scrape(addr);
+        for (name, size) in POOLS {
+            assert_eq!(sample(&body, &capacity(name)), Some(size), "{body}");
+            let held = if name == "live" { 1_000 } else { 0 };
+            assert_eq!(sample(&body, &bytes(name)), Some(held), "{body}");
+        }
+        assert!(
+            body.contains("\nbb_core_permits_bytes{pool=\"live\"} 1000\n"),
+            "{body}"
+        );
+        let pools = body
+            .lines()
+            .filter(|l| l.starts_with("bb_core_permits_"))
+            .count();
+        assert_eq!(pools, 6, "{body}");
+        drop(permit);
+        let body = scrape(addr);
+        for (name, size) in POOLS {
+            assert_eq!(sample(&body, &bytes(name)), Some(0_u64), "{body}");
+            assert_eq!(sample(&body, &capacity(name)), Some(size), "{body}");
+        }
+        0
+    });
+    assert_eq!(code, 0);
+}
+
+// Property: a scrape at the first instant of the role, before the thread of the endpoints may run, is answered; a
+// scrape that starts while four threads are in their counting loops is answered and reads every count made before
+// it starts; the scrape after the counts reads every count.
+// Source of truth: the counts written here by hand (4 x 250,000 before a barrier, one more by each thread after it,
+// then the counts each thread returns). The role scrapes only after every thread reports its count after the
+// barrier, and from there a thread only counts until the stop flag, which the role raises after the answer.
+// Whether a count falls inside the encoding itself is up to the scheduler, and no assertion depends on it. The port
+// is bound before the role starts, so a connect waits in the listen queue of the kernel.
+#[test]
+fn scrape_during_start() {
+    use std::sync::Barrier;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Raises the stop flag when dropped, so a scrape that panics does not leave the counters in their loops.
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    const NAME: &str = "bb_net_requests_total";
+    let (listener, addr) = loopback();
+    let code = beside(listener, unset(), move |handles| {
+        assert_eq!(sample(&scrape(addr), NAME), Some(0_u64));
+        let counted = Arc::new(Barrier::new(5));
+        let inside = Arc::new(AtomicUsize::new(0));
+        let stop = Stop(Arc::new(AtomicBool::new(false)));
+        let counters: Vec<_> = (0..4)
+            .map(|_| {
+                let requests = handles.net.requests.clone();
+                let (counted, inside, stop) = (
+                    Arc::clone(&counted),
+                    Arc::clone(&inside),
+                    Arc::clone(&stop.0),
+                );
+                std::thread::spawn(move || {
+                    for _ in 0..250_000 {
+                        requests.inc();
+                    }
+                    counted.wait();
+                    requests.inc();
+                    inside.fetch_add(1, Ordering::SeqCst);
+                    let mut more = 1_u64;
+                    while !stop.load(Ordering::SeqCst) {
+                        requests.inc();
+                        more += 1;
+                    }
+                    more
+                })
+            })
+            .collect();
+        counted.wait();
+        while inside.load(Ordering::SeqCst) < 4 {
+            std::thread::yield_now();
+        }
+        let during: u64 = sample(&scrape(addr), NAME).unwrap();
+        drop(stop);
+        let more: u64 = counters.into_iter().map(|c| c.join().unwrap()).sum();
+        let total = 1_000_000 + more;
+        assert!((1_000_004..=total).contains(&during), "{during} of {total}");
+        assert_eq!(sample(&scrape(addr), NAME), Some(total));
+        0
+    });
+    assert_eq!(code, 0);
+}
+
+// Property: a role sees only its own registry: two roles in one process, each with its endpoints, count apart, and
+// handles from a registry that no endpoint serves show in neither scrape.
+// Source of truth: the counts written here by hand; docs/spec/code.md#metrics ("No global state; parallel tests do
+// not mix metrics").
+#[test]
+fn roles_do_not_mix() {
+    let (outer, outer_addr) = loopback();
+    let (inner, inner_addr) = loopback();
+    let code = beside(outer, unset(), move |outer_handles| {
+        outer_handles.net.requests.inc_by(1);
+        let (_, stray) = crate::metrics::registry();
+        stray.net.requests.inc_by(100);
+        stray.store.wanted_rows.set(100);
+        beside(inner, unset(), move |inner_handles| {
+            inner_handles.net.requests.inc_by(2);
+            for (addr, requests) in [(outer_addr, 1.0), (inner_addr, 2.0)] {
+                let body = scrape(addr);
+                assert_eq!(sample(&body, "bb_net_requests_total"), Some(requests));
+                assert_eq!(sample(&body, "bb_store_wanted_rows"), Some(0.0));
+            }
+            0
+        })
+    });
+    assert_eq!(code, 0);
+}

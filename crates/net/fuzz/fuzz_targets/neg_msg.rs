@@ -3,13 +3,14 @@
 //! session, and every frame after the end is an error. The client never sends one frame twice, `NEG-OPEN` included,
 //! because its answer to a range depends on the range only: a repeat would ask the relay the same question again.
 //! The session reads at most 64 + (64 local ids + 1,000,000) / 16 relay frames, and `need` holds at most 1,000,000
-//! ids.
+//! ids. The frame type and the `COUNT` answer that the session of the actor reads first take each line too: no
+//! panic.
 #![no_main]
 
 use std::collections::HashSet;
 
 use bigbrotr_core::EventId;
-use bigbrotr_net::neg::{Client, ClientMsg, NegError, RelayMsg, SET_MAX, Step};
+use bigbrotr_net::neg::{Client, ClientMsg, NegError, RelayMsg, SET_MAX, Step, count, kind};
 use libfuzzer_sys::fuzz_target;
 
 const SUB: &str = "neg-0-1000";
@@ -25,6 +26,8 @@ fuzz_target!(|data: &[u8]| {
     };
     let (mut sent, mut rounds, mut ended) = (HashSet::from([payload]), 0, false);
     for frame in data.split(|b| *b == b'\n') {
+        let _ = kind(frame);
+        let _ = count(frame);
         let Ok(msg) = RelayMsg::parse(frame) else {
             continue;
         };

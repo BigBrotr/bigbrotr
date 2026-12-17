@@ -1,16 +1,33 @@
 //! Property: the NIP-77 client gives the set differences of a reconciliation and ends every session that cannot
 //! advance (docs/spec/collect.md#nip77, docs/spec/code.md#fuzz `neg_msg`).
 //! Source of truth: the generated sets themselves, compared by set difference; the relay side is the `negentropy`
-//! crate in process, and the frames are read with string operations of this file, not with `neg`'s own parser.
+//! crate in process, and the frames are read with string operations of this file, not with `neg`'s own parser. The
+//! session of the actor runs the same client over real sockets against the replay server (the section below
+//! `remote_ids`).
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::BTreeSet;
-use std::ops::Range;
+mod common;
 
-use bigbrotr_core::EventId;
-use bigbrotr_net::neg::{Client, ClientMsg, MESSAGE_MAX, NegError, RelayMsg, Step};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::session::Status;
+use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
+use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stop};
+use bigbrotr_net::addr::{Clock, REQUESTS_PER_MINUTE, Table};
+use bigbrotr_net::neg::{self, Client, ClientMsg, MESSAGE_MAX, NegError, RelayMsg, Step};
+use bigbrotr_replay::{Class as ReplayClass, Nip77};
+use common::DAY;
+use common::actor::{BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn_limits};
+use common::tap::{Frame, Play, Tap, Up};
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 use proptest::collection;
 use proptest::prelude::*;
@@ -532,6 +549,79 @@ fn client_frames_encode() {
     assert_eq!(client.close().encode(), r#"["NEG-CLOSE","neg-1000-2000"]"#);
 }
 
+/// `COUNT` (NIP-45) in strict JSON: its `count` once, any other member read past; `kind` names the type of a
+/// frame. The `COUNT` the client writes asks the window with both ends included.
+#[test]
+fn count_parses_strictly() {
+    let of = |count: u64, approximate: bool| {
+        Ok(neg::Count {
+            sub: "c".to_owned(),
+            count,
+            approximate,
+        })
+    };
+    let ok = |count: u64| of(count, false);
+    type Counted = Result<neg::Count, NegError>;
+    let cases: &[(&[u8], Counted)] = &[
+        (br#"["COUNT","c",{"count":5}]"#, ok(5)),
+        (br#" [ "COUNT" , "c" , { "count" : 0 } ] "#, ok(0)),
+        (
+            br#"["COUNT","c",{"approximate":true,"count":7,"hll":"00ff"}]"#,
+            of(7, true),
+        ),
+        (br#"["COUNT","c",{"count":7,"approximate":false}]"#, ok(7)),
+        // `approximate` in any form but `false` is not taken as exact.
+        (
+            br#"["COUNT","c",{"count":7,"approximate":"no"}]"#,
+            of(7, true),
+        ),
+        (br#"["COUNT","c",{"count":7,"approximate":0}]"#, of(7, true)),
+        (
+            br#"["COUNT","c",{"approximate":false,"count":7,"approximate":true}]"#,
+            of(7, true),
+        ),
+        (
+            br#"["COUNT","c",{"x":{"count":9},"count":18446744073709551615}]"#,
+            ok(u64::MAX),
+        ),
+        (br#"["COUNT","c",{}]"#, Err(NegError::Malformed)),
+        (
+            br#"["COUNT","c",{"count":1,"count":2}]"#,
+            Err(NegError::Malformed),
+        ),
+        (br#"["COUNT","c",{"count":-1}]"#, Err(NegError::Malformed)),
+        (br#"["COUNT","c",{"count":1.5}]"#, Err(NegError::Malformed)),
+        (br#"["COUNT","c",{"count":"5"}]"#, Err(NegError::Malformed)),
+        (br#"["COUNT","c",{"count":5},1]"#, Err(NegError::Malformed)),
+        (br#"["COUNT","c",{"count":5}"#, Err(NegError::Malformed)),
+        (br#"["COUNT","c",{"count":5,}]"#, Err(NegError::Malformed)),
+        (br#"["EOSE","c",{"count":5}]"#, Err(NegError::Malformed)),
+    ];
+    for (raw, want) in cases {
+        assert_eq!(&neg::count(raw), want, "{}", String::from_utf8_lossy(raw));
+    }
+    let large = format!(
+        r#"["COUNT","c",{{"count":1,"x":"{}"}}]"#,
+        "a".repeat(MESSAGE_MAX)
+    );
+    assert_eq!(neg::count(large.as_bytes()), Err(NegError::TooLarge));
+
+    assert_eq!(
+        neg::kind(br#" ["NEG-MSG","s","00"]"#).as_deref(),
+        Some("NEG-MSG")
+    );
+    assert_eq!(neg::kind(br#"["COUNT""#).as_deref(), Some("COUNT"));
+    assert_eq!(neg::kind(br#"{"COUNT":1}"#), None);
+    assert_eq!(neg::kind(b"[5]"), None);
+
+    let count = ClientMsg::Count {
+        sub: "h1".to_owned(),
+        since: 10,
+        until: 19,
+    };
+    assert_eq!(count.encode(), r#"["COUNT","h1",{"since":10,"until":19}]"#);
+}
+
 /// The client frame limit lies in 4,096 B to 500,000 B (docs/spec/collect.md#class), whatever the session passes:
 /// below, negentropy refuses to start; above, a frame could pass the strfry frame.
 #[test]
@@ -558,4 +648,1643 @@ fn frame_limit_held_in_bounds() {
         largest = largest.max(sent.len());
     }
     assert!(largest > 400_000 && largest <= 500_000, "{largest}");
+}
+
+// The NIP-77 session of the actor over real sockets (docs/spec/collect.md#nip77, "Windows"): a replay relay of class
+// nip77 behind the tap (`common::tap`), which logs the wire and plays the answers of real relays that the replay
+// server does not. Sources of truth: the relay's set (the corpus the test gives), the local set the test builds,
+// compared by set difference; the frames of the tap's log, read with string operations of this file.
+
+const HOUR: u64 = 3_600;
+/// The start of the windows of the session tests.
+const T0: u64 = 1_698_796_800;
+/// The live permits are apart: these are the bytes of one local id that the session holds (flow.md#permits, item 4).
+const LOCAL_ID_BYTES: u64 = 40;
+
+/// `n` events with made-up ids (`salt` first), `created_at` spread evenly over `w`: members of the relay's NIP-77
+/// set, which no `REQ` asks, so they need no signature.
+fn spread(n: u64, w: Window, salt: u8) -> Vec<Event> {
+    let span = u128::from(w.t_to - w.t_from);
+    (0..n)
+        .map(|i| {
+            let mut id = [salt; 32];
+            id[..8].copy_from_slice(&i.to_be_bytes());
+            let offset = u64::try_from(u128::from(i) * span / u128::from(n)).unwrap();
+            Event {
+                id: EventId(id),
+                pubkey: PubKey([1; 32]),
+                created_at: w.t_from + offset,
+                kind: Kind(1),
+                tags: Vec::new(),
+                content: String::new(),
+                sig: [0; 64],
+            }
+        })
+        .collect()
+}
+
+fn local_of(events: &[Event]) -> Vec<(u64, EventId)> {
+    events.iter().map(|e| (e.created_at, e.id)).collect()
+}
+
+/// A replay relay of class nip77 with `corpus`, that answers a set above `max_sync` with `NEG-ERR blocked`, behind
+/// a tap with `play`; and its actor, with its live session open.
+async fn nip77(
+    corpus: Vec<Event>,
+    max_sync: usize,
+    play: Play,
+    limits: Limits,
+) -> (bigbrotr_replay::Handle, Tap, Run) {
+    let mut config = config(corpus, 1, Vec::new());
+    config.classes = vec![ReplayClass::Nip77(Nip77 {
+        max_sync,
+        frame_max: 500_000,
+    })];
+    let net = replay(config).await;
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_limits(Some(tap.addr), None, limits);
+    assert_eq!(run.open().await.method, Method::Live);
+    (net, tap, run)
+}
+
+/// What one NIP-77 session reported.
+struct Session {
+    /// The ids of each `Need`, one entry per report.
+    need: Vec<Vec<EventId>>,
+    have: BTreeSet<(EventId, u64)>,
+    /// The refusals that the actor reported during the session.
+    refused: Vec<Refusal>,
+    /// The `Piece` reports, in order: bounds, count, need, have.
+    pieces: Vec<(Window, Option<u64>, u64, u64)>,
+    end: SessionEnd,
+}
+
+async fn session(run: &mut Run, id: SessionId) -> Session {
+    let open = run.open().await;
+    assert_eq!((open.session, open.method), (id, Method::Neg));
+    let (before, end) = run.until_end().await;
+    let (mut need, mut have, mut refused) = (Vec::new(), BTreeSet::new(), Vec::new());
+    let mut pieces = Vec::new();
+    for r in before {
+        match r {
+            Report::Need { session, ids } => {
+                assert_eq!(session, id);
+                need.push(ids);
+            }
+            Report::Have { session, ids } => {
+                assert_eq!(session, id);
+                for h in ids {
+                    assert!(have.insert(h), "{h:?} twice");
+                }
+            }
+            Report::Refused { refusal, .. } => refused.push(refusal),
+            Report::Piece {
+                session,
+                window,
+                count,
+                need,
+                have,
+            } => {
+                assert_eq!(session, id);
+                pieces.push((window, count, need, have));
+            }
+            other => panic!("want the lists of the session, got {other:?}"),
+        }
+    }
+    assert_eq!((end.session, end.method), (id, Method::Neg));
+    if end.status != Status::Ok {
+        // All or nothing: a session that did not complete covers nothing.
+        assert_eq!(end.window.t_from, end.window.t_to, "{end:?}");
+    }
+    Session {
+        need,
+        have,
+        refused,
+        pieces,
+        end,
+    }
+}
+
+/// The frames of type `kind` on the history connections, from the actor when `out`.
+fn frames(tap: &Tap, kind: &str, out: bool) -> Vec<Frame> {
+    tap.history()
+        .into_iter()
+        .filter(|f| f.out == out && f.head().0 == kind)
+        .collect()
+}
+
+/// Waits, with the clock held, until the tap has logged a frame of type `kind` from the actor: the tap logs a frame a
+/// few turns of the runtime after the actor sent it.
+async fn logged(tap: &Tap, kind: &str) {
+    for _ in 0..1_000 {
+        if !frames(tap, kind, true).is_empty() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("no {kind} on the wire");
+}
+
+/// The number after `"key":` in `text`.
+fn number(text: &str, key: &str) -> u64 {
+    let rest = text.split(&format!(r#""{key}":"#)).nth(1).unwrap();
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().unwrap()
+}
+
+/// The window of a `COUNT` or `NEG-OPEN` of the actor: `since` and `until` are both included.
+fn asked(f: &Frame) -> Window {
+    Window {
+        t_from: number(&f.text, "since"),
+        t_to: number(&f.text, "until") + 1,
+    }
+}
+
+/// The window of the reconciliation of a `NEG-*` frame, from its subscription id `neg-<from>-<to>`.
+fn of_sub(f: &Frame) -> Window {
+    let mut bounds = f.head().1.strip_prefix("neg-").unwrap().split('-');
+    let mut next = || bounds.next().unwrap().parse().unwrap();
+    Window {
+        t_from: next(),
+        t_to: next(),
+    }
+}
+
+/// The windows that the relay refused with `NEG-ERR`, and the ones it reconciled (`NEG-MSG`), in order.
+fn refused_and_reconciled(tap: &Tap) -> (Vec<Window>, Vec<Window>) {
+    let refused: Vec<Window> = frames(tap, "NEG-ERR", false).iter().map(of_sub).collect();
+    let mut reconciled: Vec<Window> = Vec::new();
+    for f in frames(tap, "NEG-MSG", false) {
+        let w = of_sub(&f);
+        if reconciled.last() != Some(&w) {
+            reconciled.push(w);
+        }
+    }
+    (refused, reconciled)
+}
+
+/// Each window asked by `NEG-OPEN` is `w` or a half of a window the relay refused before it.
+fn assert_halves(tap: &Tap, w: Window) {
+    let (refused, _) = refused_and_reconciled(tap);
+    for open in frames(tap, "NEG-OPEN", true).iter().map(asked).skip(1) {
+        let half = refused.iter().any(|r| {
+            let mid = r.t_from + (r.t_to - r.t_from) / 2;
+            open == Window {
+                t_from: r.t_from,
+                t_to: mid,
+            } || open
+                == Window {
+                    t_from: mid,
+                    t_to: r.t_to,
+                }
+        });
+        assert!(half || open == w, "{open:?} is no half of a refused window");
+    }
+}
+
+/// The windows tile `w`.
+fn assert_tiles(pieces: &[Window], w: Window) {
+    let mut pieces = pieces.to_vec();
+    pieces.sort_by_key(|p| p.t_from);
+    assert_eq!(
+        pieces.first().map(|p| p.t_from),
+        Some(w.t_from),
+        "{pieces:?}"
+    );
+    assert_eq!(pieces.last().map(|p| p.t_to), Some(w.t_to), "{pieces:?}");
+    for pair in pieces.windows(2) {
+        assert_eq!(pair[0].t_to, pair[1].t_from, "{pieces:?}");
+    }
+}
+
+/// Property: over a real socket the session's `need` is the relay's set in the window minus the local set, `have`
+/// the local ids of the window that the relay lacks, with their `created_at`, and `remote_ids` the size of the
+/// relay's set there; `messages` and `bytes` are the `NEG-OPEN` and `NEG-MSG` frames both ways; the local ids outside
+/// the window take no part. The live session on its own socket runs through the session: it ends `ok` only at the
+/// clean stop, and every permit returns.
+/// Source of truth: the corpus of the replay relay and the local set of the test, by set difference; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn remote_ids() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let around = Window {
+        t_from: T0 - DAY,
+        t_to: T0 + 2 * DAY,
+    };
+    let corpus = spread(3_000, around, 1);
+    let mut local: Vec<(u64, EventId)> = local_of(&corpus).into_iter().step_by(3).collect();
+    local.extend(local_of(&spread(50, w, 2)));
+    local.extend(local_of(&spread(20, around, 3)));
+    let (_net, tap, mut run) = nip77(corpus.clone(), 1_000_000, Play::pass(), limits()).await;
+    run.actor.history(
+        w,
+        Class::Nip77,
+        SessionId(101),
+        Some(LocalSet(local.clone())),
+    );
+    let got = session(&mut run, SessionId(101)).await;
+
+    let inside = |at: u64| (w.t_from..w.t_to).contains(&at);
+    let remote: BTreeSet<EventId> = corpus
+        .iter()
+        .filter(|e| inside(e.created_at))
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(remote.len(), 1_000);
+    let mine: BTreeMap<EventId, u64> = local
+        .iter()
+        .filter(|(at, _)| inside(*at))
+        .map(|(at, id)| (*id, *at))
+        .collect();
+    let need: Vec<EventId> = remote
+        .iter()
+        .filter(|id| !mine.contains_key(id))
+        .copied()
+        .collect();
+    let have: BTreeSet<(EventId, u64)> = mine
+        .iter()
+        .filter(|(id, _)| !remote.contains(id))
+        .map(|(id, at)| (*id, *at))
+        .collect();
+    assert_eq!(got.need, [need]);
+    assert_eq!(got.have, have);
+    assert_eq!(
+        have.len(),
+        50 + local
+            .iter()
+            .filter(|(at, id)| inside(*at) && id.0[31] == 3)
+            .count()
+    );
+    assert_eq!(got.end.remote_ids, u64::try_from(remote.len()).unwrap());
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(
+        got.end.filter,
+        format!(r#"{{"since":{},"until":{}}}"#, w.t_from, w.t_to - 1)
+    );
+    let wire: Vec<Frame> = tap
+        .history()
+        .into_iter()
+        .filter(|f| matches!(f.head().0, "NEG-OPEN" | "NEG-MSG"))
+        .collect();
+    assert_eq!(got.end.messages, u64::try_from(wire.len()).unwrap());
+    let bytes: usize = wire.iter().map(|f| f.len).sum();
+    assert_eq!(got.end.bytes, u64::try_from(bytes).unwrap());
+    // One `COUNT` sizes the window, one reconciliation reads it, and its `NEG-CLOSE` ends it.
+    logged(&tap, "NEG-CLOSE").await;
+    let out: Vec<String> = tap
+        .history()
+        .iter()
+        .filter(|f| f.out)
+        .map(|f| f.head().0.to_owned())
+        .collect();
+    assert_eq!(out.first().map(String::as_str), Some("COUNT"));
+    assert_eq!(out.iter().filter(|k| *k == "NEG-OPEN").count(), 1);
+    assert_eq!(out.last().map(String::as_str), Some("NEG-CLOSE"));
+    assert_eq!(asked(&frames(&tap, "COUNT", true)[0]), w);
+    assert_eq!(asked(&frames(&tap, "NEG-OPEN", true)[0]), w);
+
+    let pool = run.pool.clone();
+    let rest = run.stop(Stop::Clean).await;
+    let live: Vec<&SessionEnd> = rest
+        .iter()
+        .filter_map(|r| match r {
+            Report::SessionEnd(e) if e.method == Method::Live => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].status, Status::Ok);
+    for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
+        assert_eq!(pool.in_use(kind), 0, "{kind:?}");
+    }
+}
+
+/// Property: a window of 2,300,000 events is cut by `COUNT` into 3 pieces of at most 1,000,000 that tile it, and each
+/// is one reconciliation whose `need` is that piece's set; the relay's frames of 500,000 B (1 MB in hex) pass the
+/// NIP-77 message limit of the history socket, above the limit of a walk.
+/// Source of truth: the corpus spread evenly over the window; the `COUNT` answers of the replay relay in the tap's log.
+#[tokio::test(start_paused = true)]
+async fn window_cut_by_count() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + 30 * DAY,
+    };
+    let (_net, tap, mut run) =
+        nip77(spread(2_300_000, w, 4), 1_000_000, Play::pass(), limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 2_300_000);
+    let counts: Vec<u64> = frames(&tap, "COUNT", false)
+        .iter()
+        .map(|f| number(&f.text, "count"))
+        .collect();
+    assert_eq!(counts.len(), 4, "{counts:?}");
+    assert_eq!(counts[0], 2_300_000);
+    assert!(counts[1..].iter().all(|n| *n <= 1_000_000), "{counts:?}");
+    assert_eq!(counts[1..].iter().sum::<u64>(), 2_300_000);
+    let pieces: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    assert_eq!(pieces.len(), 3);
+    assert_tiles(&pieces, w);
+    let counted: Vec<Window> = frames(&tap, "COUNT", true).iter().map(asked).collect();
+    assert_eq!(counted[0], w);
+    assert_eq!(counted[1..], pieces[..]);
+    let sizes: Vec<u64> = got
+        .need
+        .iter()
+        .map(|ids| u64::try_from(ids.len()).unwrap())
+        .collect();
+    assert_eq!(sizes, counts[1..]);
+    assert!(got.have.is_empty());
+    // One `Piece` per reconciliation, in the order of the requests, with the `COUNT` of its own window.
+    let reported: Vec<(Window, Option<u64>, u64, u64)> = pieces
+        .iter()
+        .zip(&counts[1..])
+        .map(|(w, n)| (*w, Some(*n), *n, 0))
+        .collect();
+    assert_eq!(got.pieces, reported);
+    let largest = frames(&tap, "NEG-MSG", false)
+        .iter()
+        .map(|f| f.len)
+        .max()
+        .unwrap();
+    assert!(largest > limits().message_max, "{largest}");
+}
+
+/// One row of `blocked_halves_to_one_hour`: 1,000 events over 8 days, a relay that blocks a set above `max_sync`,
+/// and the tap's `play`. The session's report and the tap.
+async fn blocked_row(events: Window, max_sync: usize, play: Play) -> (Session, Tap) {
+    let (_net, tap, mut run) = nip77(spread(1_000, events, 5), max_sync, play, limits()).await;
+    run.actor
+        .history(eight_days(), Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    (got, tap)
+}
+
+fn eight_days() -> Window {
+    Window {
+        t_from: T0,
+        t_to: T0 + 8 * DAY,
+    }
+}
+
+/// The tap appends `max` to each `NEG-ERR blocked` of the relay, as the 4th element of NIP-77.
+fn with_max(max: u64) -> Play {
+    Play {
+        down: Box::new(move |text| {
+            Some(
+                if text.starts_with(r#"["NEG-ERR""#) && text.contains(r#","blocked"#) {
+                    format!("{},{max}]", &text[..text.len() - 1])
+                } else {
+                    text.to_owned()
+                },
+            )
+        }),
+        ..Play::pass()
+    }
+}
+
+/// The tap answers each `NEG-OPEN` with `since` before `before` itself with `NEG-ERR blocked: too old`, and `max`
+/// as its 4th element when given.
+fn too_old(before: u64, max: Option<u64>) -> Play {
+    Play {
+        up: Box::new(move |text| {
+            if !text.starts_with(r#"["NEG-OPEN""#) || number(text, "since") >= before {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let max = max.map(|m| format!(",{m}")).unwrap_or_default();
+            Up::Answer(format!(r#"["NEG-ERR","{sub}","blocked: too old"{max}]"#))
+        }),
+        ..Play::pass()
+    }
+}
+
+/// The tap answers each `COUNT` of more than `above` as `over` makes it, and appends `max`, when given, to each
+/// `NEG-ERR blocked`: a relay whose `COUNT` cannot prove the size of a set that it refuses.
+fn count_above(above: u64, max: Option<u64>, over: fn(&str) -> String) -> Play {
+    let blocked = max.map_or(Play::pass(), with_max).down;
+    Play {
+        down: Box::new(move |text| {
+            if text.starts_with(r#"["COUNT""#) && number(text, "count") > above {
+                let sub = text.split('"').nth(3).unwrap();
+                Some(over(sub))
+            } else {
+                blocked(text)
+            }
+        }),
+        ..Play::pass()
+    }
+}
+
+/// A `COUNT` cut at 250 and not marked `approximate`, as the relays that cut it at 10,000 answer (the study "NIP-77
+/// share", `DECISIONS.md`), scaled to the 1,000 events of the session tests.
+fn cut_at_250(sub: &str) -> String {
+    format!(r#"["COUNT","{sub}",{{"count":250}}]"#)
+}
+
+/// The counts that the relay answered, as the actor got them.
+fn counts(tap: &Tap) -> Vec<u64> {
+    frames(tap, "COUNT", false)
+        .iter()
+        .map(|f| number(&f.text, "count"))
+        .collect()
+}
+
+/// Property (case table): `NEG-ERR blocked` with a maximum cuts the window by `COUNT` into pieces of at most that
+/// maximum; without one the window halves; a relay without `COUNT` gets the whole window and halves; a piece still
+/// refused at 1 h ends `refused_size`; a refusal that the relay's own numbers show is not for size (a count of 0, or
+/// one below another count of the session that is at most the maximum the relay names or a set it served) ends
+/// `refused_age` with no attempt further back; a count that is `approximate`, or that no other count of the session
+/// exceeds (a `COUNT` cut at the relay's limit: 1,000,000 or lower), proves no size, so its piece halves and the
+/// session ends `ok`. Every status but `ok` covers nothing. Source of truth: the corpus spread evenly over the
+/// window, the replay relay's refusal above `max_sync`, and the windows of the `NEG-OPEN`, `NEG-ERR` and `COUNT`
+/// frames in the tap's log.
+#[tokio::test(start_paused = true)]
+async fn blocked_halves_to_one_hour() {
+    let w = eight_days();
+
+    // No maximum: each refused window halves until its halves fit.
+    let (got, tap) = blocked_row(w, 300, Play::pass()).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 1_000);
+    assert_halves(&tap, w);
+    let (refused, reconciled) = refused_and_reconciled(&tap);
+    assert!(!refused.is_empty());
+    assert_tiles(&reconciled, w);
+    assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), 1_000);
+
+    // A maximum: cut by `COUNT` into ceil(1,000 / 300) = 4 pieces of at most 300.
+    let (got, tap) = blocked_row(w, 300, with_max(300)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    assert_eq!(opens.len(), 5, "{opens:?}");
+    assert_eq!(opens[0], w);
+    assert_tiles(&opens[1..], w);
+    assert!(opens[1..].iter().all(|p| p.t_to - p.t_from == 2 * DAY));
+    assert_eq!(frames(&tap, "NEG-ERR", false).len(), 1);
+    let counted = counts(&tap);
+    assert_eq!(counted[0], 1_000);
+    assert!(counted[1..].iter().all(|n| *n <= 300), "{counted:?}");
+
+    // No `COUNT`: the relay answers it with `CLOSED`, and the session asks it once, then halves.
+    let no_count = Play {
+        up: Box::new(|text| {
+            if text.starts_with(r#"["COUNT""#) {
+                let sub = text.split('"').nth(3).unwrap();
+                Up::Answer(format!(r#"["CLOSED","{sub}","unsupported: COUNT"]"#))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let (got, tap) = blocked_row(w, 300, no_count).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(frames(&tap, "COUNT", true).len(), 1);
+    assert_halves(&tap, w);
+    assert_tiles(&refused_and_reconciled(&tap).1, w);
+
+    // Refused at 1 h: a relay that refuses every set that is not empty.
+    let (got, tap) = blocked_row(w, 0, Play::pass()).await;
+    assert_eq!(got.end.status, Status::RefusedSize);
+    assert_halves(&tap, w);
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    let last = *opens.last().unwrap();
+    assert!(last.t_to - last.t_from <= HOUR, "{last:?}");
+    assert_eq!(refused_and_reconciled(&tap).0.last(), Some(&last));
+    // Every refused window but the last was longer than 1 h, so it halved.
+    let (refused, _) = refused_and_reconciled(&tap);
+    assert!(
+        refused[..refused.len() - 1]
+            .iter()
+            .all(|r| r.t_to - r.t_from > HOUR)
+    );
+
+    // For age, with a maximum above the set. The count of the whole window is the first of the session, so it can be
+    // the relay's limit and the window halves. The count of the newer half is lower: it is below any limit, and at
+    // most the maximum. The session ends there, and the older half is never asked.
+    let mid = w.t_from + 4 * DAY;
+    let newer = Window {
+        t_from: mid,
+        t_to: w.t_to,
+    };
+    let (got, tap) = blocked_row(w, 1_000_000, too_old(u64::MAX, Some(1_000_000))).await;
+    assert_eq!(got.end.status, Status::RefusedAge);
+    assert_eq!(counts(&tap), [1_000, 500]);
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    assert_eq!(opens, [w, newer]);
+    let counted: Vec<Window> = frames(&tap, "COUNT", true).iter().map(asked).collect();
+    assert_eq!(counted, [w, newer]);
+    assert!(got.need.is_empty());
+
+    // For age, without a maximum, on a window that the relay's `COUNT` shows empty.
+    let before = Window {
+        t_from: T0 - 8 * DAY,
+        t_to: T0,
+    };
+    let (got, tap) = blocked_row(before, 1_000_000, too_old(u64::MAX, None)).await;
+    assert_eq!(got.end.status, Status::RefusedAge);
+    assert_eq!(number(&frames(&tap, "COUNT", false)[0].text, "count"), 0);
+    assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 1);
+
+    // For age, without a maximum, on the older half of a window whose newer half the relay served: the newest
+    // pieces go first, so a refused piece of at most the count of a served one cannot be refused for its size. The
+    // relay serves 300 at most, and refuses each window that starts before the middle.
+    let (got, tap) = blocked_row(w, 300, too_old(mid, None)).await;
+    assert_eq!(got.end.status, Status::RefusedAge);
+    // The two newest quarters, 250 each, were served; the third newest was refused with 250 and not retried.
+    assert_eq!(
+        got.need.iter().map(Vec::len).collect::<Vec<_>>(),
+        [250, 250]
+    );
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    let quarter = Window {
+        t_from: w.t_from + 2 * DAY,
+        t_to: mid,
+    };
+    assert_eq!(opens.last(), Some(&quarter));
+    assert_eq!(opens.iter().filter(|o| o.t_to <= quarter.t_from).count(), 0);
+
+    // The same refusal for age behind a `COUNT` that the relay cuts at 250. The quarters count 250 like every larger
+    // set, so the count of the refused quarter proves nothing and it halves; its newer half counts 125, below the
+    // limit and at most the 250 that the relay served: for age, one cut later, and nothing further back is asked.
+    let play = Play {
+        up: too_old(mid, None).up,
+        down: count_above(250, None, cut_at_250).down,
+    };
+    let (got, tap) = blocked_row(w, 300, play).await;
+    assert_eq!(got.end.status, Status::RefusedAge);
+    assert_eq!(
+        got.need.iter().map(Vec::len).collect::<Vec<_>>(),
+        [250, 250]
+    );
+    assert_eq!(counts(&tap), [250, 250, 250, 250, 250, 250, 125]);
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    let eighth = Window {
+        t_from: w.t_from + 3 * DAY,
+        t_to: mid,
+    };
+    assert_eq!(opens.last(), Some(&eighth));
+    assert_eq!(opens.iter().filter(|o| o.t_to <= eighth.t_from).count(), 0);
+
+    // A `COUNT` that proves no size: the relay refuses every set above the most it serves, and its count of such a
+    // set is not the size of the set. Each row has the count of a set above `above` (the rest is counted as it
+    // is), the most that the relay serves, and the maximum that its `NEG-ERR blocked` names. In each, the window and
+    // its two halves are refused, and no count is proof that they fit: they halve to the quarters of 250, which the
+    // relay serves.
+    // At the limit of strfry: `COUNT` and `maxSyncEvents` both at 1,000,000, a month of 1,500,000, scaled.
+    let at_million: fn(&str) -> String = |sub| format!(r#"["COUNT","{sub}",{{"count":1000000}}]"#);
+    // An approximate `COUNT` that lies low: 250 for every set above 300, below the maximum of 300 that it names.
+    let approximate: fn(&str) -> String =
+        |sub| format!(r#"["COUNT","{sub}",{{"count":250,"approximate":true}}]"#);
+    for (row, above, max_sync, max, over) in [
+        ("cut at 1,000,000", 300, 300, Some(1_000_000), at_million),
+        ("approximate", 300, 300, Some(300), approximate),
+        // A limit below 1,000,000, not marked: the relay names a maximum above its `COUNT` limit.
+        ("cut at 250, a maximum", 250, 300, Some(300), cut_at_250),
+        // The same with no 4th element: the served quarters count 250, and so do the refused halves of 500.
+        ("cut at 250, no maximum", 250, 300, None, cut_at_250),
+        // The maximum that the relay names is its `COUNT` limit.
+        (
+            "cut at 250, the maximum too",
+            250,
+            250,
+            Some(250),
+            cut_at_250,
+        ),
+    ] {
+        let (got, tap) = blocked_row(w, max_sync, count_above(above, max, over)).await;
+        assert_eq!((got.end.status, got.end.window), (Status::Ok, w), "{row}");
+        assert_eq!(got.end.remote_ids, 1_000, "{row}");
+        assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), 1_000, "{row}");
+        assert_halves(&tap, w);
+        let (refused, reconciled) = refused_and_reconciled(&tap);
+        assert_eq!(refused.len(), 3, "{row}: {refused:?}");
+        assert_eq!(reconciled.len(), 4, "{row}: {reconciled:?}");
+        assert_tiles(&reconciled, w);
+        // The count of each refused half is the count of the whole window: it is no lower than another count.
+        let counted = counts(&tap);
+        let whole = counted[0];
+        assert_eq!(counted, [whole, whole, 250, 250, whole, 250, 250], "{row}");
+    }
+
+    // A count below an approximate one is no proof either. The relay marks its count of the whole window
+    // `approximate` (500) and cuts every other count at 250: the 250 of a half of 500 is below that 500 and at most
+    // the maximum of 300, and the half still halves.
+    let first = AtomicBool::new(true);
+    let cut = count_above(250, Some(300), cut_at_250).down;
+    let play = Play {
+        down: Box::new(move |text| {
+            if text.starts_with(r#"["COUNT""#) && first.swap(false, Ordering::SeqCst) {
+                let sub = text.split('"').nth(3).unwrap();
+                Some(format!(
+                    r#"["COUNT","{sub}",{{"count":500,"approximate":true}}]"#
+                ))
+            } else {
+                cut(text)
+            }
+        }),
+        ..Play::pass()
+    };
+    let (got, tap) = blocked_row(w, 300, play).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 1_000);
+    assert_eq!(counts(&tap), [500, 250, 250, 250, 250, 250, 250]);
+    let (refused, reconciled) = refused_and_reconciled(&tap);
+    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert_tiles(&reconciled, w);
+}
+
+/// Property: the counts and the served sets of one session prove nothing in the next. The first session of the window
+/// gets the true counts (1,000, then quarters of 250) and ends `ok`; then the relay cuts `COUNT` at 250, so the
+/// second `COUNT` of the same window is 250, below the 1,000 of the first session and at most the maximum of 300 that
+/// the relay names. The second session halves like the first and ends `ok` with every id, not `refused_age`.
+/// Source of truth: the corpus of the replay relay; the tap, which the test switches between the sessions.
+#[tokio::test(start_paused = true)]
+async fn count_moves_between_sessions() {
+    let w = eight_days();
+    let cut = Arc::new(AtomicBool::new(false));
+    let on = cut.clone();
+    let (cut_down, true_down) = (
+        count_above(250, Some(300), cut_at_250).down,
+        with_max(300).down,
+    );
+    let play = Play {
+        down: Box::new(move |text| {
+            if on.load(Ordering::SeqCst) {
+                cut_down(text)
+            } else {
+                true_down(text)
+            }
+        }),
+        ..Play::pass()
+    };
+    let (_net, tap, mut run) = nip77(spread(1_000, w, 25), 300, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    let first = counts(&tap);
+    assert_eq!(first, [1_000, 250, 250, 250, 250]);
+
+    cut.store(true, Ordering::SeqCst);
+    run.actor.history(w, Class::Nip77, SessionId(102), None);
+    let got = session(&mut run, SessionId(102)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 1_000);
+    assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), 1_000);
+    assert_eq!(counts(&tap)[first.len()..], [250; 7]);
+}
+
+/// Property: the proof that a refusal is not for size is a set that the relay served, not the `COUNT` of its piece:
+/// the set can be smaller than the count that came before it. The relay holds 250 events in each of the two newest
+/// quarters of the window, 280 in the next and 220 in the oldest; it counts each of the newest quarters 300 (50
+/// events left it before the `NEG-OPEN`), serves sets up to 300, and refuses each window that starts before the
+/// middle. The refused quarter of 280 is above the 250 that the relay served, so it halves; its newer half of 140
+/// ends the session `refused_age`. Source of truth: the corpus of the replay relay by quarter; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn served_set_proves_size_not_its_count() {
+    let w = eight_days();
+    let mid = w.t_from + 4 * DAY;
+    let quarter = |i: u64| Window {
+        t_from: w.t_from + 2 * i * DAY,
+        t_to: w.t_from + 2 * (i + 1) * DAY,
+    };
+    let corpus: Vec<Event> = [(220, 27), (280, 28), (250, 29), (250, 30)]
+        .into_iter()
+        .zip(0..)
+        .flat_map(|((n, salt), i)| spread(n, quarter(i), salt))
+        .collect();
+    let play = Play {
+        up: too_old(mid, None).up,
+        down: Box::new(|text| {
+            if text.starts_with(r#"["COUNT""#) && number(text, "count") == 250 {
+                let sub = text.split('"').nth(3).unwrap();
+                Some(format!(r#"["COUNT","{sub}",{{"count":300}}]"#))
+            } else {
+                Some(text.to_owned())
+            }
+        }),
+    };
+    let (_net, tap, mut run) = nip77(corpus, 300, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!(got.end.status, Status::RefusedAge);
+    assert_eq!(
+        got.need.iter().map(Vec::len).collect::<Vec<_>>(),
+        [250, 250]
+    );
+    assert_eq!(counts(&tap), [1_000, 500, 300, 300, 500, 280, 140]);
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    let eighth = Window {
+        t_from: w.t_from + 3 * DAY,
+        t_to: mid,
+    };
+    assert_eq!(opens[opens.len() - 2..], [quarter(1), eighth]);
+}
+
+/// Property: `stop` between the pieces of a refused window ends the session `interrupted` at that instant, covering
+/// nothing: the lists of the piece that completed were reported, no piece is asked after the stop, and every permit
+/// returns. The relay refuses the window and its newer half, serves the newest quarter, and never answers the `COUNT`
+/// of the next quarter. Source of truth: the tap, which drops the relay's 4th `COUNT` answer and logs every request;
+/// the pools.
+#[tokio::test(start_paused = true)]
+async fn stop_mid_halving() {
+    let w = eight_days();
+    let answered = AtomicU64::new(0);
+    let play = Play {
+        down: Box::new(move |text| {
+            let drop =
+                text.starts_with(r#"["COUNT""#) && answered.fetch_add(1, Ordering::SeqCst) >= 3;
+            (!drop).then(|| text.to_owned())
+        }),
+        ..Play::pass()
+    };
+    let (_net, tap, mut run) = nip77(spread(1_000, w, 26), 300, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    assert_eq!(run.open().await.method, Method::Neg);
+    let need = match run.next().await {
+        Report::Need { session, ids } => {
+            assert_eq!(session, SessionId(101));
+            ids
+        }
+        other => panic!("want the need list of the newest quarter, got {other:?}"),
+    };
+    assert_eq!(need.len(), 250);
+    let quarter = Window {
+        t_from: w.t_from + 6 * DAY,
+        t_to: w.t_to,
+    };
+    match run.next().await {
+        Report::Piece {
+            session,
+            window,
+            need,
+            have,
+            ..
+        } => assert_eq!(
+            (session, window, need, have),
+            (SessionId(101), quarter, 250, 0)
+        ),
+        other => panic!("want the piece of the newest quarter, got {other:?}"),
+    }
+    // With the clock held, the `COUNT` of the next quarter goes out and gets no answer.
+    for _ in 0..1_000 {
+        if frames(&tap, "COUNT", true).len() == 4 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let asked_before = (
+        frames(&tap, "COUNT", true).len(),
+        frames(&tap, "NEG-OPEN", true).len(),
+    );
+    assert_eq!(asked_before, (4, 3));
+    assert_eq!(refused_and_reconciled(&tap).0.len(), 2);
+    let stopped_ms = run.clock.unix_ms();
+    let pool = run.pool.clone();
+    let rest = run.stop(Stop::Removed).await;
+    let end = rest
+        .iter()
+        .find_map(|r| match r {
+            Report::SessionEnd(e) if e.method == Method::Neg => Some(e),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(end.status, Status::Interrupted);
+    assert_eq!(end.window.t_from, end.window.t_to);
+    assert_eq!(end.ended_ms, stopped_ms);
+    // The piece in flight at the stop is reported by no list and no `Piece`; the one before it was reported once.
+    assert!(!rest.iter().any(|r| matches!(
+        r,
+        Report::Need { .. } | Report::Have { .. } | Report::Piece { .. }
+    )));
+    let asked_after = (
+        frames(&tap, "COUNT", true).len(),
+        frames(&tap, "NEG-OPEN", true).len(),
+    );
+    assert_eq!(asked_after, asked_before);
+    for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
+        assert_eq!(pool.in_use(kind), 0, "{kind:?}");
+    }
+}
+
+/// Frames of the actor above this many bytes on the wire are refused by the relays of the frame limit tests.
+const REFUSED_ABOVE: usize = 8_192;
+
+/// Property: a relay that closes the socket right after a frame of ours over 8,192 B makes each next session send
+/// frames of at most half the limit before, down to 4,096 B (bytes before hex), and the session at that limit
+/// completes; each session the relay closed ends `interrupted` and covers nothing.
+/// Source of truth: the frames of the actor in the tap's log, which closes the connection at such a frame; the
+/// relay's set and the local set by set difference.
+#[tokio::test(start_paused = true)]
+async fn frame_limit_halves() {
+    let play = Play {
+        up: Box::new(|text| {
+            if text.len() > REFUSED_ABOVE {
+                Up::Close
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    halves_to_floor(play).await;
+}
+
+/// Property: as `frame_limit_halves`, with a relay that answers such a frame with a `NOTICE` and drops it: the
+/// session ends `interrupted` at the silence that follows, and the next one sends half.
+/// Source of truth: as `frame_limit_halves`.
+#[tokio::test(start_paused = true)]
+async fn notice_halves_frame_limit() {
+    let play = Play {
+        up: Box::new(|text| {
+            if text.len() > REFUSED_ABOVE {
+                Up::Answer(r#"["NOTICE","error: message too large"]"#.to_owned())
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    halves_to_floor(play).await;
+}
+
+/// Sessions on one window against a relay that refuses frames over `REFUSED_ABOVE` by `play`, until one completes.
+async fn halves_to_floor(play: Play) {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let corpus = spread(5_000, w, 6);
+    // Ids that the relay lacks: the client sends them in id lists, in frames as large as its limit.
+    let local = local_of(&spread(5_000, w, 7));
+    let (_net, tap, mut run) = nip77(corpus, 1_000_000, play, limits()).await;
+    let mut limit = 500_000;
+    for n in 0..10 {
+        let seen = tap.log().len();
+        let id = SessionId(101 + n);
+        run.actor
+            .history(w, Class::Nip77, id, Some(LocalSet(local.clone())));
+        let got = session(&mut run, id).await;
+        let sent: Vec<Frame> = tap.log()[seen..]
+            .iter()
+            .filter(|f| f.out && matches!(f.head().0, "NEG-OPEN" | "NEG-MSG"))
+            .cloned()
+            .collect();
+        let payload = sent
+            .iter()
+            .map(|f| (f.len - envelope(f)) / 2)
+            .max()
+            .unwrap();
+        assert!(payload <= limit, "session {n}: {payload} B above {limit} B");
+        if sent.iter().any(|f| f.len > REFUSED_ABOVE) {
+            assert_eq!(got.end.status, Status::Interrupted, "session {n}");
+            limit = (limit / 2).max(4_096);
+            continue;
+        }
+        assert_eq!(limit, 4_096, "session {n}");
+        assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+        assert_eq!(got.end.remote_ids, 5_000);
+        assert_eq!(got.have.len(), 5_000);
+        return;
+    }
+    panic!("no session completed");
+}
+
+/// The bytes of a `NEG-OPEN` or `NEG-MSG` frame around its hex payload, the last string of the array.
+fn envelope(f: &Frame) -> usize {
+    match f.head().0 {
+        "NEG-MSG" => format!(r#"["NEG-MSG","{}",""]"#, f.head().1).len(),
+        _ => {
+            let w = asked(f);
+            format!(
+                r#"["NEG-OPEN","{}",{{"since":{},"until":{}}},""]"#,
+                f.head().1,
+                w.t_from,
+                w.t_to - 1
+            )
+            .len()
+        }
+    }
+}
+
+/// Property: a relay whose `COUNT` lies high cuts its window into pieces of 1 h at most, never shorter: the requests
+/// stay bounded by the hours of the window, and the session still reads the whole set. Source of truth: the corpus
+/// of the relay; the tap, which writes every `COUNT` answer of the relay as 10^15.
+#[tokio::test(start_paused = true)]
+async fn lying_count_is_bounded() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let play = Play {
+        down: Box::new(|text| {
+            Some(if text.starts_with(r#"["COUNT""#) {
+                let sub = text.split('"').nth(3).unwrap();
+                format!(r#"["COUNT","{sub}",{{"count":1000000000000000}}]"#)
+            } else {
+                text.to_owned()
+            })
+        }),
+        ..Play::pass()
+    };
+    let (_net, tap, mut run) = nip77(spread(500, w, 8), 1_000_000, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 500);
+    let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    assert_eq!(opens.len(), 24);
+    assert!(opens.iter().all(|p| p.t_to - p.t_from == HOUR));
+    assert_tiles(&opens, w);
+    assert_eq!(frames(&tap, "COUNT", true).len(), 1 + 24);
+}
+
+/// Property (case table): a `NEG-ERR` that is no `blocked` ends the session at once: `rate-limited:` as `refused`,
+/// with the pause of the host and its halved request rate, as a `CLOSED rate-limited:` (docs/spec/collect.md#backoff);
+/// any other reason as `interrupted`, with no pause; no retry, and the relay's text goes nowhere but the status.
+/// Source of truth: the tap, which answers the `NEG-OPEN` in place of the relay; the start values of #backoff.
+#[tokio::test(start_paused = true)]
+async fn neg_err_ends_session() {
+    for (reason, want) in [
+        ("closed: you took too long", Status::Interrupted),
+        ("error: \u{2028}bad", Status::Interrupted),
+        ("rate-limited: slow down", Status::Refused),
+    ] {
+        let play = Play {
+            up: Box::new(move |text| {
+                if text.starts_with(r#"["NEG-OPEN""#) {
+                    let sub = text.split('"').nth(3).unwrap();
+                    Up::Answer(format!(r#"["NEG-ERR","{sub}","{reason}"]"#))
+                } else {
+                    Up::Pass(text.to_owned())
+                }
+            }),
+            ..Play::pass()
+        };
+        let w = eight_days();
+        let (_net, tap, mut run) = nip77(spread(100, w, 9), 1_000_000, play, limits()).await;
+        run.actor.history(w, Class::Nip77, SessionId(101), None);
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!(got.end.status, want, "{reason}");
+        assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 1, "{reason}");
+        assert!(!got.end.filter.contains("slow") && !got.end.filter.contains("long"));
+        if want == Status::Refused {
+            assert_eq!(got.refused, [Refusal::ClosedRateLimited]);
+            assert_paused(&run, 60);
+        } else {
+            assert_not_paused(&run, &got);
+        }
+    }
+}
+
+/// The host of `run` is paused for the first wait of a run of refusals, `wait_s`, from about now, and its request
+/// rate is halved once (docs/spec/collect.md#backoff, start values).
+fn assert_paused(run: &Run, wait_s: u32) {
+    let pause = run.table.paused(&run.url).unwrap();
+    assert_eq!(pause.wait_s, wait_s);
+    let left_ms = pause.until_ms - run.clock.unix_ms();
+    // The spread is ±20% of the wait, and never below the relay's own value.
+    let wait_ms = i64::from(wait_s) * 1_000;
+    assert!(
+        left_ms > wait_ms * 4 / 5 - 1_000 && left_ms <= wait_ms * 6 / 5,
+        "{left_ms}"
+    );
+    assert_eq!(run.table.ceiling(&run.url), REQUESTS_PER_MINUTE / 2);
+}
+
+/// No refusal: no report of one, no pause, the full request rate.
+fn assert_not_paused(run: &Run, got: &Session) {
+    assert!(got.refused.is_empty(), "{:?}", got.refused);
+    assert!(run.table.paused(&run.url).is_none());
+    assert_eq!(run.table.ceiling(&run.url), REQUESTS_PER_MINUTE);
+}
+
+/// Property (case table): a relay whose `NEG-MSG` is not hex, or larger than the NIP-77 message limit, or that falls
+/// silent, ends the session `interrupted`: at once for the first two, after `silent_s` for the silence; the message
+/// above the limit is named in the filter, and no frame of the relay is read past it. Source of truth: the tap, which
+/// changes or drops the relay's frames; the paused clock for the times.
+#[tokio::test(start_paused = true)]
+async fn broken_neg_msg_interrupts() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let silent_ms = i64::from(limits().silent_s) * 1_000;
+    let rewrite = |to: fn(&str) -> Option<String>| Play {
+        down: Box::new(move |text| {
+            if text.starts_with(r#"["NEG-MSG""#) {
+                to(text)
+            } else {
+                Some(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let not_hex: fn(&str) -> Option<String> = |text| {
+        let sub = text.split('"').nth(3).unwrap();
+        Some(format!(r#"["NEG-MSG","{sub}","zz"]"#))
+    };
+    let dropped: fn(&str) -> Option<String> = |_| None;
+    let same: fn(&str) -> Option<String> = |text| Some(text.to_owned());
+    let mut small = limits();
+    small.neg_message_max = 64 * 1024;
+    // 20,000 ids that the local set lacks: the relay's first answer is above 64 KiB.
+    let rows = [
+        ("not hex", not_hex, limits(), false),
+        ("silent", dropped, limits(), true),
+        ("above the limit", same, small, false),
+    ];
+    for (row, to, limits, silent) in rows {
+        let (_net, tap, mut run) =
+            nip77(spread(20_000, w, 10), 1_000_000, rewrite(to), limits).await;
+        run.actor.history(w, Class::Nip77, SessionId(101), None);
+        let got = session(&mut run, SessionId(101)).await;
+        let e = &got.end;
+        assert_eq!(e.status, Status::Interrupted, "{row}");
+        assert!(got.need.is_empty(), "{row}");
+        let took = e.ended_ms - e.started_ms;
+        if silent {
+            assert!(took >= silent_ms, "{row}: {took}");
+        } else {
+            assert!(took < silent_ms, "{row}: {took}");
+        }
+        assert_eq!(
+            e.filter.contains(r#""gap":"message_limit""#),
+            row == "above the limit",
+            "{row}"
+        );
+        if row == "not hex" {
+            // The reconciliation that cannot go on is closed on the relay.
+            logged(&tap, "NEG-CLOSE").await;
+        }
+    }
+}
+
+/// Property: frames that are not the answer to our last NIP-77 frame (another reconciliation's, a late `EVENT`) do
+/// not hold the session open: it ends `interrupted` `silent_s` after its `NEG-OPEN`, although such frames keep coming.
+/// Source of truth: the tap, which keeps the `NEG-OPEN` from the relay and sends such a frame every 10 s for 60 s;
+/// the paused clock for the times.
+#[tokio::test(start_paused = true)]
+async fn other_frames_do_not_hold_session() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let play = Play {
+        up: Box::new(|text| {
+            if !text.starts_with(r#"["NEG-OPEN""#) {
+                return Up::Pass(text.to_owned());
+            }
+            let later = (1..=6)
+                .map(|n| {
+                    let text = if n % 2 == 0 {
+                        r#"["NEG-MSG","neg-0-1","6100"]"#
+                    } else {
+                        r#"["EVENT","h0",{}]"#
+                    };
+                    (Duration::from_secs(10 * n), text.to_owned())
+                })
+                .collect();
+            Up::Later(later)
+        }),
+        ..Play::pass()
+    };
+    let (_net, tap, mut run) = nip77(spread(100, w, 17), 1_000_000, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!(got.end.status, Status::Interrupted);
+    let opened = frames(&tap, "NEG-OPEN", true).len();
+    assert_eq!(opened, 1);
+    let silent_ms = i64::from(limits().silent_s) * 1_000;
+    let took = got.end.ended_ms - got.end.started_ms;
+    assert!(took >= silent_ms && took < silent_ms + 10_000, "{took}");
+}
+
+/// The tap calls `on_first` once, at the first `NEG-MSG` of the relay, before it passes it; `NEG-ERR blocked` gets
+/// `max` as its 4th element.
+fn at_first_msg(max: u64, on_first: impl Fn() + Send + Sync + 'static) -> Play {
+    let first = AtomicBool::new(true);
+    let with_max = with_max(max).down;
+    Play {
+        down: Box::new(move |text| {
+            if text.starts_with(r#"["NEG-MSG""#) && first.swap(false, Ordering::SeqCst) {
+                on_first();
+            }
+            with_max(text)
+        }),
+        ..Play::pass()
+    }
+}
+
+/// Property: a host pause that begins in the middle of a reconciliation lets its `NEG-MSG` rounds end (they are no new
+/// requests), and stops the next `COUNT` or `NEG-OPEN`: the session reports the lists of the piece it completed and
+/// ends `refused`, covering nothing. Source of truth: the tap, which sets the pause in the actor's table when it passes
+/// the relay's first `NEG-MSG`, and logs every request after it.
+#[tokio::test(start_paused = true)]
+async fn pause_mid_session_refuses_next_piece() {
+    let w = eight_days();
+    let table: Arc<OnceLock<(Table, RelayUrl)>> = Arc::new(OnceLock::new());
+    let shared = table.clone();
+    let play = at_first_msg(300, move || {
+        let (table, url) = shared.get().unwrap();
+        let pause = Pause {
+            until_ms: BASE_MS + 10 * 86_400_000,
+            wait_s: 600,
+        };
+        table.pause(url, pause);
+    });
+    let (_net, tap, mut run) = nip77(spread(1_000, w, 11), 300, play, limits()).await;
+    assert!(table.set((run.table.clone(), run.url.clone())).is_ok());
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!(got.end.status, Status::Refused);
+    // The whole window was refused with a maximum, then the first quarter was counted and reconciled.
+    assert_eq!(got.need.len(), 1);
+    assert_eq!(got.need[0].len(), 250);
+    assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 2);
+    assert_eq!(frames(&tap, "COUNT", true).len(), 2);
+}
+
+/// Property: `stop` in the middle of a reconciliation ends the session `interrupted` at that instant, covering
+/// nothing, with no `NEG-CLOSE`; the permits of the local set and of the answer return. Source of truth: the tap,
+/// whose relay never answers the `NEG-OPEN`, and the pools.
+#[tokio::test(start_paused = true)]
+async fn stop_mid_reconciliation() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let play = Play {
+        down: Box::new(|text| (!text.starts_with(r#"["NEG-MSG""#)).then(|| text.to_owned())),
+        ..Play::pass()
+    };
+    let (_net, tap, mut run) = nip77(spread(100, w, 12), 1_000_000, play, limits()).await;
+    let local = local_of(&spread(1_000, w, 13));
+    run.actor
+        .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+    let open = run.open().await;
+    assert_eq!(open.method, Method::Neg);
+    logged(&tap, "NEG-OPEN").await;
+    assert!(run.pool.in_use(PoolKind::History) >= 1_000 * LOCAL_ID_BYTES);
+    let stopped_ms = run.clock.unix_ms();
+    let pool = run.pool.clone();
+    let rest = run.stop(Stop::Removed).await;
+    let end = rest
+        .iter()
+        .find_map(|r| match r {
+            Report::SessionEnd(e) if e.method == Method::Neg => Some(e),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(end.status, Status::Interrupted);
+    assert_eq!(end.window.t_from, end.window.t_to);
+    assert_eq!(end.ended_ms, stopped_ms);
+    assert!(frames(&tap, "NEG-CLOSE", true).is_empty());
+    for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
+        assert_eq!(pool.in_use(kind), 0, "{kind:?}");
+    }
+}
+
+/// Property: the local set holds history permits of 40 B per id while its session runs (docs/spec/flow.md#permits,
+/// item 4), and a local set that leaves no room for one answer beside it in the whole history pool ends `budget`
+/// with no request. Source of truth: the pool, read by the tap at the relay's first `NEG-MSG`, and the tap's log.
+#[tokio::test(start_paused = true)]
+async fn local_set_holds_permits() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let pool: Arc<OnceLock<Pool>> = Arc::new(OnceLock::new());
+    let held = Arc::new(AtomicU64::new(0));
+    let (seen, read) = (pool.clone(), held.clone());
+    let play = at_first_msg(1_000_000, move || {
+        read.store(
+            seen.get().unwrap().in_use(PoolKind::History),
+            Ordering::SeqCst,
+        );
+    });
+    let (_net, tap, mut run) = nip77(spread(100, w, 14), 1_000_000, play, limits()).await;
+    assert!(pool.set(run.pool.clone()).is_ok());
+    let local = local_of(&spread(10_000, w, 15));
+    run.actor
+        .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!(got.end.status, Status::Ok);
+    assert!(held.load(Ordering::SeqCst) >= 10_000 * LOCAL_ID_BYTES);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+
+    let fits = (POOL_BYTES - u64::try_from(limits().neg_message_max).unwrap()) / LOCAL_ID_BYTES;
+    let too_many = spread(fits + 1, w, 16);
+    let asked = tap.log().len();
+    run.actor.history(
+        w,
+        Class::Nip77,
+        SessionId(102),
+        Some(LocalSet(local_of(&too_many))),
+    );
+    let got = session(&mut run, SessionId(102)).await;
+    assert_eq!(got.end.status, Status::Budget);
+    let requests = tap.log()[asked..]
+        .iter()
+        .filter(|f| f.out && matches!(f.head().0, "COUNT" | "NEG-OPEN"))
+        .count();
+    assert_eq!(requests, 0);
+}
+
+/// Property: with no history credit the session asks nothing and ends `budget`, its local set unheld; with credit
+/// again the next session runs. Source of truth: the credit that the test sets; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn no_credit_is_budget() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let (_net, tap, mut run) = nip77(spread(100, w, 18), 1_000_000, Play::pass(), limits()).await;
+    run.pool.credit().set(0);
+    let local = LocalSet(local_of(&spread(10, w, 19)));
+    run.actor
+        .history(w, Class::Nip77, SessionId(101), Some(local.clone()));
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!(got.end.status, Status::Budget);
+    assert!(tap.history().is_empty());
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+
+    run.pool.credit().set(POOL_BYTES);
+    run.actor
+        .history(w, Class::Nip77, SessionId(102), Some(local));
+    let got = session(&mut run, SessionId(102)).await;
+    assert_eq!((got.end.status, got.end.remote_ids), (Status::Ok, 100));
+}
+
+/// The tap answers each `COUNT` of the actor with `answer(sub)` in place of the relay.
+fn count_answered(answer: fn(&str) -> String) -> Play {
+    Play {
+        up: Box::new(move |text| {
+            if text.starts_with(r#"["COUNT""#) {
+                Up::Answer(answer(text.split('"').nth(3).unwrap()))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    }
+}
+
+/// Property (case table): a `COUNT` refused with `CLOSED rate-limited:` or a rate `NOTICE` pauses the host, for the
+/// relay's own milliseconds when it names them, halves its request rate, and ends the session `refused` with no
+/// `NEG-OPEN` (docs/spec/collect.md#backoff, rules 3 to 5); a `NOTICE` with no rate word only makes the relay one
+/// without `COUNT`, and the session ends `ok` with no pause. Source of truth: the tap, which answers the `COUNT` in
+/// place of the relay; the start values of #backoff.
+#[tokio::test(start_paused = true)]
+async fn count_refusal_pauses_host() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    // The answer to the `COUNT`, and the refusal it is with the first wait it gives, if any.
+    type Row = (&'static str, fn(&str) -> String, Option<(Refusal, u32)>);
+    let rows: [Row; 3] = [
+        (
+            "closed",
+            |sub| format!(r#"["CLOSED","{sub}","rate-limited: slow down","120000"]"#),
+            Some((Refusal::ClosedRateLimited, 120)),
+        ),
+        (
+            "notice",
+            |_| r#"["NOTICE","Rate limit exceeded"]"#.to_owned(),
+            Some((Refusal::Notice, 60)),
+        ),
+        (
+            "other notice",
+            |_| r#"["NOTICE","unknown message type"]"#.to_owned(),
+            None,
+        ),
+    ];
+    for (row, answer, want) in rows {
+        let (_net, tap, mut run) = nip77(
+            spread(100, w, 20),
+            1_000_000,
+            count_answered(answer),
+            limits(),
+        )
+        .await;
+        run.actor.history(w, Class::Nip77, SessionId(101), None);
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!(frames(&tap, "COUNT", true).len(), 1, "{row}");
+        match want {
+            Some((refusal, wait_s)) => {
+                assert_eq!(got.end.status, Status::Refused, "{row}");
+                assert_eq!(got.refused, [refusal], "{row}");
+                assert_paused(&run, wait_s);
+                assert!(frames(&tap, "NEG-OPEN", true).is_empty(), "{row}");
+            }
+            None => {
+                assert_eq!((got.end.status, got.end.remote_ids), (Status::Ok, 100));
+                assert_not_paused(&run, &got);
+            }
+        }
+    }
+}
+
+/// Property (case table): a rate `NOTICE` while the `NEG-OPEN` waits for its first answer refuses it: the host pauses,
+/// the session ends `refused`, and the reconciliation, which the relay may still hold, gets its `NEG-CLOSE`
+/// (docs/spec/collect.md#backoff, rule 5). The same `NOTICE` after the relay answered the `NEG-OPEN` refuses nothing:
+/// the round it follows goes unanswered, and the session ends `interrupted` at the silence, with no pause. Source of
+/// truth: the tap, which answers the first `NEG-OPEN` or the first `NEG-MSG` of the actor in place of the relay.
+#[tokio::test(start_paused = true)]
+async fn neg_open_notice_refuses() {
+    const NOTICE: &str = r#"["NOTICE","slow down: rate limit"]"#;
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    for kind in ["NEG-OPEN", "NEG-MSG"] {
+        let head = format!(r#"["{kind}""#);
+        let play = Play {
+            up: Box::new(move |text| {
+                if text.starts_with(&head) {
+                    Up::Answer(NOTICE.to_owned())
+                } else {
+                    Up::Pass(text.to_owned())
+                }
+            }),
+            ..Play::pass()
+        };
+        // 20,000 ids that the local set lacks: the reconciliation takes more than one round.
+        let (_net, tap, mut run) = nip77(spread(20_000, w, 21), 1_000_000, play, limits()).await;
+        run.actor.history(w, Class::Nip77, SessionId(101), None);
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!(frames(&tap, "NOTICE", false).len(), 1, "{kind}");
+        if kind == "NEG-OPEN" {
+            assert_eq!(got.end.status, Status::Refused);
+            assert_eq!(got.refused, [Refusal::Notice]);
+            assert_paused(&run, 60);
+            logged(&tap, "NEG-CLOSE").await;
+        } else {
+            assert_eq!(got.end.status, Status::Interrupted);
+            assert!(!frames(&tap, "NEG-MSG", false).is_empty());
+            assert_not_paused(&run, &got);
+        }
+        assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 1, "{kind}");
+    }
+}
+
+/// Property: the history socket of a NIP-77 session that its relay refuses at the upgrade, HTTP 429 with
+/// `Retry-After: 120`, pauses the host for those 120 s, halves its request rate, and ends the session `refused` with
+/// no request (docs/spec/collect.md#backoff). Source of truth: a relay of the test that upgrades the first connection,
+/// the live one, and answers the second with the 429 it writes.
+#[tokio::test(start_paused = true)]
+async fn history_dial_refused() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut run = spawn_limits(Some(listener.local_addr().unwrap()), None, limits());
+    let (tcp, _) = listener.accept().await.unwrap();
+    tcp.set_nodelay(true).unwrap();
+    let (mut to_actor, mut from_actor) =
+        tokio_tungstenite::accept_async(tcp).await.unwrap().split();
+    // The live socket: each `REQ` gets its `EOSE`; every frame of the actor is kept.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let kept = seen.clone();
+    tokio::spawn(async move {
+        while let Some(Ok(msg)) = from_actor.next().await {
+            let Message::Text(text) = msg else { continue };
+            kept.lock().unwrap().push(text.to_string());
+            if text.starts_with(r#"["REQ""#) {
+                let sub = text.split('"').nth(3).unwrap().to_owned();
+                let eose = format!(r#"["EOSE","{sub}"]"#);
+                if to_actor.send(Message::text(eose)).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let (mut tcp, _) = listener.accept().await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        assert_eq!(tcp.read(&mut byte).await.unwrap(), 1);
+        head.push(byte[0]);
+    }
+    tcp.write_all(
+        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!(got.end.status, Status::Refused);
+    assert_eq!(got.refused, [Refusal::Http(429)]);
+    assert_paused(&run, 120);
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|t| t.starts_with(r#"["REQ""#)),
+        "only the live socket asked: {seen:?}"
+    );
+}
+
+/// A NIP-77 relay whose first session ran `ok` and left the history socket open, then every request slot of its host
+/// taken for the minute: the next session's `COUNT` waits for a slot with no dial and no read on the way. The tap,
+/// the run, and the number of `COUNT`s sent so far.
+async fn waiting_for_a_slot(w: Window) -> (bigbrotr_replay::Handle, Tap, Run, usize) {
+    let (net, tap, mut run) = nip77(spread(100, w, 22), 1_000_000, Play::pass(), limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    assert_eq!(
+        session(&mut run, SessionId(101)).await.end.status,
+        Status::Ok
+    );
+    while run.table.try_request(&run.url).is_ok() {}
+    let counts = frames(&tap, "COUNT", true).len();
+    run.actor.history(w, Class::Nip77, SessionId(102), None);
+    let open = run.held().await;
+    assert!(matches!(open, Report::SessionOpen(o) if o.session == SessionId(102)));
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    (net, tap, run, counts)
+}
+
+/// Property: a refusal of another session of the host, while this session's request waits for room under the host
+/// ceiling, stops that request: the session ends `refused` with nothing sent, and reports no refusal of its own,
+/// which the relay never gave (docs/spec/collect.md#backoff, rule 3). Source of truth: the pause that the test writes
+/// into the shared table, as the other session does; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn pause_while_waiting_for_a_slot() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let (_net, tap, mut run, counts) = waiting_for_a_slot(w).await;
+    run.table
+        .refused(&run.url, Refusal::ClosedRateLimited, Some(120), 0);
+    let (before, end) = run.until_end().await;
+    assert_eq!((end.session, end.status), (SessionId(102), Status::Refused));
+    assert_eq!(end.window.t_from, end.window.t_to);
+    assert!(before.is_empty(), "{before:?}");
+    assert_eq!(frames(&tap, "COUNT", true).len(), counts);
+    assert_eq!(run.table.ceiling(&run.url), REQUESTS_PER_MINUTE / 2);
+}
+
+/// Property: `stop` while the session's request waits for room under the host ceiling ends it `interrupted` at the
+/// stop instant, covering nothing, with nothing sent and every permit back. Source of truth: the tap's log, the pools.
+#[tokio::test(start_paused = true)]
+async fn stop_while_waiting_for_a_slot() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let (_net, tap, run, counts) = waiting_for_a_slot(w).await;
+    let stopped_ms = run.clock.unix_ms();
+    let pool = run.pool.clone();
+    let rest = run.stop(Stop::Removed).await;
+    let end = rest
+        .iter()
+        .find_map(|r| match r {
+            Report::SessionEnd(e) if e.session == SessionId(102) => Some(e),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(end.status, Status::Interrupted);
+    assert_eq!(end.window.t_from, end.window.t_to);
+    assert_eq!(end.ended_ms, stopped_ms);
+    assert_eq!(frames(&tap, "COUNT", true).len(), counts);
+    for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
+        assert_eq!(pool.in_use(kind), 0, "{kind:?}");
+    }
+}
+
+/// Property: two relays of one host, each in a NIP-77 session: the first refuses the `NEG-OPEN` with `NEG-ERR
+/// rate-limited:` while the `COUNT` of the second is in flight; the second relay then refuses that `COUNT` with
+/// `CLOSED rate-limited:`. Each session ends `refused` and each actor reports its refusal, but the host gets one pause
+/// of the first wait and one halving of its request rate: the second refusal answers a request sent before the pause
+/// (docs/spec/collect.md#backoff, rule 4). Source of truth: the two taps, the start values of #backoff.
+#[tokio::test(start_paused = true)]
+async fn refused_beside_a_session_in_flight() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let first_play = Play {
+        up: Box::new(|text| {
+            if text.starts_with(r#"["NEG-OPEN""#) {
+                let sub = text.split('"').nth(3).unwrap();
+                Up::Answer(format!(r#"["NEG-ERR","{sub}","rate-limited: slow down"]"#))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let (net, _first_tap, mut first) =
+        nip77(spread(100, w, 23), 1_000_000, first_play, limits()).await;
+    // The second relay answers its `COUNT` 20 s later; the clock is held until the first session ends.
+    let second_play = Play {
+        up: Box::new(|text| {
+            if text.starts_with(r#"["COUNT""#) {
+                let sub = text.split('"').nth(3).unwrap();
+                let closed = format!(r#"["CLOSED","{sub}","rate-limited: slow down"]"#);
+                Up::Later(vec![(Duration::from_secs(20), closed)])
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let second_tap = Tap::play(net.addr(0), second_play).await;
+    let mut second = first.beside(second_tap.addr, bigbrotr_core::RelayId(9));
+    assert_eq!(second.open().await.method, Method::Live);
+    second.actor.history(w, Class::Nip77, SessionId(201), None);
+    assert!(matches!(second.held().await, Report::SessionOpen(_)));
+    logged(&second_tap, "COUNT").await;
+
+    first.actor.history(w, Class::Nip77, SessionId(101), None);
+    let mut reports = Vec::new();
+    let end = loop {
+        match first.held().await {
+            Report::SessionEnd(e) => break e,
+            other => reports.push(other),
+        }
+    };
+    assert_eq!((end.session, end.status), (SessionId(101), Status::Refused));
+    assert!(matches!(
+        reports.as_slice(),
+        [
+            Report::SessionOpen(_),
+            Report::Refused {
+                refusal: Refusal::ClosedRateLimited,
+                ..
+            }
+        ]
+    ));
+    let pause = first.table.paused(&first.url).unwrap();
+    assert_eq!(pause.wait_s, 60);
+    assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+
+    let (before, end) = second.until_end().await;
+    assert_eq!((end.session, end.status), (SessionId(201), Status::Refused));
+    assert!(matches!(
+        before.as_slice(),
+        [Report::Refused {
+            refusal: Refusal::ClosedRateLimited,
+            ..
+        }]
+    ));
+    assert_eq!(first.table.paused(&first.url), Some(pause));
+    assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+    assert!(frames(&second_tap, "NEG-OPEN", true).is_empty());
+}
+
+/// Property: a complete NIP-77 round is a successful request, so the next refusal of its host starts a new run at the
+/// first wait instead of doubling the last one (docs/spec/collect.md#backoff). The relay refuses the first and the
+/// third `NEG-OPEN` with `NEG-ERR rate-limited:`; the session between them, after the pause, reconciles. Source of
+/// truth: the tap, which counts the `NEG-OPEN`s; the start values of #backoff.
+#[tokio::test(start_paused = true)]
+async fn success_resets_the_refusal_wait() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let opens = AtomicU64::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            if text.starts_with(r#"["NEG-OPEN""#) && opens.fetch_add(1, Ordering::SeqCst) != 1 {
+                let sub = text.split('"').nth(3).unwrap();
+                Up::Answer(format!(r#"["NEG-ERR","{sub}","rate-limited: slow down"]"#))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let (_net, _tap, mut run) = nip77(spread(100, w, 24), 1_000_000, play, limits()).await;
+    for (id, want) in [
+        (101, Status::Refused),
+        (102, Status::Ok),
+        (103, Status::Refused),
+    ] {
+        if let Some(pause) = run.table.paused(&run.url) {
+            let left = pause.until_ms - run.clock.unix_ms();
+            tokio::time::advance(Duration::from_millis(u64::try_from(left).unwrap())).await;
+        }
+        run.actor.history(w, Class::Nip77, SessionId(id), None);
+        let got = session(&mut run, SessionId(id)).await;
+        assert_eq!(got.end.status, want, "{id}");
+        if want == Status::Refused {
+            assert_eq!(run.table.paused(&run.url).unwrap().wait_s, 60, "{id}");
+        }
+    }
 }

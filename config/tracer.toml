@@ -1,4 +1,4 @@
-# The configuration of the v0.1 tracer: the dev Compose stack (compose.yaml) and staging run collect with it.
+# The configuration of the v0.1 tracer: the dev Compose stack (compose.yaml) runs collect with it.
 # Every key: docs/spec/config.md. The relays equal config/tracer-relays.txt (deploy::tracer_files_agree).
 
 [collect]

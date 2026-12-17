@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
@@ -46,7 +47,6 @@ use bigbrotr_core::{
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::EPOCH_MIN;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, CursorMove, SessionMethod, SessionRow, Stream, Writer};
 use secp256k1::{Keypair, schnorr};
@@ -361,7 +361,7 @@ async fn measure(
         .clamp(2, 8);
     let mut gen_rx = spawn_generators(plan, ticks_total, threads);
 
-    let mut ids = SessionIds::default();
+    let mut ids = writer.session_ids();
     let mut live: Vec<(SessionId, i64)> = Vec::new();
     let mut last_recv: HashMap<u32, i64> = HashMap::new();
     let mut history_min: HashMap<u32, u64> = HashMap::new();
@@ -378,7 +378,7 @@ async fn measure(
     };
     let mut open_items = 0u64;
     for &r in &relays {
-        let id = ids.next(db.store()).await.map_err(|e| e.to_string())?;
+        let id = ids.next().await.map_err(|e| e.to_string())?;
         open.push_session(session(id, r, t0_ms, 0, Status::Open));
         live.push((id, t0_ms));
         pushed.sessions += 1;
@@ -527,7 +527,7 @@ async fn measure(
                         let (id, started) = live[i];
                         let ended = last_recv.get(&r.0).copied().unwrap_or(started).max(started);
                         open.push_session(session(id, r, started, ended, Status::Ok));
-                        let id = ids.next(db.store()).await.map_err(|e| e.to_string())?;
+                        let id = ids.next().await.map_err(|e| e.to_string())?;
                         open.push_session(session(id, r, ended, 0, Status::Open));
                         live[i] = (id, ended);
                         pushed.sessions += 1;
@@ -978,12 +978,17 @@ fn gen_tick(plan: &Plan, j: u64) -> GenTick {
         let later_n = 5 + u64::from(rng.below(100) < 31);
         let start = rng.below(ring);
         let relay = |k: u64| plan.relays[usize::try_from((start + k) % ring).unwrap_or(0)];
+        let raw = event.to_json();
+        let len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
         let first = Received {
             relay: relay(0),
             session: SessionId(0),
             method,
-            raw: event.to_json().into(),
+            raw: raw.into(),
             recv_ms,
+            permit: Pool::new(len, 0, 0)
+                .try_take(PoolKind::Live, len)
+                .unwrap_or_else(|| panic!("a pool of the size")),
         };
         let Ok(a) = admit(&first, &plan.policy, MAX_EVENT_SIZE, |_| None) else {
             panic!("tick {j}: a generated event is not admitted");
@@ -993,8 +998,13 @@ fn gen_tick(plan: &Plan, j: u64) -> GenTick {
         let copy = |k: u64, recv_ms: i64| {
             let r = Received {
                 relay: relay(k),
+                session: first.session,
+                method: first.method,
+                raw: first.raw.clone(),
                 recv_ms,
-                ..first.clone()
+                permit: Pool::new(len, 0, 0)
+                    .try_take(PoolKind::Live, len)
+                    .unwrap_or_else(|| panic!("a pool of the size")),
             };
             let Ok(a) = admit(&r, &plan.policy, MAX_EVENT_SIZE, |_| Some(sig8)) else {
                 panic!("tick {j}: a copy of a generated event is not admitted");

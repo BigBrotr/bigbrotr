@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use bigbrotr_core::url::canonical;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
 use bigbrotr_core::{
     Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
@@ -36,12 +37,15 @@ fn policy() -> &'static KindPolicy {
 
 /// The copy of `e` that `relay` served, through `admit` with the fingerprint of the map as its closure.
 fn admit_by(map: &Map, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Admitted, Reject> {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, policy(), 1 << 20, |id| match map.lookup(id) {
         Seen::Known { sig8 } => sig8,
@@ -811,12 +815,14 @@ async fn known_id_writes_sighting_only() {
 fn skip_copy(map: &mut Map, e: &Event, relay: RelayId, recv_ms: i64) -> bool {
     static SKIP: OnceLock<KindPolicy> = OnceLock::new();
     let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_001),
         method: Method::Live,
         raw: raw.clone().into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let policy = SKIP.get_or_init(|| KindPolicy::all(Level::Skip));
     assert!(matches!(
@@ -947,5 +953,199 @@ async fn skipped_ids_hold_48h() {
     for i in [0, 1, 2, 5] {
         assert_eq!(need(&restarted, &id(i)), (false, false), "{i}");
         assert_eq!(body_rows(&db, &id(i)).await, 0, "{i}");
+    }
+}
+
+// Property: the start load holds each id of the record with a `created_at` from `from` on, read from `sightings`
+// (provenance `all`) or `events` (`off`), as an id of the arrival rule held to the second of `until`: known with no
+// fingerprint and citable until that second, gone at the first `expire` from it on. An id below `from` is not
+// loaded; an id of a restricted kind (1059) is held like any other, so its copy stays a sighting; a skipped id that
+// the record holds is known; a copy that arrives after the load holds its id 48 h from its arrival; an `until` past
+// 2106 holds to the last second of the map; a `from` after every `created_at` loads nothing. The reads run as the
+// user `collect`. Source of truth: the ids of each table, read with SQL written here.
+#[tokio::test]
+async fn start_load_holds_ids_to_a_second() {
+    const UNTIL_MS: i64 = NOW_MS + 48 * HOUR_MS;
+    let db = TempDb::new().await;
+    let relays = relays(&db, 2).await;
+    let collect = db.store_as("collect").await;
+    let events = synthetic(40);
+    let mut w = db.writer().await;
+    let mut epoch = testkit::epoch(1);
+    {
+        let mut writer_map = Map::new();
+        for (i, e) in events.iter().enumerate() {
+            for &relay in &relays[..1 + i % 2] {
+                let a = admit_by(&writer_map, e, relay, NOW_MS).unwrap();
+                stage(&mut writer_map, db.store(), a, &mut epoch).await;
+            }
+        }
+    }
+    w.commit(&sealed(epoch)).await.unwrap();
+    let mut sorted: Vec<u64> = events.iter().map(|e| e.created_at).collect();
+    sorted.sort_unstable();
+    let from = sorted[sorted.len() / 2];
+    // A gift wrap, stored as body and sighting by SQL: its id is not the hash of this content, which no load checks.
+    let mut wrap = events[0].clone();
+    (wrap.kind, wrap.created_at, wrap.id.0[0]) = (Kind(1059), from + 5, !wrap.id.0[0]);
+    store_body_only(&db, &wrap, testkit_day(SEAL_MS)).await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT ?, unhex(?), ?, 'live', 0, now64(3), ?, 1059",
+        )
+        .bind(wrap.created_at)
+        .bind(hex::encode(wrap.id.0))
+        .bind(relays[0].0)
+        .bind(testkit_day(SEAL_MS))
+        .execute()
+        .await
+        .unwrap();
+
+    for (provenance, table) in [(true, "sightings"), (false, "events")] {
+        let rows: Vec<(String, u64, u16)> = db
+            .clickhouse()
+            .query(&format!(
+                "SELECT DISTINCT hex(id), created_at, kind FROM {table} WHERE created_at >= ?"
+            ))
+            .bind(from)
+            .fetch_all()
+            .await
+            .unwrap();
+        let held: Vec<(EventId, u64, Kind)> = rows
+            .iter()
+            .map(|(id, c, k)| (event_id(id), *c, Kind(*k)))
+            .collect();
+        assert!(held.iter().any(|h| h.0 == wrap.id && h.2 == Kind(1059)));
+        let below: Vec<EventId> = events
+            .iter()
+            .filter(|e| e.created_at < from)
+            .map(|e| e.id)
+            .collect();
+        assert!(held.len() >= 3 && !below.is_empty(), "{table}");
+
+        // Two ids of the record that a copy can bring: one skipped before the load, one that arrives after it.
+        let own: Vec<&Event> = held
+            .iter()
+            .filter_map(|h| events.iter().find(|e| e.id == h.0))
+            .collect();
+        let (skipped, arrived) = (own[1], own[0]);
+        let arrived_id = arrived.id;
+        let mut map = Map::new();
+        assert!(skip_copy(&mut map, skipped, relays[1], NOW_MS));
+        let read = map
+            .load_held(&collect, from, UNTIL_MS, provenance)
+            .await
+            .unwrap();
+        assert_eq!(read, u64::try_from(held.len()).unwrap(), "{table}");
+        for &(id, created_at, kind) in &held {
+            assert_eq!(map.lookup(&id), Seen::Known { sig8: None }, "{table}");
+            let k = map.known_id(&id).unwrap();
+            assert_eq!((k.id(), k.created_at(), k.kind()), (id, created_at, kind));
+        }
+        for id in &below {
+            assert_eq!(map.lookup(id), Seen::Unsure, "{table}");
+        }
+        // A copy of a held id after the load: known by its id, then held 48 h from its arrival.
+        let a = admit_by(&map, arrived, relays[0], NOW_MS + HOUR_MS).unwrap();
+        assert_eq!(a.check(), Check::Full);
+        assert!(matches!(map.enter(&a, 7), Seen::Known { sig8: Some(_) }));
+        map.confirm(7);
+
+        map.expire(UNTIL_MS - 1);
+        for &(id, ..) in &held {
+            assert!(map.known_id(&id).is_some(), "{table}");
+        }
+        map.expire(UNTIL_MS);
+        for &(id, ..) in held.iter().filter(|h| h.0 != arrived_id) {
+            assert_eq!(map.lookup(&id), Seen::Unsure, "{table}");
+            assert!(!map.skipped(&id), "{table}");
+        }
+        assert!(map.known_id(&arrived_id).is_some(), "{table}");
+        map.expire(NOW_MS + 49 * HOUR_MS);
+        assert_eq!(map.lookup(&arrived_id), Seen::Unsure, "{table}");
+
+        // A clock in the future: `until` past the `u32` seconds of the map holds to its last second, and a `from`
+        // after every `created_at` loads nothing.
+        let mut far = Map::new();
+        far.load_held(&collect, from, i64::MAX, provenance)
+            .await
+            .unwrap();
+        far.expire(i64::from(u32::MAX - 1) * 1_000);
+        assert!(far.known_id(&held[0].0).is_some(), "{table}");
+        let mut none = Map::new();
+        assert_eq!(
+            none.load_held(&collect, u64::MAX, UNTIL_MS, provenance)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(none.lookup(&held[0].0), Seen::Unsure);
+    }
+}
+
+// Property: a window load that grows the map through many sizes of its index, after copies entered with an epoch
+// still open, keeps every entry with its own values: the copies stay known with the fingerprint of their first
+// check, and the failed epoch then takes out only its own ids; the window ids, read as the user `collect`, are known
+// with no fingerprint until the window closes, and then all leave. Source of truth: the ids of `sightings`, read
+// with SQL written here, and the fingerprints `enter` gave.
+#[tokio::test]
+async fn window_load_grows_the_map_beside_an_open_epoch() {
+    const FROM: u64 = 1_796_688_000;
+    const IDS: u64 = 100_003;
+    let db = TempDb::new().await;
+    let relays = relays(&db, 1).await;
+    let mut map = Map::new();
+    let events = synthetic(10);
+    let mut first = Vec::new();
+    for e in &events {
+        let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
+        assert_eq!(map.enter(&a, 1), Seen::New);
+        first.push(map.lookup(&e.id));
+    }
+    db.clickhouse()
+        .query(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT ? + number % 86400, SHA256(toString(number)), 1, 'live', 0, now64(3), 20796, 1 \
+             FROM numbers(?)",
+        )
+        .bind(FROM)
+        .bind(IDS)
+        .execute()
+        .await
+        .unwrap();
+    let ids: Vec<String> = db
+        .clickhouse()
+        .query("SELECT hex(id) FROM sightings WHERE created_at >= ? AND created_at < ?")
+        .bind(FROM)
+        .bind(FROM + 86_400)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(u64::try_from(ids.len()).unwrap(), IDS);
+    let collect = db.store_as("collect").await;
+    let window = Window::read(&collect, FROM, FROM + 86_400, &[], true)
+        .await
+        .unwrap();
+    let w = map.load_window(window);
+
+    for (e, seen) in events.iter().zip(&first) {
+        assert!(matches!(seen, Seen::Known { sig8: Some(_) }));
+        assert_eq!(map.lookup(&e.id), *seen);
+    }
+    for id in &ids {
+        assert_eq!(map.lookup(&event_id(id)), Seen::Known { sig8: None });
+    }
+    map.drop_epoch(1);
+    for e in &events {
+        assert_eq!(map.lookup(&e.id), Seen::Unsure);
+    }
+    for id in &ids {
+        assert_eq!(map.lookup(&event_id(id)), Seen::Known { sig8: None });
+    }
+    map.close_window(w);
+    map.expire(NOW_MS);
+    for id in &ids {
+        assert_eq!(map.lookup(&event_id(id)), Seen::Unsure);
     }
 }

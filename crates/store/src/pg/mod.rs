@@ -4,33 +4,39 @@
 
 pub mod rows;
 
+use std::sync::Arc;
+use std::time::SystemTime;
+
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{RelayId, SessionId};
+use bigbrotr_core::{Class, EventId, RelayId, SessionId};
+use tokio::sync::Mutex;
+use tokio_postgres::Client;
 
 use crate::writer::{Ack, Epoch, Pinned, Stream};
 use crate::{Error, Store, pg_error};
-use rows::wanted;
+use rows::marked_day::{self, Locator};
+use rows::{relay_status, text_enum, wanted};
 
 /// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
 const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
+/// The longest wait for the last backend of the writer of collect to release the collect lock as it ends: the
+/// `statement_timeout` of an epoch transaction (`commit_epoch`).
+const LOCK_WAIT_MS: u32 = 5_000;
+/// The need ids of one INSERT of `Store::want`: 360 kB of parameters. A session brings up to 1,000,000
+/// (`net::neg::SET_MAX`), and one statement of them would hold the one connection of the store for seconds.
+const WANT_STATEMENT_IDS: usize = 10_000;
 
 impl Store {
-    /// Takes the collect lock on the connection of this store, which keeps it until the store is dropped.
+    /// Takes the collect lock on a new PostgreSQL connection: the connection of the writer of collect
+    /// (`Store::collect_writer`). That connection holds the lock while it lives, and each new connection of that writer
+    /// takes the lock again before its first request, so the writer of collect writes nothing without the lock.
     /// `Err(CollectLocked)` when another process holds it: collect exits 1 (docs/spec/collect.md#role).
-    pub async fn collect_lock(&self) -> Result<(), Error> {
-        let taken: bool = self
-            .postgres()
-            .query_one("SELECT pg_try_advisory_lock($1)", &[&COLLECT_LOCK])
-            .await
-            .map_err(pg_error("take the collect lock"))?
-            .get(0);
-        if taken {
-            Ok(())
-        } else {
-            Err(Error::CollectLocked)
-        }
+    pub async fn collect_lock(&self) -> Result<CollectLock, Error> {
+        let mut pg = Connection::new(self.pg_config.clone(), true);
+        pg.client().await?;
+        Ok(CollectLock(pg))
     }
 
     /// The registry id of `url`: the `host` and `relay` rows are inserted when missing, with `source` as the
@@ -89,6 +95,287 @@ impl Store {
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
         w_ms(self.postgres()).await.map_err(pg_error("read W"))
     }
+
+    /// Writes a `wanted` row, with time `at` and no attempt, for each id of `ids` that `relay` announced in a NIP-77
+    /// `need` and whose body is not in hand (docs/spec/collect.md#nip77): the pending sighting, on disk. A pair (id,
+    /// relay) that has a row keeps it, its time and its attempts, so an id named twice, or again after a restart, is
+    /// one row. Returns the rows added. The ids go in statements of `WANT_STATEMENT_IDS`, each one committed alone: on
+    /// an error the earlier statements are kept, and the same call again adds only the rest. Every new pair is kept,
+    /// also above 1,000,000 rows of the relay: that cap acts through the NIP-77 credit (docs/spec/collect.md#limits).
+    pub async fn want(
+        &self,
+        relay: RelayId,
+        at: SystemTime,
+        ids: &[EventId],
+    ) -> Result<u64, Error> {
+        let relay = relay_key(relay)?;
+        let mut added = 0;
+        for part in ids.chunks(WANT_STATEMENT_IDS) {
+            let part: Vec<[u8; 32]> = part.iter().map(|id| id.0).collect();
+            added += wanted::insert(self.postgres(), relay, at, &part).await?;
+        }
+        Ok(added)
+    }
+
+    /// Every relay of the registry, in id order: collect reads it every 30 s and gives an actor only to the relays
+    /// that its rules admit (docs/spec/collect.md#relays). The URL is the stored text: the caller reads it with the
+    /// URL rules, so a row that they refuse costs that relay only. A row with an id below 0 has no relay id (no
+    /// `relays` copy can name it) and is left out.
+    pub async fn relays(&self) -> Result<Vec<Registered>, Error> {
+        let at = "read the registry";
+        let rows = self
+            .postgres()
+            .query(
+                "SELECT id, url, network, state FROM relay WHERE id >= 0 ORDER BY id",
+                &[],
+            )
+            .await
+            .map_err(pg_error(at))?;
+        rows.iter()
+            .map(|r| {
+                let id: i32 = r.try_get(0).map_err(pg_error(at))?;
+                Ok(Registered {
+                    id: RelayId(u32::try_from(id).unwrap_or(0)),
+                    url: r.try_get(1).map_err(pg_error(at))?,
+                    network: r.try_get(2).map_err(pg_error(at))?,
+                    state: r.try_get(3).map_err(pg_error(at))?,
+                })
+            })
+            .collect()
+    }
+
+    /// The probe fields and the depth limit of each relay of `relays` that has a `relay_status` row, in relay order
+    /// (docs/spec/collect.md#class). A relay with no row has never been probed.
+    pub async fn probes(&self, relays: &[RelayId]) -> Result<Vec<Probed>, Error> {
+        let at = "read the probe fields";
+        let keys = relays
+            .iter()
+            .map(|r| relay_key(*r))
+            .collect::<Result<Vec<i32>, Error>>()?;
+        let rows = self
+            .postgres()
+            .query(
+                "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit \
+                 FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
+                &[&keys],
+            )
+            .await
+            .map_err(pg_error(at))?;
+        rows.iter()
+            .map(|r| {
+                let get = |e| pg_error(at)(e);
+                let relay: i32 = r.try_get(0).map_err(get)?;
+                let class: Option<relay_status::Class> = r.try_get(1).map_err(get)?;
+                Ok(Probed {
+                    relay: RelayId(u32::try_from(relay).unwrap_or(0)),
+                    probe: Probe {
+                        class: class.map(|c| match c {
+                            relay_status::Class::Nip77 => Class::Nip77,
+                            relay_status::Class::Paged => Class::Paged,
+                            relay_status::Class::Live => Class::Live,
+                        }),
+                        probed_at: r.try_get(2).map_err(get)?,
+                        page: r.try_get(3).map_err(get)?,
+                        auth_required: r.try_get(4).map_err(get)?,
+                        broad_filters_refused: r.try_get(5).map_err(get)?,
+                    },
+                    depth_limit: r.try_get(6).map_err(get)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Writes the result of a probe of `relay` into its `relay_status` row and clears its depth limit: a new probe
+    /// lets history ask below it again (docs/spec/collect.md#class). Every other column keeps its value; a relay with
+    /// no row gets the row of `Tick::new`, at `at`, with the probe fields. One statement: a count or a pause of another
+    /// role at the same time keeps its own columns.
+    pub async fn write_probe(
+        &self,
+        relay: RelayId,
+        at: SystemTime,
+        probe: &Probe,
+    ) -> Result<(), Error> {
+        let new = relay_status::Tick::new(relay_key(relay)?);
+        let class = probe.class.map(|c| match c {
+            Class::Nip77 => relay_status::Class::Nip77.as_str(),
+            Class::Paged => relay_status::Class::Paged.as_str(),
+            Class::Live => relay_status::Class::Live.as_str(),
+        });
+        self.postgres()
+            .execute(
+                "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, class, probed_at, page, \
+                   auth_required, broad_filters_refused, depth_limit) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL) \
+                 ON CONFLICT (relay) DO UPDATE SET class = EXCLUDED.class, probed_at = EXCLUDED.probed_at, \
+                   page = EXCLUDED.page, auth_required = EXCLUDED.auth_required, \
+                   broad_filters_refused = EXCLUDED.broad_filters_refused, depth_limit = NULL",
+                &[
+                    &new.relay,
+                    &at,
+                    &new.socket.as_str(),
+                    &new.attempts,
+                    &new.failed_run,
+                    &class,
+                    &probe.probed_at,
+                    &probe.page,
+                    &probe.auth_required,
+                    &probe.broad_filters_refused,
+                ],
+            )
+            .await
+            .map_err(pg_error("write the probe fields"))?;
+        Ok(())
+    }
+
+    /// The `wanted` rows of `relay`, in id order: after a restart, the ids that it announced and that no body
+    /// answered yet (docs/spec/collect.md#nip77). A row whose id is not 32 bytes (no door writes one) fails the read.
+    pub async fn wanted(&self, relay: RelayId) -> Result<Vec<wanted::Wanted>, Error> {
+        wanted::list_relay(self.postgres(), relay_key(relay)?).await
+    }
+
+    /// The relays that announced each id of `ids` and still want its body, in (id, relay) order: the body fetch
+    /// chooses among them (docs/spec/collect.md#nip77).
+    pub async fn announcers(&self, ids: &[EventId]) -> Result<Vec<(EventId, RelayId)>, Error> {
+        let at = "read the announcers of wanted ids";
+        let mut out = Vec::new();
+        for part in ids.chunks(WANT_STATEMENT_IDS) {
+            let part: Vec<&[u8]> = part.iter().map(|id| &id.0[..]).collect();
+            let rows = self
+                .postgres()
+                .query(
+                    "SELECT id, relay FROM wanted WHERE id = ANY($1) AND relay >= 0 ORDER BY id, relay",
+                    &[&part],
+                )
+                .await
+                .map_err(pg_error(at))?;
+            for r in &rows {
+                let id: Vec<u8> = r.try_get(0).map_err(pg_error(at))?;
+                let relay: i32 = r.try_get(1).map_err(pg_error(at))?;
+                // `id = ANY` of ids of 32 bytes matches only rows of 32 bytes.
+                if let Ok(id) = <[u8; 32]>::try_from(id) {
+                    out.push((EventId(id), RelayId(u32::try_from(relay).unwrap_or(0))));
+                }
+            }
+        }
+        // An id named in two statements comes back from each.
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
+    }
+
+    /// Counts one failed fetch of each id of `ids` on every relay that wants it (docs/spec/collect.md#nip77): the
+    /// third failure is a fact of the id, so when one key of an id reaches `wanted::ATTEMPTS`, every row of the id
+    /// leaves, also one that a relay added after the first failure. Returns those ids, in id order: the sessions that
+    /// hold them count them in `missing`. One transaction: its rows are locked in (id, relay) order before the
+    /// count, so a fetch that fails at the same time in another process waits and then counts on the rows as this
+    /// one left them. A row at or above `ATTEMPTS` (no row stays there: one written by hand) leaves at once.
+    pub async fn fetch_failed(&self, ids: &[EventId]) -> Result<Vec<EventId>, Error> {
+        let at = "count a failed fetch";
+        let mut ids: Vec<&[u8]> = ids.iter().map(|id| &id.0[..]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut slot = self.pg_tx.lock().await;
+        let mut client = slot.take_client().await?;
+        let tx = client.transaction().await.map_err(pg_error(at))?;
+        let rows = tx
+            .query(
+                "SELECT id, relay, attempts FROM wanted WHERE id = ANY($1) ORDER BY id, relay FOR UPDATE",
+                &[&ids],
+            )
+            .await
+            .map_err(pg_error(at))?;
+        let mut keys = Vec::new();
+        let mut gone = Vec::new();
+        for r in &rows {
+            let id: Vec<u8> = r.try_get(0).map_err(pg_error(at))?;
+            let relay: i32 = r.try_get(1).map_err(pg_error(at))?;
+            let attempts: i16 = r.try_get(2).map_err(pg_error(at))?;
+            let Ok(id) = <[u8; 32]>::try_from(id) else {
+                continue;
+            };
+            if attempts >= wanted::ATTEMPTS {
+                gone.push(id);
+            } else {
+                keys.push(wanted::Key { id, relay });
+            }
+        }
+        gone.extend(wanted::attempt(&tx, &keys).await?.into_iter().map(|k| k.id));
+        gone.sort_unstable();
+        gone.dedup();
+        let left: Vec<&[u8]> = gone.iter().map(|id| &id[..]).collect();
+        tx.execute("DELETE FROM wanted WHERE id = ANY($1)", &[&left])
+            .await
+            .map_err(pg_error(at))?;
+        tx.commit().await.map_err(pg_error(at))?;
+        slot.put_client(client);
+        Ok(gone.into_iter().map(EventId).collect())
+    }
+
+    /// Whether a process holds the collect lock of this database: `relay probe` writes the class of a relay only
+    /// while no collect uses it (docs/spec/collect.md#class). Any holder of the key counts, also a shared one: a
+    /// collect could not take the lock then either.
+    pub async fn collect_locked(&self) -> Result<bool, Error> {
+        self.postgres()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                   AND ((classid::bigint << 32) | objid::bigint) = $1)",
+                &[&COLLECT_LOCK],
+            )
+            .await
+            .map(|r| r.get(0))
+            .map_err(pg_error("read the holder of the collect lock"))
+    }
+}
+
+/// One relay of the registry (docs/spec/data.md#postgresql, `relay`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registered {
+    pub id: RelayId,
+    /// The stored URL, as written.
+    pub url: String,
+    pub network: Network,
+    pub state: State,
+}
+
+text_enum! {
+    /// The network of a registry row: `import` is the placeholder relay of imported data.
+    Network {
+        Clearnet = "clearnet",
+        Tor = "tor",
+        I2p = "i2p",
+        Loki = "loki",
+        Import = "import",
+    }
+}
+
+text_enum! {
+    /// The registry state (docs/spec/census.md#life-cycle).
+    State {
+        Active = "active",
+        Dormant = "dormant",
+        Alias = "alias",
+        Blocked = "blocked",
+    }
+}
+
+/// The result of a probe in `relay_status` (docs/spec/collect.md#class): `None` is a NULL, a field not known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Probe {
+    pub class: Option<Class>,
+    pub probed_at: Option<SystemTime>,
+    pub page: Option<i32>,
+    pub auth_required: Option<bool>,
+    pub broad_filters_refused: Option<bool>,
+}
+
+/// The probe fields of one relay as stored, with its depth limit, the `created_at` below which history asks nothing
+/// until the next probe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Probed {
+    pub relay: RelayId,
+    pub probe: Probe,
+    pub depth_limit: Option<i64>,
 }
 
 /// The highest `w` of the `batch` rows of collect, not the `w` of its newest row: the first epoch after a restart
@@ -104,23 +391,40 @@ pub(crate) async fn w_ms(
     .map(|r| r.get(0))
 }
 
-/// The session ids of one process: blocks of 1,000 from the sequence `session_id`. The value `n` of the sequence
-/// gives the ids `1000 n` to `1000 n + 999`, so ids are never reused while the sequence only grows.
-#[derive(Debug, Default)]
+/// The session ids of one writer: blocks of 1,000 from the sequence `session_id`, taken on the connection of the
+/// writer (`Writer::session_ids`), so those of collect are taken only under the collect lock. The value `n` of the
+/// sequence gives the ids `1000 n` to `1000 n + 999`, so ids are never reused while the sequence only grows.
 pub struct SessionIds {
+    pg: Arc<Mutex<Connection>>,
     next: u64,
     end: u64,
 }
 
 impl SessionIds {
-    pub async fn next(&mut self, store: &Store) -> Result<SessionId, Error> {
+    pub(crate) fn new(pg: Arc<Mutex<Connection>>) -> SessionIds {
+        SessionIds {
+            pg,
+            next: 0,
+            end: 0,
+        }
+    }
+
+    pub async fn next(&mut self) -> Result<SessionId, Error> {
         if self.next == self.end {
-            let n: i64 = store
-                .postgres()
+            let mut pg = self.pg.lock().await;
+            let taken = pg
+                .client()
+                .await?
                 .query_one("SELECT nextval('session_id')", &[])
-                .await
-                .map_err(pg_error("take a block of session ids"))?
-                .get(0);
+                .await;
+            let n: i64 = match taken {
+                Ok(row) => row.get(0),
+                Err(e) => {
+                    // The backend can be gone before the client sees the end: the next block opens a new connection.
+                    pg.reset();
+                    return Err(pg_error("take a block of session ids")(e));
+                }
+            };
             self.next = u64::try_from(n).unwrap_or(0).saturating_mul(SESSION_BLOCK);
             self.end = self.next.saturating_add(SESSION_BLOCK);
         }
@@ -130,8 +434,137 @@ impl SessionIds {
     }
 }
 
-/// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, then
-/// the `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5). `sent` is the epoch and the transaction
+/// The collect lock, held by the connection that `Store::collect_writer` makes the writer of collect.
+#[must_use = "the collect lock is released when it drops"]
+pub struct CollectLock(pub(crate) Connection);
+
+/// A PostgreSQL connection of its own, opened again on the first request after it ended or after `reset`. With the
+/// collect lock, each new connection takes the lock before it serves a request: no request runs on a connection
+/// without the lock, and an epoch transaction commits only while its session holds the lock
+/// (docs/spec/collect.md#role).
+pub(crate) struct Connection {
+    config: tokio_postgres::Config,
+    client: Option<Client>,
+    /// `Some` with the collect lock: the backend that took it last, `None` before the first take.
+    lock: Option<Option<Backend>>,
+}
+
+/// One backend of PostgreSQL. The pid alone is not enough: after a restart, the pids are given again from the start.
+/// `start` is `None` for a backend of another user: `pg_stat_activity` hides it, and such a backend is never this
+/// writer's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Backend {
+    pid: i32,
+    start: Option<SystemTime>,
+}
+
+impl Connection {
+    pub(crate) fn new(config: tokio_postgres::Config, collect_lock: bool) -> Connection {
+        Connection {
+            config,
+            client: None,
+            lock: collect_lock.then_some(None),
+        }
+    }
+
+    /// The open connection, or a new one.
+    pub(crate) async fn client(&mut self) -> Result<&mut Client, Error> {
+        let client = self.take_client().await?;
+        Ok(self.client.insert(client))
+    }
+
+    /// Closes the connection after a failed or timed-out request: the next request opens a new one.
+    pub(crate) fn reset(&mut self) {
+        self.client = None;
+    }
+
+    /// The open connection, or a new one, taken out for one transaction. A caller that drops it before `put` (an
+    /// error, a cancel) closes it, and PostgreSQL rolls its transaction back: no later request runs inside it.
+    async fn take_client(&mut self) -> Result<Client, Error> {
+        match self.client.take() {
+            Some(c) if !c.is_closed() => Ok(c),
+            _ => self.open().await,
+        }
+    }
+
+    fn put_client(&mut self, client: Client) {
+        self.client = Some(client);
+    }
+
+    async fn open(&mut self) -> Result<Client, Error> {
+        let (client, connection) = self
+            .config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .map_err(pg_error("connect the writer"))?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::warn!(error = %e, "writer postgres connection ended");
+            }
+        });
+        if let Some(last) = &mut self.lock {
+            let taken = take(&client, *last).await?;
+            if last.is_some() {
+                tracing::info!("the collect lock is held again, on a new connection");
+            }
+            *last = Some(taken);
+        }
+        Ok(client)
+    }
+}
+
+/// Takes the collect lock on `client`; `last` is the backend that held it for this writer before. That backend can
+/// still hold it while it ends (it ends at the latest when a statement of it reaches `statement_timeout`): its end is
+/// waited for, up to `LOCK_WAIT_MS`, in PostgreSQL. A hold by any other backend is `CollectLocked`.
+async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> {
+    let at = "take the collect lock";
+    let row = client
+        .query_one(
+            "SELECT pg_try_advisory_lock($1), pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+            &[&COLLECT_LOCK],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let own = Backend {
+        pid: row.get(1),
+        start: row.get(2),
+    };
+    if row.get(0) {
+        return Ok(own);
+    }
+    // A bigint advisory key is in `pg_locks` as two halves: `classid` the high one, `objid` the low one.
+    let holder = client
+        .query_opt(
+            "SELECT a.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((l.classid::bigint << 32) | l.objid::bigint) = $1",
+            &[&COLLECT_LOCK],
+        )
+        .await
+        .map_err(pg_error(at))?
+        .map(|r| Backend {
+            pid: r.get(0),
+            start: r.get(1),
+        });
+    if holder.is_some() && holder != last {
+        return Err(Error::CollectLocked);
+    }
+    // The last backend of this writer, or none (released between the two reads). A lock taken in a transaction is
+    // held by the session after the COMMIT. Another process that takes the lock first makes this wait end with the
+    // lock timeout: the next try names that holder.
+    client
+        .batch_execute(&format!(
+            "BEGIN; SET LOCAL lock_timeout = {LOCK_WAIT_MS}; SELECT pg_advisory_lock({COLLECT_LOCK}); COMMIT"
+        ))
+        .await
+        .map_err(pg_error(at))?;
+    Ok(own)
+}
+
+/// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, the
+/// `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5), and the insert day of each locator in
+/// `skipped`, marked since the seal of the epoch. `sent` is the epoch and the transaction
 /// id of the last transaction sent before this one. When that transaction is of this epoch and committed, its answer
 /// was lost (or the epoch is sent again after its ack): nothing is written again. Any other `batch` row of this epoch
 /// number, of another writer, makes the INSERT fail: it never confirms this epoch.
@@ -139,6 +572,7 @@ pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
     ack: &Ack,
     epoch: &Epoch,
+    skipped: &[Locator],
     sent: &mut Option<(u64, String)>,
 ) -> Result<(), Error> {
     let at = "epoch transaction";
@@ -208,6 +642,9 @@ pub(crate) async fn commit_epoch(
     if !wanted.is_empty() {
         wanted::delete_in(pg, &wanted).await?;
     }
+    for &table in skipped {
+        marked_day::mark(pg, table, ins, epoch.sealed_at()).await?;
+    }
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))
 }
 
@@ -229,4 +666,96 @@ impl Moves {
 
 fn relay_key(relay: RelayId) -> Result<i32, Error> {
     i32::try_from(relay.0).map_err(|_| Error::NoRelay { relay: relay.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use crate::testkit::TempDb;
+
+    async fn connect(db: &TempDb) -> Client {
+        let (client, connection) = db
+            .store()
+            .pg_config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    }
+
+    // Property: a new connection of the writer of collect finds the lock held. By the last backend of this writer
+    // (same pid and same start), the take waits for its release and then holds the lock; by a backend with the same
+    // pid and another start (a pid given again after a PostgreSQL restart), or with no last backend, it is
+    // `CollectLocked` at once. Source of truth: the pid and `backend_start` of the test connection that holds the lock
+    // (`pg_advisory_lock`), and `pg_locks`, where the waiting take is an advisory lock not granted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn take_waits_only_for_its_last_backend() {
+        let db = TempDb::new().await;
+        let pg = db.postgres();
+        pg.execute("SELECT pg_advisory_lock($1)", &[&COLLECT_LOCK])
+            .await
+            .unwrap();
+        let row = pg
+            .query_one(
+                "SELECT pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap();
+        let last = Backend {
+            pid: row.get(0),
+            start: row.get(1),
+        };
+        let reused = Backend {
+            start: last
+                .start
+                .map(|t| t - std::time::Duration::from_secs(3_600)),
+            ..last
+        };
+        let client = connect(&db).await;
+        assert!(matches!(
+            take(&client, Some(reused)).await,
+            Err(Error::CollectLocked)
+        ));
+        assert!(matches!(
+            take(&client, None).await,
+            Err(Error::CollectLocked)
+        ));
+
+        // The task gives the client back: the lock lives as long as its connection.
+        let waiting = tokio::spawn(async move {
+            let taken = take(&client, Some(last)).await.map(|b| b.pid);
+            (taken, client)
+        });
+        let not_granted = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        while pg
+            .query_one(not_granted, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+        {
+            assert!(!waiting.is_finished(), "{:?}", waiting.await.unwrap().0);
+        }
+        pg.execute("SELECT pg_advisory_unlock($1)", &[&COLLECT_LOCK])
+            .await
+            .unwrap();
+        let (taken, _client) = waiting.await.unwrap();
+        let taker = taken.unwrap();
+        assert_ne!(taker, last.pid);
+        let holder: i32 = pg
+            .query_one(
+                "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(holder, taker);
+    }
 }

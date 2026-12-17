@@ -170,7 +170,7 @@ Release: per row
 | 0 | done, possibly with warnings | `doctor` with a warning; `status` with active warnings; a role stopped with SIGTERM after its last epoch |
 | 1 | environment error during the run: a retry later can succeed | ClickHouse or PostgreSQL unreachable; not enough disk for an import; id index being rebuilt; no network; `migrate` waited 300 s for the schema lock |
 | 2 | usage or configuration: a retry without a change fails again | unknown option; invalid `bigbrotr.toml`; `--confirm` missing outside a terminal; schema newer than the binary; `init` without a terminal and without `--yes`; `query` over budget (`query-too-broad`); `prune` refused because the file still collects the data; `upgrade` that skips a release; `migrate` without the pre-upgrade backup; a backup target on the data file system |
-| 3 | the check completed and found a problem | `doctor` with an invariant above 0 or a broken detached part (also the alert `RecordPartBroken`); `scrub` with wrong rows; `backup verify` with different counts; `upgrade` with a checksum that does not match; `relay add` or `import` with rejected rows; `config check --strict` with a warning |
+| 3 | the check completed and found a problem | `doctor` with an invariant above 0 or a broken detached part (also the alert `RecordPartBroken`); `scrub` with wrong rows; `scrub` or `reconcile` on a schema older than the binary; `backup verify` with different counts; `upgrade` with a checksum that does not match; `relay add` or `import` with rejected rows; `config check --strict` with a warning |
 | 4 | not found | `event`, `author`, `relay show`, `relay alias`, `restore` with an id or URL that does not exist |
 | 130 | interrupted with Ctrl-C | the command says what it already wrote |
 
@@ -302,15 +302,15 @@ The machine facts above are shown to check the answers, never to choose them.
   → about 1,800 relays · live traffic about 2.2 TB a month · memory need about 11 GB
 
 ? 2/4 What to store of each event?                                     per event   a month
-    1 full: every field (encrypted content not stored)                   478 B      44 GB
-    2 lean: no content; tags and signature stay                          365 B      33 GB
-    3 meta: id, author, kind, time                                       201 B      18 GB
+    1 full: every field (encrypted content not stored)                   481 B      44 GB
+    2 lean: no content; tags and signature stay                          368 B      34 GB
+    3 meta: id, author, kind, time                                       204 B      19 GB
     4 nothing: measure relays only                                          —          —   [1]
   → full · the content of encrypted kinds (4, 1059 and the rest of the encrypted group)
-    is not stored; to keep it: --encrypted full (643 B per event, 59 GB a month)
+    is not stored; to keep it: --encrypted full (646 B per event, 59 GB a month)
 
 ? 3/4 How far back should history go? all, a duration (180d), a month (2025-01), or none   [all]
-  → about 1.4 G events: about 669 GB once, then 44 GB a month · download about 6.6 TB once
+  → about 1.4 G events: about 673 GB once, then 44 GB a month · download about 6.6 TB once
     this disk reaches the history guard in about 5 years
 
 ? 4/4 Memory for the whole installation (computed need for these answers: 10.9 GB)      [11GB]
@@ -319,7 +319,7 @@ The machine facts above are shown to check the answers, never to choose them.
 summary
   relays    discovered · about 1,800 now
   store     full · provenance all · encrypted content not stored (keep it: --encrypted full)
-  history   all · about 669 GB once
+  history   all · about 673 GB once
   disk      about 44 GB a month · history guard in about 5 years (estimate)
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free · elsewhere: --data <dir>
   traffic   live about 2.2 TB a month, history about 6.6 TB once (estimate)
@@ -358,15 +358,15 @@ The machine facts above are shown to check the answers, never to choose them.
   ! 11 GB does not fit in 6.9 GB available. With less memory live comes first: the relays
     beyond the live sockets get one req revisit a day. Narrower: 2 with N = 20 needs 5.9 GB (6GB).
 ? 2/4 What to store of each event? 1 full · 2 lean · 3 meta · 4 nothing                       [1]
-  → full · 478 B per event · 44 GB a month · encrypted content not stored
+  → full · 481 B per event · 44 GB a month · encrypted content not stored
 ? 3/4 How far back should history go?                                                       [all]
-  → about 669 GB once
-  ! does not fit: 466 GB free, and history stops at 52 GB free. Narrower: 180d (about 258 GB).
+  → about 673 GB once
+  ! does not fit: 466 GB free, and history stops at 52 GB free. Narrower: 180d (about 260 GB).
 ? 4/4 Memory for the whole installation (computed need for these answers: 10.9 GB)      [11GB]
 
 these answers do not fit this machine
   memory    11 GB needed · 6.9 GB available
-  disk      669 GB of history · 414 GB usable above the history guard
+  disk      673 GB of history · 414 GB usable above the history guard
 ? Change the answers? [Y/n]
 ? 1/4 Which relays?                                                                    [1] 2
 ? How many of the seed list?                                                           [20]
@@ -433,7 +433,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # networks = ["clearnet"]            # add "tor" to reach .onion relays; it starts the Tor service
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
-# provenance = "all"                 # "off": no sightings; saves about 64 B per event, NIP-77 history costs more
+# provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
@@ -524,7 +524,7 @@ $ ./bigbrotr status --json
                   "history": 1812, "history_done": 1211 },
       "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996, "repeated_bodies_ratio": 0.0002 },
       "governor": { "credit_ratio": 1.0, "parts_max": 87, "merge_pool_ratio": 0.31, "wanted": 12408 },
-      "bottleneck": "bandwidth" },
+      "bottleneck": "sockets" },
     "census": { "state": "running", "since_ms": 1809583262000, "heartbeat_age_s": 7,
       "last_check_ms": 1810111323000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
                                                   "addresses": 1240, "addresses_cdn": 61 } },
@@ -1019,7 +1019,7 @@ Release: v0.4
 
 `status` says what happens; `doctor` says whether the installation is healthy. It reads engines, users, schema, configuration and generated files, the owner of every bind folder, record invariants, ClickHouse's detached parts and the daily part snapshot, derived indexes, disk, memory, clock, census, backup, keys and the alert path, and changes nothing. Exit 0 with warnings, 3 with a problem; `--strict` also counts warnings. A role that is not running is a warning (`roles stopped: collect, …`), never a problem: `doctor` judges the data, the schema and the files, and `status` with the alert `RoleDown` judges the roles. So right after `migrate` on a new installation, with only the engines up, `doctor` exits 0 ([../EXIT.md#upgrades](../EXIT.md#upgrades)). A bind folder not owned by `BIGBROTR_UID` is exit 2, a configuration error, with the `chown` command ([deploy.md#data-folder](deploy.md#data-folder)). Setup gaps (no backup target, `notify_url` or `heartbeat_url` off) are printed on a `setup` line, as in `status`; they are neither warnings nor problems ([deploy.md#setup-gaps](deploy.md#setup-gaps)).
 
-`doctor` answers in seconds at any size. The invariants of the record (sightings without event, sessions beyond data, and the others below) are checked by maintain's daily job for each closed insert day, which reads each insert day anyway for the statistics, and stored per day. `doctor` reads the stored results and checks only the open insert day. `doctor --full` sweeps every partition again, with a progress bar and the time it takes; the field names of `doctor/1` are the same either way.
+`doctor` answers in seconds at any size. The one exception is its wait for an epoch of collect in flight: seconds beside a healthy collect, at most 300 s (below). The invariants of the record (sightings without event, sessions beyond data, and the others below) are checked by maintain's daily job for each closed insert day, which reads each insert day anyway for the statistics, and stored per day. `doctor` reads the stored results and checks only the open insert day. `doctor --full` sweeps every partition again, with a progress bar and the time it takes; the field names of `doctor/1` are the same either way.
 
 ```
 $ ./bigbrotr doctor
@@ -1106,11 +1106,19 @@ $ echo $?
 
 While a `prune` or `keep` action is `running` in `prune_log` (it stopped in the middle, or it runs now), `doctor` warns `prune in progress: <what> <arg>, step <n> of 3` and does not count `events_without_sighting` and `sightings_without_event` as broken; the next start of maintain finishes the action ([data.md#prune-restart](data.md#prune-restart)).
 
+While an epoch of collect has its events written and not yet its sightings, `doctor` waits before it counts `events_without_sighting`: until collect acknowledges that epoch, or until no session holds the collect lock ([data.md#write-chain](data.md#write-chain)). Beside a healthy collect the wait is seconds. When the epoch is still in flight after 300 s (start value), `doctor` exits 1 with the problem `epoch-in-flight` (status 503): `collect acknowledged no epoch after epoch <n> in 300 s`, and the way forward: run `bigbrotr doctor` again, then `docker compose logs collect --tail 50` if the same epoch stays in flight. It prints no `doctor/1` document then, so no invariant shows 0 for a check that was not done ([Output conventions](#output)). A slow or stuck chain is a state of collect and not a finding about the record, and a run later can succeed ([Exit codes](#exit-codes)).
+
+From v0.2, when the writer of collect has stopped ([data.md#writer-stopped](data.md#writer-stopped): no session holds the collect lock and no insert with a chain id runs) and an `epoch_journal` row exists, collect stopped between the `events` and `sightings` steps of that epoch. Its bodies are not a fault: `doctor` does not count in `events_without_sighting` a body whose key a journal row holds, and warns `epoch-cut`: `collect stopped in epoch <n> after its bodies; its next start writes their <k> sightings`, with the fix `docker compose start collect` ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0). A warning, not a problem: exit 0 unless another check fails. A body with no sighting and no journal row still counts.
+
+From v0.3, when an insert day before today is open, the clean-stop mark `collect_stop.clean` is false and no session holds the collect lock, collect stopped without a clean stop (a crash, a kill, an OOM kill) and has not started since ([statistics.md#clean-stop](statistics.md#clean-stop)). Every later day then stays open: maintain checks and stores none of them, and from v0.4 no statistics of them are built. `doctor` warns `collect-unclean-stop`: `insert days from <d> are open: collect stopped without a clean stop after its batch of <time> and has not started since; its next start closes them`, with the fix `docker compose start collect`. A warning, not a problem, as for a role that is not running.
+
+`doctor` reads "no insert with a chain id runs" in `system.processes`, and only when no session holds the collect lock and its first read found a body with no sighting. A query counts only with the whole chain id, which ends in the token of `chain_token` ([data.md#writer-stopped](data.md#writer-stopped)): a query of another user with an id that starts like a chain id does not make `doctor` wait. The read needs the column `query_id` alone. At v0.2 `doctor` has one ClickHouse user, the one of `BIGBROTR_CLICKHOUSE_URL`: in the collect service that is `collect`, which has this one column, so `docker compose run --rm collect doctor` works while collect is stopped. From v0.3 the `cli` service holds `ch_admin` for this read ([deploy.md#services](deploy.md#services)). A user that cannot read the column gets code 497: `census`, `reader` and `reader_public` never get it, because the ids hold the token. `doctor` then cannot know that the writer has stopped, so it prints no `doctor/1` document and exits 2 with the problem `store-privilege`, which names the missing grant as the engine gives it, and the way forward `bigbrotr migrate`: the migration gives `collect` the column. It never takes the writer as stopped on a read that failed.
+
 At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at v0.2. So at v0.1 three of them, `cursors_beyond_acknowledged`, `relays_missing_in_clickhouse` and `identity_sequences_behind_data`, are reported with no repair command: the fix text says "repair: `bigbrotr reconcile` (v0.2)" and that data collected by v0.1 is throwaway ([ROADMAP.md](../../ROADMAP.md)). The exit code is 3, as for any invariant above 0. At v0.1 and v0.2 `doctor` computes the invariants directly (the record is small); the stored per-day results start at v0.3.
 
 `parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move or a restore ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)).
 
-Release: v0.1 (`doctor/1` settled; frozen at v1.0), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`), v0.6 (`public mode without a proxy`)
+Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`, `collect-unclean-stop`), v0.6 (`public mode without a proxy`)
 
 <a id="backup"></a>
 ## backup and restore
@@ -1387,8 +1395,8 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | `open` | `http://127.0.0.1:7070/login?token=…` from the `ops` line of `secrets/serve_tokens`; with the `proxy` profile also `https://<BIGBROTR_DOMAIN>/login?token=…` | 0; 2 when serve is not part of this release or the tokens file is missing |
 | `completions <shell>` | the completion script for `bash`, `zsh` or `fish` on stdout | 0; 2 for another shell |
 | `health <role>` | nothing when ready; one line with the reason on stderr when not. At v0.1 `health collect` reads the two engines and the newest `batch` row directly; from v0.3 it is the same check as `/readyz` ([deploy.md#monitoring](deploy.md#monitoring)) | 0 ready; 1 not ready or not reachable |
-| `reconcile` | one line per step: cursors rebuilt from sessions (how many moved back), relay rows copied between the engines (a relay row rebuilt in PostgreSQL keeps its id and the host id of its copy), relay, host and session sequences moved above the maximum in ClickHouse and PostgreSQL ([collect.md#start-stop-crash](collect.md#start-stop-crash)); never deletes a row. A copy whose URL or host has another id in PostgreSQL is not copied; the line names its id. collect runs its cursor part by itself at start after an unclean stop. `--json` prints `bigbrotr.reconcile/1` with `cursors` (`checked`, `moved_back`), `relays` (`to_clickhouse`, `to_postgres`, `conflicts`: those ids) and `sequences` (one `name`, `from`, `to` per sequence moved, as the next value) | 0; 1 engine unreachable |
-| `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). | 0 all good; 3 at least one bad row; 1 engine unreachable |
+| `reconcile` | one line per step: cursors rebuilt from sessions (how many moved back), relay rows copied between the engines (a relay row rebuilt in PostgreSQL keeps its id and the host id of its copy), relay, host and session sequences moved above the maximum in ClickHouse and PostgreSQL ([collect.md#start-stop-crash](collect.md#start-stop-crash)); never deletes a row. A copy whose URL or host has another id in PostgreSQL is not copied; the line names its id. collect runs its cursor part by itself at start after an unclean stop. `--json` prints `bigbrotr.reconcile/1` with `cursors` (`checked`, `moved_back`), `relays` (`to_clickhouse`, `to_postgres`, `conflicts`: those ids) and `sequences` (one `name`, `from`, `to` per sequence moved, as the next value) | 0; 1 engine unreachable; 3 a schema older than this binary: nothing runs, and the problem is the one `doctor` gives for it, fix `bigbrotr migrate` (with `--json` a `bigbrotr.problem/1`) |
+| `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). `--sample 0` is a usage error: it would check nothing. | 0 all good; 3 at least one bad row, or a schema older than this binary as for `reconcile`; 2 `--sample 0`; 1 engine unreachable |
 | `schema json <command>` · `schema docs` | the JSON Schema of the `--json` document of a command; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`) | 0; 2 for an unknown command |
 
 Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`), v0.6 (`open`)

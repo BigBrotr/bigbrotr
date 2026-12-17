@@ -3,6 +3,10 @@
 //! each `REQ` to its cut, as a relay with a maximum page answers (docs/spec/collect.md#req-walk, rule 4). The replay
 //! server has neither (a finding on its lane's Hardening issue), and the tap reads the wire with no code of the
 //! actor, so its log is an independent count of the requests and subscriptions that were open at once.
+//!
+//! `Tap::play` gives the other answers of real relays that the replay server does not play (findings on the same
+//! issue): each frame of the actor goes through `Play::up`, which can pass it, answer it in place of the relay, or
+//! close the connection; each frame of the relay goes through `Play::down`, which can change or drop it.
 
 // Test code: clippy.toml allows these in #[test] functions only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -10,10 +14,49 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+
+/// What the tap does with a text frame of the actor.
+pub(crate) enum Up {
+    /// To the relay, as this text.
+    Pass(String),
+    /// Not to the relay: this text goes back to the actor in its place.
+    Answer(String),
+    /// Not to the relay: these texts go back to the actor, each after its wait from now on the tokio clock.
+    Later(Vec<(Duration, String)>),
+    /// Not to the relay: the tap closes both sides.
+    Close,
+}
+
+/// What the tap makes of a text frame of the actor.
+pub(crate) type UpHook = Box<dyn Fn(&str) -> Up + Send + Sync>;
+/// What the tap makes of a text frame of the relay: `None` drops it.
+pub(crate) type DownHook = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// The hooks of a tap. `up` sees each text frame of the actor, `down` each one of the relay.
+pub(crate) struct Play {
+    pub(crate) up: UpHook,
+    pub(crate) down: DownHook,
+}
+
+impl Play {
+    /// Every frame as it is.
+    pub(crate) fn pass() -> Self {
+        Self {
+            up: Box::new(|text| Up::Pass(text.to_owned())),
+            down: Box::new(|text| Some(text.to_owned())),
+        }
+    }
+}
+
+/// The text of a frame that the log keeps: enough for its head and a request, while a NIP-77 message of a million ids
+/// in hex is not kept whole.
+const KEPT: usize = 1_024;
 
 /// One text frame on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,10 +65,26 @@ pub(crate) struct Frame {
     pub(crate) conn: usize,
     /// From the actor to the relay.
     pub(crate) out: bool,
+    /// Its first `KEPT` bytes, cut at a character.
     pub(crate) text: String,
+    /// Its length in bytes.
+    pub(crate) len: usize,
 }
 
 impl Frame {
+    fn of(conn: usize, out: bool, text: &str) -> Self {
+        let mut end = text.len().min(KEPT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Self {
+            conn,
+            out,
+            text: text[..end].to_owned(),
+            len: text.len(),
+        }
+    }
+
     /// The message type and the subscription id: the first two strings of the array.
     pub(crate) fn head(&self) -> (&str, &str) {
         let mut parts = self.text.split('"');
@@ -43,6 +102,16 @@ pub(crate) struct Tap {
 impl Tap {
     /// A tap in front of the relay at `relay`; `cut` lowers the `limit` of each `REQ` to at most that value.
     pub(crate) async fn spawn(relay: SocketAddr, cut: Option<u64>) -> Self {
+        let mut play = Play::pass();
+        if let Some(cut) = cut {
+            play.up = Box::new(move |text| Up::Pass(lower_limit(text, cut)));
+        }
+        Self::play(relay, play).await
+    }
+
+    /// A tap in front of the relay at `relay` with the hooks of `play`.
+    pub(crate) async fn play(relay: SocketAddr, play: Play) -> Self {
+        let play = Arc::new(play);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -52,7 +121,7 @@ impl Tap {
                 let Ok((tcp, _)) = listener.accept().await else {
                     return;
                 };
-                tokio::spawn(forward(tcp, relay, conn, cut, shared.clone()));
+                tokio::spawn(forward(tcp, relay, conn, play.clone(), shared.clone()));
             }
         });
         Self { addr, log }
@@ -111,12 +180,12 @@ impl Tap {
     }
 }
 
-/// Forwards one connection both ways until either side ends.
+/// Forwards one connection both ways until either side ends, or `play` closes it.
 async fn forward(
     tcp: TcpStream,
     relay: SocketAddr,
     conn: usize,
-    cut: Option<u64>,
+    play: Arc<Play>,
     log: Arc<Mutex<Vec<Frame>>>,
 ) {
     // No Nagle delay, as the replay relay: a delayed segment waits on a kernel timer of the wall clock, which the
@@ -132,20 +201,33 @@ async fn forward(
         .unwrap();
     let (mut to_actor, mut from_actor) = actor.split();
     let (mut to_relay, mut from_relay) = relay_ws.split();
+    let (answers, mut answered) = mpsc::unbounded_channel::<String>();
     let out_log = log.clone();
+    let up_play = play.clone();
     let up = async move {
         while let Some(Ok(msg)) = from_actor.next().await {
             let msg = match msg {
                 Message::Text(text) => {
-                    // The log has the text that the actor sent; the relay gets it with the cut.
-                    out_log.lock().unwrap().push(Frame {
-                        conn,
-                        out: true,
-                        text: text.to_string(),
-                    });
-                    Message::text(
-                        cut.map_or_else(|| text.to_string(), |cut| lower_limit(&text, cut)),
-                    )
+                    // The log has the text that the actor sent; the relay gets what `up` makes of it.
+                    out_log.lock().unwrap().push(Frame::of(conn, true, &text));
+                    match (up_play.up)(&text) {
+                        Up::Pass(text) => Message::text(text),
+                        Up::Answer(text) => {
+                            let _ = answers.send(text);
+                            continue;
+                        }
+                        Up::Later(texts) => {
+                            for (wait, text) in texts {
+                                let answers = answers.clone();
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(wait).await;
+                                    let _ = answers.send(text);
+                                });
+                            }
+                            continue;
+                        }
+                        Up::Close => break,
+                    }
                 }
                 other => other,
             };
@@ -156,13 +238,20 @@ async fn forward(
         let _ = to_relay.close().await;
     };
     let down = async move {
-        while let Some(Ok(msg)) = from_relay.next().await {
+        loop {
+            let msg = tokio::select! {
+                Some(text) = answered.recv() => Message::text(text),
+                msg = from_relay.next() => match msg {
+                    Some(Ok(Message::Text(text))) => match (play.down)(&text) {
+                        Some(text) => Message::text(text),
+                        None => continue,
+                    },
+                    Some(Ok(other)) => other,
+                    _ => break,
+                },
+            };
             if let Message::Text(text) = &msg {
-                log.lock().unwrap().push(Frame {
-                    conn,
-                    out: false,
-                    text: text.to_string(),
-                });
+                log.lock().unwrap().push(Frame::of(conn, false, text));
             }
             if to_actor.send(msg).await.is_err() {
                 break;
@@ -177,7 +266,7 @@ async fn forward(
 }
 
 /// The `REQ` with its `"limit":N` lowered to at most `cut`; any other text as it is.
-fn lower_limit(text: &str, cut: u64) -> String {
+pub(crate) fn lower_limit(text: &str, cut: u64) -> String {
     const KEY: &str = r#""limit":"#;
     let Some(at) = text.find(KEY).filter(|_| text.starts_with(r#"["REQ""#)) else {
         return text.to_owned();

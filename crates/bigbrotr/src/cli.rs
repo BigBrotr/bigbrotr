@@ -4,12 +4,12 @@
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
+use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::StoreCmd;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::date::Date;
-use crate::doc::ProblemDoc;
 use crate::render;
 
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
@@ -74,7 +74,7 @@ pub(crate) enum Command {
     /// probe | sync
     #[command(subcommand)]
     Relay(RelayCmd),
-    /// json
+    /// json | metrics
     #[command(subcommand)]
     Schema(SchemaCmd),
 }
@@ -204,6 +204,8 @@ pub(crate) enum SchemaCmd {
         #[arg(required = true)]
         command: Vec<String>,
     },
+    /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
+    Metrics,
 }
 
 /// How text for people looks here: a terminal gets aligned columns and symbols, a pipe tab-separated words.

@@ -5,10 +5,13 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{
+    Access, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId,
+};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
@@ -41,12 +44,15 @@ fn policy() -> &'static KindPolicy {
 
 /// The copy of `e` that `relay` served, through the one door to the writer.
 fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, policy(), 1 << 20, |_| None).unwrap()
 }
@@ -65,12 +71,15 @@ async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
 /// the id and not the signature (docs/spec/collect.md#verification-chain, step 8), so `e` may carry the signature of
 /// other content. The store tests have no signer, and the writer stores what `admit` passed.
 fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let digest: [u8; 32] = Sha256::digest(e.sig).into();
     admit(&r, policy(), 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
@@ -545,12 +554,14 @@ async fn chain_order_events_first() {
         )
     };
     assert_eq!(of("events").len(), 2, "{log:?}");
-    let mut parts: Vec<(Vec<String>, u64)> = db
+    // Both inserts carry the one chain id of `events`: each part names its partition, so two parts of one partition
+    // each, with the rows of that partition, are one insert per partition.
+    let mut parts: Vec<(String, u64, u64)> = db
         .clickhouse()
         .query(
-            "SELECT groupUniqArray(partition_id), sum(rows) FROM system.part_log \
+            "SELECT partition_id, count(), sum(rows) FROM system.part_log \
              WHERE database = ? AND table = 'events' AND event_type = 'NewPart' AND query_id IN ? \
-             GROUP BY query_id",
+             GROUP BY partition_id",
         )
         .bind(db.name())
         .bind(
@@ -565,10 +576,7 @@ async fn chain_order_events_first() {
     parts.sort();
     assert_eq!(
         parts,
-        vec![
-            (vec!["202311".to_owned()], 80),
-            (vec!["202312".to_owned()], 40)
-        ],
+        vec![("202311".to_owned(), 1, 80), ("202312".to_owned(), 1, 40)],
         "{log:?}"
     );
     let relays_step = span(&["relays"]);
@@ -705,7 +713,7 @@ async fn run_commits_every_item() {
     .await
     .unwrap();
     drop(tx);
-    chain.await.unwrap();
+    chain.await.unwrap().unwrap();
     let last = ack.borrow().unwrap();
     assert_eq!(
         i64::try_from(last.epoch).unwrap(),
@@ -765,6 +773,177 @@ async fn open_sessions_close_at_w() {
     assert_eq!(w.close_open_sessions().await.unwrap(), 0);
 }
 
+// Property: `open_sessions` counts the sessions whose final row is `open`, as the user `collect`, and writes nothing:
+// a session with a later closed row is not counted, and the rows of both engines are the same before and after.
+// Source of truth: the session rows the test committed, and raw counts read with SQL written here.
+#[tokio::test]
+async fn open_sessions_count_without_a_write() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 2).await;
+    let w = db.store_as("collect").await.writer().await.unwrap();
+    assert_eq!(w.open_sessions().await.unwrap(), 0);
+    let mut epoch = testkit::epoch(1);
+    epoch.push_session(session(1, relays[0], 100, 200, Status::Open));
+    epoch.push_session(session(2, relays[1], 100, 200, Status::Ok));
+    epoch.push_session(session(3, relays[1], 100, 200, Status::Open));
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    db.writer().await.commit(&epoch).await.unwrap();
+    // The final row of session 3, in a later epoch, as the actor writes it.
+    let mut epoch = testkit::epoch(2);
+    epoch.push_session(session(3, relays[1], 100, 200, Status::Interrupted));
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    db.writer().await.commit(&epoch).await.unwrap();
+    let rows = || async {
+        (
+            ch_count(&db, "SELECT count() FROM sessions").await,
+            pg_count(&db, "SELECT count(*) FROM batch").await,
+            pg_count(&db, "SELECT count(*) FROM marked_day").await,
+        )
+    };
+    let before = rows().await;
+    assert_eq!(before, (4, 2, 0));
+    assert_eq!(w.open_sessions().await.unwrap(), 1);
+    assert_eq!(w.open_sessions().await.unwrap(), 1);
+    assert_eq!(rows().await, before);
+}
+
+/// The marks of `marked_day`: table, insert day, `since` in Unix milliseconds.
+async fn marks(db: &TempDb) -> Vec<(String, i32, i64)> {
+    db.postgres()
+        .query(
+            "SELECT tbl, ins, (extract(epoch FROM since) * 1000)::bigint FROM marked_day ORDER BY tbl, ins",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+// Property: `mark_days` marks each UTC insert day of `[from, to)` for each given locator in one transaction, through
+// the store of the user `collect`: a day already marked keeps its first `since`, the end of the range is open, an
+// empty range or no locator writes nothing, a day beyond the `UInt16` days of `ins` is the last one (the day the
+// writer gives a row sealed then), a refused row rolls back every mark of the call, and two calls at once on the same
+// days leave one row per day and locator. Source of truth: docs/spec/data.md#postgresql (`marked_day`, key `(tbl,
+// ins)`), and the UTC days computed here from the ranges.
+#[tokio::test]
+async fn mark_days_marks_each_day_once() {
+    use bigbrotr_store::pg::rows::marked_day::Locator;
+    use std::time::{Duration, UNIX_EPOCH};
+    const DAY: i64 = 86_400_000;
+    let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap());
+    let d = i32::from(SEAL_DAY);
+    let t0 = i64::from(d) * DAY;
+    let (since_1, since_2) = (t0 + 1_000, t0 + 2_000);
+    let db = TempDb::new().await;
+    let mut w = db.store_as("collect").await.writer().await.unwrap();
+
+    // Two days of two locators, given out of order and once twice.
+    let both = [Locator::Tags, Locator::IdIndex, Locator::Tags];
+    assert_eq!(
+        w.mark_days(&both, t0 + DAY / 2, t0 + DAY + DAY / 2, at(since_1))
+            .await
+            .unwrap(),
+        4
+    );
+    // Days d + 1 and d + 2 of three locators: d + 1 keeps its first `since` for the two it had.
+    let three = [Locator::IdIndex, Locator::Tags, Locator::ByTime];
+    assert_eq!(
+        w.mark_days(&three, t0 + DAY + 1, t0 + 3 * DAY, at(since_2))
+            .await
+            .unwrap(),
+        4
+    );
+    // The last millisecond of day d + 2 is in it; the range ends before day d + 3.
+    assert_eq!(
+        w.mark_days(
+            &[Locator::ByAuthor],
+            t0 + 3 * DAY - 1,
+            t0 + 3 * DAY,
+            at(since_2)
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    for (from, to, tables) in [
+        (t0, t0, &both[..]),
+        (t0 + DAY, t0, &both[..]),
+        (t0, t0 + 5 * DAY, &[][..]),
+    ] {
+        assert_eq!(w.mark_days(tables, from, to, at(since_2)).await.unwrap(), 0);
+    }
+    let s = |t: &str, day: i32, since: i64| (t.to_owned(), day, since);
+    assert_eq!(
+        marks(&db).await,
+        [
+            s("by_author", d + 2, since_2),
+            s("by_time", d + 1, since_2),
+            s("by_time", d + 2, since_2),
+            s("id_index", d, since_1),
+            s("id_index", d + 1, since_1),
+            s("id_index", d + 2, since_2),
+            s("tags", d, since_1),
+            s("tags", d + 1, since_1),
+            s("tags", d + 2, since_2),
+        ]
+    );
+
+    // A clock past 2149: the day of `ins` is the last of UInt16, as the writer seals a row then.
+    let far = 7_000_000_000_000;
+    assert_eq!(
+        w.mark_days(&[Locator::ByAuthor], far, far + DAY, at(since_2))
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(marks(&db).await.contains(&s("by_author", 65_535, since_2)));
+
+    // The row of `tags` on day d + 6 is refused: no mark of the call stays, and the next call works.
+    db.postgres()
+        .batch_execute(&format!(
+            "CREATE FUNCTION refuse_mark() RETURNS trigger LANGUAGE plpgsql AS \
+             $$BEGIN IF NEW.tbl = 'tags' AND NEW.ins = {} THEN RAISE EXCEPTION 'refused by the test'; END IF; \
+             RETURN NEW; END$$; \
+             CREATE TRIGGER refuse_mark BEFORE INSERT ON marked_day FOR EACH ROW EXECUTE FUNCTION refuse_mark()",
+            d + 6
+        ))
+        .await
+        .unwrap();
+    let before = marks(&db).await;
+    assert!(
+        w.mark_days(&both, t0 + 5 * DAY, t0 + 7 * DAY, at(since_2))
+            .await
+            .is_err()
+    );
+    assert_eq!(marks(&db).await, before);
+    db.postgres()
+        .batch_execute("DROP TRIGGER refuse_mark ON marked_day")
+        .await
+        .unwrap();
+    assert_eq!(
+        w.mark_days(&both, t0 + 5 * DAY, t0 + 7 * DAY, at(since_2))
+            .await
+            .unwrap(),
+        4
+    );
+
+    // Two writers at once on the same four marks: each mark is added once.
+    let mut other = db.store_as("collect").await.writer().await.unwrap();
+    let (a, b) = tokio::join!(
+        w.mark_days(&both, t0 + 10 * DAY, t0 + 12 * DAY, at(since_1)),
+        other.mark_days(&both, t0 + 10 * DAY, t0 + 12 * DAY, at(since_2)),
+    );
+    assert_eq!(a.unwrap() + b.unwrap(), 4);
+    let late: Vec<_> = marks(&db)
+        .await
+        .into_iter()
+        .filter(|m| m.1 >= d + 10 && m.1 < d + 12)
+        .collect();
+    assert_eq!(late.len(), 4);
+}
+
 // Property: W is the watermark of the producer, never the time of the seal: each epoch takes the highest
 // `Item::Watermark` received before its seal, 0 before any, and an open live session closes at that W, so its window
 // never claims a copy received after it. Source of truth: the watermarks the test sends, and docs/spec/collect.md
@@ -809,7 +988,7 @@ async fn run_takes_w_from_the_producer() {
             tx.send(item).await.unwrap();
         }
         drop(tx);
-        chain.await.unwrap();
+        chain.await.unwrap().unwrap();
         assert_eq!(ack.borrow().unwrap().w_ms, w);
         assert_eq!(
             pg_count(
@@ -844,12 +1023,15 @@ async fn w_never_ahead_of_queued_rows() {
     let relay = relays(&db, 1).await[0];
     let events = synthetic(3);
     let live = |e: &Event, recv_ms| {
+        let raw = e.to_json();
+        let len = u64::try_from(raw.len()).unwrap();
         let r = Received {
             relay,
             session: SessionId(1),
             method: Method::Live,
-            raw: e.to_json().into(),
+            raw: raw.into(),
             recv_ms,
+            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
         };
         admit(&r, policy(), 1 << 20, |_| None).unwrap()
     };
@@ -983,12 +1165,15 @@ fn history(relay: RelayId, pos: u64) -> CursorMove {
 
 /// The copy of `e` that `relay` served, admitted at `level`.
 fn copy_at(e: &Event, relay: RelayId, level: Level) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms: 1_796_860_000_000,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, &KindPolicy::all(level), 1 << 20, |_| None).unwrap()
 }
@@ -1227,12 +1412,15 @@ mod writer {
         let sig8 = Some(known.fingerprint());
         epoch.push(known, Seen::Known { sig8 });
         for (e, level) in [(&events[3], Level::Lean), (&events[6], Level::Meta)] {
+            let raw = e.to_json();
+            let len = u64::try_from(raw.len()).unwrap();
             let r = Received {
                 relay: relays[0],
                 session: SessionId(1),
                 method: Method::Live,
-                raw: e.to_json().into(),
+                raw: raw.into(),
                 recv_ms: 9,
+                permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
             };
             epoch.push(
                 admit(&r, &KindPolicy::all(level), 1 << 20, |_| None).unwrap(),
@@ -1328,18 +1516,27 @@ mod writer {
     }
 
     // Property: the window of a final row is what the session covers: for every method and every one of the eleven
-    // statuses, with `missing` 0 and above 0, a refusal, a violation, an inconsistency, and a `neg` session that is not
-    // `ok` with `missing` 0 write `t_from = t_to`; an open row and every other final row keep the window. The relay
-    // of these rows has no row in the record before them. Source of truth: the status table and the text of
-    // data.md#sessions, written out here, and the rows read by SQL.
+    // statuses, with `missing` 0, 1, 3 and 10, a refusal, a violation, an inconsistency, and a `neg` session that is
+    // not `ok` write `t_from = t_to`; an open row and every other final row keep the window, so an `ok` `neg` row keeps
+    // it with any `missing`. The relay of these rows has no row in the record before them. Source of truth: the
+    // "Covers" column of the status tables of data.md#sessions and collect.md#sessions with the all-or-nothing rule of
+    // a `neg` session, written out here as `KEPT`, and the rows read by SQL.
     #[tokio::test]
     async fn final_row_covers_what_it_read() {
-        const NOTHING: [&str; 5] = [
-            "refused_auth",
-            "refused_size",
-            "refused_age",
-            "violation",
-            "inconsistent",
+        // The statuses whose final row keeps the window, per method: live, req, neg. `open` is "not yet": its row
+        // keeps the asked window until the final row replaces it.
+        const KEPT: [(&str, bool, bool, bool); 11] = [
+            ("open", true, true, true),
+            ("ok", true, true, true),
+            ("interrupted", true, true, false),
+            ("saturated", true, true, false),
+            ("refused_auth", false, false, false),
+            ("refused_size", false, false, false),
+            ("refused_age", false, false, false),
+            ("refused", true, true, false),
+            ("violation", false, false, false),
+            ("budget", true, true, false),
+            ("inconsistent", false, false, false),
         ];
         let db = TempDb::new().await;
         let relay = relays(&db, 1).await[0];
@@ -1348,7 +1545,7 @@ mod writer {
         let mut id = 0;
         for method in [SessionMethod::Live, SessionMethod::Req, SessionMethod::Neg] {
             for status in Status::ALL {
-                for missing in [0, 3] {
+                for missing in [0, 1, 3, 10] {
                     id += 1;
                     epoch.push_session(SessionRow {
                         method,
@@ -1356,13 +1553,17 @@ mod writer {
                         ..session(id, relay, 100, 200, status)
                     });
                     let name = status.as_str();
-                    let nothing = name != "open"
-                        && (NOTHING.contains(&name)
-                            || (method == SessionMethod::Neg && (name != "ok" || missing > 0)));
+                    let &(_, live, req, neg) = KEPT.iter().find(|k| k.0 == name).unwrap();
+                    let kept = match method {
+                        SessionMethod::Live => live,
+                        SessionMethod::Req => req,
+                        SessionMethod::Neg => neg,
+                    };
                     want.push((
                         id,
                         name.to_owned(),
-                        if nothing { 200 } else { 100 },
+                        missing,
+                        if kept { 100 } else { 200 },
                         200_u64,
                     ));
                 }
@@ -1370,14 +1571,182 @@ mod writer {
         }
         testkit::seal(&mut epoch, SEAL_MS, SEAL_MS);
         db.writer().await.commit(&epoch).await.unwrap();
-        let rows: Vec<(u64, String, u64, u64)> = db
+        let rows: Vec<(u64, String, u64, u64, u64)> = db
             .clickhouse()
-            .query("SELECT id, toString(status), t_from, t_to FROM sessions FINAL ORDER BY id")
+            .query("SELECT id, toString(status), missing, t_from, t_to FROM sessions FINAL ORDER BY id")
             .fetch_all()
             .await
             .unwrap();
         assert_eq!(rows, want);
         assert_eq!(ch_count(&db, "SELECT count() FROM relays FINAL").await, 1);
+    }
+
+    /// The final `ok` row of the `neg` session `id` over `[100, 200)`, with `missing` and `unserved` as given.
+    fn neg_ok(id: u64, relay: RelayId, missing: u64, unserved: Vec<EventId>) -> SessionRow {
+        SessionRow {
+            method: SessionMethod::Neg,
+            missing,
+            unserved,
+            ..session(id, relay, 100, 200, Status::Ok)
+        }
+    }
+
+    /// A row of `sessions FINAL`: status, window, `missing`, and `unserved` in hex.
+    #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, serde::Deserialize)]
+    struct NegRow {
+        status: String,
+        t_from: u64,
+        t_to: u64,
+        missing: u64,
+        unserved: Vec<String>,
+    }
+
+    impl NegRow {
+        fn of(status: &str, t_from: u64, missing: u64, unserved: &[EventId]) -> NegRow {
+            NegRow {
+                status: status.to_owned(),
+                t_from,
+                t_to: 200,
+                missing,
+                unserved: unserved.iter().map(|e| hex::encode_upper(e.0)).collect(),
+            }
+        }
+    }
+
+    /// The rows of session `id` in `sessions FINAL` as `client` reads them.
+    async fn neg_row(client: &clickhouse::Client, id: u64) -> Vec<NegRow> {
+        client
+            .query(
+                "SELECT toString(status) AS status, t_from, t_to, missing, \
+                 arrayMap(x -> hex(x), unserved) AS unserved FROM sessions FINAL WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    // Property: race: the open row of a `neg` session, then its final `ok` row with `missing` 1 and `unserved` [E] in
+    // a later epoch, leave one row in `sessions FINAL` with the whole window and `unserved` [E]: when that epoch is
+    // committed twice (a retried commit), and when its first commit fails at the `sessions` step (the open row stands)
+    // or at the `batch` step after the final row is in ClickHouse (a writer that dies after it wrote the window), with a
+    // merge before the retry. A row of `sessions` is one insert, so no state of FINAL holds half a window. Source of
+    // truth: data.md#sessions ("an `ok` `neg` row covers its window with its count in `missing`"), the row sent by the
+    // test, and `sessions FINAL` read by SQL.
+    #[tokio::test]
+    async fn neg_unserved_row_replaced() {
+        let e = EventId([0xe5; 32]);
+        for fault in [None, Some("sessions"), Some("batch")] {
+            let db = TempDb::new().await;
+            let relay = relays(&db, 1).await[0];
+            let mut w = db.writer().await;
+            let mut first = testkit::epoch(1);
+            first.push_session(SessionRow {
+                method: SessionMethod::Neg,
+                ..session(7, relay, 100, 200, Status::Open)
+            });
+            testkit::seal(&mut first, SEAL_MS, W_MS);
+            w.commit(&first).await.unwrap();
+            let open = NegRow::of("open", 100, 0, &[]);
+            assert_eq!(
+                neg_row(db.clickhouse(), 7).await,
+                std::slice::from_ref(&open),
+                "{fault:?}"
+            );
+
+            let mut second = testkit::epoch(2);
+            second.push_session(neg_ok(7, relay, 1, vec![e]));
+            testkit::seal(&mut second, SEAL_MS, SEAL_MS);
+            let kept = NegRow::of("ok", 100, 1, &[e]);
+            if let Some(step) = fault {
+                refuse(&db, step).await;
+                assert!(w.commit(&second).await.is_err(), "{step}");
+                let now = neg_row(db.clickhouse(), 7).await;
+                assert_eq!(
+                    now,
+                    [if step == "sessions" {
+                        open.clone()
+                    } else {
+                        kept.clone()
+                    }],
+                    "{step}"
+                );
+                db.clickhouse()
+                    .query("OPTIMIZE TABLE sessions FINAL")
+                    .execute()
+                    .await
+                    .unwrap();
+                allow(&db, step).await;
+            }
+            assert_eq!(w.commit(&second).await.unwrap().epoch, 2, "{fault:?}");
+            assert_eq!(w.commit(&second).await.unwrap().epoch, 2, "{fault:?}");
+            assert_eq!(
+                neg_row(db.clickhouse(), 7).await,
+                std::slice::from_ref(&kept),
+                "{fault:?}"
+            );
+            db.clickhouse()
+                .query("OPTIMIZE TABLE sessions FINAL")
+                .execute()
+                .await
+                .unwrap();
+            assert_eq!(neg_row(db.clickhouse(), 7).await, [kept], "{fault:?}");
+            assert_eq!(
+                pg_count(&db, "SELECT count(*) FROM batch WHERE epoch = 2").await,
+                1,
+                "{fault:?}"
+            );
+        }
+    }
+
+    // Property: hostile: an `ok` `neg` row keeps its window and stores `missing` and `unserved` as sent, in their
+    // order, with `missing` 0 and no id, `missing` 100 with 100 ids (the limit of the list), `missing` 1,000 with 100
+    // ids (above it), and `missing` at the largest `UInt64`; restricted: the writer is the user `collect`
+    // (`TempDb::writer`), and the rows read back as `collect` and as `reader`, each with the grants its migrations
+    // give, equal the rows read as the admin. Source of truth: data.md#sessions (`unserved`: the first 100 ids; an `ok` `neg` row covers its window),
+    // the rows sent by the test, and `sessions FINAL` read by SQL as the admin.
+    #[tokio::test]
+    async fn neg_unserved_hostile_restricted() {
+        let db = TempDb::new().await;
+        let relay = relays(&db, 1).await[0];
+        // 100 distinct ids (37 is odd, so `i × 37` is a bijection of the bytes), the first all zero bytes and the last
+        // all 0xff, the edges of a `FixedString(32)`.
+        let mut list: Vec<EventId> = (0..100_u8)
+            .map(|i| EventId([i.wrapping_mul(37) ^ 0xa5; 32]))
+            .collect();
+        list[0] = EventId([0; 32]);
+        list[99] = EventId([0xff; 32]);
+        let ids = |n: usize| list[..n].to_vec();
+        let cases: [(u64, Vec<EventId>); 4] = [
+            (0, Vec::new()),
+            (100, ids(100)),
+            (1_000, ids(100)),
+            (u64::MAX, ids(100)),
+        ];
+        let mut epoch = testkit::epoch(1);
+        for (k, (missing, unserved)) in cases.iter().enumerate() {
+            epoch.push_session(neg_ok(
+                10 + u64::try_from(k).unwrap(),
+                relay,
+                *missing,
+                unserved.clone(),
+            ));
+        }
+        testkit::seal(&mut epoch, SEAL_MS, SEAL_MS);
+        db.writer().await.commit(&epoch).await.unwrap();
+        for (k, (missing, unserved)) in cases.iter().enumerate() {
+            let id = 10 + u64::try_from(k).unwrap();
+            let want = NegRow::of("ok", 100, *missing, unserved);
+            let admin = neg_row(db.clickhouse(), id).await;
+            assert_eq!(admin, [want], "missing {missing}");
+            for user in ["collect", "reader"] {
+                assert_eq!(
+                    neg_row(&db.clickhouse_as(user), id).await,
+                    admin,
+                    "{user}: missing {missing}"
+                );
+            }
+        }
     }
 
     // Property: relay bytes reach the record as the relay sent them: control characters, NUL, U+2028, the replacement
@@ -1402,12 +1771,15 @@ mod writer {
         for e in &mut odd {
             e.id = e.computed_id();
             let limit = u32::try_from(e.canonical_size()).unwrap();
+            let raw = e.to_json();
+            let len = u64::try_from(raw.len()).unwrap();
             let r = Received {
                 relay,
                 session: SessionId(1),
                 method: Method::Req,
-                raw: e.to_json().into(),
+                raw: raw.into(),
                 recv_ms: 9,
+                permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
             };
             let digest: [u8; 32] = Sha256::digest(e.sig).into();
             let fingerprint = |_: &bigbrotr_core::EventId| digest[..8].try_into().ok();
@@ -1417,12 +1789,14 @@ mod writer {
         let mut raw = odd[0].to_json();
         let at = raw.windows(3).position(|w| w == b"end").unwrap();
         raw[at] = 0xff;
+        let len = u64::try_from(raw.len()).unwrap();
         let r = Received {
             relay,
             session: SessionId(1),
             method: Method::Req,
             raw: raw.into(),
             recv_ms: 9,
+            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
         };
         assert!(admit(&r, policy(), 1 << 22, |_| None).is_err());
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
@@ -1504,6 +1878,81 @@ mod writer {
                 "{step}"
             );
         }
+    }
+
+    // Property: `locators_ms` of an acknowledged epoch is the slower of its `id_index` and `tags` steps: never above
+    // `chain_ms`, for an epoch with rows and one with none; at least the 2 s deadline when a locator waits past it, also
+    // on the retry of a transaction that failed after the ClickHouse steps, which runs no step again and whose
+    // `chain_ms` still holds the time of those steps. Source of truth: the deadline of docs/spec/flow.md#epoch (step
+    // 3), a ClickHouse whose table settings delay each insert into `tags` by 6 s, and the mark of the skipped step read
+    // by SQL.
+    #[tokio::test]
+    async fn ack_locator_time() {
+        use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+        const DEADLINE_MS: u32 = 2_000;
+        let within = |ack: &Ack| {
+            assert!(
+                ack.locators_ms <= ack.chain_ms,
+                "epoch {}: locators {} ms, chain {} ms",
+                ack.epoch,
+                ack.locators_ms,
+                ack.chain_ms
+            );
+        };
+        let db = TempDb::new().await;
+        let relays = relays(&db, 2).await;
+        let mut w = db.writer().await;
+        for n in 1..=3 {
+            within(
+                &w.commit(&walk(n, &synthetic(20), &relays, 1_000 * n))
+                    .await
+                    .unwrap(),
+            );
+        }
+        let mut empty = testkit::epoch(4);
+        testkit::seal(&mut empty, SEAL_MS, W_MS);
+        within(&w.commit(&empty).await.unwrap());
+        assert!(marked_day::list(db.postgres()).await.unwrap().is_empty());
+
+        // A slow ClickHouse: each insert into `tags` waits 6 s, past the deadline.
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
+        for i in 0..2 {
+            ch.query(&format!(
+                "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd', 1)"
+            ))
+            .execute()
+            .await
+            .unwrap();
+        }
+        ch.query(
+            "ALTER TABLE tags MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+             max_delay_to_insert = 6, min_delay_to_insert_ms = 6000",
+        )
+        .execute()
+        .await
+        .unwrap();
+        let ack = w
+            .commit(&walk(5, &synthetic(20), &relays, 5_000))
+            .await
+            .unwrap();
+        within(&ack);
+        assert!(ack.locators_ms >= DEADLINE_MS, "{ack:?}");
+        let marks = marked_day::list(db.postgres()).await.unwrap();
+        assert_eq!(
+            marks.iter().map(|m| m.tbl).collect::<Vec<_>>(),
+            [Locator::Tags]
+        );
+
+        // The transaction fails after the skip; its retry acknowledges the epoch with the time of the first steps.
+        let epoch = walk(6, &synthetic(20), &relays, 6_000);
+        db.refuse_insert_postgres("batch").await;
+        assert!(w.commit(&epoch).await.is_err());
+        db.allow_insert_postgres("batch").await;
+        let ack = w.commit(&epoch).await.unwrap();
+        assert_eq!(ack.epoch, 6);
+        within(&ack);
+        assert!(ack.locators_ms >= DEADLINE_MS, "{ack:?}");
     }
 }
 
@@ -1660,44 +2109,19 @@ mod pg {
         }
     }
 
-    // Property: the collect lock admits one holder per database; the second gets exit 1 and the message of
-    // collect.md#role. Source of truth: a second store on the same database, and docs/spec/collect.md#role.
-    #[tokio::test]
-    async fn collect_lock_is_exclusive() {
-        let db = TempDb::new().await;
-        db.store().collect_lock().await.unwrap();
-        let ch = std::env::var("BB_TEST_CLICKHOUSE")
-            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-        let pg = std::env::var("BB_TEST_POSTGRES")
-            .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
-        let second = bigbrotr_store::Store::connect(
-            &format!("{}/{}", ch.trim_end_matches('/'), db.name()),
-            &format!("{}/{}", pg.rsplit_once('/').unwrap().0, db.name()),
-        )
-        .await
-        .unwrap();
-        let e = second.collect_lock().await.unwrap_err();
-        assert_eq!(
-            (e.exit_code(), e.to_string().as_str()),
-            (1, "another collect holds this database")
-        );
-        // The lock holds as long as the first store is open: the same store takes it again.
-        db.store().collect_lock().await.unwrap();
-    }
-
     // Property: session ids come in blocks of 1,000 from the sequence and two processes never get the same id.
     // Source of truth: the sequence session_id, read by the test.
     #[tokio::test]
     async fn session_ids_never_repeat() {
         let db = TempDb::new().await;
         let (mut a, mut b) = (
-            bigbrotr_store::pg::SessionIds::default(),
-            bigbrotr_store::pg::SessionIds::default(),
+            db.writer().await.session_ids(),
+            db.writer().await.session_ids(),
         );
         let mut seen = HashSet::new();
         for _ in 0..1_500 {
-            assert!(seen.insert(a.next(db.store()).await.unwrap()));
-            assert!(seen.insert(b.next(db.store()).await.unwrap()));
+            assert!(seen.insert(a.next().await.unwrap()));
+            assert!(seen.insert(b.next().await.unwrap()));
         }
         // 1,500 ids each: two blocks each, four values of the sequence.
         assert_eq!(pg_count(&db, "SELECT last_value FROM session_id").await, 4);
@@ -1754,12 +2178,18 @@ mod pg {
 
 mod chain {
     use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use std::time::Duration;
 
     use bigbrotr_core::EventId;
+    use bigbrotr_store::chain::{COLD_QUOTA_MAX, EPOCH_MIN, Inputs, Item};
     use bigbrotr_store::dedupe::Map;
     use bigbrotr_store::pg::rows::wanted;
-    use bigbrotr_store::writer::Writer;
+    use bigbrotr_store::testkit::Manual;
+    use bigbrotr_store::writer::{Cold, ColdBytes, Hot, Writer};
     use proptest::prelude::*;
+    use proptest::strategy::ValueTree;
     use proptest::test_runner::{Config, TestRunner};
 
     use super::*;
@@ -2262,5 +2692,1774 @@ mod chain {
                 (key(r[1]), "live".to_owned(), Some(3_000), Some(1_500)),
             ]
         );
+    }
+
+    /// 2026-12-10 00:00:00 UTC: the clock of the cold tests, so 2026-12 and 2026-11 are the hot months.
+    const CLOCK0: i64 = 1_796_860_800_000;
+    /// The receive time of the first row of a cold test.
+    const RECV0: i64 = CLOCK0 - 3_600_000;
+    /// The quota of one relay (docs/spec/flow.md#path, step 6).
+    const RELAY_QUOTA: u64 = 32_000_000;
+
+    /// The first second of each month, a partition number of the events DDL; a second inside each overflow
+    /// partition. Source of truth: ClickHouse.
+    async fn month_starts(db: &TempDb, months: &[u32]) -> Vec<u64> {
+        let starts: Vec<u64> = db
+            .clickhouse()
+            .query(
+                "SELECT arrayMap(m -> multiIf(m = 0, 1500000000, m = 1, 2300000000, \
+                 toUInt64(toUnixTimestamp(makeDateTime(intDiv(m, 100), m % 100, 1, 0, 0, 0, 'UTC')))), ?)",
+            )
+            .bind(months)
+            .fetch_one()
+            .await
+            .unwrap();
+        starts
+    }
+
+    /// Every partition of `events` and `sightings`: the two overflow partitions, then each month of 2020 to 2039
+    /// (docs/spec/data.md#partitions).
+    fn all_months() -> Vec<u32> {
+        let months: Vec<u32> = [0, 1]
+            .into_iter()
+            .chain((2020..2040).flat_map(|y| (1..=12).map(move |m| y * 100 + m)))
+            .collect();
+        assert_eq!(months.len(), 242);
+        months
+    }
+
+    /// An event `n` of the month that starts at `start`, with `size` bytes of content and one `t` tag; its id is the
+    /// id of that content.
+    fn month_event(base: &Event, start: u64, n: usize, size: usize) -> Event {
+        let mut e = base.clone();
+        e.created_at = start + u64::try_from(n % 86_400).unwrap();
+        e.content = format!("{n:08} {}", "x".repeat(size));
+        e.tags = vec![vec!["t".to_owned(), "cold".to_owned()]];
+        e.id = e.computed_id();
+        e
+    }
+
+    fn id_hex(e: &Event) -> String {
+        hex::encode_upper(e.id.0)
+    }
+
+    /// The ids of the sightings of `relay` in the record.
+    async fn present(db: &TempDb, relay: RelayId) -> HashSet<String> {
+        db.clickhouse()
+            .query("SELECT DISTINCT hex(id) FROM sightings WHERE relay = ?")
+            .bind(relay.0)
+            .fetch_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .collect()
+    }
+
+    /// The `pinned` time of the live cursor of `relay`.
+    async fn pinned_of(db: &TempDb, relay: RelayId) -> Option<i64> {
+        db.postgres()
+            .query_opt(
+                "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+                &[&i32::try_from(relay.0).unwrap()],
+            )
+            .await
+            .unwrap()
+            .and_then(|r| r.get(0))
+    }
+
+    /// The partitions of the `events` parts that are new since `seen`. With merges stopped, an INSERT of one
+    /// partition makes one part.
+    async fn new_parts(db: &TempDb, seen: &mut HashSet<String>) -> BTreeSet<String> {
+        let parts: Vec<(String, String)> = db
+            .clickhouse()
+            .query(
+                "SELECT name, partition_id FROM system.parts WHERE database = currentDatabase() \
+                 AND table = 'events'",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        parts
+            .into_iter()
+            .filter(|(name, _)| seen.insert(name.clone()))
+            .map(|(_, partition)| partition)
+            .collect()
+    }
+
+    /// The session row and status of `id`, by SQL.
+    async fn status_of(db: &TempDb, id: u64) -> (String, i64) {
+        db.clickhouse()
+            .query(
+                "SELECT toString(status), toUnixTimestamp64Milli(ended) FROM sessions FINAL WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_one()
+            .await
+            .unwrap()
+    }
+
+    /// A chain on the engines, with the clock, the epoch length and the hot months of the test.
+    struct Run {
+        tx: tokio::sync::mpsc::Sender<bigbrotr_store::chain::Item>,
+        acks: tokio::sync::watch::Receiver<Option<Ack>>,
+        clock: Manual,
+        deadline: tokio::sync::watch::Receiver<Option<i64>>,
+        cold: tokio::sync::watch::Receiver<ColdBytes>,
+        length: tokio::sync::watch::Sender<Duration>,
+        chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
+        last: u64,
+        registry: prometheus_client::registry::Registry,
+    }
+
+    impl Run {
+        async fn start(db: &TempDb, clock_ms: i64, cold_quota: u64) -> Run {
+            Run::start_hot(db, clock_ms, cold_quota, Hot::History(BTreeSet::new())).await
+        }
+
+        /// `start` with the hot months `hot`.
+        async fn start_hot(db: &TempDb, clock_ms: i64, cold_quota: u64, hot: Hot) -> Run {
+            let clock = Manual::new(clock_ms);
+            let (length, epoch) = tokio::sync::watch::channel(EPOCH_MIN);
+            let (_hot, hot) = tokio::sync::watch::channel(hot);
+            let mut registry = prometheus_client::registry::Registry::default();
+            let metrics = bigbrotr_store::metrics::register(&mut registry);
+            let w = db.writer().await.with_metrics(metrics).with_inputs(Inputs {
+                epoch,
+                hot,
+                cold_quota,
+                clock: Arc::new(clock.clone()),
+            });
+            let cold = w.cold();
+            let (tx, rx) = tokio::sync::mpsc::channel(64);
+            let (acks_tx, acks) = tokio::sync::watch::channel(None);
+            let last =
+                u64::try_from(pg_count(db, "SELECT coalesce(max(epoch), 0) FROM batch").await)
+                    .unwrap();
+            let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx));
+            Run {
+                tx,
+                acks,
+                deadline: clock.deadline(),
+                clock,
+                cold,
+                length,
+                chain,
+                last,
+                registry,
+            }
+        }
+
+        /// The value of the gauge `name` of the writer's registry.
+        fn gauge(&self, name: &str) -> u64 {
+            let mut text = String::new();
+            prometheus_client::encoding::text::encode(&mut text, &self.registry).unwrap();
+            text.lines()
+                .find_map(|l| l.strip_prefix(&format!("{name} "))?.parse().ok())
+                .unwrap_or_else(|| panic!("{name}: {text}"))
+        }
+
+        async fn send(&self, item: bigbrotr_store::chain::Item) {
+            self.tx.send(item).await.unwrap();
+        }
+
+        /// Waits until the chain has taken every item sent: it takes each one whole when it receives it, and the
+        /// test runtime has one thread.
+        async fn settle(&self) {
+            while self.tx.capacity() < self.tx.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        /// The time at which the open epoch is due, as the chain asks its clock.
+        async fn deadline(&mut self) -> i64 {
+            self.settle().await;
+            let due = *self.deadline.wait_for(Option::is_some).await.unwrap();
+            due.unwrap()
+        }
+
+        /// Sets the clock to `at`, at or after the deadline of the open epoch, and waits for its acknowledgement.
+        async fn epoch_at(&mut self, at: i64) -> Ack {
+            let due = self.deadline().await;
+            assert!(at >= due, "{at} before the deadline {due}");
+            self.clock.set(at);
+            let want = self.last + 1;
+            let ack = *self
+                .acks
+                .wait_for(|a| a.is_some_and(|a| a.epoch >= want))
+                .await
+                .unwrap();
+            let ack = ack.unwrap();
+            assert_eq!(ack.epoch, want);
+            self.last = want;
+            ack
+        }
+
+        async fn epoch(&mut self) -> Ack {
+            let due = self.deadline().await;
+            self.epoch_at(due).await
+        }
+
+        /// The clean stop: the chain writes every cold and held row, then returns.
+        async fn stop(self) {
+            drop(self.tx);
+            self.chain.await.unwrap().unwrap();
+        }
+
+        /// The unclean stop: whatever the chain holds is lost.
+        async fn crash(self) {
+            self.chain.abort();
+            let _ = self.chain.await;
+        }
+    }
+
+    // Property: a length sent on the governor's channel holds from the next epoch: the open epoch keeps the deadline
+    // it opened with, the epoch after it ends that length after its seal, and a value under 2 s gives 2 s. An epoch
+    // is not sealed before its deadline: a row sent 1 ms before it is in that epoch. Source of truth: the deadline
+    // that the chain asks of its clock, the `sessions` rows read by SQL after each acknowledgement, and
+    // docs/spec/flow.md#epoch ("The epoch length").
+    #[tokio::test]
+    async fn epoch_length_follows_governor() {
+        let db = TempDb::new().await;
+        let relay = relays(&db, 1).await[0];
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let first = run.deadline().await;
+        assert_eq!(first, CLOCK0 + 2_000);
+        // (length sent while an epoch is open, the length of the epoch after it)
+        let lengths = [
+            (6_000, 6_000),
+            (500, 2_000),
+            (0, 2_000),
+            (10_000, 10_000),
+            (2_001, 2_001),
+        ];
+        let mut due = first;
+        let mut sent = 2_000;
+        for (k, (length, want)) in lengths.into_iter().enumerate() {
+            run.length.send_replace(Duration::from_millis(length));
+            assert_eq!(run.deadline().await, due, "the open epoch keeps its length");
+            run.clock.set(due - 1);
+            let id = 900 + u64::try_from(k).unwrap();
+            run.send(Item::Session(session(id, relay, 0, 1, Status::Ok)))
+                .await;
+            run.epoch_at(due).await;
+            assert_eq!(status_of(&db, id).await.0, "ok");
+            let next = run.deadline().await;
+            assert_eq!(next - due, want, "length {length} after {sent}");
+            due = next;
+            sent = length;
+        }
+        run.stop().await;
+    }
+
+    // Property: a locator insert into a table with more than 300 parts in a partition, or past its 2 s deadline
+    // under a ClickHouse that delays it, is skipped: the epoch is acknowledged with its other rows, and its
+    // PostgreSQL transaction marks (that table, the insert day of the epoch) in `marked_day`, since the seal. A
+    // transaction that fails after the skip marks nothing; its retry marks the day once. The writer runs as the user
+    // `collect`, with its grants. Source of truth: the parts the test made (one per insert block while merges stop),
+    // the table settings of ClickHouse that delay an insert, and the rows read by SQL.
+    #[tokio::test]
+    async fn locator_skip_marks_day() {
+        use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
+        let sealed = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+        // 301 parts in `tags`, one per insert block.
+        let db = TempDb::new().await;
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
+        ch.query(
+            "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) \
+             SELECT 'p', toString(number), number, 1, 'abcd', 'abcd', 1 FROM numbers(301) \
+             SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
+             min_insert_block_size_bytes = 0",
+        )
+        .execute()
+        .await
+        .unwrap();
+        assert_eq!(
+            ch_count(
+                &db,
+                "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tags' AND active"
+            )
+            .await,
+            301
+        );
+        let relay = relays(&db, 1).await;
+        let epoch = walk(1, &synthetic(30), &relay, 1_000);
+        let mut w = db.writer().await;
+        db.refuse_insert_postgres("batch").await;
+        assert!(w.commit(&epoch).await.is_err());
+        assert!(marked_day::list(db.postgres()).await.unwrap().is_empty());
+        db.allow_insert_postgres("batch").await;
+        w.commit(&epoch).await.unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM tags WHERE name = 't'").await,
+            0
+        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 30);
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 30);
+        assert_eq!(
+            marked_day::list(db.postgres()).await.unwrap(),
+            [Mark {
+                tbl: Locator::Tags,
+                ins: i32::from(SEAL_DAY),
+                since: sealed
+            }]
+        );
+
+        // A slow ClickHouse: each insert into `tags` waits 6 s, past the deadline.
+        let db = TempDb::new().await;
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
+        for i in 0..2 {
+            ch.query(&format!(
+                "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd', 1)"
+            ))
+            .execute()
+            .await
+            .unwrap();
+        }
+        ch.query(
+            "ALTER TABLE tags MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+             max_delay_to_insert = 6, min_delay_to_insert_ms = 6000",
+        )
+        .execute()
+        .await
+        .unwrap();
+        let relay = relays(&db, 1).await;
+        let epoch = walk(1, &synthetic(30), &relay, 1_000);
+        let ack = db.writer().await.commit(&epoch).await.unwrap();
+        assert_eq!(ack.epoch, 1);
+        assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 30);
+        assert_eq!(
+            marked_day::list(db.postgres()).await.unwrap(),
+            [Mark {
+                tbl: Locator::Tags,
+                ins: i32::from(SEAL_DAY),
+                since: sealed
+            }]
+        );
+    }
+
+    // Property: one relay that serves events of 242 months (the two overflow partitions included) fills cold
+    // buffers of the 240 months that are not hot: its cold bytes, published at each row, reach 32 MB at the row that
+    // crosses it, so a producer that stops there holds at most 32 MB and one row; they are at least the content of its
+    // cold rows. No buffer goes out before 300 s; then each epoch writes 4 cold parts, the oldest first, and the
+    // relay's `pinned` after each acknowledgement is the receive time of its oldest row not in the record. A crash in
+    // the middle of an epoch keeps that `pinned`, and every row missing from the record is received at or after it;
+    // the open live session closes there. A restart that serves the relay again from `pinned` leaves each row once
+    // and no invariant broken. Source of truth: the rows the test sent, the parts and rows read by SQL, and
+    // docs/spec/flow.md#epoch ("Hot and cold months").
+    #[tokio::test]
+    async fn cold_quota_and_pinned() {
+        let db = TempDb::new().await;
+        let relay = relays(&db, 1).await[0];
+        db.clickhouse()
+            .query("SYSTEM STOP MERGES events")
+            .execute()
+            .await
+            .unwrap();
+        let months = all_months();
+        let hot = |m: u32| m == 202_611 || m == 202_612;
+        let cold_months: Vec<String> = {
+            let mut c: Vec<u32> = months.iter().copied().filter(|&m| !hot(m)).collect();
+            c.sort_unstable();
+            c.iter().map(u32::to_string).collect()
+        };
+        let starts = month_starts(&db, &months).await;
+        let base = synthetic(1).remove(0);
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        run.send(Item::Session(SessionRow {
+            method: SessionMethod::Live,
+            started_ms: RECV0 - 1_000,
+            ..session(1, relay, 0, 0, Status::Open)
+        }))
+        .await;
+
+        // (event, receive time, month)
+        let mut sent: Vec<(Event, i64, u32)> = Vec::new();
+        let mut before = 0;
+        loop {
+            let n = sent.len();
+            let e = month_event(&base, starts[n % 242], n, 16_000);
+            let recv = RECV0 + i64::try_from(n).unwrap();
+            run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New))
+                .await;
+            sent.push((e, recv, months[n % 242]));
+            run.settle().await;
+            let now = run.cold.borrow().relays.get(&relay).copied().unwrap_or(0);
+            if now >= RELAY_QUOTA {
+                break;
+            }
+            before = now;
+        }
+        let c = run.cold.borrow().clone();
+        assert!(before < RELAY_QUOTA, "{before}");
+        let cold: Vec<&(Event, i64, u32)> = sent.iter().filter(|s| !hot(s.2)).collect();
+        let content: u64 = cold
+            .iter()
+            .map(|s| u64::try_from(s.0.content.len()).unwrap())
+            .sum();
+        let rows = u64::try_from(cold.len()).unwrap();
+        assert_eq!(c.total, c.relays[&relay]);
+        assert!(
+            c.total >= content && c.total <= content + 1_024 * rows,
+            "{c:?}"
+        );
+        assert!(!c.hold);
+        let w_ms = sent.last().unwrap().1;
+        run.send(Item::Watermark(w_ms)).await;
+
+        let check_pinned = async |db: &TempDb| {
+            let present = present(db, relay).await;
+            let oldest = sent
+                .iter()
+                .filter(|s| !present.contains(&id_hex(&s.0)))
+                .map(|s| s.1)
+                .min();
+            assert_eq!(pinned_of(db, relay).await, oldest);
+            oldest
+        };
+        let mut seen = HashSet::new();
+        assert!(new_parts(&db, &mut seen).await.is_empty());
+        // No buffer is due: the epoch writes the hot months only.
+        run.epoch().await;
+        let parts = new_parts(&db, &mut seen).await;
+        assert!(
+            parts.iter().all(|p| p == "202611" || p == "202612"),
+            "{parts:?}"
+        );
+        assert_eq!(check_pinned(&db).await, Some(cold[0].1));
+        // 300 s later every buffer is due: 4 parts per epoch, the oldest first (all came at one time: by month).
+        let mut at = CLOCK0 + 300_000;
+        for k in 0..10 {
+            run.epoch_at(at).await;
+            let parts: Vec<String> = new_parts(&db, &mut seen).await.into_iter().collect();
+            assert_eq!(parts, cold_months[4 * k..4 * k + 4], "epoch {k}");
+            check_pinned(&db).await.unwrap();
+            at = run.deadline().await;
+        }
+
+        // The crash: the next epoch writes its ClickHouse rows, and its transaction is refused until the chain dies.
+        let pinned = check_pinned(&db).await.unwrap();
+        db.refuse_insert_postgres("batch").await;
+        let due = run.deadline().await;
+        run.clock.set(due);
+        while new_parts(&db, &mut seen).await.is_empty() {}
+        run.crash().await;
+        db.allow_insert_postgres("batch").await;
+        assert_eq!(pinned_of(&db, relay).await, Some(pinned));
+        let kept = present(&db, relay).await;
+        assert!(kept.len() < sent.len());
+        for (e, recv, _) in &sent {
+            assert!(
+                kept.contains(&id_hex(e)) || *recv >= pinned,
+                "row at {recv} lost below pinned {pinned}"
+            );
+        }
+        assert!(pinned < w_ms);
+        assert_eq!(db.writer().await.close_open_sessions().await.unwrap(), 1);
+        assert_eq!(status_of(&db, 1).await, ("interrupted".to_owned(), pinned));
+
+        // The restart serves the relay again from `pinned`; the clean stop writes every cold row.
+        let run = Run::start(&db, CLOCK0 + 3_600_000, COLD_QUOTA_MAX).await;
+        for (e, recv, _) in sent.iter().filter(|s| s.1 >= pinned) {
+            run.send(Item::Copy(known_copy(e, relay, *recv), Seen::New))
+                .await;
+        }
+        run.send(Item::Watermark(w_ms)).await;
+        run.stop().await;
+        let n = u64::try_from(sent.len()).unwrap();
+        assert_eq!(present(&db, relay).await.len(), sent.len());
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM sightings FINAL").await,
+            n
+        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, n);
+        assert_eq!(pinned_of(&db, relay).await, None);
+        assert_eq!(broken(&db).await, []);
+    }
+
+    /// The kinds of the events of `many_months`: a regular kind and each kind of the restricted set, which is
+    /// stored at its level like any kind (docs/spec/collect.md#restricted).
+    const MONTH_KINDS: [u16; 5] = [1, 4, 78, 1059, 30078];
+
+    /// `n` events, event `i` in partition `months[i % 242]` and of kind `MONTH_KINDS[i % 5]`, with the partition
+    /// of each.
+    async fn many_months(db: &TempDb, n: usize) -> Vec<(Event, u32)> {
+        let months = all_months();
+        let starts = month_starts(db, &months).await;
+        let base = synthetic(1).remove(0);
+        (0..n)
+            .map(|i| {
+                let mut e = base.clone();
+                e.kind = bigbrotr_core::Kind(MONTH_KINDS[i % MONTH_KINDS.len()]);
+                (month_event(&e, starts[i % 242], i, 16), months[i % 242])
+            })
+            .collect()
+    }
+
+    /// The rows of `table` FINAL by kind, as `(kind, rows, distinct ids)`.
+    async fn by_kind(db: &TempDb, table: &str) -> Vec<(u16, u64, u64)> {
+        db.clickhouse()
+            .query(&format!(
+                "SELECT kind, count(), uniqExact(id) FROM {table} FINAL GROUP BY kind ORDER BY kind"
+            ))
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    /// `(kind, rows, distinct ids)` of the input: one row per event.
+    fn kinds_of(sent: &[(Event, u32)]) -> Vec<(u16, u64, u64)> {
+        let mut n: BTreeMap<u16, u64> = BTreeMap::new();
+        for (e, _) in sent {
+            *n.entry(e.kind.0).or_default() += 1;
+        }
+        n.into_iter().map(|(k, c)| (k, c, c)).collect()
+    }
+
+    /// The hex ids of `table` FINAL, sorted, with each id as often as it has rows.
+    async fn ids_of(db: &TempDb, table: &str) -> Vec<String> {
+        db.clickhouse()
+            .query(&format!("SELECT hex(id) FROM {table} FINAL ORDER BY 1"))
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    fn sorted_ids(sent: &[(Event, u32)]) -> Vec<String> {
+        let mut ids: Vec<String> = sent.iter().map(|(e, _)| id_hex(e)).collect();
+        ids.sort();
+        ids
+    }
+
+    // Property: one relay that sends, in one epoch, events of more than 100 partitions (101, and 1,000 events over
+    // all 242) stops no chain: the epoch is acknowledged at once with W, each event and each sighting is stored once,
+    // the restricted kinds among them like any kind, and the next epoch of another relay is acknowledged too.
+    // ClickHouse refuses an insert into more than 100 partitions by default (code 252); the partition key holds at
+    // most 242. Source of truth: the input list, compared by SQL with the rows FINAL; the partitions of the parts in
+    // `system.parts`; docs/spec/data.md#partitions and docs/spec/collect.md#restricted.
+    #[tokio::test]
+    async fn many_months_in_one_epoch() {
+        // A refused epoch is sent again for ever, so without a bound a regression hangs `cargo test` and never turns
+        // the gate red. One such epoch took 88 to 95 s on the dev host under load; the bound is far above that.
+        const ACK_MAX: Duration = Duration::from_secs(1_800);
+        for (n, partitions) in [(101, 101), (1_000, 242)] {
+            let db = TempDb::new().await;
+            let rs = relays(&db, 2).await;
+            let (hostile, other) = (rs[0], rs[1]);
+            let sent = many_months(&db, n).await;
+            let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+            for (i, (e, _)) in sent.iter().enumerate() {
+                let recv = RECV0 + i64::try_from(i).unwrap();
+                run.send(Item::Copy(known_copy(e, hostile, recv), Seen::New))
+                    .await;
+            }
+            let w1 = RECV0 + 10_000;
+            run.send(Item::Watermark(w1)).await;
+            let ack = tokio::time::timeout(ACK_MAX, run.epoch())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("{n}: epoch of {partitions} partitions not acknowledged in {ACK_MAX:?}: code 252?")
+                });
+            assert_eq!((ack.epoch, ack.w_ms), (1, w1), "{n}");
+            assert_eq!(
+                pg_count(
+                    &db,
+                    "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch"
+                )
+                .await,
+                w1,
+                "{n}"
+            );
+            for table in ["events", "sightings"] {
+                assert_eq!(ids_of(&db, table).await, sorted_ids(&sent), "{n}: {table}");
+                assert_eq!(by_kind(&db, table).await, kinds_of(&sent), "{n}: {table}");
+                assert_eq!(
+                    ch_count(
+                        &db,
+                        &format!(
+                            "SELECT uniqExact(partition_id) FROM system.parts \
+                             WHERE database = currentDatabase() AND table = '{table}' AND active"
+                        )
+                    )
+                    .await,
+                    partitions,
+                    "{n}: {table}"
+                );
+            }
+            assert_eq!(
+                ch_count(
+                    &db,
+                    &format!(
+                        "SELECT count() FROM sightings FINAL WHERE relay != {} OR method != 'req'",
+                        hostile.0
+                    )
+                )
+                .await,
+                0,
+                "{n}"
+            );
+            assert_eq!(
+                ch_count(
+                    &db,
+                    "SELECT count() FROM events FINAL WHERE level != 'full'"
+                )
+                .await,
+                0,
+                "{n}"
+            );
+
+            // The chain goes on: the next epoch, of another relay, is acknowledged with its W.
+            let next = month_event(&sent[0].0, 1_796_000_000, n, 16);
+            run.send(Item::Copy(known_copy(&next, other, w1 + 1), Seen::New))
+                .await;
+            run.send(Item::Watermark(w1 + 2)).await;
+            let ack = tokio::time::timeout(ACK_MAX, run.epoch())
+                .await
+                .unwrap_or_else(|_| panic!("{n}: next epoch not acknowledged in {ACK_MAX:?}"));
+            assert_eq!((ack.epoch, ack.w_ms), (2, w1 + 2), "{n}");
+            assert_eq!(
+                ch_count(
+                    &db,
+                    &format!(
+                        "SELECT count() FROM sightings FINAL WHERE relay = {}",
+                        other.0
+                    )
+                )
+                .await,
+                1,
+                "{n}"
+            );
+            run.stop().await;
+            assert_eq!(broken(&db).await, [], "{n}");
+        }
+    }
+
+    // Property: an epoch of 101 partitions that stops between two of its `events` inserts (one per partition)
+    // acknowledges nothing and leaves no sighting without its body; after the restart, the relay serves the same
+    // events again and the record holds each event and each sighting once, each body with the insert day of its first
+    // row. Source of truth: the input list, compared by SQL with the rows FINAL; the order of the partitions, in
+    // which the writer inserts (docs/spec/flow.md#epoch, step 2); docs/spec/data.md#events ("`ins` of a stored id").
+    #[tokio::test]
+    async fn many_months_stopped_between_partitions() {
+        // 2025-01-01 to 2040-01-01: the inserts of the partitions from 202501 on are refused, the ones before them
+        // (0, 1, and 2020 to 2024, in the order of the partition numbers) are written.
+        const REFUSED: (u64, u64) = (1_735_689_600, 2_208_988_800);
+        let db = TempDb::new().await;
+        let relay = relays(&db, 1).await[0];
+        let sent = many_months(&db, 101).await;
+        let written: Vec<(Event, u32)> =
+            sent.iter().filter(|(_, m)| *m < 202_501).cloned().collect();
+        assert_eq!(written.len(), 2 + 60);
+        let add = format!(
+            "ALTER TABLE events ADD CONSTRAINT refused CHECK NOT (created_at >= {} AND created_at < {})",
+            REFUSED.0, REFUSED.1
+        );
+        db.clickhouse().query(&add).execute().await.unwrap();
+        // The epoch as `chain::run` seals it with every month hot: each copy in the open epoch.
+        let epoch = |recv0: i64, seal_ms: i64, w_ms: i64| {
+            let mut epoch = testkit::epoch(1);
+            for (i, (e, _)) in sent.iter().enumerate() {
+                let recv = recv0 + i64::try_from(i).unwrap();
+                epoch.push(known_copy(e, relay, recv), Seen::New);
+            }
+            testkit::seal(&mut epoch, seal_ms, w_ms);
+            epoch
+        };
+        let mut w = db.writer().await;
+        assert!(w.commit(&epoch(RECV0, SEAL_MS, W_MS)).await.is_err());
+        drop(w);
+        assert_eq!(ids_of(&db, "events").await, sorted_ids(&written));
+        assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
+        assert_eq!(sightings_without_event(&db).await, 0);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+        db.clickhouse()
+            .query("ALTER TABLE events DROP CONSTRAINT refused")
+            .execute()
+            .await
+            .unwrap();
+
+        // The restart, a day later: a new writer numbers its first epoch after the last `batch` row, and no W covers
+        // the rows, so the relay serves each again.
+        let ack = db
+            .writer()
+            .await
+            .commit(&epoch(CLOCK0 - 1_000, CLOCK0, CLOCK0))
+            .await
+            .unwrap();
+        assert_eq!((ack.epoch, ack.w_ms), (1, CLOCK0));
+        for table in ["events", "sightings"] {
+            assert_eq!(ids_of(&db, table).await, sorted_ids(&sent), "{table}");
+            assert_eq!(by_kind(&db, table).await, kinds_of(&sent), "{table}");
+        }
+        let day = SEAL_DAY + 1;
+        let ins: Vec<(u16, u64)> = db
+            .clickhouse()
+            .query("SELECT ins, count() FROM events FINAL GROUP BY ins ORDER BY ins")
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(
+            ins,
+            [
+                (SEAL_DAY, u64::try_from(written.len()).unwrap()),
+                (day, u64::try_from(sent.len() - written.len()).unwrap())
+            ]
+        );
+        assert_eq!(
+            ch_count(
+                &db,
+                &format!("SELECT count() FROM sightings FINAL WHERE ins != {day}")
+            )
+            .await,
+            0
+        );
+        assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: hostile relays that send rows of many old months at once fill the cold buffers to the total quota:
+    // `hold` is published at the row that reaches the quota and not before; while it holds, each epoch writes 4 cold
+    // parts without the 300 s wait, oldest first; it ends once the total is below 3/4 of the quota, and then no buffer
+    // goes out before its wait. The published bytes of each relay add up to the total, which `bb_store_cold_bytes`
+    // shows. Source of truth: the bytes and parts read after each step, and docs/spec/flow.md#cold-quota.
+    #[tokio::test]
+    async fn cold_total_quota_flushes_at_once() {
+        const QUOTA: u64 = 2_000_000;
+        let db = TempDb::new().await;
+        let relays = relays(&db, 3).await;
+        db.clickhouse()
+            .query("SYSTEM STOP MERGES events")
+            .execute()
+            .await
+            .unwrap();
+        let months: Vec<u32> = (2021..2024)
+            .flat_map(|y| (1..=12).map(move |m| y * 100 + m))
+            .collect();
+        let starts = month_starts(&db, &months).await;
+        let base = synthetic(1).remove(0);
+        let mut run = Run::start(&db, CLOCK0, QUOTA).await;
+        let mut n = 0;
+        loop {
+            let before = run.cold.borrow().clone();
+            assert!(!before.hold && before.total < QUOTA, "{before:?}");
+            let i = n % months.len();
+            let e = month_event(&base, starts[i], n, 20_000);
+            let r = relays[n % 3];
+            run.send(Item::Copy(
+                known_copy(&e, r, RECV0 + i64::try_from(n).unwrap()),
+                Seen::New,
+            ))
+            .await;
+            run.settle().await;
+            n += 1;
+            let c = run.cold.borrow().clone();
+            assert_eq!(c.relays.values().sum::<u64>(), c.total);
+            assert_eq!(c.hold, c.total >= QUOTA, "{c:?}");
+            assert_eq!(run.gauge("bb_store_cold_bytes"), c.total);
+            if c.hold {
+                break;
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut written = 0;
+        while run.cold.borrow().hold {
+            run.epoch().await;
+            let parts: Vec<String> = new_parts(&db, &mut seen).await.into_iter().collect();
+            let want: Vec<String> = months[written..(written + 4).min(months.len())]
+                .iter()
+                .map(u32::to_string)
+                .collect();
+            assert_eq!(parts, want);
+            written += want.len();
+            let c = run.cold.borrow().clone();
+            assert_eq!(c.hold, c.total >= QUOTA / 4 * 3, "{c:?}");
+            assert_eq!(run.gauge("bb_store_cold_bytes"), c.total);
+        }
+        let c = run.cold.borrow().clone();
+        assert!(c.total < QUOTA / 4 * 3 && c.total > 0, "{c:?}");
+        run.epoch().await;
+        assert!(new_parts(&db, &mut seen).await.is_empty());
+        run.stop().await;
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM events FINAL").await,
+            u64::try_from(n).unwrap()
+        );
+        assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: a cold month goes out at 8,192 rows or 300 s after its first row, and not 1 ms before; at most 4 a
+    // epoch, the one that waited longest first. A final session row and its cursor move wait while the relay has a
+    // cold row received before the end of the session, and land in the epoch that writes those rows; a final row of
+    // a relay without such rows goes at once. A crash before that leaves the open row, which the restart closes at
+    // the relay's `pinned`. Over 200 random epochs of hot and cold rows, known copies and `neg` announcements of
+    // earlier events, sessions and moves, with a hot month that turns on and off inside an epoch, a refused step or
+    // none and some crashes, a final row is never in the record before a row of its relay received in its window,
+    // `pinned` is the receive time of the oldest row of its relay not in the record, and `doctor` finds no session
+    // beyond data, no cursor beyond acknowledged data and no sighting without its body. Source of truth: the rows the test sent, the rows read by
+    // SQL, and the invariants of `bigbrotr doctor` (lane store-ops).
+    #[tokio::test]
+    async fn cold_flush_and_session_order() {
+        let db = TempDb::new().await;
+        let r = relays(&db, 5).await;
+        db.clickhouse()
+            .query("SYSTEM STOP MERGES events")
+            .execute()
+            .await
+            .unwrap();
+        let months = vec![
+            202_212, 202_304, 202_305, 202_306, 202_307, 202_308, 202_309, 202_310,
+        ];
+        let mut f = Feed {
+            starts: month_starts(&db, &months).await,
+            months,
+            base: synthetic(1).remove(0),
+            n: 0,
+            recv: RECV0,
+        };
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut seen = HashSet::new();
+
+        // 8,192 rows: 8,191 wait, the next one sends the month.
+        for _ in 0..8_191 {
+            run.send(f.copy(r[0], 202_305, 10).0).await;
+        }
+        run.epoch().await;
+        assert!(new_parts(&db, &mut seen).await.is_empty());
+        run.send(f.copy(r[0], 202_305, 10).0).await;
+        run.epoch().await;
+        assert_eq!(
+            new_parts(&db, &mut seen).await,
+            BTreeSet::from(["202305".to_owned()])
+        );
+        assert_eq!(
+            ch_count(
+                &db,
+                "SELECT count() FROM sightings WHERE created_at < 1700000000"
+            )
+            .await,
+            8_192
+        );
+
+        // 300 s: six months whose first rows come 1 ms apart, newest month first.
+        let t = run.clock.now();
+        for (i, m) in [202_310, 202_309, 202_308, 202_307, 202_306, 202_304]
+            .into_iter()
+            .enumerate()
+        {
+            run.settle().await;
+            run.clock.set(t + i64::try_from(i).unwrap());
+            run.send(f.copy(r[1], m, 10).0).await;
+        }
+        run.epoch().await;
+        run.epoch_at(t + 299_999).await;
+        assert!(new_parts(&db, &mut seen).await.is_empty());
+        let at = run.deadline().await;
+        run.epoch_at(at).await;
+        let first: BTreeSet<String> = ["202310", "202309", "202308", "202307"]
+            .map(str::to_owned)
+            .into();
+        assert_eq!(new_parts(&db, &mut seen).await, first);
+        run.epoch().await;
+        let second: BTreeSet<String> = ["202306", "202304"].map(str::to_owned).into();
+        assert_eq!(new_parts(&db, &mut seen).await, second);
+
+        // r[2]: three cold rows inside its `req` session, then its final row and history move. r[3]: a final row with
+        // no cold row. r[4]: cold rows received after its session ended come before its final row.
+        let t_from = 1_700_000_000;
+        let open = |id, relay, started_ms| SessionRow {
+            started_ms,
+            ..session(id, relay, t_from, t_from + 10, Status::Open)
+        };
+        for (id, relay) in [(201, r[2]), (203, r[3]), (204, r[4])] {
+            run.send(Item::Session(open(id, relay, f.recv))).await;
+        }
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            let (item, at) = f.copy(r[2], 202_212, 10);
+            held.push(at);
+            run.send(item).await;
+        }
+        let ended = f.recv + 1;
+        f.recv = ended + 1;
+        let (late, late_at) = f.copy(r[4], 202_212, 10);
+        run.send(late).await;
+        for (id, relay) in [(201, r[2]), (203, r[3]), (204, r[4])] {
+            run.send(Item::Session(SessionRow {
+                started_ms: RECV0,
+                ended_ms: ended,
+                ..session(id, relay, t_from, t_from + 10, Status::Ok)
+            }))
+            .await;
+            run.send(Item::Cursor(history(relay, t_from))).await;
+        }
+        run.send(Item::Watermark(f.recv + 1)).await;
+        run.epoch().await;
+        assert_eq!(status_of(&db, 201).await.0, "open");
+        assert_eq!(
+            db.store().cursor(r[2], Stream::History).await.unwrap(),
+            None
+        );
+        assert_eq!(pinned_of(&db, r[2]).await, Some(held[0]));
+        for (id, relay) in [(203, r[3]), (204, r[4])] {
+            assert_eq!(status_of(&db, id).await, ("ok".to_owned(), ended));
+            assert_eq!(
+                db.store().cursor(relay, Stream::History).await.unwrap(),
+                Some(i64::try_from(t_from).unwrap())
+            );
+        }
+        assert_eq!(pinned_of(&db, r[4]).await, Some(late_at));
+        let at = run.clock.now() + 300_000;
+        run.epoch_at(at).await;
+        assert_eq!(status_of(&db, 201).await, ("ok".to_owned(), ended));
+        assert_eq!(
+            db.store().cursor(r[2], Stream::History).await.unwrap(),
+            Some(i64::try_from(t_from).unwrap())
+        );
+        assert_eq!(present(&db, r[2]).await.len(), 3);
+        assert_eq!(
+            (pinned_of(&db, r[2]).await, pinned_of(&db, r[4]).await),
+            (None, None)
+        );
+
+        // The crash while a final row waits: the restart closes the open row at `pinned`, before W.
+        run.send(Item::Session(open(205, r[2], f.recv))).await;
+        let (item, pinned) = f.copy(r[2], 202_212, 10);
+        run.send(item).await;
+        run.send(Item::Session(SessionRow {
+            started_ms: pinned - 1,
+            ended_ms: pinned + 5,
+            ..session(205, r[2], t_from, t_from + 10, Status::Ok)
+        }))
+        .await;
+        run.send(Item::Watermark(pinned + 10)).await;
+        run.epoch().await;
+        assert_eq!(pinned_of(&db, r[2]).await, Some(pinned));
+        run.crash().await;
+        assert_eq!(db.writer().await.close_open_sessions().await.unwrap(), 1);
+        assert_eq!(
+            status_of(&db, 205).await,
+            ("interrupted".to_owned(), pinned)
+        );
+        let invariants = invariants(&db).await;
+        for name in ["sessions_beyond_data", "cursors_beyond_acknowledged"] {
+            assert!(invariants.contains(&(name, 0)), "{name}: {invariants:?}");
+        }
+
+        random_epochs().await;
+    }
+
+    // Property: a month that is hot for only part of an epoch leaves no sighting in the record without its body. The
+    // body of an event waits in the buffer of its cold month; the month turns hot, a known copy and a `neg`
+    // announcement of the event go into the open epoch, and the month turns cold before the seal: the epoch that holds
+    // the two sightings holds the body. The same holds when the month turns hot while the epoch before is sealed and
+    // its transaction is refused; and a kill right after the month turned hot loses no row below `pinned`, so a
+    // restart from `pinned` writes the event once. The writer runs as the user `collect`, with its grants. Source of
+    // truth: the invariants of `bigbrotr doctor` (lane store-ops), the rows read by SQL, and docs/spec/flow.md#epoch
+    // ("Hot and cold months").
+    #[tokio::test]
+    async fn hot_for_part_of_an_epoch() {
+        let db = TempDb::new().await;
+        let r = relays(&db, 3).await;
+        let months = [202_305, 202_304, 202_303];
+        let starts = month_starts(&db, &months).await;
+        let base = synthetic(1).remove(0);
+        let (mut w, mut cold) = random_writer(&db).await;
+        let bytes = w.cold();
+        let mut map = Map::new();
+        let hot = |m: Option<u32>| Hot::History(m.into_iter().collect());
+        let of = async |db: &TempDb, e: &Event, table: &str| {
+            ch_count(
+                db,
+                &format!(
+                    "SELECT count() FROM {table} FINAL WHERE hex(id) = '{}'",
+                    id_hex(e)
+                ),
+            )
+            .await
+        };
+
+        // The probe of the review: body, hot, known copy and `neg`, cold, seal.
+        let x = month_event(&base, starts[0], 0, 40);
+        let mut epoch = testkit::epoch(1);
+        let a = known_copy(&x, r[0], RECV0);
+        let seen = map.enter(&a, 1);
+        assert!(matches!(seen, Seen::New), "{seen:?}");
+        cold.copy(&mut epoch, a, seen, CLOCK0);
+        assert!(bytes.borrow().relays.contains_key(&r[0]));
+        cold.set_hot(hot(Some(months[0])));
+        let b = known_copy(&x, r[1], RECV0 + 1);
+        let seen = map.enter(&b, 1);
+        assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
+        cold.copy(&mut epoch, b, seen, CLOCK0);
+        // The buffer left with the copy, and its bytes with it.
+        assert_eq!(*bytes.borrow(), ColdBytes::default());
+        let known = map.known_id(&x.id).unwrap();
+        cold.announced(&mut epoch, known, r[2], Access::Anon, RECV0 + 2, CLOCK0);
+        cold.set_hot(hot(None));
+        cold.fill(&mut epoch, CLOCK0, false);
+        testkit::seal(&mut epoch, CLOCK0, RECV0 + 2);
+        w.commit(&epoch).await.unwrap();
+        map.confirm(1);
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(
+            (of(&db, &x, "events").await, of(&db, &x, "sightings").await),
+            (1, 3)
+        );
+        assert_eq!(pinned_of(&db, r[0]).await, None);
+
+        // The month turns hot and cold again while the epoch before is sealed and its transaction refused.
+        let y = month_event(&base, starts[1], 1, 40);
+        let mut epoch = testkit::epoch(2);
+        let a = known_copy(&y, r[0], RECV0 + 3);
+        let seen = map.enter(&a, 2);
+        cold.copy(&mut epoch, a, seen, CLOCK0);
+        cold.fill(&mut epoch, CLOCK0, false);
+        testkit::seal(&mut epoch, CLOCK0, RECV0 + 3);
+        w.commit(&epoch).await.unwrap();
+        map.confirm(2);
+        assert_eq!(pinned_of(&db, r[0]).await, Some(RECV0 + 3));
+        let mut sealed = testkit::epoch(3);
+        cold.fill(&mut sealed, CLOCK0 + 2_000, false);
+        testkit::seal(&mut sealed, CLOCK0 + 2_000, RECV0 + 3);
+        db.refuse_insert_postgres("batch").await;
+        assert!(w.commit(&sealed).await.is_err());
+        let mut epoch = testkit::epoch(4);
+        cold.set_hot(hot(Some(months[1])));
+        let b = known_copy(&y, r[1], RECV0 + 4);
+        let seen = map.enter(&b, 4);
+        assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
+        cold.copy(&mut epoch, b, seen, CLOCK0 + 2_000);
+        cold.set_hot(hot(None));
+        db.allow_insert_postgres("batch").await;
+        w.commit(&sealed).await.unwrap();
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(of(&db, &y, "sightings").await, 0);
+        cold.fill(&mut epoch, CLOCK0 + 4_000, false);
+        testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 4);
+        w.commit(&epoch).await.unwrap();
+        map.confirm(4);
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(
+            (of(&db, &y, "events").await, of(&db, &y, "sightings").await),
+            (1, 2)
+        );
+        assert_eq!(pinned_of(&db, r[0]).await, None);
+
+        // The kill right after the month turned hot: the open epoch is lost, `pinned` still covers the body.
+        let z = month_event(&base, starts[2], 2, 40);
+        let mut epoch = testkit::epoch(5);
+        let a = known_copy(&z, r[0], RECV0 + 5);
+        let seen = map.enter(&a, 5);
+        cold.copy(&mut epoch, a, seen, CLOCK0 + 4_000);
+        cold.fill(&mut epoch, CLOCK0 + 4_000, false);
+        testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 5);
+        w.commit(&epoch).await.unwrap();
+        let mut epoch = testkit::epoch(6);
+        cold.set_hot(hot(Some(months[2])));
+        let b = known_copy(&z, r[1], RECV0 + 6);
+        let seen = map.enter(&b, 6);
+        cold.copy(&mut epoch, b, seen, CLOCK0 + 4_000);
+        drop((w, cold, epoch, map));
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(of(&db, &z, "sightings").await, 0);
+        assert_eq!(pinned_of(&db, r[0]).await, Some(RECV0 + 5));
+        let (mut w, mut cold) = random_writer(&db).await;
+        let mut epoch = testkit::epoch(6);
+        cold.copy(
+            &mut epoch,
+            known_copy(&z, r[0], RECV0 + 5),
+            Seen::New,
+            CLOCK0 + 6_000,
+        );
+        cold.fill(&mut epoch, CLOCK0 + 6_000, true);
+        testkit::seal(&mut epoch, CLOCK0 + 6_000, RECV0 + 6);
+        w.commit(&epoch).await.unwrap();
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(
+            (of(&db, &z, "events").await, of(&db, &z, "sightings").await),
+            (1, 1)
+        );
+        assert_eq!(pinned_of(&db, r[0]).await, None);
+    }
+
+    /// The copies of `cold_flush_and_session_order`: each of a new event of its month, received 1 ms after the one
+    /// before.
+    struct Feed {
+        months: Vec<u32>,
+        starts: Vec<u64>,
+        base: Event,
+        n: usize,
+        recv: i64,
+    }
+
+    impl Feed {
+        fn copy(&mut self, relay: RelayId, month: u32, size: usize) -> (Item, i64) {
+            self.n += 1;
+            self.recv += 1;
+            let at = self.months.iter().position(|&m| m == month).unwrap();
+            let e = month_event(&self.base, self.starts[at], self.n, size);
+            (
+                Item::Copy(known_copy(&e, relay, self.recv), Seen::New),
+                self.recv,
+            )
+        }
+    }
+
+    /// The months of the random epochs: two hot, five cold.
+    const RANDOM_MONTHS: [u32; 7] = [
+        202_612, 202_611, 202_301, 202_302, 202_303, 202_304, 202_305,
+    ];
+    /// The steps that a random epoch can refuse.
+    const FAULTS: [&str; 6] = [
+        "events",
+        "sightings",
+        "id_index",
+        "tags",
+        "sessions",
+        "batch",
+    ];
+
+    /// A step of a random epoch, in the order the chain receives it.
+    #[derive(Clone, Debug)]
+    enum Op {
+        /// A new event of a month, from a relay.
+        Copy(usize, usize),
+        /// One of the 4 newest events again, often still in a cold buffer, from the relay this many places after the
+        /// one that brought it: a copy, or a `neg` announcement when true.
+        Again(prop::sample::Index, usize, bool),
+        /// The hot history month becomes this cold month, or none.
+        Hot(Option<usize>),
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => (0..3usize, 0..RANDOM_MONTHS.len()).prop_map(|(k, m)| Op::Copy(k, m)),
+            3 => (any::<prop::sample::Index>(), 1..3usize, any::<bool>())
+                .prop_map(|(i, off, neg)| Op::Again(i, off, neg)),
+            2 => prop::option::of(2..RANDOM_MONTHS.len()).prop_map(Op::Hot),
+        ]
+    }
+
+    #[derive(Clone, Debug)]
+    struct Random {
+        ops: Vec<Op>,
+        /// Per relay: 1 opens a session, 2 ends the open one, 0 neither.
+        sessions: Vec<u8>,
+        advance_ms: i64,
+        fault: Option<usize>,
+        crash: bool,
+    }
+
+    fn random() -> impl Strategy<Value = Random> {
+        (
+            prop::collection::vec(op(), 0..20),
+            prop::collection::vec(0..3u8, 3),
+            prop_oneof![Just(2_000i64), 0..400_000i64],
+            prop::option::weighted(0.3, 0..FAULTS.len()),
+            prop::bool::weighted(0.03),
+        )
+            .prop_map(|(ops, sessions, advance_ms, fault, crash)| Random {
+                ops,
+                sessions,
+                advance_ms,
+                fault,
+                crash,
+            })
+    }
+
+    /// A row that the random epochs sent: its id, relay, receive time, and whether a crash lost it.
+    struct Sent {
+        id: String,
+        relay: usize,
+        recv: i64,
+        lost: bool,
+    }
+
+    async fn refuse_step(db: &TempDb, step: &str, on: bool) {
+        match (step, on) {
+            ("batch", true) => db.refuse_insert_postgres("batch").await,
+            ("batch", false) => db.allow_insert_postgres("batch").await,
+            (table, true) => db
+                .clickhouse()
+                .query(&format!(
+                    "ALTER TABLE {table} ADD CONSTRAINT refuse CHECK 0"
+                ))
+                .execute()
+                .await
+                .unwrap(),
+            (table, false) => db
+                .clickhouse()
+                .query(&format!("ALTER TABLE {table} DROP CONSTRAINT refuse"))
+                .execute()
+                .await
+                .unwrap(),
+        }
+    }
+
+    /// The writer of the random epochs: the hot months of `CLOCK0`, its own `Cold`.
+    async fn random_writer(db: &TempDb) -> (Writer, Cold) {
+        let w = db.writer().await.with_inputs(Inputs {
+            hot: tokio::sync::watch::channel(Hot::History(BTreeSet::new())).1,
+            ..Inputs::default()
+        });
+        let cold = Cold::of(&w);
+        (w, cold)
+    }
+
+    /// The checks of a random epoch, after a refused commit and after an acknowledged one: no final row before a row
+    /// of its relay received in its window; after an acknowledgement, each `pinned` is the oldest row of its relay
+    /// that is neither in the record nor lost; `doctor` finds no session beyond data, no cursor beyond acknowledged
+    /// data, no sighting without its body.
+    async fn random_checks(db: &TempDb, relays: &[RelayId], sent: &[Sent], acked: bool, at: &str) {
+        let present: HashSet<(String, u32)> = db
+            .clickhouse()
+            .query("SELECT DISTINCT hex(id), relay FROM sightings")
+            .fetch_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        let finals: Vec<(u32, i64, i64)> = db
+            .clickhouse()
+            .query(
+                "SELECT relay, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(ended) FROM sessions FINAL \
+                 WHERE status != 'open'",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        for (relay, started, ended) in finals {
+            for s in sent.iter().filter(|s| relays[s.relay].0 == relay) {
+                if (started..ended).contains(&s.recv) {
+                    assert!(
+                        present.contains(&(s.id.clone(), relay)),
+                        "{at}: a final row of relay {relay} ending at {ended} before its row at {}",
+                        s.recv
+                    );
+                }
+            }
+        }
+        if acked {
+            for (k, &relay) in relays.iter().enumerate() {
+                let oldest = sent
+                    .iter()
+                    .filter(|s| {
+                        s.relay == k && !s.lost && !present.contains(&(s.id.clone(), relay.0))
+                    })
+                    .map(|s| s.recv)
+                    .min();
+                assert_eq!(pinned_of(db, relay).await, oldest, "{at}: relay {k}");
+            }
+        }
+        // A final row of an epoch whose transaction failed ends after the W committed: doctor counts it until the
+        // retry commits, as it counts any session of an open epoch transaction.
+        let invariants = invariants(db).await;
+        let names: &[&str] = if acked {
+            &[
+                "sessions_beyond_data",
+                "cursors_beyond_acknowledged",
+                "sightings_without_event",
+            ]
+        } else {
+            &["cursors_beyond_acknowledged", "sightings_without_event"]
+        };
+        for &name in names {
+            assert!(
+                invariants.contains(&(name, 0)),
+                "{at}: {name}: {invariants:?}"
+            );
+        }
+    }
+
+    async fn random_epochs() {
+        let db = TempDb::new().await;
+        let relays = relays(&db, 3).await;
+        let starts = month_starts(&db, &RANDOM_MONTHS).await;
+        let base = synthetic(1).remove(0);
+        let (mut w, mut cold) = random_writer(&db).await;
+        let mut runner = TestRunner::deterministic();
+        let strategy = random();
+        let mut sent: Vec<Sent> = Vec::new();
+        // Each event sent new, and the relay that brought it.
+        let mut bodies: Vec<(Event, usize)> = Vec::new();
+        let mut map = Map::new();
+        let mut open: [Option<(u64, i64)>; 3] = [None; 3];
+        let (mut now, mut recv, mut number, mut next_session) = (CLOCK0, RECV0, 0, 300);
+        for step in 0..200 {
+            let c = strategy.new_tree(&mut runner).unwrap().current();
+            let at = format!("step {step}: {c:?}");
+            number += 1;
+            now += c.advance_ms;
+            let mut epoch = testkit::epoch(number);
+            for op in &c.ops {
+                let (e, k, neg) = match op {
+                    &Op::Copy(k, m) => {
+                        let e = month_event(&base, starts[m], bodies.len(), 40);
+                        bodies.push((e.clone(), k));
+                        (e, k, false)
+                    }
+                    Op::Again(i, off, neg) if !bodies.is_empty() => {
+                        let (e, first) = &bodies[bodies.len() - 1 - i.index(bodies.len().min(4))];
+                        (e.clone(), (first + off) % 3, *neg)
+                    }
+                    Op::Again(..) => continue,
+                    Op::Hot(m) => {
+                        let m = m.map(|m| RANDOM_MONTHS[m]);
+                        cold.set_hot(Hot::History(m.into_iter().collect()));
+                        continue;
+                    }
+                };
+                // A relay that already has a sighting of the id, not lost, adds no row.
+                let id = id_hex(&e);
+                if sent.iter().any(|s| s.id == id && s.relay == k && !s.lost) {
+                    continue;
+                }
+                recv += 1;
+                if neg {
+                    let Some(known) = map.known_id(&e.id) else {
+                        continue;
+                    };
+                    cold.announced(&mut epoch, known, relays[k], Access::Anon, recv, now);
+                } else {
+                    let a = known_copy(&e, relays[k], recv);
+                    let seen = map.enter(&a, number);
+                    cold.copy(&mut epoch, a, seen, now);
+                }
+                sent.push(Sent {
+                    id,
+                    relay: k,
+                    recv,
+                    lost: false,
+                });
+            }
+            for (k, &what) in c.sessions.iter().enumerate() {
+                match (what, open[k]) {
+                    (1, None) => {
+                        recv += 1;
+                        next_session += 1;
+                        open[k] = Some((next_session, recv));
+                        cold.session(
+                            &mut epoch,
+                            SessionRow {
+                                started_ms: recv,
+                                ..session(next_session, relays[k], 0, 1, Status::Open)
+                            },
+                        );
+                    }
+                    (2, Some((id, started))) => {
+                        recv += 1;
+                        let t_from = 1_700_000_000 + id;
+                        cold.session(
+                            &mut epoch,
+                            SessionRow {
+                                started_ms: started,
+                                ended_ms: recv,
+                                ..session(id, relays[k], t_from, t_from + 1, Status::Ok)
+                            },
+                        );
+                        cold.cursor(&mut epoch, history(relays[k], t_from));
+                        open[k] = None;
+                    }
+                    _ => {}
+                }
+            }
+            cold.fill(&mut epoch, now, false);
+            testkit::seal(&mut epoch, now, recv);
+            if let Some(f) = c.fault {
+                refuse_step(&db, FAULTS[f], true).await;
+                let _ = w.commit(&epoch).await;
+                random_checks(&db, &relays, &sent, false, &at).await;
+                refuse_step(&db, FAULTS[f], false).await;
+            }
+            if c.crash {
+                // The writer dies with the sealed epoch and the cold rows: what the record lacks now is lost.
+                let present: HashSet<(String, u32)> = db
+                    .clickhouse()
+                    .query("SELECT DISTINCT hex(id), relay FROM sightings")
+                    .fetch_all()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .collect();
+                for s in &mut sent {
+                    s.lost = !present.contains(&(s.id.clone(), relays[s.relay].0));
+                }
+                drop((w, cold));
+                (w, cold) = random_writer(&db).await;
+                map = Map::new();
+                w.close_open_sessions().await.unwrap();
+                open = [None; 3];
+                random_checks(&db, &relays, &sent, false, &at).await;
+                number =
+                    u64::try_from(pg_count(&db, "SELECT coalesce(max(epoch), 0) FROM batch").await)
+                        .unwrap();
+                continue;
+            }
+            w.commit(&epoch).await.unwrap();
+            map.confirm(number);
+            random_checks(&db, &relays, &sent, true, &at).await;
+        }
+        while !cold.is_empty() {
+            number += 1;
+            let mut epoch = testkit::epoch(number);
+            cold.fill(&mut epoch, now, true);
+            testkit::seal(&mut epoch, now, recv);
+            w.commit(&epoch).await.unwrap();
+        }
+        random_checks(&db, &relays, &sent, true, "drained").await;
+        assert!(sent.iter().any(|s| s.lost), "no crash lost a row");
+        assert!(sent.len() > bodies.len(), "no event came again");
+    }
+
+    /// The token of `chain_token`, read here with SQL.
+    async fn token(db: &TempDb) -> String {
+        db.postgres()
+            .query_one("SELECT token::text FROM chain_token", &[])
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+    fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
+        format!("chain:{}:{table}:{token}", db.name())
+    }
+
+    /// The queries with the id `id` that run, as the admin user reads `system.processes`.
+    async fn running(db: &TempDb, id: &str) -> u64 {
+        db.clickhouse()
+            .query("SELECT count() FROM system.processes WHERE query_id = ?")
+            .bind(id)
+            .fetch_one()
+            .await
+            .unwrap()
+    }
+
+    /// The earlier query of a test with the id `id` that runs, by its text (`sleepEachRow`), as the admin user reads
+    /// `system.processes`. The `SELECT 1` of a stop carries the same id, and the server lists it until a moment after
+    /// its answer (#1518: the entry goes when the server has sent the answer and logged the query), so a count of the
+    /// id alone can still find that `SELECT 1`, which writes nothing.
+    async fn earlier_running(db: &TempDb, id: &str) -> u64 {
+        db.clickhouse()
+            .query("SELECT count() FROM system.processes WHERE query_id = ? AND position(query, 'sleepEachRow') > 0")
+            .bind(id)
+            .fetch_one()
+            .await
+            .unwrap()
+    }
+
+    /// Waits until a query with the id `id` runs: the server lists a query some time after its client sent it.
+    async fn until_running(db: &TempDb, id: &str) {
+        for _ in 0..2_000 {
+            if running(db, id).await == 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the query {} never ran", id.len());
+    }
+
+    /// A query of `ch` with the id `id` that runs until it is stopped: 10,000 blocks of 100 rows, each block 0.1 s, so
+    /// the engine checks a cancel between blocks. Its client is held by the task.
+    fn hold(
+        ch: clickhouse::Client,
+        id: &str,
+    ) -> tokio::task::JoinHandle<Result<(), clickhouse::error::Error>> {
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            ch.query(
+                "SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
+            )
+            .with_setting("query_id", id)
+            .execute()
+            .await
+        })
+    }
+
+    /// Stops the query `id` that this test started, as the admin user, and waits for it to end.
+    async fn kill(db: &TempDb, id: &str) {
+        db.clickhouse()
+            .query("KILL QUERY WHERE query_id = ? SYNC")
+            .bind(id)
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(running(db, id).await, 0);
+    }
+
+    /// The text and the debug form of `e`: neither may hold the token.
+    fn has_token(e: &bigbrotr_store::Error, token: &str) -> bool {
+        e.to_string().contains(token) || format!("{e:?}").contains(token)
+    }
+
+    // Property: an `events` INSERT with the chain id whose client died still runs on the server, and the start of the
+    // next process stops it: `chain_inserts_running` is 1 before `stop_earlier_inserts`; when it returns, the admin
+    // user finds that insert in `system.processes` no more, and no row of it is in `events`. Not `chain_inserts_running`
+    // after the stop: it also counts the stop's own `SELECT 1`, which the server lists until a moment after its answer
+    // (`earlier_running`). Source of truth: the id built here from the token read by SQL, `system.processes` as the
+    // admin user, and docs/spec/data.md#writer-stopped (the server goes on with an INSERT after its client dies). The
+    // insert of 400,000 rows is held by the engine for a known time (one sleep per block of 1,000 rows), never by its
+    // size, so its run is no race.
+    #[tokio::test]
+    async fn earlier_insert_cancelled_at_start() {
+        let db = TempDb::new().await;
+        let id = chain_id(&db, "events", &token(&db).await);
+        let ch = db.clickhouse_as("collect");
+        let insert = tokio::spawn({
+            let id = id.clone();
+            async move {
+                ch.query(
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                     SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
+                     toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers(400000) \
+                     WHERE sleepEachRow(0.0001) = 0 SETTINGS max_block_size = 1000",
+                )
+                .with_setting("query_id", id)
+                .execute()
+                .await
+            }
+        });
+        until_running(&db, &id).await;
+        // The client dies: its connection closes, and the server goes on with the insert.
+        insert.abort();
+        assert!(insert.await.unwrap_err().is_cancelled());
+        let collect = db.store_as("collect").await;
+        assert_eq!(collect.chain_inserts_running().await.unwrap(), 1);
+        assert_eq!(earlier_running(&db, &id).await, 1);
+
+        db.writer().await.stop_earlier_inserts().await.unwrap();
+        assert_eq!(earlier_running(&db, &id).await, 0);
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+    }
+
+    // Property: two starts that stop the same earlier insert at once leave it running no more, and an error of either
+    // holds no token. Source of truth: `system.processes` as the admin user (`earlier_running`), and the token read by
+    // SQL.
+    #[tokio::test]
+    async fn two_starts_stop_one_earlier_insert() {
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let id = chain_id(&db, "events", &token);
+        let earlier = hold(db.clickhouse_as("collect"), &id);
+        until_running(&db, &id).await;
+        let (a, b) = (db.writer().await, db.writer().await);
+        let (ra, rb) = tokio::join!(a.stop_earlier_inserts(), b.stop_earlier_inserts());
+        for r in [ra, rb] {
+            if let Err(e) = r {
+                assert!(!has_token(&e, &token), "an error holds the token");
+            }
+        }
+        assert_eq!(earlier_running(&db, &id).await, 0);
+        assert!(earlier.await.unwrap().is_err());
+    }
+
+    // Property: a locator insert has no chain id, so the `id_index` insert of epoch n, skipped at its deadline and
+    // still running on the server, does not fail epoch n + 1: its first commit returns `Ok` while both `id_index`
+    // inserts run, and `marked_day` holds the day of n. The inserts of relays, events, sightings and sessions carry
+    // the chain id of their table; the locator inserts carry none. Source of truth: a ClickHouse whose table
+    // settings delay each insert into `id_index` by 8 s, `system.processes` and `system.query_log` as the admin user,
+    // the ids built here, and the marks read by SQL.
+    #[tokio::test]
+    async fn skipped_locator_runs_beside_next_epoch() {
+        use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES id_index")
+            .execute()
+            .await
+            .unwrap();
+        for i in 0..2 {
+            ch.query(&format!(
+                "INSERT INTO id_index (id8, created_at, kind, pk4) VALUES ('{i}bcdefgh', 1, 1, 'abcd')"
+            ))
+            .execute()
+            .await
+            .unwrap();
+        }
+        ch.query(
+            "ALTER TABLE id_index MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+             max_delay_to_insert = 8, min_delay_to_insert_ms = 8000",
+        )
+        .execute()
+        .await
+        .unwrap();
+        let relays = relays(&db, 2).await;
+        let events = synthetic(40);
+        let mut w = db.writer().await;
+        w.commit(&walk(1, &events[..20], &relays, 1_000))
+            .await
+            .unwrap();
+        let locators = "SELECT count() FROM system.processes WHERE current_database = currentDatabase() \
+                        AND query_kind = 'Insert' AND startsWith(query, 'INSERT INTO `id_index`')";
+        assert_eq!(ch_count(&db, locators).await, 1);
+        w.commit(&walk(2, &events[20..], &relays, 2_000))
+            .await
+            .unwrap();
+        assert_eq!(
+            ch_count(&db, locators).await,
+            2,
+            "epoch 1's insert ended first"
+        );
+        let marks = marked_day::list(db.postgres()).await.unwrap();
+        assert_eq!(
+            marks.iter().map(|m| (m.tbl, m.ins)).collect::<Vec<_>>(),
+            [(Locator::IdIndex, i32::from(SEAL_DAY))]
+        );
+
+        ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+        let ids: Vec<(String, String)> = ch
+            .query(
+                "SELECT DISTINCT splitByChar('.', tables[1])[2], query_id FROM system.query_log \
+                 WHERE current_database = currentDatabase() AND user = 'collect' AND query_kind = 'Insert' \
+                 AND type = 'QueryStart'",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        for (table, id) in &ids {
+            if ["relays", "events", "sightings", "sessions"].contains(&table.as_str()) {
+                assert_eq!(id, &chain_id(&db, table, &token), "{table}");
+            } else {
+                assert!(!id.starts_with("chain:"), "{table} has a chain id");
+            }
+        }
+        let tables: BTreeSet<&str> = ids.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            tables,
+            BTreeSet::from([
+                "events",
+                "id_index",
+                "relays",
+                "sessions",
+                "sightings",
+                "tags"
+            ])
+        );
+    }
+
+    // Property: a query of `reader` that holds the public start of a chain id (`chain:<database>:events`), or the id
+    // with a wrong token, holds nothing: `stop_earlier_inserts` and the next `Writer::commit` return `Ok`,
+    // `chain_inserts_running` is 0, and neither query of `reader` is stopped. `reader` gets ACCESS_DENIED on
+    // `system.processes` and `system.query_log`, so it cannot learn the token. Source of truth:
+    // docs/spec/security.md#hostile-reader, `system.processes` as the admin user, and the batch row read by SQL.
+    #[tokio::test]
+    async fn foreign_query_holds_no_chain_id() {
+        let db = TempDb::new().await;
+        let public = format!("chain:{}:events", db.name());
+        let wrong: String = db
+            .postgres()
+            .query_one("SELECT gen_random_uuid()::text", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let wrong = chain_id(&db, "events", &wrong);
+        let held = [
+            hold(db.clickhouse_as("reader"), &public),
+            hold(db.clickhouse_as("reader"), &wrong),
+        ];
+        until_running(&db, &public).await;
+        until_running(&db, &wrong).await;
+
+        let relays = relays(&db, 2).await;
+        let mut w = db.writer().await;
+        w.stop_earlier_inserts().await.unwrap();
+        w.commit(&walk(1, &synthetic(20), &relays, 1_000))
+            .await
+            .unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+        let collect = db.store_as("collect").await;
+        assert_eq!(collect.chain_inserts_running().await.unwrap(), 0);
+        assert_eq!(running(&db, &public).await, 1);
+        assert_eq!(running(&db, &wrong).await, 1);
+
+        let reader = db.clickhouse_as("reader");
+        for sql in [
+            "SELECT query_id FROM system.processes",
+            "SELECT query_id FROM system.query_log",
+        ] {
+            let e = reader
+                .query(sql)
+                .fetch_all::<String>()
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("(ACCESS_DENIED)"), "{sql}: {e}");
+        }
+        kill(&db, &public).await;
+        kill(&db, &wrong).await;
+        for h in held {
+            assert!(h.await.unwrap().is_err());
+        }
+    }
+
+    // Property: when a query of another user holds the true chain id of `events` (a test that read the token), the
+    // replace of the start fails, and so does an epoch: each error names `events` and holds no token; once that query
+    // ended, the same epoch is acknowledged. `collect` counts that query: it reads the id of another user's query.
+    // Source of truth: the token read by SQL, and the batch row read by SQL.
+    #[tokio::test]
+    async fn replace_refused_names_the_table() {
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let id = chain_id(&db, "events", &token);
+        let held = hold(db.clickhouse_as("reader"), &id);
+        until_running(&db, &id).await;
+        // `collect` reads the id of a query of another user: the whole id counts, whoever runs it.
+        let collect = db.store_as("collect").await;
+        assert_eq!(collect.chain_inserts_running().await.unwrap(), 1);
+
+        let relays = relays(&db, 2).await;
+        let epoch = walk(1, &synthetic(20), &relays, 1_000);
+        let mut w = db.writer().await;
+        let e = w.stop_earlier_inserts().await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            "{e}"
+        );
+        assert!(e.to_string().contains("events"), "{e}");
+        assert!(!has_token(&e, &token), "the error holds the token");
+        assert_eq!(e.exit_code(), 1);
+        let e = w.commit(&epoch).await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            "{e}"
+        );
+        assert!(!has_token(&e, &token), "the error holds the token");
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+
+        kill(&db, &id).await;
+        assert!(held.await.unwrap().is_err());
+        w.commit(&epoch).await.unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+    }
+
+    // Property: a retry beside the writer's own earlier insert, which the server still runs after a lost connection,
+    // fails with the error of the held id and acknowledges nothing; once that insert ended, the epoch sent again is
+    // acknowledged (docs/spec/data.md#writer-stopped, "The inserts with a chain id"). Source of truth: the token read
+    // by SQL, and the batch row read by SQL.
+    #[tokio::test]
+    async fn retry_beside_own_insert_fails_the_epoch() {
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let id = chain_id(&db, "sightings", &token);
+        let held = hold(db.clickhouse_as("collect"), &id);
+        until_running(&db, &id).await;
+
+        let relays = relays(&db, 2).await;
+        let epoch = walk(1, &synthetic(20), &relays, 1_000);
+        let mut w = db.writer().await;
+        let e = w.commit(&epoch).await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "sightings" }),
+            "{e}"
+        );
+        assert!(!has_token(&e, &token), "the error holds the token");
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+
+        kill(&db, &id).await;
+        assert!(held.await.unwrap().is_err());
+        w.commit(&epoch).await.unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 }

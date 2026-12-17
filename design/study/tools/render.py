@@ -309,28 +309,21 @@ def cmaps():
 # open disclosures with them. With no timers the refresh never starts; a script that runs at the load still runs.
 HOLD = "window.setTimeout = window.setInterval = () => 0;"
 
-# Quarantine (docs/spec/code.md#ci, issue #1302): these two errors of a sign screenshot came from the refresh above.
-# One prints a line and does not fail the check, until the leftover issue of #1302 removes it.
-QUARANTINE = ("Locator.screenshot: Element is not attached to the DOM",
-              "Locator.screenshot: Node is either not visible or not an HTMLElement")
-
-
 def first_line(e):
     return f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
 
 
-async def check_page(browser, path, faces, quarantined):
+async def check_page(browser, path, faces):
     ctx = await browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1, reduced_motion="reduce")
     try:
         await ctx.add_init_script(HOLD)
-        return await check_in(await ctx.new_page(), path, faces, quarantined)
+        return await check_in(await ctx.new_page(), path, faces)
     finally:
         await ctx.close()
 
 
-async def check_in(page, path, faces, quarantined):
+async def check_in(page, path, faces):
     from PIL import Image
-    from playwright.async_api import Error
     rel = os.path.relpath(path, STUDY.parent)
     fails = []
     await page.goto(path.as_uri())
@@ -394,13 +387,7 @@ async def check_in(page, path, faces, quarantined):
     kinds = await page.evaluate(PAPER)
     gone = []
     for i, key in enumerate(kinds):
-        try:
-            png = await page.locator(f'svg.sign[data-paper="{i}"]').screenshot()
-        except Error as e:
-            if str(e).splitlines()[0] not in QUARANTINE:
-                raise
-            quarantined.append(f"quarantine #1302: {rel}: {first_line(e)}")
-            continue
+        png = await page.locator(f'svg.sign[data-paper="{i}"]').screenshot()
         shot = Image.open(io.BytesIO(png)).convert("L")
         if sum(1 for v in shot.tobytes() if v < 190) < 6:      # under 6 dark pixels: the sign is not there
             gone.append(key)
@@ -469,12 +456,11 @@ async def run(names=None, jobs=4):
             raise NoBrowser(first_line(e)) from e
         todo = pages(names)
         gate = asyncio.Semaphore(jobs)
-        quarantined = []
 
         async def one(path):
             async with gate:
                 try:
-                    return await check_page(browser, path, faces, quarantined)
+                    return await check_page(browser, path, faces)
                 except Exception as e:      # the page and its real error, never "no browser"
                     return [f"{os.path.relpath(path, STUDY.parent)}: {first_line(e)}"]
         results = await asyncio.gather(*(one(path) for path in todo))
@@ -483,12 +469,12 @@ async def run(names=None, jobs=4):
     finally:
         await p.stop()
     fails = [f for r in results for f in r]
-    return fails, quarantined, f"rendered checks: {len(todo)} pages, {len(WIDTHS)} widths, 2 schemes, {engine} {version}"
+    return fails, f"rendered checks: {len(todo)} pages, {len(WIDTHS)} widths, 2 schemes, {engine} {version}"
 
 
 def main(argv):
     try:
-        fails, quarantined, note = asyncio.run(run([a for a in argv if not a.startswith("--")] or None))
+        fails, note = asyncio.run(run([a for a in argv if not a.startswith("--")] or None))
     except NoBrowser as e:
         # No browser is a failed check, with the reason in one line. Measured: a bare ubuntu:24.04 container has
         # no libatomic.so.1, so the driver of Playwright does not start there (apt-get install libatomic1).
@@ -497,8 +483,6 @@ def main(argv):
               "  Playwright needs libatomic1, and Chromium needs: python3 -m playwright install-deps chromium")
         return 1
     print(note)
-    for line in quarantined:
-        print(line)
     if fails:
         print("FAIL\n  " + "\n  ".join(fails))
         return 1

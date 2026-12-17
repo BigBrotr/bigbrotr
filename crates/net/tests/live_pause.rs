@@ -489,8 +489,9 @@ mod live {
     /// The races of a brake. A permit freed at the instant the unread time reaches exactly 10 s keeps the session
     /// (10 s is not more than the limit); one freed a moment later ends it at the stall. A stop while the reads are
     /// held ends the session `ok` at the hold, not at the stop. A pause of the host while the reads are held: the
-    /// session ends at the hold, and the restart and its recovery wait for the end of the pause, since a recovery is
-    /// a new request; the hold outlasts the keepalive, and the socket stays.
+    /// session ends at the hold; the restart opens 60 s after the release, inside the pause, since the subscription
+    /// stays open and is read; its recovery is a new request and waits for the end of the pause
+    /// (docs/spec/collect.md#backoff, rule 2); the hold outlasts the keepalive, and the socket stays.
     #[tokio::test(start_paused = true)]
     async fn brake_races() {
         let corpus = fixtures::synthetic(3);
@@ -556,12 +557,15 @@ mod live {
         // Past three ping times: a pong that the actor did not read is not missing, and the socket stays.
         let released = Instant::now() + 200 * SECOND;
         tokio::time::sleep_until(released).await;
+        let released_ms = run.clock.unix_ms();
         run.actor.hold_reads(false);
         let restart = run.open().await;
         assert_eq!(restart.method, Method::Live);
-        assert_eq!(restart.started_ms, pause.until_ms);
+        assert_eq!(restart.started_ms, released_ms + 60_000);
+        assert!(restart.started_ms < pause.until_ms);
         let gap = run.open().await;
         assert_eq!(gap.method, Method::Req);
+        assert_eq!(gap.started_ms, pause.until_ms);
         // Its `EOSE`: the relay has read the request.
         let mut got = Vec::new();
         drain_to(
@@ -652,6 +656,163 @@ mod live {
         assert_eq!(subs, ["live", "live", "gap"]);
         assert_eq!(c.reqs[2].filters[0].since, Some(unix_s(closed_ms) - 120));
         assert_eq!(c.upgrades.len(), 1);
+        run.stop(Stop::Clean).await;
+    }
+
+    /// A full channel to collect stops the reads for every report of the live part, not only for a copy (must-fix 2
+    /// of the review of #1339): the recovery gives exactly as many reports as the channel holds (its open row, the
+    /// open row of the live session, 62 copies), so the end row of the recovery at its `EOSE` waits for room. The test
+    /// reads nothing for 15 s: the live session then ends `interrupted` at the instant that end row began to wait, and
+    /// no live time after it is covered. The race at the limit: room after exactly 10 s keeps the session, which a
+    /// clean stop then ends `ok`; room 2 ms later ends it at the wait. Source of truth: the capacity of the channel of
+    /// the harness (64), the corpus, and the paused clock that the test holds.
+    #[tokio::test(start_paused = true)]
+    async fn full_channel_at_a_recovery_end() {
+        for (wait, ends_at_stall) in [
+            (15 * SECOND, true),
+            (PAUSE, false),
+            (PAUSE + Duration::from_millis(2), true),
+        ] {
+            let corpus = fixtures::synthetic_at(62, fixtures::SYNTHETIC_BASE - 10);
+            let net = replay(config(corpus, 1, Vec::new())).await;
+            let mut run = spawn_limits(Some(net.addr(0)), Some(BASE_MS), no_bucket());
+            // The clock is held: the actor sends both requests, reads every answer, and stops at the full channel.
+            for _ in 0..2_000 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(run.reports.len(), 64, "the channel is full");
+            let c = net.counters(0);
+            let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
+            assert_eq!(subs, ["live", "gap"]);
+            let stall_ms = run.clock.unix_ms();
+            tokio::time::sleep(wait).await;
+            let mut seen = Vec::new();
+            drain_to(
+                &mut run,
+                &mut seen,
+                |s| matches!(s, Seen::End(e) if e.method == Method::Req),
+            )
+            .await;
+            let gap = ends(&seen, Method::Req);
+            assert_eq!((gap[0].found, gap[0].ended_ms), (62, stall_ms));
+            let live = opens(&seen, Method::Live);
+            let [live] = live.as_slice() else {
+                panic!("want one live session: {live:?}");
+            };
+            let live = live.session;
+            let stop_ms = run.clock.unix_ms();
+            if ends_at_stall {
+                drain_to(
+                    &mut run,
+                    &mut seen,
+                    |s| matches!(s, Seen::End(e) if e.method == Method::Live),
+                )
+                .await;
+            }
+            let rest = run.stop(Stop::Clean).await;
+            seen.extend(rest.into_iter().map(self::seen));
+            let ended = ends(&seen, Method::Live);
+            let want = if ends_at_stall {
+                (Status::Interrupted, stall_ms)
+            } else {
+                (Status::Ok, stop_ms)
+            };
+            assert_eq!(
+                (ended[0].session, ended[0].status, ended[0].ended_ms),
+                (live, want.0, want.1),
+                "room after {wait:?}"
+            );
+        }
+    }
+
+    /// `CLOSE` while a live `REQ` waits for its slot (review of #1339, point (b)): the governor closes, the test takes
+    /// every slot of the minute, the governor opens (the live `REQ` and its recovery wait for room) and closes again
+    /// before room comes. The waiting requests go with the `CLOSE`: when the minute has passed no `REQ` went out and no
+    /// row opened; the next `Open` asks both. Source of truth: the requests that the replay relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn close_drops_a_waiting_request() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn_limits(Some(net.addr(0)), None, limits());
+        run.open().await;
+        run.actor.live(LiveSub::Close);
+        let closed = run.end().await;
+        while run.table.try_request(&run.url).is_ok() {}
+        run.actor.live(LiveSub::Open);
+        for _ in 0..1_000 {
+            tokio::task::yield_now().await;
+        }
+        run.actor.live(LiveSub::Close);
+        let quiet = tokio::time::timeout(Duration::from_secs(300), run.reports.recv()).await;
+        assert!(quiet.is_err(), "no report while closed: {quiet:?}");
+        let c = net.counters(0);
+        assert_eq!(
+            (c.reqs.len(), c.closes),
+            (1, 1),
+            "a REQ went out after the CLOSE"
+        );
+        run.actor.live(LiveSub::Open);
+        let gap = run.open().await;
+        assert_eq!(gap.method, Method::Req);
+        let next = run.open().await;
+        assert_eq!(next.method, Method::Live);
+        let c = net.counters(0);
+        let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
+        assert_eq!(subs, ["live", "live", "gap"]);
+        assert_eq!(
+            c.reqs[2].filters[0].since,
+            Some(unix_s(closed.ended_ms) - 120)
+        );
+        run.stop(Stop::Clean).await;
+    }
+
+    /// The hostile rate: a relay at 5,000 events a second, ten times the bucket, that drops what its reader does not
+    /// take, and a reader that stops taking reports for 60 s. The live session ends at the end of its burst, where
+    /// the bucket first held the reads: the burst of 5,000 lasts 5,000 / (5,000 − 500) s; no time after it is covered.
+    /// The full channel is a wait on this side: it passes the limit once. When the reader takes again, the passes of
+    /// the bucket in the restart wait close the subscription within 40 s: one `CLOSE`, one socket, and the kernel
+    /// queue of the actor's socket stays within its receive buffer. Source of truth: the bucket rule as arithmetic on its start
+    /// values, the replay relay's counts and `/proc/net/tcp`.
+    #[tokio::test(start_paused = true)]
+    async fn hostile_rate_slow_reader() {
+        let mut cfg = config(
+            fixtures::synthetic(100),
+            0,
+            vec![Hostile::DropWhenUnread { buffer: 16_384 }],
+        );
+        cfg.rate = Rate::live(5_000.0);
+        let net = replay(cfg).await;
+        let mut run = spawn_limits(Some(net.addr(0)), None, limits());
+        let live = run.open().await;
+        let mut seen = Vec::new();
+        drain(&mut run, Instant::now() + 2 * SECOND, &mut seen).await;
+        // The slow reader: nothing is taken for 60 s.
+        tokio::time::sleep(60 * SECOND).await;
+        let rx = actor_rx(net.addr(0)).expect("the live socket stays");
+        assert!(
+            rx <= 2 * RECEIVE_BUFFER,
+            "the actor's socket holds {rx} unread bytes"
+        );
+        // The reader takes again: the bucket alone holds the reads, and its passes in the restart wait count.
+        drain(&mut run, Instant::now() + 40 * SECOND, &mut seen).await;
+
+        let ended = ends(&seen, Method::Live);
+        let [ended] = ended.as_slice() else {
+            panic!("want one live end: {ended:?}");
+        };
+        assert_eq!(
+            (ended.session, ended.status),
+            (live.session, Status::Interrupted)
+        );
+        let burst_ms = 5_000 * 1_000 / (5_000 - 500);
+        assert!(
+            (live.started_ms + burst_ms - 20..=live.started_ms + burst_ms + 20)
+                .contains(&ended.ended_ms),
+            "the session ended {} ms after its start",
+            ended.ended_ms - live.started_ms
+        );
+        let c = net.counters(0);
+        assert_eq!((c.closes, c.upgrades.len()), (1, 1));
+        assert!(c.skipped > 0, "the relay dropped nothing");
         run.stop(Stop::Clean).await;
     }
 }

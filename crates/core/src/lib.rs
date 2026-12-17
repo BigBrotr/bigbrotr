@@ -2,6 +2,7 @@
 
 pub mod doc;
 mod event;
+pub mod metrics;
 pub mod nip19;
 pub mod permit;
 pub mod policy;
@@ -103,13 +104,16 @@ impl Window {
     }
 }
 
-/// One message as a relay sent it: the event object, its bytes untouched. The byte permit joins it at v0.2
-/// (docs/spec/flow.md#permits).
-#[derive(Clone, Debug)]
+/// One message as a relay sent it: the event object, its bytes untouched, and the permit taken for those bytes. The
+/// permit travels with the copy from the socket read to the acknowledged epoch (docs/spec/flow.md#permits): a live
+/// copy takes it from the live pool, a history copy splits it off its request reservation (`Permit::split`).
+/// Not `Clone`: two copies of one message would hold its bytes once.
+#[derive(Debug)]
 pub struct Received {
     pub relay: RelayId,
     pub session: SessionId,
     pub method: Method,
     pub raw: bytes::Bytes,
     pub recv_ms: i64,
+    pub permit: permit::Permit,
 }

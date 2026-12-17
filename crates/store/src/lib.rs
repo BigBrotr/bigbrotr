@@ -4,6 +4,8 @@
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
 pub mod chain;
+pub mod coordination;
+pub mod coverage;
 pub mod dedupe;
 pub mod disk;
 pub mod governor;
@@ -82,18 +84,41 @@ pub enum Error {
     NoRelay { relay: u32 },
     /// The PostgreSQL transaction of an epoch did not answer in 5 s (docs/spec/flow.md#epoch).
     Timeout { at: String },
+    /// Collect holds this database and acknowledged no epoch after `after` in `waited_s` seconds, so `doctor` cannot
+    /// tell the bodies of the epoch in flight from a fault (docs/spec/data.md#write-chain).
+    EpochInFlight { after: i64, waited_s: u64 },
+    /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
+    /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
+    Behind { details: Vec<String> },
+    /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
+    /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on.
+    PruneRefused { reason: String, fix: String },
+    /// A prune action holds the advisory lock `prune` in another process (docs/spec/data.md#prune-restart).
+    PruneRunning { detail: String },
+    /// A query with the chain id of `table` still runs (ClickHouse code 216): an insert of an earlier process that the
+    /// engine did not stop in 60 s, an earlier insert of this writer after a lost connection, or a query of another
+    /// user. It holds no engine text, which holds the id and so the token (docs/spec/data.md#writer-stopped).
+    ChainHeld { table: &'static str },
 }
 
 impl Error {
-    /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration and schema, 1 for an engine.
+    /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration and schema, 1 for an engine, 3 for a schema
+    /// behind this binary, as `doctor` exits on it.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Error::Url { .. } | Error::Changed { .. } | Error::Newer { .. } => 2,
+            Error::Url { .. }
+            | Error::Changed { .. }
+            | Error::Newer { .. }
+            | Error::PruneRefused { .. } => 2,
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
             | Error::CollectLocked
             | Error::NoRelay { .. }
-            | Error::Timeout { .. } => 1,
+            | Error::Timeout { .. }
+            | Error::EpochInFlight { .. }
+            | Error::PruneRunning { .. }
+            | Error::ChainHeld { .. } => 1,
+            Error::Behind { .. } => 3,
         }
     }
 }
@@ -123,6 +148,18 @@ impl fmt::Display for Error {
             Error::CollectLocked => f.write_str("another collect holds this database"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
             Error::Timeout { at } => write!(f, "postgres: {at}: no answer in 5 s"),
+            Error::EpochInFlight { after, waited_s } => write!(
+                f,
+                "collect acknowledged no epoch after epoch {after} in {waited_s} s: the epoch in flight can have its \
+                 events written and its sightings not yet, so the events without sighting cannot be counted now"
+            ),
+            Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
+            Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
+            Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
+            Error::ChainHeld { table } => write!(
+                f,
+                "clickhouse: a query with the chain id of {table} still runs and was not stopped"
+            ),
         }
     }
 }
@@ -137,7 +174,12 @@ impl std::error::Error for Error {
             | Error::Newer { .. }
             | Error::CollectLocked
             | Error::NoRelay { .. }
-            | Error::Timeout { .. } => None,
+            | Error::Timeout { .. }
+            | Error::EpochInFlight { .. }
+            | Error::Behind { .. }
+            | Error::PruneRefused { .. }
+            | Error::PruneRunning { .. }
+            | Error::ChainHeld { .. } => None,
         }
     }
 }
@@ -159,6 +201,9 @@ pub struct Store {
     pg: tokio_postgres::Client,
     /// The PostgreSQL URL: the writer opens its own connection with it, for its transactions.
     pg_config: tokio_postgres::Config,
+    /// The connection of the transactions of the store itself (`Store::fetch_failed`): a transaction on `pg` would
+    /// take in every request that another task sends on it meanwhile. Opened at its first use.
+    pg_tx: tokio::sync::Mutex<pg::Connection>,
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
     /// secret files (v0.3, docs/spec/code.md#isolation).
     ch_password: String,
@@ -183,26 +228,35 @@ impl Store {
             .execute()
             .await
             .map_err(ch_error("connect"))?;
-        let (pg_client, connection) = pg
-            .connect(tokio_postgres::NoTls)
-            .await
-            .map_err(pg_error("connect"))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "postgres connection ended");
-            }
-        });
         Ok(Store {
             ch: client,
-            pg: pg_client,
+            pg: postgres_client(pg).await?,
             pg_config: pg.clone(),
+            pg_tx: tokio::sync::Mutex::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
         })
     }
 
     /// The writer of the record, with the ClickHouse user of this store and a PostgreSQL connection of its own.
     pub async fn writer(&self) -> Result<writer::Writer, Error> {
-        writer::Writer::open(self.ch.clone(), self.pg_config.clone()).await
+        let pg = pg::Connection::new(self.pg_config.clone(), false);
+        writer::Writer::open(self.ch.clone(), pg).await
+    }
+
+    /// The writer of collect: its connection holds the collect lock of `lock` and takes it again on each new connection
+    /// (`Store::collect_lock`, docs/spec/collect.md#role).
+    pub async fn collect_writer(&self, lock: pg::CollectLock) -> Result<writer::Writer, Error> {
+        writer::Writer::open(self.ch.clone(), lock.0).await
+    }
+
+    /// The queries with a chain id of this installation that run now: the writer of collect has stopped only when this
+    /// is 0 and nobody holds the collect lock (docs/spec/data.md#writer-stopped). It needs the column `query_id` of
+    /// `system.processes`; a user without it gets the engine's `ACCESS_DENIED`, never 0.
+    pub async fn chain_inserts_running(&self) -> Result<u64, Error> {
+        writer::ChainIds::read(&self.ch, &self.pg)
+            .await?
+            .running(&self.ch)
+            .await
     }
 
     pub(crate) fn clickhouse(&self) -> &clickhouse::Client {
@@ -223,13 +277,32 @@ fn parse_urls(
         engine: Engine::ClickHouse,
         reason,
     })?;
-    let pg = postgres_url
-        .parse::<tokio_postgres::Config>()
+    Ok((ch, postgres_config(postgres_url)?))
+}
+
+/// A libpq URL, before any I/O.
+pub(crate) fn postgres_config(url: &str) -> Result<tokio_postgres::Config, Error> {
+    url.parse::<tokio_postgres::Config>()
         .map_err(|_| Error::Url {
             engine: Engine::Postgres,
             reason: "not a PostgreSQL URL",
-        })?;
-    Ok((ch, pg))
+        })
+}
+
+/// The client of one PostgreSQL connection, whose connection task runs until the client drops or the server ends it.
+pub(crate) async fn postgres_client(
+    config: &tokio_postgres::Config,
+) -> Result<tokio_postgres::Client, Error> {
+    let (client, connection) = config
+        .connect(tokio_postgres::NoTls)
+        .await
+        .map_err(pg_error("connect"))?;
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            tracing::warn!(error = %e, "postgres connection ended");
+        }
+    });
+    Ok(client)
 }
 
 /// The hosts of the two engine URLs, for the dial guard, which refuses an engine address on every port

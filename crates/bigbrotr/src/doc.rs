@@ -17,9 +17,9 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(ConfigCheckDoc),
         },
         Document {
-            name: "problem",
+            name: "relay.probe",
             major: 1,
-            schema: || schemars::schema_for!(ProblemDoc),
+            schema: || schemars::schema_for!(crate::probe::ProbeDoc),
         },
     ];
     core_doc::DOCUMENTS
@@ -40,17 +40,18 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) ok: bool,
     /// The file as named on the command line or by `-c`.
     pub(crate) file: String,
-    /// Empty when the file has an error.
+    /// Empty when the file has an error, but for a file that only this build refuses (`this-build`).
     pub(crate) values: Vec<Setting>,
-    /// `null` when the file has an error.
+    /// `null` when the file has an error, but for a file that only this build refuses.
     pub(crate) memory: Option<MemorySplit>,
-    /// `null` when the file has an error.
+    /// `null` when the file has an error, but for a file that only this build refuses.
     pub(crate) collect: Option<CollectPlan>,
-    /// `null` when the file has an error.
+    /// `null` when the file has an error, but for a file that only this build refuses.
     pub(crate) disk: Option<DiskPlan>,
-    /// `null` when the file has an error.
+    /// `null` when the file has an error, but for a file that only this build refuses.
     pub(crate) traffic: Option<TrafficPlan>,
-    /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
+    /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error, but for a file that only this
+    /// build refuses.
     pub(crate) filters: Option<FilterPlan>,
     /// The level of each kind of `--kind`, and the rule that decides it; empty without `--kind`.
     pub(crate) kinds: Vec<KindLine>,
@@ -199,9 +200,9 @@ impl ConfigCheckDoc {
         let name = std::path::Path::new(&file)
             .file_name()
             .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
-        let kinds: Vec<KindLine> = checked
-            .valid
-            .as_ref()
+        // A file that only this build refuses still shows what it gives.
+        let read = checked.valid.as_ref().or(checked.unbuilt.as_ref());
+        let kinds: Vec<KindLine> = read
             .map(|(c, _)| {
                 asked
                     .iter()
@@ -220,14 +221,14 @@ impl ConfigCheckDoc {
                     .collect()
             })
             .unwrap_or_default();
-        let filters = checked.valid.as_ref().map(|(_, d)| FilterPlan {
+        let filters = read.map(|(_, d)| FilterPlan {
             live_kinds: d.filters.live.clone(),
             history_kinds: d.filters.history.clone(),
             live_only: d.filters.live_only.clone(),
             live: d.filters.live_text(),
             history: d.filters.history_text(),
         });
-        let plans = checked.valid.as_ref().map(|(c, d)| {
+        let plans = read.map(|(c, d)| {
             let k = &d.collect;
             (
                 MemorySplit {
@@ -309,43 +310,20 @@ impl ConfigCheckDoc {
     }
 }
 
-/// `bigbrotr.problem/1`: a failed command (docs/spec/api.md#errors), on stdout with `--json`.
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) struct ProblemDoc {
-    pub(crate) format: ProblemFormat,
-    /// `/docs/problems#<name>`; the name is stable.
-    #[serde(rename = "type")]
-    pub(crate) kind: String,
-    pub(crate) title: String,
-    /// The HTTP status of the same error in the API.
-    pub(crate) status: u16,
-    pub(crate) detail: String,
-    /// Commands to go on, the most likely first.
-    pub(crate) fix: Vec<String>,
-}
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
 
-impl ProblemDoc {
-    /// `name` is the stable name of the type: `/docs/problems#<name>`.
-    pub(crate) fn new(
-        name: &str,
-        title: String,
-        status: u16,
-        detail: String,
-        fix: Vec<String>,
-    ) -> ProblemDoc {
-        ProblemDoc {
-            format: ProblemFormat::V1,
-            kind: format!("/docs/problems#{name}"),
-            title,
-            status,
-            detail,
-            fix,
-        }
+    /// Property: each name of `schema json` belongs to one type: `schema json` prints the first entry of a name, so
+    /// a second entry is never printed. Source of truth: docs/spec/cli.md#json-contract, one schema name per shape.
+    #[test]
+    fn each_document_name_is_listed_once() {
+        let mut seen = HashSet::new();
+        let twice: Vec<&str> = super::documents()
+            .into_iter()
+            .map(|d| d.name)
+            .filter(|name| !seen.insert(*name))
+            .collect();
+        assert_eq!(twice, Vec::<&str>::new());
     }
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) enum ProblemFormat {
-    #[serde(rename = "bigbrotr.problem/1")]
-    V1,
 }

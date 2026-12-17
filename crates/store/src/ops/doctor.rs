@@ -2,13 +2,15 @@
 //! on the record, and the free disk; then one finding per problem and their count (docs/spec/cli.md#doctor). It
 //! writes nothing. The stored per-day invariants, `--full` and the later sections start at v0.3.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::time::Duration;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::{Marks, PER_PARTITION, thousands};
+use super::prune::Run;
+use super::{Marks, PER_PARTITION, gigabytes, thousands};
 use crate::migrations::{self, Mode, Step};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
@@ -27,7 +29,10 @@ pub struct DoctorDoc {
     /// `null` while a migration is pending.
     pub invariants: Option<Invariants>,
     pub disk: DiskFree,
-    /// One finding per problem, with the commands to go on.
+    /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prune: Option<PruneInProgress>,
+    /// One finding per problem or warning, with the commands to go on.
     pub findings: Vec<Finding>,
     pub summary: Summary,
 }
@@ -104,6 +109,20 @@ pub struct Invariants {
     pub identity_sequences_behind_data: u64,
 }
 
+/// An action of `prune_log` that stopped in the middle or runs now (docs/spec/data.md#prune-restart). While it is
+/// there, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PruneInProgress {
+    /// The `prune_log` id.
+    pub id: u64,
+    /// The form, `months` at v0.3.
+    pub what: String,
+    /// The months of the action, `YYYYMM`; 0 is every `created_at` before 2020.
+    pub months: Vec<u32>,
+    /// The last step finished, 0 to 3.
+    pub step: u8,
+}
+
 /// The disk of the record (docs/spec/flow.md#disk). The thresholds need `disk_free_min` of the configuration file,
 /// which a database command does not read at v0.1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
@@ -123,11 +142,12 @@ pub struct Finding {
     pub fix: Vec<String>,
 }
 
-/// An open enum: `warning` joins it with the first warning (v0.3).
+/// An open enum: `warning` joins it with the first warning (v0.3). A warning is exit 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Problem,
+    Warning,
 }
 
 /// The checks of this run: each engine, each schema and, when measured, each invariant.
@@ -138,6 +158,9 @@ pub struct Summary {
     pub fail: u32,
 }
 
+/// The two invariants that a prune between its steps raises, and that doctor does not count while it runs.
+const PRUNE_INVARIANTS: [&str; 2] = ["sightings_without_event", "events_without_sighting"];
+
 /// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
 pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
 const RECONCILE_AGAIN: &str =
@@ -146,16 +169,28 @@ const RECONCILE_AGAIN: &str =
 const REPORT: &str = "open an issue and attach: bigbrotr doctor --json";
 
 pub(crate) async fn run(store: &Store) -> Result<DoctorDoc, Error> {
+    check(store, ACK_WAIT).await
+}
+
+/// `doctor` with `wait` in place of `ACK_WAIT`: a test takes the bound away, or reaches it, with no wall clock.
+#[cfg(feature = "testkit")]
+pub async fn run_waiting(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
+    check(store, wait).await
+}
+
+async fn check(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
     let engines = engines(store).await?;
     let pending = migrations::migrate(store, Mode::Check).await?;
-    let schema = Schemas {
-        clickhouse: schema_state(Engine::ClickHouse, &pending),
-        postgres: schema_state(Engine::Postgres, &pending),
-    };
-    let (data, invariants) = if pending.is_empty() {
-        (Some(data(store).await?), Some(invariants(store).await?))
+    let schema = Schemas::of(&pending);
+    let (data, invariants, prune) = if pending.is_empty() {
+        // The row is read before and after the counts: an action that ran at any time during them leaves the two
+        // invariants that it raises uncounted.
+        let before = Run::running(store).await?.into_iter().next();
+        let (data, invariants) = (data(store).await?, invariants(store, wait).await?);
+        let after = Run::running(store).await?.into_iter().next();
+        (Some(data), Some(invariants), after.or(before))
     } else {
-        (None, None)
+        (None, None, None)
     };
     let volume = disk::volume(store).await?;
     Ok(DoctorDoc::new(
@@ -167,6 +202,7 @@ pub(crate) async fn run(store: &Store) -> Result<DoctorDoc, Error> {
             free_bytes: volume.free,
             free_ratio: volume.free_ratio(),
         },
+        prune,
     ))
 }
 
@@ -177,46 +213,59 @@ impl DoctorDoc {
         data: Option<Data>,
         invariants: Option<Invariants>,
         disk: DiskFree,
+        running: Option<Run>,
     ) -> DoctorDoc {
-        let mut findings = Vec::new();
-        for (engine, s) in [
-            (Engine::ClickHouse, schema.clickhouse),
-            (Engine::Postgres, schema.postgres),
-        ] {
-            if s.applied < s.expected {
-                findings.push(Finding {
-                    key: format!("schema.{engine}"),
-                    severity: Severity::Problem,
-                    detail: format!(
-                        "the {engine} schema is at {:04} and this binary expects {:04}: the record is not checked",
-                        s.applied, s.expected
-                    ),
-                    fix: vec!["bigbrotr migrate".to_owned()],
-                });
-            }
-        }
+        let mut findings = schema.findings();
         let mut checks = 4;
+        let mut warn = 0;
+        if let Some(run) = &running {
+            findings.push(Finding {
+                key: "prune".to_owned(),
+                severity: Severity::Warning,
+                detail: run.progress(),
+                fix: vec![
+                    "the next start of maintain finishes it; bigbrotr prune finishes it before its own action"
+                        .to_owned(),
+                ],
+            });
+            warn += 1;
+        }
         if let Some(inv) = &invariants {
             checks += 6;
             for (key, n) in inv.list() {
-                if n > 0 {
+                // A prune removes the rows that point to an event before the event: between its steps the two
+                // invariants of the write chain can be above 0 (docs/spec/data.md#prune-restart).
+                let by_prune = running.is_some() && PRUNE_INVARIANTS.contains(&key);
+                if n > 0 && !by_prune {
                     findings.push(invariant_finding(key, n));
                 }
             }
         }
-        let fail = u32::try_from(findings.len()).unwrap_or(u32::MAX);
+        let fail = u32::try_from(
+            findings
+                .iter()
+                .filter(|f| f.severity == Severity::Problem)
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
         DoctorDoc {
             format: DoctorFormat::V1,
-            ok: findings.is_empty(),
+            ok: fail == 0,
             engines,
             schema,
             data,
             invariants,
             disk,
+            prune: running.map(|r| PruneInProgress {
+                id: r.id,
+                what: "months".to_owned(),
+                months: r.months,
+                step: r.step,
+            }),
             findings,
             summary: Summary {
                 ok: checks - fail.min(checks),
-                warn: 0,
+                warn,
                 fail,
             },
         }
@@ -265,17 +314,22 @@ impl DoctorDoc {
                 let head = if i == 0 { "invariants" } else { "" };
                 let words: Vec<String> = pair
                     .iter()
-                    .map(|(key, n)| format!("{} {n} {}", key.replace('_', " "), mark(*n == 0)))
+                    .map(|(key, n)| {
+                        let word = format!("{} {n}", key.replace('_', " "));
+                        if self.prune.is_some() && PRUNE_INVARIANTS.contains(key) {
+                            format!("{word} (prune in progress)")
+                        } else {
+                            format!("{word} {}", mark(*n == 0))
+                        }
+                    })
                     .collect();
                 let _ = writeln!(s, "{head:<11} {}", words.join(" · "));
             }
         }
-        let tenths = self.disk.free_bytes / 100_000_000;
         let _ = writeln!(
             s,
-            "disk        {}.{} GB free · {:.1} %",
-            thousands(tenths / 10),
-            tenths % 10,
+            "disk        {} free · {:.1} %",
+            gigabytes(self.disk.free_bytes),
             self.disk.free_ratio * 100.0
         );
         let _ = writeln!(
@@ -287,7 +341,11 @@ impl DoctorDoc {
             self.summary.fail
         );
         for f in &self.findings {
-            let _ = writeln!(s, "{} {}: {}", mark(false), f.key, f.detail);
+            let head = match f.severity {
+                Severity::Problem => mark(false),
+                Severity::Warning => "warning:",
+            };
+            let _ = writeln!(s, "{head} {}: {}", f.key, f.detail);
             for fix in &f.fix {
                 let _ = writeln!(s, "  {fix}");
             }
@@ -393,6 +451,37 @@ async fn engines(store: &Store) -> Result<Engines, Error> {
     })
 }
 
+impl Schemas {
+    /// The schema of each engine, from the migrations that `migrate` in `Mode::Check` found pending.
+    pub(crate) fn of(pending: &[Step]) -> Schemas {
+        Schemas {
+            clickhouse: schema_state(Engine::ClickHouse, pending),
+            postgres: schema_state(Engine::Postgres, pending),
+        }
+    }
+
+    /// One problem per engine whose schema is behind this binary. `scrub` and `reconcile` give the same and run
+    /// nothing (docs/spec/cli.md#short-commands).
+    pub(crate) fn findings(&self) -> Vec<Finding> {
+        [
+            (Engine::ClickHouse, self.clickhouse),
+            (Engine::Postgres, self.postgres),
+        ]
+        .into_iter()
+        .filter(|(_, s)| s.applied < s.expected)
+        .map(|(engine, s)| Finding {
+            key: format!("schema.{engine}"),
+            severity: Severity::Problem,
+            detail: format!(
+                "the {engine} schema is at {:04} and this binary expects {:04}: the record is not checked",
+                s.applied, s.expected
+            ),
+            fix: vec!["bigbrotr migrate".to_owned()],
+        })
+        .collect()
+    }
+}
+
 /// `pending` came from a ledger that matched every file, so the hashes match.
 fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
     let known = migrations::list(engine);
@@ -443,23 +532,23 @@ async fn data(store: &Store) -> Result<Data, Error> {
     })
 }
 
-async fn invariants(store: &Store) -> Result<Invariants, Error> {
+/// The six invariants. `Error::EpochInFlight` when an epoch of collect is still in flight after `wait`: then no
+/// count of `events_without_sighting` is true, and none is given.
+async fn invariants(store: &Store, wait: Duration) -> Result<Invariants, Error> {
     let ch = store.clickhouse();
     let count = |sql: &'static str, at: &'static str| async move {
         ch.query(sql).fetch_one::<u64>().await.map_err(ch_error(at))
     };
-    let sightings_without_event = count(
-        "SELECT uniqExact(created_at, id) FROM sightings \
-         WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)",
-        "count the sightings without event",
-    )
-    .await?;
-    let events_without_sighting = count(
-        "SELECT uniqExact(created_at, id) FROM events \
-         WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)",
-        "count the events without sighting",
-    )
-    .await?;
+    // The writer acknowledges the events of an epoch before its sightings, so one read can find the bodies of the
+    // epoch in flight with no sighting. A key counts only when a second read, after that epoch is over, finds it
+    // too; a sighting is never written before its body, so its second read needs no wait.
+    let sightings_first = keys(ch, SIGHTINGS_WITHOUT_EVENT).await?;
+    let events_first = keys(ch, EVENTS_WITHOUT_SIGHTING).await?;
+    if !events_first.is_empty() {
+        settle(store.postgres(), wait).await?;
+    }
+    let sightings_without_event = still(ch, sightings_first, SIGHTINGS_WITHOUT_EVENT).await?;
+    let events_without_sighting = still(ch, events_first, EVENTS_WITHOUT_SIGHTING).await?;
     let relays_missing_in_clickhouse = count(
         "SELECT uniqExact(relay) FROM (SELECT relay FROM sightings UNION ALL SELECT relay FROM sessions) \
          WHERE relay NOT IN (SELECT id FROM relays)",
@@ -510,6 +599,113 @@ async fn invariants(store: &Store) -> Result<Invariants, Error> {
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     })
+}
+
+/// An event key.
+#[derive(Debug, PartialEq, Eq, Hash, clickhouse::Row, Deserialize)]
+struct Key {
+    created_at: u64,
+    id: [u8; 32],
+}
+
+/// The keys that one step of the write chain holds and the other does not, and what the read is called in an error.
+/// The keys stay in this file: doctor prints counts only. The keys of the first read are held in this process, about
+/// 50 to 90 B each in the set; the second read streams. A healthy record has none but the epoch in flight and the
+/// rows that a crash cut; from v0.3 a check reads one insert day (docs/spec/data.md#write-chain).
+const SIGHTINGS_WITHOUT_EVENT: (&str, &str) = (
+    "SELECT DISTINCT created_at, id FROM sightings \
+     WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)",
+    "read the sightings without event",
+);
+const EVENTS_WITHOUT_SIGHTING: (&str, &str) = (
+    "SELECT DISTINCT created_at, id FROM events \
+     WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)",
+    "read the events without sighting",
+);
+
+/// The longest wait for the epoch in flight. Start value: a chain has no deadline (docs/spec/flow.md#epoch), and the
+/// staging host gave a chain of 29 s and an epoch unacknowledged for 169 s; 300 s is above both, and it is the wait
+/// of `migrate` for the schema lock (docs/spec/deploy.md#upgrade).
+const ACK_WAIT: Duration = Duration::from_secs(300);
+const ACK_POLL: Duration = Duration::from_millis(100);
+/// The advisory lock of collect, `0x6262636f6c6c6563` (docs/spec/data.md#postgresql), as the two halves that
+/// `pg_locks` shows in `classid` and `objid`.
+const COLLECT_LOCK: (u32, u32) = (0x6262_636f, 0x6c6c_6563);
+
+async fn keys(
+    ch: &clickhouse::Client,
+    (sql, at): (&str, &'static str),
+) -> Result<HashSet<Key>, Error> {
+    Ok(ch
+        .query(sql)
+        .fetch_all::<Key>()
+        .await
+        .map_err(ch_error(at))?
+        .into_iter()
+        .collect())
+}
+
+/// The number of keys of `first` that a read now finds again. The read is `DISTINCT`, so a key counts once.
+async fn still(
+    ch: &clickhouse::Client,
+    first: HashSet<Key>,
+    (sql, at): (&str, &'static str),
+) -> Result<u64, Error> {
+    if first.is_empty() {
+        return Ok(0);
+    }
+    let mut again = ch.query(sql).fetch::<Key>().map_err(ch_error(at))?;
+    let mut n = 0;
+    while let Some(key) = again.next().await.map_err(ch_error(at))? {
+        n += u64::from(first.contains(&key));
+    }
+    Ok(n)
+}
+
+/// Waits until the epoch of collect that was in flight at the call is over: a `batch` row of collect newer than the
+/// newest at the call, or no session that holds the collect lock (the writer is gone, and what it left is a fault).
+/// Collect writes one epoch at a time and seals one at each epoch length, also an empty one, so the next `batch` row
+/// after the call is that epoch's or a later one. `Error::EpochInFlight` when `wait` ends first: a count taken then
+/// would hold the bodies of that epoch, and a 0 in its place would hide a real fault.
+pub(super) async fn settle(pg: &tokio_postgres::Client, wait: Duration) -> Result<(), Error> {
+    let (acked, live) = epoch_state(pg).await?;
+    if !live {
+        return Ok(());
+    }
+    tracing::info!(
+        after = acked,
+        "waiting for collect to acknowledge the epoch in flight"
+    );
+    let over = async {
+        loop {
+            tokio::time::sleep(ACK_POLL).await;
+            let (now, live) = epoch_state(pg).await?;
+            if now > acked || !live {
+                return Ok(());
+            }
+        }
+    };
+    tokio::time::timeout(wait, over)
+        .await
+        .unwrap_or(Err(Error::EpochInFlight {
+            after: acked,
+            waited_s: wait.as_secs(),
+        }))
+}
+
+/// The newest epoch of collect, 0 before the first, and whether a session holds the collect lock of this database.
+async fn epoch_state(pg: &tokio_postgres::Client) -> Result<(i64, bool), Error> {
+    let row = pg
+        .query_one(
+            "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer = 'collect'), \
+             EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND classid = $1 AND objid = $2)",
+            &[&COLLECT_LOCK.0, &COLLECT_LOCK.1],
+        )
+        .await
+        .map_err(pg_error("read the newest epoch and the collect lock"))?;
+    Ok((row.get(0), row.get(1)))
 }
 
 /// W of collect in milliseconds, 0 before the first epoch.

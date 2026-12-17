@@ -57,6 +57,26 @@ pub const CLICKHOUSE: &[Migration] = &[
         name: "governor_reads",
         sql: include_str!("../../../../migrations/clickhouse/0005_governor_reads.sql"),
     },
+    Migration {
+        version: 6,
+        name: "reader",
+        sql: include_str!("../../../../migrations/clickhouse/0006_reader.sql"),
+    },
+    Migration {
+        version: 7,
+        name: "chain_reads",
+        sql: include_str!("../../../../migrations/clickhouse/0007_chain_reads.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "presence_unserved",
+        sql: include_str!("../../../../migrations/clickhouse/0008_presence_unserved.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "reader_modes",
+        sql: include_str!("../../../../migrations/clickhouse/0009_reader_modes.sql"),
+    },
 ];
 
 /// The files of `migrations/postgres/`, in order.
@@ -70,6 +90,16 @@ pub const POSTGRES: &[Migration] = &[
         version: 2,
         name: "coordination",
         sql: include_str!("../../../../migrations/postgres/0002_coordination.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "keep",
+        sql: include_str!("../../../../migrations/postgres/0003_keep.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "chain_token",
+        sql: include_str!("../../../../migrations/postgres/0004_chain_token.sql"),
     },
 ];
 
@@ -209,18 +239,17 @@ fn check_fingerprints(engine: Engine, rows: &[Row]) -> Result<(), Error> {
 
 async fn apply(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Error> {
     let todo = pending(store).await?;
-    let mut database = String::new();
+    let mut target = Target {
+        database: String::new(),
+        reads_threads: 0,
+    };
     if todo.iter().any(|(e, _)| *e == Engine::ClickHouse) {
         let ch = store.clickhouse();
         ch.query_raw(LEDGER_CLICKHOUSE)
             .execute()
             .await
             .map_err(ch_error("create the ledger"))?;
-        database = ch
-            .query("SELECT currentDatabase()")
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the database name"))?;
+        target = Target::of(ch).await?;
     }
     if todo.iter().any(|(e, _)| *e == Engine::Postgres) {
         store
@@ -231,29 +260,86 @@ async fn apply(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Error
     }
     for (engine, m) in &todo {
         match engine {
-            Engine::ClickHouse => apply_clickhouse(store, m, &database).await?,
+            Engine::ClickHouse => apply_clickhouse(store, m, &target).await?,
             Engine::Postgres => apply_postgres(store, m).await?,
         }
     }
     Ok(todo)
 }
 
-/// `statement` with each `bigbrotr.` replaced by `<database>.`. A file names no database for its own objects, but
-/// a name inside a string, such as the source query of a dictionary, is read in another session that has no current
-/// database: there the file writes `bigbrotr.`, and a test database puts its own name in its place.
-pub fn in_database(statement: &str, database: &str) -> String {
-    statement.replace("bigbrotr.", &format!("{database}."))
+/// What a ClickHouse statement needs from the engine that runs it: the database of the engine URL, and the
+/// `max_concurrent_threads` of the workload `reads`, half the cores of the host (docs/spec/api.md#sql-limits).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub database: String,
+    pub reads_threads: u64,
+}
+
+impl Target {
+    /// The current database of `ch` and the cores of its host. The default of `max_threads` is `auto(<cores>)`: the
+    /// cores the server uses, its container limit included, whatever a profile or a session sets.
+    pub async fn of(ch: &clickhouse::Client) -> Result<Target, Error> {
+        let (database, cores): (String, u64) = ch
+            .query(
+                "SELECT currentDatabase(), toUInt64(extract(default, '[0-9]+')) FROM system.settings \
+                 WHERE name = 'max_threads'",
+            )
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the database name and the cores"))?;
+        Ok(Target {
+            database,
+            reads_threads: (cores / 2).max(1),
+        })
+    }
+
+    /// `statement` as this engine runs it. A file names no database for its own objects, but a name inside a string,
+    /// such as the source query of a dictionary, is read in another session that has no current database: there
+    /// the file writes `bigbrotr.`, and a test database puts its own name in its place. The views of the database
+    /// `bigbrotr` are in the database `bb`; a test database D has no `bb` of its own, so its views are in D with the
+    /// prefix `bb_` (`bb.event` is `D.bb_event`, the database `bb` is D), and the drop of D removes them with their
+    /// grants. `{reads_threads:UInt64}` becomes the number: the engine takes no query parameter in `SETTINGS`.
+    pub fn statement(&self, statement: &str) -> String {
+        let database = &self.database;
+        let text = statement
+            .replace("bigbrotr.", &format!("{database}."))
+            .replace("{reads_threads:UInt64}", &self.reads_threads.to_string());
+        if database == "bigbrotr" {
+            return text;
+        }
+        let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+        let b = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for (i, _) in text.match_indices("bb") {
+            if word(i.checked_sub(1).and_then(|j| b.get(j))) || word(b.get(i + 2)) {
+                continue;
+            }
+            out.push_str(&text[last..i]);
+            if b.get(i + 2) == Some(&b'.') {
+                out.push_str(&format!("{database}.bb_"));
+                last = i + 3;
+            } else {
+                out.push_str(database);
+                last = i + 2;
+            }
+        }
+        out.push_str(&text[last..]);
+        out
+    }
 }
 
 /// ClickHouse has no transaction: the statements run one by one, and the ledger row is written after the last, so
 /// a file that stopped half way is not recorded as applied. Each statement of a file is safe to run again
-/// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `ADD COLUMN IF NOT EXISTS`, `CREATE USER IF NOT
-/// EXISTS`, `GRANT`, `REVOKE`), so the next `migrate` runs the file again
-/// whole and writes its row (docs/spec/data.md#migrations; the test `migrate::stopped_file_finishes`).
-async fn apply_clickhouse(store: &Store, m: &Migration, database: &str) -> Result<(), Error> {
+/// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `CREATE OR REPLACE VIEW`, `ADD COLUMN IF NOT
+/// EXISTS`, `CREATE ... IF NOT EXISTS` of a database, user, profile, resource or workload, `ALTER SETTINGS PROFILE`
+/// to fixed values, `ALTER USER ... IDENTIFIED` to the password of the engine URL, `GRANT`, `REVOKE`), so the next
+/// `migrate` runs the file again whole and writes its row (docs/spec/data.md#migrations; the test
+/// `migrate::stopped_file_finishes`).
+async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Result<(), Error> {
     let ch = store.clickhouse();
     for (i, statement) in statements(m.sql).into_iter().enumerate() {
-        ch.query_raw(&in_database(statement, database))
+        ch.query_raw(&target.statement(statement))
             // A user that the file creates takes the password of the engine URL (docs/spec/code.md#isolation).
             .param("password", &store.ch_password)
             .execute()
@@ -436,6 +522,33 @@ mod tests {
                 "/* b; */ SELECT `x;y`, \"z;w\" FROM a -- trailing;",
                 "SELECT 1",
             ]
+        );
+    }
+
+    // Property: a statement names the objects of its engine: `bigbrotr.` the database of the URL, `bb` the views,
+    // which a test database keeps in itself with the prefix `bb_`, and `{reads_threads:UInt64}` the number. A name
+    // that only holds the letters bb is left alone. Source of truth: the layout of docs/spec/data.md#conventions
+    // (databases `bigbrotr` and `bb`), read by hand.
+    #[test]
+    fn statement_names_the_views_of_its_database() {
+        let sql = "CREATE DATABASE IF NOT EXISTS bb; GRANT SELECT ON bb.* TO reader; \
+                   CREATE VIEW bb.event AS SELECT dictGet('bigbrotr.canon', 'c', 1) FROM bigbrotr.events \
+                   JOIN bb.relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 'bb'; \
+                   CREATE WORKLOAD reads SETTINGS max_concurrent_threads = {reads_threads:UInt64}";
+        let at = |database: &str| {
+            super::Target {
+                database: database.to_owned(),
+                reads_threads: 14,
+            }
+            .statement(sql)
+        };
+        assert_eq!(at("bigbrotr"), sql.replace("{reads_threads:UInt64}", "14"));
+        assert_eq!(
+            at("t_1_ab"),
+            "CREATE DATABASE IF NOT EXISTS t_1_ab; GRANT SELECT ON t_1_ab.bb_* TO reader; \
+             CREATE VIEW t_1_ab.bb_event AS SELECT dictGet('t_1_ab.canon', 'c', 1) FROM t_1_ab.events \
+             JOIN t_1_ab.bb_relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 't_1_ab'; \
+             CREATE WORKLOAD reads SETTINGS max_concurrent_threads = 14"
         );
     }
 

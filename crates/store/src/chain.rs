@@ -1,21 +1,27 @@
-//! The chain: fills an epoch from the rows of collect, seals it after 2 s, 128 MB of `events` rows or 1,000,000
-//! rows, commits it with retries, and passes each acknowledgement back. One epoch is in flight; the next fills
-//! meanwhile and waits when it is due before the chain is done (docs/spec/flow.md#epoch).
+//! The chain: fills an epoch from the rows of collect, seals it after the epoch length, 128 MB of `events` rows or
+//! 1,000,000 rows, commits it with retries, and passes each acknowledgement back. One epoch is in flight; the next fills
+//! meanwhile and waits when it is due before the chain is done (docs/spec/flow.md#epoch). The rows of cold months wait
+//! in `Cold` and join the epochs that it fills. The census has a chain of its own (`census`).
+
+pub mod census;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId};
 use tokio::sync::{mpsc, watch};
-use tokio::time::MissedTickBehavior;
 
+use crate::Error;
 use crate::dedupe::{KnownId, Seen};
-use crate::writer::{Ack, CursorMove, Epoch, SessionRow, Writer};
+use crate::writer::{Ack, Cold, CursorMove, Epoch, Hot, SessionRow, Writer};
 
-/// The epoch length; only the governor makes it longer (v0.2).
+/// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
 pub const EPOCH_MIN: Duration = Duration::from_secs(2);
+/// The total cold quota without a configuration: its upper bound (docs/spec/flow.md#permits).
+pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_MAX: Duration = Duration::from_secs(5);
@@ -31,78 +37,158 @@ pub enum Item {
         access: Access,
         recv_ms: i64,
     },
+    /// An open row, or a final row: it waits for the cold rows of its relay received before it ended.
     Session(SessionRow),
+    /// A cursor move: it waits behind the held final rows of its relay.
     Cursor(CursorMove),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
-    /// rows it covers came before it on the channel, so they are in the open epoch or an earlier one. The epoch
-    /// sealed next takes the highest W received, 0 before any: only the producer knows which rows are still on
-    /// their way, so the seal time is never W (docs/spec/collect.md, W).
+    /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer,
+    /// whose relay has `pinned` (docs/spec/collect.md#start-stop-crash). The epoch sealed next takes the highest W
+    /// received, 0 before any: only the producer knows which rows are still on their way, so the seal time is never
+    /// W (docs/spec/collect.md, W).
     Watermark(i64),
 }
 
-type InFlight = Pin<Box<dyn Future<Output = (Writer, Ack)> + Send>>;
+/// The time of the chain: the seal time, which gives `ins`, the age of a cold buffer, and the deadline of an epoch.
+pub trait Clock: Send + Sync {
+    fn now_ms(&self) -> i64;
+    /// Resolves once `now_ms` reaches `at_ms`.
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
 
-/// Runs until `items` closes, then seals and commits the last epoch and returns. A failed commit is sent again with
-/// growing waits: collect waits, because no row of the next epoch is read while that one is due.
+/// The clock of a running collect: the wall clock, with tokio timers.
+pub struct Wall;
+
+impl Clock for Wall {
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let wait = u64::try_from(at_ms - now_ms()).unwrap_or(0);
+        Box::pin(tokio::time::sleep(Duration::from_millis(wait)))
+    }
+}
+
+/// What the chain reads besides the rows (`Writer::with_inputs`).
+#[derive(Clone)]
+pub struct Inputs {
+    /// The epoch length that the governor sends (`Governor::new`); a value under `EPOCH_MIN` gives `EPOCH_MIN`.
+    pub epoch: watch::Receiver<Duration>,
+    /// The hot months that the scheduler sends.
+    pub hot: watch::Receiver<Hot>,
+    /// The total cold quota in bytes: 1/8 of the rest of the collector share, at most `COLD_QUOTA_MAX`
+    /// (docs/spec/flow.md#permits).
+    pub cold_quota: u64,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl Default for Inputs {
+    /// 2 s epochs, every month hot, the largest quota, the wall clock: the chain of a producer without a governor or a
+    /// scheduler.
+    fn default() -> Inputs {
+        Inputs {
+            epoch: watch::channel(EPOCH_MIN).1,
+            hot: watch::channel(Hot::Every).1,
+            cold_quota: COLD_QUOTA_MAX,
+            clock: Arc::new(Wall),
+        }
+    }
+}
+
+type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send>>;
+
+/// Runs until `items` closes, then writes every cold and held row in the epochs that follow, commits the last one and
+/// returns. A failed commit is sent again with growing waits: collect waits, because no row of the next epoch is read
+/// while that one is due. Each epoch opens with the length on the governor's channel at that moment.
+/// `Err(CollectLocked)` at once when another process holds the collect lock: collect exits 1
+/// (docs/spec/collect.md#role).
 pub async fn run(
     mut items: mpsc::Receiver<Item>,
     writer: Writer,
     acks: watch::Sender<Option<Ack>>,
-) {
+) -> Result<(), Error> {
+    let Inputs {
+        epoch: length,
+        mut hot,
+        clock,
+        ..
+    } = writer.inputs.clone();
+    let mut cold = Cold::of(&writer);
     let mut number = writer.next_epoch();
     let mut open = Epoch::new(number);
     let mut idle = Some(writer);
     let mut chain: Option<InFlight> = None;
-    let mut tick = tokio::time::interval(EPOCH_MIN);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    tick.tick().await;
-    let (mut due, mut closed, mut last_sealed) = (false, false, false);
+    let deadline = |from: i64| from + epoch_ms(*length.borrow());
+    let mut due_at = deadline(clock.now_ms());
+    let (mut due, mut closed, mut done) = (false, false, false);
+    // The default inputs have no sender: `changed` would answer at once, every time.
+    let mut hot_open = hot.has_changed().is_ok();
     let mut w_ms = 0;
     loop {
-        // The epoch is due and no chain is in flight: seal it and start its chain.
-        if !last_sealed
+        // The epoch is due and no chain is in flight: seal it and start its chain. After the close, every epoch is
+        // due until no cold or held row is left.
+        if !done
             && (due || closed || open.full())
             && let Some(mut w) = idle.take()
         {
-            open.seal(now_ms(), w_ms);
+            let now = clock.now_ms();
+            cold.fill(&mut open, now, closed);
+            open.seal(now, w_ms);
             number += 1;
             let sealed = std::mem::replace(&mut open, Epoch::new(number));
             chain = Some(Box::pin(async move {
                 let ack = commit_until_acked(&mut w, &sealed).await;
                 (w, ack)
             }));
-            tick.reset();
+            due_at = deadline(now);
             due = false;
-            last_sealed = closed;
+            done = closed && cold.is_empty();
         }
-        if last_sealed && chain.is_none() {
-            return;
+        if done && chain.is_none() {
+            return Ok(());
         }
         tokio::select! {
-            item = items.recv(), if !closed && !due && !open.full() => match item {
-                Some(Item::Copy(a, seen)) => open.push(a, seen),
-                Some(Item::Announced { id, relay, access, recv_ms }) => open.push_announced(id, relay, access, recv_ms),
-                Some(Item::Session(s)) => open.push_session(s),
-                Some(Item::Cursor(c)) => open.push_cursor(c),
-                Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
-                None => closed = true,
+            item = items.recv(), if !closed && !due && !open.full() => {
+                let now = clock.now_ms();
+                match item {
+                    Some(Item::Copy(a, seen)) => cold.copy(&mut open, a, seen, now),
+                    Some(Item::Announced { id, relay, access, recv_ms }) => {
+                        cold.announced(&mut open, id, relay, access, recv_ms, now);
+                    }
+                    Some(Item::Session(s)) => cold.session(&mut open, s),
+                    Some(Item::Cursor(c)) => cold.cursor(&mut open, c),
+                    Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
+                    None => closed = true,
+                }
             },
-            _ = tick.tick(), if !due && !closed => due = true,
+            changed = hot.changed(), if hot_open => match changed {
+                Ok(()) => cold.set_hot(hot.borrow_and_update().clone()),
+                Err(_) => hot_open = false,
+            },
+            () = clock.until(due_at), if !due && !closed => due = true,
             (w, ack) = async { match chain.as_mut() { Some(c) => c.await, None => std::future::pending().await } },
                 if chain.is_some() => {
                 chain = None;
                 idle = Some(w);
-                acks.send_replace(Some(ack));
+                acks.send_replace(Some(ack?));
             }
         }
     }
 }
 
-async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Ack {
+/// The length of an epoch that opens now, in milliseconds: the governor's value, never under `EPOCH_MIN`.
+fn epoch_ms(length: Duration) -> i64 {
+    i64::try_from(length.max(EPOCH_MIN).as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The ack of `epoch`, or `CollectLocked`: the one error that a retry cannot clear.
+async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
     loop {
         match w.commit(epoch).await {
-            Ok(ack) => return ack,
+            Ok(ack) => return Ok(ack),
+            Err(Error::CollectLocked) => return Err(Error::CollectLocked),
             Err(e) => {
                 tracing::warn!(epoch = epoch.number(), error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
                 tokio::time::sleep(wait).await;

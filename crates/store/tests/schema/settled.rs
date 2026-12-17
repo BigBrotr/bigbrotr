@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_store::Engine;
-use bigbrotr_store::migrations::{in_database, list, statements};
+use bigbrotr_store::migrations::{Target, list, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
@@ -55,12 +55,13 @@ struct Column {
     codec: String,
 }
 
-/// Every table of `database`, read from the engine. A dictionary is no table: [`dictionaries`] reads it.
+/// Every table of `database`, read from the engine. A dictionary is no table: [`dictionaries`] reads it. A view holds
+/// no row: its contract is data.md#views, which the view tests check.
 async fn tables(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, Table> {
     let rows: Vec<(String, String, String, String, String, String)> = ch
         .query(
             "SELECT name, engine, engine_full, sorting_key, primary_key, partition_key FROM system.tables \
-             WHERE database = ? AND engine != 'Dictionary'",
+             WHERE database = ? AND engine NOT IN ('Dictionary', 'View')",
         )
         .bind(database)
         .fetch_all()
@@ -166,7 +167,7 @@ fn engine_with_arguments(engine: &str, full: &str) -> String {
 }
 
 /// Object name to its `CREATE TABLE bigbrotr.<name>` or `CREATE DICTIONARY bigbrotr.<name>` statement in the `sql`
-/// blocks of `md`, with `bigbrotr.` left for [`in_database`] to replace, as `migrate` does.
+/// blocks of `md`, with `bigbrotr.` left for [`Target::statement`] to replace, as `migrate` does.
 fn data_md_objects(md: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for block in md.split("```sql").skip(1) {
@@ -227,7 +228,10 @@ async fn differences(db: &TempDb, md: &str) -> Vec<String> {
         match ddl.get(name) {
             None => out.push(format!("{name}: no CREATE bigbrotr.{name} in data.md")),
             Some(sql) => {
-                let sql = in_database(sql, spec_db.name());
+                let sql = Target::of(spec_db.clickhouse())
+                    .await
+                    .unwrap()
+                    .statement(sql);
                 if let Err(e) = spec_db.clickhouse().query_raw(&sql).execute().await {
                     out.push(format!("{name}: the DDL of data.md does not run: {e}"));
                 }
@@ -334,9 +338,12 @@ const V03: [&str; 14] = [
 
 // Property: the tables and dictionaries that the migrations build equal their DDL in the spec: engine, keys, partition
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
-// dictionary whole; and every v0.3 object is there. Source of truth: the `CREATE TABLE bigbrotr.*`
-// and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, built by the engine in a database
-// of their own. A copy of the spec with one type, codec, partition, setting, key or dictionary source changed is
+// dictionary whole; and every v0.3 object is there. The PostgreSQL tables and sequences equal the PostgreSQL block of
+// docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, every check, key, foreign
+// key and index, every sequence; and every v0.3 table and the two relay_status columns are there. Source of truth: the
+// `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, and the
+// PostgreSQL block, each built by its engine in a database of its own and read from the catalog. A copy of the spec
+// with one type, codec, partition, setting, key, check, default, null rule, sequence or dictionary source changed is
 // found by that item.
 #[tokio::test]
 async fn tables_match_data_md() {
@@ -460,6 +467,206 @@ async fn tables_match_data_md() {
         assert_eq!(md.matches(from).count(), 1, "{from}");
         assert_eq!(differences(&db, &md.replacen(from, to, 1)).await, found);
     }
+
+    // PostgreSQL: the same, from the catalog of both databases.
+    assert_eq!(pg_differences(&db, &md).await, Vec::<String>::new());
+    let migrated = pg_tables(db.postgres()).await;
+    for name in V03_PG {
+        let found = match name.split_once('.') {
+            Some((table, column)) => migrated
+                .get(table)
+                .is_some_and(|t| t.columns.contains_key(column)),
+            None => migrated.contains_key(name),
+        };
+        assert!(found, "{name} is not migrated in PostgreSQL");
+    }
+    for (from, to, found) in [
+        (
+            "  rows  bigint NOT NULL DEFAULT 0,       -- rows known",
+            "  rows  integer NOT NULL DEFAULT 0,       -- rows known",
+            &[
+                "repeats.rows: bigint NOT NULL DEFAULT 0 in the migrated table, integer NOT NULL DEFAULT 0 in data.md",
+            ][..],
+        ),
+        (
+            "'failed', 'refused', 'unknown')),  -- NULL when no round",
+            "'failed', 'refused')),  -- NULL when no round",
+            &[
+                "relay_state_log: constraint CHECK ((round_outcome = ANY (ARRAY['answered'::text, 'limited'::text, \
+                 'failed'::text, 'refused'::text, 'unknown'::text]))) in the migrated table only",
+                "relay_state_log: constraint CHECK ((round_outcome = ANY (ARRAY['answered'::text, 'limited'::text, \
+                 'failed'::text, 'refused'::text]))) in data.md only",
+            ],
+        ),
+        (
+            "  parent       text NOT NULL DEFAULT '', -- the parent",
+            "  parent       text NOT NULL DEFAULT '/', -- the parent",
+            &[
+                "endpoint.parent: text NOT NULL DEFAULT ''::text in the migrated table, text NOT NULL DEFAULT \
+                 '/'::text in data.md",
+            ],
+        ),
+        (
+            "  host         integer REFERENCES host(id),\n  scheme",
+            "  host         integer,\n  scheme",
+            &[
+                "endpoint: constraint FOREIGN KEY (host) REFERENCES host(id) in the migrated table only",
+            ],
+        ),
+        (
+            "  PRIMARY KEY (tbl, partition, min_block)",
+            "  PRIMARY KEY (tbl, partition)",
+            &[
+                "part_snapshot.min_block: bigint NOT NULL in the migrated table, bigint in data.md",
+                "part_snapshot: constraint NOT NULL min_block in the migrated table only",
+                "part_snapshot: constraint PRIMARY KEY (tbl, partition, min_block) in the migrated table only",
+                "part_snapshot: index CREATE UNIQUE INDEX part_snapshot_pkey ON public.part_snapshot USING btree \
+                 (tbl, partition, min_block) in the migrated table only",
+                "part_snapshot: constraint PRIMARY KEY (tbl, partition) in data.md only",
+                "part_snapshot: index CREATE UNIQUE INDEX part_snapshot_pkey ON public.part_snapshot USING btree \
+                 (tbl, partition) in data.md only",
+            ],
+        ),
+        (
+            "  version text NOT NULL,                 -- the name of the last",
+            "  version text,                 -- the name of the last",
+            &[
+                "migration_announce.version: text NOT NULL in the migrated table, text in data.md",
+                "migration_announce: constraint NOT NULL version in the migrated table only",
+            ],
+        ),
+        (
+            "CREATE SEQUENCE session_id;",
+            "CREATE SEQUENCE session_id MAXVALUE 65535;",
+            &[
+                "session_id: sequence bigint start 1 min 1 max 9223372036854775807 increment 1 cycle f cache 1 \
+                 in the migrated table only",
+                "session_id: sequence bigint start 1 min 1 max 65535 increment 1 cycle f cache 1 in data.md only",
+            ],
+        ),
+        (
+            "CREATE TABLE level_raise (",
+            "CREATE TABLE level_raised (",
+            &["level_raise: no CREATE of level_raise in data.md"],
+        ),
+    ] {
+        assert_eq!(md.matches(from).count(), 1, "{from}");
+        assert_eq!(pg_differences(&db, &md.replacen(from, to, 1)).await, found);
+    }
+}
+
+/// The PostgreSQL tables of v0.3 and the two `relay_status` columns that v0.3 reads. Source of truth: the release
+/// line of docs/spec/data.md#postgresql.
+const V03_PG: [&str; 13] = [
+    "alert_state",
+    "backup_proof",
+    "candidate",
+    "derived",
+    "endpoint",
+    "invariant_day",
+    "level_raise",
+    "migration_announce",
+    "part_snapshot",
+    "relay_state_log",
+    "relay_status.live_event_at",
+    "relay_status.refused_since",
+    "repeats",
+];
+
+/// One table of the schema `public` as the PostgreSQL catalog gives it.
+#[derive(Default)]
+struct PgTable {
+    /// Column name to `<type>[ NOT NULL][ DEFAULT <expression>][ IDENTITY <kind>]`.
+    columns: BTreeMap<String, String>,
+    /// Every constraint (check, not null, key, foreign key) and every index, by its definition.
+    rules: BTreeSet<String>,
+}
+
+/// The tables of the PostgreSQL database of `pg`, the migration ledger left out: it is no migration
+/// (docs/spec/data.md#migrations). A sequence is a table here too, with its parameters as its one rule.
+async fn pg_tables(pg: &tokio_postgres::Client) -> BTreeMap<String, PgTable> {
+    let mut out: BTreeMap<String, PgTable> = BTreeMap::new();
+    let columns = "SELECT c.relname::text, a.attname::text, concat(format_type(a.atttypid, a.atttypmod), \
+                     CASE WHEN a.attnotnull THEN ' NOT NULL' END, ' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), \
+                     CASE WHEN a.attidentity <> '' THEN ' IDENTITY ' || a.attidentity::text END) \
+                   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                   JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+                   LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+                   WHERE n.nspname = 'public' AND c.relname <> 'schema_migrations' AND c.relkind = 'r'";
+    for r in pg.query(columns, &[]).await.unwrap() {
+        out.entry(r.get(0))
+            .or_default()
+            .columns
+            .insert(r.get(1), r.get(2));
+    }
+    let rules = [
+        "SELECT c.relname::text, 'constraint ' || pg_get_constraintdef(k.oid) \
+         FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'public' AND c.relname <> 'schema_migrations'",
+        "SELECT c.relname::text, 'index ' || pg_get_indexdef(i.indexrelid) \
+         FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'public' AND c.relname <> 'schema_migrations'",
+        "SELECT sequencename::text, format('sequence %s start %s min %s max %s increment %s cycle %s cache %s', \
+           data_type, start_value, min_value, max_value, increment_by, cycle, cache_size) \
+         FROM pg_sequences WHERE schemaname = 'public'",
+    ];
+    for sql in rules {
+        for r in pg.query(sql, &[]).await.unwrap() {
+            out.entry(r.get(0)).or_default().rules.insert(r.get(1));
+        }
+    }
+    out
+}
+
+/// The PostgreSQL block of `md`: the `sql` block that creates `relay_status`.
+fn pg_block(md: &str) -> &str {
+    md.split("```sql")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap_or(""))
+        .find(|b| b.contains("CREATE TABLE relay_status ("))
+        .unwrap()
+}
+
+/// Every difference between the PostgreSQL tables and sequences of the migrated `db` and their DDL in `md`, one line
+/// each, naming the table and the column or rule. The PostgreSQL block of `md` is built in a database of its own, so
+/// the catalog reads both the same way: per column its type, default, null rule and identity kind; per table every
+/// constraint and index by its definition; per sequence its parameters. A table or sequence of `md` that is not
+/// migrated is one of a later stage.
+async fn pg_differences(db: &TempDb, md: &str) -> Vec<String> {
+    let spec_db = TempDb::unmigrated().await;
+    let mut out = Vec::new();
+    if let Err(e) = spec_db.postgres().batch_execute(pg_block(md)).await {
+        out.push(format!("the PostgreSQL DDL of data.md does not run: {e}"));
+    }
+    let spec = pg_tables(spec_db.postgres()).await;
+    for (name, m) in &pg_tables(db.postgres()).await {
+        let Some(s) = spec.get(name) else {
+            out.push(format!("{name}: no CREATE of {name} in data.md"));
+            continue;
+        };
+        for column in m
+            .columns
+            .keys()
+            .chain(s.columns.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            let (mc, sc) = (m.columns.get(column), s.columns.get(column));
+            if mc != sc {
+                out.push(format!(
+                    "{name}.{column}: {} in the migrated table, {} in data.md",
+                    mc.map_or("none", String::as_str),
+                    sc.map_or("none", String::as_str)
+                ));
+            }
+        }
+        for rule in m.rules.difference(&s.rules) {
+            out.push(format!("{name}: {rule} in the migrated table only"));
+        }
+        for rule in s.rules.difference(&m.rules) {
+            out.push(format!("{name}: {rule} in data.md only"));
+        }
+    }
+    out
 }
 
 /// `Enum8('a' = 1, 'b' = 2, 'c' = 3)` cut to its `n` first values. The engine lists the values by number.

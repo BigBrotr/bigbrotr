@@ -4,12 +4,14 @@
 
 pub mod doctor;
 pub mod progress;
+pub mod prune;
 pub mod reconcile;
 pub mod scrub;
 
 use bigbrotr_core::doc::Document;
 use serde::Serialize;
 
+use crate::migrations::{self, Mode};
 use crate::{Error, Store};
 
 #[derive(clap::Subcommand, Debug)]
@@ -21,9 +23,12 @@ pub enum OpsCmd {
     /// Compute ids and verify signatures of stored events again (docs/spec/cli.md#short-commands)
     Scrub {
         /// Check N random events instead of every one
-        #[arg(long, value_name = "N")]
+        // A sample of 0 checks nothing and would print ok: usage, exit 2.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
         sample: Option<u64>,
     },
+    /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
+    Prune(prune::Args),
 }
 
 /// The document of each operations command, one variant per command; it serializes as that document.
@@ -33,6 +38,7 @@ pub enum OpsReport {
     Doctor(Box<doctor::DoctorDoc>),
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
+    Prune(prune::PruneDoc),
 }
 
 impl OpsCmd {
@@ -53,15 +59,25 @@ impl OpsCmd {
             major: 1,
             schema: || schemars::schema_for!(scrub::ScrubDoc),
         },
+        Document {
+            name: "prune",
+            major: 1,
+            schema: || schemars::schema_for!(prune::PruneDoc),
+        },
     ];
 
+    /// Each command but `doctor`, which reports the schema itself, first reads the ledgers.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
+        if !matches!(self, OpsCmd::Doctor) {
+            unmigrated(store).await?;
+        }
         match self {
             OpsCmd::Doctor => doctor::run(store)
                 .await
                 .map(|d| OpsReport::Doctor(Box::new(d))),
             OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
             OpsCmd::Scrub { sample } => scrub::run(store, sample).await.map(OpsReport::Scrub),
+            OpsCmd::Prune(args) => prune::run(store, args).await.map(OpsReport::Prune),
         }
     }
 }
@@ -74,6 +90,7 @@ impl OpsReport {
             // It repairs what the record proves and says what it did: 0 (docs/spec/cli.md#short-commands).
             OpsReport::Reconcile(_) => true,
             OpsReport::Scrub(s) => s.ok,
+            OpsReport::Prune(p) => p.ok,
         };
         if ok { 0 } else { 3 }
     }
@@ -84,6 +101,7 @@ impl OpsReport {
             OpsReport::Doctor(d) => d.render(marks),
             OpsReport::Reconcile(r) => r.text(),
             OpsReport::Scrub(s) => s.render(marks),
+            OpsReport::Prune(p) => p.render(marks),
         }
     }
 
@@ -114,6 +132,23 @@ impl Marks<'_> {
     }
 }
 
+/// `Ok` when the ledgers hold every migration of this binary; else `Error::Behind` with the detail of each engine
+/// behind it, the text of `doctor`. A ledger that differs or is newer is `Err`, as in every command
+/// (docs/spec/data.md#migrations).
+async fn unmigrated(store: &Store) -> Result<(), Error> {
+    let pending = migrations::migrate(store, Mode::Check).await?;
+    let details: Vec<String> = doctor::Schemas::of(&pending)
+        .findings()
+        .into_iter()
+        .map(|f| f.detail)
+        .collect();
+    if details.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Behind { details })
+    }
+}
+
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).
 const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
 
@@ -130,9 +165,15 @@ fn thousands(n: u64) -> String {
     out
 }
 
+/// `3,190.0 GB`: bytes in GB of 10^9 with one decimal, as `doctor` and `prune` print a disk size.
+fn gigabytes(bytes: u64) -> String {
+    let tenths = bytes / 100_000_000;
+    format!("{}.{} GB", thousands(tenths / 10), tenths % 10)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::thousands;
+    use super::{gigabytes, thousands};
 
     // Property: groups of three digits from the right. Source of truth: the counts of docs/spec/cli.md#doctor.
     #[test]
@@ -141,5 +182,7 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_000), "1,000");
         assert_eq!(thousands(1_712_408_113), "1,712,408,113");
+        assert_eq!(gigabytes(3_190_000_000_000), "3,190.0 GB");
+        assert_eq!(gigabytes(99_999_999), "0.0 GB");
     }
 }

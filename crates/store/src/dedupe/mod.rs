@@ -8,12 +8,17 @@
 //! stored, so it is never known, but a NIP-77 session does not fetch it again for 48 h (`skipped`).
 
 pub mod fallback;
+mod table;
 mod window;
 
 use std::collections::HashMap;
 
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Event, EventId, Kind, RelayId};
+
+use crate::{Error, Store};
+
+use table::Table;
 
 pub use window::Window;
 
@@ -60,12 +65,12 @@ impl KnownId {
 }
 
 /// One id of the map: 24 B beside its 32 B key.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {
     created_at: u64,
     sig8: Option<[u8; 8]>,
-    /// The Unix second up to which a time rule holds the entry (48 h after arrival or after a skipped copy, 1 h after
-    /// a stray was found); 0 when only an open window holds it.
+    /// The Unix second up to which a time rule holds the entry (48 h after arrival or after a skipped copy, the hold of
+    /// the start load, 1 h after a stray was found); 0 when only an open window holds it.
     until_s: u32,
     kind: u16,
     /// Only copies of a kind at `skip` brought the id: no body of it is stored or in an epoch.
@@ -78,7 +83,7 @@ pub struct WindowId(u64);
 
 #[derive(Default)]
 pub struct Map {
-    entries: HashMap<EventId, Entry>,
+    entries: Table,
     /// The ids that entered with each epoch that is not confirmed yet.
     open: HashMap<u64, Vec<EventId>>,
     windows: HashMap<WindowId, Window>,
@@ -120,17 +125,16 @@ impl Map {
             self.open.entry(epoch).or_default().push(id);
             return Seen::New;
         }
-        self.entries.insert(
-            id,
-            Entry {
-                created_at: a.event().created_at,
-                sig8: Some(a.fingerprint()),
-                until_s,
-                kind: a.event().kind.0,
-                skipped: false,
-            },
-        );
-        self.open.entry(epoch).or_default().push(id);
+        let entry = Entry {
+            created_at: a.event().created_at,
+            sig8: Some(a.fingerprint()),
+            until_s,
+            kind: a.event().kind.0,
+            skipped: false,
+        };
+        if self.entries.get_or_insert(id, entry).is_some() {
+            self.open.entry(epoch).or_default().push(id);
+        }
         Seen::New
     }
 
@@ -144,14 +148,16 @@ impl Map {
             return false;
         }
         let until_s = second(recv_ms).saturating_add(ARRIVAL_S);
-        let entry = self.entries.entry(e.id).or_insert(Entry {
+        let new = Entry {
             created_at: e.created_at,
             sig8: None,
             until_s,
             kind: e.kind.0,
             skipped: true,
-        });
-        entry.until_s = entry.until_s.max(until_s);
+        };
+        if let Some(entry) = self.entries.get_or_insert(e.id, new) {
+            entry.until_s = entry.until_s.max(until_s);
+        }
         true
     }
 
@@ -165,13 +171,18 @@ impl Map {
     /// because the map had no fingerprint for it; the id holds 1 h from `now_ms`.
     pub fn stray(&mut self, a: &Admitted, now_ms: i64) -> Seen {
         let until_s = second(now_ms).saturating_add(STRAY_S);
-        let e = self.entries.entry(a.event().id).or_insert(Entry {
+        let new = Entry {
             created_at: a.event().created_at,
             sig8: None,
             until_s,
             kind: a.event().kind.0,
             skipped: false,
-        });
+        };
+        let Some(e) = self.entries.get_or_insert(a.event().id, new) else {
+            return Seen::Known {
+                sig8: Some(a.fingerprint()),
+            };
+        };
         e.until_s = e.until_s.max(until_s);
         e.skipped = false;
         let sig8 = *e.sig8.get_or_insert(a.fingerprint());
@@ -195,19 +206,58 @@ impl Map {
     /// went to `skip`) is known from now on.
     pub fn load_window(&mut self, w: Window) -> WindowId {
         for (created_at, id, kind) in w.ids() {
-            let e = self.entries.entry(id).or_insert(Entry {
+            let new = Entry {
                 created_at,
                 sig8: None,
                 until_s: 0,
                 kind: kind.0,
                 skipped: false,
-            });
-            e.skipped = false;
+            };
+            if let Some(e) = self.entries.get_or_insert(id, new) {
+                e.skipped = false;
+            }
         }
         let handle = WindowId(self.next_window);
         self.next_window += 1;
         self.windows.insert(handle, w);
         handle
+    }
+
+    /// The start load (docs/spec/collect.md#start-stop-crash, step 4): every id of the record with a `created_at` from
+    /// `from` on enters as an id of the arrival rule, held to the second of `until_ms` (fill rule 1), and leaves at the
+    /// first `expire` from that second on, unless another rule holds it. No window keeps these ids: no sorted list
+    /// and no local set. The rows go one by one into the map, whose table is sized first from a count of the same
+    /// ids, so the load costs the entries alone, never a list beside them or the old table of a growth. They have no
+    /// fingerprint yet, and a skipped id that the record holds is known from now on, as with `load_window`. With
+    /// provenance `off` the ids come from `events`. Returns the ids read.
+    pub async fn load_held(
+        &mut self,
+        store: &Store,
+        from: u64,
+        until_ms: i64,
+        provenance: bool,
+    ) -> Result<u64, Error> {
+        let count = window::count_ids(store, provenance, from, u64::MAX).await?;
+        // A hint only: an id written after the count grows the table.
+        self.entries.reserve(usize::try_from(count).unwrap_or(0));
+        let until_s = second(until_ms);
+        let mut read = 0;
+        window::each_id(store, provenance, from, u64::MAX, |created_at, id, kind| {
+            read += 1;
+            let new = Entry {
+                created_at,
+                sig8: None,
+                until_s,
+                kind: kind.0,
+                skipped: false,
+            };
+            if let Some(e) = self.entries.get_or_insert(id, new) {
+                e.until_s = e.until_s.max(until_s);
+                e.skipped = false;
+            }
+        })
+        .await?;
+        Ok(read)
     }
 
     /// The scheduler closed the window: its ids leave at the next `expire`, unless another rule holds them.
@@ -240,7 +290,7 @@ impl Map {
     pub fn expire(&mut self, now_ms: i64) {
         let now_s = second(now_ms);
         let ranges: Vec<(u64, u64)> = self.windows.values().map(Window::range).collect();
-        self.entries.retain(|_, e| {
+        self.entries.retain(|e| {
             e.until_s > now_s
                 || (!e.skipped
                     && ranges
@@ -257,11 +307,16 @@ fn second(ms: i64) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    // Property: the `skipped` flag costs no byte; an entry is 24 B beside its 32 B key, the size the fill rules of
-    // docs/spec/collect.md#dedupe-map count (64 B per entry with the hash table). Source of truth: that spec sum.
+    // Property: the `skipped` flag costs no byte; an entry is 24 B beside its 32 B key, 56 B in the table, the size
+    // the fill rules of docs/spec/collect.md#dedupe-map count (64 B per entry with the index). Source of truth: that
+    // spec sum.
     #[test]
     fn entry_is_24_bytes() {
         assert_eq!(std::mem::size_of::<super::Entry>(), 24);
         assert_eq!(std::mem::size_of::<bigbrotr_core::EventId>(), 32);
+        assert_eq!(
+            std::mem::size_of::<(bigbrotr_core::EventId, super::Entry)>(),
+            56
+        );
     }
 }

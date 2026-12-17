@@ -1,14 +1,18 @@
-//! The operations commands on the engines of compose.yaml (lane store-ops): `doctor`, `reconcile` and `scrub`.
+//! The operations commands on the engines of compose.yaml (lane store-ops): `doctor`, `prune`, `reconcile` and `scrub`.
 //! The faults are planted with SQL written here. The checks read the documents of the commands, and for `reconcile`
 //! also SQL written here from the rules of docs/spec/data.md.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod doctor;
+mod governor;
+mod prune;
 mod reconcile;
 mod scrub;
+mod unmigrated;
 
 use std::sync::OnceLock;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
@@ -33,12 +37,15 @@ fn policy() -> &'static KindPolicy {
 
 /// The copy of `e` that `relay` served, through the one door to the writer.
 pub fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
         session: SessionId(1),
         method: Method::Req,
-        raw: e.to_json().into(),
+        raw: raw.into(),
         recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, policy(), 1 << 20, |_| None).unwrap()
 }
@@ -82,7 +89,7 @@ pub fn session(id: SessionId, relay: RelayId, method: SessionMethod) -> SessionR
 /// `created_at`. Session ids come from the sequence. Returns the relays and the id source.
 pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds) {
     let relays = relays(db, 2).await;
-    let mut ids = SessionIds::default();
+    let mut ids = db.writer().await.session_ids();
     let mut epoch = testkit::epoch(1);
     for (i, e) in events.iter().enumerate() {
         for &r in &relays {
@@ -93,7 +100,7 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
     let t_from = events.iter().map(|e| e.created_at).min().unwrap();
     let t_to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
     for &r in &relays {
-        let id = ids.next(db.store()).await.unwrap();
+        let id = ids.next().await.unwrap();
         epoch.push_session(SessionRow {
             t_from,
             t_to,

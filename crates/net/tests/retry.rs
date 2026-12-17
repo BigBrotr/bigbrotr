@@ -219,7 +219,7 @@ mod retry {
             t_from: SYNTHETIC_BASE,
             t_to: SYNTHETIC_BASE + 10,
         };
-        open.actor.history(w, Class::Paged, SessionId(101));
+        open.actor.history(w, Class::Paged, SessionId(101), None);
         let end = loop {
             if let Report::SessionEnd(e) = open.next().await
                 && e.session == SessionId(101)
@@ -925,7 +925,7 @@ mod retry {
             t_from: SYNTHETIC_BASE,
             t_to: SYNTHETIC_BASE + 10,
         };
-        run.actor.history(w, Class::Paged, SessionId(101));
+        run.actor.history(w, Class::Paged, SessionId(101), None);
         let end = loop {
             if let Report::SessionEnd(e) = run.next().await
                 && e.session == SessionId(101)

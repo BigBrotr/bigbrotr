@@ -94,6 +94,7 @@ dependencies = [
  "bytes",
  "hex",
  "idna",
+ "prometheus-client",
  "schemars",
  "secp256k1",
  "serde",
