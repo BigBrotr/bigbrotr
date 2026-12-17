@@ -101,6 +101,7 @@ fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared
         limits: Limits::start(512 << 10),
         policy: Arc::new(KindPolicy::all(Level::Full)),
         fingerprints: admit::fingerprints(map),
+        bandwidth: None,
     }
 }
 
