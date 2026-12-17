@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 use super::{PAUSE_LIMIT, PAUSE_WINDOW, Pauses, SPANS};
 
@@ -45,37 +46,76 @@ fn play(gaps: &[(u64, u64)]) -> (Pauses, Vec<(u64, u64)>, u64) {
     (p, spans, t)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+/// `over_at` is the first instant at which the counted unread time passes the limit; `passed` is quiet one
+/// millisecond before it and answers at it with the first stop whose unread time lies inside the window. A stop that
+/// resumes at the instant it began has no unread time: it is no pause (docs/spec/collect.md#live, rule 1), so it is
+/// never that first stop.
+fn first_pass(gaps: &[(u64, u64)]) -> Result<(), TestCaseError> {
+    let (mut p, spans, last_stop) = play(gaps);
+    let now = MS * u32::try_from(last_stop).unwrap();
+    // Before this stop no pass happened: the count peaks where a span ends, and stays at the limit or below there.
+    let earlier_pass = spans
+        .iter()
+        .any(|&(_, t)| t <= last_stop && counted(&spans, t) > 10_000);
+    prop_assume!(!earlier_pass);
+    let over = p.over_at(now).unwrap();
+    let over_ms = u64::try_from(over.as_millis()).unwrap();
+    prop_assert!(counted(&spans, over_ms) > 10_000);
+    prop_assert!(counted(&spans, over_ms - 1) <= 10_000);
+    prop_assert_eq!(over, MS * u32::try_from(over_ms).unwrap());
+    prop_assert_eq!(p.passed(over - MS), None);
+    let first = spans
+        .iter()
+        .find(|&&span| counted(&[span], over_ms) > 0)
+        .unwrap()
+        .0;
+    prop_assert_eq!(p.passed(over), Some(i64::try_from(first).unwrap()));
+    // The sum starts again with the next stop: the rest of this one counts no more.
+    prop_assert_eq!(p.unread(over + PAUSE_WINDOW), Duration::ZERO);
+    prop_assert_eq!(p.over_at(over), None);
+    p.resume(over + PAUSE_WINDOW);
+    p.stop(over + PAUSE_WINDOW, 1);
+    prop_assert_eq!(
+        p.over_at(over + PAUSE_WINDOW),
+        Some(over + PAUSE_WINDOW + PAUSE_LIMIT + MS)
+    );
+    Ok(())
+}
 
-    /// `over_at` is the first instant at which the counted unread time passes the limit; `passed` is quiet one
-    /// millisecond before it and answers at it with the first stop inside the window.
+proptest! {
+    // A fixed seed: the same 256 cases at each run, so the gate cannot pass and fail on one commit (#1534).
+    #![proptest_config(ProptestConfig { cases: 256, rng_seed: RngSeed::Fixed(1534), ..ProptestConfig::default() })]
+
     #[test]
     fn over_at_is_the_first_pass(gaps in proptest::collection::vec((0u64..20_000, 0u64..9_000), 1..12)) {
-        let (mut p, spans, last_stop) = play(&gaps);
-        let now = MS * u32::try_from(last_stop).unwrap();
-        // Before this stop no pass happened: the count peaks where a span ends, and stays at the limit or below there.
-        let earlier_pass = spans.iter().any(|&(_, t)| t <= last_stop && counted(&spans, t) > 10_000);
-        prop_assume!(!earlier_pass);
-        let over = p.over_at(now).unwrap();
-        let over_ms = u64::try_from(over.as_millis()).unwrap();
-        prop_assert!(counted(&spans, over_ms) > 10_000);
-        prop_assert!(counted(&spans, over_ms - 1) <= 10_000);
-        prop_assert_eq!(over, MS * u32::try_from(over_ms).unwrap());
-        prop_assert_eq!(p.passed(over - MS), None);
-        let first = spans
-            .iter()
-            .find(|&&(f, t)| t > over_ms.saturating_sub(60_000) && f < over_ms)
-            .unwrap()
-            .0;
-        prop_assert_eq!(p.passed(over), Some(i64::try_from(first).unwrap()));
-        // The sum starts again with the next stop: the rest of this one counts no more.
-        prop_assert_eq!(p.unread(over + PAUSE_WINDOW), Duration::ZERO);
-        prop_assert_eq!(p.over_at(over), None);
-        p.resume(over + PAUSE_WINDOW);
-        p.stop(over + PAUSE_WINDOW, 1);
-        prop_assert_eq!(p.over_at(over + PAUSE_WINDOW), Some(over + PAUSE_WINDOW + PAUSE_LIMIT + MS));
+        first_pass(&gaps)?;
     }
+}
+
+/// The smallest case that the random seed found (#1534): a stop of length 0 at 1 ms, then the stop at 2 ms that
+/// passes the limit at 10,003 ms. The session ends at 2 ms, not at the empty stop.
+#[test]
+fn empty_stop_is_no_first_stop() {
+    first_pass(&[(1, 0), (1, 0)]).unwrap();
+    // An empty stop at 61,000 ms, after the first stop has left the window: the pass at 71,006 ms ends at 61,005 ms.
+    first_pass(&[(0, 5_000), (56_000, 0), (5, 0)]).unwrap();
+}
+
+/// A random seed found this case (#1534): a stop of 1,561 ms at 0, then the stop at 51,561 ms. The total reaches
+/// 10 s at 60,000 ms and stays there while the first span leaves the window, up to 61,561 ms; it passes the limit
+/// 1 ms later. The old walk took one step per millisecond of that flat time, ran out of steps and answered early.
+#[test]
+fn flat_time_while_a_span_leaves() {
+    first_pass(&[(0, 1_561), (50_000, 0)]).unwrap();
+    let (p, _, _) = play(&[(0, 1_561), (50_000, 0)]);
+    assert_eq!(
+        p.over_at(Duration::from_millis(51_561)),
+        Some(Duration::from_millis(61_562))
+    );
+    // The total passes the limit at the very instant the first span starts to leave: 1,001 ms + 9,000 ms.
+    first_pass(&[(0, 1_001), (49_999, 0)]).unwrap();
+    let (p, _, _) = play(&[(0, 1_001), (49_999, 0)]);
+    assert_eq!(p.over_at(Duration::from_millis(51_000)), Some(PAUSE_WINDOW));
 }
 
 /// A brake that frees at the instant the unread total reaches exactly 10 s keeps the session: 10 s is not more than

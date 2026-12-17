@@ -235,6 +235,11 @@ impl Style {
         self.mark("warning:", "warning:", "33")
     }
 
+    /// `!` on a terminal, `warning:` in a pipe: a value past its threshold.
+    pub(crate) fn attention(&self) -> String {
+        self.mark("!", "warning:", "33")
+    }
+
     /// The color goes on the symbol only, never on the sentence.
     fn mark(&self, symbol: &str, word: &str, color: &str) -> String {
         match (self.tty, self.color) {

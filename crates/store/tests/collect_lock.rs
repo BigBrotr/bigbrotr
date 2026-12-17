@@ -285,17 +285,18 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
         .execute("SELECT pg_terminate_backend($1)", &[&first])
         .await
         .unwrap();
-    // The chain sends the epoch again. A try can still go to the ended connection; a later one opens a new one, which
-    // takes the lock before the first row.
+    // The chain sends the epoch again. A try can still go to the ended connection, where the journal row of the epoch
+    // fails before any body (PostgreSQL); a later one opens a new one, which takes the lock before the first row, and
+    // fails at `sightings` (ClickHouse).
     let again = within("the writer takes the lock again", async {
         loop {
-            assert!(matches!(
-                w.commit(&epoch).await,
-                Err(Error::ClickHouse { .. })
-            ));
+            let tried = w.commit(&epoch).await;
             match holder(&db).await {
-                Some(pid) if pid != first => return pid,
-                _ => {}
+                Some(pid) if pid != first => {
+                    assert!(matches!(tried, Err(Error::ClickHouse { .. })), "{tried:?}");
+                    return pid;
+                }
+                _ => assert!(matches!(tried, Err(Error::Postgres { .. })), "{tried:?}"),
             }
         }
     })

@@ -537,11 +537,16 @@ fn testkit_day(ms: i64) -> u16 {
     u16::try_from(ms / 86_400_000).unwrap()
 }
 
-/// The number of the next epoch: one above the last `batch` row.
+/// The number of the next epoch, as a new writer numbers it: one above the last `batch` and `epoch_journal` row. The
+/// epoch that the crash cut left its journal row, and a writer never commits an epoch of that number.
 async fn w_next(db: &TempDb) -> u64 {
     let last: i64 = db
         .postgres()
-        .query_one("SELECT coalesce(max(epoch), 0) FROM batch", &[])
+        .query_one(
+            "SELECT greatest((SELECT coalesce(max(epoch), 0) FROM batch), \
+             (SELECT coalesce(max(epoch), 0) FROM epoch_journal))",
+            &[],
+        )
         .await
         .unwrap()
         .get(0);

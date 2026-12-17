@@ -78,7 +78,8 @@ pub enum Error {
         ledger: u32,
         known: u32,
     },
-    /// Another process holds the collect lock of this database (docs/spec/collect.md#role).
+    /// Another process holds the collect lock of this database (docs/spec/collect.md#role), or held it after this writer
+    /// opened and left a journal row with the number of an epoch of this writer.
     CollectLocked,
     /// A row of an epoch cites a relay id that the registry does not hold, so its `relays` copy cannot be written.
     NoRelay { relay: u32 },
@@ -90,6 +91,11 @@ pub enum Error {
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
+    /// `backup run` refused before it wrote anything: no target or credentials that cannot be read, or a `file://`
+    /// target on the file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
+    BackupRefused { reason: String, fix: String },
+    /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
+    BackupFailed { detail: String, fix: String },
     /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
     /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on.
     PruneRefused { reason: String, fix: String },
@@ -109,6 +115,7 @@ impl Error {
             Error::Url { .. }
             | Error::Changed { .. }
             | Error::Newer { .. }
+            | Error::BackupRefused { .. }
             | Error::PruneRefused { .. } => 2,
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
@@ -116,6 +123,7 @@ impl Error {
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
+            | Error::BackupFailed { .. }
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. } => 1,
             Error::Behind { .. } => 3,
@@ -154,6 +162,8 @@ impl fmt::Display for Error {
                  events written and its sightings not yet, so the events without sighting cannot be counted now"
             ),
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
+            Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
+            Error::BackupFailed { detail, .. } => f.write_str(detail),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
             Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
             Error::ChainHeld { table } => write!(
@@ -177,6 +187,8 @@ impl std::error::Error for Error {
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
             | Error::Behind { .. }
+            | Error::BackupRefused { .. }
+            | Error::BackupFailed { .. }
             | Error::PruneRefused { .. }
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. } => None,

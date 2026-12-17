@@ -415,12 +415,24 @@ async fn start(
     })
 }
 
-/// Step 3: the cursor part of `bigbrotr reconcile`, then the close of the sessions that an unclean stop left `open`.
-/// The cursor check runs at every start: the `batch` rows do not name the cursors that an epoch moved, and after a
-/// clean stop no cursor is ahead of its sessions, so it moves nothing then. The close goes last: an `open` row is the
-/// sign of an unclean stop, so a stop during the repair leaves the sign, and the next start runs the whole repair
-/// again. Each step is idempotent and deletes no row.
+/// Step 3: the completion of the epochs that an earlier process cut after their `events` step, the cursor part of
+/// `bigbrotr reconcile`, then the close of the sessions that an unclean stop left `open`. The completion goes first, at
+/// every start: any stop between the bodies of an epoch and its acknowledgement leaves a journal row, also a stop
+/// that leaves no `open` session. Its error ends the start before the rest, so no key is read beside an insert of the
+/// earlier process that the engine did not stop (`Error::ChainHeld` names the table, never the id). The cursor check
+/// runs at every start: the `batch` rows do not name the cursors that an epoch moved, and after a clean stop no cursor
+/// is ahead of its sessions, so it moves nothing then. The close goes last: an `open` row is the sign of an unclean
+/// stop, so a stop during the repair leaves the sign, and the next start runs the whole repair again. Each step is
+/// idempotent and deletes no row of the record.
 async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
+    for done in writer.complete_journal().await? {
+        tracing::warn!(
+            epoch = done.epoch,
+            sightings = done.sightings,
+            not_found = done.not_found,
+            "start repair: cut epoch completed, the journaled sightings of its stored bodies written"
+        );
+    }
     let moved = reconcile::cursors(store, None).await?;
     let closed = writer.close_open_sessions().await?;
     if closed > 0 || !moved.back.is_empty() {
