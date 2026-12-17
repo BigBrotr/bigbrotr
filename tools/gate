@@ -171,7 +171,9 @@ prune() {
 
 # The test units of "tests" and their shares. A unit is one target selector of cargo test on the whole workspace:
 # "--lib" (the unit tests of every library), "--bin NAME", "--test NAME" (the binaries of that name in every crate),
-# "--example NAME" or "--bench NAME" (only with test = true), and "--doc" (every doc test, so in exactly one share).
+# and "--doc" (every doc test, so in exactly one share). A target that opts out (test = false, a library with
+# doctest = false), an example or bench with test = true, and required-features stop the gate: a share would run
+# them differently from full.
 # The units come from cargo metadata of the checkout when the gate runs, never from a list of binaries: a test binary
 # added later is in a share at once, and full fails if cargo test ran a binary that is in no unit.
 # The split: the units by weight, heaviest first (ties by name), each into the share with the least weight so far
@@ -231,9 +233,9 @@ def selector(kind, name):
     """The cargo test selector of a target, as the units name it."""
     if kind in ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"):
         return "--lib"
-    if kind in ("bin", "test", "example", "bench"):
+    if kind in ("bin", "test"):
         return "--%s %s" % (kind, name)
-    die("a test target of kind %s (%s): the shares know no selector for it" % (kind, name))
+    die("%s %s has test = true: the shares do not handle this kind (an example or a bench)" % (kind, name))
 
 
 def all_units():
@@ -440,8 +442,25 @@ self_test() {
   done
   printf '[[test]]\nname = "both"\ntest = false\n' >> "$ws/b/Cargo.toml"
   if (cd "$ws" && units list 2) 2> /dev/null; then fail "8. a test with test = false passed"; fi
+  sed -i '/^\[\[test\]\]$/,$d' "$ws/b/Cargo.toml"
+  printf '[[bin]]\nname = "b"\npath = "src/main.rs"\ntest = false\n' >> "$ws/b/Cargo.toml"
+  if (cd "$ws" && units list 2) 2> /dev/null; then fail "8. a binary with test = false passed"; fi
+  sed -i '/^\[\[bin\]\]$/,$d' "$ws/b/Cargo.toml"
+  (cd "$ws" && units list 2 > /dev/null) || fail "8. the workspace without opt-outs failed"
+  for kind in example bench; do
+    : > "$ws/b/x.rs"
+    printf '[[%s]]\nname = "x"\npath = "x.rs"\ntest = true\n' "$kind" >> "$ws/b/Cargo.toml"
+    if (cd "$ws" && units list 2) 2> /dev/null; then fail "9. a $kind with test = true passed"; fi
+    sed -i "/^\[\[$kind\]\]\$/,\$d" "$ws/b/Cargo.toml"
+  done
+  # full goes red, before the other checks, when units covered fails (not only: the line is there). Run in the
+  # background, so that set -e counts inside it.
+  ( start_engines() { :; }; fast() { :; }; engines() { :; }; prune() { :; }; cargo() { :; }
+    units() { [ "$1" != covered ]; }; rest() { : > "$ws/rest"; }; full ) 2> /dev/null &
+  if wait $!; then fail "7. full passed with a failing units covered"; fi
+  [ ! -e "$ws/rest" ] || fail "7. full ran on after a failing units covered"
   rm -rf "$ws"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full checks it, a target that opts out fails"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails"
 }
 
 mode=${1:-}
