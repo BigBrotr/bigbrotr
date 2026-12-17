@@ -36,7 +36,7 @@ fn endpoint() -> String {
 }
 
 /// The service s3, started once per test process (`docker compose up --no-recreate s3`, unless `BB_TEST_S3` names
-/// another server), reachable from ClickHouse, and the bucket of the tests.
+/// another server), reachable from ClickHouse, taking object writes under its lock, and the bucket of the tests.
 async fn s3_up(db: &TempDb) {
     static UP: OnceCell<()> = OnceCell::const_new();
     UP.get_or_init(|| async {
@@ -78,8 +78,39 @@ async fn s3_up(db: &TempDb) {
             status.is_success() || status.as_u16() == 409,
             "create bucket: {status}"
         );
+        writes_locked(&bucket, &client).await;
     })
     .await;
+}
+
+/// Returns when the S3 server takes an object write under its write lock. SeaweedFS answers its health URL some
+/// seconds before its lock ring is up (8 s after a start, measured); until then each object PUT waits for a lock, up
+/// to 15 s, and gets `503` if none comes. ClickHouse gives up on such a PUT after 3 s and sends it again while the
+/// first one still runs: the two race at the server. On the `.lock` of a `BACKUP` the late one gets `412`, and
+/// ClickHouse fails the `BACKUP` with "A concurrent backup writing to the same destination"; a late data file lands
+/// after the test removed its folder (#1537, both on 26.8.67.13). A PUT of this client has no timeout, so its `200`
+/// means the server granted the lock: from then on the lock ring is up. The marker is outside every test folder.
+async fn writes_locked(
+    bucket: &Bucket,
+    client: &Client<hyper_util::client::legacy::connect::HttpConnector, Full<Bytes>>,
+) {
+    let credentials = Credentials::new(KEY, SECRET);
+    let mut answers = Vec::new();
+    for _ in 0..4 {
+        let url = bucket
+            .put_object(Some(&credentials), "ready")
+            .sign(Duration::from_secs(600));
+        let request = hyper::Request::put(url.as_str())
+            .body(Full::new(Bytes::from_static(b"ready")))
+            .unwrap();
+        let status = client.request(request).await.unwrap().status();
+        if status.is_success() {
+            return;
+        }
+        // 503: no lock server answered yet; the next PUT waits for it again.
+        answers.push(status);
+    }
+    panic!("the test S3 grants no object write lock: {answers:?}");
 }
 
 /// `docker compose` on the compose.yaml of this checkout.
@@ -112,7 +143,8 @@ async fn clean(target: &Target) {
     for folder in ["backups", "pieces"] {
         target.remove(folder).await.unwrap();
     }
-    assert!(files(target).await.is_empty());
+    let left: Vec<String> = files(target).await.into_iter().map(|(p, _)| p).collect();
+    assert!(left.is_empty(), "left at the target: {left:?}");
 }
 
 /// The target of `db`: its own folder in the test bucket.
