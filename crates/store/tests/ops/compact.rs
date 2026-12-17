@@ -1,6 +1,7 @@
 //! Compaction (docs/spec/data.md#compaction): the harm rules, the order and the room, the go-ahead of the governor,
 //! exact counts at any part count (docs/spec/data.md#exact-counts), the part snapshot, and the runs beside it: a second
-//! run, writes into the partition being rewritten, a kill after the rewrite, no room, and a user without the grant.
+//! run, writes into the partition being rewritten, a kill after the rewrite, no room, a user without the grant, a
+//! partition that a mutation holds, and a rewrite that an earlier run left in the engine.
 //! Rows are planted with SQL written here, one `INSERT` per part; the checks read `system.parts`, the tables and
 //! `repeats` with SQL written here. Background merges of the two tables are held off by a merge size limit of one
 //! byte, which `OPTIMIZE … FINAL` ignores (docs/spec/data.md#partitions), so each part count is the planted one.
@@ -618,68 +619,101 @@ async fn plan_read_again() {
     assert_eq!(counters(&db, Table::Sightings, part(c)).await, (0, None));
 }
 
-/// A mutation of every row of the partition `p` of `events` that sleeps 1 s per row and reads one row per block
-/// (`merge_max_block_size = 1`): it holds the parts of the partition for 10,000 s of engine time or until the test
-/// kills it, so an `OPTIMIZE … FINAL` of the partition waits for it. Returns when it runs.
+/// What `system.mutations` says of the mutations of `events` that are not done: how many, and their fail reasons.
+async fn open_mutations(db: &TempDb) -> (u64, String) {
+    db.clickhouse()
+        .query(
+            "SELECT count(), arrayStringConcat(groupArray(latest_fail_reason)) FROM system.mutations \
+             WHERE database = currentDatabase() AND table = 'events' AND NOT is_done",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// A mutation of every row of the partition `p` of `events` that sleeps 2 ms per row: it holds the parts of the
+/// partition for 2 ms of engine time per row or until the test kills it, so an `OPTIMIZE … FINAL` of the partition
+/// waits for it, here 1 s. The engine reads a block of at most one granule (1,024 rows, about 2 s) and refuses a
+/// block that asks for more than 3 s of sleep: such a mutation fails, is tried again and leaves gaps, so this returns
+/// only once the mutation has read rows and has no fail reason.
 async fn hold_partition(db: &TempDb, p: i32) {
     db.clickhouse()
-        .query("ALTER TABLE events MODIFY SETTING merge_max_block_size = 1, lock_acquire_timeout_for_background_operations = 1")
+        .query(
+            "ALTER TABLE events MODIFY SETTING lock_acquire_timeout_for_background_operations = 1",
+        )
         .execute()
         .await
         .unwrap();
     db.clickhouse()
         .query(&format!(
-            "ALTER TABLE events UPDATE content = 'held' IN PARTITION ID '{p}' WHERE sleepEachRow(1) = 0"
+            "ALTER TABLE events UPDATE content = 'held' IN PARTITION ID '{p}' WHERE sleepEachRow(0.002) = 0"
         ))
         .with_setting("allow_nondeterministic_mutations", "1")
         .execute()
         .await
         .unwrap();
-    within("the mutation runs", async {
+    within("the mutation reads rows", async {
         loop {
-            let n: u64 = db
+            let read: u64 = db
                 .clickhouse()
                 .query(
-                    "SELECT count() FROM system.merges WHERE database = currentDatabase() AND table = 'events' \
-                     AND is_mutation AND partition_id = ?",
+                    "SELECT sum(rows_read) FROM system.merges WHERE database = currentDatabase() \
+                     AND table = 'events' AND is_mutation AND partition_id = ?",
                 )
                 .bind(p.to_string())
                 .fetch_one()
                 .await
                 .unwrap();
-            if n > 0 {
+            if read > 0 || open_mutations(db).await != (1, String::new()) {
                 break;
             }
         }
     })
     .await;
+    assert_eq!(open_mutations(db).await, (1, String::new()));
 }
 
 // Property: an `OPTIMIZE` that merges nothing, because a mutation of the partition runs past the table's
-// `lock_acquire_timeout_for_background_operations`, fails the run with code 388 (CANNOT_ASSIGN_OPTIMIZE): the parts
-// and the counters stay; once the mutation is gone the next run rewrites. Source of truth: the engine's answer to an
-// `OPTIMIZE … FINAL` with `optimize_throw_if_noop = 1` (measured on 26.8.59.11: a silent OK without it), `system.parts`,
-// `repeats`.
+// `lock_acquire_timeout_for_background_operations`, is no rewrite and no error: the parts and the counters of that
+// partition stay, the run lists it in `held`, rewrites the next partition and writes the part snapshot; once the
+// mutation is gone the next run rewrites it. Source of truth: the engine's answer to an `OPTIMIZE … FINAL` with
+// `optimize_throw_if_noop = 1` (code 388; measured on 26.8.59.11: a silent OK without it), `system.mutations` (the
+// mutation ran, with no fail reason, before and after the run), `system.parts`, `repeats`.
 #[tokio::test]
-async fn noop_is_an_error() {
+async fn noop_is_no_rewrite() {
     let db = setup().await;
-    let m = "2025-01";
-    parts_of_keys(&db, Table::Events, m, 2, 1_000).await;
-    repeats::add(db.postgres(), Table::Events, part(m), 1_000)
+    let (a, b) = ("2025-01", "2025-02");
+    // One part of 500,000 rows: the mutation holds the partition for 1,000 s of engine time, far past the run.
+    write(&db, Table::Events, start(a), 0, 500_000).await;
+    parts_of_keys(&db, Table::Events, b, 31, 10).await;
+    repeats::add(db.postgres(), Table::Events, part(a), 1_000)
         .await
         .unwrap();
-    let before = parts(&db, Table::Events, part(m)).await;
-    hold_partition(&db, part(m)).await;
+    repeats::mark_pruned(db.postgres(), Table::Events, part(a), SystemTime::now())
+        .await
+        .unwrap();
+    let (before, harm) = (
+        parts(&db, Table::Events, part(a)).await,
+        counters(&db, Table::Events, part(a)).await,
+    );
+    assert!(harm.0 == 1_000 && harm.1.is_some());
+    hold_partition(&db, part(a)).await;
     go(&db, Bulk::MayStart).await;
-    let e = compact::run(db.store(), ROOM).await.unwrap_err();
-    assert!(e.to_string().contains("CANNOT_ASSIGN_OPTIMIZE"), "{e}");
-    assert_eq!(parts(&db, Table::Events, part(m)).await, before);
-    assert_eq!(counters(&db, Table::Events, part(m)).await, (1_000, None));
-    db.clickhouse()
-        .query("KILL MUTATION WHERE database = currentDatabase() AND table = 'events' SYNC")
-        .execute()
-        .await
-        .unwrap();
+    let report = compact::run(db.store(), ROOM).await.unwrap();
+    assert_eq!(open_mutations(&db).await, (1, String::new()));
+    assert_eq!(keys(&report.held), vec![(Table::Events, part(a))]);
+    assert_eq!(keys(&report.done), vec![(Table::Events, part(b))]);
+    assert_eq!(parts(&db, Table::Events, part(a)).await, before);
+    assert_eq!(counters(&db, Table::Events, part(a)).await, harm);
+    assert_eq!(parts(&db, Table::Events, part(b)).await.len(), 1);
+    assert!(report.snapshot > 0);
+    // The kill takes the mutation off the queue; only a stop of the merges ends the pass that already runs.
+    for sql in [
+        "KILL MUTATION WHERE database = currentDatabase() AND table = 'events' SYNC",
+        "SYSTEM STOP MERGES events",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
     within("the mutation ends", async {
         loop {
             let n: u64 = db
@@ -694,10 +728,16 @@ async fn noop_is_an_error() {
         }
     })
     .await;
+    db.clickhouse()
+        .query("SYSTEM START MERGES events")
+        .execute()
+        .await
+        .unwrap();
     go(&db, Bulk::MayStart).await;
     let report = compact::run(db.store(), ROOM).await.unwrap();
-    assert_eq!(keys(&report.done), vec![(Table::Events, part(m))]);
-    assert_eq!(counters(&db, Table::Events, part(m)).await, (0, None));
+    assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
+    assert!(report.held.is_empty());
+    assert_eq!(counters(&db, Table::Events, part(a)).await, (0, None));
 }
 
 /// A read with the id `id` that runs until the test kills it: 6,000 blocks of 100 rows, 0.1 s of engine time each,
@@ -741,9 +781,9 @@ async fn kill(db: &TempDb, id: &str) {
         .unwrap();
 }
 
-// Property: while a query with the id `compact_<database>_events` runs (the `OPTIMIZE` of a killed maintain, which
-// the engine goes on with), the run starts no `OPTIMIZE`, also none of `sightings`: its partitions wait, the table is
-// reported, and the part snapshot is still written. A query with the id of a database whose name starts with this
+// Property: while a query with the id `compact_<database>_sightings` runs (the `OPTIMIZE` of a killed maintain, which
+// the engine goes on with), the run starts no `OPTIMIZE`, also none of `events`, whose partition is the first target:
+// its partitions wait, the table is reported, and the part snapshot is still written. A query with the id of a database whose name starts with this
 // one's stops nothing. Source of truth: docs/spec/data.md#compaction (no rewrite beside one that runs), the ids
 // started here, `system.parts`.
 #[tokio::test]
@@ -768,7 +808,7 @@ async fn waits_for_a_left_rewrite() {
         parts(&db, Table::Events, part(a)).await,
         parts(&db, Table::Sightings, part(b)).await,
     );
-    let left = format!("compact_{}_events", db.name());
+    let left = format!("compact_{}_sightings", db.name());
     let orphan = hold(&db, &left);
     until_running(&db, &left).await;
     go(&db, Bulk::MayStart).await;
@@ -776,9 +816,12 @@ async fn waits_for_a_left_rewrite() {
     kill(&db, &left).await;
     orphan.await.unwrap();
     assert!(report.done.is_empty());
-    assert_eq!(report.running, vec![Table::Events]);
+    assert_eq!(report.running, vec![Table::Sightings]);
     assert_eq!(report.stopped, None);
-    assert_eq!(report.waiting.len(), 2);
+    assert_eq!(
+        keys(&report.waiting),
+        vec![(Table::Events, part(a)), (Table::Sightings, part(b))]
+    );
     assert_eq!(parts(&db, Table::Events, part(a)).await, ev);
     assert_eq!(parts(&db, Table::Sightings, part(b)).await, si);
     assert!(report.snapshot > 0);

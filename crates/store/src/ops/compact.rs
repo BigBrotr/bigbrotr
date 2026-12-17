@@ -28,6 +28,8 @@ const TABLES: [Table; 3] = [Table::Events, Table::Sightings, Table::Transitions]
 /// one of these ids of its database runs (one that a killed maintain left: the engine goes on with it), and maintain
 /// can cancel them with `KILL QUERY WHERE startsWith(query_id, 'compact_')`.
 pub const QUERY_ID_PREFIX: &str = "compact_";
+/// The start of the engine's answer to an `OPTIMIZE` that merged nothing: `CANNOT_ASSIGN_OPTIMIZE`.
+const NOOP: &str = "Code: 388.";
 
 /// The active parts of one partition of a record table, summed. The current month is never one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +166,9 @@ pub struct Report {
     /// The tables whose `OPTIMIZE` of an earlier run (a killed maintain) still ran in the engine: the run stopped
     /// before its next one, and its partitions wait for the next run.
     pub running: Vec<Table>,
+    /// The partitions whose `OPTIMIZE` merged nothing (a merge or a mutation of the partition ran): their parts and
+    /// their counters are as before, the run went on to the next partition, and the next run tries them again.
+    pub held: Vec<Target>,
     /// Rows of the part snapshot written at the end.
     pub snapshot: u64,
 }
@@ -212,13 +217,13 @@ async fn act(store: &Store, min: DiskFreeMin, mut halt: Option<Halt<'_>>) -> Res
         .map_err(ch_error("read the database"))?;
     let mut report = Report::default();
     // Each pass reads the engines again: the parts, the counters and the free space change while a rewrite runs, and
-    // the space of a rewrite shows in the free space of the next pass. A partition is rewritten once per run.
+    // the space of a rewrite shows in the free space of the next pass. A partition gets one `OPTIMIZE` per run.
     loop {
         let plan = read_plan(store, min).await?;
-        let mut targets = plan
-            .targets
-            .into_iter()
-            .filter(|t| !report.done.iter().any(|d| d.key() == t.key()));
+        let mut targets = plan.targets.into_iter().filter(|t| {
+            let mut tried = report.done.iter().chain(&report.held);
+            !tried.any(|d| d.key() == t.key())
+        });
         report.no_room = plan.no_room;
         let Some(target) = targets.next() else { break };
         let bulk = governor::go_ahead(store).await;
@@ -235,7 +240,10 @@ async fn act(store: &Store, min: DiskFreeMin, mut halt: Option<Halt<'_>>) -> Res
             break;
         }
         lock.prove().await?;
-        optimize(store, &database, &target).await?;
+        if !optimize(store, &database, &target).await? {
+            report.held.push(target);
+            continue;
+        }
         match halt.take() {
             Some(Halt::Kill) => return Ok(report),
             Some(Halt::Await(then)) => then.await,
@@ -325,12 +333,13 @@ fn table_of(name: &str) -> Option<Table> {
 
 /// One `OPTIMIZE … FINAL` of the partition, which also rewrites a one-part partition: a prune's deleted rows go only
 /// then. The engine replaces the parts at the end in one step, so a rewrite that fails or is killed leaves the old
-/// parts. With `optimize_throw_if_noop = 1` an `OPTIMIZE` that merges nothing is an error (code 388), never an
-/// answer OK: a merge of the partition that runs past `lock_acquire_timeout_for_background_operations`, or a disk
-/// that has no room for the merge. Else the reset would clear the counters of a partition that was not rewritten.
-async fn optimize(store: &Store, database: &str, t: &Target) -> Result<(), Error> {
+/// parts. `false`: it merged nothing, because a merge or a mutation of the partition ran past the table's
+/// `lock_acquire_timeout_for_background_operations`, which is normal for a merge of minutes. Only
+/// `optimize_throw_if_noop = 1` tells that from a rewrite: without it the engine answers OK to both, and the reset
+/// would clear the counters of a partition that was not rewritten.
+async fn optimize(store: &Store, database: &str, t: &Target) -> Result<bool, Error> {
     let table = t.partition.table.as_str();
-    store
+    let done = store
         .clickhouse()
         .query(&format!(
             "OPTIMIZE TABLE `{table}` PARTITION ID '{}' FINAL",
@@ -339,11 +348,15 @@ async fn optimize(store: &Store, database: &str, t: &Target) -> Result<(), Error
         .with_setting("query_id", query_id(database, t.partition.table))
         .with_setting("optimize_throw_if_noop", "1")
         .execute()
-        .await
-        .map_err(ch_error(format!(
+        .await;
+    match done {
+        Ok(()) => Ok(true),
+        Err(clickhouse::error::Error::BadResponse(text)) if text.starts_with(NOOP) => Ok(false),
+        Err(e) => Err(ch_error(format!(
             "compact the partition {} of {table}",
             t.partition.part
-        )))
+        ))(e)),
+    }
 }
 
 /// The counters of a rewritten partition lose what was read before the rewrite, in one statement. The writer adds
