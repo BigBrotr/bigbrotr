@@ -9,6 +9,9 @@
 //!   the stream, `Limit` reads its first frame at the byte after the answer, and a non-`101` answer is never read as
 //!   frames.
 //! - A broken frame order fails the stream only after the frames before it.
+//! - On a live socket a text message under the limit and above the reserve waits at each frame header that passes
+//!   the reserve, after one `Large` mark with the bytes above the reserve that it does not hold yet; while it waits,
+//!   no byte of the socket is read past the read that held the header.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -25,7 +28,7 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocket, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
-use super::{HEAD, Limit, Mark};
+use super::{CHUNK, HEAD, Limit, Mark};
 
 /// The bytes of a stream in the pieces in which the socket gives them; what is written to it is kept.
 struct Pieces {
@@ -345,6 +348,101 @@ fn fragments_that_sum_to_the_limit() {
     }
 }
 
+/// The pool wait at the frame header (docs/spec/flow.md#permits, item 5), with a reserve of 1,000 bytes: a message
+/// under the reserve, one of 50,000 bytes (it waits for 49,000), one in three fragments of 600 (it waits at the second
+/// for 200 and at the third for 600), one above the limit (dropped, it asks nothing), one at the reserve exactly. At
+/// each wait the next read returns `Pending` and reads nothing; the bytes read from the socket end at most one chunk
+/// after the header that waits. tungstenite reads every message whole after its grant.
+#[test]
+fn waits_for_the_pool_at_the_header() {
+    let (reserve, max) = (1_000, 100_000);
+    let texts: Vec<Vec<u8>> = [500, 50_000, 1_800, 200_000, 1_000]
+        .iter()
+        .zip(b'a'..)
+        .map(|(&n, c)| vec![c; n])
+        .collect();
+    let mut stream = Vec::new();
+    // The byte after each header that passes the reserve.
+    let mut headers = Vec::new();
+    for (i, text) in texts.iter().enumerate() {
+        if i == 2 {
+            for (j, part) in text.chunks(600).enumerate() {
+                let f = frame(j == 2, if j == 0 { 1 } else { 0 }, part);
+                if j > 0 {
+                    headers.push(stream.len() + f.len() - part.len());
+                }
+                stream.extend(f);
+            }
+            continue;
+        }
+        let f = frame(true, 1, text);
+        if i == 1 {
+            headers.push(stream.len() + f.len() - text.len());
+        }
+        stream.extend(f);
+    }
+    let mut limit = Limit::new(Pieces::new(&stream, &[]), max);
+    limit.frames.reserve = Some(reserve);
+    limit.frames.start_frames();
+    let unread = |l: &Limit<Pieces>| l.get_ref().pieces.iter().map(Vec::len).sum::<usize>();
+    let mut cx = Context::from_waker(Waker::noop());
+    let (mut out, mut waits) = (Vec::new(), Vec::new());
+    loop {
+        let mut space = [0; 1000];
+        let mut buf = ReadBuf::new(&mut space);
+        match Pin::new(&mut limit).poll_read(&mut cx, &mut buf) {
+            Poll::Ready(Ok(())) if buf.filled().is_empty() => break,
+            Poll::Ready(Ok(())) => out.extend_from_slice(buf.filled()),
+            Poll::Ready(Err(e)) => panic!("{e}"),
+            Poll::Pending => {
+                let read = stream.len() - unread(&limit);
+                let header = headers[waits.len()];
+                assert!(
+                    read >= header && read - header < CHUNK,
+                    "{read} read, header at {header}"
+                );
+                let mut buf = ReadBuf::new(&mut space);
+                assert!(
+                    Pin::new(&mut limit)
+                        .poll_read(&mut cx, &mut buf)
+                        .is_pending()
+                );
+                assert_eq!(stream.len() - unread(&limit), read);
+                waits.push(limit.frames.wants.unwrap());
+                limit.grant();
+            }
+        }
+    }
+    assert_eq!(waits, [49_000, 200, 600]);
+    let marks: Vec<Mark> = std::iter::from_fn(|| limit.mark()).collect();
+    let large: Vec<u64> = marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::Large { bytes } => Some(*bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(large, waits);
+    assert!(matches!(marks[3..], [Mark::Head { .. }, Mark::Tail { .. }]));
+    let got = messages(out, max);
+    let text = |i: usize| Message::text(String::from_utf8(texts[i].clone()).unwrap());
+    let mark = || Message::binary(Vec::new());
+    assert_eq!(
+        got,
+        [
+            text(0),
+            mark(),
+            text(1),
+            mark(),
+            mark(),
+            text(2),
+            mark(),
+            mark(),
+            text(4)
+        ]
+    );
+}
+
 /// A continuation with no message before it breaks RFC 6455 (section 5.4): the stream fails as a socket error, after
 /// the text frame that came before it in the same read.
 #[test]
@@ -650,15 +748,16 @@ async fn both<F>(respond: F, cuts: &[usize]) -> (Read2, Read2, Vec<Mark>)
 where
     F: Fn(&[u8]) -> Vec<u8> + Clone + Unpin,
 {
-    let limited = match super::client(URL, relay(respond.clone(), cuts), MAX, config(MAX)).await {
-        Ok(mut ws) => {
-            let (messages, failed) = read_ws(&mut ws).await;
-            let marks = std::iter::from_fn(|| ws.get_mut().mark()).collect();
-            (Read2::Open { messages, failed }, marks)
-        }
-        Err(tungstenite::Error::Http(a)) => (Read2::Status(a.status().as_u16()), Vec::new()),
-        Err(e) => panic!("through Limit: {e}"),
-    };
+    let limited =
+        match super::client(URL, relay(respond.clone(), cuts), MAX, None, config(MAX)).await {
+            Ok(mut ws) => {
+                let (messages, failed) = read_ws(&mut ws).await;
+                let marks = std::iter::from_fn(|| ws.get_mut().mark()).collect();
+                (Read2::Open { messages, failed }, marks)
+            }
+            Err(tungstenite::Error::Http(a)) => (Read2::Status(a.status().as_u16()), Vec::new()),
+            Err(e) => panic!("through Limit: {e}"),
+        };
     let alone = match tokio_tungstenite::client_async_with_config(
         URL,
         relay(respond, cuts),

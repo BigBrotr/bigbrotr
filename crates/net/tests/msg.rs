@@ -179,11 +179,21 @@ mod msg {
         );
         assert_eq!(
             req(Filter {
+                kinds: None,
                 since: Some(10),
                 until: Some(20),
                 limit: None
             }),
             r#"["REQ","live-3",{"since":10,"until":20}]"#
+        );
+        // The live `REQ` that lists the kept kinds (docs/spec/config.md#filters, the `live filter` line).
+        assert_eq!(
+            req(Filter {
+                kinds: Some(vec![Kind(1), Kind(30023)].into()),
+                limit: Some(0),
+                ..Filter::default()
+            }),
+            r#"["REQ","live-3",{"kinds":[1,30023],"limit":0}]"#
         );
         assert_eq!(req(Filter::default()), r#"["REQ","live-3",{}]"#);
         assert_eq!(
