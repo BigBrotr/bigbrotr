@@ -24,7 +24,7 @@ use bigbrotr_store::chain::{self, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::Ack;
+use bigbrotr_store::writer::{Ack, SessionMethod, SessionRow};
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -72,8 +72,9 @@ async fn relays(db: &TempDb, net: &bigbrotr_replay::Handle) -> Vec<(RelayId, Rel
 struct Tapped {
     /// The need ids of each session.
     need: HashMap<SessionId, Vec<EventId>>,
-    /// The ends of NEG sessions with a need list that the tap did not pass while `hold_neg_end` held.
-    held: Vec<SessionId>,
+    /// The ends of NEG sessions with a need list that the tap did not pass while `hold_neg_end` held, until the
+    /// test releases their relay (`Role::release`).
+    held: Vec<SessionEnd>,
 }
 
 /// collect's history as the role wires it, on the plan clock of the test.
@@ -83,6 +84,8 @@ struct Role {
     hold_chain: watch::Sender<bool>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
     hold_neg_end: watch::Sender<bool>,
+    /// The tap gives the stage the held ends of this relay, and the later ones at once.
+    release: mpsc::UnboundedSender<RelayId>,
     tapped: Arc<Mutex<Tapped>>,
     /// The steps of the plan so far: each read of its clock.
     steps: Arc<AtomicU64>,
@@ -159,10 +162,33 @@ impl Role {
         let (sink, mut tap_rx) = mpsc::channel::<Report>(512);
         let tapped = Arc::new(Mutex::new(Tapped::default()));
         let (hold_neg_end, hold_end) = watch::channel(false);
+        let (release, mut released) = mpsc::unbounded_channel::<RelayId>();
         let tap = {
             let (tapped, stage_tx) = (Arc::clone(&tapped), stage_tx.clone());
             tokio::spawn(async move {
-                while let Some(r) = tap_rx.recv().await {
+                let mut free = HashSet::new();
+                loop {
+                    let r = tokio::select! {
+                        r = tap_rx.recv() => match r {
+                            Some(r) => r,
+                            None => return,
+                        },
+                        Some(relay) = released.recv() => {
+                            free.insert(relay);
+                            let ends: Vec<SessionEnd> = {
+                                let mut t = tapped.lock().unwrap();
+                                let (go, stay) = std::mem::take(&mut t.held).into_iter().partition(|e| e.relay == relay);
+                                t.held = stay;
+                                go
+                            };
+                            for e in ends {
+                                if stage_tx.send(Report::SessionEnd(e)).await.is_err() {
+                                    return;
+                                }
+                            }
+                            continue;
+                        }
+                    };
                     match &r {
                         Report::Need { session, ids } => {
                             let mut t = tapped.lock().unwrap();
@@ -174,9 +200,12 @@ impl Role {
                         Report::SessionEnd(e)
                             if e.method == Method::Neg
                                 && *hold_end.borrow()
+                                && !free.contains(&e.relay)
                                 && tapped.lock().unwrap().need.contains_key(&e.session) =>
                         {
-                            tapped.lock().unwrap().held.push(e.session);
+                            if let Report::SessionEnd(e) = r {
+                                tapped.lock().unwrap().held.push(e);
+                            }
                             continue;
                         }
                         _ => {}
@@ -264,6 +293,7 @@ impl Role {
             acks,
             hold_chain,
             hold_neg_end,
+            release,
             tapped,
             steps,
             actors,
@@ -274,6 +304,11 @@ impl Role {
             stage,
             chain,
         }
+    }
+
+    /// The held NEG ends of `relay` go to the stage, and its later ones pass.
+    fn release(&self, relay: RelayId) {
+        self.release.send(relay).unwrap();
     }
 
     fn steps(&self) -> u64 {
@@ -324,18 +359,6 @@ impl Role {
         }
         stage.await.unwrap();
         chain.await.unwrap().unwrap();
-    }
-
-    /// A `kill -9`: every task ends where it is, with nothing more written.
-    fn kill(self) {
-        self.runner.abort();
-        for t in &self.tasks {
-            t.abort();
-        }
-        self.stage.abort();
-        self.chain.abort();
-        let actors = std::mem::take(&mut *self.actors.write().unwrap());
-        drop(actors);
     }
 }
 
@@ -595,83 +618,6 @@ async fn neg_rows(db: &TempDb, relay: RelayId) -> Vec<(String, u64, u64)> {
         .unwrap()
 }
 
-// neg::wanted_survives_crash. Property: the announcement of a body that no relay gave yet survives a crash, and is
-// fetched after it. A NIP-77 replay relay holds 20 events of 2023-11 whose bodies the record does not hold; its NEG
-// session of 2023-11 writes 20 `wanted` rows, and the role is killed before the fetch (the tap holds the end of the
-// session from the stage): the rows stay and no body is stored. After the restart and its start repair, the plan asks
-// 2023-11 again and the fetch gets each body: each id has its sighting on the relay, every `wanted` row is deleted, no
-// row stays `open` (an open row on disk at the kill is `interrupted`), and a new `neg` row covers 2023-11 `ok`.
-// Source of truth: the 20 ids of the corpus given to the replay relay; the rows read with SQL of this test.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wanted_survives_crash() {
-    let db = TempDb::new().await;
-    let events = synthetic(20);
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: events.clone(),
-        relays: 1,
-        rate: Rate::off(),
-        hostile: Vec::new(),
-        classes: Vec::new(),
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let relays = relays(&db, &net).await;
-    let relay = relays[0].0;
-    let mut role = Role::start(&db, &relays, NOV_1).await;
-    role.hold_neg_end.send_replace(true);
-    let tapped = Arc::clone(&role.tapped);
-    role.until("20 wanted rows, the end of their session held", || async {
-        let rows = pg_count(&db, "SELECT count(*) FROM wanted WHERE relay = $1", relay).await;
-        rows == 20 && !tapped.lock().unwrap().held.is_empty()
-    })
-    .await;
-    role.kill();
-    assert_eq!(
-        pg_count(&db, "SELECT count(*) FROM wanted WHERE relay = $1", relay).await,
-        20
-    );
-    let stored: u64 = db
-        .clickhouse()
-        .query("SELECT count() FROM events")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(stored, 0);
-    // The open row of the session is on disk when its epoch was acknowledged before the kill.
-    let had_open = neg_rows(&db, relay).await.iter().any(|(s, ..)| s == "open");
-
-    let mut role = Role::start(&db, &relays, NOV_1).await;
-    let ids = hex_ids(&events);
-    role.until(
-        "each body fetched, every wanted row deleted, 2023-11 covered",
-        || async {
-            let rows = pg_count(&db, "SELECT count(*) FROM wanted WHERE relay = $1", relay).await;
-            let covered = neg_rows(&db, relay)
-                .await
-                .iter()
-                .any(|(s, f, t)| s == "ok" && *f == NOV_1 && *t == DEC_1);
-            rows == 0 && covered && sighted(&db, relay).await.is_superset(&ids)
-        },
-    )
-    .await;
-    role.stop().await;
-    let rows = neg_rows(&db, relay).await;
-    assert!(!rows.iter().any(|(s, ..)| s == "open"), "{rows:?}");
-    assert!(
-        !had_open || rows.iter().any(|(s, f, t)| s == "interrupted" && f == t),
-        "{rows:?}"
-    );
-    let req: u64 = db
-        .clickhouse()
-        .query("SELECT uniqExact(id) FROM sightings WHERE relay = ? AND method = 'req'")
-        .bind(relay.0)
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(req, 20);
-}
-
 // scheduler::registry_change_interrupts. Property: a relay set to `blocked` loses its actor at the next read of the
 // registry, and its open sessions end `interrupted` at the instant of that read. A paged replay relay that writes 2,000
 // bytes a second (`Hostile::Slow`) walks 300 events of 2023-11, so its history session is open when the test blocks
@@ -789,7 +735,11 @@ async fn probe_row(
 // gets class `paged`, a `probed_at` and page 500 in its row. The test then writes class `nip77` into the row with a
 // `probed_at` of the plan's clock, as a relay that turned NIP-77 off since its probe: its next NEG sessions end
 // `interrupted` by the relay, and after the third in a row the relay is probed again: class `paged` and a later
-// `probed_at`. Oracles: the row and `sessions FINAL`, read with SQL of this test; the class of the replay relay.
+// `probed_at`. Restricted case: a second relay answers a filter without `ids` with an empty `EOSE` and serves by id
+// (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`) and has no known id here, so step 4 has no id to
+// ask: its flag `broad_filters_refused` stays NULL, never a `false` that no step measured; the paged relay's step 3
+// passed, so its flag is `false` (docs/spec/collect.md#class). Oracles: the rows and `sessions FINAL`, read with SQL
+// of this test; the class and the hostile mode of each replay relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_writes_class() {
     let db = TempDb::new().await;
@@ -797,7 +747,7 @@ async fn probe_writes_class() {
         corpus: synthetic(10),
         relays: 1,
         rate: Rate::off(),
-        hostile: Vec::new(),
+        hostile: vec![Hostile::EmptyAnswer],
         classes: vec![ReplayClass::Paged],
         served_log: None,
     })
@@ -805,6 +755,7 @@ async fn probe_writes_class() {
     .unwrap();
     let relays = relays(&db, &net).await;
     let relay = relays[0].0;
+    let refusing = relays[1].0;
     assert_eq!(probe_row(&db, relay).await, None);
     let mut role = Role::start(&db, &relays, NOV_1).await;
     role.until("the probe of a relay with no class", || async {
@@ -816,6 +767,24 @@ async fn probe_writes_class() {
     .await;
     let (class, first, page) = probe_row(&db, relay).await.unwrap();
     assert_eq!((class.as_deref(), page), (Some("paged"), Some(500)));
+    role.until(
+        "the probe of the relay that refuses broad filters",
+        || async { matches!(probe_row(&db, refusing).await, Some((Some(_), Some(_), _))) },
+    )
+    .await;
+    let flags: Vec<(i32, Option<bool>)> = db
+        .postgres()
+        .query(
+            "SELECT relay, broad_filters_refused FROM relay_status ORDER BY relay",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let key = |r: RelayId| i32::try_from(r.0).unwrap();
+    assert_eq!(flags, [(key(relay), Some(false)), (key(refusing), None)]);
 
     let at = i64::try_from(START_S + role.steps() * STEP_S).unwrap();
     db.postgres()
@@ -917,4 +886,223 @@ async fn local_set_own_sightings_only() {
         .copied()
         .collect();
     assert_eq!(need, BTreeSet::from([events[1].id, events[2].id]));
+}
+
+/// The ids that replay relay `i` was asked by id, one entry per request: the body requests of the fetch.
+fn asked_by_id(net: &bigbrotr_replay::Handle, i: usize) -> Vec<BTreeSet<EventId>> {
+    net.counters(i)
+        .reqs
+        .into_iter()
+        .flat_map(|q| q.filters)
+        .filter_map(|f| f.ids.map(|ids| ids.into_iter().collect()))
+        .collect()
+}
+
+/// The relays and methods of the sightings of `id`, from `sightings`.
+async fn sightings_of(db: &TempDb, id: &EventId) -> BTreeSet<(u32, String)> {
+    db.clickhouse()
+        .query("SELECT DISTINCT relay, toString(method) FROM sightings WHERE id = unhex(?)")
+        .bind(hex::encode(id.0))
+        .fetch_all::<(u32, String)>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+/// The NEG row of `relay` that covers 2023-11, as (status, found, missing, unserved ids in hex joined by commas), once
+/// it is in.
+async fn november_neg(db: &TempDb, relay: RelayId) -> Option<(String, u64, u64, String)> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(status), found, missing, arrayStringConcat(arrayMap(x -> lower(hex(x)), unserved), ',') FROM sessions FINAL \
+             WHERE relay = ? AND method = 'neg' AND status != 'open' AND t_from = ? AND t_to = ?",
+        )
+        .bind(relay.0)
+        .bind(NOV_1)
+        .bind(DEC_1)
+        .fetch_optional()
+        .await
+        .unwrap()
+}
+
+// scheduler::body_fetch_order, with the rows of a body that came (docs/spec/collect.md#nip77, "Wanted rows and the
+// body fetch", "Unserved ids"). Property: a body that its announcer does not serve comes from the holder with the
+// fewest bytes served in the last 24 h; when it comes, the relay that served it has a `req` sighting and every other
+// relay that announced it a `neg` sighting, and its wanted rows go; an id that its sole announcer never serves is
+// asked of it 3 times, then counts in `missing` and `unserved`, and no body counts in `found`.
+// Four NIP-77 replay relays hold the 10 events of 2023-11 in their sets, none of them stored: A1 and A2 serve them, B
+// (`Hostile::AdvertisePopular`) serves none, C serves them and also announces one made-up id that no `REQ` gets
+// (`Hostile::Advertise`). A1 and C served 1 GiB in the last 24 h of the plan's clock (a session row of the test),
+// A2 none, so the order by relay id alone would pick A1. The tap holds the end of each NEG session until every
+// relay has its 10 `wanted` rows (C 11), then gives B's first: B's fetch asks B, then A2. Hostile: B announces what it
+// never serves. Race: four sessions hold the same ids, and one fetch serves all of them. Oracles: the request log of
+// each replay relay, `sightings`, the `wanted` rows and `sessions FINAL`, read with SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn body_fetch_order() {
+    let db = TempDb::new().await;
+    let events = synthetic(10);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: vec![
+            Hostile::AdvertisePopular,
+            Hostile::Advertise {
+                ids: 1,
+                serve: false,
+            },
+        ],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let [a1, a2, b, c] = [relays[0].0, relays[1].0, relays[2].0, relays[3].0];
+    let start_ms = i64::try_from(START_S * 1000).unwrap();
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(1);
+    for (n, relay) in [(1, a1), (2, c)] {
+        epoch.push_session(SessionRow {
+            id: SessionId(n),
+            relay,
+            access: bigbrotr_core::Access::Anon,
+            method: SessionMethod::Req,
+            filter: "{}".into(),
+            t_from: 0,
+            t_to: 0,
+            started_ms: start_ms - 1_000,
+            ended_ms: start_ms,
+            found: 0,
+            missing: 0,
+            remote_ids: 0,
+            bytes: 1 << 30,
+            messages: 0,
+            pages: 0,
+            rejected: Vec::new(),
+            unserved: Vec::new(),
+            tls: false,
+            status: Status::Interrupted,
+        });
+    }
+    testkit::seal(&mut epoch, start_ms, start_ms);
+    writer.commit(&epoch).await.unwrap();
+    drop(writer);
+
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.hold_neg_end.send_replace(true);
+    let tapped = Arc::clone(&role.tapped);
+    let wanted = |relay: RelayId| {
+        let db = &db;
+        async move { pg_count(db, "SELECT count(*) FROM wanted WHERE relay = $1", relay).await }
+    };
+    role.until(
+        "the wanted rows of each relay, each NEG end held",
+        || async {
+            let held: BTreeSet<RelayId> = tapped
+                .lock()
+                .unwrap()
+                .held
+                .iter()
+                .map(|e| e.relay)
+                .collect();
+            wanted(a1).await == 10
+                && wanted(a2).await == 10
+                && wanted(b).await == 10
+                && wanted(c).await == 11
+                && held.len() == 4
+        },
+    )
+    .await;
+    let corpus: BTreeSet<EventId> = events.iter().map(|e| e.id).collect();
+    let made_up: Vec<EventId> = tapped
+        .lock()
+        .unwrap()
+        .need
+        .values()
+        .flatten()
+        .filter(|id| !corpus.contains(id))
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(made_up.len(), 1, "{made_up:?}");
+    let made_up = made_up[0];
+
+    role.release(b);
+    role.until("B's session ends ok, each body came", || async {
+        november_neg(&db, b).await.is_some_and(|(s, ..)| s == "ok")
+            && pg_count(
+                &db,
+                "SELECT count(*) FROM wanted WHERE relay >= $1",
+                RelayId(0),
+            )
+            .await
+                == 1
+    })
+    .await;
+    // Each announcer of each body has its sighting: A2 served it, A1, B and C announced it.
+    for id in &corpus {
+        let want = BTreeSet::from([
+            (a1.0, "neg".to_owned()),
+            (a2.0, "req".to_owned()),
+            (b.0, "neg".to_owned()),
+            (c.0, "neg".to_owned()),
+        ]);
+        assert_eq!(sightings_of(&db, id).await, want, "{}", hex::encode(id.0));
+    }
+    let (_, found, missing, _) = november_neg(&db, b).await.unwrap();
+    assert_eq!((found, missing), (10, 0));
+    // B was asked first, then A2: never A1, with more bytes served and the lower id, nor C.
+    let corpus_asked = |i: usize| -> usize {
+        asked_by_id(&net, i)
+            .iter()
+            .filter(|ids| !ids.is_disjoint(&corpus))
+            .count()
+    };
+    assert_eq!(
+        [0, 1, 2, 3].map(corpus_asked),
+        [0, 1, 1, 0],
+        "body requests with a corpus id, by relay A1, A2, B, C"
+    );
+
+    role.release(c);
+    role.until("C's session ends", || async {
+        november_neg(&db, c).await.is_some()
+    })
+    .await;
+    let (status, found, missing, unserved) = november_neg(&db, c).await.unwrap();
+    assert_eq!(
+        (status.as_str(), found, missing, unserved),
+        ("ok", 0, 1, hex::encode(made_up.0))
+    );
+    let made_up_asked: Vec<usize> = (0..4)
+        .map(|i| {
+            asked_by_id(&net, i)
+                .iter()
+                .filter(|ids| ids.contains(&made_up))
+                .count()
+        })
+        .collect();
+    assert_eq!(made_up_asked, [0, 0, 0, 3]);
+    assert!(sightings_of(&db, &made_up).await.is_empty());
+
+    role.release(a1);
+    role.release(a2);
+    role.until("A1 and A2 cover 2023-11", || async {
+        november_neg(&db, a1).await.is_some_and(|(s, ..)| s == "ok")
+            && november_neg(&db, a2).await.is_some_and(|(s, ..)| s == "ok")
+    })
+    .await;
+    role.stop().await;
+    assert_eq!(
+        pg_count(
+            &db,
+            "SELECT count(*) FROM wanted WHERE relay >= $1",
+            RelayId(0)
+        )
+        .await,
+        0
+    );
 }

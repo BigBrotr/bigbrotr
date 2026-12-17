@@ -25,7 +25,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
 use bigbrotr_store::dedupe::{KnownId, Map, Seen, WindowId};
-use bigbrotr_store::writer::{Ack, CursorMove, SessionMethod, SessionRow};
+use bigbrotr_store::writer::{Ack, CursorMove, Pinned, SessionMethod, SessionRow, Stream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
@@ -106,9 +106,26 @@ pub(super) enum Toward {
     End(SessionEnd),
 }
 
+/// A body that came for a session of the runner: `server` served it, at `at_ms`, and `holders` had a `wanted` row of
+/// it, the relays that announced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Body {
+    pub(super) id: EventId,
+    pub(super) server: RelayId,
+    pub(super) at_ms: i64,
+    pub(super) holders: Vec<RelayId>,
+}
+
+/// What the runner attaches to a final row: the stage sends it right after that row.
+#[derive(Default)]
+struct Ending {
+    cursors: Vec<CursorMove>,
+    bodies: Vec<Body>,
+}
+
 /// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
-/// reports (`Toward`) in place of writing their final row, and sends the cursor moves that the runner attaches to a
-/// final row right after that row, so a cursor never goes into an epoch before the session that proves it
+/// reports (`Toward`) in place of writing their final row, and sends what the runner attaches to a final row right
+/// after that row, so a cursor never goes into an epoch before the session that proves it
 /// (docs/spec/collect.md#start-stop-crash). Clones share the state.
 #[derive(Clone)]
 pub(super) struct Hub {
@@ -122,7 +139,7 @@ struct HubState {
     closed: bool,
     sessions: HashSet<SessionId>,
     watched: HashSet<(RelayId, EventId)>,
-    cursors: HashMap<SessionId, Vec<CursorMove>>,
+    endings: HashMap<SessionId, Ending>,
 }
 
 impl Hub {
@@ -144,12 +161,13 @@ impl Hub {
         self.state().sessions.insert(session);
     }
 
-    /// The runner gives the final row of `session` to the stage itself, with `cursors` to send after it.
-    pub(super) fn end(&self, session: SessionId, cursors: Vec<CursorMove>) {
+    /// The runner gives the final row of `session` to the stage itself, with `cursors` and the rows of `bodies` to
+    /// send after it.
+    pub(super) fn end(&self, session: SessionId, cursors: Vec<CursorMove>, bodies: Vec<Body>) {
         let mut s = self.state();
         s.sessions.remove(&session);
-        if !cursors.is_empty() {
-            s.cursors.insert(session, cursors);
+        if !cursors.is_empty() || !bodies.is_empty() {
+            s.endings.insert(session, Ending { cursors, bodies });
         }
     }
 
@@ -736,16 +754,56 @@ impl Stage {
             self.sessions.remove(&row.id);
             let id = row.id;
             self.send(Item::Session(row)).await?;
-            let cursors = self
+            let ending = self
                 .hub
                 .as_ref()
-                .and_then(|h| h.state().cursors.remove(&id))
+                .and_then(|h| h.state().endings.remove(&id))
                 .unwrap_or_default();
-            for c in cursors {
+            for item in self.bodies(ending.bodies) {
+                self.send(item).await?;
+            }
+            for c in ending.cursors {
                 self.send(Item::Cursor(c)).await?;
             }
         }
         Ok(())
+    }
+
+    /// The rows of the bodies that came for a session (docs/spec/collect.md#nip77): the relay that served a body has
+    /// its `req` sighting from the copy, which went to the chain before the final row; each other relay that announced
+    /// it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
+    /// between them leaves an announcer with its sighting and its row, never with neither. A body that the map does not
+    /// hold never reached the chain: its rows stay, and are fetched again.
+    fn bodies(&self, bodies: Vec<Body>) -> Vec<Item> {
+        let map = read_map(&self.map);
+        let mut items = Vec::new();
+        let mut deletes: BTreeMap<RelayId, Vec<EventId>> = BTreeMap::new();
+        for b in bodies {
+            let Some(known) = map.known_id(&b.id) else {
+                continue;
+            };
+            for &relay in &b.holders {
+                if relay != b.server {
+                    items.push(Item::Announced {
+                        id: known,
+                        relay,
+                        access: Access::Anon,
+                        recv_ms: b.at_ms,
+                    });
+                }
+                deletes.entry(relay).or_default().push(b.id);
+            }
+        }
+        items.extend(deletes.into_iter().map(|(relay, wanted)| {
+            Item::Cursor(CursorMove {
+                relay,
+                stream: Stream::History,
+                pos: None,
+                pinned: Pinned::Keep,
+                wanted,
+            })
+        }));
+        items
     }
 
     async fn send(&self, item: Item) -> Result<(), Closed> {
@@ -1131,6 +1189,145 @@ mod tests {
             .fetch_one()
             .await
             .unwrap()
+    }
+
+    // Property: what the history runner attaches to a final row goes to the chain after that row, in this order: the
+    // `neg` sighting of each relay that announced a body and did not serve it, then the delete of the body's `wanted`
+    // rows of every announcer, then the cursor move. So no cursor and no delete is in an epoch before the row that
+    // proves it, and an epoch sealed between them leaves an announcer its row or its sighting, never neither. A body
+    // that the map does not hold never reached the chain: it gets no sighting and its rows stay.
+    // Source of truth: docs/spec/collect.md#nip77 ("When a body arrives, in the same epoch: the relay that served it
+    // gets a `req` sighting, every other relay that announced it gets a `neg` sighting, and its wanted rows are
+    // deleted"), docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads
+    // off the chain's channel.
+    #[tokio::test]
+    async fn runner_rows_follow_their_final_row() {
+        let (actor, reports) = mpsc::channel(8);
+        let (items, mut chain) = mpsc::channel(64);
+        let (_acks, acks_rx) = watch::channel(None);
+        let (stopping, stopping_rx) = oneshot::channel();
+        let map: SharedMap = Arc::default();
+        let events = synthetic(2);
+        let Report::Copy { copy: known, .. } = copy(&events[0], RelayId(2), 7, Method::Req, 0)
+        else {
+            panic!("no copy");
+        };
+        write_map(&map).enter(&known, 1);
+        let (hub, mut toward) = Hub::new();
+        let stage = tokio::spawn(stage(
+            reports,
+            actor.clone(),
+            HashMap::new(),
+            items,
+            acks_rx,
+            Admission {
+                read: Arc::new(|_| Box::pin(async { Vec::new() })),
+                want: Arc::new(|_, _| Box::pin(async {})),
+                metrics: AdmitMetrics::default(),
+                queue_max: 8,
+                map: Arc::clone(&map),
+                loaded: None,
+                hub: Some(hub.clone()),
+                shares: Shares::default(),
+            },
+            stopping_rx,
+        ));
+        let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
+        let now = now_ms();
+        hub.run(SessionId(7));
+        actor
+            .send(open(7, a, Method::Neg, "{}", now - 5_000))
+            .await
+            .unwrap();
+        let ended = || {
+            end_with(
+                7,
+                a,
+                Method::Neg,
+                (now - 5_000, now - 4_000),
+                0,
+                BTreeMap::new(),
+            )
+        };
+        actor.send(ended()).await.unwrap();
+        // The runner gets the end and gives it back with its rows, as `history::Runner::finish` does.
+        assert!(matches!(toward.recv().await, Some(Toward::End(_))));
+        let at = CursorMove {
+            relay: a,
+            stream: Stream::History,
+            pos: Some(5),
+            pinned: Pinned::Keep,
+            wanted: Vec::new(),
+        };
+        let served = Body {
+            id: events[0].id,
+            server: b,
+            at_ms: now - 4_500,
+            holders: vec![a, b, c],
+        };
+        let lost = Body {
+            id: events[1].id,
+            server: b,
+            at_ms: now - 4_500,
+            holders: vec![a, b],
+        };
+        hub.end(SessionId(7), vec![at.clone()], vec![served, lost]);
+        actor.send(ended()).await.unwrap();
+        stopping.send(()).unwrap();
+        drop(actor);
+        let mut seen = Vec::new();
+        while let Some(item) = chain.recv().await {
+            seen.push(item);
+        }
+        stage.await.unwrap();
+
+        let row = seen
+            .iter()
+            .position(|i| matches!(i, Item::Session(r) if r.id == SessionId(7) && r.status != Status::Open))
+            .unwrap_or_else(|| panic!("no final row: {seen:?}"));
+        let after: Vec<String> = seen[row + 1..]
+            .iter()
+            .filter_map(|i| match i {
+                Item::Announced {
+                    id, relay, recv_ms, ..
+                } => Some(format!(
+                    "neg {} {} {}",
+                    relay.0,
+                    hex::encode(id.id().0),
+                    recv_ms
+                )),
+                Item::Cursor(m) => Some(format!(
+                    "move {} {:?} {:?}",
+                    m.relay.0,
+                    m.pos,
+                    m.wanted
+                        .iter()
+                        .map(|id| hex::encode(id.0))
+                        .collect::<Vec<_>>()
+                )),
+                Item::Copy(..) | Item::Session(_) => Some(format!("{i:?}")),
+                Item::Watermark(_) => None,
+            })
+            .collect();
+        let x = hex::encode(events[0].id.0);
+        let t = now - 4_500;
+        assert_eq!(
+            after,
+            [
+                format!("neg 1 {x} {t}"),
+                format!("neg 3 {x} {t}"),
+                format!("move 1 None [\"{x}\"]"),
+                format!("move 2 None [\"{x}\"]"),
+                format!("move 3 None [\"{x}\"]"),
+                "move 1 Some(5) []".to_owned(),
+            ]
+        );
+        assert!(
+            !seen[..row]
+                .iter()
+                .any(|i| matches!(i, Item::Cursor(_) | Item::Announced { .. })),
+            "{seen:?}"
+        );
     }
 
     // Property: a final row goes to the chain only after a W at or past its end, so no acknowledged epoch holds a

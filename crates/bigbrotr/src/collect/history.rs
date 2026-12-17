@@ -10,10 +10,11 @@
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
 //! asks it; `unserved::Tally` gives its final row. A session that a request that did not go out ends writes
 //! `t_from = t_to`, `refused` or `interrupted` by `Fetched.refused`. The runner writes the final row through the
-//! stage, with the cursor move of its written window and the delete of the `wanted` rows of the bodies that came:
-//! the stage sends both after the row, so they commit in the epoch transaction that holds it or a later one, never
-//! before. The plan reads a written window as covered from the moment the row goes out, so no window is asked twice
-//! while its epoch waits for its acknowledgement.
+//! stage, with the cursor move of its written window and the bodies that came: the stage sends after the row the
+//! `neg` sighting of each other relay that announced a body, then the delete of the body's `wanted` rows and the
+//! cursor move, so they commit in the epoch transaction that holds the row or a later one, never before. The plan
+//! reads the cursor that the runner moved in RAM from the moment the row goes out, so no window is asked twice while
+//! its epoch waits for its acknowledgement.
 //!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
@@ -29,7 +30,7 @@ use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, Method, RelayId, SessionId, Window, refusal};
 use bigbrotr_net::actor::{Handle, Ids, LocalSet, Report, SessionEnd, Stop};
 use bigbrotr_net::addr::Table;
-use bigbrotr_net::probe::Probed;
+use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::{self, WindowId};
 use bigbrotr_store::pg::{self, Probe};
@@ -38,7 +39,7 @@ use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 
-use super::admit::{Hub, SharedMap, Toward};
+use super::admit::{Body, Hub, SharedMap, Toward};
 use super::flow::{Actors, read_actors};
 use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
@@ -112,9 +113,10 @@ struct Run {
     window: Window,
     tally: Tally,
     wanted: Vec<EventId>,
-    /// The relays with a `wanted` row of each wanted id: their rows go when its body comes.
+    /// The relays with a `wanted` row of each wanted id: the announcers of its body.
     holders: HashMap<EventId, Vec<RelayId>>,
-    arrived: BTreeSet<EventId>,
+    /// Each body that came for this session: the relay that served it and when its request ended, in ms.
+    arrived: BTreeMap<EventId, (RelayId, i64)>,
     /// The end the actor reported, once it did: the session then waits on its wanted ids.
     ended: Option<SessionEnd>,
     /// A request of its own relay did not go out, or its actor reported its end `interrupted`.
@@ -149,10 +151,10 @@ pub(super) struct Runner {
     probing: HashSet<RelayId>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
-    /// The history cursor of each relay as the runner moved it, before the store reads it back.
+    /// The history cursor of each relay as the runner moved it, before the store reads it back. A written window
+    /// always starts at the cursor that its session moved, and the plan asks only below the cursor, so this is how
+    /// the plan reads a written window whose epoch waits for its acknowledgement.
     pos: HashMap<RelayId, u64>,
-    /// Written windows whose final row went out, before the store reads them back.
-    written: BTreeMap<RelayId, Vec<Window>>,
     served: BTreeMap<RelayId, u64>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
@@ -188,7 +190,6 @@ impl Runner {
             probed_tx,
             probed_rx,
             pos: HashMap::new(),
-            written: BTreeMap::new(),
             served: BTreeMap::new(),
             ready: Vec::new(),
             now: SystemTime::UNIX_EPOCH,
@@ -399,7 +400,7 @@ impl Runner {
             probed_at: Some(now),
             page: Some(i32::try_from(p.probe.page).unwrap_or(i32::MAX)),
             auth_required: Some(p.probe.auth_required),
-            broad_filters_refused: Some(p.probe.broad_filters_refused),
+            broad_filters_refused: broad_filters(&p),
         };
         match self.store.write_probe(relay, now, &probe).await {
             Ok(()) => {
@@ -423,12 +424,6 @@ impl Runner {
         let now_ms = unix_ms(now);
         self.served = self.store.served(now).await?;
         let mut covered = self.store.covered().await?;
-        // A written window that the store gives back no longer needs its copy here.
-        for (relay, ws) in &mut self.written {
-            let stored = covered.get(relay);
-            ws.retain(|w| stored.is_none_or(|s| !s.contains(w)));
-        }
-        self.written.retain(|_, ws| !ws.is_empty());
         let mut relays = Vec::new();
         let actors: Vec<RelayId> = read_actors(&self.actors).keys().copied().collect();
         for relay in actors {
@@ -463,8 +458,6 @@ impl Runner {
             } else {
                 0
             };
-            let mut windows = covered.remove(&relay).unwrap_or_default();
-            windows.extend(self.written.get(&relay).into_iter().flatten().copied());
             relays.push(plan::Relay {
                 id: relay,
                 class,
@@ -472,7 +465,7 @@ impl Runner {
                 served: self.served.get(&relay).copied().unwrap_or(0),
                 wanted,
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
-                covered: windows,
+                covered: covered.remove(&relay).unwrap_or_default(),
             });
         }
         let inputs = Inputs {
@@ -586,7 +579,7 @@ impl Runner {
             h.history(window, class, session, local.map(LocalSet));
         });
         if sent.is_none() {
-            self.hub.end(session, Vec::new());
+            self.hub.end(session, Vec::new(), Vec::new());
             if let Some(id) = local_map {
                 super::admit::write_map(&self.map).close_window(id);
             }
@@ -610,7 +603,7 @@ impl Runner {
                 tally: Tally::default(),
                 wanted: Vec::new(),
                 holders: HashMap::new(),
-                arrived: BTreeSet::new(),
+                arrived: BTreeMap::new(),
                 ended: None,
                 own_close: false,
                 stopped: false,
@@ -789,8 +782,8 @@ impl Runner {
         self.finish(session, e).await;
     }
 
-    /// The final row of a session, through the stage, with its cursor move and the delete of the wanted rows of the
-    /// bodies that came; then the ladder and the window get its end.
+    /// The final row of a session, through the stage, with its cursor move and the bodies that came; then the ladder
+    /// and the window get its end.
     async fn finish(&mut self, session: SessionId, mut e: SessionEnd) {
         let Some(run) = self.runs.remove(&session) else {
             return;
@@ -809,25 +802,19 @@ impl Runner {
                 e.ended_ms = e.ended_ms.max(now_ms());
             }
         }
-        let mut cursors: BTreeMap<RelayId, Vec<EventId>> = BTreeMap::new();
-        for id in &run.arrived {
-            for holder in run.holders.get(id).into_iter().flatten() {
-                cursors.entry(*holder).or_default().push(*id);
-            }
-        }
-        let mut moves: Vec<CursorMove> = cursors
-            .into_iter()
-            .map(|(relay, wanted)| CursorMove {
-                relay,
-                stream: Stream::History,
-                pos: None,
-                pinned: Pinned::Keep,
-                wanted,
+        let bodies: Vec<Body> = run
+            .arrived
+            .iter()
+            .map(|(id, &(server, at_ms))| Body {
+                id: *id,
+                server,
+                at_ms,
+                holders: run.holders.get(id).cloned().unwrap_or_default(),
             })
             .collect();
+        let mut moves = Vec::new();
         let covered = !e.window.is_empty();
         if covered {
-            self.written.entry(run.relay).or_default().push(e.window);
             // The cursor moves only down, to the bottom of a written window (docs/spec/collect.md#recovery-windows).
             let lower = self
                 .pos
@@ -854,7 +841,7 @@ impl Runner {
             "history session ends"
         );
         let status = e.status;
-        self.hub.end(session, moves);
+        self.hub.end(session, moves, bodies);
         if self.stage.send(Report::SessionEnd(e)).await.is_err() {
             tracing::warn!(session = session.0, "the stage has ended: no final row");
         }
@@ -916,10 +903,12 @@ impl Runner {
         let (miss, gone): (HashSet<&EventId>, HashSet<&EventId>) =
             (missed.iter().collect(), unsent.iter().collect());
         if let Some(run) = self.runs.get_mut(&session) {
+            let at_ms = now_ms();
             run.arrived.extend(
                 req.ids
                     .iter()
-                    .filter(|id| !miss.contains(id) && !gone.contains(id)),
+                    .filter(|id| !miss.contains(id) && !gone.contains(id))
+                    .map(|id| (*id, (relay, at_ms))),
             );
             if !unsent.is_empty() && relay == run.relay && !refused {
                 run.own_close = true;
@@ -933,6 +922,23 @@ impl Runner {
         self.pump();
         self.drain().await;
     }
+}
+
+/// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;
+/// `false` when step 3 did not end with an empty `EOSE`, so the relay made no claim that step 4 tests; `None` when
+/// step 3 was empty and step 4 had no id to ask, or step 3 did not go out.
+fn broad_filters(p: &Probed) -> Option<bool> {
+    let mut flag = None;
+    for step in &p.steps {
+        match *step {
+            Step::History { end, events, .. } => {
+                flag = (end != StepEnd::Eose || events > 0).then_some(false);
+            }
+            Step::Ids { .. } => flag = Some(p.probe.broad_filters_refused),
+            Step::Live { .. } | Step::Nip77 { .. } => {}
+        }
+    }
+    flag
 }
 
 fn e_is_neg(class: Class) -> bool {

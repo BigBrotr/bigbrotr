@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
+use super::live_only;
 
 /// One GET of `/metrics`: the samples by their name with labels, or `None` when the port does not answer. A whole
 /// answer only: the body has the bytes of its `Content-Length` and ends with `# EOF`.
@@ -90,7 +91,7 @@ const SIGHTINGS_ROWS: &str = "bb_store_epoch_rows_total{table=\"sightings\"}";
 async fn role_counts_in_served_metrics() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let c = Collect::start(&db, &urls(&net));
+    let c = live_only(&db, &urls(&net));
     let addr = listening(&c).await;
     let first = scrape(addr).await.unwrap();
     assert!(first.contains_key(CONNECTIONS), "{first:?}");
