@@ -179,9 +179,8 @@ async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     ]
 }
 
-/// `bigbrotr doctor --json` on the test pair, as the admin user of the engine URL: every invariant of `doctor/1` is 0,
-/// and doctor exits 0 (with warnings, such as the stopped role; 3 with an invariant above 0, docs/spec/cli.md#doctor).
-fn assert_doctor_zero(db: &TempDb) {
+/// `bigbrotr doctor --json` on the test pair, as the admin user of the engine URL: its document and its exit code.
+fn doctor(db: &TempDb) -> (serde_json::Value, Option<i32>) {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["doctor", "--json"])
         .env_remove("BIGBROTR_CONFIG")
@@ -195,6 +194,13 @@ fn assert_doctor_zero(db: &TempDb) {
             String::from_utf8_lossy(&out.stderr)
         )
     });
+    (doc, out.status.code())
+}
+
+/// Every invariant of `doctor/1` is 0, and doctor exits 0 (with warnings, such as the stopped role; 3 with an invariant
+/// above 0, docs/spec/cli.md#doctor).
+fn assert_doctor_zero(db: &TempDb) {
+    let (doc, code) = doctor(db);
     let invariants = &doc["invariants"];
     let values: Vec<u64> = invariants
         .as_object()
@@ -204,7 +210,7 @@ fn assert_doctor_zero(db: &TempDb) {
         .collect();
     assert_eq!(values.len(), 6, "{invariants}");
     assert!(values.iter().all(|&v| v == 0), "{invariants}");
-    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(code, Some(0), "{doc}");
 }
 
 fn assert_invariants_zero(found: &[(&str, u64)], log: &str) {
