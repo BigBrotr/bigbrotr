@@ -21,7 +21,7 @@ mod live {
     use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{EventId, Method, SessionId};
+    use bigbrotr_core::{Class, EventId, Method, SessionId, Window};
     use bigbrotr_net::actor::{Limits, LiveSub, Report, SessionEnd, SessionOpen, Stop};
     use bigbrotr_net::addr::Clock;
     use bigbrotr_net::live::Bucket;
@@ -967,5 +967,89 @@ mod live {
         assert_eq!((c.closes, c.upgrades.len()), (1, 1));
         assert!(c.skipped > 0, "the relay dropped nothing");
         run.stop(Stop::Clean).await;
+    }
+
+    /// The history requests of a relay so far: the subscriptions of the history queue are `h1`, `h2`, ...
+    fn history_reqs(net: &bigbrotr_replay::Handle) -> usize {
+        net.counters(0)
+            .reqs
+            .iter()
+            .filter(|r| r.sub.starts_with('h'))
+            .count()
+    }
+
+    /// The reports up to the end of history session `session`, each spot check answered with no id to test.
+    async fn walked(run: &mut Run, into: &mut Vec<Seen>, session: SessionId) {
+        loop {
+            let r = run.next().await;
+            if let Report::Checkpoint { session, .. } = &r {
+                run.actor.check(*session, Vec::new());
+            }
+            let s = seen(r);
+            let done = matches!(&s, Seen::End(e) if e.session == session);
+            into.push(s);
+            if done {
+                return;
+            }
+        }
+    }
+
+    /// A hold of collect (`Handle::hold_reads`, the cold quota of the relay) stops its history too
+    /// (docs/spec/flow.md#path, step 6): while it holds, the history queue sends no new request; the requests resume
+    /// when it ends. Each race: a window queued in the same instant as the hold begins; the release in the same
+    /// instant as a new window; a hold that begins while a request waits for its slot under the host ceiling (the
+    /// wait drops, and the request goes out after the hold, not when the slot frees). The relay pushes live events the
+    /// whole time, unread in each hold. Source of truth: the requests that the replay relay counts, at the instants the test
+    /// holds and frees.
+    #[tokio::test(start_paused = true)]
+    async fn hold_stops_history() {
+        let flood = Hostile::Flood {
+            months: 1,
+            per_s: 20,
+        };
+        let net = replay(config(Vec::new(), 0, vec![flood])).await;
+        let mut run = spawn_limits(Some(net.addr(0)), None, limits());
+        run.open().await;
+        let month = Window {
+            t_from: fixtures::SYNTHETIC_BASE - 30 * 86_400,
+            t_to: fixtures::SYNTHETIC_BASE,
+        };
+        let mut seen = Vec::new();
+
+        run.actor.history(month, Class::Paged, SessionId(101), None);
+        run.actor.hold_reads(true);
+        drain(&mut run, Instant::now() + 30 * SECOND, &mut seen).await;
+        assert_eq!(history_reqs(&net), 0, "a history request in the hold");
+        assert!(ends(&seen, Method::Req).is_empty());
+
+        run.actor.hold_reads(false);
+        run.actor.history(month, Class::Paged, SessionId(102), None);
+        walked(&mut run, &mut seen, SessionId(102)).await;
+        let history = ends(&seen, Method::Req);
+        let sessions: Vec<SessionId> = history.iter().map(|e| e.session).collect();
+        assert_eq!(sessions, [SessionId(101), SessionId(102)]);
+        assert!(history.iter().all(|e| e.found > 0), "{history:?}");
+        let before = history_reqs(&net);
+        assert!(before >= 2);
+
+        // Every slot of the minute taken: the next window waits for its slot, and the hold begins meanwhile.
+        while run.table.try_request(&run.url).is_ok() {}
+        run.actor.history(month, Class::Paged, SessionId(103), None);
+        for _ in 0..1_000 {
+            tokio::task::yield_now().await;
+        }
+        run.actor.hold_reads(true);
+        drain(&mut run, Instant::now() + 70 * SECOND, &mut seen).await;
+        assert_eq!(history_reqs(&net), before, "a history request in the hold");
+        assert!(
+            run.table.try_request(&run.url).is_ok(),
+            "the ceiling has room"
+        );
+        run.actor.hold_reads(false);
+        walked(&mut run, &mut seen, SessionId(103)).await;
+        assert!(history_reqs(&net) > before);
+        // The relay pushes on: the reports are read while the actor ends, so its last ones never wait for room.
+        run.actor.stop(Stop::Clean);
+        while run.reports.recv().await.is_some() {}
     }
 }

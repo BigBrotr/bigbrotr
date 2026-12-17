@@ -9,6 +9,7 @@ mod logs;
 mod metrics;
 mod probe;
 mod render;
+mod status;
 
 use std::process::ExitCode;
 
@@ -85,9 +86,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             role: Role::Collect,
         } => collect::health(out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
-        // The parsed arguments go to their owners: status to the status module (#555), `relay sync` to the collect
-        // scheduler (#1439). Until each is built, the command says so and does nothing.
-        Command::Status(_) => unbuilt("status", out),
+        Command::Status(args) => status::command(&args, global, out),
+        // `relay sync` goes to the collect scheduler (#1439). Until it is built, the command says so and does nothing.
         Command::Relay(RelayCmd::Sync { .. }) => unbuilt("relay sync", out),
     }
 }

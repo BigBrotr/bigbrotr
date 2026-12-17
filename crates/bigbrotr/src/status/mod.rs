@@ -1,0 +1,620 @@
+//! `bigbrotr status` (docs/spec/cli.md#status, docs/spec/flow.md#status): what collect does now, read from the status
+//! rows in PostgreSQL alone, so it works with ClickHouse down and shows the last state after collect stops. `read`
+//! takes the rows, `build` is pure over them, and each variant renders one `View`.
+
+pub(crate) mod stages;
+mod text;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::doc::{
+    BackupStatus, CollectRelays, CollectStatus, Delivery, Disk, Governor as GovernorDoc, Lag,
+    Memory, MemoryUse, ProblemDoc, RoleState, Roles, SchemaVersions, StatusDoc, StatusFormat,
+    Verdict, VerdictState, VerifyCycle,
+};
+use bigbrotr_core::url::RelayUrl;
+use bigbrotr_store::Error;
+use bigbrotr_store::coordination::{Coordination, RelayLookup};
+use bigbrotr_store::pg::rows::batch::Batch;
+use bigbrotr_store::pg::rows::governor::Governor;
+use bigbrotr_store::pg::rows::relay_status::RelayStatus;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::cli::{Global, Out, StatusArgs, StatusCmd, Why};
+use crate::config::{self, COLD_PER_RELAY, Derived, Free};
+use crate::date::Date;
+use stages::{Collect, Inputs};
+
+/// A collect whose tick is older than 3 ticks is `stale` (docs/spec/flow.md#status).
+const STALE_MS: i64 = 30_000;
+/// The epochs whose chain times give `lag.chain_s`.
+const CHAIN_EPOCHS: u32 = 30;
+
+/// The rows that `status` reads, from one snapshot.
+pub(crate) struct Rows {
+    pub(crate) governor: Option<Governor>,
+    /// The newest batch rows of collect, the highest epoch first.
+    pub(crate) epochs: Vec<Batch>,
+    pub(crate) marked_days: usize,
+}
+
+/// Reads the rows from one committed state, so a document never mixes two ticks of collect.
+pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
+    let s = c.snapshot(CHAIN_EPOCHS).await?;
+    Ok(Rows {
+        governor: s.governor,
+        epochs: s.epochs,
+        marked_days: s.marked_days.len(),
+    })
+}
+
+/// What every variant renders: the document, and the values of `--stages` and `--why` that it does not carry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct View {
+    pub(crate) doc: StatusDoc,
+    /// The part of collect as read; `None` when the row has none.
+    pub(crate) collect: Option<Collect>,
+    pub(crate) governor: GovernorRow,
+    /// The newest epoch of collect.
+    pub(crate) epoch: Option<i64>,
+    pub(crate) marked_days: u64,
+    pub(crate) limits: Limits,
+    /// Step 1 of the rule gave the answer: the text says `history bandwidth`.
+    pub(crate) by_bandwidth: bool,
+}
+
+/// The columns of the `governor` row that the text reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct GovernorRow {
+    pub(crate) at_ms: i64,
+    pub(crate) credit: u64,
+    pub(crate) cap: u64,
+    pub(crate) epoch_ms: u64,
+    pub(crate) parts: Option<f64>,
+    pub(crate) merges: Option<f64>,
+    pub(crate) chain: Option<f64>,
+    /// Delayed inserts in the last governor tick, from `stages.store.delayed_inserts`; 0 while the governor does not
+    /// write it.
+    pub(crate) delayed: u64,
+    pub(crate) disk_free: u64,
+    pub(crate) wanted: u64,
+    /// `none`, `history` or `collection`.
+    pub(crate) guard: String,
+    /// The reason of the governor's last change.
+    pub(crate) reason: String,
+    pub(crate) record_bytes: u64,
+    pub(crate) volume_bytes: u64,
+}
+
+/// The limits of the file that the rule and the text compare with, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Limits {
+    /// Bytes a second; `None` for no limit.
+    pub(crate) bandwidth: Option<u64>,
+    pub(crate) live_pool: u64,
+    pub(crate) cold_quota: u64,
+    pub(crate) cold_per_relay: u64,
+    pub(crate) collect_memory: u64,
+    /// The four free-space thresholds of docs/spec/flow.md#disk.
+    pub(crate) alert: u64,
+    pub(crate) refuse: u64,
+    pub(crate) collection_stop: u64,
+    pub(crate) history_stop: u64,
+}
+
+/// Why no view: the rows hold no state of collect that a reader can trust.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Unread {
+    /// No governor has written its row yet.
+    NoRow,
+    /// `stages.collect` does not parse, or holds values that no collect gives.
+    Collect(String),
+}
+
+fn ms(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
+    }
+}
+
+/// A count or a size as a float, for a ratio or a text: above 2^53 it loses digits that no reader sees.
+#[allow(clippy::as_conversions)]
+pub(crate) fn float(x: u64) -> f64 {
+    x as f64
+}
+
+/// A non-negative float rounded to a whole number; `as` saturates, and NaN gives 0.
+#[allow(clippy::as_conversions)]
+pub(crate) fn whole(x: f64) -> u64 {
+    x.max(0.0).round() as u64
+}
+
+fn unsigned(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(0)
+}
+
+/// `Free` against the volume: a share is of `volume` bytes.
+fn free_bytes(f: Free, volume: u64) -> u64 {
+    match f {
+        Free::Bytes(b) => b,
+        Free::BasisPoints(bp) => {
+            u64::try_from(u128::from(volume) * u128::from(bp) / 10_000).unwrap_or(u64::MAX)
+        }
+    }
+}
+
+/// The nearest-rank p95 of the chain times, seconds; 0 with no epoch.
+fn chain_p95(epochs: &[Batch]) -> f64 {
+    let mut times: Vec<i32> = epochs.iter().map(|b| b.chain_ms).collect();
+    if times.is_empty() {
+        return 0.0;
+    }
+    times.sort_unstable();
+    let rank = (times.len() * 95).div_ceil(100).max(1);
+    f64::from(times[rank - 1].max(0)) / 1000.0
+}
+
+/// The document and the view of `rows` at `now_ms`, with the limits of `derived`.
+pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View, Unread> {
+    let g = rows.governor.as_ref().ok_or(Unread::NoRow)?;
+    let collect = match g.stages.get("collect") {
+        None => None,
+        Some(part) => {
+            let c: Collect =
+                serde_json::from_value(part.clone()).map_err(|e| Unread::Collect(e.to_string()))?;
+            if let Some(why) = c.contradiction() {
+                return Err(Unread::Collect(why));
+            }
+            Some(c)
+        }
+    };
+    let store = |key: &str| {
+        g.stages
+            .get("store")
+            .and_then(|s| s.get(key))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    let governor = GovernorRow {
+        at_ms: ms(g.at),
+        credit: unsigned(g.credit),
+        cap: unsigned(g.cap),
+        epoch_ms: unsigned(i64::from(g.epoch_ms)),
+        parts: g.p.map(f64::from),
+        merges: g.m.map(f64::from),
+        chain: g.l.map(f64::from),
+        delayed: store("delayed_inserts"),
+        disk_free: unsigned(g.disk_free),
+        wanted: unsigned(g.wanted),
+        guard: g.guard.as_str().to_owned(),
+        reason: g.reason.clone(),
+        record_bytes: store("record_bytes"),
+        volume_bytes: store("volume_bytes"),
+    };
+    let volume = governor.volume_bytes;
+    let limits = Limits {
+        bandwidth: derived.bandwidth.filter(|b| *b > 0),
+        live_pool: derived.collect.live_bytes,
+        cold_quota: derived.collect.cold_total,
+        cold_per_relay: COLD_PER_RELAY,
+        collect_memory: derived.split.collect,
+        alert: free_bytes(derived.disk.alert, volume),
+        refuse: free_bytes(derived.disk.refuse, volume),
+        collection_stop: free_bytes(derived.disk.collection_stop, volume),
+        history_stop: free_bytes(derived.disk.history_stop, volume),
+    };
+    let governor_doc = GovernorDoc {
+        credit_ratio: if governor.cap == 0 {
+            0.0
+        } else {
+            (float(governor.credit) / float(governor.cap)).clamp(0.0, 1.0)
+        },
+        parts_max: governor
+            .parts
+            .map_or(0, |p| u32::try_from(whole(p)).unwrap_or(u32::MAX)),
+        merge_pool_ratio: governor.merges.unwrap_or(0.0),
+        wanted: governor.wanted,
+    };
+    let mut by_bandwidth = false;
+    let role = collect.as_ref().map(|c| {
+        let age_ms = now_ms.saturating_sub(c.at_ms).max(0);
+        let answer =
+            inputs(c, &governor, &limits, work_left(&c.relays, &governor_doc)).bottleneck();
+        by_bandwidth = answer.by_bandwidth;
+        CollectStatus {
+            state: if age_ms > STALE_MS {
+                RoleState::Stale
+            } else {
+                RoleState::Running
+            },
+            since_ms: c.since_ms,
+            heartbeat_age_s: unsigned(age_ms / 1000),
+            relays: c.relays,
+            ingest: c.ingest,
+            governor: governor_doc,
+            bottleneck: answer.stage.as_str().to_owned(),
+        }
+    });
+    let stale = role.as_ref().is_some_and(|r| r.state == RoleState::Stale);
+    let doc = StatusDoc {
+        format: StatusFormat::V1,
+        bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
+        as_of_ms: now_ms,
+        // The alerts and the setup gaps come with v0.3 (#637); until then a stale collect is the one reason.
+        verdict: if stale {
+            Verdict {
+                state: VerdictState::Fail,
+                reason: Some("RoleDown".to_owned()),
+                fix: vec!["docker compose up -d collect".to_owned()],
+            }
+        } else {
+            Verdict {
+                state: VerdictState::Ok,
+                reason: None,
+                fix: Vec::new(),
+            }
+        },
+        setup: Vec::new(),
+        config_hash: String::new(),
+        config_applied: false,
+        generated_current: false,
+        schema: SchemaVersions {
+            clickhouse: 0,
+            postgres: 0,
+        },
+        roles: Roles {
+            collect: role,
+            census: None,
+            serve: None,
+            maintain: None,
+        },
+        lag: Lag {
+            admit_s: collect.as_ref().map_or(0.0, |c| c.lag.admit_s),
+            epoch_s: float(governor.epoch_ms) / 1000.0,
+            chain_s: chain_p95(&rows.epochs),
+            derived_s: collect.as_ref().map_or(0.0, |c| c.lag.derived_s),
+            live_p95_s: collect.as_ref().map_or(0.0, |c| c.lag.live_p95_s),
+        },
+        disk: Disk {
+            used_bytes: governor.record_bytes,
+            free_bytes: governor.disk_free,
+            refuse_bytes: limits.refuse,
+            collection_stop_bytes: limits.collection_stop,
+            history_stop_bytes: limits.history_stop,
+            // The 7-day growth comes with v0.3.
+            days_to_history_stop: None,
+        },
+        memory: Memory {
+            collect: collect.as_ref().map_or(
+                MemoryUse {
+                    used_bytes: 0,
+                    limit_bytes: limits.collect_memory,
+                },
+                |c| c.memory,
+            ),
+            clickhouse: None,
+            postgres: None,
+        },
+        backup: BackupStatus {
+            target: None,
+            last_ok_ms: None,
+            verify: VerifyCycle {
+                cycle_done: 0,
+                cycle_total: 0,
+                last_failure_ms: None,
+            },
+        },
+        notify: Delivery {
+            on: false,
+            last_sent_ms: None,
+            last_error: None,
+        },
+        heartbeat: Delivery {
+            on: false,
+            last_sent_ms: None,
+            last_error: None,
+        },
+        alerts: Vec::new(),
+        warnings: Vec::new(),
+    };
+    Ok(View {
+        doc,
+        collect,
+        epoch: rows.epochs.first().map(|b| b.epoch),
+        marked_days: u64::try_from(rows.marked_days).unwrap_or(u64::MAX),
+        governor,
+        limits,
+        by_bandwidth,
+    })
+}
+
+/// History work is left, judged on the fields of the document, so a reader of the document judges the same
+/// (docs/spec/flow.md#status, "History work").
+fn work_left(relays: &CollectRelays, governor: &GovernorDoc) -> bool {
+    relays.history_done < relays.history || governor.wanted > 0
+}
+
+/// The values of the bottleneck rule.
+fn inputs(c: &Collect, g: &GovernorRow, limits: &Limits, work_left: bool) -> Inputs {
+    Inputs {
+        work_left,
+        history_bytes_60s: c.stages.sockets.history_bytes_60s,
+        bandwidth: limits.bandwidth,
+        parts: g.parts,
+        merges: g.merges,
+        delayed: g.delayed,
+        chain: g.chain,
+        cold_bytes: c.stages.writer.cold_bytes,
+        cold_quota: limits.cold_quota,
+        fallback: u64::from(c.stages.dedupe.fallback),
+        verify_busy: c.stages.admission.verify_busy_ratio,
+        wanted: g.wanted,
+        live_bytes: c.stages.permits.live_bytes,
+        live_pool: limits.live_pool,
+        history_bytes: c.stages.permits.history_bytes,
+        credit: g.credit,
+        hosts_holding: c.stages.hosts.holding,
+    }
+}
+
+impl View {
+    /// The inputs of the rule, when collect has a part.
+    pub(crate) fn inputs(&self) -> Option<Inputs> {
+        let c = self.collect.as_ref()?;
+        let role = self.doc.roles.collect.as_ref()?;
+        Some(inputs(
+            c,
+            &self.governor,
+            &self.limits,
+            work_left(&role.relays, &role.governor),
+        ))
+    }
+}
+
+/// `bigbrotr.status.relay/1`: the status row of one relay, as `status relay <url>` prints it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct RelayDoc {
+    pub(crate) format: RelayFormat,
+    pub(crate) ok: bool,
+    /// The canonical URL (URL rules v1).
+    pub(crate) url: String,
+    pub(crate) relay: i32,
+    /// The last write of the row, Unix ms.
+    pub(crate) at_ms: i64,
+    /// The socket state: `probe`, `connected`, `backoff`, `refused` or `revisit`.
+    pub(crate) socket: String,
+    /// `nip77`, `paged` or `live`; null before a probe.
+    pub(crate) class: Option<String>,
+    pub(crate) attempts: i32,
+    pub(crate) next_attempt_ms: Option<i64>,
+    /// The text of the last error; it can hold bytes of the relay.
+    pub(crate) last_error: Option<String>,
+    pub(crate) live_rate: Option<f32>,
+    pub(crate) bucket: Option<f32>,
+    pub(crate) read_pause_ms: Option<i64>,
+    pub(crate) credit_bytes: Option<i64>,
+    pub(crate) served_today_bytes: Option<i64>,
+    pub(crate) cold_bytes: Option<i64>,
+    pub(crate) cold_per_relay_bytes: u64,
+    /// The oldest receive time not acknowledged of a cold partition, Unix ms.
+    pub(crate) pinned_ms: Option<i64>,
+    pub(crate) wanted: Option<i32>,
+    /// Counts by reject reason today.
+    pub(crate) invalid: Option<serde_json::Value>,
+    pub(crate) silence_closes: Option<i32>,
+    pub(crate) sole_source_ratio: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) enum RelayFormat {
+    #[serde(rename = "bigbrotr.status.relay/1")]
+    V1,
+}
+
+impl RelayDoc {
+    pub(crate) fn of(url: &str, r: &RelayStatus) -> RelayDoc {
+        let t = &r.tick;
+        RelayDoc {
+            format: RelayFormat::V1,
+            ok: true,
+            url: url.to_owned(),
+            relay: t.relay,
+            at_ms: ms(r.at),
+            socket: t.socket.as_str().to_owned(),
+            class: t.class.map(|c| c.as_str().to_owned()),
+            attempts: t.attempts,
+            next_attempt_ms: t.next_attempt.map(ms),
+            last_error: t.last_error.clone(),
+            live_rate: t.live_rate,
+            bucket: t.bucket,
+            read_pause_ms: t.read_pause_ms,
+            credit_bytes: t.credit_bytes,
+            served_today_bytes: t.served_today,
+            cold_bytes: t.cold_bytes,
+            cold_per_relay_bytes: COLD_PER_RELAY,
+            pinned_ms: t.pinned,
+            wanted: t.wanted,
+            invalid: t.invalid.clone(),
+            silence_closes: t.silence_closes,
+            sole_source_ratio: t.sole_source,
+        }
+    }
+}
+
+/// The variant that the text renders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Variant {
+    Lines,
+    Stages,
+    Credit,
+    Disk,
+}
+
+/// Why `status` printed no state.
+pub(crate) enum Failed {
+    Store(Error),
+    Unread(Unread),
+    NoRelay(String),
+}
+
+/// The view of the database of `postgres_url` at `now_ms`.
+pub(crate) async fn view(
+    postgres_url: &str,
+    derived: &Derived,
+    now_ms: i64,
+) -> Result<View, Failed> {
+    let mut c = Coordination::connect(postgres_url)
+        .await
+        .map_err(Failed::Store)?;
+    let rows = read(&mut c).await.map_err(Failed::Store)?;
+    build(&rows, derived, now_ms).map_err(Failed::Unread)
+}
+
+/// The row of the relay of `url`. A relay with no row is "not found" as a URL of no relay is.
+async fn relay(postgres_url: &str, url: &RelayUrl) -> Result<RelayDoc, Failed> {
+    let c = Coordination::connect(postgres_url)
+        .await
+        .map_err(Failed::Store)?;
+    match c.relay(url).await.map_err(Failed::Store)? {
+        RelayLookup::Row(r) => Ok(RelayDoc::of(url.as_str(), &r)),
+        RelayLookup::NoRelay | RelayLookup::NoRow => Err(Failed::NoRelay(url.as_str().to_owned())),
+    }
+}
+
+pub(crate) fn now_ms() -> i64 {
+    ms(SystemTime::now())
+}
+
+/// `bigbrotr status`: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows; never ClickHouse.
+pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
+    if args.watch {
+        return crate::unbuilt("status --watch", out);
+    }
+    let variant = match (args.stages, args.why) {
+        (_, Some(Why::Credit)) => Variant::Credit,
+        (_, Some(Why::Disk)) => Variant::Disk,
+        (true, None) => Variant::Stages,
+        (false, None) => Variant::Lines,
+    };
+    let Ok(pg) = std::env::var("BIGBROTR_POSTGRES_URL") else {
+        return out.problem(
+            &ProblemDoc::new(
+                "engine-url",
+                "BIGBROTR_POSTGRES_URL not set".into(),
+                400,
+                "status reads the status rows in PostgreSQL; the address comes from the environment".into(),
+                vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
+            ),
+            2,
+        );
+    };
+    let result = match &args.relay {
+        Some(StatusCmd::Relay { url }) => {
+            // One relay needs no limit of the file.
+            let canonical = match bigbrotr_core::url::canonical(url) {
+                Ok(u) => u,
+                Err(e) => {
+                    return out.problem(
+                        &ProblemDoc::new(
+                            "invalid-url",
+                            "the relay URL breaks the URL rules".into(),
+                            400,
+                            e.to_string(),
+                            vec!["bigbrotr status relay wss://relay.example.org".into()],
+                        ),
+                        2,
+                    );
+                }
+            };
+            let runtime = match crate::runtime(out) {
+                Ok(r) => r,
+                Err(code) => return code,
+            };
+            runtime
+                .block_on(relay(&pg, &canonical))
+                .map(|doc| out.document(&doc, |style| text::relay(&doc, style)))
+        }
+        None => {
+            let derived = match limits_of(global, out) {
+                Ok(d) => d,
+                Err(code) => return code,
+            };
+            let runtime = match crate::runtime(out) {
+                Ok(r) => r,
+                Err(code) => return code,
+            };
+            runtime
+                .block_on(view(&pg, &derived, now_ms()))
+                .map(|v| out.document(&v.doc, |style| text::status(&v, variant, style)))
+        }
+    };
+    match result {
+        Ok(code) => code,
+        Err(Failed::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(Failed::Unread(Unread::NoRow)) => out.problem(
+            &ProblemDoc::new(
+                "no-status",
+                "collect has written no status row yet".into(),
+                503,
+                "the governor row appears at the first governor tick of collect, 10 s after its start".into(),
+                vec!["docker compose up -d collect".into()],
+            ),
+            1,
+        ),
+        Err(Failed::Unread(Unread::Collect(why))) => out.problem(
+            &ProblemDoc::new(
+                "status-row",
+                "the part of collect in the governor row cannot be read".into(),
+                500,
+                format!("stages.collect: {}", text::visible(&why)),
+                vec!["docker compose logs collect --tail 50".into()],
+            ),
+            1,
+        ),
+        Err(Failed::NoRelay(url)) => out.problem(
+            &ProblemDoc::new(
+                "not-found",
+                "no status row for this relay".into(),
+                404,
+                format!(
+                    "{}: no relay has this URL, or collect has not written its row yet",
+                    text::visible(&url)
+                ),
+                vec!["bigbrotr relay list".into()],
+            ),
+            4,
+        ),
+    }
+}
+
+/// The limits of the file of `-c`: the ones that `config check` derives. `Err` is the exit code after the problem.
+fn limits_of(global: &Global, out: &Out) -> Result<Derived, u8> {
+    let checked = config::check(&global.config, Date::today(), config::seeds::Seeds::load());
+    match checked.valid.or(checked.unbuilt) {
+        Some((_, derived)) => Ok(derived),
+        None => Err(out.problem(
+            &ProblemDoc::new(
+                "config",
+                format!(
+                    "{} has an error, so status has no limits to compare with",
+                    global.config.display()
+                ),
+                400,
+                checked
+                    .errors
+                    .first()
+                    .map_or_else(String::new, |f| f.message.clone()),
+                vec![format!(
+                    "bigbrotr config check -c {}",
+                    global.config.display()
+                )],
+            ),
+            2,
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

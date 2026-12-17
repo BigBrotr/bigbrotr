@@ -6,7 +6,7 @@
 #   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
 #                                    of this checkout), then the commit status "gate/full" on GitHub.
 #   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
-#   tools/gate self-test             the slot locks, the signal traps and the removal of stale checkouts.
+#   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
 # fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check when design/ differs from origin/dev. Under one minute when warm.
@@ -36,6 +36,12 @@
 # CARGO_BUILD_JOBS of the agents' environment (2): the gate owns its cores.
 # Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
 # keeps .git/gate-red-<UTC time>-<commit>.log, the last 20.
+# Priority: the train gate is the serial step of every merge. tools/merge-train sets GATE_TRAIN=1: that gate keeps
+# its nice value. Every other fast or full gate (an implementer, a reviewer, a sweeper) adds 10 to its nice value
+# (at most 19) at start; its children (cargo, rustc, the tests) inherit it. Hosted CI (GITHUB_ACTIONS=true) changes
+# nothing. Nice counts only against processes in the same cgroup: the run's agents and its train share one (the
+# process tree of the run). Not covered: the engines (shared docker containers), a direct cargo test of an agent,
+# and disk I/O (no ionice: the disks use the "none" scheduler and ZFS, which ignore I/O priority).
 set -eu
 
 LIMIT='ulimit -v 16000000'
@@ -51,7 +57,12 @@ outside_ci() {
     if eval "[ -n \"\${$v+x}\" ]"; then echo "tools/gate: $v is ignored outside hosted CI" >&2; unset "$v"; fi
   done
 }
-case "${1:-}" in fast|full) outside_ci ;; esac
+lower() {  # see "Priority" above
+  { [ "${GITHUB_ACTIONS:-}" = true ] || [ "${GATE_TRAIN:-}" = 1 ]; } && return 0
+  ni=$(ps -o ni= -p $$ | tr -d ' ')
+  renice "$(( ni + 10 > 19 ? 19 : ni + 10 ))" -p $$ > /dev/null || echo "tools/gate: renice failed" >&2
+}
+case "${1:-}" in fast|full) outside_ci; lower ;; esac
 CACHE=${BB_CACHE_DIR:-/work/cache}
 
 # The engines of the tests. Each test makes its own database t_UNIXSECONDS_RANDOM (AGENTS.md).
@@ -196,7 +207,11 @@ self_test() {
   ( unset GITHUB_ACTIONS; CI=1; RUSTFLAGS=x; export CI RUSTFLAGS; outside_ci 2> /dev/null
     [ -z "${CI+x}" ] && [ -z "${RUSTFLAGS+x}" ] ) || fail "5. CI and RUSTFLAGS count outside hosted CI"
   ( GITHUB_ACTIONS=true; CI=1; outside_ci; [ "$CI" = 1 ] ) || fail "5. hosted CI keeps CI"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables"
+  base=$(ps -o ni= -p $$ | tr -d ' ')  # the nice value of a child of the gate: 10 more for any gate but the train
+  [ "$(env -u GITHUB_ACTIONS -u GATE_TRAIN sh "$self" __nice)" -eq $(( base + 10 > 19 ? 19 : base + 10 )) ] || fail "6. a gate that is not the train keeps its priority"
+  [ "$(env -u GITHUB_ACTIONS GATE_TRAIN=1 sh "$self" __nice)" -eq "$base" ] || fail "6. the train gate lowers its priority"
+  [ "$(env -u GATE_TRAIN GITHUB_ACTIONS=true sh "$self" __nice)" -eq "$base" ] || fail "6. hosted CI lowers the priority"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, nice +10 but for the train and hosted CI"
 }
 
 mode=${1:-}
@@ -218,6 +233,9 @@ case "$mode" in
     target_slot "$1" || exit 1
     echo "$CARGO_TARGET_DIR" > "$CACHE/held.$$"
     exec sleep 30 ;;
+  __nice)                      # internal, self-test: lower, then the nice value of a child
+    lower
+    sh -c 'ps -o ni= -p $$' | tr -d ' ' ;;
   __checkout)                  # internal, self-test: a checkout of the repository $1 with its traps, then wait
     checkout "$1" HEAD
     echo "$dir" > "$CACHE/dir.$$"
