@@ -175,37 +175,40 @@ prune() {
 # The units come from cargo metadata of the checkout when the gate runs, never from a list of binaries: a test binary
 # added later is in a share at once, and full fails if cargo test ran a binary that is in no unit.
 # The split: the units by weight, heaviest first (ties by name), each into the share with the least weight so far
-# (ties: the lower share). Greedy on weights, not round robin: a few binaries hold most of the time (chain, ops, migrate
-# and schema: 60 % of the test seconds of a full gate on 2026-12-17), and round robin by name can put two in one share. No state and no clock: every runner computes the same
+# (ties: the lower share). Greedy on weights, not round robin: a few binaries hold most of the time (chain, ops, migrate,
+# collect and schema: 66 % of the test seconds on 2026-12-17), and round robin by name can put two in one share. No state and no clock: every runner computes the same
 # shares from the same commit. A stale weight costs balance, never coverage.
-# WEIGHTS: seconds per unit in a full gate on this host, those of 5 s or more; tools/gate weights prints them. A unit
-# not listed weighs 1.
+# WEIGHTS: seconds per unit on 4 cores as a hosted runner has (the 4 shares of 2026-12-17, cores 20-23, a busy host),
+# those of 5 s or more; tools/gate weights prints them from a log (cat the share logs into one). A unit not listed
+# weighs 1. A 16-core log is no source: there the heavy binaries weigh less, and the shares came out 1.5 x apart.
 WEIGHTS='
---test chain 290
---test ops 268
---test migrate 195
---test schema 173
---test census_epoch 81
---test collect 76
---bin bigbrotr 68
---test testkit 53
---test dedupe_memory 51
---test dedupe 43
---test deploy 30
---test pg 29
---test config 24
---test neg 21
---lib 20
---test coverage 18
---test logs 13
---test collect_lock 12
---test disk 9
---test coordination 8
---test metrics 8
---test governor 8
---test cli 8
---test live_pause 7
---test url 5
+--test chain 659
+--test ops 492
+--test migrate 262
+--test collect 171
+--test schema 154
+--test testkit 101
+--test dedupe 100
+--test deploy 81
+--bin bigbrotr 72
+--test census_epoch 68
+--test neg 48
+--test coverage 45
+--test pg 44
+--test dedupe_memory 44
+--test governor 33
+--test config 33
+--lib 31
+--test live_pause 21
+--test cli 19
+--test collect_lock 18
+--test logs 14
+--test disk 10
+--test metrics 10
+--test url 8
+--test live 7
+--test differential 6
+--test walk 5
 '
 
 # $1: list N | part I N | covered FILE (the JSON of cargo test --no-run) | weights LOG. In the root of a checkout.
