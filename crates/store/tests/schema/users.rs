@@ -399,3 +399,50 @@ async fn collect_runs_governor() {
     assert!(bytes > 0);
     assert_eq!(r.stages["store"]["record_bytes"], bytes);
 }
+
+// Property: collect, which runs doctor in the collect container, reads the parts of its database that were set aside,
+// and census and reader, which no migration grants a system table, get the engine's ACCESS_DENIED. Source of truth:
+// a part of `checks` detached by the admin user, and system.detached_parts as the admin user; before the grant of
+// 0010_detached_reads.sql the engine refused the read as collect too (code 497, issue #1529). Every test database
+// migrates the shared engine, so the GRANT of this file has run again many times before this test reads it.
+#[tokio::test]
+async fn collect_reads_detached_parts() {
+    const COUNT: &str =
+        "SELECT count() FROM system.detached_parts WHERE database = currentDatabase()";
+    let db = TempDb::new().await;
+    assert_eq!(insert(&db, "collect", "checks").await, None);
+    let ch = db.clickhouse();
+    let part: String = ch
+        .query("SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'checks' AND active")
+        .fetch_one()
+        .await
+        .unwrap();
+    ch.query(&format!("ALTER TABLE checks DETACH PART '{part}'"))
+        .execute()
+        .await
+        .unwrap();
+    let admin: u64 = ch.query(COUNT).fetch_one().await.unwrap();
+    assert_eq!(admin, 1);
+
+    let collect: u64 = db
+        .clickhouse_as("collect")
+        .query(COUNT)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(collect, admin);
+
+    for user in ["census", "reader"] {
+        let e = db
+            .clickhouse_as(user)
+            .query(COUNT)
+            .fetch_one::<u64>()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("ACCESS_DENIED") && e.contains("system.detached_parts"),
+            "{user}: {e}"
+        );
+    }
+}
