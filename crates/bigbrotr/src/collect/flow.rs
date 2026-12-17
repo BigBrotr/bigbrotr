@@ -15,6 +15,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::metrics::PermitMetrics;
 use bigbrotr_core::permit::{Credit, Pool};
 use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::{Handle, LiveSub};
@@ -36,12 +37,14 @@ const SHARE_BUCKETS: usize = 24;
 const CHAIN_TIMES: usize = 64;
 
 /// The three pools of collect: live and the message pool at their size, history at the cap, its credit 0 until the
-/// governor raises it (docs/spec/flow.md#permits).
-pub(super) fn pools(d: &Derived) -> Pool {
-    Pool::new(
+/// governor raises it (docs/spec/flow.md#permits). The gauges of `metrics` show them on `/metrics`: one call per
+/// process, as a second pool on the same handle would write into the same series.
+pub(super) fn pools(d: &Derived, metrics: &PermitMetrics) -> Pool {
+    Pool::with_metrics(
         d.collect.live_bytes,
         d.collect.history_cap,
         config::MESSAGE_POOL,
+        metrics,
     )
 }
 

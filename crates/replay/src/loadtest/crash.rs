@@ -1,0 +1,820 @@
+//! The crash drill (docs/spec/code.md#crash-drill): the load test stack with the ClickHouse data folder on LazyFS
+//! (tests/load/crash.yaml), cycles of 10 × live, each ended by `kill -9` of collect and of ClickHouse and a drop of
+//! every write that no fsync reached. After each cycle it checks, as v0.2 asks: every acknowledged epoch is present,
+//! every locator gap is inside a marked insert day, and `doctor` shows 0 in every invariant. It writes the
+//! `crash-drill/1` report and prints `acked_epochs_checked <n>` last.
+//!
+//! The sources of truth, all outside LazyFS:
+//! - The acknowledged epochs: the line `epoch acknowledged` that collect logs after the PostgreSQL commit of an
+//!   epoch (its number and rows; Docker keeps the log), and the `batch` rows of PostgreSQL (its data is not on
+//!   LazyFS). An epoch of either is acknowledged; one logged without its `batch` row is lost.
+//! - The rows of each epoch: before the drop, while every acknowledged write is still in the cache, the drill reads
+//!   the live sightings of each window `(W before, W]` of the `batch` rows: their count and the xor of a hash of each
+//!   key. By W, every live copy received up to W is in an epoch up to that one, so a window holds its epochs' live
+//!   rows. After the drop and a start of collect, the same read must give the same answer. A row that collect
+//!   writes after the drop lands in no window: a live copy arrives after W of the last epoch, and the start repair
+//!   writes the journal rows of an epoch that was not acknowledged, received after that W too. A `req` row (the
+//!   recovery after the start) is not live. The log's rows bound the windows: more live rows in them than the epochs
+//!   logged means they hold rows of no acknowledged epoch, and the drill stops.
+//!
+//! A cycle checks every epoch acknowledged since the drill began, so a later loss of an earlier epoch (a merge whose
+//! part no fsync reached) is found too. Not covered: the live rows that an epoch took after its W (copies of a faster
+//! relay), when no later epoch was acknowledged before the drop; they are at most one epoch of rows.
+//!
+//! The drill exits 1 when a cycle does not pass, after the report: the `tools/longrun` job `crash` then opens its
+//! issue. The held-out script `tests/acceptance/v0.2-crash.sh` judges the values of the report itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::ch::Ch;
+use super::feed::{self, Source};
+use super::report::thousands;
+use super::stack::Stack;
+use super::{CORPUS_R, LIVE_BUDGET, LIVE_EVENTS_PER_S, RECORD, RELAYS, Relays};
+use super::{export, float, git, now_ms, utc_name};
+
+/// The load of a cycle, in × live (docs/spec/code.md#crash-drill).
+pub const X_LIVE: u32 = 10;
+/// The memory of the container beside the ClickHouse share: the 2 GB cache of tests/load/lazyfs/lazyfs.toml, its
+/// tables and the FUSE buffers. With `memory = "24GB"` the stack stays inside the 24,000,000 KB of the job.
+const LAZYFS_BYTES: u64 = 3_000_000_000;
+/// ClickHouse answers again after its start on what LazyFS kept within this time, or the drill stops.
+const CLICKHOUSE_BACK: Duration = Duration::from_secs(600);
+
+#[derive(clap::Args, Clone, Debug)]
+pub struct Args {
+    /// The cycles: each 10 × live, then a loss of the page cache.
+    #[arg(long, default_value_t = 20)]
+    pub cycles: u32,
+    /// Minutes of load in each cycle.
+    #[arg(long, default_value_t = 3)]
+    pub minutes: u64,
+    /// `memory` of the bigbrotr.toml of the stack.
+    #[arg(long, default_value = "24GB")]
+    pub memory: String,
+    /// The Compose file of the load test stack.
+    #[arg(long, default_value = "tests/load/compose.yaml")]
+    pub compose: PathBuf,
+    /// The drill's changes to it: ClickHouse on LazyFS, collect with -v.
+    #[arg(long, default_value = "tests/load/crash.yaml")]
+    pub crash: PathBuf,
+    /// The test corpus: a folder with `events/*.parquet`, read only. Without it, generated events.
+    #[arg(long)]
+    pub corpus: Option<PathBuf>,
+}
+
+/// The epochs of a log of collect: the number and rows of each line `epoch acknowledged`. A line that is no JSON,
+/// or lacks a field, is not an epoch.
+pub fn logged_epochs(log: &str) -> BTreeMap<u64, u64> {
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter(|v| v["msg"] == "epoch acknowledged")
+        .filter_map(|v| Some((v["epoch.id"].as_u64()?, v["rows"].as_u64()?)))
+        .collect()
+}
+
+/// The bytes that `drill-crash` dropped: its line `unsynced_bytes <n>`.
+pub fn unsynced_bytes(out: &str) -> Option<u64> {
+    out.lines()
+        .find_map(|l| l.strip_prefix("unsynced_bytes ")?.trim().parse().ok())
+}
+
+/// One acknowledged epoch: W of its `batch` row (none: the row is lost) and the rows its log line gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Acked {
+    pub epoch: u64,
+    pub w_ms: Option<i64>,
+    pub logged_rows: Option<u64>,
+}
+
+/// The acknowledged epochs: those of the log and those of `batch` (`(epoch, W)`), by number.
+pub fn acked(logged: &BTreeMap<u64, u64>, batch: &[(u64, i64)]) -> Vec<Acked> {
+    let w: BTreeMap<u64, i64> = batch.iter().copied().collect();
+    let numbers: BTreeSet<u64> = logged.keys().chain(w.keys()).copied().collect();
+    numbers
+        .into_iter()
+        .map(|epoch| Acked {
+            epoch,
+            w_ms: w.get(&epoch).copied(),
+            logged_rows: logged.get(&epoch).copied(),
+        })
+        .collect()
+}
+
+/// The live rows of a window: their count and the xor of the hash of each key.
+pub type Print = (u64, u64);
+
+/// The print of each window `(W before, W]` of `windows` (W in ms) over the live sightings of this installation of
+/// `db`; a window with no row is absent. `FINAL` merges the copies of one key that a merge has not joined yet, so a
+/// merge between two reads changes nothing.
+pub fn prints(ch: &Ch, db: &str, windows: &BTreeSet<i64>) -> io::Result<BTreeMap<i64, Print>> {
+    if windows.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let list: Vec<String> = windows.iter().map(i64::to_string).collect();
+    let text = ch.query(&format!(
+        "SELECT w.w, count(), groupBitXor(sipHash64(s.created_at, s.id, s.relay)) FROM \
+         (SELECT 1 AS k, created_at, id, relay, toUnixTimestamp64Milli(first_seen) AS fs \
+          FROM {db}.sightings FINAL WHERE src = 0 AND method = 'live') AS s \
+         ASOF JOIN (SELECT 1 AS k, arrayJoin([{}]::Array(Int64)) AS w) AS w ON s.k = w.k AND s.fs <= w.w \
+         GROUP BY w.w ORDER BY w.w",
+        list.join(",")
+    ))?;
+    text.lines()
+        .map(|l| {
+            let cells: Vec<&str> = l.split('\t').collect();
+            match cells.as_slice() {
+                [w, n, h] => Ok((
+                    w.parse().map_err(|_| bad(l))?,
+                    (
+                        n.parse().map_err(|_| bad(l))?,
+                        h.parse().map_err(|_| bad(l))?,
+                    ),
+                )),
+                _ => Err(bad(l)),
+            }
+        })
+        .collect()
+}
+
+fn bad(line: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("answer line: {line}"))
+}
+
+/// The windows of the acknowledged epochs with a `batch` row.
+pub fn windows(acked: &[Acked]) -> BTreeSet<i64> {
+    acked.iter().filter_map(|a| a.w_ms).collect()
+}
+
+/// The epochs present after the drop: each has its `batch` row, and its window has the print it had before.
+pub fn present(
+    acked: &[Acked],
+    before: &BTreeMap<i64, Print>,
+    after: &BTreeMap<i64, Print>,
+) -> u64 {
+    let none = (0, 0);
+    let n = acked
+        .iter()
+        .filter(|a| {
+            a.w_ms
+                .is_some_and(|w| before.get(&w).unwrap_or(&none) == after.get(&w).unwrap_or(&none))
+        })
+        .count();
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// An error when the windows hold more live rows than the epochs logged: then they hold rows of no acknowledged
+/// epoch, and a comparison by window proves nothing. Over all windows, not per window: an epoch takes the copies
+/// received between its W and its seal, which fall into the next window, so one window can hold more than its own
+/// epoch. Not judged when an epoch has no log line (the kill can cut the last one).
+pub fn windows_hold_epochs(acked: &[Acked], before: &BTreeMap<i64, Print>) -> io::Result<()> {
+    let Some(logged) = acked.iter().map(|a| a.logged_rows).sum::<Option<u64>>() else {
+        return Ok(());
+    };
+    let live: u64 = before.values().map(|p| p.0).sum();
+    if live > logged {
+        return Err(io::Error::other(format!(
+            "the windows of the acknowledged epochs hold {live} live rows, the epochs logged {logged} rows"
+        )));
+    }
+    Ok(())
+}
+
+/// The locator gaps: each acknowledged event (a body with a live sighting of this installation received up to
+/// `w_ms`, the W of the last acknowledged epoch) with no `id_index` row, counted by the insert day of its first body
+/// row, the day whose locator insert wrote it.
+pub fn gaps(ch: &Ch, db: &str, w_ms: i64) -> io::Result<BTreeMap<u32, u64>> {
+    let text = ch.query(&format!(
+        "SELECT e.ins, count() FROM \
+         (SELECT id, created_at, kind, pubkey, min(ins) AS ins FROM {db}.events \
+          WHERE id IN (SELECT id FROM {db}.sightings WHERE src = 0 AND method = 'live' \
+                       AND first_seen <= fromUnixTimestamp64Milli({w_ms})) \
+          GROUP BY id, created_at, kind, pubkey) AS e \
+         LEFT ANTI JOIN {db}.id_index AS x ON x.id8 = toFixedString(substring(e.id, 1, 8), 8) \
+           AND x.created_at = e.created_at AND x.kind = e.kind AND x.pk4 = toFixedString(substring(e.pubkey, 1, 4), 4) \
+         GROUP BY e.ins ORDER BY e.ins"
+    ))?;
+    text.lines()
+        .map(|l| match l.split_once('\t') {
+            Some((d, n)) => Ok((
+                d.parse().map_err(|_| bad(l))?,
+                n.parse().map_err(|_| bad(l))?,
+            )),
+            None => Err(bad(l)),
+        })
+        .collect()
+}
+
+/// The gaps on a day that `marked` does not hold.
+pub fn outside(gaps: &BTreeMap<u32, u64>, marked: &BTreeSet<u32>) -> u64 {
+    gaps.iter()
+        .filter(|(d, _)| !marked.contains(d))
+        .map(|(_, n)| n)
+        .sum()
+}
+
+/// The sum of the invariants of a `doctor --json` document; `None` when it is none.
+pub fn invariants(doctor: &str) -> Option<u64> {
+    let doc: Value = serde_json::from_str(doctor).ok()?;
+    let map = doc["invariants"].as_object()?;
+    map.values().map(Value::as_u64).sum()
+}
+
+/// What one cycle measured.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cycle {
+    pub cycle: u32,
+    pub load_s: u64,
+    pub acked_epochs: u64,
+    pub present_epochs: u64,
+    pub lost_unsynced_bytes: u64,
+    pub locator_gaps: u64,
+    pub locator_gaps_outside_marked: u64,
+    pub marked_days: Vec<u32>,
+    /// `None`: no `doctor/1` document; `why` says why.
+    pub invariants: Option<u64>,
+    pub why: Option<String>,
+}
+
+impl Cycle {
+    /// The values of v0.2 row 3 of docs/EXIT.md, for the marks of report.md.
+    fn passes(&self) -> bool {
+        self.lost_unsynced_bytes > 0
+            && self.present_epochs == self.acked_epochs
+            && self.locator_gaps_outside_marked == 0
+            && self.invariants == Some(0)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "cycle": self.cycle,
+            "load_s": self.load_s,
+            "acked_epochs": self.acked_epochs,
+            "present_epochs": self.present_epochs,
+            "lost_unsynced_bytes": self.lost_unsynced_bytes,
+            "locator_gaps": self.locator_gaps,
+            "locator_gaps_outside_marked": self.locator_gaps_outside_marked,
+            "marked_days": self.marked_days,
+            // v0.3 (maintain's repair) and v0.4 (by_arrival, the statistics): null before their stage.
+            "repaired_days": null,
+            "by_arrival_gaps": null,
+            "statistics_differences": null,
+            "invariants": self.invariants,
+        })
+    }
+}
+
+/// report.md and the summary line, from the cycles.
+pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
+    let mut md = String::new();
+    let _ = writeln!(
+        md,
+        "crash drill · bigbrotr {build} · {cycles_asked} cycles at {X_LIVE}× live · lazyfs on /var/lib/clickhouse"
+    );
+    let _ = writeln!(
+        md,
+        "cycle  load        acked epochs  lost unsynced  present after restart  id_index                 invariants"
+    );
+    let mark = |ok: bool| if ok { "✓" } else { "✗" };
+    for c in cycles {
+        let id_index = if c.locator_gaps_outside_marked == 0 {
+            "gaps in marked days ✓".to_owned()
+        } else {
+            format!(
+                "{} outside marked ✗",
+                thousands(c.locator_gaps_outside_marked)
+            )
+        };
+        let invariants = c.invariants.map_or_else(
+            || {
+                format!(
+                    "none ✗ ({})",
+                    c.why.as_deref().unwrap_or("no doctor document")
+                )
+            },
+            |n| format!("{n} {}", mark(n == 0)),
+        );
+        let _ = writeln!(
+            md,
+            "{:<6} {:<11} {:>12}  {:>13}  {:>21}  {:<23}  {invariants}",
+            c.cycle,
+            format!("{} min {:02}", c.load_s / 60, c.load_s % 60),
+            thousands(c.acked_epochs),
+            format!(
+                "{} {}",
+                megabytes(c.lost_unsynced_bytes),
+                mark(c.lost_unsynced_bytes > 0)
+            ),
+            format!(
+                "{} / {} {}",
+                thousands(c.present_epochs),
+                thousands(c.acked_epochs),
+                mark(c.present_epochs == c.acked_epochs)
+            ),
+            id_index,
+        );
+    }
+    let passed = cycles.iter().filter(|c| c.passes()).count();
+    let all = all_pass(cycles_asked, cycles);
+    let lost: u64 = cycles
+        .iter()
+        .map(|c| c.acked_epochs - c.present_epochs)
+        .sum();
+    let outside: u64 = cycles.iter().map(|c| c.locator_gaps_outside_marked).sum();
+    // A cycle with no doctor document counts as one: no check that did not run passes.
+    let violations: u64 = cycles.iter().map(|c| c.invariants.unwrap_or(1)).sum();
+    let _ = writeln!(
+        md,
+        "{} {passed} of {cycles_asked} cycles · {} acknowledged epochs · {} lost · {} locator gaps outside marked \
+         days · {} invariant violations",
+        mark(all),
+        thousands(checked(cycles)),
+        thousands(lost),
+        thousands(outside),
+        thousands(violations),
+    );
+    md
+}
+
+/// The acknowledged epochs of the drill: those of its last cycle, which checks every epoch since the start.
+pub fn checked(cycles: &[Cycle]) -> u64 {
+    cycles.last().map_or(0, |c| c.acked_epochs)
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", float(bytes) / 1e6)
+}
+
+/// The flags of the run as the report keeps them, so a held-out script finds the report of its test: `--cycles`
+/// with its value, given or not, then every other argument after `crash-drill` but those that name places.
+fn flags(cycles: u32) -> String {
+    let args: Vec<String> = std::env::args()
+        .skip_while(|a| a != "crash-drill")
+        .skip(1)
+        .collect();
+    let mut kept = vec!["--cycles".to_owned(), cycles.to_string()];
+    let mut skip_value = false;
+    for a in args {
+        let named = |flag: &str| a == flag || a.starts_with(&format!("{flag}="));
+        if skip_value {
+            skip_value = false;
+        } else if ["--compose", "--crash", "--corpus", "--cycles"]
+            .iter()
+            .any(|f| named(f))
+        {
+            skip_value = !a.contains('=');
+        } else {
+            kept.push(a);
+        }
+    }
+    kept.join(" ")
+}
+
+/// Runs the drill and prints its report; Ok(true) when every cycle passes.
+pub async fn run(args: Args) -> io::Result<bool> {
+    let started_ms = now_ms();
+    let common = PathBuf::from(git(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+    ])?);
+    let folder = common.join("crash-drill").join(utc_name(started_ms));
+    let work = folder.join("work");
+    std::fs::create_dir_all(&work)?;
+    let result = run_in(&args, started_ms, &folder, &work).await;
+    let removed = std::fs::remove_dir_all(&work);
+    let passed = result?;
+    removed?;
+    Ok(passed)
+}
+
+async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io::Result<bool> {
+    let step_s = args.minutes * 60;
+    let needed =
+        f64::from(X_LIVE) * LIVE_EVENTS_PER_S * float(step_s) * f64::from(args.cycles) * 1.05;
+    let needed_events = format!("{needed:.0}").parse::<u64>().unwrap_or(0);
+    let net = Relays::spawn(RELAYS, &work.join("served.log"), LIVE_BUDGET).await?;
+    let urls: Vec<String> = (0..RELAYS).map(|i| net.registry_url(i)).collect();
+    let ips: Vec<_> = (0..RELAYS).map(|i| net.ip(i)).collect();
+    let share = CORPUS_R / float(u64::try_from(RELAYS).unwrap_or(1));
+    let compose = std::fs::canonicalize(&args.compose)?;
+    let stack = Stack::prepare(&compose, work, &urls, &ips, &args.memory, share)?;
+    // The shares first, on the load test stack alone: the drill's file needs the limit that they give.
+    let shape = stack.shape()?;
+    let mut stack = stack.and_file(&std::fs::canonicalize(&args.crash)?);
+    stack.set_env(
+        "BB_CRASH_CH_MEM",
+        (shape.clickhouse_bytes + LAZYFS_BYTES).to_string(),
+    );
+    stack.run(&["build", "clickhouse"])?;
+    let max_event_size = usize::try_from(shape.max_event_size).unwrap_or(usize::MAX);
+    let mut source = match &args.corpus {
+        Some(dir) => {
+            let (file, _) = export(dir, work, needed_events, RELAYS)?;
+            Source::file(&file, RELAYS, max_event_size, 6)?
+        }
+        None => Source::synthetic(
+            usize::try_from(needed_events).unwrap_or(usize::MAX),
+            started_ms / 1000,
+            RELAYS,
+        ),
+    };
+    if let Err(e) = stack.up(&shape) {
+        let _ = stack.down();
+        return Err(e);
+    }
+    let result = cycles(args, &stack, &net, &mut source, folder).await;
+    let down = stack.down();
+    let cycles = result?;
+    down?;
+    let build = format!(
+        "dev-{}",
+        git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_default()
+    );
+    let md = render(&build, args.cycles, &cycles);
+    let doc = json!({
+        "format": "crash-drill/1",
+        "commit": git(&["rev-parse", "HEAD"]).unwrap_or_default(),
+        "build": build,
+        "flags": flags(args.cycles),
+        "cycles": cycles.iter().map(Cycle::to_json).collect::<Vec<Value>>(),
+        "statistics_tables": null,
+    });
+    let text = serde_json::to_string_pretty(&doc).map_err(io::Error::other)?;
+    std::fs::write(folder.join("report.json"), text)?;
+    std::fs::write(folder.join("report.md"), &md)?;
+    let mut out = io::stdout().lock();
+    out.write_all(md.as_bytes())?;
+    writeln!(out, "acked_epochs_checked {}", checked(&cycles))?;
+    Ok(all_pass(args.cycles, &cycles))
+}
+
+/// Every cycle asked ran and passed.
+fn all_pass(cycles_asked: u32, cycles: &[Cycle]) -> bool {
+    cycles.len() == usize::try_from(cycles_asked).unwrap_or(0) && cycles.iter().all(Cycle::passes)
+}
+
+/// PostgreSQL of the stack: the rows of `sql`, tab-separated.
+fn psql(stack: &Stack, sql: &str) -> io::Result<String> {
+    stack.run(&[
+        "exec",
+        "-T",
+        "postgres",
+        "psql",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-AtF",
+        "\t",
+        "-U",
+        "bigbrotr",
+        "-d",
+        "bigbrotr",
+        "-c",
+        sql,
+    ])
+}
+
+/// `(epoch, W in ms)` of every `batch` row of collect.
+fn batch(stack: &Stack) -> io::Result<Vec<(u64, i64)>> {
+    psql(
+        stack,
+        "SELECT epoch, (extract(epoch FROM w) * 1000)::bigint FROM batch WHERE writer = 'collect' ORDER BY epoch",
+    )?
+    .lines()
+    .map(|l| match l.split_once('\t') {
+        Some((e, w)) => Ok((e.parse().map_err(|_| bad(l))?, w.parse().map_err(|_| bad(l))?)),
+        None => Err(bad(l)),
+    })
+    .collect()
+}
+
+/// The insert days of `marked_day` for `id_index`.
+fn marked(stack: &Stack) -> io::Result<BTreeSet<u32>> {
+    psql(stack, "SELECT ins FROM marked_day WHERE tbl = 'id_index'")?
+        .lines()
+        .map(|l| l.trim().parse().map_err(|_| bad(l)))
+        .collect()
+}
+
+/// Waits until ClickHouse answers, or fails at `CLICKHOUSE_BACK`.
+async fn clickhouse_back(ch: &Ch) -> io::Result<()> {
+    let deadline = tokio::time::Instant::now() + CLICKHOUSE_BACK;
+    loop {
+        match ch.query("SELECT 1") {
+            Ok(_) => return Ok(()),
+            Err(e) if tokio::time::Instant::now() >= deadline => {
+                return Err(io::Error::other(format!(
+                    "ClickHouse did not answer after the drop: {e}"
+                )));
+            }
+            Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+        }
+    }
+}
+
+/// Starts collect and waits until it is healthy: its first epoch after the start repair is acknowledged.
+fn start_collect(stack: &Stack) -> io::Result<()> {
+    stack
+        .run(&[
+            "up",
+            "-d",
+            "--wait",
+            "--wait-timeout",
+            "600",
+            "--no-deps",
+            "--no-recreate",
+            "collect",
+        ])
+        .map(drop)
+}
+
+async fn cycles(
+    args: &Args,
+    stack: &Stack,
+    net: &Relays,
+    source: &mut Source,
+    folder: &Path,
+) -> io::Result<Vec<Cycle>> {
+    let ch = Ch::parse(&stack.ch_url())?;
+    let per_s = f64::from(X_LIVE) * LIVE_EVENTS_PER_S;
+    let mut done = Vec::new();
+    for cycle in 1..=args.cycles {
+        // The first cycle starts on the collect of `Stack::up`; each later one after the clean stop of the checks.
+        if cycle > 1 {
+            start_collect(stack)?;
+        }
+        let t0 = now_ms();
+        feed::feed(net, source, per_s, Duration::from_secs(args.minutes * 60)).await;
+        let load_s = (now_ms() - t0) / 1000;
+
+        // The crash: collect first, so no epoch is acknowledged after the epochs are read.
+        stack.run(&["kill", "-s", "KILL", "collect"])?;
+        let log = stack.run(&["logs", "--no-color", "--no-log-prefix", "collect"])?;
+        std::fs::write(folder.join("collect.log"), &log)?;
+        let acked = acked(&logged_epochs(&log), &batch(stack)?);
+        let windows = windows(&acked);
+        let before = prints(&ch, RECORD, &windows)?;
+        windows_hold_epochs(&acked, &before)?;
+        let dropped = stack.run(&["exec", "-T", "clickhouse", "drill-crash"])?;
+        let lost_unsynced_bytes = unsynced_bytes(&dropped).ok_or_else(|| {
+            io::Error::other(format!("drill-crash printed no unsynced_bytes: {dropped}"))
+        })?;
+        stack.run(&[
+            "exec",
+            "-T",
+            "clickhouse",
+            "sh",
+            "-c",
+            "echo > /run/drill/restart",
+        ])?;
+        clickhouse_back(&ch).await?;
+
+        // The next start of collect runs the repair of an unclean stop; a clean stop then empties the journal, so
+        // doctor reads no epoch in flight.
+        start_collect(stack)?;
+        stack.run(&["stop", "--timeout", "40", "collect"])?;
+        let journal = psql(stack, "SELECT count(*) FROM epoch_journal")?;
+        let after = prints(&ch, RECORD, &windows)?;
+        let w_last = windows.iter().next_back().copied().unwrap_or(0);
+        let gaps = gaps(&ch, RECORD, w_last)?;
+        let marked = marked(stack)?;
+        let (invariants, why) = if journal.trim() == "0" {
+            let doctor = stack
+                .command(&[
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "-T",
+                    "migrate",
+                    "doctor",
+                    "--json",
+                ])
+                .output()?;
+            let text = String::from_utf8_lossy(&doctor.stdout);
+            let n = invariants(&text);
+            let why = n.is_none().then(|| {
+                format!(
+                    "doctor exited {}: {}",
+                    doctor.status,
+                    String::from_utf8_lossy(&doctor.stderr).trim()
+                )
+            });
+            (n, why)
+        } else {
+            (
+                None,
+                Some(format!(
+                    "epoch_journal holds {} rows after a clean stop",
+                    journal.trim()
+                )),
+            )
+        };
+        let c = Cycle {
+            cycle,
+            load_s,
+            acked_epochs: u64::try_from(acked.len()).unwrap_or(u64::MAX),
+            present_epochs: present(&acked, &before, &after),
+            lost_unsynced_bytes,
+            locator_gaps: gaps.values().sum(),
+            locator_gaps_outside_marked: outside(&gaps, &marked),
+            marked_days: marked.into_iter().collect(),
+            invariants,
+            why,
+        };
+        eprintln!(
+            "crash drill cycle {cycle}: {} acknowledged, {} present, {} unsynced bytes dropped",
+            c.acked_epochs, c.present_epochs, c.lost_unsynced_bytes
+        );
+        done.push(c);
+    }
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: an epoch is acknowledged when collect logged it or `batch` holds it; one logged without its batch row
+    // has no window, so it is not present; a log line that is no JSON, of another message, or without its number or
+    // rows is no epoch (the log of collect also holds lines of other kinds, and a line cut by the kill). Source of
+    // truth: the lines written here in the form of crates/bigbrotr/src/logs.rs.
+    #[test]
+    fn epochs_come_from_the_log_and_batch() {
+        let log = concat!(
+            "{\"ts\":\"t\",\"level\":\"DEBUG\",\"msg\":\"epoch acknowledged\",\"rows\":12,\"chain_ms\":3,\"epoch.id\":1}\n",
+            "{\"msg\":\"epoch acknowledged\",\"rows\":7,\"epoch.id\":2}\n",
+            "{\"msg\":\"session open\",\"epoch.id\":9,\"rows\":1}\n",
+            "{\"msg\":\"epoch acknowledged\",\"epoch.id\":5}\n",
+            "{\"msg\":\"epoch acknowledged\",\"rows\":4,\"epoch.id\":3}\n",
+            "{\"msg\":\"epoch ackn\n",
+            "not json at all\n",
+        );
+        let logged = logged_epochs(log);
+        assert_eq!(logged, BTreeMap::from([(1, 12), (2, 7), (3, 4)]));
+        let acked = acked(&logged, &[(1, 1000), (2, 2000), (4, 4000)]);
+        let numbers: Vec<u64> = acked.iter().map(|a| a.epoch).collect();
+        assert_eq!(numbers, [1, 2, 3, 4]);
+        assert_eq!(acked[2].w_ms, None, "epoch 3 lost its batch row");
+        assert_eq!(
+            acked[3].logged_rows, None,
+            "epoch 4 was cut before its log line"
+        );
+        let prints = BTreeMap::from([(1000, (5, 1)), (2000, (3, 2))]);
+        assert_eq!(present(&acked, &prints, &prints), 3);
+        assert_eq!(windows(&acked), BTreeSet::from([1000, 2000, 4000]));
+    }
+
+    // Property: windows that hold more live rows than all the epochs logged stop the drill; as many or fewer do not,
+    // also when one window holds more than its own epoch (the next one takes the copies an epoch got after its W);
+    // an epoch without its log line skips the check. Source of truth: the counts written here.
+    #[test]
+    fn windows_over_the_logged_rows_stop_the_drill() {
+        let a = |epoch, w, rows| Acked {
+            epoch,
+            w_ms: Some(w),
+            logged_rows: rows,
+        };
+        let acked = [
+            a(1, 1000, Some(5)),
+            a(2, 2000, Some(3)),
+            a(3, 2000, Some(4)),
+        ];
+        let ok = BTreeMap::from([(1000, (2, 0)), (2000, (10, 0))]);
+        windows_hold_epochs(&acked, &ok).unwrap();
+        let over = BTreeMap::from([(1000, (6, 0)), (2000, (7, 0))]);
+        assert!(windows_hold_epochs(&acked, &over).is_err());
+        let cut = [a(1, 1000, Some(5)), a(2, 2000, None)];
+        windows_hold_epochs(&cut, &over).unwrap();
+    }
+
+    // Property: a cycle object of report.json has the fields of `crash-drill/1` in docs/spec/code.md#load-report,
+    // no other, and the later stages' fields are null. Source of truth: the field list of the spec, read here by
+    // a parser of its own: the names in backticks at the top level of the parentheses after "one object per cycle".
+    #[test]
+    fn cycle_fields_match_code_md() {
+        let spec = include_str!("../../../../docs/spec/code.md");
+        let list = spec
+            .split("`cycles` (one object per cycle: ")
+            .nth(1)
+            .expect("code.md names the cycle object");
+        let (mut depth, mut inside, mut name, mut names) =
+            (0, false, String::new(), BTreeSet::new());
+        for c in list.chars() {
+            match c {
+                '(' if !inside => depth += 1,
+                ')' if !inside && depth == 0 => break,
+                ')' if !inside => depth -= 1,
+                '`' if inside => {
+                    if depth == 0 {
+                        names.insert(std::mem::take(&mut name));
+                    }
+                    name.clear();
+                    inside = false;
+                }
+                '`' => inside = true,
+                c if inside => name.push(c),
+                _ => {}
+            }
+        }
+        let doc = Cycle::default().to_json();
+        let keys: BTreeSet<String> = doc.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, names);
+        for later in ["repaired_days", "by_arrival_gaps", "statistics_differences"] {
+            assert_eq!(doc[later], Value::Null, "{later}");
+        }
+    }
+
+    // Property: the bytes dropped are those of the line of drill-crash, 0 when LazyFS held none, and no line is no
+    // number. Source of truth: the lines that tests/load/lazyfs/drill-crash prints.
+    #[test]
+    fn unsynced_bytes_from_drill_crash() {
+        assert_eq!(unsynced_bytes("unsynced_bytes 2097152\n"), Some(2_097_152));
+        assert_eq!(unsynced_bytes("unsynced_bytes 0\n"), Some(0));
+        assert_eq!(unsynced_bytes("kill: no such process\n"), None);
+    }
+
+    // Property: the invariants of a doctor/1 document are their sum; a document without them, or no document (the
+    // `epoch-in-flight` problem prints none), is no number, so a cycle never passes on a check that did not run.
+    // Source of truth: the example of docs/spec/cli.md#doctor.
+    #[test]
+    fn invariants_of_doctor() {
+        let doc = r#"{ "format": "bigbrotr.doctor/1", "invariants": { "sightings_without_event": 0,
+            "events_without_sighting": 2, "sessions_beyond_data": 0, "cursors_beyond_acknowledged": 1 } }"#;
+        assert_eq!(invariants(doc), Some(3));
+        assert_eq!(invariants(r#"{ "format": "bigbrotr.doctor/1" }"#), None);
+        assert_eq!(invariants(""), None);
+    }
+
+    // Property: report.md has the table of docs/spec/code.md#crash-drill with the v0.2 id_index column and the summary
+    // line; a cycle with no dropped byte, a lost epoch, a gap outside a marked day or no doctor document fails, and the
+    // summary counts it. Source of truth: the lines of the spec.
+    #[test]
+    fn render_has_the_summary_line() {
+        let good = Cycle {
+            cycle: 1,
+            load_s: 192,
+            acked_epochs: 96,
+            present_epochs: 96,
+            lost_unsynced_bytes: 2_100_000,
+            locator_gaps: 4,
+            locator_gaps_outside_marked: 0,
+            marked_days: vec![20_804],
+            invariants: Some(0),
+            why: None,
+        };
+        let md = render(
+            "dev-91c07ab",
+            2,
+            &[
+                good.clone(),
+                Cycle {
+                    cycle: 2,
+                    acked_epochs: 190,
+                    present_epochs: 190,
+                    ..good.clone()
+                },
+            ],
+        );
+        assert!(md.starts_with("crash drill · bigbrotr dev-91c07ab · 2 cycles at 10× live · lazyfs on /var/lib/clickhouse\n"), "{md}");
+        assert!(md.contains("3 min 12"), "{md}");
+        assert!(md.contains("gaps in marked days ✓"), "{md}");
+        assert!(md.ends_with(
+            "✓ 2 of 2 cycles · 190 acknowledged epochs · 0 lost · 0 locator gaps outside marked days · 0 invariant violations\n"
+        ), "{md}");
+
+        let bad = Cycle {
+            cycle: 2,
+            acked_epochs: 190,
+            present_epochs: 189,
+            locator_gaps_outside_marked: 1,
+            lost_unsynced_bytes: 0,
+            invariants: None,
+            why: Some("doctor exited 1".into()),
+            ..good.clone()
+        };
+        let md = render("dev-91c07ab", 2, &[good, bad]);
+        assert!(md.ends_with(
+            "✗ 1 of 2 cycles · 190 acknowledged epochs · 1 lost · 1 locator gaps outside marked days · 1 invariant violations\n"
+        ), "{md}");
+        assert!(md.contains("189 / 190 ✗"), "{md}");
+        assert!(md.contains("1 outside marked ✗"), "{md}");
+        assert!(md.contains("none ✗ (doctor exited 1)"), "{md}");
+        // A drill stopped before its last cycle does not pass, whatever its cycles show.
+        let md = render(
+            "dev-91c07ab",
+            20,
+            &[Cycle {
+                cycle: 1,
+                ..Cycle::default()
+            }],
+        );
+        assert!(md.contains("of 20 cycles"), "{md}");
+        assert!(md.starts_with("crash drill"), "{md}");
+    }
+}

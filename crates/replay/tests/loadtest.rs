@@ -516,3 +516,177 @@ fn a_self_exit_with_137_is_no_oom_kill_and_still_a_stop() {
     );
     assert_eq!(stack::memory_errors(&[start], &[end]), vec!["collect"]);
 }
+
+/// The crash drill's checks on the record tables of the migrations (docs/spec/code.md#crash-drill).
+mod crash_drill {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use bigbrotr_replay::loadtest::crash::{self, Acked, Cycle};
+
+    use super::{T0, TempCh};
+
+    /// Insert days: the drill's restart marked `MARKED`, not `UNMARKED`.
+    const MARKED: u32 = 20_800;
+    const UNMARKED: u32 = 20_801;
+
+    fn hex(b: u8) -> String {
+        format!("{b:02x}").repeat(32)
+    }
+
+    /// Event `n` of an epoch whose insert day is `ins`: its body, its `id_index` row and a live sighting on relays 1
+    /// and 2 received at `ms`, each table in one INSERT per call, as one part.
+    fn epoch(db: &TempCh, ins: u32, events: &[(u8, u64)]) {
+        let name = &db.name;
+        let (mut bodies, mut index, mut sightings) = (Vec::new(), Vec::new(), Vec::new());
+        for &(n, ms) in events {
+            let id = hex(n);
+            bodies.push(format!(
+                "(1, unhex('{pk}'), 1700000000, unhex('{id}'), unhex('{sig}'), [], '', 0, 'full', {ins})",
+                pk = hex(0xaa),
+                sig = "00".repeat(64)
+            ));
+            index.push(format!(
+                "(unhex('{}'), 1700000000, 1, unhex('aaaaaaaa'))",
+                &id[..16]
+            ));
+            for relay in [1, 2] {
+                sightings.push(format!(
+                    "(1700000000, unhex('{id}'), {relay}, 'live', 0, fromUnixTimestamp64Milli({ms}), {ins}, 1)"
+                ));
+            }
+        }
+        let ch = &db.ch;
+        ch.query(&format!(
+            "INSERT INTO {name}.events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES {}",
+            bodies.join(", ")
+        ))
+        .unwrap();
+        ch.query(&format!(
+            "INSERT INTO {name}.id_index (id8, created_at, kind, pk4) VALUES {}",
+            index.join(", ")
+        ))
+        .unwrap();
+        ch.query(&format!(
+            "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+            sightings.join(", ")
+        ))
+        .unwrap();
+    }
+
+    // Property: the drill finds a lost acknowledged epoch and a lost locator row. Three epochs (W at T0 + 1, 2 and
+    // 3 s), each its own part; the part of epoch 2 is dropped by hand between the read before the drop and the read
+    // after it: the cycle reports `1 lost`. One `id_index` row deleted on the marked day and one on an unmarked day:
+    // 2 locator gaps, `1 locator gaps outside marked days`. What collect writes after the drop does not count: a live
+    // row received after the last W (the start repair writes such rows), and a `req` row in the window of epoch 1
+    // (the recovery after the start). Source of truth: the rows planted and removed by hand in the tables of the
+    // migration; the part names come from ClickHouse's own `_part`.
+    #[test]
+    fn detects_a_lost_epoch() {
+        let db = TempCh::new();
+        for table in ["events", "sightings", "id_index"] {
+            db.table(table);
+        }
+        let (ch, name) = (&db.ch, db.name.as_str());
+        // One part per epoch until the drop: a merge would join the parts of two epochs.
+        ch.query(&format!("SYSTEM STOP MERGES {name}.sightings"))
+            .unwrap();
+        let w = |s: i64| i64::try_from(T0).unwrap() + s * 1000;
+        epoch(&db, MARKED, &[(1, T0 + 100), (2, T0 + 900)]);
+        epoch(&db, MARKED, &[(3, T0 + 1500), (4, T0 + 2000)]);
+        epoch(&db, UNMARKED, &[(5, T0 + 2001), (6, T0 + 2999)]);
+        let logged = BTreeMap::from([(1, 6), (2, 6), (3, 6)]);
+        let acked = crash::acked(&logged, &[(1, w(1)), (2, w(2)), (3, w(3))]);
+        let windows = crash::windows(&acked);
+        let before = crash::prints(ch, name, &windows).unwrap();
+        assert_eq!(before.values().map(|p| p.0).collect::<Vec<_>>(), [4, 4, 4]);
+        crash::windows_hold_epochs(&acked, &before).unwrap();
+
+        // The drop: the part of epoch 2's sightings.
+        let part = ch
+            .query(&format!(
+                "SELECT DISTINCT _part FROM {name}.sightings WHERE first_seen > fromUnixTimestamp64Milli({}) \
+                 AND first_seen <= fromUnixTimestamp64Milli({})",
+                w(1),
+                w(2)
+            ))
+            .unwrap();
+        let part = part.trim();
+        assert!(!part.is_empty() && !part.contains('\n'), "one part: {part}");
+        ch.query(&format!("ALTER TABLE {name}.sightings DROP PART '{part}'"))
+            .unwrap();
+        // What the next start of collect writes.
+        ch.query(&format!(
+            "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+             (1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1), \
+             (1700000000, unhex('{}'), 3, 'req', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1)",
+            hex(7),
+            w(3) + 1,
+            hex(1),
+            T0 + 500
+        ))
+        .unwrap();
+        // A second body row of event 1 on the unmarked day (a later copy at another level): its gap stays on the
+        // day of its first body row, whose locator insert wrote its row.
+        ch.query(&format!(
+            "INSERT INTO {name}.events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex('{}'), 1700000000, unhex('{}'), unhex('{}'), [], '', 0, 'lean', {UNMARKED})",
+            hex(0xaa),
+            hex(1),
+            "00".repeat(64)
+        ))
+        .unwrap();
+        // The locator rows that the drop took: event 1 (marked day), event 6 (unmarked).
+        for n in [1, 6] {
+            ch.query(&format!(
+                "DELETE FROM {name}.id_index WHERE id8 = unhex('{}') SETTINGS mutations_sync = 2",
+                &hex(n)[..16]
+            ))
+            .unwrap();
+        }
+
+        let after = crash::prints(ch, name, &windows).unwrap();
+        let present = crash::present(&acked, &before, &after);
+        assert_eq!(present, 2);
+        let gaps = crash::gaps(ch, name, w(3)).unwrap();
+        // Event 3 and 4 lost their sightings with the part, so they are no acknowledged event any more.
+        assert_eq!(gaps, BTreeMap::from([(MARKED, 1), (UNMARKED, 1)]));
+        let marked = BTreeSet::from([MARKED]);
+        let cycle = Cycle {
+            cycle: 1,
+            load_s: 180,
+            acked_epochs: u64::try_from(acked.len()).unwrap(),
+            present_epochs: present,
+            lost_unsynced_bytes: 1,
+            locator_gaps: gaps.values().sum(),
+            locator_gaps_outside_marked: crash::outside(&gaps, &marked),
+            marked_days: marked.into_iter().collect(),
+            invariants: Some(0),
+            why: None,
+        };
+        let md = crash::render("dev-test", 1, &[cycle]);
+        assert!(
+            md.ends_with(
+                "✗ 0 of 1 cycles · 3 acknowledged epochs · 1 lost · 1 locator gaps outside marked days · \
+                 0 invariant violations\n"
+            ),
+            "{md}"
+        );
+
+        // The same reads with nothing dropped find nothing.
+        assert_eq!(crash::present(&acked, &after, &after), 3);
+        let all = BTreeSet::from([MARKED, UNMARKED]);
+        assert_eq!(crash::outside(&gaps, &all), 0);
+        // An epoch logged without its batch row is lost whatever its rows.
+        let cut = crash::acked(&logged, &[(1, w(1)), (2, w(2))]);
+        assert_eq!(
+            cut.last(),
+            Some(&Acked {
+                epoch: 3,
+                w_ms: None,
+                logged_rows: Some(6)
+            })
+        );
+        assert_eq!(crash::present(&cut, &after, &after), 2);
+    }
+}

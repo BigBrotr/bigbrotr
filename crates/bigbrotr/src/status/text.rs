@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::RoleState;
+use bigbrotr_core::doc::{MemoryUse, RoleState};
 
 use super::stages::{
     CHAIN_CALM, CHAIN_HOT, Collect, DEDUPE_FALLBACK, MERGES_CALM, MERGES_HOT, PARTS_CALM,
@@ -67,6 +67,16 @@ fn n(style: &Style, v: u64) -> String {
     } else {
         v.to_string()
     }
+}
+
+/// A value that `status` did not read, in a line of the default text (docs/spec/api.md#res-status).
+const DASH: &str = "—";
+/// The same, in a line of `--why`.
+const NOT_READ: &str = "not read";
+
+/// `v` by `f`, or `—` when it was not read.
+fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
+    v.map_or_else(|| DASH.to_owned(), f)
 }
 
 /// A ratio as a percent with one decimal.
@@ -205,16 +215,20 @@ fn lines(view: &View, style: &Style) -> String {
         ),
     );
     let lag = &view.doc.lag;
+    let share = lag
+        .chain_s
+        .zip(lag.epoch_s)
+        .map(|(c, e)| ratio_f(c, e) * 100.0);
     sub(
         &mut s,
         style,
         "lag",
         &format!(
-            "live p95 {:.1} s · chain {:.2} s of the {} s epoch ({:.0} %)",
-            lag.live_p95_s,
-            lag.chain_s,
-            lag.epoch_s,
-            ratio_f(lag.chain_s, lag.epoch_s) * 100.0
+            "live p95 {} · chain {} of the {} epoch ({})",
+            or_dash(lag.live_p95_s, |v| format!("{v:.1} s")),
+            or_dash(lag.chain_s, |v| format!("{v:.2} s")),
+            or_dash(lag.epoch_s, |v| format!("{v} s")),
+            or_dash(share, |v| format!("{v:.0} %"))
         ),
     );
     let windows = match (&c.history.open_from, &c.history.open_to) {
@@ -238,19 +252,31 @@ fn lines(view: &View, style: &Style) -> String {
         style,
         "governor",
         &format!(
-            "credit {:.0} % · parts max {} · merges {:.2} · wanted {}",
-            g.credit_ratio * 100.0,
-            n(style, g.parts_max.into()),
-            g.merge_pool_ratio,
+            "credit {} · parts max {} · merges {} · wanted {}",
+            or_dash(g.credit_ratio, |r| format!("{:.0} %", r * 100.0)),
+            or_dash(g.parts_max, |p| n(style, p.into())),
+            or_dash(g.merge_pool_ratio, |m| format!("{m:.2}")),
             n(style, g.wanted)
         ),
     );
-    let m = &view.doc.memory.collect;
+    let m = &view.doc.memory;
+    let used = |u: &MemoryUse| {
+        format!(
+            "{} / {}",
+            or_dash(u.used_bytes, bytes),
+            bytes(u.limit_bytes)
+        )
+    };
     row(
         &mut s,
         style,
         "memory",
-        &format!("collect {} / {}", bytes(m.used_bytes), bytes(m.limit_bytes)),
+        &format!(
+            "collect {} · clickhouse {} · postgres {}",
+            used(&m.collect),
+            used(&m.clickhouse),
+            used(&m.postgres)
+        ),
     );
     s
 }
@@ -297,7 +323,7 @@ fn stages(view: &View, style: &Style) -> String {
             ["STAGE", "IN FLIGHT", "OLDEST", "RATE", "USE"],
         );
     }
-    let dash = "—";
+    let dash = DASH;
     let l = &view.limits;
     if let Some(c) = &view.collect {
         collect_rows(&mut s, style, view, c);
@@ -313,25 +339,24 @@ fn stages(view: &View, style: &Style) -> String {
                 .epoch
                 .map_or_else(|| "no epoch".to_owned(), |e| format!("epoch {e}")),
             dash,
-            &format!("{chain_s:.2} s"),
+            &or_dash(chain_s, |c| format!("{c:.2} s")),
             &format!(
                 "of {epoch_s:.1} s  {}",
-                meter(style, ratio_f(chain_s, epoch_s))
+                or_dash(chain_s, |c| meter(style, ratio_f(c, epoch_s)))
             ),
         ],
     );
-    let opt = |v: Option<f64>, f: &dyn Fn(f64) -> String| v.map_or_else(|| "—".to_owned(), f);
     cells(
         &mut s,
         style,
         [
             "engine",
-            &format!("parts {}", opt(g.parts, &|p| format!("{p:.0}"))),
+            &format!("parts {}", or_dash(g.parts, |p| format!("{p:.0}"))),
             dash,
             dash,
             &format!(
                 "{PARTS_CALM:.0} / {PARTS_HOT:.0} / {PARTS_STOP:.0}  merges {} · delayed inserts {}",
-                opt(g.merges, &|m| format!("{:.0}%", m * 100.0)),
+                or_dash(g.merges, |m| format!("{:.0}%", m * 100.0)),
                 g.delayed
             ),
         ],
@@ -546,8 +571,9 @@ fn credit(view: &View, style: &Style) -> String {
     let l = &view.limits;
     let _ = writeln!(
         s,
-        "governor  credit {:.0} % · last change: {}",
-        ratio(g.credit, g.cap) * 100.0,
+        "governor  credit {} · last change: {}",
+        g.credit_ratio()
+            .map_or_else(|| NOT_READ.to_owned(), |r| format!("{:.0} %", r * 100.0)),
         visible(&g.reason)
     );
     let mut held = Vec::new();
@@ -561,16 +587,15 @@ fn credit(view: &View, style: &Style) -> String {
             writeln!(s, "{name}\t{text}\t{}", mark(style, past))
         };
     };
-    let parts = g.parts.unwrap_or(0.0);
     input(
         &mut s,
         "parts max",
         format!(
             "{} (halves above {PARTS_HOT:.0}, zero above {PARTS_STOP:.0})",
             g.parts
-                .map_or_else(|| "not read".to_owned(), |p| format!("{p:.0}"))
+                .map_or_else(|| NOT_READ.to_owned(), |p| format!("{p:.0}"))
         ),
-        parts > PARTS_HOT,
+        g.parts.is_some_and(|p| p > PARTS_HOT),
     );
     input(
         &mut s,
@@ -578,22 +603,27 @@ fn credit(view: &View, style: &Style) -> String {
         format!(
             "pool {} (halves above {MERGES_HOT})",
             g.merges
-                .map_or_else(|| "not read".to_owned(), |m| format!("{m:.2}"))
+                .map_or_else(|| NOT_READ.to_owned(), |m| format!("{m:.2}"))
         ),
         g.merges.is_some_and(|m| m > MERGES_HOT),
     );
     let epoch_s = float(g.epoch_ms) / 1000.0;
-    let chain = g.chain.unwrap_or(0.0);
     input(
         &mut s,
         "chain",
-        format!(
-            "{:.2} s of {epoch_s} s ({:.0} %, halves above {:.0} %)",
-            chain * epoch_s,
-            chain * 100.0,
-            CHAIN_HOT * 100.0
-        ),
-        chain > CHAIN_HOT,
+        match g.chain {
+            Some(chain) => format!(
+                "{:.2} s of {epoch_s} s ({:.0} %, halves above {:.0} %)",
+                chain * epoch_s,
+                chain * 100.0,
+                CHAIN_HOT * 100.0
+            ),
+            None => format!(
+                "{NOT_READ} of {epoch_s} s (halves above {:.0} %)",
+                CHAIN_HOT * 100.0
+            ),
+        },
+        g.chain.is_some_and(|c| c > CHAIN_HOT),
     );
     input(
         &mut s,

@@ -1,0 +1,18 @@
+#!/bin/sh
+# The crash drill on the development host (docs/spec/code.md#crash-drill): the harness bigbrotr-replay crash-drill on
+# the load test stack with tests/load/crash.yaml (ClickHouse on LazyFS) and the test corpus, with the flags of this
+# command; it prints acked_epochs_checked <n> last. tools/longrun job crash runs it. The test corpus is read only:
+# BB_CORPUS, default the archive of the dev host. The ClickHouse container needs /dev/fuse and SYS_ADMIN, no root on
+# the host: LazyFS drops the writes inside it.
+#   tests/load/crash-drill [--cycles 20] [--minutes 3] [--memory 24GB]
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+corpus=${BB_CORPUS:-/work/archive/bigbrotr-python-2026}
+# 2,000 relay listeners and their sockets: a service manager can start this with a soft limit of 1,024 open files.
+ulimit -n "$(ulimit -Hn)"
+# The cores of measurements of the development host (tools/longrun, CPUS), for the containers too.
+if [ -z "${BB_LOAD_CPUS+x}" ] && [ "$(nproc --all)" -gt 23 ]; then export BB_LOAD_CPUS=16-23; fi
+# The project whose containers a full gate pauses (tools/longrun sets bigbrotr-crash), never the load test's.
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-bigbrotr-crash}"
+exec cargo run --release --locked --quiet -p bigbrotr-replay -- crash-drill --compose tests/load/compose.yaml \
+  --crash tests/load/crash.yaml --corpus "$corpus" "$@"
