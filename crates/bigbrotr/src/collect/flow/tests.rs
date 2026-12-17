@@ -25,6 +25,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Governor, Live};
 use bigbrotr_store::metrics::StoreMetrics;
+use bigbrotr_store::pg::rows;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Ack, ColdBytes};
@@ -668,11 +669,9 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
             .unwrap();
         at
     };
+    // The test's own connection: the terminate below spares it.
     let row_at = async || {
-        Coordination::connect(&db.postgres_url())
-            .await
-            .unwrap()
-            .governor()
+        rows::governor::read(db.postgres())
             .await
             .unwrap()
             .map(|g| (g.at, g.live))
