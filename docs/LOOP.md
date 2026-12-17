@@ -25,7 +25,7 @@ open PR never holds back a start.
    `implementer` with the issue and the suspect PR's number.
 4. OWNER: only the owner acts; agents skip it.
 5. `correctness` issues.
-6. `start`: the issues of the line, in its order.
+6. `start`: the items of the line, in its order.
 7. `study`, `replan`, the `close` pass (beside later work).
 8. `plan` for a dry lane; then a due `sweep` or `soak`.
 
@@ -40,7 +40,7 @@ A `model=` on a line is the model and effort to pass to that agent
 | PR, step `review` | Start the `reviewer` in the `mode=` of the line (`plan` only for a plan PR). Post its report as one PR comment (`gh pr comment N --body-file`) |
 | PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, or the open box |
 | PR, step `train`, `wait`, `owner` or `blocked` | Nothing (`blocked` by "spec conflict": the `replan PR` line acts) |
-| `start` | For each issue: `gh issue edit N --add-assignee @me`, then an `implementer` with the number |
+| `start` | For each item, an issue or a bundle `#N+#M` (one worker): `tools/tick --claim N M`, then one `implementer` with the numbers |
 | `study #N` | Claim it, start the `planner`. A queued measurement: `gh issue edit N --add-label needs-time --remove-assignee @me`; its result removes the label. One that `tools/longrun` cannot queue: the study says so, and a PR changes `tools/longrun` (lock `process`) |
 | `publish plan/wave` | `tools/publish-issues plan/wave`; refused at the cap `open_issues`: again later |
 | `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR. With `claim`: claim N; remove the assignee when the planner run ends |

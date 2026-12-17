@@ -14,8 +14,8 @@ The author's reasoning is not evidence: read the PR description, the comments
 and the commit messages only after you have formed your findings.
 
 **Mode pr** (a PR number):
-1. The issue: `gh pr view <N> --json closingIssuesReferences,body`, then
-   `gh issue view <issue>`. The diff: `gh pr diff <N>`. A file at the head:
+1. The issues: `gh pr view <N> --json closingIssuesReferences,body`, then
+   `gh issue view` for each. The diff: `gh pr diff <N>`. A file at the head:
    `git fetch origin pull/<N>/head && git show FETCH_HEAD:<path>`. With a
    "Review:" comment already on the PR, review only what came after it:
    `git diff <its Head: sha> FETCH_HEAD`. If a merge of `origin/dev` came
@@ -32,7 +32,7 @@ and the commit messages only after you have formed your findings.
    line `Head: <the sha you reviewed>`. Then:
    - Must fix: defects of correctness or safety, each with file, line and a
      failing input or sequence.
-   - Acceptance: each box of the issue, "met", "not met" or "cannot tell",
+   - Acceptance: each box of each issue, "met", "not met" or "cannot tell",
      with the reason.
    - Simpler: at most one line, not blocking: a shorter way to the same
      result, or "none".

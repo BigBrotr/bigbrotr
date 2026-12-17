@@ -6,6 +6,9 @@ usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.
        tools/tick --supervise        run the coordinator session in this terminal; start a fresh one when it ends
        tools/tick --restart          the coordinator, at a quiet point: end this session, the supervisor starts a fresh one
        tools/tick --stop TEXT        stop the run with a reason (.git/loop.stop); the supervisor ends the session and itself
+       tools/tick --claim N [N...]   the coordinator claims one bundle (a "start" item of tools/next): one line "N ..." in
+                                     .git/loop.bundles (tools/next counts it as one worker until its PR is open), then
+                                     "gh issue edit N ... --add-assignee @me"; its exit code
        tools/tick --self-test
 
 The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
@@ -38,6 +41,7 @@ TMP = os.environ.get("BB_TMPDIR", "/work/scratch/tmp")
 FALLBACK = "opus/high"        # models.coordinator_fallback when tools/profile cannot say
 POLL, PAUSE, FAST = 5, 60, 300   # seconds: choices
 BEAT = 75 * 60                   # seconds with no tools/status run before a restart: a choice
+CLAIMS = 200                     # lines kept in .git/loop.bundles: far more than the workers; a choice
 
 ME = os.path.abspath(__file__)
 ROOT = os.path.dirname(os.path.dirname(ME))
@@ -152,6 +156,12 @@ def start(milestones):
         print("supervisor: not started. In a terminal that outlives this session (tmux, screen): %s" % cmd)
     print("run: %s\nstop: tools/tick --stop \"by hand\"\nresume: tools/tick --start %s" % (open(at("loop.run")).read().strip(), milestones))
 
+def claim(numbers, keep=CLAIMS):
+    """Write the bundle first: an issue that is assigned is FLIGHT, and must never count as a worker of its own."""
+    lines = open(at("loop.bundles")).read().splitlines()[-keep + 1:] if os.path.exists(at("loop.bundles")) else []
+    write("loop.bundles", "\n".join(lines + [" ".join(str(n) for n in numbers)]))
+    return subprocess.run(["gh", "issue", "edit", *map(str, numbers), "--add-assignee", "@me"]).returncode
+
 def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = os.path.realpath(tmp)
@@ -189,6 +199,18 @@ def self_test():
         assert text and "session end: stop" in text and open(g("loop.stop")).read().strip() == "the run is complete", "4. a stop ends both"
         assert not os.path.exists(g("loop.pid")), "4. the pid file goes"
         assert tick("--limit", "x").returncode == 2, "5. no --limit: a usage limit needs no machinery"
+        with open(os.path.join(tmp, "gh"), "w") as f:  # a fake gh: it writes its arguments and fails on issue 13
+            f.write('#!/bin/sh\necho "$@" >> %s\ncase " $* " in *" 13 "*) exit 1;; esac\n' % g("gh.args"))
+        os.chmod(os.path.join(tmp, "gh"), 0o755)
+        path, env["PATH"] = env["PATH"], tmp + os.pathsep + env["PATH"]
+        assert tick("--claim", "12", "15", "14").returncode == 0 and tick("--claim", "13").returncode == 1, "9. the exit code of gh"
+        assert open(g("loop.bundles")).read() == "12 15 14\n13\n", "9. one line per bundle, in the order given, also when gh fails"
+        assert open(g("gh.args")).read() == "issue edit 12 15 14 --add-assignee @me\nissue edit 13 --add-assignee @me\n", "9. one gh call"
+        for n in range(CLAIMS + 5):
+            tick("--claim", str(1000 + n)) if n >= CLAIMS else open(g("loop.bundles"), "a").write("%d\n" % (1000 + n))
+        kept = open(g("loop.bundles")).read().split()
+        assert len(kept) == CLAIMS and kept[-1] == str(1000 + CLAIMS + 4), "9. the file keeps the last CLAIMS bundles"
+        env["PATH"] = path
         global TESTING
         os.environ["TICK_AGENT"] = 'claude --permission-mode auto "/loop x"'
         assert command()[-1] == PROMPT, "6. a real run ignores TICK_AGENT"
@@ -220,7 +242,7 @@ def self_test():
                      lambda t: os.path.exists(g("beats")))
         age = re.search(r"session end: stop, exit -?\d+, (\d+) s", text)
         assert "no beat" not in text and age and int(age.group(1)) >= 2, "8. a session that beats goes on past BEAT: %s" % text
-    print("self-test ok: 8 cases")
+    print("self-test ok: 9 cases")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -228,6 +250,7 @@ def main():
     ap.add_argument("--supervise", action="store_true", help="run and restart the coordinator session in this terminal")
     ap.add_argument("--restart", action="store_true", help="end the coordinator session; the supervisor starts a fresh one")
     ap.add_argument("--stop", metavar="TEXT", help="stop the run with this reason")
+    ap.add_argument("--claim", metavar="N", nargs="+", type=int, help="claim the issues of one bundle: one worker")
     ap.add_argument("--test-timing", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--self-test", action="store_true", help="offline test with a stub agent in a temporary directory")
     opt = ap.parse_args()
@@ -241,6 +264,8 @@ def main():
         return supervise(*((0.1, 0, 2, 1) if opt.test_timing else ()))
     if opt.restart:
         return write("loop.restart", "the coordinator asked")
+    if opt.claim:
+        sys.exit(claim(opt.claim))
     if opt.stop:
         write("loop.stop", opt.stop)
         return log("stop: " + opt.stop)
