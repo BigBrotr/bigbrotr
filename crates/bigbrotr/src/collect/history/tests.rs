@@ -48,12 +48,37 @@ const STEP_S: u64 = 601;
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(120);
 
-/// Every name is the loopback address of the replay relays.
-struct Loopback;
+/// Every name is the loopback address of the replay relays, but the names of `down`, which do not resolve.
+struct Loopback {
+    down: BTreeSet<String>,
+}
 
 impl Resolve for Loopback {
-    async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        if self.down.contains(host) {
+            return Err(Dns::NoName);
+        }
         Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+    }
+}
+
+/// What a test changes in the wiring of `Role::start`.
+struct Wiring {
+    /// Each step moves the plan's clock on by this.
+    step_s: u64,
+    /// The real time between two steps.
+    every: Duration,
+    /// The host names that do not resolve.
+    down: BTreeSet<String>,
+}
+
+impl Default for Wiring {
+    fn default() -> Self {
+        Wiring {
+            step_s: STEP_S,
+            every: Duration::from_millis(200),
+            down: BTreeSet::new(),
+        }
     }
 }
 
@@ -67,7 +92,7 @@ async fn relays(db: &TempDb, net: &bigbrotr_replay::Handle) -> Vec<(RelayId, Rel
     out
 }
 
-/// What the tap between the actors and the stage saw, and the NEG ends it holds back.
+/// What the tap between the actors and the stage saw, and the reports it holds back.
 #[derive(Default)]
 struct Tapped {
     /// The need ids of each session.
@@ -75,6 +100,16 @@ struct Tapped {
     /// The ends of NEG sessions with a need list that the tap did not pass while `hold_neg_end` held, until the
     /// test releases their relay (`Role::release`).
     held: Vec<SessionEnd>,
+    /// The tap holds the body fetch end (`Report::Fetched`) that misses this id for the n-th time, until the test
+    /// releases its relay.
+    hold_fetched: Option<(EventId, usize)>,
+    /// The fetch ends seen so far that missed the id of `hold_fetched`.
+    missed: usize,
+    held_fetched: Vec<Report>,
+    /// The history sessions (`req`, `neg`) that the actors opened and ended, each with the plan step at which the tap
+    /// passed it (`Role::steps`).
+    opened: Vec<(RelayId, u64)>,
+    ended: Vec<(RelayId, Status, u64)>,
 }
 
 /// collect's history as the role wires it, on the plan clock of the test.
@@ -89,6 +124,7 @@ struct Role {
     tapped: Arc<Mutex<Tapped>>,
     /// The steps of the plan so far: each read of its clock.
     steps: Arc<AtomicU64>,
+    step_s: u64,
     actors: Actors,
     runner_stop: oneshot::Sender<()>,
     runner: JoinHandle<()>,
@@ -102,6 +138,15 @@ impl Role {
     /// Starts the role on `relays`, after the start repair of `collect::repair`, with `since` and a credit that never
     /// stops history.
     async fn start(db: &TempDb, relays: &[(RelayId, RelayUrl)], since: u64) -> Role {
+        Role::start_with(db, relays, since, Wiring::default()).await
+    }
+
+    async fn start_with(
+        db: &TempDb,
+        relays: &[(RelayId, RelayUrl)],
+        since: u64,
+        wiring: Wiring,
+    ) -> Role {
         let mut writer = db.writer().await;
         super::super::repair(db.store(), &mut writer).await.unwrap();
         let store = Arc::new(db.store_as("collect").await);
@@ -163,8 +208,10 @@ impl Role {
         let tapped = Arc::new(Mutex::new(Tapped::default()));
         let (hold_neg_end, hold_end) = watch::channel(false);
         let (release, mut released) = mpsc::unbounded_channel::<RelayId>();
+        let steps = Arc::new(AtomicU64::new(0));
         let tap = {
             let (tapped, stage_tx) = (Arc::clone(&tapped), stage_tx.clone());
+            let steps = Arc::clone(&steps);
             tokio::spawn(async move {
                 let mut free = HashSet::new();
                 loop {
@@ -175,21 +222,47 @@ impl Role {
                         },
                         Some(relay) = released.recv() => {
                             free.insert(relay);
-                            let ends: Vec<SessionEnd> = {
+                            let reports: Vec<Report> = {
                                 let mut t = tapped.lock().unwrap();
                                 let (go, stay) = std::mem::take(&mut t.held).into_iter().partition(|e| e.relay == relay);
                                 t.held = stay;
-                                go
+                                let (fetched, stay) = std::mem::take(&mut t.held_fetched)
+                                    .into_iter()
+                                    .partition(|r| matches!(r, Report::Fetched { relay: of, .. } if *of == relay));
+                                t.held_fetched = stay;
+                                go.into_iter().map(Report::SessionEnd).chain::<Vec<Report>>(fetched).collect()
                             };
-                            for e in ends {
-                                if stage_tx.send(Report::SessionEnd(e)).await.is_err() {
+                            for r in reports {
+                                if stage_tx.send(r).await.is_err() {
                                     return;
                                 }
                             }
                             continue;
                         }
                     };
+                    let step = steps.load(Ordering::SeqCst);
                     match &r {
+                        Report::SessionOpen(o) if matches!(o.method, Method::Req | Method::Neg) => {
+                            tapped.lock().unwrap().opened.push((o.relay, step));
+                        }
+                        Report::SessionEnd(e) if matches!(e.method, Method::Req | Method::Neg) => {
+                            tapped.lock().unwrap().ended.push((e.relay, e.status, step));
+                        }
+                        _ => {}
+                    }
+                    match &r {
+                        Report::Fetched { missed, .. } => {
+                            let mut t = tapped.lock().unwrap();
+                            if let Some((id, n)) = t.hold_fetched
+                                && missed.contains(&id)
+                            {
+                                t.missed += 1;
+                                if t.missed == n {
+                                    t.held_fetched.push(r);
+                                    continue;
+                                }
+                            }
+                        }
                         Report::Need { session, ids } => {
                             let mut t = tapped.lock().unwrap();
                             t.need
@@ -223,7 +296,7 @@ impl Role {
         let clock: Arc<dyn NetClock> = Arc::new(TokioClock::default());
         let shared = Shared {
             guard: Guard::default(),
-            resolver: Arc::new(Loopback),
+            resolver: Arc::new(Loopback { down: wiring.down }),
             table: Table::new(Arc::clone(&clock), &NetMetrics::default()),
             clock,
             ids: Arc::clone(&ids),
@@ -250,12 +323,12 @@ impl Role {
                 })
                 .collect(),
         ));
-        let steps = Arc::new(AtomicU64::new(0));
+        let step_s = wiring.step_s;
         let plan_clock: super::Clock = {
             let steps = Arc::clone(&steps);
             Arc::new(move || {
                 let n = steps.fetch_add(1, Ordering::SeqCst);
-                UNIX_EPOCH + Duration::from_secs(START_S + n * STEP_S)
+                UNIX_EPOCH + Duration::from_secs(START_S + n * step_s)
             })
         };
         let runner = Runner::new(
@@ -283,7 +356,7 @@ impl Role {
                 networks: vec![Network::Clearnet],
                 since: Some(since),
                 provenance: true,
-                every: Duration::from_millis(200),
+                every: wiring.every,
                 clock: plan_clock,
             },
         );
@@ -297,6 +370,7 @@ impl Role {
             release,
             tapped,
             steps,
+            step_s,
             actors,
             runner_stop,
             runner,
@@ -307,13 +381,18 @@ impl Role {
         }
     }
 
-    /// The held NEG ends of `relay` go to the stage, and its later ones pass.
+    /// The held NEG ends and the held fetch end of `relay` go to the stage, and its later NEG ends pass.
     fn release(&self, relay: RelayId) {
         self.release.send(relay).unwrap();
     }
 
     fn steps(&self) -> u64 {
         self.steps.load(Ordering::SeqCst)
+    }
+
+    /// The plan's clock, in Unix seconds, from the read of step `n` (1 is the first read) until the next read.
+    fn plan_s(&self, n: u64) -> u64 {
+        START_S + n.saturating_sub(1) * self.step_s
     }
 
     /// Waits over acknowledged epochs and plan steps until `probe` holds.
@@ -1106,4 +1185,246 @@ async fn body_fetch_order() {
         .await,
         0
     );
+}
+
+/// The made-up ids in the need lists that the tap saw: the ids that are not in `corpus`.
+fn made_up(tapped: &Mutex<Tapped>, corpus: &[Event]) -> BTreeSet<EventId> {
+    let corpus: BTreeSet<EventId> = corpus.iter().map(|e| e.id).collect();
+    tapped
+        .lock()
+        .unwrap()
+        .need
+        .values()
+        .flatten()
+        .filter(|id| !corpus.contains(id))
+        .copied()
+        .collect()
+}
+
+/// How often `id` was in a body request to replay relay `i`.
+fn times_asked(net: &bigbrotr_replay::Handle, i: usize, id: &EventId) -> usize {
+    asked_by_id(net, i)
+        .iter()
+        .filter(|ids| ids.contains(id))
+        .count()
+}
+
+// Race of docs/spec/collect.md#nip77, "Unserved ids": a body and the third failure of its id count from two facts, not
+// from their order. Property: a live copy of a wanted id on the session's relay, acked before the final row, takes the
+// id out of `missing`, also when the third body request of the id already failed. One NIP-77 replay relay announces 1
+// event of 2023-11 and serves no `REQ` (`Hostile::AdvertisePopular`); its NEG session of 2023-11 wants the id and asks
+// it 3 times. The tap holds the end of the third request (its `EOSE` came without the id). The test then publishes
+// the event on the relay, its live subscription brings it, and once its sighting is in `sightings` the tap gives the
+// stage that end. Oracles: the request log of the replay relay, `sightings` and `sessions FINAL`, read with SQL of
+// this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_copy_after_third_failure() {
+    let db = TempDb::new().await;
+    let events = synthetic(1);
+    let id = events[0].id;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::AdvertisePopular],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    let tapped = Arc::clone(&role.tapped);
+    tapped.lock().unwrap().hold_fetched = Some((id, 3));
+    role.until("the end of the third body request held", || async {
+        !tapped.lock().unwrap().held_fetched.is_empty()
+    })
+    .await;
+    assert_eq!(times_asked(&net, 0, &id), 3);
+    assert!(sightings_of(&db, &id).await.is_empty());
+    assert_eq!(november_neg(&db, relay).await, None);
+
+    net.publish(0, events[0].clone());
+    role.until("the sighting of the live copy", || async {
+        sightings_of(&db, &id)
+            .await
+            .iter()
+            .any(|(r, _)| *r == relay.0)
+    })
+    .await;
+    role.release(relay);
+    role.until("the final row of 2023-11", || async {
+        november_neg(&db, relay).await.is_some()
+    })
+    .await;
+    role.stop().await;
+    let (status, found, missing, unserved) = november_neg(&db, relay).await.unwrap();
+    assert_eq!(
+        (status.as_str(), found, missing, unserved.as_str()),
+        ("ok", 0, 0, "")
+    );
+    assert_eq!(times_asked(&net, 0, &id), 3);
+}
+
+// Hostile case of the body fetch (docs/spec/collect.md#nip77, "Wanted rows and the body fetch"): only an id asked and
+// served is served. Property: a body request answered with a valid event of another id counts the asked id as not
+// served: after 3 such answers the id is in `missing` and `unserved`, and the other event is stored nowhere. One
+// NIP-77 replay relay announces one made-up id of 2023-11 and holds nothing else (`Hostile::Advertise`, no `serve`).
+// The tap holds the end of its NEG session of 2023-11 until its `wanted` row is in; then the relay answers each `REQ`
+// first with a signed event of another id (`Hostile::Huge`), and the tap gives the stage that end. Oracles: the
+// request log of the replay relay, `events`, `sightings` and `sessions FINAL`, read with SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_id_not_served() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::Advertise {
+            ids: 1,
+            serve: false,
+        }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.hold_neg_end.send_replace(true);
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the wanted row, the NEG end held", || async {
+        pg_count(&db, "SELECT count(*) FROM wanted WHERE relay = $1", relay).await == 1
+            && tapped.lock().unwrap().held.len() == 1
+    })
+    .await;
+    let made_up = made_up(&tapped, &[]);
+    assert_eq!(made_up.len(), 1, "{made_up:?}");
+    let made_up = *made_up.first().unwrap();
+    net.set_hostile(0, Some(Hostile::Huge { bytes: 0 }))
+        .unwrap();
+    role.release(relay);
+    role.until("the final row of 2023-11", || async {
+        november_neg(&db, relay).await.is_some()
+    })
+    .await;
+    role.stop().await;
+    let (status, found, missing, unserved) = november_neg(&db, relay).await.unwrap();
+    assert_eq!(
+        (status.as_str(), found, missing, unserved),
+        ("ok", 0, 1, hex::encode(made_up.0))
+    );
+    assert_eq!(times_asked(&net, 0, &made_up), 3);
+    for table in ["events", "sightings"] {
+        let n: u64 = db
+            .clickhouse()
+            .query(&format!("SELECT count() FROM {table}"))
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+}
+
+// scheduler::down_relay_waits (docs/spec/collect.md#history-wait). Property: a relay that fails or violates at each
+// history session gets the sessions of its wait, not one at each step of the plan. Two paged relays, their class
+// written by SQL: D, whose name does not resolve (each history session ends `interrupted` at its dial and covers
+// nothing), and V, which ignores `until` and holds only events newer than the plan's clock, so each walk gets copies
+// outside its filter and ends `violation` (docs/spec/collect.md#req-walk). The plan steps every 30 s of its clock,
+// as `READ_EVERY` in the role, for 2 h. Expected, from the failure ladder and the violation wait of
+// docs/spec/collect.md#backoff with the spread of ±20% and the 30 s of a step: D gets 2 to 16 sessions (241 at a
+// session per step); V's second session starts 12 to 19 min after its first end, its third 24 to 37 min after its
+// second. Oracles: the opens and ends of the sessions that the tap saw, each at its plan step; the table of the spec.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn down_relay_waits() {
+    const STEP: u64 = 30;
+    /// The step whose clock reads 2 h after the first.
+    const LAST: u64 = 1 + 2 * 3600 / STEP;
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(5, START_S + 86_400),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::IgnoreUntil],
+        classes: vec![ReplayClass::Paged, ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let (down, violating) = (relays[0].0, relays[1].0);
+    let probed = UNIX_EPOCH + Duration::from_secs(START_S);
+    for (relay, _) in &relays {
+        let probe = Probe {
+            class: Some(Class::Paged),
+            probed_at: Some(probed),
+            page: Some(500),
+            auth_required: Some(false),
+            broad_filters_refused: Some(false),
+        };
+        db.store()
+            .write_probe(*relay, probed, &probe)
+            .await
+            .unwrap();
+    }
+    let wiring = Wiring {
+        step_s: STEP,
+        every: Duration::from_millis(100),
+        down: BTreeSet::from([relays[0].1.host().to_owned()]),
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let steps = Arc::clone(&role.steps);
+    role.until("2 h of the plan's clock", || async {
+        steps.load(Ordering::SeqCst) > LAST
+    })
+    .await;
+    let (opened, ended) = {
+        let t = role.tapped.lock().unwrap();
+        (t.opened.clone(), t.ended.clone())
+    };
+    let plan_s = |step: u64| role.plan_s(step);
+    let down_ends: Vec<(Status, u64)> = ended
+        .iter()
+        .filter(|(r, _, step)| *r == down && *step <= LAST)
+        .map(|(_, s, step)| (*s, *step))
+        .collect();
+    assert!(
+        (2..=16).contains(&down_ends.len()),
+        "D: {} sessions in 2 h, at the steps {:?}",
+        down_ends.len(),
+        down_ends.iter().map(|(_, step)| step).collect::<Vec<_>>()
+    );
+    assert!(
+        down_ends.iter().all(|(s, _)| *s == Status::Interrupted),
+        "{down_ends:?}"
+    );
+    let starts: Vec<u64> = opened
+        .iter()
+        .filter(|(r, _)| *r == violating)
+        .map(|(_, step)| plan_s(*step))
+        .collect();
+    let ends: Vec<(Status, u64)> = ended
+        .iter()
+        .filter(|(r, ..)| *r == violating)
+        .map(|(_, s, step)| (*s, plan_s(*step)))
+        .collect();
+    assert!(
+        starts.len() >= 3 && ends.len() >= 2,
+        "V: {starts:?} {ends:?}"
+    );
+    assert!(
+        ends.iter().all(|(s, _)| *s == Status::Violation),
+        "{ends:?}"
+    );
+    for (n, (min, max)) in [(1, (12 * 60, 19 * 60)), (2, (24 * 60, 37 * 60))] {
+        let wait = starts[n] - ends[n - 1].1;
+        assert!(
+            (min..=max).contains(&wait),
+            "V: session {} starts {wait} s after the end of session {n}: {starts:?} {ends:?}",
+            n + 1
+        );
+    }
+    role.stop().await;
 }
