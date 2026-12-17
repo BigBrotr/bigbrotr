@@ -78,7 +78,8 @@ pub enum Error {
         ledger: u32,
         known: u32,
     },
-    /// Another process holds the collect lock of this database (docs/spec/collect.md#role).
+    /// Another process holds the collect lock of this database (docs/spec/collect.md#role), or held it after this writer
+    /// opened and left a journal row of the epoch this writer was about to write.
     CollectLocked,
     /// A row of an epoch cites a relay id that the registry does not hold, so its `relays` copy cannot be written.
     NoRelay { relay: u32 },

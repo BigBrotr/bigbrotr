@@ -3358,8 +3358,8 @@ mod chain {
         );
         db.clickhouse().query(&add).execute().await.unwrap();
         // The epoch as `chain::run` seals it with every month hot: each copy in the open epoch.
-        let epoch = |recv0: i64, seal_ms: i64, w_ms: i64| {
-            let mut epoch = testkit::epoch(1);
+        let epoch = |number: u64, recv0: i64, seal_ms: i64, w_ms: i64| {
+            let mut epoch = testkit::epoch(number);
             for (i, (e, _)) in sent.iter().enumerate() {
                 let recv = recv0 + i64::try_from(i).unwrap();
                 epoch.push(known_copy(e, relay, recv), Seen::New);
@@ -3368,7 +3368,7 @@ mod chain {
             epoch
         };
         let mut w = db.writer().await;
-        assert!(w.commit(&epoch(RECV0, SEAL_MS, W_MS)).await.is_err());
+        assert!(w.commit(&epoch(1, RECV0, SEAL_MS, W_MS)).await.is_err());
         drop(w);
         assert_eq!(ids_of(&db, "events").await, sorted_ids(&written));
         assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
@@ -3380,15 +3380,15 @@ mod chain {
             .await
             .unwrap();
 
-        // The restart, a day later: a new writer numbers its first epoch after the last `batch` row, and no W covers
-        // the rows, so the relay serves each again.
+        // The restart, a day later: a new writer numbers its first epoch after the last `batch` and `epoch_journal`
+        // row (the cut epoch 1 left its journal row), and no W covers the rows, so the relay serves each again.
         let ack = db
             .writer()
             .await
-            .commit(&epoch(CLOCK0 - 1_000, CLOCK0, CLOCK0))
+            .commit(&epoch(2, CLOCK0 - 1_000, CLOCK0, CLOCK0))
             .await
             .unwrap();
-        assert_eq!((ack.epoch, ack.w_ms), (1, CLOCK0));
+        assert_eq!((ack.epoch, ack.w_ms), (2, CLOCK0));
         for table in ["events", "sightings"] {
             assert_eq!(ids_of(&db, table).await, sorted_ids(&sent), "{table}");
             assert_eq!(by_kind(&db, table).await, kinds_of(&sent), "{table}");
@@ -4091,9 +4091,16 @@ mod chain {
                 w.close_open_sessions().await.unwrap();
                 open = [None; 3];
                 random_checks(&db, &relays, &sent, false, &at).await;
-                number =
-                    u64::try_from(pg_count(&db, "SELECT coalesce(max(epoch), 0) FROM batch").await)
-                        .unwrap();
+                // As the new writer numbers: after the last `batch` and `epoch_journal` row.
+                number = u64::try_from(
+                    pg_count(
+                        &db,
+                        "SELECT greatest((SELECT coalesce(max(epoch), 0) FROM batch), \
+                         (SELECT coalesce(max(epoch), 0) FROM epoch_journal))",
+                    )
+                    .await,
+                )
+                .unwrap();
                 continue;
             }
             w.commit(&epoch).await.unwrap();
@@ -4584,8 +4591,9 @@ mod chain {
     // Property: with the writer held after its `events` step (INSERT on `sightings` refused), `epoch_journal` holds one
     // row of the epoch with one entry per sighting whose id has a body row in the epoch: the `events` key of the body,
     // relay, method, first_seen, and the epoch's `ins`; a sighting of an id stored by an earlier epoch is not in it. A
-    // second try of the same epoch leaves the same one row. After the transaction no row is left. An epoch with no
-    // body row, and an epoch with provenance `off` (bodies, no sighting), held after the same step, write none.
+    // second try of the same epoch leaves the same one row. After the transaction no row is left, and none after the
+    // epoch is sent again after its ack. An epoch with no body row, and an epoch with provenance `off` (bodies, no
+    // sighting), held after the same step, write none.
     // Source of truth: the layout of docs/spec/data.md#postgresql, decoded here, and the copies the test made.
     #[tokio::test]
     async fn journal_row_until_acknowledged() {
@@ -4620,6 +4628,9 @@ mod chain {
         }
         assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 60);
         allow(&db, "sightings").await;
+        w.commit(&epoch).await.unwrap();
+        assert!(journal(&db).await.is_empty());
+        // Sent again after its ack: the steps run again, and the row they write goes with the confirmation.
         w.commit(&epoch).await.unwrap();
         assert!(journal(&db).await.is_empty());
 
@@ -4983,6 +4994,110 @@ mod chain {
         assert_eq!(
             journal(&db).await.iter().map(|r| r.0).collect::<Vec<_>>(),
             [1]
+        );
+    }
+
+    /// The holders of the collect lock in the database of `db`: an ended session leaves the list when its backend exits,
+    /// which is after `pg_terminate_backend` or the close of its client answers.
+    async fn lock_holders(db: &TempDb) -> i64 {
+        pg_count(
+            db,
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .await
+    }
+
+    // Property: a writer that opened before another writer journaled an epoch of the number it is about to write never
+    // replaces that row: once the other writer has ended and the lock is free again, its commit of that epoch is
+    // `CollectLocked` with the lock in its hand and no body of its epoch sent, the foreign row stays whole, and the
+    // completion writes the sightings of its bodies. Source of truth: `pg_terminate_backend`, the lock taken by a second
+    // store, and `events`, `sightings`, `epoch_journal` and `pg_locks` read with SQL.
+    #[tokio::test]
+    async fn stale_writer_keeps_a_foreign_journal_row() {
+        let db = TempDb::new().await;
+        let relays = relays(&db, 1).await;
+        let events = synthetic(10);
+        let collect = db.store_as("collect").await;
+        let mut a = collect
+            .collect_writer(collect.collect_lock().await.unwrap())
+            .await
+            .unwrap();
+        a.commit(&walk(1, &events[..3], &relays, 1_000))
+            .await
+            .unwrap();
+        db.postgres()
+            .query(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap();
+
+        // B opens after A's epoch 1, so it numbers its first epoch 2, as A does.
+        let other = db.store_as("collect").await;
+        let mut b = other
+            .collect_writer(other.collect_lock().await.unwrap())
+            .await
+            .unwrap();
+        refuse(&db, "sightings").await;
+        assert!(
+            b.commit(&walk(2, &events[3..7], &relays, 2_000))
+                .await
+                .is_err()
+        );
+        allow(&db, "sightings").await;
+        let foreign = journal(&db).await;
+        assert_eq!(
+            foreign.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
+            [(2, 4)]
+        );
+        drop(b);
+        drop(other);
+        while lock_holders(&db).await > 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let e = a
+            .commit(&walk(2, &events[7..], &relays, 3_000))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, bigbrotr_store::Error::CollectLocked), "{e}");
+        // A took the lock again: the refusal is the journal row, not the lock.
+        assert_eq!(lock_holders(&db).await, 1);
+        assert_eq!(journal(&db).await, foreign);
+        assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 7);
+        drop(a);
+        drop(collect);
+        while lock_holders(&db).await > 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let collect = db.store_as("collect").await;
+        let mut c = collect
+            .collect_writer(collect.collect_lock().await.unwrap())
+            .await
+            .unwrap();
+        let done = c.complete_journal().await.unwrap();
+        assert_eq!(
+            done.iter()
+                .map(|d| (d.epoch, d.sightings, d.not_found))
+                .collect::<Vec<_>>(),
+            [(2, 4, 0)]
+        );
+        assert!(journal(&db).await.is_empty());
+        assert_eq!(
+            ch_count(
+                &db,
+                "SELECT count() FROM events LEFT ANTI JOIN sightings USING id"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM sightings FINAL").await,
+            7
         );
     }
 

@@ -626,7 +626,8 @@ fn entry(b: u8, relay: u32) -> Entry {
     }
 }
 
-// Property: the row functions of `epoch_journal` write what they read: `upsert` replaces the row of an epoch whole,
+// Property: the row functions of `epoch_journal` write what they read: `write` takes a row of the epoch with the same
+// content as written and leaves a row of other content as it is,
 // `read` gives the rows by epoch with every byte of every entry (the extreme values of each field, a negative
 // first_seen), `max_epoch` the highest epoch, `delete` one row; the bytes are the layout of data.md#postgresql, little
 // endian, 87 per entry. A row whose bytes are not whole entries is an error that names its epoch. Source of truth: the
@@ -638,12 +639,21 @@ async fn epoch_journal_round_trip() {
     assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 0);
     assert_eq!(epoch_journal::read(pg).await.unwrap(), []);
     let first = [entry(1, 3), entry(2, u32::MAX)];
-    epoch_journal::upsert(pg, 9, 20_796, &first).await.unwrap();
     let second = [entry(3, 0)];
-    epoch_journal::upsert(pg, 9, u16::MAX, &second)
-        .await
-        .unwrap();
-    epoch_journal::upsert(pg, 4, 0, &first).await.unwrap();
+    assert!(
+        epoch_journal::write(pg, 9, u16::MAX, &second)
+            .await
+            .unwrap()
+    );
+    // A try again of the same epoch finds its own row; a row of other content, entries or `ins`, is foreign and stays.
+    assert!(
+        epoch_journal::write(pg, 9, u16::MAX, &second)
+            .await
+            .unwrap()
+    );
+    assert!(!epoch_journal::write(pg, 9, u16::MAX, &first).await.unwrap());
+    assert!(!epoch_journal::write(pg, 9, 20_796, &second).await.unwrap());
+    assert!(epoch_journal::write(pg, 4, 0, &first).await.unwrap());
     assert_eq!(
         epoch_journal::read(pg).await.unwrap(),
         [

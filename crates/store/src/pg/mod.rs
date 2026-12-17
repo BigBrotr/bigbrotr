@@ -566,8 +566,9 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
 /// `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert day of each locator in
 /// `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of the epoch. `sent` is the
 /// epoch and the transaction id of the last transaction sent before this one. When that transaction is of this epoch
-/// and committed, its answer was lost (or the epoch is sent again after its ack): nothing is written again. Any other `batch` row of this epoch
-/// number, of another writer, makes the INSERT fail: it never confirms this epoch.
+/// and committed, its answer was lost (or the epoch is sent again after its ack): only the journal row, which a send
+/// after the ack wrote again, is deleted. Any other `batch` row of this epoch number, of another writer, makes the
+/// INSERT fail: it never confirms this epoch.
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
     ack: &Ack,
@@ -585,7 +586,7 @@ pub(crate) async fn commit_epoch(
             .map_err(pg_error(at))?
             .get(0);
         if status.as_deref() == Some("committed") {
-            return Ok(());
+            return epoch_journal::delete(pg, ack.epoch).await;
         }
     }
     pg.batch_execute("BEGIN; SET LOCAL statement_timeout = 5000")

@@ -1,5 +1,5 @@
 //! `epoch_journal`: the sightings of one epoch of collect whose bodies are written and that is not acknowledged
-//! (docs/spec/flow.md#epoch). The writer of collect upserts the row before the `events` step, the epoch transaction
+//! (docs/spec/flow.md#epoch). The writer of collect writes the row before the `events` step, the epoch transaction
 //! deletes it, and the start of collect writes the sightings of a row that a crash left
 //! (docs/spec/collect.md#start-stop-crash, step 3.0).
 
@@ -49,24 +49,32 @@ fn encode(entries: &[Entry]) -> Vec<u8> {
     out
 }
 
-/// Writes the row of `epoch`; a row of the same epoch, from an earlier try of it, is replaced whole.
-pub async fn upsert(
+/// Writes the row of `epoch`. `false` when a row of that epoch with other content is there: another writer wrote it
+/// (a writer opened earlier does not see rows written after its open), and only the completion of collect may take it.
+/// A row with the same content is this writer's own from an earlier try of the epoch, or a twin that holds the same
+/// sightings: either one is taken as written.
+pub async fn write(
     c: &impl GenericClient,
     epoch: u64,
     ins: u16,
     entries: &[Entry],
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     // An epoch holds at most 1,000,000 sightings (docs/spec/flow.md#epoch), so `n` fits; a count that did not would
     // disagree with the bytes, and `read` refuses such a row.
     let n = i32::try_from(entries.len()).unwrap_or(i32::MAX);
-    c.execute(
-        "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (epoch) DO UPDATE SET ins = EXCLUDED.ins, n = EXCLUDED.n, rows = EXCLUDED.rows",
-        &[&key(epoch), &i32::from(ins), &n, &encode(entries)],
-    )
-    .await
-    .map_err(pg_error("write the epoch journal"))?;
-    Ok(())
+    // The tries of one epoch send the same `Epoch`, so their rows are equal byte for byte. The no-op update makes the
+    // count 1 for such a row; the WHERE leaves a foreign row as it is, with a count of 0.
+    let written = c
+        .execute(
+            "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (epoch) DO UPDATE SET n = EXCLUDED.n \
+             WHERE epoch_journal.ins = EXCLUDED.ins AND epoch_journal.n = EXCLUDED.n \
+             AND epoch_journal.rows = EXCLUDED.rows",
+            &[&key(epoch), &i32::from(ins), &n, &encode(entries)],
+        )
+        .await
+        .map_err(pg_error("write the epoch journal"))?;
+    Ok(written == 1)
 }
 
 /// Every row, by epoch. A row whose `rows` does not hold `n` entries of `ENTRY_BYTES`, or whose epoch or `ins` is out

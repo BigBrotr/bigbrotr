@@ -905,20 +905,27 @@ impl Writer {
     }
 
     /// Step 1, beside the relay copies: the `epoch_journal` row of the epoch, on the connection of the collect lock.
-    /// None for an epoch with no body row that has a sighting.
+    /// None for an epoch with no body row that has a sighting. A row of another writer with this epoch number is
+    /// `CollectLocked`, before any body: that writer took the lock after this one opened, and replacing its row would
+    /// lose the sightings it holds.
     async fn write_journal(&self, epoch: &Epoch) -> Result<(), Error> {
         let entries = epoch.journal();
         if entries.is_empty() {
             return Ok(());
         }
         let mut connection = self.pg.lock().await;
-        epoch_journal::upsert(
+        let written = epoch_journal::write(
             connection.client().await?,
             epoch.number,
             epoch.ins,
             &entries,
         )
-        .await
+        .await?;
+        if written {
+            Ok(())
+        } else {
+            Err(Error::CollectLocked)
+        }
     }
 
     /// Step 2: the bodies, one INSERT per month partition, so each insert makes one part.
