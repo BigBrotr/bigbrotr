@@ -4,6 +4,8 @@
 //! - `over_at` is the first millisecond at which the unread time of the last 60 s passes 10 s while reading stays
 //!   stopped, and `passed` says so there and not one millisecond before.
 //! - Past the cap of kept spans, the sum only grows: a session can end earlier, never cover more unread time.
+//! - The kind note of a live session row is short: the skipped kinds as runs, at most `RUNS_MAX`, and every skipped
+//!   kind inside one, against runs written here by hand from the rules of the policy.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -12,7 +14,10 @@ use std::time::Duration;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 
-use super::{PAUSE_LIMIT, PAUSE_WINDOW, Pauses, SPANS};
+use bigbrotr_core::policy::Selector;
+use bigbrotr_core::{Kind, KindPolicy, Level};
+
+use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pauses, RUNS_MAX, SPANS};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -160,4 +165,69 @@ fn merged_spans_only_add() {
     // Each merge adds the shortest read between two spans: 2 ms, of the SPANS merges.
     assert!(kept <= truth + 2 * cap, "kept {kept} ms");
     assert!(p.unread(now) < PAUSE_WINDOW);
+}
+
+/// The policy of collect (`KindPolicy::new(&[], Level::Full)`: the ephemeral kinds 20000 to 29999 at `skip`) gives
+/// one run: a note of 25 B, where the list of the 10,000 kinds was 60 KB in each live session row.
+#[test]
+fn production_note_is_one_run() {
+    let kinds = Kinds::of(&KindPolicy::new(&[], Level::Full).unwrap());
+    let note = kinds.note();
+    assert_eq!(note, r#""skipped":[[20000,29999]]"#);
+    assert_eq!(note.len(), 25);
+    // A kind named at `skip` and an ephemeral kind named at `full`: the runs around them.
+    let rules = [
+        (Selector::Kind(Kind(7)), Level::Skip),
+        (Selector::Kind(Kind(24_133)), Level::Full),
+    ];
+    let kinds = Kinds::of(&KindPolicy::new(&rules, Level::Full).unwrap());
+    assert_eq!(
+        kinds.note(),
+        r#""skipped":[[7,7],[20000,24132],[24134,29999]]"#
+    );
+}
+
+/// Hostile: the rules skip 2,000 single kinds far apart (0, 2, ..., 3998) under an open default, so the skipped kinds
+/// make 2,001 runs with the ephemeral one. The note holds `RUNS_MAX` runs: the 1,937 gaps of one kept kind that come
+/// first are filled, the wide gap before the ephemeral run stays. So the note can name kept kinds (1, 3, ..., 3873) as
+/// skipped, which makes only their absence unknown, and every skipped kind stays inside a run. The bound of any
+/// policy: 64 runs of at most 13 B, 63 commas, 2 brackets and the key, 907 B.
+#[test]
+fn many_runs_merge_to_the_cap() {
+    let rules: Vec<(Selector, Level)> = (0..2_000u16)
+        .map(|i| (Selector::Kind(Kind(2 * i)), Level::Skip))
+        .collect();
+    let policy = KindPolicy::new(&rules, Level::Full).unwrap();
+    let kinds = Kinds::of(&policy);
+    let Kinds::Skipped(runs) = &kinds else {
+        panic!("want skipped runs, got {kinds:?}");
+    };
+    let want: Vec<_> = std::iter::once(0..=3874u16)
+        .chain((3876..=3998u16).step_by(2).map(|k| k..=k))
+        .chain(std::iter::once(20_000..=29_999))
+        .collect();
+    assert_eq!(want.len(), RUNS_MAX);
+    assert_eq!(runs, &want);
+    for k in 0..=u16::MAX {
+        if policy.level(Kind(k)) == Level::Skip {
+            assert!(runs.iter().any(|r| r.contains(&k)), "kind {k} not in a run");
+        }
+    }
+    assert!(kinds.note().len() <= 907);
+
+    // The worst case of length: 64 runs of 5-digit kinds, kept kinds between them.
+    let rules: Vec<(Selector, Level)> = (0..64u16)
+        .map(|i| (Selector::Kind(Kind(65_535 - 2 * i)), Level::Skip))
+        .collect();
+    let kinds = Kinds::of(&KindPolicy::new(&rules, Level::Full).unwrap());
+    let Kinds::Skipped(runs) = &kinds else {
+        panic!("want skipped runs, got {kinds:?}");
+    };
+    // The ephemeral run and 64 singles: 65 runs, so the closest pair, 65409 and 65411, becomes one.
+    assert_eq!(runs.len(), RUNS_MAX);
+    assert_eq!(runs[1], 65_409..=65_411);
+    let note = kinds.note();
+    // `[20000,29999]`, `[65409,65411]` and 62 singles `[n,n]` of 13 B each, 63 commas, 2 brackets, the key.
+    assert_eq!(note.len(), 13 * 64 + 63 + 2 + 10);
+    assert_eq!(note.len(), 907);
 }

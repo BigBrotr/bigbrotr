@@ -12,8 +12,9 @@ use bigbrotr_core::doc::{
     Memory, MemoryUse, ProblemDoc, RoleState, Roles, SchemaVersions, StatusDoc, StatusFormat,
     Verdict, VerdictState, VerifyCycle,
 };
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
-use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
@@ -30,7 +31,7 @@ const STALE_MS: i64 = 30_000;
 /// The epochs whose chain times give `lag.chain_s`.
 const CHAIN_EPOCHS: u32 = 30;
 
-/// The rows that `status` reads, each in one statement.
+/// The rows that `status` reads, from one snapshot.
 pub(crate) struct Rows {
     pub(crate) governor: Option<Governor>,
     /// The newest batch rows of collect, the highest epoch first.
@@ -38,13 +39,13 @@ pub(crate) struct Rows {
     pub(crate) marked_days: usize,
 }
 
-/// Reads the rows. The governor row, which holds every number of collect, is one statement, so a document never
-/// mixes two ticks of collect; the chain times and the marked days are read after it.
-pub(crate) async fn read(c: &Coordination) -> Result<Rows, Error> {
+/// Reads the rows from one committed state, so a document never mixes two ticks of collect.
+pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
+    let s = c.snapshot(CHAIN_EPOCHS).await?;
     Ok(Rows {
-        governor: c.governor().await?,
-        epochs: c.epochs(CHAIN_EPOCHS).await?,
-        marked_days: c.marked_days().await?.len(),
+        governor: s.governor,
+        epochs: s.epochs,
+        marked_days: s.marked_days.len(),
     })
 }
 
@@ -464,21 +465,21 @@ pub(crate) async fn view(
     derived: &Derived,
     now_ms: i64,
 ) -> Result<View, Failed> {
-    let c = Coordination::connect(postgres_url)
+    let mut c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
-    let rows = read(&c).await.map_err(Failed::Store)?;
+    let rows = read(&mut c).await.map_err(Failed::Store)?;
     build(&rows, derived, now_ms).map_err(Failed::Unread)
 }
 
-/// The row of the relay of `url` (canonical already).
-async fn relay(postgres_url: &str, url: &str) -> Result<RelayDoc, Failed> {
+/// The row of the relay of `url`. A relay with no row is "not found" as a URL of no relay is.
+async fn relay(postgres_url: &str, url: &RelayUrl) -> Result<RelayDoc, Failed> {
     let c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
-    match c.relay_status(url).await.map_err(Failed::Store)? {
-        Some(r) => Ok(RelayDoc::of(url, &r)),
-        None => Err(Failed::NoRelay(url.to_owned())),
+    match c.relay(url).await.map_err(Failed::Store)? {
+        RelayLookup::Row(r) => Ok(RelayDoc::of(url.as_str(), &r)),
+        RelayLookup::NoRelay | RelayLookup::NoRow => Err(Failed::NoRelay(url.as_str().to_owned())),
     }
 }
 
@@ -532,7 +533,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 Err(code) => return code,
             };
             runtime
-                .block_on(relay(&pg, canonical.as_str()))
+                .block_on(relay(&pg, &canonical))
                 .map(|doc| out.document(&doc, |style| text::relay(&doc, style)))
         }
         None => {

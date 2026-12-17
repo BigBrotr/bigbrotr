@@ -17,9 +17,13 @@ mod live {
     use std::net::SocketAddr;
     use std::time::Duration;
 
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bigbrotr_core::policy::Selector;
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{Class, Method, SessionId, Window};
-    use bigbrotr_net::actor::Report;
+    use bigbrotr_core::{Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
+    use bigbrotr_net::actor::{Report, Stop};
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -27,7 +31,9 @@ mod live {
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
 
-    use crate::common::actor::{BASE_MS, Run, config, replay, spawn, spawn_at, unix_s};
+    use crate::common::actor::{
+        BASE_MS, Run, config, replay, spawn, spawn_admitting, spawn_at, unix_s,
+    };
 
     /// The payload of each ping of a relay that fills the socket buffers: 125 bytes, the most a control frame holds
     /// (RFC 6455, 5.5).
@@ -51,6 +57,166 @@ mod live {
 
     async fn write(relay: &mut WebSocketStream<TcpStream>, text: &str) {
         relay.send(Message::text(text)).await.unwrap();
+    }
+
+    /// The next connection of the actor, upgraded, its frames sent at once (no Nagle wait).
+    async fn accept(listener: &TcpListener) -> WebSocketStream<TcpStream> {
+        let (tcp, _) = listener.accept().await.unwrap();
+        tcp.set_nodelay(true).unwrap();
+        tokio_tungstenite::accept_async(tcp).await.unwrap()
+    }
+
+    fn event_msg(sub: &str, e: &Event) -> String {
+        format!(
+            r#"["EVENT","{sub}",{}]"#,
+            String::from_utf8(e.to_json()).unwrap()
+        )
+    }
+
+    /// `kinds` as JSON numbers, written here apart from the actor's code.
+    fn list(kinds: impl IntoIterator<Item = u16>) -> String {
+        let items: Vec<String> = kinds.into_iter().map(|k| k.to_string()).collect();
+        format!("[{}]", items.join(","))
+    }
+
+    /// One case of `kept_kinds_filter`: the rules and the default, the `kinds` of the live `REQ`, the note of its rows.
+    type Case = (Vec<(Selector, Level)>, Level, Option<String>, String);
+
+    /// The live filter from the kind levels (docs/spec/collect.md#live, "The filter"; #sessions, the `filter`
+    /// column). When at most 64 kinds are at a level other than `skip` (with `default = "skip"` and a short list, or
+    /// an open default whose rules skip all other kinds), the live `REQ` lists them and the session row carries
+    /// `kept`; with 65, the `REQ` asks for all kinds and the row carries `skipped`, every kind at `skip`, the
+    /// ephemeral ones included. The row writes the kinds as sorted closed runs. A relay that sends a kind outside the
+    /// listed filter gets it dropped at admission as `skipped`, and the recovery `REQ` of the next socket lists the
+    /// same kinds. Source of truth: the rules of each case, resolved by hand (`KindPolicy` resolves them in core); the
+    /// frames the scripted relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn kept_kinds_filter() {
+        let full = |k: u16| (Selector::Kind(Kind(k)), Level::Full);
+        let range = |lo: u16, hi: u16| (Selector::Range(Kind(lo), Kind(hi)), Level::Full);
+        let skip = |lo: u16, hi: u16| (Selector::Range(Kind(lo), Kind(hi)), Level::Skip);
+        // (rules, default, the kinds of the `REQ`, the note of the row)
+        let cases: Vec<Case> = vec![
+            (
+                vec![full(7), (Selector::Kind(Kind(1)), Level::Meta)],
+                Level::Skip,
+                Some("[1,7]".into()),
+                r#""kept":[[1,1],[7,7]]"#.into(),
+            ),
+            (
+                vec![range(100, 163)],
+                Level::Skip,
+                Some(list(100..=163)),
+                r#""kept":[[100,163]]"#.into(),
+            ),
+            (
+                vec![range(100, 164)],
+                Level::Skip,
+                None,
+                r#""skipped":[[0,99],[165,65535]]"#.into(),
+            ),
+            // The policy of collect: only the ephemeral kinds are skipped.
+            (
+                Vec::new(),
+                Level::Full,
+                None,
+                r#""skipped":[[20000,29999]]"#.into(),
+            ),
+            (
+                vec![(Selector::Kind(Kind(7)), Level::Skip)],
+                Level::Full,
+                None,
+                r#""skipped":[[7,7],[20000,29999]]"#.into(),
+            ),
+            // A named ephemeral kind is kept: it is not in `skipped`.
+            (
+                vec![full(24_133)],
+                Level::Lean,
+                None,
+                r#""skipped":[[20000,24132],[24134,29999]]"#.into(),
+            ),
+            // An open default whose rules skip all but kinds 1 and 7: the listed filter is exact.
+            (
+                vec![skip(0, 0), skip(2, 6), skip(8, 65_535)],
+                Level::Full,
+                Some("[1,7]".into()),
+                r#""kept":[[1,1],[7,7]]"#.into(),
+            ),
+        ];
+        for (rules, default, kinds, note) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let policy = KindPolicy::new(&rules, default).unwrap();
+            let mut run =
+                spawn_admitting(listener.local_addr().unwrap(), policy, Arc::new(|_| None));
+            let mut relay = accept(&listener).await;
+            let asked = match &kinds {
+                Some(k) => format!(r#"{{"kinds":{k},"limit":0}}"#),
+                None => r#"{"limit":0}"#.to_owned(),
+            };
+            assert_eq!(
+                read(&mut relay).await,
+                format!(r#"["REQ","live",{asked}]"#),
+                "{rules:?}"
+            );
+            write(&mut relay, r#"["EOSE","live"]"#).await;
+            let open = run.open().await;
+            let members = asked.trim_start_matches('{').trim_end_matches('}');
+            assert_eq!(
+                open.filter,
+                format!(r#"{{{members},{note},"start":"eose"}}"#),
+                "{rules:?}"
+            );
+            let rest = run.stop(Stop::Clean).await;
+            let [Report::SessionEnd(end)] = rest.as_slice() else {
+                panic!("want the live end, got {rest:?}");
+            };
+            assert_eq!(end.filter, open.filter);
+        }
+
+        // Kinds 1 and 7 kept. The relay sends kind 1, then a kind outside the filter: one copy, one `skipped`.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rules = [(Selector::Kind(Kind(1)), Level::Full), full(7)];
+        let policy = KindPolicy::new(&rules, Level::Skip).unwrap();
+        let mut run = spawn_admitting(listener.local_addr().unwrap(), policy, Arc::new(|_| None));
+        let mut relay = accept(&listener).await;
+        read(&mut relay).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let open = run.open().await;
+        let events = fixtures::synthetic(40);
+        let kept = events.iter().find(|e| e.kind == Kind(1)).unwrap();
+        let outside = events.iter().find(|e| e.kind == Kind(6)).unwrap();
+        write(&mut relay, &event_msg("live", kept)).await;
+        write(&mut relay, &event_msg("live", outside)).await;
+        let Report::Copy { copy, .. } = run.next().await else {
+            panic!("want the copy of kind 1");
+        };
+        assert_eq!((copy.event().id, copy.session()), (kept.id, open.session));
+        // The relay closes the socket: the live session ends with the count, and the next socket asks the gap with
+        // the kept kinds.
+        relay.close(None).await.unwrap();
+        let end = run.end().await;
+        assert_eq!(end.session, open.session);
+        assert_eq!(end.found, 1);
+        assert_eq!(end.rejected, BTreeMap::from([("skipped".to_owned(), 1)]));
+        let mut relay = accept(&listener).await;
+        assert_eq!(
+            read(&mut relay).await,
+            r#"["REQ","live",{"kinds":[1,7],"limit":0}]"#
+        );
+        let Report::SessionOpen(gap) = run.next().await else {
+            panic!("want the recovery session");
+        };
+        let since = unix_s(end.ended_ms) - 120;
+        let until = unix_s(gap.started_ms);
+        assert_eq!(
+            read(&mut relay).await,
+            format!(r#"["REQ","gap",{{"kinds":[1,7],"since":{since},"until":{until}}}]"#)
+        );
+        assert_eq!(
+            gap.filter,
+            format!(r#"{{"kinds":[1,7],"since":{since},"until":{until}}}"#)
+        );
+        run.stop(Stop::Clean).await;
     }
 
     /// Pings go out every 60 s; a relay that answers none loses the socket at the third ping time (two missed
