@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::permit::{Credit, Pool};
@@ -226,6 +226,15 @@ fn ratio(a: u64, b: u64) -> f64 {
     if b == 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
+/// The running actors of the role, by relay. The history runner adds and removes them at each read of the registry
+/// (docs/spec/collect.md#relays); the steering reads them. No guard lives across an await.
+pub(super) type Actors = Arc<RwLock<BTreeMap<RelayId, Handle>>>;
+
+/// The actors to read; a panic aborts a release build, so only a test sees the lock poisoned.
+pub(super) fn read_actors(actors: &Actors) -> RwLockReadGuard<'_, BTreeMap<RelayId, Handle>> {
+    actors.read().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// What collect asks of its actors and of the history pool, kept so that each order goes out once, at its change.
 pub(super) struct Steer {
     /// The credit of the history pool of the actors.
@@ -233,7 +242,7 @@ pub(super) struct Steer {
     /// The credit that the governor sets: a register outside the pool, so that a cold hold sets the pool to 0 while
     /// the governor's value stays (docs/spec/flow.md#cold-quota, item 1).
     pub(super) wanted: Credit,
-    pub(super) actors: Arc<BTreeMap<RelayId, Handle>>,
+    pub(super) actors: Actors,
     pub(super) shares: Shares,
     /// The relays whose reads wait for their cold rows, and those whose live subscription is closed.
     held: HashSet<RelayId>,
@@ -242,12 +251,7 @@ pub(super) struct Steer {
 }
 
 impl Steer {
-    pub(super) fn new(
-        credit: Credit,
-        wanted: Credit,
-        actors: Arc<BTreeMap<RelayId, Handle>>,
-        shares: Shares,
-    ) -> Steer {
+    pub(super) fn new(credit: Credit, wanted: Credit, actors: Actors, shares: Shares) -> Steer {
         Steer {
             credit,
             wanted,
@@ -267,7 +271,7 @@ impl Steer {
 
     /// Each relay at `COLD_PER_RELAY` cold bytes or more stops its reads; below, it reads again.
     pub(super) fn cold(&mut self, cold: &ColdBytes) {
-        for (relay, actor) in self.actors.iter() {
+        for (relay, actor) in read_actors(&self.actors).iter() {
             let over = cold
                 .relays
                 .get(relay)
@@ -289,10 +293,11 @@ impl Steer {
     pub(super) fn live(&mut self, live: Live, now_ms: i64) {
         let closed: HashSet<RelayId> = match live {
             Live::Reading => HashSet::new(),
-            Live::Closed => self.actors.keys().copied().collect(),
+            Live::Closed => read_actors(&self.actors).keys().copied().collect(),
             Live::SoleClosed => self.shares.above(SOLE_SOURCE_HIGH, now_ms),
         };
-        for (relay, actor) in self.actors.iter() {
+        let actors = read_actors(&self.actors);
+        for (relay, actor) in actors.iter() {
             let close = closed.contains(relay);
             if close != self.closed.contains(relay) {
                 actor.live(if close { LiveSub::Close } else { LiveSub::Open });
@@ -300,8 +305,9 @@ impl Steer {
         }
         self.closed = closed
             .into_iter()
-            .filter(|r| self.actors.contains_key(r))
+            .filter(|r| actors.contains_key(r))
             .collect();
+        drop(actors);
         if live != self.live {
             tracing::info!(
                 live = live.as_str(),

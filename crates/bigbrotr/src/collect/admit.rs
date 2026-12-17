@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Permit;
@@ -25,7 +25,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
 use bigbrotr_store::dedupe::{KnownId, Map, Seen, WindowId};
-use bigbrotr_store::writer::{Ack, SessionMethod, SessionRow};
+use bigbrotr_store::writer::{Ack, CursorMove, SessionMethod, SessionRow};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
@@ -73,6 +73,150 @@ pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
     })
 }
 
+/// What the stage gives the history runner of a history session that the runner named (`Hub::run`), in the order
+/// of the reports of its actor.
+#[derive(Debug)]
+pub(super) enum Toward {
+    /// The need ids of a piece that are `wanted` rows now: the stage wrote them before this goes out.
+    Needed {
+        session: SessionId,
+        wanted: Vec<EventId>,
+    },
+    Piece {
+        session: SessionId,
+        need: u64,
+    },
+    Fetched {
+        session: SessionId,
+        relay: RelayId,
+        missed: Vec<EventId>,
+        unsent: Vec<EventId>,
+        refused: bool,
+    },
+    Checkpoint {
+        session: SessionId,
+    },
+    /// A copy of a watched id from its relay went to the chain: the epoch of the final row of a session sent after
+    /// this holds its sighting, or an earlier one does.
+    Sighted {
+        relay: RelayId,
+        id: EventId,
+    },
+    /// The actor ended the session: the runner writes its final row (`Hub::end`).
+    End(SessionEnd),
+}
+
+/// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
+/// reports (`Toward`) in place of writing their final row, and sends the cursor moves that the runner attaches to a
+/// final row right after that row, so a cursor never goes into an epoch before the session that proves it
+/// (docs/spec/collect.md#start-stop-crash). Clones share the state.
+#[derive(Clone)]
+pub(super) struct Hub {
+    tx: mpsc::UnboundedSender<Toward>,
+    state: Arc<Mutex<HubState>>,
+}
+
+#[derive(Default)]
+struct HubState {
+    /// The runner has ended (`Hub::close`).
+    closed: bool,
+    sessions: HashSet<SessionId>,
+    watched: HashSet<(RelayId, EventId)>,
+    cursors: HashMap<SessionId, Vec<CursorMove>>,
+}
+
+impl Hub {
+    pub(super) fn new() -> (Hub, mpsc::UnboundedReceiver<Toward>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let hub = Hub {
+            tx,
+            state: Arc::default(),
+        };
+        (hub, rx)
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, HubState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The runner started `session`: its reports go to the runner from now on.
+    pub(super) fn run(&self, session: SessionId) {
+        self.state().sessions.insert(session);
+    }
+
+    /// The runner gives the final row of `session` to the stage itself, with `cursors` to send after it.
+    pub(super) fn end(&self, session: SessionId, cursors: Vec<CursorMove>) {
+        let mut s = self.state();
+        s.sessions.remove(&session);
+        if !cursors.is_empty() {
+            s.cursors.insert(session, cursors);
+        }
+    }
+
+    /// The copies of `id` from `relay` are told to the runner (`Toward::Sighted`), or no longer.
+    pub(super) fn watch(&self, relay: RelayId, ids: &[EventId], on: bool) {
+        let mut s = self.state();
+        for id in ids {
+            if on {
+                s.watched.insert((relay, *id));
+            } else {
+                s.watched.remove(&(relay, *id));
+            }
+        }
+    }
+
+    /// The runner has ended: the reports go the usual way. A NEG session that it started and its actor still runs
+    /// covers nothing then: its wanted ids are not fetched, so its final row ends `interrupted`
+    /// (docs/spec/collect.md#nip77).
+    pub(super) fn close(&self) {
+        let mut s = self.state();
+        s.closed = true;
+        s.watched.clear();
+    }
+
+    /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
+    fn give(&self, session: SessionId, t: Toward) {
+        let s = self.state();
+        if !s.closed && s.sessions.contains(&session) {
+            // A runner that has ended reads nothing.
+            let _ = self.tx.send(t);
+        }
+    }
+
+    /// The end that the actor reported: `None` when it went to the runner, else the end to write.
+    fn ended(&self, e: SessionEnd) -> Option<SessionEnd> {
+        let mut s = self.state();
+        if !s.sessions.remove(&e.session) {
+            return Some(e);
+        }
+        if !s.closed {
+            s.sessions.insert(e.session);
+            drop(s);
+            return match self.tx.send(Toward::End(e)) {
+                Ok(()) => None,
+                Err(back) => {
+                    let Toward::End(e) = back.0 else { return None };
+                    self.state().sessions.remove(&e.session);
+                    Some(interrupted(e))
+                }
+            };
+        }
+        Some(interrupted(e))
+    }
+}
+
+/// A runner's session that the runner no longer ends: a NEG session covers nothing.
+fn interrupted(mut e: SessionEnd) -> SessionEnd {
+    if e.method == Method::Neg && e.status == Status::Ok {
+        e.status = Status::Interrupted;
+        e.window = bigbrotr_core::Window {
+            t_from: e.window.t_to,
+            t_to: e.window.t_to,
+        };
+    }
+    e
+}
+
 /// What the stage needs beside its channels.
 pub(super) struct Admission {
     pub(super) read: Read,
@@ -86,6 +230,8 @@ pub(super) struct Admission {
     pub(super) loaded: Option<(WindowId, i64)>,
     /// The sole-source share of each relay: the live state `sole_closed` closes the relays above its value.
     pub(super) shares: Shares,
+    /// The history runner, when one runs.
+    pub(super) hub: Option<Hub>,
 }
 
 /// The fallback read of the role, as the user of the store: sent again until ClickHouse answers.
@@ -262,6 +408,7 @@ struct Stage {
     hits: f64,
     expired_ms: i64,
     shares: Shares,
+    hub: Option<Hub>,
 }
 
 impl Stage {
@@ -287,6 +434,7 @@ impl Stage {
             hits: 0.0,
             expired_ms: now_ms(),
             shares: admission.shares,
+            hub: admission.hub,
         }
     }
 
@@ -294,15 +442,38 @@ impl Stage {
         match r {
             Report::Copy { copy, permit } => self.copy(Pending { copy, permit }).await,
             Report::Need { session, ids } => {
-                self.need(session, ids).await;
+                let wanted = self.need(session, ids).await;
+                self.give(session, Toward::Needed { session, wanted });
                 Ok(())
             }
-            // No actor sends these before history exists.
-            Report::Have { .. }
-            | Report::Piece { .. }
-            | Report::Fetched { .. }
-            | Report::Refused { .. }
-            | Report::Checkpoint { .. } => Ok(()),
+            Report::Piece { session, need, .. } => {
+                self.give(session, Toward::Piece { session, need });
+                Ok(())
+            }
+            Report::Fetched {
+                session,
+                relay,
+                missed,
+                unsent,
+                refused,
+            } => {
+                let t = Toward::Fetched {
+                    session,
+                    relay,
+                    missed,
+                    unsent,
+                    refused,
+                };
+                self.give(session, t);
+                Ok(())
+            }
+            Report::Checkpoint { session, .. } => {
+                self.give(session, Toward::Checkpoint { session });
+                Ok(())
+            }
+            // The have list is spot-checked from v0.2 (#586) and recorded from v0.5; a refusal paused the host
+            // in the actor's table already.
+            Report::Have { .. } | Report::Refused { .. } => Ok(()),
             Report::SessionOpen(o) => {
                 self.sessions
                     .entry(o.session)
@@ -314,6 +485,14 @@ impl Stage {
                 }
             }
             Report::SessionEnd(e) => {
+                // A history session of the runner: it writes the final row when its wanted ids are done.
+                let e = match &self.hub {
+                    Some(hub) => match hub.ended(e) {
+                        Some(e) => e,
+                        None => return Ok(()),
+                    },
+                    None => e,
+                };
                 self.last_end_ms = self.last_end_ms.max(e.ended_ms);
                 // The verdicts of the actor: every copy that it did not admit, by reason, one count each.
                 for (reason, &n) in &e.rejected {
@@ -361,10 +540,10 @@ impl Stage {
     /// The need list of a piece of a NIP-77 session (docs/spec/collect.md#nip77, "need"): an id whose body is stored or
     /// in an open epoch is a `KnownId` that the session holds; a skipped id is present and gets nothing; every other
     /// id is a `wanted` row of the session's relay, on disk before the stage takes the next report.
-    async fn need(&mut self, session: SessionId, ids: Vec<EventId>) {
+    async fn need(&mut self, session: SessionId, ids: Vec<EventId>) -> Vec<EventId> {
         // An actor opens each session before it reports on it.
         let Some(open) = self.sessions.get_mut(&session) else {
-            return;
+            return Vec::new();
         };
         let mut wanted = Vec::new();
         {
@@ -383,7 +562,15 @@ impl Stage {
             }
         }
         if !wanted.is_empty() {
-            (self.want)(open.relay, wanted).await;
+            (self.want)(open.relay, wanted.clone()).await;
+        }
+        wanted
+    }
+
+    /// Gives `t` to the runner when it runs `session`; else nothing goes anywhere.
+    fn give(&self, session: SessionId, t: Toward) {
+        if let Some(hub) = &self.hub {
+            hub.give(session, t);
         }
     }
 
@@ -464,7 +651,13 @@ impl Stage {
             now_ms(),
         );
         self.metrics.count(result, 1);
+        let (relay, id) = (p.copy.relay(), p.copy.event().id);
         let sent = self.send(Item::Copy(p.copy, seen)).await;
+        if let Some(hub) = &self.hub
+            && hub.state().watched.contains(&(relay, id))
+        {
+            let _ = hub.tx.send(Toward::Sighted { relay, id });
+        }
         drop(p.permit);
         sent
     }
@@ -541,7 +734,16 @@ impl Stage {
         self.held = held;
         for row in ready {
             self.sessions.remove(&row.id);
+            let id = row.id;
             self.send(Item::Session(row)).await?;
+            let cursors = self
+                .hub
+                .as_ref()
+                .and_then(|h| h.state().cursors.remove(&id))
+                .unwrap_or_default();
+            for c in cursors {
+                self.send(Item::Cursor(c)).await?;
+            }
         }
         Ok(())
     }
@@ -615,12 +817,12 @@ impl Stage {
 
 /// The map to read. No guard of it lives across an await, so the stage never holds the map while it waits. A panic
 /// aborts a release build, so only a test can see the lock poisoned.
-fn read_map(map: &SharedMap) -> RwLockReadGuard<'_, Map> {
+pub(super) fn read_map(map: &SharedMap) -> RwLockReadGuard<'_, Map> {
     map.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The map to change; the actors' lookups give the full check until the guard drops.
-fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Map> {
+pub(super) fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Map> {
     map.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -850,6 +1052,7 @@ mod tests {
                     map: Arc::clone(&map),
                     loaded: None,
                     shares: Shares::default(),
+                    hub: None,
                 },
                 stopping_rx,
             ));
@@ -954,6 +1157,7 @@ mod tests {
                 queue_max: 8,
                 map: Arc::default(),
                 loaded: None,
+                hub: None,
                 shares: Shares::default(),
             },
             stopping_rx,
@@ -1726,6 +1930,7 @@ mod tests {
                 metrics: AdmitMetrics::default(),
                 queue_max: 0,
                 map: Arc::new(RwLock::new(map)),
+                hub: None,
                 loaded: Some(loaded),
                 shares: Shares::default(),
             },

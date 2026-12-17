@@ -2,19 +2,19 @@
 //! event (a report of an actor, an acknowledged epoch, the end of a governor tick), never on a sleep.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, KindPolicy, Level, Method, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Handle, Ids, Limits, Report, Shared, Stop};
+use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
 use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -169,6 +169,7 @@ async fn guard_closes_subscriptions() {
         map: Arc::clone(&map),
         loaded: None,
         shares: shares.clone(),
+        hub: None,
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -212,7 +213,7 @@ async fn guard_closes_subscriptions() {
     let net_metrics = NetMetrics::default();
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
     let shared = shared(ids, &net_metrics, &map);
-    let actors: Arc<BTreeMap<RelayId, Handle>> = Arc::new(
+    let actors: Actors = Arc::new(RwLock::new(
         relays
             .iter()
             .map(|(id, url)| {
@@ -227,7 +228,7 @@ async fn guard_closes_subscriptions() {
                 (*id, a)
             })
             .collect(),
-    );
+    ));
     drop(tap);
     let mut steer = Steer::new(
         pool.credit(),
@@ -335,7 +336,7 @@ async fn guard_closes_subscriptions() {
     // The clean stop: every session ends, and the record holds each live session that a guard ended.
     let _ = stopping.send(());
     drop(steer);
-    let actors = Arc::into_inner(actors).unwrap();
+    let actors = Arc::into_inner(actors).unwrap().into_inner().unwrap();
     for a in actors.values() {
         a.stop(Stop::Clean);
     }
@@ -591,13 +592,13 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
     let ids: Arc<dyn Ids> = Arc::new(Counter(AtomicU64::new(0)));
     let shared = shared(ids, &net_metrics, &map);
     let (relay, url) = relays[0].clone();
-    let actors: Arc<BTreeMap<RelayId, Handle>> = Arc::new(
+    let actors: Actors = Arc::new(RwLock::new(
         [(
             relay,
             actor::spawn(relay, url, None, shared, pool.clone(), sink),
         )]
         .into(),
-    );
+    ));
     let next_live = async |reports: &mut mpsc::Receiver<Report>| loop {
         let r = tokio::time::timeout(DEADLINE, reports.recv())
             .await
@@ -707,7 +708,7 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
 
     drop(times);
     task.await.unwrap();
-    let actors = Arc::into_inner(actors).unwrap();
+    let actors = Arc::into_inner(actors).unwrap().into_inner().unwrap();
     for a in actors.into_values() {
         a.stop(Stop::Clean);
         a.join().await;
