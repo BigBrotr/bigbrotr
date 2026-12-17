@@ -3,7 +3,11 @@
 //! store-schema.
 
 pub mod rows;
+mod shared;
 
+pub(crate) use shared::{Again, Ended, Shared, server_end};
+
+use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -43,34 +47,37 @@ impl Store {
     /// discovery source (docs/spec/data.md#postgresql). The writer copies the row into `relays` in the first step of
     /// the first epoch that cites the id, so the copy is in ClickHouse before any row of the relay.
     pub async fn relay_id(&self, url: &RelayUrl, source: &str) -> Result<RelayId, Error> {
-        let pg = self.postgres();
         let network = url.network().as_str();
-        pg.execute(
-            "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
-            &[&url.host(), &network],
-        )
-        .await
-        .map_err(pg_error("insert the host row"))?;
-        // norm_version 1: the URL rules v1 of core::url (docs/spec/census.md#url-rules).
-        let id: i32 = pg
-            .query_one(
-                "WITH new AS (\
-                   INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
-                                      discovered_at, discovered_source) \
-                   SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
-                   ON CONFLICT (url) DO NOTHING RETURNING id) \
-                 SELECT id FROM new UNION ALL SELECT id FROM relay WHERE url = $1",
-                &[
-                    &url.as_str(),
-                    &network,
-                    &url.secret_path(),
-                    &source,
-                    &url.host(),
-                ],
-            )
-            .await
-            .map_err(pg_error("insert the relay row"))?
-            .get(0);
+        // Both statements keep a row that is there: the call runs again whole.
+        let id: i32 = self
+            .postgres_run(Again::Always, |pg| async move {
+                pg.execute(
+                    "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
+                    &[&url.host(), &network],
+                )
+                .await
+                .map_err(pg_error("insert the host row"))?;
+                // norm_version 1: the URL rules v1 of core::url (docs/spec/census.md#url-rules).
+                pg.query_one(
+                    "WITH new AS (\
+                       INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
+                                          discovered_at, discovered_source) \
+                       SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
+                       ON CONFLICT (url) DO NOTHING RETURNING id) \
+                     SELECT id FROM new UNION ALL SELECT id FROM relay WHERE url = $1",
+                    &[
+                        &url.as_str(),
+                        &network,
+                        &url.secret_path(),
+                        &source,
+                        &url.host(),
+                    ],
+                )
+                .await
+                .map(|r| r.get(0))
+                .map_err(pg_error("insert the relay row"))
+            })
+            .await?;
         u32::try_from(id)
             .map(RelayId)
             .map_err(|_| Error::NoRelay { relay: 0 })
@@ -80,28 +87,35 @@ impl Store {
     pub async fn cursor(&self, relay: RelayId, stream: Stream) -> Result<Option<i64>, Error> {
         let relay = relay_key(relay)?;
         let row = self
-            .postgres()
-            .query_opt(
-                "SELECT pos FROM cursor WHERE relay = $1 AND stream = $2",
-                &[&relay, &stream.as_str()],
-            )
-            .await
-            .map_err(pg_error("read a cursor"))?;
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query_opt(
+                    "SELECT pos FROM cursor WHERE relay = $1 AND stream = $2",
+                    &[&relay, &stream.as_str()],
+                )
+                .await
+                .map_err(pg_error("read a cursor"))
+            })
+            .await?;
         Ok(row.and_then(|r| r.get::<_, Option<i64>>(0)))
     }
 
     /// W, in Unix milliseconds: the receive time up to which every live row of every relay is in a confirmed epoch
     /// (docs/spec/collect.md, W). `None` before the first epoch of collect.
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
-        w_ms(self.postgres()).await.map_err(pg_error("read W"))
+        self.postgres_run(Again::Always, |pg| async move {
+            w_ms(pg).await.map_err(pg_error("read W"))
+        })
+        .await
     }
 
     /// Writes a `wanted` row, with time `at` and no attempt, for each id of `ids` that `relay` announced in a NIP-77
     /// `need` and whose body is not in hand (docs/spec/collect.md#nip77): the pending sighting, on disk. A pair (id,
     /// relay) that has a row keeps it, its time and its attempts, so an id named twice, or again after a restart, is
     /// one row. Returns the rows added. The ids go in statements of `WANT_STATEMENT_IDS`, each one committed alone: on
-    /// an error the earlier statements are kept, and the same call again adds only the rest. Every new pair is kept,
-    /// also above 1,000,000 rows of the relay: that cap acts through the NIP-77 credit (docs/spec/collect.md#limits).
+    /// an error the earlier statements are kept, and the same call again adds only the rest. A statement whose
+    /// connection ended runs again on a new one: when the first run committed, its rows count as kept, not added.
+    /// Every new pair is kept, also above 1,000,000 rows of the relay: that cap acts through the NIP-77 credit
+    /// (docs/spec/collect.md#limits).
     pub async fn want(
         &self,
         relay: RelayId,
@@ -111,8 +125,12 @@ impl Store {
         let relay = relay_key(relay)?;
         let mut added = 0;
         for part in ids.chunks(WANT_STATEMENT_IDS) {
-            let part: Vec<[u8; 32]> = part.iter().map(|id| id.0).collect();
-            added += wanted::insert(self.postgres(), relay, at, &part).await?;
+            let part: &[[u8; 32]] = &part.iter().map(|id| id.0).collect::<Vec<_>>();
+            added += self
+                .postgres_run(Again::Always, |pg| async move {
+                    wanted::insert(pg, relay, at, part).await
+                })
+                .await?;
         }
         Ok(added)
     }
@@ -124,13 +142,15 @@ impl Store {
     pub async fn relays(&self) -> Result<Vec<Registered>, Error> {
         let at = "read the registry";
         let rows = self
-            .postgres()
-            .query(
-                "SELECT id, url, network, state FROM relay WHERE id >= 0 ORDER BY id",
-                &[],
-            )
-            .await
-            .map_err(pg_error(at))?;
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(
+                    "SELECT id, url, network, state FROM relay WHERE id >= 0 ORDER BY id",
+                    &[],
+                )
+                .await
+                .map_err(pg_error(at))
+            })
+            .await?;
         rows.iter()
             .map(|r| {
                 let id: i32 = r.try_get(0).map_err(pg_error(at))?;
@@ -148,19 +168,21 @@ impl Store {
     /// (docs/spec/collect.md#class). A relay with no row has never been probed.
     pub async fn probes(&self, relays: &[RelayId]) -> Result<Vec<Probed>, Error> {
         let at = "read the probe fields";
-        let keys = relays
+        let keys = &relays
             .iter()
             .map(|r| relay_key(*r))
             .collect::<Result<Vec<i32>, Error>>()?;
         let rows = self
-            .postgres()
-            .query(
-                "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit \
-                 FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
-                &[&keys],
-            )
-            .await
-            .map_err(pg_error(at))?;
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(
+                    "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit \
+                     FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
+                    &[&keys],
+                )
+                .await
+                .map_err(pg_error(at))
+            })
+            .await?;
         rows.iter()
             .map(|r| {
                 let get = |e| pg_error(at)(e);
@@ -201,8 +223,9 @@ impl Store {
             Class::Paged => relay_status::Class::Paged.as_str(),
             Class::Live => relay_status::Class::Live.as_str(),
         });
-        self.postgres()
-            .execute(
+        // The row gets the same values again: the write runs again after an end of its connection.
+        self.postgres_run(Again::Always, |pg| async move {
+            pg.execute(
                 "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, class, probed_at, page, \
                    auth_required, broad_filters_refused, depth_limit) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL) \
@@ -223,14 +246,20 @@ impl Store {
                 ],
             )
             .await
-            .map_err(pg_error("write the probe fields"))?;
+            .map_err(pg_error("write the probe fields"))
+        })
+        .await?;
         Ok(())
     }
 
     /// The `wanted` rows of `relay`, in id order: after a restart, the ids that it announced and that no body
     /// answered yet (docs/spec/collect.md#nip77). A row whose id is not 32 bytes (no door writes one) fails the read.
     pub async fn wanted(&self, relay: RelayId) -> Result<Vec<wanted::Wanted>, Error> {
-        wanted::list_relay(self.postgres(), relay_key(relay)?).await
+        let relay = relay_key(relay)?;
+        self.postgres_run(Again::Always, |pg| async move {
+            wanted::list_relay(pg, relay).await
+        })
+        .await
     }
 
     /// The relays that announced each id of `ids` and still want its body, in (id, relay) order: the body fetch
@@ -239,15 +268,17 @@ impl Store {
         let at = "read the announcers of wanted ids";
         let mut out = Vec::new();
         for part in ids.chunks(WANT_STATEMENT_IDS) {
-            let part: Vec<&[u8]> = part.iter().map(|id| &id.0[..]).collect();
+            let part: &[&[u8]] = &part.iter().map(|id| &id.0[..]).collect::<Vec<_>>();
             let rows = self
-                .postgres()
-                .query(
-                    "SELECT id, relay FROM wanted WHERE id = ANY($1) AND relay >= 0 ORDER BY id, relay",
-                    &[&part],
-                )
-                .await
-                .map_err(pg_error(at))?;
+                .postgres_run(Again::Always, |pg| async move {
+                    pg.query(
+                        "SELECT id, relay FROM wanted WHERE id = ANY($1) AND relay >= 0 ORDER BY id, relay",
+                        &[&part],
+                    )
+                    .await
+                    .map_err(pg_error(at))
+                })
+                .await?;
             for r in &rows {
                 let id: Vec<u8> = r.try_get(0).map_err(pg_error(at))?;
                 let relay: i32 = r.try_get(1).map_err(pg_error(at))?;
@@ -269,45 +300,19 @@ impl Store {
     /// hold them count them in `missing`. One transaction: its rows are locked in (id, relay) order before the
     /// count, so a fetch that fails at the same time in another process waits and then counts on the rows as this
     /// one left them. A row at or above `ATTEMPTS` (no row stays there: one written by hand) leaves at once.
+    /// A transaction whose connection ended before its `COMMIT` went out wrote nothing, and runs again once on a new
+    /// connection; one that ended in its `COMMIT` is not run again, as it can have counted.
     pub async fn fetch_failed(&self, ids: &[EventId]) -> Result<Vec<EventId>, Error> {
-        let at = "count a failed fetch";
         let mut ids: Vec<&[u8]> = ids.iter().map(|id| &id.0[..]).collect();
         ids.sort_unstable();
         ids.dedup();
         let mut slot = self.pg_tx.lock().await;
-        let mut client = slot.take_client().await?;
-        let tx = client.transaction().await.map_err(pg_error(at))?;
-        let rows = tx
-            .query(
-                "SELECT id, relay, attempts FROM wanted WHERE id = ANY($1) ORDER BY id, relay FOR UPDATE",
-                &[&ids],
-            )
-            .await
-            .map_err(pg_error(at))?;
-        let mut keys = Vec::new();
-        let mut gone = Vec::new();
-        for r in &rows {
-            let id: Vec<u8> = r.try_get(0).map_err(pg_error(at))?;
-            let relay: i32 = r.try_get(1).map_err(pg_error(at))?;
-            let attempts: i16 = r.try_get(2).map_err(pg_error(at))?;
-            let Ok(id) = <[u8; 32]>::try_from(id) else {
-                continue;
-            };
-            if attempts >= wanted::ATTEMPTS {
-                gone.push(id);
-            } else {
-                keys.push(wanted::Key { id, relay });
+        let gone = match fetch_failed(&mut slot, &ids).await {
+            Err((e, false)) if slot.again(Again::Always, &e).await => {
+                fetch_failed(&mut slot, &ids).await.map_err(|(e, _)| e)?
             }
-        }
-        gone.extend(wanted::attempt(&tx, &keys).await?.into_iter().map(|k| k.id));
-        gone.sort_unstable();
-        gone.dedup();
-        let left: Vec<&[u8]> = gone.iter().map(|id| &id[..]).collect();
-        tx.execute("DELETE FROM wanted WHERE id = ANY($1)", &[&left])
-            .await
-            .map_err(pg_error(at))?;
-        tx.commit().await.map_err(pg_error(at))?;
-        slot.put_client(client);
+            done => done.map_err(|(e, _)| e)?,
+        };
         Ok(gone.into_iter().map(EventId).collect())
     }
 
@@ -315,8 +320,8 @@ impl Store {
     /// while no collect uses it (docs/spec/collect.md#class). Any holder of the key counts, also a shared one: a
     /// collect could not take the lock then either.
     pub async fn collect_locked(&self) -> Result<bool, Error> {
-        self.postgres()
-            .query_one(
+        self.postgres_run(Again::Always, |pg| async move {
+            pg.query_one(
                 "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
                    AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
                    AND ((classid::bigint << 32) | objid::bigint) = $1)",
@@ -325,7 +330,61 @@ impl Store {
             .await
             .map(|r| r.get(0))
             .map_err(pg_error("read the holder of the collect lock"))
+        })
+        .await
     }
+}
+
+/// The transaction of `Store::fetch_failed` on the connection of `slot`, a new one when it ended. The error says
+/// whether the `COMMIT` went out. An error before `put_client` drops the client: its connection closes, PostgreSQL
+/// rolls the transaction back, and the next call opens a new connection.
+async fn fetch_failed(
+    slot: &mut Connection,
+    ids: &[&[u8]],
+) -> Result<Vec<[u8; 32]>, (Error, bool)> {
+    let at = "count a failed fetch";
+    let before = |e: Error| (e, false);
+    let failed = |e: tokio_postgres::Error| (pg_error(at)(e), false);
+    let mut client = slot.take_client().await.map_err(before)?;
+    let tx = client.transaction().await.map_err(failed)?;
+    let rows = tx
+        .query(
+            "SELECT id, relay, attempts FROM wanted WHERE id = ANY($1) ORDER BY id, relay FOR UPDATE",
+            &[&ids],
+        )
+        .await
+        .map_err(failed)?;
+    let mut keys = Vec::new();
+    let mut gone = Vec::new();
+    for r in &rows {
+        let id: Vec<u8> = r.try_get(0).map_err(failed)?;
+        let relay: i32 = r.try_get(1).map_err(failed)?;
+        let attempts: i16 = r.try_get(2).map_err(failed)?;
+        let Ok(id) = <[u8; 32]>::try_from(id) else {
+            continue;
+        };
+        if attempts >= wanted::ATTEMPTS {
+            gone.push(id);
+        } else {
+            keys.push(wanted::Key { id, relay });
+        }
+    }
+    gone.extend(
+        wanted::attempt(&tx, &keys)
+            .await
+            .map_err(before)?
+            .into_iter()
+            .map(|k| k.id),
+    );
+    gone.sort_unstable();
+    gone.dedup();
+    let left: Vec<&[u8]> = gone.iter().map(|id| &id[..]).collect();
+    tx.execute("DELETE FROM wanted WHERE id = ANY($1)", &[&left])
+        .await
+        .map_err(failed)?;
+    tx.commit().await.map_err(|e| (pg_error(at)(e), true))?;
+    slot.put_client(client);
+    Ok(gone)
 }
 
 /// One relay of the registry (docs/spec/data.md#postgresql, `relay`).
@@ -445,6 +504,8 @@ pub struct CollectLock(pub(crate) Connection);
 pub(crate) struct Connection {
     config: tokio_postgres::Config,
     client: Option<Client>,
+    /// How the connection of `client`, or of the last one, ended.
+    ended: Option<Ended>,
     /// `Some` with the collect lock: the backend that took it last, `None` before the first take.
     lock: Option<Option<Backend>>,
 }
@@ -463,6 +524,7 @@ impl Connection {
         Connection {
             config,
             client: None,
+            ended: None,
             lock: collect_lock.then_some(None),
         }
     }
@@ -471,6 +533,36 @@ impl Connection {
     pub(crate) async fn client(&mut self) -> Result<&mut Client, Error> {
         let client = self.take_client().await?;
         Ok(self.client.insert(client))
+    }
+
+    /// Runs `call` on the open connection, or on a new one; after an end of the connection in the call, runs it once
+    /// more on a new connection when `again` allows it (`Again`). `call` takes the client and gives it back with its
+    /// result, so it can hold a transaction and its future stays `Send`. A call dropped before its end drops the
+    /// client: its connection closes, PostgreSQL rolls back what it left open, and the next call opens a new one.
+    pub(crate) async fn run<T, F, Fut>(&mut self, again: Again, call: F) -> Result<T, Error>
+    where
+        F: Fn(Client) -> Fut,
+        Fut: Future<Output = (Client, Result<T, Error>)>,
+    {
+        let (client, done) = call(self.take_client().await?).await;
+        self.put_client(client);
+        match done {
+            Err(e) if self.again(again, &e).await => {
+                self.reset();
+                let (client, done) = call(self.take_client().await?).await;
+                self.put_client(client);
+                done
+            }
+            done => done,
+        }
+    }
+
+    /// Whether a call that failed with `e` on the last connection runs again on a new one (`Again::after`).
+    async fn again(&self, again: Again, e: &Error) -> bool {
+        match &self.ended {
+            Some(ended) => again.after(e, ended).await,
+            None => false,
+        }
     }
 
     /// Closes the connection after a failed or timed-out request: the next request opens a new one.
@@ -492,16 +584,8 @@ impl Connection {
     }
 
     async fn open(&mut self) -> Result<Client, Error> {
-        let (client, connection) = self
-            .config
-            .connect(tokio_postgres::NoTls)
-            .await
-            .map_err(pg_error("connect the writer"))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "writer postgres connection ended");
-            }
-        });
+        let (client, ended) = crate::postgres_client(&self.config).await?;
+        self.ended = Some(ended);
         if let Some(last) = &mut self.lock {
             let taken = take(&client, *last).await?;
             if last.is_some() {
@@ -686,7 +770,7 @@ impl Moves {
     }
 }
 
-fn relay_key(relay: RelayId) -> Result<i32, Error> {
+pub(crate) fn relay_key(relay: RelayId) -> Result<i32, Error> {
     i32::try_from(relay.0).map_err(|_| Error::NoRelay { relay: relay.0 })
 }
 

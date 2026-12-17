@@ -454,7 +454,10 @@ pub async fn read_host(
 }
 
 /// Writes the pause of `host`, its end `until` and its wait in seconds, into the row of every relay of the host, in
-/// one statement, so a read of any one row obeys it. A relay without a row gets one. Returns the rows written.
+/// one statement, so a read of any one row obeys it. A relay without a row gets one. A row keeps the later end of two
+/// pauses, with the wait of that end (the larger wait of two equal ends), so a pause written late never shortens a
+/// newer one and two writers end with the same row in either order (docs/spec/collect.md#backoff, rule 1). The rows
+/// are taken in relay order, so two pauses of one host at once never deadlock. Returns the rows written.
 pub async fn pause_host(
     c: &impl GenericClient,
     host: i32,
@@ -462,10 +465,16 @@ pub async fn pause_host(
     until: SystemTime,
     wait: i32,
 ) -> Result<u64, Error> {
+    // In SET, `s` is the row before the statement: both columns compare with the old end.
     c.execute(
         "INSERT INTO relay_status AS s (relay, at, socket, attempts, refused_until, refused_wait) \
-         SELECT id, $2, $5, 0, $3, $4 FROM relay WHERE host = $1 \
-         ON CONFLICT (relay) DO UPDATE SET refused_until = EXCLUDED.refused_until, refused_wait = EXCLUDED.refused_wait",
+         SELECT id, $2, $5, 0, $3, $4 FROM relay WHERE host = $1 ORDER BY id \
+         ON CONFLICT (relay) DO UPDATE SET \
+           refused_until = greatest(s.refused_until, EXCLUDED.refused_until), \
+           refused_wait = CASE \
+             WHEN s.refused_until IS NULL OR EXCLUDED.refused_until > s.refused_until THEN EXCLUDED.refused_wait \
+             WHEN EXCLUDED.refused_until = s.refused_until THEN greatest(s.refused_wait, EXCLUDED.refused_wait) \
+             ELSE s.refused_wait END",
         &[&host, &at, &until, &wait, &NEW_SOCKET.as_str()],
     )
     .await

@@ -4,13 +4,27 @@
 
 use std::collections::BTreeMap;
 use std::pin::pin;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, RelayId};
+use bigbrotr_store::coordination::{Coordination, RelayLookup};
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::{self as gov, Governor, Limits};
+use bigbrotr_store::metrics::StoreMetrics;
+use bigbrotr_store::pg::Probe;
+use bigbrotr_store::pg::rows::relay_status::Tick;
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::transfer::Received;
+use bigbrotr_store::writer::Stream;
 use bigbrotr_store::{Error, Store};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
 
 /// 2026-12-09 00:00:00 UTC.
 const DAY_START: u64 = 1_796_774_400;
@@ -263,7 +277,9 @@ async fn want_survives_a_kill() {
     let all = ids(0..25_000);
 
     // A kill during the call: an open transaction of the test holds the last id, so the call waits on its last
-    // statement, and its backend is ended there, as a killed process ends its connection.
+    // statement, and its backend is ended there, as a killed process ends its connection. The database takes no new
+    // connection meanwhile: the store would run the statement again on one (`Again::Always`), and the call of a
+    // killed process ends there.
     let held = id(24_999);
     db.postgres().batch_execute("BEGIN").await.unwrap();
     db.postgres()
@@ -277,6 +293,7 @@ async fn want_survives_a_kill() {
         let killed = db.store_as("collect").await;
         let mut call = pin!(killed.want(a, t(DAY_START), &all));
         until_blocked(&db, &mut call).await;
+        db.allow_connections(false).await;
         let ended: i64 = db
             .postgres()
             .query_one(
@@ -289,6 +306,7 @@ async fn want_survives_a_kill() {
             .get(0);
         assert_eq!(ended, 1);
         assert!(call.await.is_err());
+        db.allow_connections(true).await;
     }
     db.postgres().batch_execute("ROLLBACK").await.unwrap();
     // The statements before the one of the held id are kept: a call of 25,000 ids has more than one.
@@ -924,4 +942,527 @@ async fn collect_locked_follows_the_holder() {
         .await
         .unwrap();
     assert!(!reader.collect_locked().await.unwrap());
+}
+
+/// The PostgreSQL URL of this database with `application_name` = `name`: a test counts the backends of one store.
+fn pg_url_as(db: &TempDb, name: &str) -> String {
+    let pg = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
+    format!(
+        "{}/{}?application_name={name}",
+        pg.rsplit_once('/').unwrap().0,
+        db.name()
+    )
+}
+
+/// The ClickHouse URL of this database as `user`, a user that a migration created (the password of the engine URL),
+/// or as the admin user of the engine URL.
+fn ch_url(db: &TempDb, user: Option<&str>) -> String {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let (scheme, rest) = ch.trim_end_matches('/').split_once("://").unwrap();
+    let (userinfo, host) = rest.rsplit_once('@').unwrap();
+    let (admin, password) = userinfo.split_once(':').unwrap();
+    format!(
+        "{scheme}://{}:{password}@{host}/{}",
+        user.unwrap_or(admin),
+        db.name()
+    )
+}
+
+/// Ends every backend of the test database but the test's own, and returns the time of PostgreSQL before the end.
+async fn end_backends(db: &TempDb) -> SystemTime {
+    let at = db
+        .postgres()
+        .query_one("SELECT clock_timestamp()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let ended: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(ended > 0, "no backend to end");
+    at
+}
+
+/// The backends of the connections named `name` that started after `at`.
+async fn opened_since(db: &TempDb, name: &str, at: SystemTime) -> i64 {
+    db.postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+             AND application_name = $1 AND backend_start > $2",
+            &[&name, &at],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// `conns_hour` and `conns_day` of the row of `relay`, by SQL.
+async fn conns(db: &TempDb, relay: RelayId) -> (i16, i32) {
+    let r = db
+        .postgres()
+        .query_one(
+            "SELECT conns_hour, conns_day FROM relay_status WHERE relay = $1",
+            &[&key(relay)],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1))
+}
+
+/// The `at` of the governor row, by SQL; `None` with no row.
+async fn governor_at(db: &TempDb) -> Option<SystemTime> {
+    db.postgres()
+        .query_opt("SELECT at FROM governor", &[])
+        .await
+        .unwrap()
+        .map(|r| r.get(0))
+}
+
+/// Runs `governor` on `store` for one tick at `at`, then the clock ends.
+async fn tick(store: &Store, governor: &mut Governor, at: SystemTime) {
+    let (tx, rx) = mpsc::channel(1);
+    tx.send(at).await.unwrap();
+    drop(tx);
+    gov::run(store, governor, rx).await;
+}
+
+// Property: after the end of every backend of the store of collect and of a `Coordination` (pg_terminate_backend),
+// the next call of each public read and write succeeds, on a new connection that it opened, with the value that the
+// connection of the test reads; a count and a failed fetch count once. A governor on its own store writes no row while
+// the database takes no new connection, and writes its row at the first tick after it takes them again. Source of
+// truth: `pg_stat_activity` (the backends of each `application_name` that started after the end), the rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopens_after_terminate() {
+    let db = TempDb::new().await;
+    let store = Store::connect(&ch_url(&db, Some("collect")), &pg_url_as(&db, "store"))
+        .await
+        .unwrap();
+    let mut c = Coordination::connect(&pg_url_as(&db, "coordination"))
+        .await
+        .unwrap();
+    let url = canonical("wss://reopen.example.com/a").unwrap();
+    let a = db.store().relay_id(&url, "operator").await.unwrap();
+    let at = t(DAY_START);
+
+    // The store: each call after an end of every backend.
+    let since = end_backends(&db).await;
+    assert_eq!(store.relay_id(&url, "operator").await.unwrap(), a);
+    assert_eq!(opened_since(&db, "store", since).await, 1);
+    end_backends(&db).await;
+    assert_eq!(store.cursor(a, Stream::Live).await.unwrap(), None);
+    end_backends(&db).await;
+    assert_eq!(store.w_ms().await.unwrap(), None);
+    end_backends(&db).await;
+    assert_eq!(store.want(a, at, &ids(0..3)).await.unwrap(), 3);
+    end_backends(&db).await;
+    assert_eq!(
+        store.relays().await.unwrap(),
+        db.store().relays().await.unwrap()
+    );
+    let probe = Probe {
+        class: None,
+        probed_at: Some(at),
+        page: Some(500),
+        auth_required: Some(false),
+        broad_filters_refused: None,
+    };
+    end_backends(&db).await;
+    store.write_probe(a, at, &probe).await.unwrap();
+    end_backends(&db).await;
+    assert_eq!(store.probes(&[a]).await.unwrap()[0].probe, probe);
+    end_backends(&db).await;
+    assert_eq!(store.wanted(a).await.unwrap().len(), 3);
+    end_backends(&db).await;
+    assert_eq!(store.announcers(&ids(0..3)).await.unwrap().len(), 3);
+    end_backends(&db).await;
+    assert_eq!(store.fetch_failed(&[id(0)]).await.unwrap(), []);
+    assert_eq!(
+        rows(&db, a).await[&id(0).0],
+        (at, 1),
+        "one failed fetch counts once"
+    );
+    end_backends(&db).await;
+    assert!(!store.collect_locked().await.unwrap());
+    end_backends(&db).await;
+    assert_eq!(store.chain_inserts_running().await.unwrap(), 0);
+
+    // The coordination: each call after an end of every backend.
+    let since = end_backends(&db).await;
+    let snapshot = c.snapshot(10).await.unwrap();
+    assert_eq!(opened_since(&db, "coordination", since).await, 1);
+    assert_eq!(
+        (
+            snapshot.governor,
+            snapshot.epochs.len(),
+            snapshot.marked_days.len()
+        ),
+        (None, 0, 0)
+    );
+    end_backends(&db).await;
+    assert_eq!(c.relay_statuses().await.unwrap().len(), 1);
+    end_backends(&db).await;
+    assert!(matches!(c.relay(&url).await.unwrap(), RelayLookup::Row(_)));
+    end_backends(&db).await;
+    assert_eq!(c.w_ms().await.unwrap(), None);
+    end_backends(&db).await;
+    let ledger: Option<i32> = db
+        .postgres()
+        .query_one("SELECT max(version) FROM schema_migrations", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(c.postgres_schema().await.unwrap(), ledger);
+    end_backends(&db).await;
+    assert_eq!(c.pause_host(a, at, t(DAY_START + 60), 60).await.unwrap(), 1);
+    end_backends(&db).await;
+    let mut tick_a = Tick::new(key(a));
+    tick_a.attempts = 7;
+    assert_eq!(c.upsert_relay_status(at, &[tick_a]).await.unwrap(), 1);
+    end_backends(&db).await;
+    c.count_connection(a, at).await.unwrap();
+    assert_eq!(conns(&db, a).await, (1, 1), "one count counts once");
+
+    // The governor: a row at the first tick, none while the database takes no new connection, a row at the first
+    // tick after it takes them again.
+    let pool = Pool::new(1 << 20, 1 << 30, 1 << 20);
+    let (_ended, ended_rx) = mpsc::channel(1);
+    let (_running, running_rx) = watch::channel(None);
+    let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
+    let (_collect, collect_rx) = watch::channel(serde_json::Value::Null);
+    let mut governor = Governor::new(
+        pool.credit(),
+        Limits {
+            max: 1 << 30,
+            disk_free_min: DiskFreeMin::Bytes(0),
+            transfer_per_month: 0,
+        },
+        Received::default(),
+        ended_rx,
+        running_rx,
+        epoch_tx,
+        collect_rx,
+        StoreMetrics::default(),
+    );
+    let gov_store = Store::connect(&ch_url(&db, None), &pg_url_as(&db, "governor"))
+        .await
+        .unwrap();
+    tick(&gov_store, &mut governor, t(DAY_START + 10)).await;
+    assert_eq!(governor_at(&db).await, Some(t(DAY_START + 10)));
+    db.allow_connections(false).await;
+    end_backends(&db).await;
+    tick(&gov_store, &mut governor, t(DAY_START + 20)).await;
+    assert_eq!(governor_at(&db).await, Some(t(DAY_START + 10)));
+    db.allow_connections(true).await;
+    tick(&gov_store, &mut governor, t(DAY_START + 30)).await;
+    assert_eq!(governor_at(&db).await, Some(t(DAY_START + 30)));
+}
+
+// Property: calls in flight on the connection of a store when its backend ends all succeed, and the store opens one
+// new connection for all of them, 20 times: 32 reads and idempotent writes at once each time, the end among them.
+// Source of truth: `pg_stat_activity` (the backends of the store that started after the end), the `wanted` rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_in_flight_share_one_new_connection() {
+    let db = TempDb::new().await;
+    let a = relays(&db, 1).await[0];
+    let store = Arc::new(
+        Store::connect(&ch_url(&db, Some("collect")), &pg_url_as(&db, "race"))
+            .await
+            .unwrap(),
+    );
+    for round in 0..20_u32 {
+        let mut calls = tokio::task::JoinSet::new();
+        for i in 0..32_u32 {
+            let store = Arc::clone(&store);
+            calls.spawn(async move {
+                if i % 2 == 0 {
+                    store
+                        .relays()
+                        .await
+                        .map(|r| u64::try_from(r.len()).unwrap())
+                } else {
+                    store.want(a, t(DAY_START), &[id(round * 32 + i)]).await
+                }
+            });
+        }
+        let since = end_backends(&db).await;
+        while let Some(done) = calls.join_next().await {
+            done.unwrap().unwrap();
+        }
+        // A call after the end: the store has opened its new connection, by a call in flight or by this one.
+        assert!(!store.collect_locked().await.unwrap());
+        assert_eq!(opened_since(&db, "race", since).await, 1, "round {round}");
+    }
+    assert_eq!(rows(&db, a).await.len(), 20 * 16);
+}
+
+/// What the proxy of a test does with a new connection and with the answers of PostgreSQL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    /// Every byte passes both ways.
+    Pass,
+    /// The first statement whose text holds the marker passes, and its answer never comes back: once PostgreSQL has
+    /// answered it whole (`ReadyForQuery`, after the commit), the proxy closes both sockets. Then `Pass` again.
+    DropAnswer(&'static [u8]),
+    /// Each new connection ends at once: a PostgreSQL that is stopped.
+    Stopped,
+    /// Each new connection is taken and never answered: a PostgreSQL that hangs.
+    Hung,
+}
+
+/// A TCP proxy on 127.0.0.1 in front of the PostgreSQL of the tests, with the faults of `Fault`.
+struct Proxy {
+    port: u16,
+    fault: Arc<Mutex<Fault>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Proxy {
+    async fn start() -> Proxy {
+        let pg: tokio_postgres::Config = std::env::var("BB_TEST_POSTGRES")
+            .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned())
+            .parse()
+            .unwrap();
+        let tokio_postgres::config::Host::Tcp(host) = &pg.get_hosts()[0] else {
+            panic!("BB_TEST_POSTGRES names no TCP host");
+        };
+        let target = (host.clone(), pg.get_ports()[0]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fault = Arc::new(Mutex::new(Fault::Pass));
+        let shared = Arc::clone(&fault);
+        let accept = tokio::spawn(async move {
+            let mut hung = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                let now = *shared.lock().unwrap();
+                match now {
+                    Fault::Stopped => drop(socket),
+                    Fault::Hung => hung.push(socket),
+                    Fault::Pass | Fault::DropAnswer(_) => {
+                        tokio::spawn(pipe(socket, target.clone(), Arc::clone(&shared)));
+                    }
+                }
+            }
+        });
+        Proxy {
+            port,
+            fault,
+            accept,
+        }
+    }
+
+    fn set(&self, fault: Fault) {
+        *self.fault.lock().unwrap() = fault;
+    }
+
+    fn fault(&self) -> Fault {
+        *self.fault.lock().unwrap()
+    }
+
+    /// A libpq URL of this database through the proxy, with `extra` key-value pairs. No TLS: the proxy reads the
+    /// messages of PostgreSQL.
+    fn url(&self, db: &TempDb, extra: &str) -> String {
+        let pg: tokio_postgres::Config = std::env::var("BB_TEST_POSTGRES")
+            .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned())
+            .parse()
+            .unwrap();
+        format!(
+            "host=127.0.0.1 port={} user={} password={} dbname={} sslmode=disable {extra}",
+            self.port,
+            pg.get_user().unwrap(),
+            String::from_utf8(pg.get_password().unwrap().to_vec()).unwrap(),
+            db.name()
+        )
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+/// Whether `bytes`, the next bytes of the messages of PostgreSQL (a type byte, then a length of 4 bytes that counts
+/// itself), hold the end of a `ReadyForQuery` (type `Z`). `rest` keeps a message cut between two reads.
+fn ready_for_query(rest: &mut Vec<u8>, bytes: &[u8]) -> bool {
+    rest.extend_from_slice(bytes);
+    let (mut at, mut ready) = (0, false);
+    while rest.len() >= at + 5 {
+        let len =
+            usize::try_from(u32::from_be_bytes(rest[at + 1..at + 5].try_into().unwrap())).unwrap();
+        if rest.len() < at + 1 + len {
+            break;
+        }
+        ready |= rest[at] == b'Z';
+        at += 1 + len;
+    }
+    rest.drain(..at);
+    ready
+}
+
+/// One connection through the proxy. `cut`: 0 passes, 1 the statement of the marker was prepared, 2 its execution
+/// went to PostgreSQL and its answer is held until it ends, then both sockets close.
+async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>) {
+    let Ok(server) = TcpStream::connect(target).await else {
+        return;
+    };
+    let (mut client_rx, mut client_tx) = client.into_split();
+    let (mut server_rx, mut server_tx) = server.into_split();
+    let cut = AtomicU8::new(0);
+    let up = async {
+        let mut buf = vec![0; 1 << 16];
+        loop {
+            let n = match client_rx.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            {
+                let mut fault = fault.lock().unwrap();
+                match (*fault, cut.load(Ordering::SeqCst)) {
+                    (Fault::DropAnswer(marker), 0)
+                        if buf[..n].windows(marker.len()).any(|w| w == marker) =>
+                    {
+                        cut.store(1, Ordering::SeqCst);
+                    }
+                    // tokio-postgres prepares the statement, waits for the answer, then sends its execution.
+                    (Fault::DropAnswer(_), 1) => {
+                        cut.store(2, Ordering::SeqCst);
+                        *fault = Fault::Pass;
+                    }
+                    _ => {}
+                }
+            }
+            if server_tx.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+        }
+    };
+    let down = async {
+        let (mut buf, mut rest) = (vec![0; 1 << 16], Vec::new());
+        loop {
+            let n = match server_rx.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            let ready = ready_for_query(&mut rest, &buf[..n]);
+            if cut.load(Ordering::SeqCst) == 2 {
+                if ready {
+                    return;
+                }
+            } else if client_tx.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = up => {}
+        () = down => {}
+    }
+}
+
+/// A part of the text of the statement of `relay_status::count_connection` and no other statement of these tests.
+const COUNT_STATEMENT: &[u8] = b"attempts, hour_start, conns_hour";
+
+// Property: a count whose answer is lost after PostgreSQL committed it is not sent again: the call returns its error,
+// the row counted it once, and the next call counts on a new connection. Source of truth: a TCP proxy between the
+// `Coordination` and PostgreSQL that passes the count and closes both sockets once PostgreSQL has answered it whole
+// (`ReadyForQuery`: committed), and `conns_hour`, `conns_day` by SQL.
+#[tokio::test]
+async fn no_second_count() {
+    let db = TempDb::new().await;
+    let a = relays(&db, 1).await[0];
+    let proxy = Proxy::start().await;
+    let c = Coordination::connect(&proxy.url(&db, "")).await.unwrap();
+    c.count_connection(a, t(DAY_START)).await.unwrap();
+    assert_eq!(conns(&db, a).await, (1, 1));
+
+    proxy.set(Fault::DropAnswer(COUNT_STATEMENT));
+    let e = c.count_connection(a, t(DAY_START + 1)).await.unwrap_err();
+    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+    assert_eq!(
+        proxy.fault(),
+        Fault::Pass,
+        "the count went through the proxy"
+    );
+    assert_eq!(conns(&db, a).await, (2, 2), "the lost answer counted once");
+
+    c.count_connection(a, t(DAY_START + 2)).await.unwrap();
+    assert_eq!(conns(&db, a).await, (3, 3));
+}
+
+// Property: a store that opens its connection again never takes the collect lock again: the lock connection whose
+// backend ended stays closed, and `collect_locked` reads false in the store and in another one. With PostgreSQL
+// stopped, hung, or refusing new connections to the database, each call returns its error and none hangs: a hung
+// server gives `Error::Timeout` of the connect timeout of the URL (1 s); once PostgreSQL takes connections, each
+// call succeeds again. Source of truth: `pg_locks` (through `collect_locked` of another store, whose own tests check it
+// against `pg_locks`), `pg_stat_activity`, and a TCP proxy that stops and hangs.
+#[tokio::test]
+async fn lock_never_taken_again_and_postgres_down() {
+    let db = TempDb::new().await;
+    let a = relays(&db, 1).await[0];
+    let holder = Store::connect(&ch_url(&db, Some("collect")), &pg_url_as(&db, "holder"))
+        .await
+        .unwrap();
+    let lock = holder.collect_lock().await.unwrap();
+    let other = db.store_as("collect").await;
+    assert!(other.collect_locked().await.unwrap());
+    let since = end_backends(&db).await;
+    assert_eq!(holder.relays().await.unwrap().len(), 1);
+    assert!(!holder.collect_locked().await.unwrap());
+    assert!(!other.collect_locked().await.unwrap());
+    assert_eq!(
+        opened_since(&db, "holder", since).await,
+        1,
+        "the store, not the lock"
+    );
+    drop(lock);
+
+    let proxy = Proxy::start().await;
+    let url = proxy.url(&db, "connect_timeout=1");
+    let store = Store::connect(&ch_url(&db, Some("collect")), &url)
+        .await
+        .unwrap();
+    let mut c = Coordination::connect(&url).await.unwrap();
+    let at = t(DAY_START);
+    proxy.set(Fault::Stopped);
+    end_backends(&db).await;
+    for hung in [false, true] {
+        if hung {
+            proxy.set(Fault::Hung);
+        }
+        let down = |e: Error| match e {
+            Error::Timeout { after_s: 1, .. } if hung => {}
+            Error::Postgres { .. } if !hung => {}
+            e => panic!("hung {hung}: {e}"),
+        };
+        down(store.relays().await.unwrap_err());
+        down(store.want(a, at, &ids(0..1)).await.unwrap_err());
+        down(store.collect_locked().await.unwrap_err());
+        down(c.snapshot(10).await.unwrap_err());
+        down(c.count_connection(a, at).await.unwrap_err());
+        down(c.pause_host(a, at, at, 60).await.unwrap_err());
+    }
+
+    // The database refuses new connections for a while, through a proxy that passes again.
+    proxy.set(Fault::Pass);
+    db.allow_connections(false).await;
+    assert!(matches!(store.relays().await, Err(Error::Postgres { .. })));
+    assert!(matches!(
+        c.count_connection(a, at).await,
+        Err(Error::Postgres { .. })
+    ));
+    db.allow_connections(true).await;
+    assert_eq!(store.relays().await.unwrap().len(), 1);
+    assert_eq!(store.want(a, at, &ids(0..1)).await.unwrap(), 1);
+    c.snapshot(10).await.unwrap();
+    c.count_connection(a, at).await.unwrap();
+    assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
 }
