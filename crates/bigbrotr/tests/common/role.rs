@@ -40,14 +40,16 @@ impl Collect {
         Self::start_with(db, urls, &[], Stdio::null())
     }
 
-    /// Starts collect with the global options `args` and its stdout to `stdout`.
+    /// Starts collect live only (`since = "none"`) with the global options `args` and its stdout to `stdout`. With
+    /// history on, a process that lives past its second plan step starts history sessions, and its lines and rows
+    /// would depend on the speed of the host.
     pub(crate) fn start_with(
         db: &TempDb,
         urls: &[String],
         args: &[&str],
         stdout: Stdio,
     ) -> Collect {
-        Self::spawn(&env(db, urls), args, stdout)
+        Self::spawn(&env_of(db, urls, true), args, stdout)
     }
 
     /// Starts collect with the environment `env`, the global options `args` and its stdout to `stdout`.
@@ -147,10 +149,19 @@ impl Drop for Collect {
 /// The environment of collect on the test pair of `db` with the relays `urls`. ClickHouse is reached as the user
 /// `collect`, the writer user of an installation (docs/spec/code.md#isolation). The metrics endpoints listen on a
 /// free port of 127.0.0.1, which the log line "metrics endpoints listen" names: tests run at once.
+/// Its file has no `since`: history asks from the default, and a test of history writes its own `since` into it.
 pub(crate) fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
+    env_of(db, urls, false)
+}
+
+/// `env`; `live`: its file has `since = "none"`.
+fn env_of(db: &TempDb, urls: &[String], live: bool) -> Vec<(&'static str, String)> {
     vec![
         ("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0".into()),
-        ("BIGBROTR_CONFIG", config(db, urls).display().to_string()),
+        (
+            "BIGBROTR_CONFIG",
+            config(db, urls, live).display().to_string(),
+        ),
         (
             "BIGBROTR_SEEDS",
             super::seeds(3_000_000).display().to_string(),
@@ -186,16 +197,25 @@ pub(crate) fn hosts(urls: &[String]) -> String {
     names.join(",")
 }
 
-/// A file with the relays and a memory whose collect share holds 20 relays, in the target folder of the tests.
-pub(crate) fn config(db: &TempDb, urls: &[String]) -> PathBuf {
+/// A file with the relays and a memory whose collect share holds 20 relays, in the target folder of the tests. `live`:
+/// it also has `since = "none"` (docs/spec/config.md#time-window), in a file of its own.
+fn config(db: &TempDb, urls: &[String], live: bool) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("collect");
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{}.toml", db.name()));
     let list: Vec<String> = urls.iter().map(|u| format!("\"{u}\"")).collect();
+    let (name, since) = if live {
+        (
+            format!("{}-live-only.toml", db.name()),
+            "since = \"none\"\n",
+        )
+    } else {
+        (format!("{}.toml", db.name()), "")
+    };
+    let path = dir.join(name);
     std::fs::write(
         &path,
         format!(
-            "[collect]\nrelays = [{}]\n\n[resources]\nmemory = \"8GB\"\n",
+            "[collect]\nrelays = [{}]\n{since}\n[resources]\nmemory = \"8GB\"\n",
             list.join(", ")
         ),
     )
