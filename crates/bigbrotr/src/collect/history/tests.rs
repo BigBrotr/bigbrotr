@@ -70,6 +70,8 @@ struct Wiring {
     every: Duration,
     /// The host names that do not resolve.
     down: BTreeSet<String>,
+    /// `Tapped::hold_fetched` from before the runner starts.
+    hold_fetched: Option<(EventId, usize)>,
 }
 
 impl Default for Wiring {
@@ -78,6 +80,7 @@ impl Default for Wiring {
             step_s: STEP_S,
             every: Duration::from_millis(200),
             down: BTreeSet::new(),
+            hold_fetched: None,
         }
     }
 }
@@ -106,9 +109,11 @@ struct Tapped {
     /// The fetch ends seen so far that missed the id of `hold_fetched`.
     missed: usize,
     held_fetched: Vec<Report>,
-    /// The history sessions (`req`, `neg`) that the actors opened and ended, each with the plan step at which the tap
-    /// passed it (`Role::steps`).
+    /// The history sessions (`req`, `neg`) that the actors opened, each with the plan step at which the tap passed it
+    /// (`Role::steps`).
     opened: Vec<(RelayId, u64)>,
+    /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
+    /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
 }
 
@@ -205,7 +210,10 @@ impl Role {
             stopping_rx,
         ));
         let (sink, mut tap_rx) = mpsc::channel::<Report>(512);
-        let tapped = Arc::new(Mutex::new(Tapped::default()));
+        let tapped = Arc::new(Mutex::new(Tapped {
+            hold_fetched: wiring.hold_fetched,
+            ..Tapped::default()
+        }));
         let (hold_neg_end, hold_end) = watch::channel(false);
         let (release, mut released) = mpsc::unbounded_channel::<RelayId>();
         let steps = Arc::new(AtomicU64::new(0));
@@ -244,9 +252,6 @@ impl Role {
                     match &r {
                         Report::SessionOpen(o) if matches!(o.method, Method::Req | Method::Neg) => {
                             tapped.lock().unwrap().opened.push((o.relay, step));
-                        }
-                        Report::SessionEnd(e) if matches!(e.method, Method::Req | Method::Neg) => {
-                            tapped.lock().unwrap().ended.push((e.relay, e.status, step));
                         }
                         _ => {}
                     }
@@ -331,12 +336,31 @@ impl Role {
                 UNIX_EPOCH + Duration::from_secs(START_S + n * step_s)
             })
         };
+        // The final rows of the runner pass here on their way to the stage. The runner reads the plan's clock only at a
+        // step of its own task, and a row gets here microseconds after its send, far less than one step (`every`): the
+        // step read at a row is the step whose clock the runner gave the ladder for that end.
+        let (finals, mut finals_rx) = mpsc::channel::<Report>(512);
+        let finals_task = {
+            let (tapped, stage_tx, steps) =
+                (Arc::clone(&tapped), stage_tx.clone(), Arc::clone(&steps));
+            tokio::spawn(async move {
+                while let Some(r) = finals_rx.recv().await {
+                    if let Report::SessionEnd(e) = &r {
+                        let step = steps.load(Ordering::SeqCst);
+                        tapped.lock().unwrap().ended.push((e.relay, e.status, step));
+                    }
+                    if stage_tx.send(r).await.is_err() {
+                        return;
+                    }
+                }
+            })
+        };
         let runner = Runner::new(
             Parts {
                 store: Arc::clone(&store),
                 hub,
                 toward,
-                stage: stage_tx.clone(),
+                stage: finals,
                 actors: Arc::clone(&actors),
                 urls: relays.iter().cloned().collect(),
                 spawn: {
@@ -375,7 +399,7 @@ impl Role {
             runner_stop,
             runner,
             stopping,
-            tasks: vec![forward, tap],
+            tasks: vec![forward, tap, finals_task],
             stage,
             chain,
         }
@@ -1224,9 +1248,12 @@ async fn live_copy_after_third_failure() {
     .unwrap();
     let relays = relays(&db, &net).await;
     let relay = relays[0].0;
-    let mut role = Role::start(&db, &relays, NOV_1).await;
+    let wiring = Wiring {
+        hold_fetched: Some((id, 3)),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let tapped = Arc::clone(&role.tapped);
-    tapped.lock().unwrap().hold_fetched = Some((id, 3));
     role.until("the end of the third body request held", || async {
         !tapped.lock().unwrap().held_fetched.is_empty()
     })
@@ -1309,7 +1336,8 @@ async fn other_id_not_served() {
 // as `READ_EVERY` in the role, for 2 h. Expected, from the failure ladder and the violation wait of
 // docs/spec/collect.md#backoff with the spread of ±20% and the 30 s of a step: D gets 2 to 16 sessions (241 at a
 // session per step); V's second session starts 12 to 19 min after its first end, its third 24 to 37 min after its
-// second. Oracles: the opens and ends of the sessions that the tap saw, each at its plan step; the table of the spec.
+// second. Oracles: the opens that the tap saw and the final rows that the runner sent, each at its plan step; the
+// table of the spec.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn down_relay_waits() {
     const STEP: u64 = 30;
@@ -1346,6 +1374,7 @@ async fn down_relay_waits() {
         step_s: STEP,
         every: Duration::from_millis(100),
         down: BTreeSet::from([relays[0].1.host().to_owned()]),
+        ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let steps = Arc::clone(&role.steps);
