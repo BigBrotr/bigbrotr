@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::prune::Run;
 use super::{Marks, PER_PARTITION, gigabytes, thousands};
 use crate::migrations::{self, Mode, Step};
+use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
 /// `bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a
@@ -94,7 +95,8 @@ pub struct Invariants {
     /// Event keys `(created_at, id)` of `sightings` with no row in `events`.
     pub sightings_without_event: u64,
     /// Event keys of `events` with no row in `sightings`. Provenance is `all` at v0.1: the key `provenance` starts at
-    /// v0.3, and with it the periods this check leaves out.
+    /// v0.3, and with it the periods this check leaves out. From v0.2 a key that an `epoch_journal` row holds after
+    /// the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).
     pub events_without_sighting: u64,
     /// Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of
     /// coverage that no acknowledged epoch holds.
@@ -142,7 +144,7 @@ pub struct Finding {
     pub fix: Vec<String>,
 }
 
-/// An open enum: `warning` joins it with the first warning (v0.3). A warning is exit 0.
+/// An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -186,12 +188,14 @@ async fn check(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
         // The row is read before and after the counts: an action that ran at any time during them leaves the two
         // invariants that it raises uncounted.
         let before = Run::running(store).await?.into_iter().next();
-        let (data, invariants) = (data(store).await?, invariants(store, wait).await?);
+        let data = data(store).await?;
+        let (invariants, cuts) = invariants(store, wait).await?;
         let after = Run::running(store).await?.into_iter().next();
-        (Some(data), Some(invariants), after.or(before))
+        (Some(data), Some((invariants, cuts)), after.or(before))
     } else {
         (None, None, None)
     };
+    let (invariants, cuts) = invariants.unzip();
     let volume = disk::volume(store).await?;
     Ok(DoctorDoc::new(
         engines,
@@ -203,6 +207,7 @@ async fn check(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
             free_ratio: volume.free_ratio(),
         },
         prune,
+        &cuts.unwrap_or_default(),
     ))
 }
 
@@ -214,6 +219,7 @@ impl DoctorDoc {
         invariants: Option<Invariants>,
         disk: DiskFree,
         running: Option<Run>,
+        cuts: &[Cut],
     ) -> DoctorDoc {
         let mut findings = schema.findings();
         let mut checks = 4;
@@ -240,6 +246,10 @@ impl DoctorDoc {
                     findings.push(invariant_finding(key, n));
                 }
             }
+        }
+        for cut in cuts {
+            findings.push(cut.finding());
+            warn += 1;
         }
         let fail = u32::try_from(
             findings
@@ -532,9 +542,10 @@ async fn data(store: &Store) -> Result<Data, Error> {
     })
 }
 
-/// The six invariants. `Error::EpochInFlight` when an epoch of collect is still in flight after `wait`: then no
-/// count of `events_without_sighting` is true, and none is given.
-async fn invariants(store: &Store, wait: Duration) -> Result<Invariants, Error> {
+/// The six invariants, and the epochs that a stopped collect cut after their bodies. `Error::EpochInFlight` when an
+/// epoch of collect is still in flight after `wait`: then no count of `events_without_sighting` is true, and none is
+/// given.
+async fn invariants(store: &Store, wait: Duration) -> Result<(Invariants, Vec<Cut>), Error> {
     let ch = store.clickhouse();
     let count = |sql: &'static str, at: &'static str| async move {
         ch.query(sql).fetch_one::<u64>().await.map_err(ch_error(at))
@@ -544,11 +555,22 @@ async fn invariants(store: &Store, wait: Duration) -> Result<Invariants, Error> 
     // too; a sighting is never written before its body, so its second read needs no wait.
     let sightings_first = keys(ch, SIGHTINGS_WITHOUT_EVENT).await?;
     let events_first = keys(ch, EVENTS_WITHOUT_SIGHTING).await?;
-    if !events_first.is_empty() {
-        settle(store.postgres(), wait).await?;
-    }
-    let sightings_without_event = still(ch, sightings_first, SIGHTINGS_WITHOUT_EVENT).await?;
-    let events_without_sighting = still(ch, events_first, EVENTS_WITHOUT_SIGHTING).await?;
+    // The journal is read only once the writer has stopped: beside a live collect a row is the epoch in flight, which
+    // the wait has seen acknowledged. It is read before the second read of the bodies: a start of collect that
+    // completes a row between the two has written its sightings before it deleted the row, so no cut body counts,
+    // and a row that the second read finds sighted gives no warning (docs/spec/data.md#write-chain).
+    let journal = if !events_first.is_empty() && settle(store, wait).await? == Ended::Stopped {
+        epoch_journal::read(store.postgres()).await?
+    } else {
+        Vec::new()
+    };
+    let sightings_without_event = len(still(ch, sightings_first, SIGHTINGS_WITHOUT_EVENT)
+        .await?
+        .len());
+    let (events_without_sighting, cuts) = cut(
+        &still(ch, events_first, EVENTS_WITHOUT_SIGHTING).await?,
+        &journal,
+    );
     let relays_missing_in_clickhouse = count(
         "SELECT uniqExact(relay) FROM (SELECT relay FROM sightings UNION ALL SELECT relay FROM sessions) \
          WHERE relay NOT IN (SELECT id FROM relays)",
@@ -591,14 +613,74 @@ async fn invariants(store: &Store, wait: Duration) -> Result<Invariants, Error> 
         i128::from(progress.session_next) * 1000 <= i128::from(session_max),
     ];
 
-    Ok(Invariants {
+    let invariants = Invariants {
         sightings_without_event,
         events_without_sighting,
-        sessions_beyond_data: u64::try_from(sessions_beyond_data).unwrap_or(u64::MAX),
+        sessions_beyond_data: len(sessions_beyond_data),
         cursors_beyond_acknowledged: cursors_beyond(store, &progress).await?,
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
-    })
+    };
+    Ok((invariants, cuts))
+}
+
+/// A number of items as the document gives it.
+fn len(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// An epoch that collect stopped in after its `events` step: its `epoch_journal` row holds the sightings of bodies
+/// that have none, and the next start of collect writes them (docs/spec/cli.md#doctor, `epoch-cut`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cut {
+    epoch: u64,
+    /// The sightings of the row whose body has none, one per id, relay and method, as the start writes them.
+    sightings: u64,
+}
+
+impl Cut {
+    fn finding(self) -> Finding {
+        Finding {
+            key: "invariants.events_without_sighting".to_owned(),
+            severity: Severity::Warning,
+            detail: format!(
+                "collect stopped in epoch {} after its bodies; its next start writes their {} sightings",
+                self.epoch, self.sightings
+            ),
+            fix: vec!["docker compose start collect".to_owned()],
+        }
+    }
+}
+
+/// The bodies with no sighting that `again` holds and no journal row holds, and per row that holds one of them its
+/// cut. A row with no such body gives no cut: its bodies were not written, or they have their sightings. A torn row
+/// never reaches here: `epoch_journal::read` refuses it, so no key of it hides a body.
+fn cut(again: &HashSet<Key>, journal: &[Journal]) -> (u64, Vec<Cut>) {
+    let key = |e: &epoch_journal::Entry| Key {
+        created_at: e.created_at,
+        id: e.id,
+    };
+    let journaled: HashSet<Key> = journal
+        .iter()
+        .flat_map(|r| r.entries.iter().map(key))
+        .collect();
+    let cuts = journal
+        .iter()
+        .filter_map(|row| {
+            let sightings: HashSet<([u8; 32], u32, i8)> = row
+                .entries
+                .iter()
+                .filter(|e| again.contains(&key(e)))
+                .map(|e| (e.id, e.relay, e.method))
+                .collect();
+            (!sightings.is_empty()).then(|| Cut {
+                epoch: row.epoch,
+                sightings: len(sightings.len()),
+            })
+        })
+        .collect();
+    let held = again.iter().filter(|k| journaled.contains(k)).count();
+    (len(again.len() - held), cuts)
 }
 
 /// An event key.
@@ -645,32 +727,47 @@ async fn keys(
         .collect())
 }
 
-/// The number of keys of `first` that a read now finds again. The read is `DISTINCT`, so a key counts once.
+/// The keys of `first` that a read now finds again, each once.
 async fn still(
     ch: &clickhouse::Client,
-    first: HashSet<Key>,
+    mut first: HashSet<Key>,
     (sql, at): (&str, &'static str),
-) -> Result<u64, Error> {
+) -> Result<HashSet<Key>, Error> {
+    let mut found = HashSet::new();
     if first.is_empty() {
-        return Ok(0);
+        return Ok(found);
     }
     let mut again = ch.query(sql).fetch::<Key>().map_err(ch_error(at))?;
-    let mut n = 0;
     while let Some(key) = again.next().await.map_err(ch_error(at))? {
-        n += u64::from(first.contains(&key));
+        if let Some(key) = first.take(&key) {
+            found.insert(key);
+        }
     }
-    Ok(n)
+    Ok(found)
+}
+
+/// How the wait for the epoch in flight ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ended {
+    /// Collect acknowledged an epoch after the one that was newest at the call.
+    Acknowledged,
+    /// The writer of collect has stopped: nothing of it can still land, and what it left is in the record.
+    Stopped,
 }
 
 /// Waits until the epoch of collect that was in flight at the call is over: a `batch` row of collect newer than the
-/// newest at the call, or no session that holds the collect lock (the writer is gone, and what it left is a fault).
-/// Collect writes one epoch at a time and seals one at each epoch length, also an empty one, so the next `batch` row
-/// after the call is that epoch's or a later one. `Error::EpochInFlight` when `wait` ends first: a count taken then
-/// would hold the bodies of that epoch, and a 0 in its place would hide a real fault.
-pub(super) async fn settle(pg: &tokio_postgres::Client, wait: Duration) -> Result<(), Error> {
+/// newest at the call, or the writer of collect has stopped: no session holds the collect lock and no insert with a
+/// chain id runs (docs/spec/data.md#writer-stopped). Collect writes one epoch at a time and seals one at each epoch
+/// length, also an empty one, so the next `batch` row after the call is that epoch's or a later one.
+/// `Error::EpochInFlight` when `wait` ends first: a count taken then would hold the bodies of that epoch, and a 0 in
+/// its place would hide a real fault. The read of the chain inserts needs the column `query_id` of
+/// `system.processes`; its error is the error of the call, never a stopped writer.
+pub(super) async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
+    let pg = store.postgres();
     let (acked, live) = epoch_state(pg).await?;
-    if !live {
-        return Ok(());
+    // A writer that has stopped at the call ends the wait before its bound, so a bound of 0 still gives the count.
+    if !live && store.chain_inserts_running().await? == 0 {
+        return Ok(Ended::Stopped);
     }
     tracing::info!(
         after = acked,
@@ -680,8 +777,13 @@ pub(super) async fn settle(pg: &tokio_postgres::Client, wait: Duration) -> Resul
         loop {
             tokio::time::sleep(ACK_POLL).await;
             let (now, live) = epoch_state(pg).await?;
-            if now > acked || !live {
-                return Ok(());
+            if now > acked {
+                return Ok(Ended::Acknowledged);
+            }
+            // The lock first: an insert that a start sends after the free lock was read belongs to a live writer,
+            // which writes the journal row of its epoch before its bodies.
+            if !live && store.chain_inserts_running().await? == 0 {
+                return Ok(Ended::Stopped);
             }
         }
     };

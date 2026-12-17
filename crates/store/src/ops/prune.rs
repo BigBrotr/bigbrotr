@@ -781,7 +781,7 @@ async fn drop_partitions(
 /// idempotent, so a restart from step 3 runs it again. Returns the sightings removed: each key once, at any number
 /// of unmerged copies (docs/spec/data.md#exact-counts).
 async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64, Error> {
-    super::doctor::settle(store.postgres(), ACK_WAIT).await?;
+    super::doctor::settle(store, ACK_WAIT).await?;
     let from = if run.months.contains(&BEFORE_2020) {
         0
     } else {

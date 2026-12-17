@@ -6,11 +6,14 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use bigbrotr_store::ops::doctor::{DoctorDoc, Invariants, RECONCILE, run_waiting};
+use bigbrotr_store::Store;
+use bigbrotr_store::ops::doctor::{DoctorDoc, Invariants, RECONCILE, Severity, run_waiting};
 use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
 use bigbrotr_store::pg::SessionIds;
+use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
 use serde_json::Value;
@@ -210,8 +213,13 @@ async fn marks_on_a_terminal() {
 
 /// Returns when a backend of this database other than the test's own waits on a lock.
 async fn waiting(db: &TempDb) {
+    waiting_n(db, 1).await;
+}
+
+/// Returns when `n` backends of this database other than the test's own wait on a lock.
+async fn waiting_n(db: &TempDb, n: i64) {
     loop {
-        let n: i64 = db
+        let waiters: i64 = db
             .postgres()
             .query_one(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
@@ -221,7 +229,7 @@ async fn waiting(db: &TempDb) {
             .await
             .unwrap()
             .get(0);
-        if n > 0 {
+        if waiters >= n {
             return;
         }
     }
@@ -307,11 +315,22 @@ async fn epoch_during_the_run_is_no_fault() {
     assert_eq!(after.data.unwrap().events, 25);
 }
 
-/// An epoch of `events`, served by `relay`, whose `events` step is committed and whose `sightings` step is not: a
-/// constraint that no sighting meets fails the sightings insert, as the writer is between the two steps. The
-/// constraint goes with `release`; the same epoch can then be sent again.
+/// Epoch 2 of `events`, served by `relay`, whose `events` step is committed and whose `sightings` step is not: a
+/// constraint that no sighting meets fails the sightings insert, as the writer is between the two steps. Its
+/// `epoch_journal` row stays. The constraint goes with `release`; the same epoch can then be sent again.
 async fn half_written(db: &TempDb, writer: &mut Writer, events: &[Event], relay: RelayId) -> Epoch {
-    let mut epoch = bigbrotr_store::testkit::epoch(2);
+    half_written_at(db, writer, events, relay, 2).await
+}
+
+/// `half_written` with the epoch number `number`.
+async fn half_written_at(
+    db: &TempDb,
+    writer: &mut Writer,
+    events: &[Event],
+    relay: RelayId,
+    number: u64,
+) -> Epoch {
+    let mut epoch = bigbrotr_store::testkit::epoch(number);
     for (i, e) in events.iter().enumerate() {
         epoch.push(
             copy(e, relay, W_MS + 500 + i64::try_from(i).unwrap()),
@@ -358,7 +377,11 @@ type Run = tokio::task::JoinHandle<Result<OpsReport, bigbrotr_store::Error>>;
 /// Doctor with `wait` for the epoch in flight, in a task of its own, stopped at its first read of `batch`, which
 /// comes after its first read of the record: the test's connection holds the table until the test sends `COMMIT`.
 async fn doctor_at_batch(db: &TempDb, wait: Duration) -> Run {
-    let store = another_store(db).await;
+    doctor_at_batch_as(db, another_store(db).await, wait).await
+}
+
+/// `doctor_at_batch` with `store`, whose ClickHouse user can be another one.
+async fn doctor_at_batch_as(db: &TempDb, store: Store, wait: Duration) -> Run {
     db.postgres()
         .batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
         .await
@@ -502,19 +525,22 @@ async fn epoch_between_its_steps_is_no_fault() {
 }
 
 // Property: a collect that dies between the events and the sightings step of an epoch (signal 9 closes its session,
-// and with it the collect lock) leaves a fault that doctor reports, also when doctor was waiting for that epoch: the
-// wait ends when no session holds the lock, with one count per body of the epoch. The document holds counts only,
-// no byte of an event. Source of truth: the 5 events of the epoch held here, never acknowledged, and their ids and
-// pubkeys written here in hex.
+// and with it the collect lock) leaves its bodies to the journal row of the epoch, and a body that no journal row
+// holds beside them is a fault that doctor reports, also when doctor was waiting for that epoch: the wait ends when
+// the writer has stopped, with one count for that body and one `epoch-cut` warning for the 5 journaled bodies. The
+// document holds counts only, no byte of an event. Source of truth: the 5 events of the epoch held here, never
+// acknowledged, the body planted here with SQL, `truth` (SQL over events, sightings and epoch_journal), and the ids
+// and pubkeys written here in hex.
 #[tokio::test]
 async fn collect_killed_mid_epoch_leaves_a_fault() {
     let events = synthetic(25);
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &events[..20]).await;
+    let (relays, mut ids) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
+    plant(&db, "event with no sighting", &relays, &mut ids).await;
 
     let run = doctor_at_batch(&db, NO_BOUND).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
@@ -523,7 +549,9 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(counts(&report), only("events_without_sighting", 5));
+    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(cut_warnings(&report), truth(&db).await.1);
+    assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
     assert_eq!(report.exit_code(), 3);
 
     let (text, doc) = (report.text(), json(&report));
@@ -662,4 +690,513 @@ async fn json_matches_schema() {
         value["findings"][0]["fix"],
         serde_json::json!(["bigbrotr migrate"])
     );
+}
+
+/// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` sightings.
+fn cut_text(epoch: i64, k: u64) -> String {
+    format!(
+        "collect stopped in epoch {epoch} after its bodies; its next start writes their {k} sightings"
+    )
+}
+
+/// The details of the `epoch-cut` warnings of a doctor report, in their order.
+fn cut_warnings(report: &OpsReport) -> Vec<String> {
+    let OpsReport::Doctor(doc) = report else {
+        panic!("not a doctor document: {report:?}")
+    };
+    doc.findings
+        .iter()
+        .filter(|f| f.severity == Severity::Warning)
+        .map(|f| {
+            assert_eq!(f.key, "invariants.events_without_sighting", "{f:?}");
+            assert_eq!(f.fix, ["docker compose start collect"], "{f:?}");
+            f.detail.clone()
+        })
+        .collect()
+}
+
+/// The source of truth of the journal exception, by SQL written here: the bodies with no sighting whose id no
+/// `epoch_journal` row holds, and per row, by epoch, the `epoch-cut` text with the distinct (id, relay, method) of
+/// its entries whose body has no sighting; a row with none gives no text. The entries are cut out of `rows` with the
+/// 87-byte layout of docs/spec/data.md#postgresql (id at byte 42, relay at 74 little-endian, method at 78).
+async fn truth(db: &TempDb) -> (u64, Vec<String>) {
+    let unsighted: HashSet<String> = db
+        .clickhouse()
+        .query(
+            "SELECT DISTINCT lower(hex(id)) FROM events \
+             WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)",
+        )
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    let entries = db
+        .postgres()
+        .query(
+            "SELECT j.epoch, encode(substring(j.rows FROM 87 * i + 43 FOR 32), 'hex'), \
+             get_byte(j.rows, 87 * i + 74)::bigint + (get_byte(j.rows, 87 * i + 75)::bigint << 8) \
+             + (get_byte(j.rows, 87 * i + 76)::bigint << 16) + (get_byte(j.rows, 87 * i + 77)::bigint << 24), \
+             get_byte(j.rows, 87 * i + 78) \
+             FROM epoch_journal j CROSS JOIN LATERAL generate_series(0, j.n - 1) AS i ORDER BY j.epoch",
+            &[],
+        )
+        .await
+        .unwrap();
+    let mut journaled = HashSet::new();
+    let mut per_epoch: BTreeMap<i64, HashSet<(String, i64, i32)>> = BTreeMap::new();
+    for r in &entries {
+        let (epoch, id, relay, method): (i64, String, i64, i32) =
+            (r.get(0), r.get(1), r.get(2), r.get(3));
+        journaled.insert(id.clone());
+        if unsighted.contains(&id) {
+            per_epoch
+                .entry(epoch)
+                .or_default()
+                .insert((id, relay, method));
+        }
+    }
+    let faults = unsighted
+        .iter()
+        .filter(|id| !journaled.contains(*id))
+        .count();
+    let cuts = per_epoch
+        .into_iter()
+        .map(|(epoch, s)| cut_text(epoch, u64::try_from(s.len()).unwrap()))
+        .collect();
+    (u64::try_from(faults).unwrap(), cuts)
+}
+
+/// Every `epoch_journal` row, as SQL reads it: doctor must leave them as they are.
+async fn journal_rows(db: &TempDb) -> Vec<(i64, i32, i32, Vec<u8>)> {
+    db.postgres()
+        .query(
+            "SELECT epoch, ins, n, rows FROM epoch_journal ORDER BY epoch",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+}
+
+/// Doctor as the ClickHouse user `user`, with no bound on its wait.
+async fn doctor_as(db: &TempDb, user: &str) -> Result<OpsReport, bigbrotr_store::Error> {
+    let store = db.store_as(user).await;
+    run_waiting(&store, NO_BOUND)
+        .await
+        .map(|d| OpsReport::Doctor(Box::new(d)))
+}
+
+// Property: while collect is stopped, the bodies of a cut epoch that its `epoch_journal` row holds are no fault:
+// doctor as `collect` (the user of `docker compose run --rm collect doctor`), with the lock free, counts 0, gives one
+// `warning` per row that names the epoch and the k sightings, and exits 0; a second row gives a second warning. The
+// document validates against the committed schema with the severity `warning`. Doctor writes nothing: the journal
+// rows and the rows of `events` and `sightings` are the same after it. Source of truth: the epochs held here between
+// their two steps, `truth` (SQL over events, sightings and epoch_journal), and crates/store/schemas/doctor-1.json.
+#[tokio::test]
+async fn journaled_cut_epoch_is_no_fault() {
+    let events = synthetic(28);
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &events[..20]).await;
+    let mut writer = db.writer().await;
+    half_written(&db, &mut writer, &events[20..25], relays[0]).await;
+    release(&db).await;
+    let (rows, data) = (journal_rows(&db).await, data_counts(&db).await);
+    assert_eq!(rows.len(), 1);
+
+    let report = doctor_as(&db, "collect").await.unwrap();
+    assert_eq!(counts(&report), Invariants::default().list().to_vec());
+    assert_eq!(truth(&db).await, (0, vec![cut_text(2, 5)]));
+    assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
+    assert_eq!(report.exit_code(), 0);
+    let OpsReport::Doctor(doc) = &report else {
+        unreachable!()
+    };
+    assert!(doc.ok);
+    assert_eq!((doc.summary.warn, doc.summary.fail), (1, 0));
+    assert!(
+        report.text().contains(&format!(
+            "warning: invariants.events_without_sighting: {}\n  docker compose start collect\n",
+            cut_text(2, 5)
+        )),
+        "{}",
+        report.text()
+    );
+    let schema = committed_schema();
+    let value: Value = serde_json::from_str(&json(&report)).unwrap();
+    assert_eq!(
+        schema_errors(&schema, &schema, &value, "doctor"),
+        Vec::<String>::new()
+    );
+    assert_eq!(value["findings"][0]["severity"], "warning");
+    assert_eq!(
+        (journal_rows(&db).await, data_counts(&db).await),
+        (rows, data)
+    );
+
+    // A second cut epoch of another writer: two rows, two warnings, by epoch.
+    let mut second = db.writer().await;
+    half_written_at(&db, &mut second, &events[25..], relays[1], 3).await;
+    release(&db).await;
+    let report = doctor_as(&db, "collect").await.unwrap();
+    assert_eq!(counts(&report), Invariants::default().list().to_vec());
+    let want = vec![cut_text(2, 5), cut_text(3, 3)];
+    assert_eq!(truth(&db).await, (0, want.clone()));
+    assert_eq!(cut_warnings(&report), want);
+    assert_eq!(report.exit_code(), 0);
+}
+
+/// A body with no sighting, at `created_at` 1700000000, whose id is 32 times the byte `b`.
+async fn body(db: &TempDb, b: u8) {
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('{b:02x}', 32)), unhex(repeat('00', 64)), \
+             [], '', 0, 'meta', 20797)"
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// A journal entry of the body of `id` at `created_at`, served by `relay`.
+fn entry(created_at: u64, id: [u8; 32], relay: RelayId, first_seen: i64) -> Entry {
+    Entry {
+        kind: 1,
+        pubkey: [1; 32],
+        created_at,
+        id,
+        relay: relay.0,
+        method: 1,
+        first_seen,
+    }
+}
+
+// Property: a journal row hides only the bodies that it holds and that have no sighting, and its warning counts
+// only their sightings, one per id, relay and method. A hostile row, written by hand with the number of an epoch that
+// `batch` already acknowledged, that holds 3 bodies with no sighting (one of them twice), a body that has its
+// sightings and a body that `events` does not hold, gives one warning of 3; a body with no sighting beside it that
+// no row holds still counts 1, exit 3. A torn row (its `n` disagrees with its bytes) hides nothing: doctor gives no
+// document and its error names the epoch of the row. Source of truth: the rows planted here with SQL, and `truth`.
+#[tokio::test]
+async fn journal_row_hides_only_its_cut_bodies() {
+    let events = synthetic(5);
+    let db = TempDb::new().await;
+    let (relays, mut ids) = record(&db, &events).await;
+    plant(&db, "event with no sighting", &relays, &mut ids).await;
+    for b in [0xe1, 0xe2, 0xe3] {
+        body(&db, b).await;
+    }
+    let sighted = &events[0];
+    let entries = [
+        entry(1_700_000_000, [0xe1; 32], relays[0], W_MS),
+        entry(1_700_000_000, [0xe1; 32], relays[0], W_MS + 1),
+        entry(1_700_000_000, [0xe2; 32], relays[0], W_MS),
+        entry(1_700_000_000, [0xe3; 32], relays[1], W_MS),
+        entry(sighted.created_at, sighted.id.0, relays[0], W_MS),
+        entry(1_700_000_000, [0xf0; 32], relays[0], W_MS),
+    ];
+    let acknowledged: i64 = db
+        .postgres()
+        .query_one("SELECT max(epoch) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        epoch_journal::write(
+            db.postgres(),
+            u64::try_from(acknowledged).unwrap(),
+            20_797,
+            &entries
+        )
+        .await
+        .unwrap()
+    );
+
+    let (report, _) = doctor(&db).await;
+    assert_eq!(truth(&db).await, (1, vec![cut_text(acknowledged, 3)]));
+    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(cut_warnings(&report), [cut_text(acknowledged, 3)]);
+    assert_eq!(report.exit_code(), 3);
+
+    db.postgres()
+        .execute("UPDATE epoch_journal SET n = n + 1", &[])
+        .await
+        .unwrap();
+    let e = OpsCmd::Doctor.run(db.store()).await.unwrap_err();
+    assert!(
+        e.to_string()
+            .contains(&format!("read the journal row of epoch {acknowledged}")),
+        "{e}"
+    );
+}
+
+// Property: a start of collect that completes a journal row while doctor reads makes doctor count no body twice and
+// report no cut that the start has closed. Doctor reads the record (first read), then the start writes the
+// sightings of the row and stops at its delete of the row, which a lock of the test holds; doctor then reads the row,
+// still there, and its second read finds the bodies sighted: 0, no warning, exit 0. The start then deletes the row.
+// Source of truth: the epoch held here between its two steps, the order of the two locks, and `truth` after both.
+#[tokio::test]
+async fn start_between_the_reads_is_no_fault() {
+    let events = synthetic(25);
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &events[..20]).await;
+    let mut writer = db.writer().await;
+    half_written(&db, &mut writer, &events[20..], relays[0]).await;
+    release(&db).await;
+    // The start opens before the test holds `batch`: a writer reads it when it opens.
+    let mut start = db.writer().await;
+
+    // A second connection of the test holds every write of epoch_journal, and no read of it.
+    let (journal_lock, connection) =
+        tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    journal_lock
+        .batch_execute("BEGIN; LOCK TABLE epoch_journal IN SHARE MODE")
+        .await
+        .unwrap();
+    let run = doctor_at_batch(&db, NO_BOUND).await;
+    let completion = tokio::spawn(async move { start.complete_journal().await });
+    within("the start reaches its delete of the row", waiting_n(&db, 2)).await;
+    assert_eq!(truth(&db).await, (0, Vec::new()));
+    assert_eq!(journal_rows(&db).await.len(), 1);
+
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    let report = within("doctor ends beside the start", run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(counts(&report), Invariants::default().list().to_vec());
+    assert_eq!(cut_warnings(&report), Vec::<String>::new());
+    assert_eq!(report.exit_code(), 0);
+
+    journal_lock.batch_execute("COMMIT").await.unwrap();
+    let done = within("the start deletes the row", completion)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        done.iter()
+            .map(|c| (c.epoch, c.sightings))
+            .collect::<Vec<_>>(),
+        [(2, 5)]
+    );
+    assert_eq!(journal_rows(&db).await, Vec::new());
+}
+
+/// The token of `chain_token`, read here with SQL.
+async fn token(db: &TempDb) -> String {
+    db.postgres()
+        .query_one("SELECT token::text FROM chain_token", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
+    format!("chain:{}:{table}:{token}", db.name())
+}
+
+/// The queries with the id `id` that run, as the admin user reads `system.processes`.
+async fn running(db: &TempDb, id: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.processes WHERE query_id = ?")
+        .bind(id)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Returns when a query with the id `id` runs: the server lists a query some time after its client sent it.
+async fn until_running(db: &TempDb, id: &str) {
+    within("the held query runs", async {
+        while running(db, id).await == 0 {}
+    })
+    .await;
+}
+
+/// Stops the query `id` that this test started, as the admin user, and waits for it to end.
+async fn kill(db: &TempDb, id: &str) {
+    db.clickhouse()
+        .query("KILL QUERY WHERE query_id = ? SYNC")
+        .bind(id)
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(running(db, id).await, 0);
+}
+
+/// A read of `ch` with the id `id` that runs until the test stops it: 1,200 blocks of 100 rows, each block 0.1 s of
+/// engine time, so the read of a failed test ends.
+fn hold(
+    ch: clickhouse::Client,
+    id: &str,
+) -> tokio::task::JoinHandle<Result<(), clickhouse::error::Error>> {
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        ch.query(
+            "SELECT count() FROM numbers(120000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
+        )
+        .with_setting("query_id", id)
+        .execute()
+        .await
+    })
+}
+
+// Property: with the collect lock free, an `events` INSERT with the chain id that still runs (the last insert of a
+// killed collect) holds doctor's count: with a bound of 0 doctor gives `EpochInFlight`, no document; with no bound
+// it counts after the insert ended, and its count is that of the ended insert. Source of truth: the insert sent here
+// as `collect` with the id built from the token read by SQL, `system.processes` as the admin user, and `truth` after
+// it ended. The insert reads blocks of 5 rows in one thread and keeps rows only in the first two: the engine writes a
+// block when the next block with rows comes, so the first 5 rows land at once, the next 5 wait, and the empty blocks
+// keep the insert running (0.05 s of engine time each, 120 s in all, so a failed test ends) until the test stops it,
+// which drops the waiting 5.
+#[tokio::test]
+async fn waits_for_a_running_chain_insert() {
+    let db = TempDb::new().await;
+    let id = chain_id(&db, "events", &token(&db).await);
+    let ch = db.clickhouse_as("collect");
+    let insert = tokio::spawn({
+        let id = id.clone();
+        async move {
+            ch.query(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
+                 toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers(12000) \
+                 WHERE number < 10 OR sleepEachRow(0.01) != 0",
+            )
+            .with_setting("query_id", id)
+            .with_setting("max_threads", "1")
+            .with_setting("max_block_size", "5")
+            .with_setting("min_insert_block_size_rows", "1")
+            .with_setting("min_insert_block_size_bytes", "1")
+            .execute()
+            .await
+        }
+    });
+    until_running(&db, &id).await;
+    within("the first block of the insert lands", async {
+        while data_counts(&db).await.0 < 5 {}
+    })
+    .await;
+
+    let collect = db.store_as("collect").await;
+    let e = run_waiting(&collect, Duration::ZERO).await.unwrap_err();
+    assert!(
+        matches!(
+            e,
+            bigbrotr_store::Error::EpochInFlight {
+                after: 0,
+                waited_s: 0
+            }
+        ),
+        "{e:?}"
+    );
+    let run = tokio::spawn(async move {
+        run_waiting(&collect, NO_BOUND)
+            .await
+            .map(|d| OpsReport::Doctor(Box::new(d)))
+    });
+    kill(&db, &id).await;
+    assert!(insert.await.unwrap().is_err());
+    let report = within("doctor ends after the insert", run)
+        .await
+        .unwrap()
+        .unwrap();
+    let (faults, cuts) = truth(&db).await;
+    assert_eq!((faults, cuts), (5, Vec::new()));
+    assert_eq!(counts(&report), only("events_without_sighting", faults));
+    assert_eq!(report.exit_code(), 3);
+}
+
+// Property: a query of `reader` with the public start of a chain id (`chain:<database>:events`), or with the id of a
+// wrong token, is no insert of the chain: with the lock free and a body with no sighting, doctor as `collect` returns
+// its document with that body counted while both queries still run. Source of truth:
+// docs/spec/security.md#hostile-reader, the ids built here, `system.processes` as the admin user, and `truth`.
+#[tokio::test]
+async fn foreign_query_is_no_chain_insert() {
+    let db = TempDb::new().await;
+    let (relays, mut ids) = record(&db, &synthetic(5)).await;
+    plant(&db, "event with no sighting", &relays, &mut ids).await;
+    let public = format!("chain:{}:events", db.name());
+    let wrong: String = db
+        .postgres()
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let wrong = chain_id(&db, "events", &wrong);
+    let held = [
+        hold(db.clickhouse_as("reader"), &public),
+        hold(db.clickhouse_as("reader"), &wrong),
+    ];
+    until_running(&db, &public).await;
+    until_running(&db, &wrong).await;
+
+    let report = within(
+        "doctor ends beside the queries of reader",
+        doctor_as(&db, "collect"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(truth(&db).await, (1, Vec::new()));
+    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(report.exit_code(), 3);
+    assert_eq!(
+        (running(&db, &public).await, running(&db, &wrong).await),
+        (1, 1)
+    );
+    kill(&db, &public).await;
+    kill(&db, &wrong).await;
+    for h in held {
+        assert!(h.await.unwrap().is_err());
+    }
+}
+
+// Property: a user that cannot read `system.processes` never takes the writer as stopped: with the lock free and a
+// body with no sighting, doctor as `census` gives no document and the engine's ACCESS_DENIED error, which names
+// `system.processes`. While collect holds the lock, doctor waits for its next epoch and reads no process: `census`
+// gets past the invariants, and its first refused read is `system.disks`, which no migration grants to `census`
+// either (migrations/clickhouse/0004_disk_reads.sql grants it to `collect` only), so it gets no report: the box
+// "census gets its report" waits on the answer of the PR's `Spec conflict:` line. Source of truth: the grants of
+// migrations/clickhouse, and the body planted here with SQL.
+#[tokio::test]
+async fn no_processes_read_is_an_error() {
+    let db = TempDb::new().await;
+    let (relays, mut ids) = record(&db, &synthetic(5)).await;
+    plant(&db, "event with no sighting", &relays, &mut ids).await;
+    let denied = |e: &bigbrotr_store::Error, table: &str| {
+        matches!(e, bigbrotr_store::Error::ClickHouse { source, .. }
+            if source.to_string().contains("(ACCESS_DENIED)") && source.to_string().contains(table))
+    };
+
+    let e = doctor_as(&db, "census").await.unwrap_err();
+    assert!(denied(&e, "system.processes"), "{e}");
+
+    let collect = another_store(&db).await;
+    let collect = collect.collect_lock().await.unwrap();
+    let mut writer = db.writer().await;
+    let run = doctor_at_batch_as(&db, db.store_as("census").await, NO_BOUND).await;
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    let e = within(
+        "doctor ends beside a collect that acknowledges one epoch after the other",
+        async {
+            let mut next = 2;
+            while !run.is_finished() {
+                let mut epoch = bigbrotr_store::testkit::epoch(next);
+                bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 4_000, W_MS + 4_000);
+                writer.commit(&epoch).await.unwrap();
+                next += 1;
+            }
+            run.await.unwrap().unwrap_err()
+        },
+    )
+    .await;
+    assert!(denied(&e, "system.disks"), "{e}");
+    drop(collect);
 }
