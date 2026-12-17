@@ -710,6 +710,9 @@ mod tests {
                 cursors_beyond_acknowledged: cursors,
                 ..Invariants::default()
             }),
+            invariants_checked_to: None,
+            detached_parts: None,
+            parts: None,
             disk: DiskFree {
                 free_bytes: 3_190_000_000_000,
                 free_ratio: 0.886,

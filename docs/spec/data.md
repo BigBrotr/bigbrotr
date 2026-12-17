@@ -1263,27 +1263,28 @@ Readers of this rule: [collect.md#start-stop-crash](collect.md#start-stop-crash)
 - `doctor` reads `invariant_day` (the sum of `value`, the days with `value > 0`, the last day checked), runs the two checks for each open day (every day after the last closed day: after an unclean stop of collect, several, and while collect has not started again it warns `collect-unclean-stop`, [cli.md#doctor](cli.md#doctor)), reads the two PostgreSQL checks and `system.detached_parts`, and answers in under 10 s (start value). Its `doctor/1` fields keep their names ([cli.md#doctor](cli.md#doctor)).
 - `doctor --full` runs the two checks over every closed day again, one partition at a time, with progress. Cost: about one read of the record (estimate: hours at 10 G events).
 
-The checks for day *d* (each reads the rows with `ins = d`; the `ins` minmax index limits the read to their granules):
+The checks for day *d* (each reads the rows with `ins = d`; the `ins` minmax index limits the read to their granules, and the other table is read by the keys of those rows, which its primary key limits to their granules):
 
 ```sql
 -- sightings_without_event: ids whose first sighting row is on day d and that have no body
-WITH first AS (
-  SELECT created_at, id FROM bigbrotr.sightings
-  WHERE (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d})
-  GROUP BY created_at, id HAVING min(ins) = {d})
-SELECT created_at, id FROM first
-WHERE (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.events WHERE ins = {d})
+-- (a body stored on an earlier day is found by its key)
+SELECT created_at, id FROM bigbrotr.sightings
+WHERE (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d})
+GROUP BY created_at, id
+HAVING min(ins) = {d}
+  AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.events
+         WHERE (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d}))
 SETTINGS max_memory_usage = 8000000000;
--- the few rows left (a body stored on an earlier day) are looked up one by one through
--- id_index and the events key; above 10,000 rows the check stops and writes the count as "at least"
 
--- events_without_sighting (provenance all on day d, no removed month)
+-- events_without_sighting (provenance all on day d, no removed month): bodies of day d with no sighting
 SELECT count() FROM bigbrotr.events
 WHERE ins = {d}
-  AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins <= {d}
-         AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.events WHERE ins = {d}))
+  AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings
+         WHERE (created_at, id) IN (SELECT created_at, id FROM bigbrotr.events WHERE ins = {d}))
 SETTINGS max_memory_usage = 8000000000;
 ```
+
+A sighting of a later day counts for a body of day *d*: an epoch whose `events` step landed and whose transaction did not is sent again by the next writer with the insert day of its new seal, so its bodies keep day *d* and its sightings have the later day (test `chain::many_months_stopped_between_partitions`). The day is checked when it closes, so a sighting that lands later leaves the stored value as it was; `doctor --full` counts the day again. Each fault belongs to one day, so `doctor` reads the open days as one range with the same rule, and the stored days and the open days count each fault once.
 
 An id whose first sighting is before day *d* was checked on its own day, so a late sighting of an old event costs nothing here. Cost: one read of the day's keys, the same read as the day pass (20.9 s per test corpus day, measured; about 10.5 min for a day that touches every month at 10 G events, estimate); the set of one day's keys is about 10 M × 40 B = 0.4 GB (estimate).
 

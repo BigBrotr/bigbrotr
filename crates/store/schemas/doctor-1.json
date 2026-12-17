@@ -15,6 +15,15 @@
         }
       ]
     },
+    "detached_parts": {
+      "description": "Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending\n(v0.3).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
     "disk": {
       "$ref": "#/$defs/DiskFree"
     },
@@ -42,9 +51,27 @@
         }
       ]
     },
+    "invariants_checked_to": {
+      "description": "The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were\nread on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day\non the record (v0.3).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "ok": {
       "description": "No finding is a problem.",
       "type": "boolean"
+    },
+    "parts": {
+      "description": "The daily part snapshot against the active parts; absent with no snapshot or while a migration is pending\n(v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Parts"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "prune": {
       "description": "The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).",
@@ -257,6 +284,26 @@
         "cursors_beyond_acknowledged",
         "relays_missing_in_clickhouse",
         "identity_sequences_behind_data"
+      ]
+    },
+    "Parts": {
+      "description": "The check of `part_snapshot` against the active parts.",
+      "type": "object",
+      "properties": {
+        "snapshot_at": {
+          "description": "The time of maintain's last daily snapshot, RFC 3339.",
+          "type": "string"
+        },
+        "uncovered": {
+          "description": "Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune`\ndropped since the snapshot: a part lost in a move or a restore.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "snapshot_at",
+        "uncovered"
       ]
     },
     "PruneInProgress": {
