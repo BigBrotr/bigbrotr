@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{self, Block, Network, RelayUrl};
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::LookupIpStrategy;
@@ -24,7 +25,7 @@ use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderMap;
+use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderValue};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
@@ -268,6 +269,26 @@ impl fmt::Display for DialError {
 }
 
 impl core::error::Error for DialError {}
+
+impl DialError {
+    /// The reason of an `open` row (docs/spec/census.md#check-result) for this failure; `DialError::Http` gives its
+    /// status in `http_status`. A socket that the relay closed during TLS or the upgrade broke the handshake:
+    /// `protocol`. `revisit` is no relay evidence: a dial of the census or the CLI (`Kind::Other`) never gets it.
+    pub fn reason(&self) -> CheckReason {
+        match self {
+            DialError::NotApplicable => CheckReason::NotApplicable,
+            DialError::Dns(_) => CheckReason::Dns,
+            DialError::Blocked { .. } => CheckReason::BlockedAddress,
+            DialError::PortClosed => CheckReason::PortClosed,
+            DialError::Unreachable => CheckReason::Unreachable,
+            DialError::Monitor | DialError::Revisit => CheckReason::Monitor,
+            DialError::Timeout => CheckReason::Timeout,
+            DialError::Tls(_) => CheckReason::Tls,
+            DialError::Http(_) => CheckReason::Http,
+            DialError::Closed | DialError::Protocol => CheckReason::Protocol,
+        }
+    }
+}
 
 /// The WebSocket of a relay socket.
 pub type Ws = WebSocketStream<Limit<MaybeTlsStream<TcpStream>>>;
@@ -741,10 +762,15 @@ async fn upgrade(
     message_max: usize,
 ) -> Result<Ws, Box<Failed>> {
     let fail = |reason| Failed::new(reason, Phases::default());
-    let request = url
+    let mut request = url
         .as_str()
         .into_client_request()
         .map_err(|_| fail(DialError::Protocol))?;
+    // Every upgrade names the installation, and nothing else does (docs/spec/security.md#outbound).
+    request.headers_mut().insert(
+        tungstenite::http::header::USER_AGENT,
+        HeaderValue::from_static(crate::USER_AGENT),
+    );
     let config = WebSocketConfig::default()
         .max_message_size(Some(message_max))
         .max_frame_size(Some(message_max))

@@ -298,6 +298,7 @@ struct Inner {
     room: Notify,
     clock: Arc<dyn Clock>,
     metrics: NetMetrics,
+    cdn: CdnRanges,
 }
 
 impl Inner {
@@ -320,15 +321,34 @@ impl fmt::Debug for Table {
 }
 
 impl Table {
+    /// The table of the binary, with the shipped CDN ranges. The gate parses the shipped file
+    /// (`shipped_ranges_parse`), so a build never meets the empty default.
     pub fn new(clock: Arc<dyn Clock>, metrics: &NetMetrics) -> Self {
+        Self::with_cdn(clock, metrics, CdnRanges::shipped().unwrap_or_default())
+    }
+
+    /// A table whose addresses inside `cdn` have no socket cap; every other limit holds for them.
+    pub fn with_cdn(clock: Arc<dyn Clock>, metrics: &NetMetrics, cdn: CdnRanges) -> Self {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
                 room: Notify::new(),
                 clock,
                 metrics: metrics.clone(),
+                cdn,
             }),
         }
+    }
+
+    /// The provider of the CDN range that holds `ip`, for the `cdn` field of an `open` row
+    /// (docs/spec/census.md#check-result); `None` outside every range.
+    pub fn cdn(&self, ip: IpAddr) -> Option<&str> {
+        self.inner.cdn.provider(reached(ip))
+    }
+
+    /// The wall clock of the table, in Unix milliseconds: the clock of a relay's own wait in a refusal.
+    pub(crate) fn unix_ms(&self) -> i64 {
+        self.inner.clock.unix_ms()
     }
 
     /// One connection open to `ip` now, or the wait until the address has room.
@@ -354,7 +374,7 @@ impl Table {
 
     fn place(&self, state: &mut State, ip: IpAddr, kind: Kind) -> Option<SocketSlot> {
         let ip = reached(ip);
-        if is_cdn(ip) {
+        if self.cdn(ip).is_some() {
             return Some(SocketSlot {
                 table: Arc::clone(&self.inner),
                 counted: None,
@@ -419,7 +439,8 @@ impl Table {
         let state = &mut *guard;
         let room = |ip: IpAddr| {
             let ip = reached(ip);
-            is_cdn(ip) || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < kind.cap()
+            self.cdn(ip).is_some()
+                || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < kind.cap()
         };
         let no_place = !addrs.iter().any(|a| room(a.ip()));
         state.sweep(unix_ms, &self.inner.metrics);
@@ -656,10 +677,129 @@ impl Drop for LiveWaiting<'_> {
     }
 }
 
-/// Whether `ip` is in the shipped ranges of a CDN, exempt from the socket caps. The range file
-/// `config/cdn-ranges.txt` comes with v0.3 (docs/spec/collect.md#limits); until then every address is capped.
-fn is_cdn(_ip: IpAddr) -> bool {
-    false
+/// The file `config/cdn-ranges.txt` of the build, copied by `build.rs`; empty when the build had none.
+const SHIPPED_CDN: &str = include_str!(concat!(env!("OUT_DIR"), "/cdn-ranges.txt"));
+
+/// The published address ranges of CDN providers, from the shipped file `config/cdn-ranges.txt`
+/// (docs/spec/census.md#pace, docs/spec/census.md#seeds): an address inside one is exempt from the socket caps
+/// (docs/spec/collect.md#limits). Empty by default: every address is capped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CdnRanges {
+    ranges: Vec<Range>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Range {
+    net: IpAddr,
+    len: u8,
+    provider: String,
+}
+
+/// A line of a range file that is not a comment and not a range; `line` counts from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CdnError {
+    pub line: usize,
+    pub why: &'static str,
+}
+
+impl fmt::Display for CdnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.why)
+    }
+}
+
+impl core::error::Error for CdnError {}
+
+impl CdnRanges {
+    /// The ranges of a file that `gates/seeds/` writes: lines that start with `#` and blank lines are skipped, and
+    /// every other line is `<CIDR> <provider> <source URL>`. One bad line refuses the whole file, so a file in a
+    /// changed form is never read in part.
+    pub fn parse(text: &str) -> Result<Self, CdnError> {
+        let ranges = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                let line = line.trim();
+                !line.is_empty() && !line.starts_with('#')
+            })
+            .map(|(n, line)| Range::parse(line).map_err(|why| CdnError { line: n + 1, why }))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { ranges })
+    }
+
+    /// The ranges that this build ships.
+    pub fn shipped() -> Result<Self, CdnError> {
+        Self::parse(SHIPPED_CDN)
+    }
+
+    fn provider(&self, ip: IpAddr) -> Option<&str> {
+        self.ranges
+            .iter()
+            .find(|r| r.holds(ip))
+            .map(|r| r.provider.as_str())
+    }
+}
+
+impl Range {
+    fn parse(line: &str) -> Result<Self, &'static str> {
+        let mut fields = line.split_whitespace();
+        let (Some(cidr), Some(provider)) = (fields.next(), fields.next()) else {
+            return Err("no provider");
+        };
+        let Some(source) = fields.next() else {
+            return Err("no source");
+        };
+        if fields.next().is_some() {
+            return Err("more than three fields");
+        }
+        if !source.starts_with("https://") {
+            return Err("the source is not an https URL");
+        }
+        let (net, len) = cidr.split_once('/').ok_or("not a CIDR range")?;
+        let net: IpAddr = net.parse().map_err(|_| "not an address")?;
+        let len: u8 = len.parse().map_err(|_| "not a prefix length")?;
+        if len > bits(net) {
+            return Err("prefix length too long");
+        }
+        if host_bits(net, len) != 0 {
+            return Err("host bits set");
+        }
+        Ok(Self {
+            net,
+            len,
+            provider: provider.to_owned(),
+        })
+    }
+
+    fn holds(&self, ip: IpAddr) -> bool {
+        match (self.net, ip) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                let shift = 32 - u32::from(self.len);
+                u32::from(net).checked_shr(shift) == u32::from(ip).checked_shr(shift)
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                let shift = 128 - u32::from(self.len);
+                u128::from(net).checked_shr(shift) == u128::from(ip).checked_shr(shift)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn bits(ip: IpAddr) -> u8 {
+    if ip.is_ipv4() { 32 } else { 128 }
+}
+
+/// The bits of `ip` after the first `len`.
+fn host_bits(ip: IpAddr, len: u8) -> u128 {
+    let (value, bits) = match ip {
+        IpAddr::V4(a) => (u128::from(u32::from(a)), 32),
+        IpAddr::V6(a) => (u128::from(a), 128),
+    };
+    let mask = u128::MAX
+        .checked_shr(128 - bits + u32::from(len))
+        .unwrap_or(0);
+    value & mask
 }
 
 #[cfg(test)]
@@ -691,6 +831,18 @@ mod tests {
         fn advance(&self, by: Duration) {
             *self.0.lock().unwrap() += by;
         }
+    }
+
+    /// Property: the CDN ranges that this build ships parse, so `Table::new` has them all. Source of truth: the file
+    /// itself, read again here, with one range per line that is not a comment or blank.
+    #[test]
+    fn shipped_ranges_parse() {
+        let shipped = CdnRanges::shipped().unwrap();
+        let lines = SHIPPED_CDN
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+            .count();
+        assert_eq!(shipped.ranges.len(), lines);
     }
 
     /// A flood of refusals within one pause holds one pause end: memory grows with the ends the pause had, not
