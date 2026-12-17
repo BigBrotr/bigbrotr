@@ -626,6 +626,16 @@ mod crash_drill {
             T0 + 500
         ))
         .unwrap();
+        // A second body row of event 1 on the unmarked day (a later copy at another level): its gap stays on the
+        // day of its first body row, whose locator insert wrote its row.
+        ch.query(&format!(
+            "INSERT INTO {name}.events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex('{}'), 1700000000, unhex('{}'), unhex('{}'), [], '', 0, 'lean', {UNMARKED})",
+            hex(0xaa),
+            hex(1),
+            "00".repeat(64)
+        ))
+        .unwrap();
         // The locator rows that the drop took: event 1 (marked day), event 6 (unmarked).
         for n in [1, 6] {
             ch.query(&format!(
