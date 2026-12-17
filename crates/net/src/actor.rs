@@ -2144,7 +2144,7 @@ async fn stop_signal(stopped: &mut watch::Receiver<Option<Stop>>) {
 }
 
 /// A random spread in ±20% for the next wait (docs/spec/collect.md#backoff).
-fn spread() -> i32 {
+pub(crate) fn spread() -> i32 {
     let s = bigbrotr_core::refusal::SPREAD_PERMILLE;
     rand::random_range(-s..=s)
 }
