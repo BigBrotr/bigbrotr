@@ -1,0 +1,38 @@
+#!/bin/bash
+# The first process of the ClickHouse container of the crash drill (tests/load/lazyfs/Dockerfile). It mounts LazyFS
+# on the data folder (/var/lib/clickhouse), over the volume (/var/lib/clickhouse-lower), and runs the entrypoint of
+# the image. When the server ends (drill-crash kills it), LazyFS stays mounted with what it holds, and the server
+# starts again on the next line of the FIFO /run/drill/restart. TERM (docker stop) stops the server and LazyFS.
+set -eu
+lower=/var/lib/clickhouse-lower
+data=/var/lib/clickhouse
+mkdir -p "$lower" "$data" /run/drill
+[ -p /run/drill/restart ] || mkfifo /run/drill/restart
+lazyfs "$data" --config-path /etc/lazyfs.toml -o allow_other -o modules=subdir -o "subdir=$lower" -f &
+fs=$!
+# A wait for the mount itself: LazyFS forks no process to say it is ready. Not `mountpoint`: the image declares the
+# data folder a volume, so it is a mount point before LazyFS mounts.
+until grep -q " $data fuse.lazyfs " /proc/mounts; do
+  kill -0 "$fs" 2> /dev/null || { echo "drill-clickhouse: LazyFS did not mount on $data (/dev/fuse and SYS_ADMIN?)" >&2; exit 1; }
+  sleep 0.1
+done
+server=
+stop() {
+  if [ -n "$server" ]; then
+    kill -TERM "$server" 2> /dev/null || true
+    wait "$server" || true
+  fi
+  umount "$data" || true
+  exit 0
+}
+trap stop TERM INT
+while :; do
+  /entrypoint.sh &
+  server=$!
+  echo "$server" > /run/drill/server.pid
+  wait "$server" || true
+  server=
+  # In the background: `wait` returns on TERM, so the trap runs while the server is down too.
+  read -r _ < /run/drill/restart &
+  wait $! || true
+done
