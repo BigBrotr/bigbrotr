@@ -1,9 +1,84 @@
-//! The brakes of a live socket as pure state on an injected clock (docs/spec/collect.md#live): the token bucket of a
-//! relay, and the spans in which the actor did not read the socket, with the pause limit and the 60 s restart. No
-//! socket, no task: the actor gives each the time of its clock (`addr::Clock::now`) and asks what to do.
+//! The live filter and the brakes of a live socket as pure state on an injected clock (docs/spec/collect.md#live):
+//! the kinds that the live `REQ` asks for, the token bucket of a relay, and the spans in which the actor did not read
+//! the socket, with the pause limit and the 60 s restart. No socket, no task: the actor gives each the time of its
+//! clock (`addr::Clock::now`) and asks what to do.
 
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
 use std::time::Duration;
+
+use bigbrotr_core::{Kind, KindPolicy, Level};
+
+use crate::msg::write_kinds;
+
+/// The most kinds that a live `REQ` lists (start value, docs/spec/config.md#filters).
+pub const KEPT_MAX: usize = 64;
+
+/// What the live `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the
+/// `filter` column of each live session (docs/spec/collect.md#sessions).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kinds {
+    /// At most `KEPT_MAX` kinds are at a level other than `skip`: the `REQ` lists them, so the relay sends nothing
+    /// else, and every other kind is skipped.
+    Kept(Arc<[Kind]>),
+    /// More kinds are kept: the `REQ` asks for all kinds, and admission drops the skipped ones. NIP-01 filters have no
+    /// negation. The skipped kinds as sorted runs: the ephemeral kinds alone are 10,000.
+    Skipped(Vec<RangeInclusive<u16>>),
+}
+
+impl Kinds {
+    /// The kinds of `policy`. A `KindPolicy` holds the resolved level of each kind, not its `default`: the kinds
+    /// listed are those at a level other than `skip`, which are at most `KEPT_MAX` with `default = "skip"` and a short
+    /// list, and with another default only when its rules skip all but `KEPT_MAX` kinds.
+    pub fn of(policy: &KindPolicy) -> Self {
+        // Only the first `KEPT_MAX` + 1 kept kinds: one more says that the `REQ` asks for all kinds.
+        let mut kept = Vec::new();
+        let mut skipped: Vec<RangeInclusive<u16>> = Vec::new();
+        for k in 0..=u16::MAX {
+            if policy.level(Kind(k)) != Level::Skip {
+                if kept.len() <= KEPT_MAX {
+                    kept.push(Kind(k));
+                }
+                continue;
+            }
+            match skipped.last_mut() {
+                Some(run) if run.end().checked_add(1) == Some(k) => *run = *run.start()..=k,
+                _ => skipped.push(k..=k),
+            }
+        }
+        if kept.len() <= KEPT_MAX {
+            Self::Kept(kept.into())
+        } else {
+            Self::Skipped(skipped)
+        }
+    }
+
+    /// The `kinds` of the live `REQ` and of its recovery; `None` asks for all kinds.
+    pub fn asked(&self) -> Option<Arc<[Kind]>> {
+        match self {
+            Self::Kept(kinds) => Some(Arc::clone(kinds)),
+            Self::Skipped(_) => None,
+        }
+    }
+
+    /// The member of the `filter` column: `"kept":[...]`, or `"skipped":[...]`; empty when no kind is skipped.
+    pub fn note(&self) -> String {
+        let mut note = String::new();
+        match self {
+            Self::Kept(kinds) => {
+                note.push_str(r#""kept":"#);
+                write_kinds(&mut note, kinds.iter().map(|k| k.0));
+            }
+            Self::Skipped(runs) if runs.is_empty() => {}
+            Self::Skipped(runs) => {
+                note.push_str(r#""skipped":"#);
+                write_kinds(&mut note, runs.iter().cloned().flatten());
+            }
+        }
+        note
+    }
+}
 
 /// The live pause limit: more unread time than this within `PAUSE_WINDOW` ends the live session (start values).
 pub const PAUSE_LIMIT: Duration = Duration::from_secs(10);

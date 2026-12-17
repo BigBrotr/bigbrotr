@@ -63,6 +63,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
         let until = now.saturating_sub(HOUR);
         let filter = Filter {
+            kinds: None,
             since: None,
             until: Some(until),
             limit: Some(1),
