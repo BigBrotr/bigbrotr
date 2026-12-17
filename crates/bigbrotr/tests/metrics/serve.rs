@@ -391,6 +391,8 @@ fn handles_reach_the_role() {
             connections_opened,
             refused,
             hosts_paused,
+            read_pause_seconds: _,
+            live_pause_ends: _,
         } = net;
         requests.inc_by(11);
         connections_opened.inc_by(12);

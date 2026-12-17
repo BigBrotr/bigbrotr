@@ -353,6 +353,11 @@ impl Table {
         self.inner.clock.unix_ms()
     }
 
+    /// The counters of the process, for the actors: the table is the one handle that every actor holds.
+    pub(crate) fn metrics(&self) -> &NetMetrics {
+        &self.inner.metrics
+    }
+
     /// One connection open to `ip` now, or the wait until the address has room.
     pub fn try_open(&self, ip: IpAddr) -> Result<(), Duration> {
         let now = self.inner.clock.now();

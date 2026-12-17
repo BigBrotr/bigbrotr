@@ -1,13 +1,19 @@
 //! Property: the window that a closed walk writes is exactly the stretch it read and checked (docs/spec/collect.md#sessions,
-//! "Partial coverage, one rule"), and a failed spot check covers nothing.
+//! "Partial coverage, one rule"), and a failed spot check covers nothing. No written live window covers more than 10 s
+//! unread in any 60 s, and none starts or ends inside a time in which the actor did not read (docs/spec/collect.md#live).
 //! Source of truth: the driver's own log of the events returned and of the spot checks that passed, against the
-//! generated content of `FakeRelay`.
+//! generated content of `FakeRelay`; for live, the times at which the test held and freed the reads of an actor on
+//! the paused clock.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
 
-use bigbrotr_core::{EventId, Kind};
+use std::time::Duration;
+
+use bigbrotr_core::{EventId, Kind, Method};
+use bigbrotr_net::actor::{self, Report, SessionEnd};
+use bigbrotr_net::addr::Clock;
 use bigbrotr_net::walk::{CheckResult, Status, Walk, Window};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::collection;
@@ -92,6 +98,94 @@ proptest! {
                 run.ids.contains(&e.id),
                 "{:?} is in the written window and was not read", e
             );
+        }
+    }
+}
+
+/// Holds of the reads: `read` ms of reading, then `hold` ms held, in turn; short holds and holds near the limit.
+fn holds() -> impl Strategy<Value = Vec<(u64, u64)>> {
+    collection::vec(
+        (
+            0u64..80_000,
+            prop_oneof![0u64..4_000, 4_000u64..12_000, 12_000u64..30_000],
+        ),
+        1..10,
+    )
+}
+
+/// An actor on a relay that sends nothing but its answers, with its reads held as `holds` says. The held spans
+/// `[from, to)` in Unix ms, as the test's own clock read them, and the final rows of the live sessions.
+async fn held_actor(holds: &[(u64, u64)]) -> (Vec<(i64, i64)>, Vec<SessionEnd>) {
+    let net = common::actor::replay(common::actor::config(Vec::new(), 1, Vec::new())).await;
+    let mut run = common::actor::spawn(Some((&net, 0)), None);
+    let mut reports = Vec::new();
+    loop {
+        match run.next().await {
+            Report::SessionOpen(o) if o.method == Method::Live => break,
+            r => reports.push(r),
+        }
+    }
+    let mut spans = Vec::new();
+    for &(read, hold) in holds {
+        tokio::time::sleep(Duration::from_millis(read)).await;
+        let from = run.clock.unix_ms();
+        run.actor.hold_reads(true);
+        tokio::time::sleep(Duration::from_millis(hold)).await;
+        run.actor.hold_reads(false);
+        spans.push((from, run.clock.unix_ms()));
+        while let Ok(r) = run.reports.try_recv() {
+            reports.push(r);
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    reports.extend(run.stop(actor::Stop::Clean).await);
+    let lives = reports
+        .into_iter()
+        .filter_map(|r| match r {
+            Report::SessionEnd(e) if e.method == Method::Live => Some(e),
+            _ => None,
+        })
+        .collect();
+    (spans, lives)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 24,
+        ..config("proptest-regressions/session-pause.txt")
+    })]
+
+    /// No written live window holds more than 10 s of held reads in any 60 s, and none starts or ends inside a hold:
+    /// a session that the pause limit or the no-thrash `CLOSE` ended ends where a hold began.
+    #[test]
+    fn pause_never_covered(holds in holds()) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let (spans, lives) = rt.block_on(held_actor(&holds));
+        prop_assert!(!lives.is_empty());
+        for e in &lives {
+            let (s, t) = (e.started_ms, e.ended_ms);
+            // The held time inside the session, in the 60 s before `w`: its largest is at the end of a hold.
+            for w in spans.iter().map(|&(_, to)| to.min(t)).filter(|&w| w > s) {
+                let held: i64 = spans
+                    .iter()
+                    .map(|&(from, to)| (to.min(t).min(w) - from.max(s).max(w - 60_000)).max(0))
+                    .sum();
+                prop_assert!(held <= 10_000, "{held} ms held in the 60 s before {w} of {e:?}; holds {spans:?}");
+            }
+            for &(from, to) in &spans {
+                prop_assert!(!(from < s && s < to), "{e:?} starts inside the hold {from}..{to}");
+                prop_assert!(!(from < t && t < to), "{e:?} ends inside the hold {from}..{to}");
+            }
+            if e.status == bigbrotr_core::session::Status::Interrupted {
+                prop_assert!(
+                    t == s || spans.iter().any(|&(from, _)| from == t),
+                    "{e:?} ends where no hold began; holds {spans:?}"
+                );
+            }
         }
     }
 }

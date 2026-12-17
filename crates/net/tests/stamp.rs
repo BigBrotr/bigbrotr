@@ -151,41 +151,63 @@ mod stamp {
 
     /// A relay floods a pool with room for one message: each frame waits for the copy before it to give its permit
     /// back. Every copy comes, in the order of the relay, each at the instant at which its permit came, after every
-    /// W that collect sent while it waited; the pool never holds more than its room.
+    /// W that collect sent while it waited; the pool never holds more than its room. Five waits of 5 s are more than
+    /// 10 s unread: the pause limit ends the live session at the start of the first wait (docs/spec/collect.md#live),
+    /// and the copies after it are still `live` copies, of no session.
     #[tokio::test(start_paused = true)]
     async fn flood_waits_for_room() {
-        let events = fixtures::synthetic(20);
+        let events = fixtures::synthetic(6);
         let (mut run, mut relay) = live(&events).await;
         let room = run.pool.size(PoolKind::Live);
+        let stall_ms = now_ms(&run);
         flood(&mut relay, &events).await;
         let mut held = copy(run.held().await);
         assert_eq!(held.0.event().id, events[0].id);
+        let mut ended = None;
         for e in &events[1..] {
             assert!(run.pool.in_use(PoolKind::Live) <= room);
             waits(&mut run).await;
             tokio::time::advance(WAIT).await;
+            // The actor runs the timers of the advance first: the pause limit can end the session there.
+            for _ in 0..TURNS {
+                tokio::task::yield_now().await;
+            }
+            if let Ok(r) = run.reports.try_recv() {
+                let Report::SessionEnd(end) = r else {
+                    panic!("want the end of the live session, got {r:?}");
+                };
+                assert!(ended.replace(end).is_none(), "a second session end");
+            }
             let permit_ms = now_ms(&run);
             drop(held);
             held = copy(run.held().await);
             assert_eq!(held.0.event().id, e.id);
+            assert_eq!(held.0.method(), Method::Live);
             assert_eq!(held.0.recv_ms(), permit_ms);
             assert!(held.0.recv_ms() > permit_ms - GRACE_MS);
         }
+        let ended = ended.expect("the pause limit ends the live session");
+        assert_eq!(
+            (ended.status, ended.ended_ms, ended.found),
+            (Status::Interrupted, stall_ms, 3)
+        );
         drop(held);
         assert_eq!(run.pool.in_use(PoolKind::Live), 0);
+        drop(relay);
     }
 
-    /// A stop while a frame waits for its permit: the frame gives no copy, the live session ends `ok` at the instant
-    /// of the stop with the one copy that it gave, and every pool is at 0 once that copy is dropped.
+    /// A stop while a frame waits for its permit: the frame gives no copy, the live session ends `ok` with the one
+    /// copy that it gave at the instant reading stopped, when that frame began to wait, not at the stop
+    /// (docs/spec/collect.md#live, "Who sets the status"), and every pool is at 0 once that copy is dropped.
     #[tokio::test(start_paused = true)]
     async fn stop_while_a_frame_waits() {
         let events = fixtures::synthetic(2);
         let (mut run, mut relay) = live(&events).await;
+        let stall_ms = now_ms(&run);
         flood(&mut relay, &events).await;
         let held = copy(run.held().await);
         waits(&mut run).await;
         tokio::time::advance(WAIT).await;
-        let stop_ms = now_ms(&run);
         let pool = run.pool.clone();
         let rest = run.stop(Stop::Clean).await;
         let [Report::SessionEnd(end)] = rest.as_slice() else {
@@ -193,7 +215,7 @@ mod stamp {
         };
         assert_eq!(
             (end.status, end.ended_ms, end.found),
-            (Status::Ok, stop_ms, 1)
+            (Status::Ok, stall_ms, 1)
         );
         assert_eq!(pool.in_use(PoolKind::Live), held.1.bytes());
         drop(held);
@@ -213,8 +235,8 @@ mod stamp {
         flood(&mut relay, &events).await;
         let held = copy(run.held().await);
         waits(&mut run).await;
-        // Longer than the keepalive: the timers of the actor do not run while it waits.
-        tokio::time::advance(Duration::from_secs(200)).await;
+        // Under the pause limit: the session reads on after the wait.
+        tokio::time::advance(WAIT).await;
         drop(held);
         let (last, _) = copy(run.held().await);
         // The relay side is not read from here on, so no pong answers a ping.

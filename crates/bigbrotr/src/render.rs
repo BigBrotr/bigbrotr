@@ -228,7 +228,10 @@ fn kind_table(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             k.level.clone(),
             k.rule.clone(),
             k.origin.clone(),
-            k.class.clone(),
+            match &k.not_applied {
+                Some(why) => format!("{} · not applied in this build: {why}", k.class),
+                None => k.class.clone(),
+            },
         ]
     });
     if style.tty {
