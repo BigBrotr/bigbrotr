@@ -301,7 +301,7 @@ impl Epoch {
 
     /// The entries of its `epoch_journal` row: every sighting whose id has a body row in this epoch, with the `events`
     /// key of that row (docs/spec/flow.md#epoch, step 1). None for an epoch with no body row.
-    fn journal(&self) -> Vec<Entry> {
+    pub(crate) fn journal(&self) -> Vec<Entry> {
         self.sightings
             .values()
             .filter_map(|s| {
@@ -587,7 +587,13 @@ impl Writer {
             .await?;
         self.copied.extend(copied);
         let written = insert_all(&self.ch, "sightings", rows.iter(), Some(&self.chain)).await?;
-        epoch_journal::delete(self.pg.lock().await.client().await?, row.epoch).await?;
+        // Only the row that was read: a row of other content with its number is a later writer's.
+        let mut connection = self.pg.lock().await;
+        let pg = connection.client().await?;
+        if !epoch_journal::delete(pg, row.epoch, row.ins, &row.entries).await? {
+            return Err(Error::CollectLocked);
+        }
+        drop(connection);
         Ok(Completed {
             epoch: row.epoch,
             sightings: written,
@@ -905,23 +911,21 @@ impl Writer {
     }
 
     /// Step 1, beside the relay copies: the `epoch_journal` row of the epoch, on the connection of the collect lock.
-    /// None for an epoch with no body row that has a sighting. A row of another writer with this epoch number is
-    /// `CollectLocked`, before any body: that writer took the lock after this one opened, and replacing its row would
-    /// lose the sightings it holds.
+    /// None for an epoch with no body row that has a sighting. A row of another writer with this epoch number, also
+    /// for an epoch that writes none, is `CollectLocked`, before any body: that writer took the lock after this one
+    /// opened, and replacing or deleting its row would lose the sightings it holds.
     async fn write_journal(&self, epoch: &Epoch) -> Result<(), Error> {
         let entries = epoch.journal();
-        if entries.is_empty() {
-            return Ok(());
-        }
         let mut connection = self.pg.lock().await;
-        let written = epoch_journal::write(
-            connection.client().await?,
-            epoch.number,
-            epoch.ins,
-            &entries,
-        )
-        .await?;
-        if written {
+        let pg = connection.client().await?;
+        let own = if entries.is_empty() {
+            epoch_journal::absent(pg, epoch.number).await
+        } else {
+            epoch_journal::write(pg, epoch.number, epoch.ins, &entries).await
+        };
+        // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
+        let own = own.inspect_err(|_| connection.reset())?;
+        if own {
             Ok(())
         } else {
             Err(Error::CollectLocked)

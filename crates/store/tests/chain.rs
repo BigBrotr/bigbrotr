@@ -5008,97 +5008,269 @@ mod chain {
         .await
     }
 
-    // Property: a writer that opened before another writer journaled an epoch of the number it is about to write never
-    // replaces that row: once the other writer has ended and the lock is free again, its commit of that epoch is
-    // `CollectLocked` with the lock in its hand and no body of its epoch sent, the foreign row stays whole, and the
-    // completion writes the sightings of its bodies. Source of truth: `pg_terminate_backend`, the lock taken by a second
-    // store, and `events`, `sightings`, `epoch_journal` and `pg_locks` read with SQL.
-    #[tokio::test]
-    async fn stale_writer_keeps_a_foreign_journal_row() {
-        let db = TempDb::new().await;
-        let relays = relays(&db, 1).await;
-        let events = synthetic(10);
-        let collect = db.store_as("collect").await;
-        let mut a = collect
-            .collect_writer(collect.collect_lock().await.unwrap())
+    /// The writer of collect of a new process: the user `collect` with its grants, and the collect lock.
+    async fn collect_process(db: &TempDb) -> (bigbrotr_store::Store, Writer) {
+        let store = db.store_as("collect").await;
+        let writer = store
+            .collect_writer(store.collect_lock().await.unwrap())
             .await
             .unwrap();
-        a.commit(&walk(1, &events[..3], &relays, 1_000))
-            .await
-            .unwrap();
-        db.postgres()
-            .query(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND pid <> pg_backend_pid()",
-                &[],
-            )
-            .await
-            .unwrap();
+        (store, writer)
+    }
 
-        // B opens after A's epoch 1, so it numbers its first epoch 2, as A does.
-        let other = db.store_as("collect").await;
-        let mut b = other
-            .collect_writer(other.collect_lock().await.unwrap())
-            .await
-            .unwrap();
-        refuse(&db, "sightings").await;
-        assert!(
-            b.commit(&walk(2, &events[3..7], &relays, 2_000))
-                .await
-                .is_err()
-        );
-        allow(&db, "sightings").await;
-        let foreign = journal(&db).await;
-        assert_eq!(
-            foreign.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
-            [(2, 4)]
-        );
-        drop(b);
-        drop(other);
-        while lock_holders(&db).await > 0 {
+    /// Ends the process of `writer`, and returns when its backend has left the collect lock.
+    async fn end_process(db: &TempDb, process: (bigbrotr_store::Store, Writer)) {
+        drop(process);
+        while lock_holders(db).await > 0 {
             tokio::task::yield_now().await;
         }
+    }
 
-        let e = a
-            .commit(&walk(2, &events[7..], &relays, 3_000))
-            .await
-            .unwrap_err();
-        assert!(matches!(e, bigbrotr_store::Error::CollectLocked), "{e}");
-        // A took the lock again: the refusal is the journal row, not the lock.
-        assert_eq!(lock_holders(&db).await, 1);
-        assert_eq!(journal(&db).await, foreign);
-        assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 7);
-        drop(a);
-        drop(collect);
-        while lock_holders(&db).await > 0 {
-            tokio::task::yield_now().await;
+    /// The epoch 2 of the stale writer A in the foreign-row tests: with a journal row of its own (`Bodies`), with none
+    /// because it has no row at all (`Idle`, the epoch of an idle writer), or with none because its bodies have no
+    /// sighting (`ProvenanceOff`).
+    #[derive(Clone, Copy, Debug)]
+    enum Stale {
+        Bodies,
+        Idle,
+        ProvenanceOff,
+    }
+
+    impl Stale {
+        fn epoch(self, events: &[Event], relays: &[RelayId]) -> Epoch {
+            match self {
+                Stale::Bodies => walk(2, events, relays, 3_000),
+                Stale::Idle => testkit::epoch(2),
+                Stale::ProvenanceOff => {
+                    let mut e = walk(2, events, relays, 3_000);
+                    testkit::provenance_off(&mut e);
+                    e
+                }
+            }
         }
+    }
 
-        let collect = db.store_as("collect").await;
-        let mut c = collect
-            .collect_writer(collect.collect_lock().await.unwrap())
-            .await
-            .unwrap();
-        let done = c.complete_journal().await.unwrap();
+    /// The foreign journal row of epoch 2 is whole, and the completion of a new process writes the sightings of its 4
+    /// bodies with the journaled values and deletes it.
+    async fn foreign_row_completes(db: &TempDb, foreign: &[(i64, i32, i32, Vec<Journaled>)]) {
+        assert_eq!(journal(db).await, foreign);
+        let mut c = collect_process(db).await;
+        let done = c.1.complete_journal().await.unwrap();
         assert_eq!(
             done.iter()
                 .map(|d| (d.epoch, d.sightings, d.not_found))
                 .collect::<Vec<_>>(),
             [(2, 4, 0)]
         );
-        assert!(journal(&db).await.is_empty());
-        assert_eq!(
-            ch_count(
+        assert!(journal(db).await.is_empty());
+        let written = sightings_final(db).await;
+        let ins = u16::try_from(foreign[0].1).unwrap();
+        for s in sighting_rows(&foreign[0].3, ins) {
+            assert!(written.contains(&s), "{s:?}");
+        }
+    }
+
+    // Property: a writer that opened before another writer journaled an epoch of the number it is about to write never
+    // replaces or deletes that row, whether its own epoch has a journal row, is the empty epoch of an idle writer, or
+    // has bodies with no sighting: once the other writer has ended and the lock is free again, its commit of that
+    // epoch is `CollectLocked` with the lock in its hand, no body of its epoch sent and no `batch` row, the foreign row
+    // stays whole, and the completion writes the sightings of its bodies. Source of truth: `pg_terminate_backend`,
+    // the lock taken by a second store, and `events`, `sightings`, `batch`, `epoch_journal` and `pg_locks` read with
+    // SQL.
+    #[tokio::test]
+    async fn stale_writer_keeps_a_foreign_journal_row() {
+        for stale in [Stale::Bodies, Stale::Idle, Stale::ProvenanceOff] {
+            let db = TempDb::new().await;
+            let relays = relays(&db, 1).await;
+            let events = synthetic(10);
+            let mut a = collect_process(&db).await;
+            a.1.commit(&walk(1, &events[..3], &relays, 1_000))
+                .await
+                .unwrap();
+            db.postgres()
+                .query(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                    &[],
+                )
+                .await
+                .unwrap();
+
+            // B opens after A's epoch 1, so it numbers its first epoch 2, as A does.
+            let mut b = collect_process(&db).await;
+            refuse(&db, "sightings").await;
+            assert!(
+                b.1.commit(&walk(2, &events[3..7], &relays, 2_000))
+                    .await
+                    .is_err()
+            );
+            allow(&db, "sightings").await;
+            let foreign = journal(&db).await;
+            assert_eq!(
+                foreign.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
+                [(2, 4)]
+            );
+            end_process(&db, b).await;
+
+            let e =
+                a.1.commit(&stale.epoch(&events[7..], &relays))
+                    .await
+                    .unwrap_err();
+            assert!(
+                matches!(e, bigbrotr_store::Error::CollectLocked),
+                "{stale:?}: {e}"
+            );
+            // A took the lock again: the refusal is the journal row, not the lock.
+            assert_eq!(lock_holders(&db).await, 1, "{stale:?}");
+            assert_eq!(
+                ch_count(&db, "SELECT uniqExact(id) FROM events").await,
+                7,
+                "{stale:?}"
+            );
+            assert_eq!(
+                pg_count(&db, "SELECT count(*) FROM batch").await,
+                1,
+                "{stale:?}"
+            );
+            end_process(&db, a).await;
+            foreign_row_completes(&db, &foreign).await;
+            assert_eq!(
+                ch_count(
+                    &db,
+                    "SELECT count() FROM events LEFT ANTI JOIN sightings USING id"
+                )
+                .await,
+                0,
+                "{stale:?}"
+            );
+            assert_eq!(
+                ch_count(&db, "SELECT count() FROM sightings FINAL").await,
+                7,
+                "{stale:?}"
+            );
+        }
+    }
+
+    // Property: a writer whose epoch transaction failed, and that sends only the transaction again, never deletes a
+    // journal row of that epoch number that another writer wrote between its two tries, and does not acknowledge the
+    // epoch: its retry is `CollectLocked`, there is no `batch` row of the epoch, the foreign row stays whole, and the
+    // completion writes the sightings of its bodies. A's epoch has a journal row of its own, which the completion of
+    // B took before C wrote a row of that number, or has none (the idle epoch, and bodies with no sighting). Source of
+    // truth: the `batch` INSERT refused here, the processes B and C that take the lock after A's connection closed,
+    // and `events`, `sightings`, `batch` and `epoch_journal` read with SQL.
+    #[tokio::test]
+    async fn transaction_retry_keeps_a_foreign_journal_row() {
+        for stale in [Stale::Bodies, Stale::Idle, Stale::ProvenanceOff] {
+            let db = TempDb::new().await;
+            let relays = relays(&db, 1).await;
+            let events = synthetic(10);
+            let mut a = collect_process(&db).await;
+            a.1.commit(&walk(1, &events[..3], &relays, 1_000))
+                .await
+                .unwrap();
+            // Every ClickHouse step of A's epoch 2 is done, so its next try is the transaction alone. The failed
+            // transaction closes A's connection, and with it the lock.
+            let second = stale.epoch(&events[7..], &relays);
+            let own = usize::from(matches!(stale, Stale::Bodies));
+            refuse(&db, "batch").await;
+            assert!(a.1.commit(&second).await.is_err());
+            allow(&db, "batch").await;
+            assert_eq!(journal(&db).await.len(), own, "{stale:?}");
+            while lock_holders(&db).await > 0 {
+                tokio::task::yield_now().await;
+            }
+
+            // B completes A's row, if there is one. It numbers above that row, so only C, which opens after the
+            // completion, numbers its first epoch 2.
+            let mut b = collect_process(&db).await;
+            assert_eq!(
+                b.1.complete_journal().await.unwrap().len(),
+                own,
+                "{stale:?}"
+            );
+            end_process(&db, b).await;
+            let mut c = collect_process(&db).await;
+            refuse(&db, "sightings").await;
+            assert!(
+                c.1.commit(&walk(2, &events[3..7], &relays, 2_000))
+                    .await
+                    .is_err()
+            );
+            allow(&db, "sightings").await;
+            let foreign = journal(&db).await;
+            assert_eq!(
+                foreign.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
+                [(2, 4)]
+            );
+            end_process(&db, c).await;
+
+            let e = a.1.commit(&second).await.unwrap_err();
+            assert!(
+                matches!(e, bigbrotr_store::Error::CollectLocked),
+                "{stale:?}: {e}"
+            );
+            assert_eq!(
+                pg_count(&db, "SELECT max(epoch) FROM batch").await,
+                1,
+                "{stale:?}"
+            );
+            end_process(&db, a).await;
+            foreign_row_completes(&db, &foreign).await;
+        }
+    }
+
+    // Property: the completion deletes only the journal row that it read. A row of that epoch number whose content
+    // changed after the read (another writer took the old row and wrote its own) stays, and the completion ends with
+    // `CollectLocked`; a new completion takes the row that is there. Source of truth: a second PostgreSQL session
+    // that holds the row locked until the completion waits at its delete (`pg_stat_activity`), changes the row and
+    // commits; `epoch_journal` read with SQL.
+    #[tokio::test]
+    async fn completion_keeps_a_row_written_after_its_read() {
+        let db = TempDb::new().await;
+        let relays = relays(&db, 1).await;
+        let entries: Vec<Journaled> = walked(&synthetic(4), &relays).into_iter().collect();
+        put_journal(&db, 5, i32::from(SEAL_DAY), &entries).await;
+        let (other, connection) =
+            tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        other
+            .batch_execute("BEGIN; SELECT 1 FROM epoch_journal WHERE epoch = 5 FOR UPDATE")
+            .await
+            .unwrap();
+        let mut w = collect_process(&db).await;
+        let replace = async {
+            while pg_count(
                 &db,
-                "SELECT count() FROM events LEFT ANTI JOIN sightings USING id"
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
             )
-            .await,
-            0
-        );
+            .await
+                == 0
+            {
+                tokio::task::yield_now().await;
+            }
+            other
+                .batch_execute("UPDATE epoch_journal SET ins = ins + 1 WHERE epoch = 5; COMMIT")
+                .await
+                .unwrap();
+        };
+        let (done, ()) = tokio::join!(w.1.complete_journal(), replace);
+        let e = done.unwrap_err();
+        assert!(matches!(e, bigbrotr_store::Error::CollectLocked), "{e}");
         assert_eq!(
-            ch_count(&db, "SELECT count() FROM sightings FINAL").await,
-            7
+            journal(&db).await,
+            [(5, i32::from(SEAL_DAY) + 1, 4, entries)]
         );
+        let done = w.1.complete_journal().await.unwrap();
+        assert_eq!(
+            done.iter()
+                .map(|d| (d.epoch, d.sightings, d.not_found))
+                .collect::<Vec<_>>(),
+            [(5, 0, 4)]
+        );
+        assert!(journal(&db).await.is_empty());
     }
 
     // Property: a `prune --before` beside the completion leaves no sighting without its body and no body without its

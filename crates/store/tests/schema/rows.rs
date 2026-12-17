@@ -629,7 +629,8 @@ fn entry(b: u8, relay: u32) -> Entry {
 // Property: the row functions of `epoch_journal` write what they read: `write` takes a row of the epoch with the same
 // content as written and leaves a row of other content as it is,
 // `read` gives the rows by epoch with every byte of every entry (the extreme values of each field, a negative
-// first_seen), `max_epoch` the highest epoch, `delete` one row; the bytes are the layout of data.md#postgresql, little
+// first_seen), `max_epoch` the highest epoch, `delete` the row of the epoch with the content it names and no other,
+// `absent` whether the epoch has no row; the bytes are the layout of data.md#postgresql, little
 // endian, 87 per entry. A row whose bytes are not whole entries is an error that names its epoch. Source of truth: the
 // layout of docs/spec/data.md#postgresql, written out here byte by byte, and the rows read with SQL.
 #[tokio::test]
@@ -695,8 +696,29 @@ async fn epoch_journal_round_trip() {
     .unwrap();
     let e = epoch_journal::read(pg).await.unwrap_err().to_string();
     assert!(e.contains("epoch 4"), "{e}");
-    epoch_journal::delete(pg, 4).await.unwrap();
-    assert_eq!(epoch_journal::read(pg).await.unwrap().len(), 1);
-    epoch_journal::delete(pg, 9).await.unwrap();
-    assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 0);
+    // `delete` takes only the row with the content it names: a row of other entries or another `ins`, and the torn
+    // row, stay, and the answer says that a row of the epoch is left. With no row of the epoch there is none left.
+    assert!(
+        !epoch_journal::delete(pg, 9, u16::MAX, &first)
+            .await
+            .unwrap()
+    );
+    assert!(!epoch_journal::delete(pg, 9, 20_796, &second).await.unwrap());
+    assert!(!epoch_journal::delete(pg, 9, u16::MAX, &[]).await.unwrap());
+    assert!(!epoch_journal::delete(pg, 4, 0, &first).await.unwrap());
+    assert!(epoch_journal::delete(pg, 5, 0, &first).await.unwrap());
+    assert!(!epoch_journal::absent(pg, 9).await.unwrap());
+    assert!(epoch_journal::absent(pg, 5).await.unwrap());
+    let epochs = "SELECT array_agg(epoch ORDER BY epoch) FROM epoch_journal";
+    let left: Vec<i64> = pg.query_one(epochs, &[]).await.unwrap().get(0);
+    assert_eq!(left, [4, 9]);
+    assert!(
+        epoch_journal::delete(pg, 9, u16::MAX, &second)
+            .await
+            .unwrap()
+    );
+    let left: Vec<i64> = pg.query_one(epochs, &[]).await.unwrap().get(0);
+    assert_eq!(left, [4]);
+    assert!(epoch_journal::absent(pg, 9).await.unwrap());
+    assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 4);
 }

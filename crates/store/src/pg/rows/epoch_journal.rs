@@ -115,12 +115,41 @@ pub async fn max_epoch(c: &impl GenericClient) -> Result<u64, Error> {
     Ok(u64::try_from(max).unwrap_or(0))
 }
 
-/// Deletes the row of `epoch`, if there is one.
-pub async fn delete(c: &impl GenericClient, epoch: u64) -> Result<(), Error> {
-    c.execute("DELETE FROM epoch_journal WHERE epoch = $1", &[&key(epoch)])
+/// Deletes the row of `epoch` that holds `ins` and `entries`: the row that `write` made, or the one that `read` gave.
+/// `false` when a row of that epoch with other content is there, which stays: another writer wrote it after this one
+/// wrote or read its own. `true` when no row of the epoch is left.
+pub async fn delete(
+    c: &impl GenericClient,
+    epoch: u64,
+    ins: u16,
+    entries: &[Entry],
+) -> Result<bool, Error> {
+    let n = i32::try_from(entries.len()).unwrap_or(i32::MAX);
+    // The SELECT reads the table as it was before the DELETE of its own statement: with no row deleted, it says
+    // whether a row of the epoch is there.
+    let gone = c
+        .query_one(
+            "WITH gone AS (DELETE FROM epoch_journal \
+             WHERE epoch = $1 AND ins = $2 AND n = $3 AND rows = $4 RETURNING 1) \
+             SELECT EXISTS (SELECT 1 FROM gone) OR NOT EXISTS (SELECT 1 FROM epoch_journal WHERE epoch = $1)",
+            &[&key(epoch), &i32::from(ins), &n, &encode(entries)],
+        )
         .await
         .map_err(pg_error("delete the epoch journal row"))?;
-    Ok(())
+    Ok(gone.get(0))
+}
+
+/// Whether no row of `epoch` is there. The writer asks it for an epoch with no entry, for which it writes no row: a
+/// row of that number is another writer's.
+pub async fn absent(c: &impl GenericClient, epoch: u64) -> Result<bool, Error> {
+    let absent = c
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM epoch_journal WHERE epoch = $1)",
+            &[&key(epoch)],
+        )
+        .await
+        .map_err(pg_error("read the epoch journal row"))?;
+    Ok(absent.get(0))
 }
 
 fn key(epoch: u64) -> i64 {

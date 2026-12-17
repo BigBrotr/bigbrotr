@@ -568,7 +568,8 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
 /// epoch and the transaction id of the last transaction sent before this one. When that transaction is of this epoch
 /// and committed, its answer was lost (or the epoch is sent again after its ack): only the journal row, which a send
 /// after the ack wrote again, is deleted. Any other `batch` row of this epoch number, of another writer, makes the
-/// INSERT fail: it never confirms this epoch.
+/// INSERT fail: it never confirms this epoch. On both paths a journal row of this epoch number that this writer did
+/// not write is `CollectLocked` (`end_journal`), and the transaction is not committed.
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
     ack: &Ack,
@@ -586,7 +587,7 @@ pub(crate) async fn commit_epoch(
             .map_err(pg_error(at))?
             .get(0);
         if status.as_deref() == Some("committed") {
-            return epoch_journal::delete(pg, ack.epoch).await;
+            return end_journal(pg, epoch).await;
         }
     }
     pg.batch_execute("BEGIN; SET LOCAL statement_timeout = 5000")
@@ -647,8 +648,26 @@ pub(crate) async fn commit_epoch(
         marked_day::mark(pg, table, ins, epoch.sealed_at()).await?;
     }
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
-    epoch_journal::delete(pg, ack.epoch).await?;
+    end_journal(pg, epoch).await?;
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))
+}
+
+/// Deletes the journal row that this writer wrote for `epoch`: the row with the entries of the epoch, none for an
+/// epoch with no entry. Any other row of that epoch number is `CollectLocked` and stays: another writer took the lock
+/// after this one opened, or while the connection of this one was down between two tries, and only the completion of
+/// collect may take its row (the caller ends the transaction that is open).
+async fn end_journal(pg: &tokio_postgres::Client, epoch: &Epoch) -> Result<(), Error> {
+    let entries = epoch.journal();
+    let own = if entries.is_empty() {
+        epoch_journal::absent(pg, epoch.number()).await?
+    } else {
+        epoch_journal::delete(pg, epoch.number(), epoch.ins(), &entries).await?
+    };
+    if own {
+        Ok(())
+    } else {
+        Err(Error::CollectLocked)
+    }
 }
 
 /// The cursor changes of one column, as the arrays of one `unnest`.
