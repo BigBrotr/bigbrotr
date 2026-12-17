@@ -80,7 +80,8 @@ const THRASH_CLOSE: Duration = Duration::from_secs(3_600);
 /// A live session open this long ends `ok`, and a new subscription on the same socket follows with its recovery.
 const RENEW: Duration = Duration::from_secs(24 * 3_600);
 
-/// The subscription ids of the actor: digits, letters and `-` only (`ClientMsg`).
+/// The subscription ids of the actor: digits, letters and `-` only (`ClientMsg`). The first recovery of a socket has
+/// the id `GAP`, the next ones `gap_id` (docs/spec/collect.md#live, "Recovery after a gap").
 const LIVE: &str = "live";
 const GAP: &str = "gap";
 
@@ -743,6 +744,10 @@ struct Conn {
     live: Live,
     /// The recovery `REQ` and its session.
     gap: Option<Running>,
+    /// The subscription id of the last recovery `REQ` of the socket, and the count of them: each has its own id, so
+    /// a frame of an earlier one, which a relay can send after the next `REQ`, answers nothing.
+    gap_sub: String,
+    gap_reqs: u32,
     /// As `Live::refused`, for the recovery `REQ`.
     gap_refused: bool,
     /// While the recovery runs: the earliest time, at or after its request, that no live session read; `None` while
@@ -885,6 +890,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 refused: false,
             },
             gap: None,
+            gap_sub: GAP.to_owned(),
+            gap_reqs: 0,
             gap_refused: false,
             gap_unread: None,
             gap_waits: None,
@@ -1356,8 +1363,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         if let Some(old) = c.gap.take() {
             self.end(c, old, Status::Interrupted, now_ms).await;
+            let old_sub = std::mem::take(&mut c.gap_sub);
+            req_close(c, &old_sub).await?;
         }
-        req(c, slot, GAP, filter.clone()).await?;
+        c.gap_sub = gap_id(c.gap_reqs);
+        c.gap_reqs = c.gap_reqs.saturating_add(1);
+        let sub = c.gap_sub.clone();
+        req(c, slot, &sub, filter.clone()).await?;
         c.gap_refused = false;
         // The live `REQ` goes out first (`want_live` above), so a subscription with no answer yet is older than this
         // request. One that the pause limit ended has its answer: its 60 s restart reads from its own start only.
@@ -1580,7 +1592,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             // The 60 s restart after a pause.
             LIVE => c.live.next.as_mut(),
-            GAP => c.gap.as_mut(),
+            _ if sub == c.gap_sub => c.gap.as_mut(),
             _ => None,
         }
     }
@@ -1695,8 +1707,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.start_live(c, how, at).await;
                 None
             }
-            // Only the `EOSE` of the recovery that runs is a successful request: a repeated one resets nothing.
-            GAP => {
+            // Only the `EOSE` of the recovery that runs is a successful request: a repeated one, or one of an earlier
+            // recovery, resets nothing.
+            _ if sub == c.gap_sub => {
                 if let Some(mut s) = c.gap.take() {
                     self.success();
                     s.page(len);
@@ -1707,7 +1720,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     self.gap_from_ms = c.gap_unread.take();
                     c.live.reads_gap = c.gap_waits.take();
                     self.end(c, s, Status::Interrupted, at).await;
-                    if req_close(c, GAP).await.is_err() {
+                    if req_close(c, sub).await.is_err() {
                         return Some(self.lost(c).await);
                     }
                 }
@@ -1796,8 +1809,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 c.resubscribe_at = Some(self.ctx.shared.clock.now() + self.ctx.pause_left());
                 None
             }
-            // Only the `CLOSED` of the recovery that runs answers a request: a repeated one refuses nothing.
-            GAP => {
+            // Only the `CLOSED` of the recovery that runs answers a request: a repeated one, or one of an earlier
+            // recovery (the answer to its `CLOSE`), refuses nothing.
+            _ if sub == c.gap_sub => {
                 if let Some(mut s) = c.gap.take() {
                     s.frame(len);
                     self.end(c, s, status, at).await;
@@ -1828,7 +1842,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 .await;
         }
         if let Some(s) = gap {
-            self.end(c, s, status_of(sub == GAP), at).await;
+            self.end(c, s, status_of(sub == c.gap_sub), at).await;
         }
         if let Some(s) = live {
             let status = status_of(live_violates);
@@ -1993,7 +2007,7 @@ fn running<'c>(c: &'c mut Conn, sub: &str) -> Option<&'c mut Running> {
             .as_mut()
             .or(c.live.early.as_mut())
             .or(c.live.next.as_mut()),
-        GAP => c.gap.as_mut(),
+        _ if sub == c.gap_sub => c.gap.as_mut(),
         _ => None,
     }
 }
@@ -2264,6 +2278,15 @@ async fn req(c: &mut Conn, slot: RequestSlot, sub: &str, filter: Filter) -> Resu
     let sent = request(&mut c.socket, slot, text).await;
     c.broken |= sent.is_err();
     sent
+}
+
+/// The subscription id of the recovery `REQ` that `before` others preceded on the socket.
+fn gap_id(before: u32) -> String {
+    if before == 0 {
+        GAP.to_owned()
+    } else {
+        format!("{GAP}-{before}")
+    }
 }
 
 async fn req_close(c: &mut Conn, sub: &str) -> Result<(), ()> {

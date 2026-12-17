@@ -831,7 +831,9 @@ mod retry {
         let pause = run.table.paused(&run.url).unwrap();
 
         assert_eq!(read(&mut relay).await, LIVE_REQ);
-        assert!(read(&mut relay).await.starts_with(GAP_REQ));
+        // The first recovery got no answer: it closes, and the next one has its own subscription id (#1555).
+        assert_eq!(read(&mut relay).await, r#"["CLOSE","gap"]"#);
+        assert!(read(&mut relay).await.starts_with(r#"["REQ","gap-1","#));
         assert!(run.clock.unix_ms_at(Instant::now()) >= pause.until_ms);
         let req = |r: &Report| matches!(r, Report::SessionOpen(o) if o.method == Method::Req);
         let Some(Report::SessionOpen(gap)) = held_until(&mut run, req).await.pop() else {
@@ -839,7 +841,7 @@ mod retry {
         };
         flood(
             &mut relay,
-            &[r#"["EOSE","live"]"#, RATE_NOTICE, r#"["EOSE","gap"]"#],
+            &[r#"["EOSE","live"]"#, RATE_NOTICE, r#"["EOSE","gap-1"]"#],
             1,
         )
         .await;

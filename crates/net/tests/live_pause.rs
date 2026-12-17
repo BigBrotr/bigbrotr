@@ -476,10 +476,12 @@ mod live {
             (Status::Interrupted, held_ms)
         );
         let c = net.counters(0);
-        let gaps: Vec<_> = c.reqs.iter().filter(|r| r.sub == "gap").collect();
+        let gaps: Vec<_> = c.reqs.iter().filter(|r| r.sub.starts_with("gap")).collect();
         let [asked, again] = gaps.as_slice() else {
             panic!("want two recoveries: {gaps:?}");
         };
+        // The second recovery of the socket has its own subscription id (#1555).
+        assert_eq!((asked.sub.as_str(), again.sub.as_str()), ("gap", "gap-1"));
         let from = Some(unix_s(cut.ended_ms) - 120);
         assert_eq!(asked.filters[0].since, from);
         assert_eq!(again.filters[0].since, from);
