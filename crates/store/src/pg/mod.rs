@@ -15,7 +15,7 @@ use tokio_postgres::Client;
 use crate::writer::{Ack, Epoch, Pinned, Stream};
 use crate::{Error, Store, pg_error};
 use rows::marked_day::{self, Locator};
-use rows::{relay_status, text_enum, wanted};
+use rows::{epoch_journal, relay_status, text_enum, wanted};
 
 /// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
 const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
@@ -563,10 +563,10 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
 }
 
 /// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, the
-/// `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5), and the insert day of each locator in
-/// `skipped`, marked since the seal of the epoch. `sent` is the epoch and the transaction
-/// id of the last transaction sent before this one. When that transaction is of this epoch and committed, its answer
-/// was lost (or the epoch is sent again after its ack): nothing is written again. Any other `batch` row of this epoch
+/// `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert day of each locator in
+/// `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of the epoch. `sent` is the
+/// epoch and the transaction id of the last transaction sent before this one. When that transaction is of this epoch
+/// and committed, its answer was lost (or the epoch is sent again after its ack): nothing is written again. Any other `batch` row of this epoch
 /// number, of another writer, makes the INSERT fail: it never confirms this epoch.
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
@@ -645,6 +645,8 @@ pub(crate) async fn commit_epoch(
     for &table in skipped {
         marked_day::mark(pg, table, ins, epoch.sealed_at()).await?;
     }
+    // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
+    epoch_journal::delete(pg, ack.epoch).await?;
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))
 }
 

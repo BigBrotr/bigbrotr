@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Outcome, Refusal, Socket, Tick};
@@ -557,4 +558,135 @@ async fn collect_user_writes() {
         .await
         .unwrap();
     assert_eq!(rows, [(70_000, "inconsistent".to_owned())]);
+}
+
+/// The `CREATE TABLE epoch_journal` statement of docs/spec/data.md#postgresql.
+fn journal_ddl() -> String {
+    let md = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/data.md"),
+    )
+    .unwrap();
+    let from = md.find("CREATE TABLE epoch_journal (").unwrap();
+    let to = from + md[from..].find("\n);").unwrap() + 3;
+    md[from..to].to_owned()
+}
+
+/// The columns of `epoch_journal` (name, type, null rule, default) and its primary key, from the catalog of `pg`.
+async fn journal_shape(
+    pg: &tokio_postgres::Client,
+) -> (Vec<(String, String, String, Option<String>)>, String) {
+    let columns = pg
+        .query(
+            "SELECT column_name::text, data_type::text, is_nullable::text, column_default::text \
+             FROM information_schema.columns WHERE table_name = 'epoch_journal' ORDER BY ordinal_position",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+    let key: String = pg
+        .query_one(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+             WHERE conrelid = 'epoch_journal'::regclass AND contype = 'p'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    (columns, key)
+}
+
+// Property: `migrate` creates `epoch_journal` with the columns, types, null rules and primary key of its DDL in
+// docs/spec/data.md#postgresql, in that order. Source of truth: that DDL, cut from data.md and run by PostgreSQL in a
+// database of its own.
+#[tokio::test]
+async fn epoch_journal_columns_match_data_md() {
+    let db = TempDb::new().await;
+    let spec = TempDb::unmigrated().await;
+    spec.postgres().batch_execute(&journal_ddl()).await.unwrap();
+    let want = journal_shape(spec.postgres()).await;
+    assert_eq!(
+        want.0.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+        ["epoch", "ins", "n", "rows"]
+    );
+    assert_eq!(journal_shape(db.postgres()).await, want);
+}
+
+fn entry(b: u8, relay: u32) -> Entry {
+    Entry {
+        kind: 30_023,
+        pubkey: [b ^ 0xff; 32],
+        created_at: 1_700_000_000 + u64::from(b),
+        id: id(b),
+        relay,
+        method: 7,
+        first_seen: -1 - i64::from(b),
+    }
+}
+
+// Property: the row functions of `epoch_journal` write what they read: `upsert` replaces the row of an epoch whole,
+// `read` gives the rows by epoch with every byte of every entry (the extreme values of each field, a negative
+// first_seen), `max_epoch` the highest epoch, `delete` one row; the bytes are the layout of data.md#postgresql, little
+// endian, 87 per entry. A row whose bytes are not whole entries is an error that names its epoch. Source of truth: the
+// layout of docs/spec/data.md#postgresql, written out here byte by byte, and the rows read with SQL.
+#[tokio::test]
+async fn epoch_journal_round_trip() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 0);
+    assert_eq!(epoch_journal::read(pg).await.unwrap(), []);
+    let first = [entry(1, 3), entry(2, u32::MAX)];
+    epoch_journal::upsert(pg, 9, 20_796, &first).await.unwrap();
+    let second = [entry(3, 0)];
+    epoch_journal::upsert(pg, 9, u16::MAX, &second)
+        .await
+        .unwrap();
+    epoch_journal::upsert(pg, 4, 0, &first).await.unwrap();
+    assert_eq!(
+        epoch_journal::read(pg).await.unwrap(),
+        [
+            Journal {
+                epoch: 4,
+                ins: 0,
+                entries: first.to_vec()
+            },
+            Journal {
+                epoch: 9,
+                ins: u16::MAX,
+                entries: second.to_vec()
+            }
+        ]
+    );
+    assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 9);
+
+    let mut want = Vec::new();
+    want.extend_from_slice(&30_023u16.to_le_bytes());
+    want.extend_from_slice(&[3 ^ 0xff; 32]);
+    want.extend_from_slice(&1_700_000_003u64.to_le_bytes());
+    want.extend_from_slice(&[3; 32]);
+    want.extend_from_slice(&0u32.to_le_bytes());
+    want.push(7);
+    want.extend_from_slice(&(-4i64).to_le_bytes());
+    assert_eq!(want.len(), 87);
+    let (n, bytes): (i32, Vec<u8>) = pg
+        .query_one("SELECT n, rows FROM epoch_journal WHERE epoch = 9", &[])
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    assert_eq!((n, bytes), (1, want));
+
+    pg.execute(
+        "UPDATE epoch_journal SET rows = substring(rows FROM 2) WHERE epoch = 4",
+        &[],
+    )
+    .await
+    .unwrap();
+    let e = epoch_journal::read(pg).await.unwrap_err().to_string();
+    assert!(e.contains("epoch 4"), "{e}");
+    epoch_journal::delete(pg, 4).await.unwrap();
+    assert_eq!(epoch_journal::read(pg).await.unwrap().len(), 1);
+    epoch_journal::delete(pg, 9).await.unwrap();
+    assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 0);
 }

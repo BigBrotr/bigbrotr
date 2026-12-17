@@ -321,6 +321,12 @@ pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
     epoch.seal(at_ms, w_ms);
 }
 
+/// Takes every sighting out of `epoch`: the epoch of a collect with provenance `off`, whose bodies have no sighting
+/// (docs/spec/config.md#provenance). Collect makes such epochs from v0.3 (#644).
+pub fn provenance_off(epoch: &mut Epoch) {
+    epoch.drop_sightings();
+}
+
 impl Drop for TempDb {
     fn drop(&mut self) {
         let (name, ch, pg) = (
