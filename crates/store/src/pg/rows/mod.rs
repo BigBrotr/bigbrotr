@@ -13,6 +13,7 @@ pub mod batch;
 pub mod candidate;
 pub mod derived;
 pub mod endpoint;
+pub mod epoch_journal;
 pub mod governor;
 pub mod invariant_day;
 pub mod level_raise;
