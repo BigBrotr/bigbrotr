@@ -1,7 +1,7 @@
 //! `stages.collect` of the `governor` row: the part that collect gives the governor at its own 10 s tick, and the
 //! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
 
-use bigbrotr_core::doc::{CollectRelays, Ingest, MemoryUse};
+use bigbrotr_core::doc::{CollectRelays, Ingest};
 use serde::{Deserialize, Serialize};
 
 /// What collect does now, as of its tick `at_ms`.
@@ -16,7 +16,7 @@ pub(crate) struct Collect {
     pub(crate) ingest: Ingest,
     pub(crate) lag: Lag,
     /// The cgroup reading and limit of collect.
-    pub(crate) memory: MemoryUse,
+    pub(crate) memory: Memory,
     pub(crate) history: History,
     pub(crate) stages: Stages,
 }
@@ -30,6 +30,14 @@ pub(crate) struct Lag {
     pub(crate) derived_s: f64,
     /// From receipt to acknowledged write.
     pub(crate) live_p95_s: f64,
+}
+
+/// The memory of collect: a part of collect always holds its reading, so no value here is null.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Memory {
+    pub(crate) used_bytes: u64,
+    pub(crate) limit_bytes: u64,
 }
 
 /// The history line: `since` as the file writes it, and the months of the open windows.

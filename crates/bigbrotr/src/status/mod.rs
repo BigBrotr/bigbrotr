@@ -8,9 +8,8 @@ mod text;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
-    BackupStatus, CollectRelays, CollectStatus, Delivery, Disk, Governor as GovernorDoc, Lag,
-    Memory, MemoryUse, ProblemDoc, RoleState, Roles, SchemaVersions, StatusDoc, StatusFormat,
-    Verdict, VerdictState, VerifyCycle,
+    CollectRelays, CollectStatus, Disk, Governor as GovernorDoc, Lag, Memory, MemoryUse,
+    ProblemDoc, RoleState, Roles, SchemaVersions, StatusDoc, StatusFormat, Verdict, VerdictState,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
@@ -37,15 +36,34 @@ pub(crate) struct Rows {
     /// The newest batch rows of collect, the highest epoch first.
     pub(crate) epochs: Vec<Batch>,
     pub(crate) marked_days: usize,
+    /// The highest version of the PostgreSQL ledger; `None` with no row, or when the user may not read the ledger.
+    pub(crate) postgres_schema: Option<i32>,
 }
 
-/// Reads the rows from one committed state, so a document never mixes two ticks of collect.
+/// SQLSTATE `insufficient_privilege`.
+const NO_GRANT: &str = "42501";
+
+/// Reads the rows from one committed state, so a document never mixes two ticks of collect. The ledger is read
+/// apart: only `migrate` changes it, never a tick.
 pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
     let s = c.snapshot(CHAIN_EPOCHS).await?;
+    let postgres_schema = match c.postgres_schema().await {
+        Ok(v) => v,
+        // A user without the grant on the ledger reads the rows of the roles: the version is not read, never 0.
+        Err(Error::Postgres { source, .. })
+            if source
+                .as_db_error()
+                .is_some_and(|d| d.code().code() == NO_GRANT) =>
+        {
+            None
+        }
+        Err(e) => return Err(e),
+    };
     Ok(Rows {
         governor: s.governor,
         epochs: s.epochs,
         marked_days: s.marked_days.len(),
+        postgres_schema,
     })
 }
 
@@ -110,6 +128,8 @@ pub(crate) enum Unread {
     NoRow,
     /// `stages.collect` does not parse, or holds values that no collect gives.
     Collect(String),
+    /// `stages.store` lacks a size that the governor writes with each row: a crashed or foreign writer.
+    Store(&'static str),
 }
 
 fn ms(t: SystemTime) -> i64 {
@@ -145,15 +165,12 @@ fn free_bytes(f: Free, volume: u64) -> u64 {
     }
 }
 
-/// The nearest-rank p95 of the chain times, seconds; 0 with no epoch.
-fn chain_p95(epochs: &[Batch]) -> f64 {
+/// The nearest-rank p95 of the chain times, seconds; `None` with no epoch.
+fn chain_p95(epochs: &[Batch]) -> Option<f64> {
     let mut times: Vec<i32> = epochs.iter().map(|b| b.chain_ms).collect();
-    if times.is_empty() {
-        return 0.0;
-    }
     times.sort_unstable();
     let rank = (times.len() * 95).div_ceil(100).max(1);
-    f64::from(times[rank - 1].max(0)) / 1000.0
+    times.get(rank - 1).map(|t| f64::from((*t).max(0)) / 1000.0)
 }
 
 /// The document and the view of `rows` at `now_ms`, with the limits of `derived`.
@@ -175,8 +192,9 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             .get("store")
             .and_then(|s| s.get(key))
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0)
     };
+    let size = |key: &'static str| store(key).ok_or(Unread::Store(key));
+    let (record_bytes, volume_bytes) = (size("record_bytes")?, size("volume_bytes")?);
     let governor = GovernorRow {
         at_ms: ms(g.at),
         credit: unsigned(g.credit),
@@ -185,13 +203,13 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         parts: g.p.map(f64::from),
         merges: g.m.map(f64::from),
         chain: g.l.map(f64::from),
-        delayed: store("delayed_inserts"),
+        delayed: store("delayed_inserts").unwrap_or(0),
         disk_free: unsigned(g.disk_free),
         wanted: unsigned(g.wanted),
         guard: g.guard.as_str().to_owned(),
         reason: g.reason.clone(),
-        record_bytes: store("record_bytes"),
-        volume_bytes: store("volume_bytes"),
+        record_bytes,
+        volume_bytes,
     };
     let volume = governor.volume_bytes;
     let limits = Limits {
@@ -206,15 +224,11 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         history_stop: free_bytes(derived.disk.history_stop, volume),
     };
     let governor_doc = GovernorDoc {
-        credit_ratio: if governor.cap == 0 {
-            0.0
-        } else {
-            (float(governor.credit) / float(governor.cap)).clamp(0.0, 1.0)
-        },
+        credit_ratio: governor.credit_ratio(),
         parts_max: governor
             .parts
-            .map_or(0, |p| u32::try_from(whole(p)).unwrap_or(u32::MAX)),
-        merge_pool_ratio: governor.merges.unwrap_or(0.0),
+            .map(|p| u32::try_from(whole(p)).unwrap_or(u32::MAX)),
+        merge_pool_ratio: governor.merges,
         wanted: governor.wanted,
     };
     let mut by_bandwidth = false;
@@ -256,13 +270,14 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
                 fix: Vec::new(),
             }
         },
-        setup: Vec::new(),
-        config_hash: String::new(),
-        config_applied: false,
-        generated_current: false,
+        // No PostgreSQL row carries these yet (docs/spec/api.md#res-status); `setup` comes with v0.3.
+        setup: None,
+        config_hash: None,
+        config_applied: None,
+        generated_current: None,
         schema: SchemaVersions {
-            clickhouse: 0,
-            postgres: 0,
+            clickhouse: None,
+            postgres: rows.postgres_schema.and_then(|v| u32::try_from(v).ok()),
         },
         roles: Roles {
             collect: role,
@@ -271,11 +286,11 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             maintain: None,
         },
         lag: Lag {
-            admit_s: collect.as_ref().map_or(0.0, |c| c.lag.admit_s),
-            epoch_s: float(governor.epoch_ms) / 1000.0,
+            admit_s: collect.as_ref().map(|c| c.lag.admit_s),
+            epoch_s: Some(float(governor.epoch_ms) / 1000.0),
             chain_s: chain_p95(&rows.epochs),
-            derived_s: collect.as_ref().map_or(0.0, |c| c.lag.derived_s),
-            live_p95_s: collect.as_ref().map_or(0.0, |c| c.lag.live_p95_s),
+            derived_s: collect.as_ref().map(|c| c.lag.derived_s),
+            live_p95_s: collect.as_ref().map(|c| c.lag.live_p95_s),
         },
         disk: Disk {
             used_bytes: governor.record_bytes,
@@ -289,35 +304,30 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         memory: Memory {
             collect: collect.as_ref().map_or(
                 MemoryUse {
-                    used_bytes: 0,
+                    used_bytes: None,
                     limit_bytes: limits.collect_memory,
                 },
-                |c| c.memory,
+                |c| MemoryUse {
+                    used_bytes: Some(c.memory.used_bytes),
+                    limit_bytes: c.memory.limit_bytes,
+                },
             ),
-            clickhouse: None,
-            postgres: None,
-        },
-        backup: BackupStatus {
-            target: None,
-            last_ok_ms: None,
-            verify: VerifyCycle {
-                cycle_done: 0,
-                cycle_total: 0,
-                last_failure_ms: None,
+            // No role reads the cgroup of an engine yet.
+            clickhouse: MemoryUse {
+                used_bytes: None,
+                limit_bytes: derived.split.clickhouse,
+            },
+            postgres: MemoryUse {
+                used_bytes: None,
+                limit_bytes: derived.split.postgres,
             },
         },
-        notify: Delivery {
-            on: false,
-            last_sent_ms: None,
-            last_error: None,
-        },
-        heartbeat: Delivery {
-            on: false,
-            last_sent_ms: None,
-            last_error: None,
-        },
-        alerts: Vec::new(),
-        warnings: Vec::new(),
+        // Their sources come with v0.3 (#637).
+        backup: None,
+        notify: None,
+        heartbeat: None,
+        alerts: None,
+        warnings: None,
     };
     Ok(View {
         doc,
@@ -328,6 +338,13 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         limits,
         by_bandwidth,
     })
+}
+
+impl GovernorRow {
+    /// The credit as a share of the cap; `None` when the cap is 0, so no share exists.
+    pub(crate) fn credit_ratio(&self) -> Option<f64> {
+        (self.cap > 0).then(|| (float(self.credit) / float(self.cap)).clamp(0.0, 1.0))
+    }
 }
 
 /// History work is left, judged on the fields of the document, so a reader of the document judges the same
@@ -560,6 +577,16 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 503,
                 "the governor row appears at the first governor tick of collect, 10 s after its start".into(),
                 vec!["docker compose up -d collect".into()],
+            ),
+            1,
+        ),
+        Err(Failed::Unread(Unread::Store(key))) => out.problem(
+            &ProblemDoc::new(
+                "status-row",
+                "the part of the store in the governor row cannot be read".into(),
+                500,
+                format!("stages.store has no {key}: the governor writes it with each row"),
+                vec!["docker compose logs collect --tail 50".into()],
             ),
             1,
         ),
