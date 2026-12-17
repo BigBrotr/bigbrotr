@@ -158,7 +158,7 @@ impl Pool {
     }
 
     /// As `try_take`, but a caller without room registers its waker and is woken when bytes come back or the
-    /// credit rises. `Ready(None)`: the request is larger than the whole pool (for history: its cap) and never fits.
+    /// credit changes. `Ready(None)`: the request is larger than the whole pool (for history: its cap) and never fits.
     pub fn poll_take(
         &self,
         kind: PoolKind,
@@ -270,13 +270,14 @@ pub struct Credit {
 
 impl Credit {
     /// Sets the credit, clamped to the history cap, and returns the value set. A credit below the bytes in flight
-    /// blocks new history takes and top-ups; it never revokes a permit. A rise wakes the waiting history takes.
+    /// blocks new history takes and top-ups; it never revokes a permit. A change wakes the waiting history takes: a
+    /// rise so that they take, a drop so that a waiter that ends at credit 0 sees it without a give-back of bytes.
     pub fn set(&self, bytes: u64) -> u64 {
         let mut state = self.pool.lock();
         let credit = bytes.min(state.history.size);
-        let raised = credit > state.credit;
+        let changed = credit != state.credit;
         state.credit = credit;
-        let waiters = if raised {
+        let waiters = if changed {
             std::mem::take(&mut state.history.waiters)
         } else {
             Vec::new()
