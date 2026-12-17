@@ -490,32 +490,47 @@ async fn terminal_is_compact() {
     }
 }
 
-/// The kind of a JSON log line: its target, its level and the names of its fields other than `ts` and `msg`. The
-/// message text is left out: a line that formats a value into its message (a dependency does) is still one kind.
-fn line_kind(line: &Value) -> String {
-    let fields: Vec<&str> = line
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .filter(|k| !["ts", "msg", "level", "target"].contains(k))
-        .collect();
-    format!("{} {} {fields:?}", line["target"], line["level"])
-}
-
-/// The check of the line count of a run of collect with `sessions` sessions and `epochs` epochs: no kind of line
-/// (`line_kind`) has more lines than the status events of the run, three per session, one per epoch and the start
-/// and stop of the role. A line of a dependency or of the governor is a kind of its own and is not added to the
-/// lines of another kind; one line per Nostr event is one kind with a line per copy. `Err` names the kind.
+/// The check of the lines of a run of collect with `sessions` sessions and `epochs` epochs. Each line of the role is a
+/// status event, named by its target and message, with its own bound: per session one open, one end and one socket
+/// close; one line per epoch; one start, stop and metrics line. A line that depends on the runner is named by its
+/// target: a warning of the DNS resolver (at most one per lookup, one per session) and a governor line (at most one
+/// state change per tick, a tick per epoch and one more). Any other line fails, so a line that grows with the event
+/// count fails at its first copy. `Err` names the line or the event over its bound.
 fn check_status_lines(lines: &[Value], sessions: u64, epochs: u64) -> Result<(), String> {
-    let bound = 3 * sessions + epochs + 2;
-    let mut kinds = std::collections::BTreeMap::<String, u64>::new();
+    let role = [
+        ("bigbrotr_net::actor", "session open", sessions),
+        ("bigbrotr_net::actor", "session end", sessions),
+        ("bigbrotr_net::actor", "socket closed", sessions),
+        ("bigbrotr_store::writer", "epoch acknowledged", epochs),
+        ("bigbrotr::collect", "collect starts", 1),
+        (
+            "bigbrotr::collect",
+            "collect stopped: the last epoch is acknowledged",
+            1,
+        ),
+        ("bigbrotr::metrics::serve", "metrics endpoints listen", 1),
+    ];
+    let mut counts = std::collections::BTreeMap::<&str, (u64, u64)>::new();
     for l in lines {
-        *kinds.entry(line_kind(l)).or_default() += 1;
+        let (target, msg) = (
+            l["target"].as_str().unwrap_or(""),
+            l["msg"].as_str().unwrap(),
+        );
+        let (name, bound) =
+            if let Some((_, m, b)) = role.iter().find(|(t, m, _)| *t == target && *m == msg) {
+                (*m, *b)
+            } else if target.starts_with("hickory_resolver::") && l["level"] == "warn" {
+                ("hickory_resolver warn", sessions)
+            } else if target == "bigbrotr_store::governor" {
+                ("bigbrotr_store::governor", epochs + 1)
+            } else {
+                return Err(format!("a line of no status event: {l}"));
+            };
+        counts.entry(name).or_insert((0, bound)).0 += 1;
     }
-    match kinds.into_iter().find(|(_, n)| *n > bound) {
-        Some((kind, n)) => Err(format!(
-            "{n} lines of kind {kind}, bound {bound} for {sessions} sessions and {epochs} epochs"
+    match counts.into_iter().find(|(_, (n, bound))| n > bound) {
+        Some((name, (n, bound))) => Err(format!(
+            "{n} lines of {name}, bound {bound} for {sessions} sessions and {epochs} epochs"
         )),
         None => Ok(()),
     }
@@ -548,7 +563,8 @@ fn hosted_with(extra: impl Iterator<Item = String>) -> Vec<Value> {
 
 // Property: the line check passes the log of hosted run 50124449220 (2 sessions, 3 epochs, 12 lines), that log with
 // a hosts-file warning for each DNS lookup (one per session) and with a governor line for each 10 s tick of a slow
-// run, and fails that log with one debug line per copy, whether the copy is in a field or in the message text.
+// run, and fails that log with one debug line per copy, whether the copy is in a field or in the message text, with
+// one line per 200 copies (fewer lines than any bound of the run) and with a status event of the role per copy.
 // Source of truth: the log of issue #1592; docs/spec/code.md#logs (never one line per Nostr event); the lines made
 // here.
 #[test]
@@ -565,7 +581,8 @@ fn status_line_check() {
             r#"{{"bulk":"may_start","credit":{i},"disk":"none","epoch_ms":"2000","level":"info","live":"reading","msg":"governor","reason":"+5% (calm)","target":"bigbrotr_store::governor","ts":"2026-12-17T18:23:2{i}Z"}}"#
         )
     };
-    let lookups = (0..sessions).map(warn);
+    // With the one of the hosted log: a warning per lookup, one per session, and a governor line per tick.
+    let lookups = (1..sessions).map(warn);
     let ticks = (1..=epochs).map(governor);
     check_status_lines(&hosted_with(lookups.chain(ticks)), sessions, epochs).unwrap();
 
@@ -579,18 +596,38 @@ fn status_line_check() {
             r#"{{"level":"debug","msg":"copy {i:016x}","target":"bigbrotr_store::writer","ts":"2026-12-17T18:23:22Z"}}"#
         )
     };
-    for per_copy in [
-        hosted_with((0..2_000).map(in_field)),
-        hosted_with((0..2_000).map(in_msg)),
+    // The sparse mutant of the review of #1594: one line per 200 copies, 10 lines, under every bound of the run.
+    let sparse = |i: u64| {
+        format!(
+            r#"{{"level":"debug","msg":"copies so far","received":{i},"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:22Z"}}"#
+        )
+    };
+    // A status event of the role logged once per copy.
+    let session_end = |i: u64| {
+        format!(
+            r#"{{"found":{i},"level":"debug","msg":"session end","session.id":1000,"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:22Z"}}"#
+        )
+    };
+    for (bad, want) in [
+        (hosted_with((0..2_000).map(in_field)), "no status event"),
+        (hosted_with((0..2_000).map(in_msg)), "no status event"),
+        (
+            hosted_with((1..=10).map(|n| sparse(200 * n))),
+            "no status event",
+        ),
+        (
+            hosted_with((0..2_000).map(session_end)),
+            "2002 lines of session end",
+        ),
     ] {
-        let e = check_status_lines(&per_copy, sessions, epochs).unwrap_err();
-        assert!(e.contains("2000 lines of kind"), "{e}");
+        let e = check_status_lines(&bad, sessions, epochs).unwrap_err();
+        assert!(e.contains(want), "{e}");
     }
 }
 
-// Property: 2,000 live events give, of no kind of line, more lines than the status events of the run (its sessions,
-// its epochs, the start and stop of the role): never one line per Nostr event. A line of a dependency or of the
-// governor, which a runner or the timing of a tick adds, is a kind of its own (`check_status_lines`).
+// Property: 2,000 live events give only the lines of the status events of the run, each within its own bound (its
+// sessions, its epochs, the start and stop of the role), and the runner-dependent lines of the DNS resolver and the
+// governor within theirs: never one line per Nostr event, nor one per N events (`check_status_lines`).
 // Source of truth: docs/spec/code.md#logs (an event is at most its id prefix, at debug level); the session and epoch
 // counts of the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
