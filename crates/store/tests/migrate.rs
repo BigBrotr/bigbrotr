@@ -2,9 +2,12 @@
 //! Each test finds a migration by its name part, never by its number (docs/spec/cli.md#migrate).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::sync::Arc;
+
 use bigbrotr_store::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, migrate, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
+use tokio::task::{JoinError, JoinSet};
 
 /// One file of `migrations/<engine>/` as the ledger must record it: (version, name, SHA-256 of the bytes).
 /// Read from the folder here, not from the static list of the crate.
@@ -257,63 +260,95 @@ async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     rows
 }
 
+/// The cases of `stopped_file_finishes` that run at once, each on a pair of its own. A case applies every statement
+/// before its cut, so the work grows as the square of the statements of `migrations/clickhouse`; one case at a time
+/// made this the slowest test of the gate. 4: the cores of a hosted runner; 4 pairs hold 8 connections per engine,
+/// the budget of a worktree (docs/spec/code.md#isolation).
+const CASES_AT_ONCE: usize = 4;
+
 // Property: a ClickHouse file that stopped after any of its statements, before its ledger row, is finished by the
 // next migrate: it succeeds, the ledger has one row per file, and the schema equals that of a migrate that never
 // stopped. The files before the stopped one are applied with their ledger rows, as a real run leaves them.
 // Source of truth: the files of migrations/, hashed here, the ledger DDL of docs/spec/data.md#migrations, and a
 // pair migrated in one run.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] // a worker per case: Drop of a TempDb blocks its thread
 async fn stopped_file_finishes() {
-    let whole = ch_schema(&TempDb::new().await).await;
+    let whole = Arc::new(ch_schema(&TempDb::new().await).await);
     assert!(
         whole
             .iter()
             .any(|(n, g)| n == "grant to collect" && g == "INSERT")
     );
-    let ledger = files("clickhouse");
-    for (j, m) in CLICKHOUSE.iter().enumerate() {
-        let file = statements(m.sql);
-        for cut in 1..=file.len() {
-            let db = TempDb::unmigrated().await;
-            // As migrate runs a statement: a name inside a string, such as the source query of a dictionary, names
-            // the database of the test, and the views go where the test database keeps them.
-            let target = Target::of(db.clickhouse()).await.unwrap();
-            let run = |sql: &str| {
-                db.clickhouse()
-                    .query_raw(&target.statement(sql))
-                    .param("password", db.clickhouse_password())
-                    .execute()
-            };
-            run("CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
-                 sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
-                 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1")
-                .await
-                .unwrap();
-            for (before, row) in CLICKHOUSE[..j].iter().zip(&ledger) {
-                for s in statements(before.sql) {
-                    run(s).await.unwrap();
-                }
-                db.clickhouse()
-                    .query("INSERT INTO schema_migrations VALUES (?, ?, ?, now64(3))")
-                    .bind(row.0)
-                    .bind(&row.1)
-                    .bind(&row.2)
-                    .execute()
-                    .await
-                    .unwrap();
-            }
-            for s in &file[..cut] {
-                run(s).await.unwrap();
-            }
-
-            let at = format!("{} stopped after statement {cut}", m.file());
-            migrate(db.store(), Mode::Apply)
-                .await
-                .unwrap_or_else(|e| panic!("{at}: {e}"));
-            assert_eq!(without_time(&ch_ledger(&db).await), ledger, "{at}");
-            assert_eq!(ch_schema(&db).await, whole, "{at}");
+    let ledger = Arc::new(files("clickhouse"));
+    let cases = CLICKHOUSE
+        .iter()
+        .enumerate()
+        .flat_map(|(j, m)| (1..=statements(m.sql).len()).map(move |cut| (j, cut)));
+    let mut running = JoinSet::new();
+    for (j, cut) in cases {
+        if running.len() == CASES_AT_ONCE {
+            ended(running.join_next().await);
         }
+        running.spawn(stopped_at(j, cut, Arc::clone(&whole), Arc::clone(&ledger)));
     }
+    while let Some(case) = running.join_next().await {
+        ended(Some(case));
+    }
+}
+
+/// A case that panicked fails the test with its own message.
+fn ended(case: Option<Result<(), JoinError>>) {
+    if let Some(Err(e)) = case {
+        std::panic::resume_unwind(e.into_panic());
+    }
+}
+
+/// File `j` of `CLICKHOUSE` stopped after its statement `cut`, then migrate.
+async fn stopped_at(
+    j: usize,
+    cut: usize,
+    whole: Arc<Vec<(String, String)>>,
+    ledger: Arc<Vec<(u32, String, String)>>,
+) {
+    let m = &CLICKHOUSE[j];
+    let db = TempDb::unmigrated().await;
+    // As migrate runs a statement: a name inside a string, such as the source query of a dictionary, names
+    // the database of the test, and the views go where the test database keeps them.
+    let target = Target::of(db.clickhouse()).await.unwrap();
+    let run = |sql: &str| {
+        db.clickhouse()
+            .query_raw(&target.statement(sql))
+            .param("password", db.clickhouse_password())
+            .execute()
+    };
+    run("CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
+         sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
+         SETTINGS fsync_after_insert = 1, fsync_part_directory = 1")
+        .await
+        .unwrap();
+    for (before, row) in CLICKHOUSE[..j].iter().zip(ledger.iter()) {
+        for s in statements(before.sql) {
+            run(s).await.unwrap();
+        }
+        db.clickhouse()
+            .query("INSERT INTO schema_migrations VALUES (?, ?, ?, now64(3))")
+            .bind(row.0)
+            .bind(&row.1)
+            .bind(&row.2)
+            .execute()
+            .await
+            .unwrap();
+    }
+    for s in &statements(m.sql)[..cut] {
+        run(s).await.unwrap();
+    }
+
+    let at = format!("{} stopped after statement {cut}", m.file());
+    migrate(db.store(), Mode::Apply)
+        .await
+        .unwrap_or_else(|e| panic!("{at}: {e}"));
+    assert_eq!(without_time(&ch_ledger(&db).await), *ledger, "{at}");
+    assert_eq!(ch_schema(&db).await, *whole, "{at}");
 }
 
 // Property: migrate writes one `chain_token` row, and neither a second migrate nor the insert of its file run again
