@@ -778,7 +778,8 @@ async fn drop_partitions(
 /// The sightings of the removed months whose event is gone. collect writes into any month while the steps run: an
 /// epoch writes its events, then its sightings, so the sightings of an epoch whose events step 3 dropped can come
 /// after step 2. A lightweight delete removes them once the epoch in flight at the drop is acknowledged; it is
-/// idempotent, so a restart from step 3 runs it again. Returns the rows removed.
+/// idempotent, so a restart from step 3 runs it again. Returns the sightings removed: each key once, at any number
+/// of unmerged copies (docs/spec/data.md#exact-counts).
 async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64, Error> {
     super::doctor::settle(store.postgres(), ACK_WAIT).await?;
     let from = if run.months.contains(&BEFORE_2020) {
@@ -797,7 +798,8 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
     let ch = store.clickhouse();
     let per_partition: Vec<(String, u64)> = ch
         .query(&format!(
-            "SELECT _partition_id, count() FROM sightings WHERE {window} GROUP BY _partition_id"
+            "SELECT _partition_id, uniqExact(created_at, id, relay, method, src) FROM sightings WHERE {window} \
+             GROUP BY _partition_id"
         ))
         .fetch_all()
         .await

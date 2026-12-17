@@ -929,6 +929,98 @@ async fn killed_between_drop_and_log() {
     }
 }
 
+/// The sightings before `M`: every stored row, and the keys.
+async fn sightings_before_m(db: &TempDb) -> (u64, u64) {
+    db.clickhouse()
+        .query("SELECT count(), uniqExact(created_at, id, relay, method, src) FROM sightings WHERE created_at < ?")
+        .bind(m_start())
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// One more stored copy of every sighting before `M`, in a part of its own.
+async fn copy_sightings_before_m(ch: &clickhouse::Client) -> Result<(), clickhouse::error::Error> {
+    ch.query("INSERT INTO sightings SELECT * FROM sightings WHERE created_at < ?")
+        .bind(m_start())
+        .execute()
+        .await
+}
+
+// Property: `rows` takes from the delete of the end the sightings it removed, each key once, and the delete removes
+// every stored copy. Hostile: the one sighting of a dropped body is stored 3 times in unmerged parts (merges are
+// stopped until the count is read back), so a plain count gives 3. Race: a writer adds copies of that key the whole
+// time the end runs, between its count and its delete too, and `rows` is the same. Restricted: as `collect` or
+// `census` the end is refused by the engine (ACCESS_DENIED), the row stays `running` and every copy stays. Source of
+// truth: the exact forms of docs/spec/data.md#exact-counts, the one key written here, the plain and exact counts
+// written in the test, the grants of the migrations.
+#[tokio::test]
+async fn end_counts_each_sighting_once() {
+    for racing in [false, true] {
+        let (db, events, relays) = setup().await;
+        prune::before_killed_after(db.store(), month(M), History::LiveOnly, 3)
+            .await
+            .unwrap();
+        let dropped = log(&db).await[0].5;
+        assert_eq!(
+            dropped, 37,
+            "the 22 sightings, 4 samples and 11 events of the two months"
+        );
+        db.clickhouse()
+            .query("SYSTEM STOP MERGES sightings")
+            .execute()
+            .await
+            .unwrap();
+        let mut writer = db.writer().await;
+        commit(
+            &mut writer,
+            2,
+            &[(&events[0], relays[1], Seen::Known { sig8: None })],
+        )
+        .await;
+        for _ in 0..2 {
+            copy_sightings_before_m(db.clickhouse()).await.unwrap();
+        }
+        assert_eq!(sightings_before_m(&db).await, (3, 1));
+
+        for user in ["collect", "census"] {
+            let store = db.store_as(user).await;
+            let e = prune::finish_running(&store).await.unwrap_err();
+            assert!(e.to_string().contains("ACCESS_DENIED"), "{user}: {e}");
+        }
+        assert_eq!(sightings_before_m(&db).await, (3, 1));
+        assert_eq!(log(&db).await[0].3, "running");
+
+        // The lightweight delete is a mutation: it needs the merges that the count above did not.
+        db.clickhouse()
+            .query("SYSTEM START MERGES sightings")
+            .execute()
+            .await
+            .unwrap();
+        let store = another_store(&db).await;
+        let run = tokio::spawn(async move { prune::finish_running(&store).await });
+        if racing {
+            let ch = db.clickhouse_as("collect");
+            within("the run ends beside a writer of copies", async {
+                while !run.is_finished() {
+                    copy_sightings_before_m(&ch).await.unwrap();
+                }
+            })
+            .await;
+        }
+        assert_eq!(run.await.unwrap().unwrap(), vec![1], "racing {racing}");
+        let row = &log(&db).await[0];
+        assert_eq!(
+            (row.3.as_str(), row.4, row.5),
+            ("done", 3, dropped + 1),
+            "racing {racing}"
+        );
+        if !racing {
+            assert_eq!(sightings_before_m(&db).await, (0, 0));
+        }
+    }
+}
+
 /// A `samples` row of relay 1 asked at `asked_s`.
 async fn sample(db: &TempDb, asked_s: u64) {
     db.clickhouse()
