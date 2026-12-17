@@ -3,7 +3,7 @@
 //! levels give (phase two: checks across keys). `config check` and every role run this one code, so a role never
 //! starts with a file that `config check` refuses.
 
-mod build;
+pub(crate) mod build;
 mod derived;
 pub(crate) mod filters;
 pub(crate) mod kinds;
@@ -1694,11 +1694,13 @@ impl File {
         ];
         for r in &kinds.rules {
             let key = format!("collect.kinds.{}", r.left.key());
-            values.push(setting(
-                &key,
-                json!(kinds::level_name(r.level)),
-                origin(&key),
-            ));
+            let value = json!(kinds::level_name(r.level));
+            values.push(Setting {
+                not_applied: build::rule_not_applied(r, &key, &value).map(str::to_owned),
+                origin: origin(&key),
+                key,
+                value,
+            });
         }
         let c = &derived.collect;
         let disk = match config.disk_free_min {

@@ -1604,6 +1604,186 @@ fn not_applied_in_this_build() {
     }
 }
 
+/// The level at which collect of this build stores `kind`: every kind `full`, every ephemeral kind (20000 to 29999)
+/// `skip` (`crates/bigbrotr/src/collect/mod.rs`, #1291; docs/spec/collect.md#verification).
+fn collect_level(kind: u32) -> &'static str {
+    if (20000..=29999).contains(&kind) {
+        "skip"
+    } else {
+        "full"
+    }
+}
+
+/// `config check` of `path` in JSON and in text, with no engine URL: it needs no database user.
+fn check_alone(path: &PathBuf, extra: &[&str]) -> (Option<i32>, Value, String) {
+    let run = |json: bool| {
+        let mut cmd = bin();
+        cmd.env_remove("BIGBROTR_CLICKHOUSE_URL")
+            .env_remove("BIGBROTR_POSTGRES_URL")
+            .args(["config", "check"]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd.arg(path).args(extra).output().unwrap()
+    };
+    let json = run(true);
+    let text = run(false);
+    assert_eq!(json.status.code(), text.status.code());
+    let doc = serde_json::from_slice(&json.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&json.stdout)));
+    (
+        json.status.code(),
+        doc,
+        String::from_utf8(text.stdout).unwrap(),
+    )
+}
+
+/// Property: a rule of `[collect.kinds]` is marked not applied in this build exactly when collect of this build does
+/// not store each of its kinds at its level, in `--json` and in the text; a rule that names an ephemeral kind at
+/// `full` or `meta` (one kind, a range, a range that crosses either end of 20000-29999, a range nested in another, a
+/// kind at each end) has the reason "collect of this build skips ephemeral kinds", a rule wholly outside keeps the
+/// mark it had, and `--kind 24133` says that kind is not stored at `full` in this build. The check reads only the file:
+/// with no engine URL, and the same path rewritten between two checks gives the verdict of the file at each check.
+/// Source of truth: `collect_level`, the policy that collect gives its actors (#1291), and the acceptance of #1509.
+#[test]
+fn ephemeral_rules_not_applied() {
+    const SKIPS: &str = "collect of this build skips ephemeral kinds";
+    const SKIPS_FULL: &str =
+        "collect of this build skips ephemeral kinds and stores every other kind at full";
+    const FULL: &str = "collect of this build stores every kind at full";
+    let head = "[resources]\nmemory = \"6GB\"\n[collect]\nrelays = [\"wss://relay.example.com\"]\n[collect.kinds]\n";
+    let cases: [(&str, &str, Option<&str>); 16] = [
+        ("24133", "full", Some(SKIPS)),
+        ("20000", "full", Some(SKIPS)),
+        ("29999", "meta", Some(SKIPS)),
+        ("19999", "meta", Some(FULL)),
+        ("19999", "full", None),
+        ("30000", "full", None),
+        ("20000-29999", "meta", Some(SKIPS)),
+        ("20000-29999", "full", Some(SKIPS)),
+        ("19999-20000", "full", Some(SKIPS)),
+        ("29999-30000", "meta", Some(SKIPS_FULL)),
+        ("0-65535", "meta", Some(SKIPS_FULL)),
+        ("20000-29999", "skip", None),
+        ("24133-24133", "skip", None),
+        ("19000-21000", "skip", Some(FULL)),
+        ("10000-19999", "meta", Some(FULL)),
+        ("30000-39999", "skip", Some(FULL)),
+    ];
+    for (i, (kinds, level, why)) in cases.into_iter().enumerate() {
+        let (a, b) = kinds
+            .split_once('-')
+            .map_or((kinds, kinds), |(a, b)| (a, b));
+        let (a, b): (u32, u32) = (a.parse().unwrap(), b.parse().unwrap());
+        assert_eq!(
+            why.is_none(),
+            (a..=b).all(|k| collect_level(k) == level),
+            "the table disagrees with collect: {kinds}"
+        );
+        let path = named(
+            &format!("ephemeral-rule-{i}"),
+            &format!("{head}\"{kinds}\" = \"{level}\"\n"),
+        );
+        let (code, doc, text) = check_alone(&path, &[]);
+        assert_eq!(code, Some(0), "{kinds}: {doc}");
+        let key = format!("collect.kinds.\"{kinds}\"");
+        assert_eq!(row(&doc, &key)["not_applied"].as_str(), why, "{key}");
+        let line = text
+            .lines()
+            .find(|l| l.starts_with(&format!("{key}\t")))
+            .unwrap_or_else(|| panic!("no line {key}: {text}"));
+        let origin = "bigbrotr.toml:6";
+        match why {
+            Some(why) => assert!(
+                line.ends_with(&format!("{origin} · not applied in this build: {why}")),
+                "{line}"
+            ),
+            None => assert!(line.ends_with(&format!("\t{origin}")), "{line}"),
+        }
+    }
+
+    // A kind inside a range: each rule names ephemeral kinds, so both are marked.
+    let nested = named(
+        "ephemeral-nested",
+        &format!("{head}\"20000-29999\" = \"meta\"\n\"24133\" = \"full\"\n"),
+    );
+    let (code, doc, _) = check_alone(&nested, &["--kind", "24133", "--kind", "24134"]);
+    assert_eq!(code, Some(0), "{doc}");
+    for key in ["collect.kinds.\"20000-29999\"", "collect.kinds.\"24133\""] {
+        assert_eq!(row(&doc, key)["not_applied"], SKIPS, "{key}");
+    }
+    for (k, level) in [(0, "full"), (1, "meta")] {
+        assert_eq!(doc["kinds"][k]["level"], level, "{doc}");
+        assert_eq!(doc["kinds"][k]["not_applied"], SKIPS, "{doc}");
+    }
+
+    // The same key twice is refused by the TOML reader, so nothing is marked.
+    let twice = named(
+        "ephemeral-twice",
+        &format!("{head}\"24133\" = \"full\"\n\"24133\" = \"meta\"\n"),
+    );
+    let (code, doc, _) = check_alone(&twice, &[]);
+    assert_eq!(code, Some(2), "{doc}");
+    assert_eq!(doc["errors"][0]["rule"], "toml", "{doc}");
+
+    // `--kind` on the file of #1509: the kind at `full` by the file is skipped by collect; an ephemeral kind that no
+    // rule names and a kind outside are stored at the level they print.
+    let path = named("ephemeral-kind", &format!("{head}\"24133\" = \"full\"\n"));
+    let asked = ["--kind", "24133", "--kind", "24134", "--kind", "1"];
+    let (code, doc, text) = check_alone(&path, &asked);
+    assert_eq!(code, Some(0), "{doc}");
+    let expected = [
+        ("24133", "full", Some(SKIPS)),
+        ("24134", "skip", None),
+        ("1", "full", None),
+    ];
+    for (i, (kind, level, why)) in expected.into_iter().enumerate() {
+        let line = &doc["kinds"][i];
+        assert_eq!(line["kind"].to_string(), kind, "{doc}");
+        assert_eq!(line["level"], level, "{doc}");
+        assert_eq!(line["not_applied"].as_str(), why, "{doc}");
+        let row = text
+            .lines()
+            .find(|l| l.starts_with(&format!("{kind}\t")))
+            .unwrap_or_else(|| panic!("no line {kind}: {text}"));
+        assert_eq!(
+            row.ends_with(&format!("ephemeral · not applied in this build: {SKIPS}")),
+            why.is_some(),
+            "{row}"
+        );
+    }
+
+    // The file changes under a running collect: each check reads the file as it is then.
+    for (text, why) in [
+        (format!("{head}\"30000\" = \"full\"\n"), None),
+        (format!("{head}\"24133\" = \"full\"\n"), Some(SKIPS)),
+        (format!("{head}\"30000\" = \"full\"\n"), None),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        let (code, doc, _) = check_alone(&path, &[]);
+        assert_eq!(code, Some(0), "{doc}");
+        let marked: Vec<&str> = doc["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| {
+                v["key"].as_str().unwrap().starts_with("collect.kinds.\"")
+                    && v["not_applied"].is_string()
+            })
+            .map(|v| v["not_applied"].as_str().unwrap())
+            .collect();
+        assert_eq!(marked, why.into_iter().collect::<Vec<_>>(), "{text}");
+    }
+    // collect starts on the same check: the file passes and collect goes on to the engines.
+    std::fs::write(&path, format!("{head}\"24133\" = \"full\"\n")).unwrap();
+    let (code, doc) = collect_verdict(&path);
+    assert_eq!(
+        (code, &doc["type"]),
+        (Some(2), &"/docs/problems#engine-url".into()),
+        "{doc}"
+    );
+}
+
 /// `bigbrotr collect --json` on `path`, with no engine URL: a file that the check passes gets as far as the engines
 /// (`engine-url`); a refused one stops at the check (`config`). The problem document it prints.
 fn collect_verdict(path: &PathBuf) -> (Option<i32>, Value) {

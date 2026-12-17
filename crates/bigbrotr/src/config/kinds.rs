@@ -11,7 +11,8 @@ use bigbrotr_core::{Kind, KindPolicy, Level};
 pub(crate) const ENCRYPTED: [u16; 12] = [
     4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
 ];
-const EPHEMERAL: std::ops::RangeInclusive<u16> = 20000..=29999;
+/// The ephemeral kinds of NIP-01.
+pub(crate) const EPHEMERAL: std::ops::RangeInclusive<u16> = 20000..=29999;
 
 /// The left side of a rule of `[collect.kinds]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
