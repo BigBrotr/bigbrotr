@@ -24,9 +24,9 @@ const ROOM_NUM: u128 = 7;
 const ROOM_DEN: u128 = 5;
 /// The record tables that compaction rewrites; `transitions` has parts from v0.5.
 const TABLES: [Table; 3] = [Table::Events, Table::Sightings, Table::Transitions];
-/// The start of the `query_id` of each `OPTIMIZE`: `compact_<database>_<table>`. One id per table, so the engine
-/// refuses a second `OPTIMIZE` of a table while one runs (code 216), also one that a killed maintain left running,
-/// and maintain can cancel them with `KILL QUERY WHERE startsWith(query_id, 'compact_')`.
+/// The start of the `query_id` of each `OPTIMIZE`: `compact_<database>_<table>`. A run starts no `OPTIMIZE` while
+/// one of these ids of its database runs (one that a killed maintain left: the engine goes on with it), and maintain
+/// can cancel them with `KILL QUERY WHERE startsWith(query_id, 'compact_')`.
 pub const QUERY_ID_PREFIX: &str = "compact_";
 
 /// The active parts of one partition of a record table, summed. The current month is never one.
@@ -161,6 +161,9 @@ pub struct Report {
     /// The go-ahead that stopped the run, and the partitions left for the next one.
     pub stopped: Option<Bulk>,
     pub waiting: Vec<Target>,
+    /// The tables whose `OPTIMIZE` of an earlier run (a killed maintain) still ran in the engine: the run stopped
+    /// before its next one, and its partitions wait for the next run.
+    pub running: Vec<Table>,
     /// Rows of the part snapshot written at the end.
     pub snapshot: u64,
 }
@@ -221,6 +224,13 @@ async fn act(store: &Store, min: DiskFreeMin, mut halt: Option<Halt<'_>>) -> Res
         let bulk = governor::go_ahead(store).await;
         if bulk != Bulk::MayStart {
             report.stopped = Some(bulk);
+            report.waiting = std::iter::once(target).chain(targets).collect();
+            break;
+        }
+        // A rewrite left running takes disk that the free space does not show yet, so no second one starts beside it.
+        let running = running(store, &database).await?;
+        if !running.is_empty() {
+            report.running = running;
             report.waiting = std::iter::once(target).chain(targets).collect();
             break;
         }
@@ -287,13 +297,37 @@ async fn read_plan(store: &Store, min: DiskFreeMin) -> Result<Plan, Error> {
     Ok(plan(&partitions, &repeats, volume.free, guard))
 }
 
+/// The `query_id` of the `OPTIMIZE` of `table` in `database`.
+fn query_id(database: &str, table: Table) -> String {
+    format!("{QUERY_ID_PREFIX}{database}_{}", table.as_str())
+}
+
+/// The record tables with an `OPTIMIZE` of this database that runs in the engine now. The ids are matched whole, so
+/// a database whose name starts with this one's name stops nothing here.
+async fn running(store: &Store, database: &str) -> Result<Vec<Table>, Error> {
+    let ids: Vec<String> = TABLES.iter().map(|&t| query_id(database, t)).collect();
+    let found: Vec<String> = store
+        .clickhouse()
+        .query("SELECT DISTINCT query_id FROM system.processes WHERE has(?, query_id)")
+        .bind(&ids)
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the rewrites that run"))?;
+    Ok(TABLES
+        .into_iter()
+        .filter(|&t| found.contains(&query_id(database, t)))
+        .collect())
+}
+
 fn table_of(name: &str) -> Option<Table> {
     TABLES.into_iter().find(|t| t.as_str() == name)
 }
 
 /// One `OPTIMIZE … FINAL` of the partition, which also rewrites a one-part partition: a prune's deleted rows go only
 /// then. The engine replaces the parts at the end in one step, so a rewrite that fails or is killed leaves the old
-/// parts.
+/// parts. With `optimize_throw_if_noop = 1` an `OPTIMIZE` that merges nothing is an error (code 388), never an
+/// answer OK: a merge of the partition that runs past `lock_acquire_timeout_for_background_operations`, or a disk
+/// that has no room for the merge. Else the reset would clear the counters of a partition that was not rewritten.
 async fn optimize(store: &Store, database: &str, t: &Target) -> Result<(), Error> {
     let table = t.partition.table.as_str();
     store
@@ -302,7 +336,8 @@ async fn optimize(store: &Store, database: &str, t: &Target) -> Result<(), Error
             "OPTIMIZE TABLE `{table}` PARTITION ID '{}' FINAL",
             t.partition.part
         ))
-        .with_setting("query_id", format!("{QUERY_ID_PREFIX}{database}_{table}"))
+        .with_setting("query_id", query_id(database, t.partition.table))
+        .with_setting("optimize_throw_if_noop", "1")
         .execute()
         .await
         .map_err(ch_error(format!(
