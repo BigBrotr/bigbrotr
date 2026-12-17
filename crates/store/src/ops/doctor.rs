@@ -765,8 +765,20 @@ pub(super) enum Ended {
 pub(super) async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     let pg = store.postgres();
     let (acked, live) = epoch_state(pg).await?;
-    // A writer that has stopped at the call ends the wait before its bound, so a bound of 0 still gives the count.
-    if !live && store.chain_inserts_running().await? == 0 {
+    let called = tokio::time::Instant::now();
+    let in_flight = |waited: Duration| Error::EpochInFlight {
+        after: acked,
+        waited_s: waited.as_secs(),
+    };
+    // A writer that has stopped at the call ends the wait before its bound, so a bound of 0 still gives the count. The
+    // read of the processes at the call has the bound of `ACK_WAIT` whatever `wait` is, and its time counts in
+    // `wait`: a hung read never hangs the caller.
+    if !live
+        && tokio::time::timeout(ACK_WAIT, store.chain_inserts_running())
+            .await
+            .map_err(|_| in_flight(ACK_WAIT))??
+            == 0
+    {
         return Ok(Ended::Stopped);
     }
     tracing::info!(
@@ -787,12 +799,9 @@ pub(super) async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error
             }
         }
     };
-    tokio::time::timeout(wait, over)
+    tokio::time::timeout(wait.saturating_sub(called.elapsed()), over)
         .await
-        .unwrap_or(Err(Error::EpochInFlight {
-            after: acked,
-            waited_s: wait.as_secs(),
-        }))
+        .unwrap_or(Err(in_flight(wait)))
 }
 
 /// The newest epoch of collect, 0 before the first, and whether a session holds the collect lock of this database.

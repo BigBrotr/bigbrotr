@@ -876,8 +876,9 @@ fn entry(created_at: u64, id: [u8; 32], relay: RelayId, first_seen: i64) -> Entr
 
 // Property: a journal row hides only the bodies that it holds and that have no sighting, and its warning counts
 // only their sightings, one per id, relay and method. A hostile row, written by hand with the number of an epoch that
-// `batch` already acknowledged, that holds 3 bodies with no sighting (one of them twice), a body that has its
-// sightings and a body that `events` does not hold, gives one warning of 3; a body with no sighting beside it that
+// `batch` already acknowledged, that holds 3 bodies with no sighting (one of them twice with the same relay and
+// method, then with a second relay; one with a second method), a body that has its sightings and a body that `events`
+// does not hold, gives one warning of 5, which is 3 if the count were one per id; a body with no sighting beside it that
 // no row holds still counts 1, exit 3. A torn row (its `n` disagrees with its bytes) hides nothing: doctor gives no
 // document and its error names the epoch of the row. Source of truth: the rows planted here with SQL, and `truth`.
 #[tokio::test]
@@ -893,7 +894,12 @@ async fn journal_row_hides_only_its_cut_bodies() {
     let entries = [
         entry(1_700_000_000, [0xe1; 32], relays[0], W_MS),
         entry(1_700_000_000, [0xe1; 32], relays[0], W_MS + 1),
+        entry(1_700_000_000, [0xe1; 32], relays[1], W_MS),
         entry(1_700_000_000, [0xe2; 32], relays[0], W_MS),
+        Entry {
+            method: 2,
+            ..entry(1_700_000_000, [0xe2; 32], relays[0], W_MS)
+        },
         entry(1_700_000_000, [0xe3; 32], relays[1], W_MS),
         entry(sighted.created_at, sighted.id.0, relays[0], W_MS),
         entry(1_700_000_000, [0xf0; 32], relays[0], W_MS),
@@ -916,9 +922,9 @@ async fn journal_row_hides_only_its_cut_bodies() {
     );
 
     let (report, _) = doctor(&db).await;
-    assert_eq!(truth(&db).await, (1, vec![cut_text(acknowledged, 3)]));
+    assert_eq!(truth(&db).await, (1, vec![cut_text(acknowledged, 5)]));
     assert_eq!(counts(&report), only("events_without_sighting", 1));
-    assert_eq!(cut_warnings(&report), [cut_text(acknowledged, 3)]);
+    assert_eq!(cut_warnings(&report), [cut_text(acknowledged, 5)]);
     assert_eq!(report.exit_code(), 3);
 
     db.postgres()
@@ -934,10 +940,12 @@ async fn journal_row_hides_only_its_cut_bodies() {
 }
 
 // Property: a start of collect that completes a journal row while doctor reads makes doctor count no body twice and
-// report no cut that the start has closed. Doctor reads the record (first read), then the start writes the
-// sightings of the row and stops at its delete of the row, which a lock of the test holds; doctor then reads the row,
-// still there, and its second read finds the bodies sighted: 0, no warning, exit 0. The start then deletes the row.
-// Source of truth: the epoch held here between its two steps, the order of the two locks, and `truth` after both.
+// report no cut that the start has closed: doctor reads the journal before its second read of the record, so a row
+// gone by its journal read has its sightings in the record by its second read. The test plays the start between the
+// two reads of doctor: it holds `epoch_journal` with ACCESS EXCLUSIVE from before doctor's wait ends, and once doctor
+// waits on that table, writes the sightings of the row and deletes it in the same transaction, then commits. In this
+// order: 0, no warning, exit 0. With the second read before the journal read, doctor would count the 5 bodies at that
+// read, find no row, and exit 3. Source of truth: the epoch held here between its two steps, `pg_locks`, and `truth`.
 #[tokio::test]
 async fn start_between_the_reads_is_no_fault() {
     let events = synthetic(25);
@@ -946,45 +954,76 @@ async fn start_between_the_reads_is_no_fault() {
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
     release(&db).await;
-    // The start opens before the test holds `batch`: a writer reads it when it opens.
-    let mut start = db.writer().await;
+    assert_eq!(truth(&db).await, (0, vec![cut_text(2, 5)]));
 
-    // A second connection of the test holds every write of epoch_journal, and no read of it.
-    let (journal_lock, connection) =
-        tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
-            .await
-            .unwrap();
-    tokio::spawn(connection);
-    journal_lock
-        .batch_execute("BEGIN; LOCK TABLE epoch_journal IN SHARE MODE")
+    let run = doctor_at_batch(&db, NO_BOUND).await;
+    // The start's connection: it holds every read and write of epoch_journal until it commits.
+    let (start, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
         .unwrap();
-    let run = doctor_at_batch(&db, NO_BOUND).await;
-    let completion = tokio::spawn(async move { start.complete_journal().await });
-    within("the start reaches its delete of the row", waiting_n(&db, 2)).await;
-    assert_eq!(truth(&db).await, (0, Vec::new()));
-    assert_eq!(journal_rows(&db).await.len(), 1);
-
+    tokio::spawn(connection);
+    start
+        .batch_execute("BEGIN; LOCK TABLE epoch_journal IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
     db.postgres().batch_execute("COMMIT").await.unwrap();
+    within("doctor waits on epoch_journal", async {
+        loop {
+            let waiting: i64 = db
+                .postgres()
+                .query_one(
+                    "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'relation' \
+                     AND relation = 'epoch_journal'::regclass \
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting > 0 {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(!run.is_finished());
+
+    // As the start completes the row: its sightings, then the delete of the row (docs/spec/data.md#write-chain).
+    let rows = epoch_journal::read(&start).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    for e in &row.entries {
+        db.clickhouse()
+            .query(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 VALUES (?, unhex(?), ?, ?, 0, fromUnixTimestamp64Milli(?), ?, ?)",
+            )
+            .bind(e.created_at)
+            .bind(hex::encode(e.id))
+            .bind(e.relay)
+            .bind(e.method)
+            .bind(e.first_seen)
+            .bind(row.ins)
+            .bind(e.kind)
+            .execute()
+            .await
+            .unwrap();
+    }
+    assert!(
+        epoch_journal::delete(&start, row.epoch, row.ins, &row.entries)
+            .await
+            .unwrap()
+    );
+    start.batch_execute("COMMIT").await.unwrap();
+
     let report = within("doctor ends beside the start", run)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(truth(&db).await, (0, Vec::new()));
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
     assert_eq!(cut_warnings(&report), Vec::<String>::new());
     assert_eq!(report.exit_code(), 0);
-
-    journal_lock.batch_execute("COMMIT").await.unwrap();
-    let done = within("the start deletes the row", completion)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        done.iter()
-            .map(|c| (c.epoch, c.sightings))
-            .collect::<Vec<_>>(),
-        [(2, 5)]
-    );
     assert_eq!(journal_rows(&db).await, Vec::new());
 }
 
@@ -1020,6 +1059,25 @@ async fn until_running(db: &TempDb, id: &str) {
     .await;
 }
 
+/// The reads of `system.processes` that doctor as `collect` has made in this database, as the admin user reads
+/// `system.query_log` after it flushed the logs.
+async fn processes_reads(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SYSTEM FLUSH LOGS query_log")
+        .execute()
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query(
+            "SELECT count() FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND user = 'collect' AND startsWith(query, 'SELECT count() FROM system.processes')",
+        )
+        .bind(db.name())
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
 /// Stops the query `id` that this test started, as the admin user, and waits for it to end.
 async fn kill(db: &TempDb, id: &str) {
     db.clickhouse()
@@ -1050,9 +1108,10 @@ fn hold(
 
 // Property: with the collect lock free, an `events` INSERT with the chain id that still runs (the last insert of a
 // killed collect) holds doctor's count: with a bound of 0 doctor gives `EpochInFlight`, no document; with no bound
-// it counts after the insert ended, and its count is that of the ended insert. Source of truth: the insert sent here
-// as `collect` with the id built from the token read by SQL, `system.processes` as the admin user, and `truth` after
-// it ended. The insert reads blocks of 5 rows in one thread and keeps rows only in the first two: the engine writes a
+// it still waits after it has read the processes at a poll while the insert runs, and it counts after the insert
+// ended, and its count is that of the ended insert. Source of truth: the insert sent here as `collect` with the id
+// built from the token read by SQL, `system.processes` and `system.query_log` as the admin user, and `truth` after it
+// ended. The insert reads blocks of 5 rows in one thread and keeps rows only in the first two: the engine writes a
 // block when the next block with rows comes, so the first 5 rows land at once, the next 5 wait, and the empty blocks
 // keep the insert running (0.05 s of engine time each, 120 s in all, so a failed test ends) until the test stops it,
 // which drops the waiting 5.
@@ -1097,11 +1156,22 @@ async fn waits_for_a_running_chain_insert() {
         ),
         "{e:?}"
     );
-    let run = tokio::spawn(async move {
+    // Doctor reads the processes at the call and at each poll. Two reads by this run, both while the insert runs,
+    // and the run still going: the wait has seen the insert at a poll and goes on.
+    let before = processes_reads(&db).await;
+    let mut run = tokio::spawn(async move {
         run_waiting(&collect, NO_BOUND)
             .await
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
+    tokio::select! {
+        () = within("doctor polls the processes", async {
+            while processes_reads(&db).await < before + 2 {}
+        }) => {}
+        r = &mut run => panic!("doctor ended while the chain insert ran: {r:?}"),
+    }
+    assert_eq!(running(&db, &id).await, 1);
+    assert!(!run.is_finished());
     kill(&db, &id).await;
     assert!(insert.await.unwrap().is_err());
     let report = within("doctor ends after the insert", run)
