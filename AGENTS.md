@@ -19,9 +19,9 @@ Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered".
 
 ## Worker loop
 
-A session is the coordinator (`docs/LOOP.md`) unless started as the implementer of a bundle (up to 5 issues of one lane and milestone, `N` first), which:
+A session is the coordinator (`docs/LOOP.md`) unless started as the implementer of a bundle (up to 5 issues of one lane and milestone), which:
 
-1. Reads `gh issue view <each> --comments`. One bundle = one branch (`N-slug`: the pushed one of an earlier run, else new from `origin/dev`) = one PR = one review = one train entry.
+1. Reads `gh issue view <each> --comments`. One bundle = the branch that the start line names (the pushed one of an earlier run, else new, named after the first) = one PR = one review = one train entry.
 2. Makes it work end to end, then right: tests on real engines, clean code.
 3. Runs `tools/gate fast` and the change's tests, never `tools/gate full`: the train runs it; reads its whole diff (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration, a shorter way to the same result), fixes what it finds; pushes once.
 4. Opens the PR (`--body-file`): one `Closes #N` line per issue, the boxes of each, each ticked with evidence (a box that names `tools/gate full`: the output of the tests it names, and "full gate: the train runs it"); an open box names the issue of its leftover; a "Spec change:" line per changed spec section.

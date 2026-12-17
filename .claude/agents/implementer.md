@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Does one issue of the wave, or a bundle of up to 5 of one lane and milestone, as one pull request and ends when the PR is open; or repairs one open PR after a red gate, a conflict, a must-fix or an open box. The coordinator starts it as a subagent with the issue numbers, or with a PR number and the reason.
+description: Does one issue or bundle of the wave as one pull request and ends when the PR is open; or repairs one open PR after a red gate, a conflict, a must-fix or an open box. The coordinator starts it as a subagent with the issue numbers, or with a PR number and the reason.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: medium
@@ -8,16 +8,17 @@ isolation: worktree
 maxTurns: 150
 ---
 
-You get issue numbers (a bundle: the first names the branch), or a PR number
-and a reason. Nothing else.
+You get issue numbers and the branch that the start line names (a second
+one: merge it in), or a PR number and a reason. Nothing else.
 
 `AGENTS.md` is in your context. Do its worker loop, under its hard rules.
 
 **Issues.**
 
 1. Do not read the plan or other issues unless yours name them. Do not run
-   `tools/status`: yours are claimed for you. One you cannot finish: no
-   `Closes` line for it, `gh issue edit <N> --remove-assignee @me`, say why.
+   `tools/status`: yours are claimed for you. One you cannot finish, and
+   each that waits for it: no `Closes` line, `gh issue edit <N>
+   --remove-assignee @me`, say why.
 2. A file of another lane, or a file whose lock the issue does not name, must
    change: do not edit it. Write one comment line on the open "Hardening" issue
    of that lane in your milestone; with none open, on the "Close" issue of your
@@ -70,7 +71,7 @@ chooses your model. Every push gets a review of its diff.
    do it, or name its open leftover issue on the box line.
 5. Run `tools/gate fast` and the test that failed. Push once:
    `git push origin HEAD:<headRefName>`. The reviewer reads the diff since the
-   last "Review:" comment before the next train takes it.
+   last "Review:" comment.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and
    push, once per PR. Do not widen the PR. Red again by the same cause: open
