@@ -218,22 +218,26 @@ impl Stack {
         .map(drop)
     }
 
-    /// The one way a row stops a service and starts it again (load test row 4 stops ClickHouse): `docker compose
-    /// stop`, `down` with the service stopped, `docker compose start`. Returns the Unix ms of the stop command, of the
-    /// start command, and the raw `State.StartedAt` of the start it made, which `memory_errors` takes as no error.
-    /// Blocking: an async caller runs it on a thread of its own, so the feed goes on.
+    /// The one way a row stops a service and starts it again (load test row 4 stops ClickHouse, row 5 collect):
+    /// `docker compose stop`, `down` with the service stopped, `docker compose start`. Returns the Unix ms of the
+    /// stop command and of the start command, the container as it was stopped, read before the start (a start
+    /// clears `OOMKilled` and sets `StartedAt`), and the raw `State.StartedAt` of the start it made, which
+    /// `memory_errors` takes as no error after a clean stop. Blocking: an async caller runs it on a thread of its
+    /// own, so the feed goes on.
     pub fn stop_for(&self, service: &'static str, down: Duration) -> io::Result<Restart> {
         let stop_ms = super::now_ms();
         self.run(&["stop", service])?;
+        let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
+        let stopped = inspect(service, id.trim())?;
         std::thread::sleep(down);
         let start_ms = super::now_ms();
         self.run(&["start", service])?;
-        let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
         let started = inspect(service, id.trim())?;
         Ok(Restart {
             service,
             stop_ms,
             start_ms,
+            stopped,
             started_at: started.started_at,
         })
     }
@@ -290,6 +294,8 @@ pub struct Restart {
     pub service: &'static str,
     pub stop_ms: u64,
     pub start_ms: u64,
+    /// The container after the stop, before the start.
+    pub stopped: Container,
     /// The raw `State.StartedAt` of the start.
     pub started_at: String,
 }
@@ -342,10 +348,8 @@ pub fn inspect(service: &'static str, id: &str) -> io::Result<Container> {
 
 /// The services whose container counts as a memory error of row 2: at `end` another container than at `start`, or
 /// the same one started again (its new cgroup reads `oom_kill` 0 after an OOM kill, #1368) by a start that no row
-/// made (`made`, from `Stack::stop_for`); or at `end` not running, or ended by the OOM killer. A container that
-/// stays stopped keeps its `Id` and start time and loses its cgroup, so the 1 s samples of `oom_kill` can miss the
-/// kill: its state names it. Only the last start of a row counts as made: a kill after it and a start by anything
-/// else give another `StartedAt`.
+/// made (`made_start`); or at `end` not running, or ended by the OOM killer. A container that stays stopped keeps its
+/// `Id` and start time and loses its cgroup, so the 1 s samples of `oom_kill` can miss the kill: its state names it.
 pub fn memory_errors(
     start: &[Container],
     end: &[Container],
@@ -355,17 +359,29 @@ pub fn memory_errors(
         .iter()
         .filter(|a| {
             end.iter().find(|b| b.service == a.service).is_none_or(|b| {
-                let ours = made
-                    .iter()
-                    .any(|m| m.service == b.service && m.started_at == b.started_at);
                 b.id != a.id
-                    || (b.started_at != a.started_at && !ours)
+                    || b.started_at != made_start(a, made)
                     || b.status != "running"
                     || b.oom_killed
             })
         })
         .map(|a| a.service)
         .collect()
+}
+
+/// The `StartedAt` that the container `a` has when only the rows started it again: that of `a`, then the start of
+/// each stop of `made` in order while that stop found the container of `a` as the start before left it (its
+/// `StartedAt`) and not ended by the OOM killer. A kill before a row's stop, or a start by anything else, breaks the
+/// chain, and the start of the row after it counts as no made start: the made start then hides no kill.
+fn made_start<'a>(a: &'a Container, made: &'a [Restart]) -> &'a str {
+    let mut at = a.started_at.as_str();
+    for m in made.iter().filter(|m| m.service == a.service) {
+        if m.stopped.id != a.id || m.stopped.started_at != at || m.stopped.oom_killed {
+            break;
+        }
+        at = &m.started_at;
+    }
+    at
 }
 
 /// What one read of a cgroup gives.
@@ -467,24 +483,34 @@ mod tests {
 
     // Property: the start that a row made (row 4 stops ClickHouse and starts it) is no memory error; a start after it
     // that the row did not make is one (an OOM kill and a start by anything else), and so is the made start of
-    // another service, or a made start whose container is no longer running. Source of truth: the pairs written here.
+    // another service, or a made start whose container is no longer running. A made start excuses only a clean stop:
+    // the stopped container still has the StartedAt of the start before it and no OOM kill; else a kill before the
+    // stop, or a start in between, is hidden by it and counts. Two made starts in a row chain. Source of truth: the
+    // pairs written here.
     #[test]
     fn only_a_start_that_a_row_made_is_no_memory_error() {
         let start = [at("clickhouse", "b", "2026-12-15T00:00:00.2Z")];
-        let made = |service, started_at: &str| Restart {
-            service,
-            stop_ms: 1,
-            start_ms: 2,
-            started_at: started_at.into(),
+        let made = |service, stopped_at: &str, oom: bool, started_at: &str| {
+            let mut stopped = at(service, "b", stopped_at);
+            stopped.status = "exited".into();
+            stopped.oom_killed = oom;
+            Restart {
+                service,
+                stop_ms: 1,
+                start_ms: 2,
+                stopped,
+                started_at: started_at.into(),
+            }
         };
+        let first = "2026-12-15T00:00:00.2Z";
         let again = [at("clickhouse", "b", "2026-12-15T00:05:00.0Z")];
-        let ours = [made("clickhouse", "2026-12-15T00:05:00.0Z")];
+        let ours = [made("clickhouse", first, false, "2026-12-15T00:05:00.0Z")];
         assert!(memory_errors(&start, &again, &ours).is_empty());
         assert_eq!(memory_errors(&start, &again, &[]), vec!["clickhouse"]);
         // Killed and started again after the row's start: another StartedAt.
         let later = [at("clickhouse", "b", "2026-12-15T00:07:00.0Z")];
         assert_eq!(memory_errors(&start, &later, &ours), vec!["clickhouse"]);
-        let other = [made("collect", "2026-12-15T00:05:00.0Z")];
+        let other = [made("collect", first, false, "2026-12-15T00:05:00.0Z")];
         assert_eq!(memory_errors(&start, &again, &other), vec!["clickhouse"]);
         let mut exited = again.clone();
         exited[0].status = "exited".into();
@@ -492,5 +518,38 @@ mod tests {
         // A new container under the same StartedAt is no start of the row.
         let replaced = [at("clickhouse", "b2", "2026-12-15T00:05:00.0Z")];
         assert_eq!(memory_errors(&start, &replaced, &ours), vec!["clickhouse"]);
+        // The OOM killer ended it around the stop: the stopped container says so, and the made start hides nothing.
+        let killed = [made("clickhouse", first, true, "2026-12-15T00:05:00.0Z")];
+        assert_eq!(memory_errors(&start, &again, &killed), vec!["clickhouse"]);
+        // Started by something else before the row stopped it: the stopped container has another StartedAt.
+        let moved = [made(
+            "clickhouse",
+            "2026-12-15T00:02:00.0Z",
+            false,
+            "2026-12-15T00:05:00.0Z",
+        )];
+        assert_eq!(memory_errors(&start, &again, &moved), vec!["clickhouse"]);
+        // Two clean made starts chain; a second one that found a start of no row breaks the chain.
+        let twice = [
+            ours[0].clone(),
+            made(
+                "clickhouse",
+                "2026-12-15T00:05:00.0Z",
+                false,
+                "2026-12-15T00:09:00.0Z",
+            ),
+        ];
+        let last = [at("clickhouse", "b", "2026-12-15T00:09:00.0Z")];
+        assert!(memory_errors(&start, &last, &twice).is_empty());
+        let broken = [
+            ours[0].clone(),
+            made(
+                "clickhouse",
+                "2026-12-15T00:07:00.0Z",
+                false,
+                "2026-12-15T00:09:00.0Z",
+            ),
+        ];
+        assert_eq!(memory_errors(&start, &last, &broken), vec!["clickhouse"]);
     }
 }

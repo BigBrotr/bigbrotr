@@ -642,21 +642,23 @@ fn a_self_exit_with_137_is_no_oom_kill_and_still_a_stop() {
     assert_eq!(stack::memory_errors(&[start], &[end], &[]), vec!["collect"]);
 }
 
-/// A live session row of relay 1 with key `id`, written as collect writes its final row (ReplacingMergeTree by
+/// A live session row of `relay` with key `id`, written as collect writes its final row (ReplacingMergeTree by
 /// `ended`: a later row of the same key with a later `ended` replaces it).
-fn live_session(db: &str, id: u64, started: u64, ended: u64, status: &str) -> String {
+fn live_session(db: &str, relay: u32, id: u64, started: u64, ended: u64, status: &str) -> String {
     format!(
         "INSERT INTO {db}.sessions (id, relay, access, method, filter, started, ended, status) VALUES \
-         ({id}, 1, 'anon', 'live', '{{\"limit\":0}}', fromUnixTimestamp64Milli({started}), \
+         ({id}, {relay}, 'anon', 'live', '{{\"limit\":0}}', fromUnixTimestamp64Milli({started}), \
          fromUnixTimestamp64Milli({ended}), '{status}')"
     )
 }
 
-// Property: row 4 counts each live session that ran when ClickHouse stopped and claims time after reading resumed:
-// a session ended where its socket stopped being read counts not, one moved by hand past the resume instant counts
-// and fails the row with that part named, and so does one still open; a session that started after the resume, or
-// ended before the stop, is not of the stop. With no pause at all, every session that ran through the whole stop
-// counts. Source of truth: the rows planted here and the instants of the stop.
+// Property: row 4 counts each live session that ran when ClickHouse stopped and does not end where its socket
+// stopped being read: sessions ended where reading stopped count not; one moved by hand past the resume instant
+// counts and fails the row with that part named, and so does one still open; when every session ends at the instant
+// reading resumed, each counts; a session that started after the resume, or ended before the stop, is not of the
+// stop, and a relay with no session of the stop has nothing to judge. With no pause at all, every session that ran
+// through the whole stop counts. Source of truth: the rows planted here, the instants of the stop, and the rise of
+// the read-pause counter that the two sockets of relay 1 give when they stop at their `ended` and resume at R.
 #[test]
 fn row4_detects_a_late_session_end() {
     let db = TempCh::new();
@@ -664,18 +666,32 @@ fn row4_detects_a_late_session_end() {
     db.table("sessions");
     let stop = T0 + 180_000;
     let start = stop + 60_000;
-    let resumed = Some(start + 4_000);
+    let r = start + 4_000;
+    let pause = row4::Pause {
+        resumed: r,
+        rise_s: 62.0 + 34.0,
+    };
     for sql in [
         // Ended where reading stopped, after the stop.
-        live_session(name, 1, T0, stop + 2_000, "interrupted"),
-        live_session(name, 2, T0 + 1_000, stop + 30_000, "interrupted"),
+        live_session(name, 1, 1, T0, stop + 2_000, "interrupted"),
+        live_session(name, 1, 2, T0 + 1_000, stop + 30_000, "interrupted"),
         // Ended before the stop; started after the resume (open).
-        live_session(name, 3, T0 - 60_000, T0 - 1_000, "interrupted"),
-        live_session(name, 4, start + 70_000, start + 70_000, "open"),
+        live_session(name, 1, 3, T0 - 60_000, T0 - 1_000, "interrupted"),
+        live_session(name, 1, 4, start + 70_000, start + 70_000, "open"),
+        // Relay 2: every session ends at the instant reading resumed.
+        live_session(name, 2, 6, T0, r, "interrupted"),
+        live_session(name, 2, 7, T0 + 1_000, r, "interrupted"),
     ] {
         ch.query(&sql).unwrap();
     }
-    let not_ended = || row4::sessions_not_ended(ch, name, stop, start, resumed, "1").unwrap();
+    let not_ended = |keep: &str, pause: Option<&row4::Pause>| {
+        row4::not_ended(
+            &row4::stop_sessions(ch, name, stop, keep).unwrap(),
+            stop,
+            start,
+            pause,
+        )
+    };
     let judged = |n: u64| {
         let r = ROWS.iter().find(|r| r.row == 4).unwrap();
         let m = [
@@ -685,31 +701,25 @@ fn row4_detects_a_late_session_end() {
         ];
         pass::judge(r, &m, None)
     };
-    assert_eq!(not_ended(), 0);
+    assert_eq!(not_ended("relay = 1", Some(&pause)), Some(0));
     assert_eq!(judged(0), Verdict::Pass);
+    assert_eq!(not_ended("relay = 2", Some(&pause)), Some(2));
+    assert_eq!(not_ended("relay = 3", Some(&pause)), None);
 
     // Session 1 moved by hand past the instant reading resumed.
-    ch.query(&live_session(name, 1, T0, start + 5_000, "interrupted"))
+    ch.query(&live_session(name, 1, 1, T0, start + 5_000, "interrupted"))
         .unwrap();
-    assert_eq!(not_ended(), 1);
+    assert_eq!(not_ended("relay = 1", Some(&pause)), Some(1));
     assert_eq!(
         judged(1),
         Verdict::Fail(vec!["sessions_not_ended_at_stop 1 against 0".to_owned()])
     );
     // A session that never ended across the stop.
-    ch.query(&live_session(name, 5, T0 + 2_000, T0 + 2_000, "open"))
+    ch.query(&live_session(name, 1, 5, T0 + 2_000, T0 + 2_000, "open"))
         .unwrap();
-    assert_eq!(not_ended(), 2);
-    // The keep condition leaves other relays out.
-    assert_eq!(
-        row4::sessions_not_ended(ch, name, stop, start, resumed, "relay != 1").unwrap(),
-        0
-    );
+    assert_eq!(not_ended("relay = 1", Some(&pause)), Some(2));
     // No pause: reading never stopped, so the sessions that ran through the whole stop count: 1 and 5, not 2.
-    assert_eq!(
-        row4::sessions_not_ended(ch, name, stop, start, None, "1").unwrap(),
-        2
-    );
+    assert_eq!(not_ended("relay = 1", None), Some(2));
 }
 
 // Property: an acknowledged epoch whose sightings are fewer after the stop than before it is lost, by the sightings
@@ -863,4 +873,108 @@ fn row5_reads_the_record() {
     );
     row0::load(ch, name, 1_000_005, log.as_bytes()).unwrap();
     assert_eq!(row5::unserved(ch, name, name, &[8]).unwrap(), 1);
+}
+
+const COORDINATION_DDL: &str = include_str!("../../../migrations/postgres/0002_coordination.sql");
+
+/// `sql` in `psql` of the PostgreSQL 18 image of compose.yaml, on the network of the host, against the database `db`
+/// of the PostgreSQL of `BB_TEST_POSTGRES`; the replay crate has no PostgreSQL client of its own.
+fn psql(db: &str, sql: &str) {
+    use std::io::Write as _;
+    let url = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
+    let (server, _) = url.rsplit_once('/').unwrap();
+    let mut child = std::process::Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "-i",
+            "--network",
+            "host",
+            "postgres:18",
+            "psql",
+        ])
+        .arg(format!("{server}/{db}"))
+        .args(["-v", "ON_ERROR_STOP=1", "-q"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(sql.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "psql {db}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A PostgreSQL database of its own, removed at the end.
+struct TempPg(String);
+
+impl Drop for TempPg {
+    fn drop(&mut self) {
+        psql("postgres", &format!("DROP DATABASE IF EXISTS {}", self.0));
+    }
+}
+
+// Property: row 5 reads the `relay_status` table of PostgreSQL as the migration makes it, through the `postgresql()`
+// table function of the harness (`stack::RELAY_STATUS`) on ClickHouse 26.8: `class` (text) as the class, a
+// `depth_limit` (bigint) as set, `broad_filters_refused` (boolean) as true or false, and NULL values and a relay with
+// no row as not set. Source of truth: the rows written here by psql into the table of 0002_coordination.sql.
+#[test]
+fn row5_reads_relay_status_from_postgresql() {
+    use bigbrotr_replay::loadtest::row5;
+    let ch = TempCh::new();
+    let name = ch.name.clone();
+    psql("postgres", &format!("CREATE DATABASE {name}"));
+    let _pg = TempPg(name.clone());
+    let code: String = COORDINATION_DDL
+        .lines()
+        .map(|l| l.split("--").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ddl = code
+        .split(';')
+        .find(|s| s.contains("CREATE TABLE relay_status ("))
+        .unwrap();
+    psql(
+        &name,
+        &format!(
+            "CREATE TABLE relay (id integer PRIMARY KEY); INSERT INTO relay VALUES (7), (8), (9);\n{ddl};\n\
+             INSERT INTO relay_status (relay, at, socket, attempts, class, depth_limit, broad_filters_refused) \
+             VALUES (7, now(), 'connected', 0, 'paged', 1700000000, true), \
+             (8, now(), 'probe', 0, NULL, NULL, NULL), (9, now(), 'connected', 0, 'nip77', NULL, false);"
+        ),
+    );
+    let table = stack::RELAY_STATUS.replace(
+        "'bigbrotr', 'relay_status'",
+        &format!("'{name}', 'relay_status'"),
+    );
+    assert_ne!(table, stack::RELAY_STATUS, "the database of the stack");
+    let st = |relay| row5::status(&ch.ch, &table, relay).unwrap();
+    assert_eq!(
+        st(7),
+        row5::Status {
+            class: Some("paged".into()),
+            depth_limit: true,
+            broad_filters_refused: Some(true)
+        }
+    );
+    assert_eq!(st(8), row5::Status::default());
+    assert_eq!(
+        st(9),
+        row5::Status {
+            class: Some("nip77".into()),
+            depth_limit: false,
+            broad_filters_refused: Some(false)
+        }
+    );
+    assert_eq!(st(10), row5::Status::default(), "no row");
 }

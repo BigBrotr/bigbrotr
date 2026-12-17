@@ -1,8 +1,9 @@
 //! Load test L (docs/spec/flow.md#load-test, docs/spec/code.md#load-test): the Compose stack of tests/load with the
 //! test-dial build of collect, the replay server serving the test corpus (or generated events, `--quick`) as 1,984
 //! fed relays and 16 hostile ones, and the report of rows 0 to 5, judged by the pass values of
-//! docs/EXIT.md#load-test. A run does row 5 first (`row5`), while every relay is new to collect, then the steps of
-//! rows 1 and 2, then row 4 (`row4`); row 0 after each step and during rows 4 and 5.
+//! docs/EXIT.md#load-test. A run does the steps of rows 1 and 2, then row 4 (`row4`), then row 5 (`row5`), which
+//! starts the hostile relays and collect again, so every hostile relay is new to it; row 0 after each step and
+//! during rows 4 and 5.
 //!
 //! Row 3 needs history in collect and fed relays that hold history; until both exist it prints `not run` with the
 //! mechanism.
@@ -324,7 +325,7 @@ pub async fn run(args: Args) -> io::Result<u32> {
     Ok(passed)
 }
 
-/// What a run does, in its order: row 5 (with its corpus), the steps, row 4.
+/// What a run does, in its order: the steps, row 4, row 5 (with its corpus).
 struct Plan<'a> {
     steps: &'a [u32],
     step_s: u64,
@@ -363,9 +364,9 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     let now_s = started_ms / 1000;
     let corpus = row5::corpus(now_s);
     let hostiles = row5::Hostiles::spawn(hostile_address(), &corpus.events, &served_log).await?;
-    // Stopped until the stack is up: the flood and the false signatures stream from their start. Without row 5
-    // they stay stopped, in the registry for the whole run: collect fails to reach them, and the fed relays alone
-    // carry the steps.
+    // Stopped until row 5, the last row: the flood and the false signatures stream from their start. Up to then, and
+    // for the whole run without row 5, they are in the registry and collect fails to reach them: the fed relays
+    // alone carry the steps and row 4.
     hostiles.stop().await;
     let plan5 = row5.then(|| Row5Plan {
         corpus,
@@ -394,9 +395,6 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         }
     };
 
-    if plan5.is_some() {
-        hostiles.start().await?;
-    }
     if let Err(e) = stack.up(&shape) {
         let _ = stack.down();
         return Err(e);
@@ -552,12 +550,14 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
     };
     if let Some(r) = row4 {
         measures.extend(during(4, &r.completeness));
-        measures.push(Measure::new(
-            4,
-            None,
-            "sessions_not_ended_at_stop",
-            json!(r.sessions_not_ended_at_stop),
-        ));
+        if let Some(n) = r.sessions_not_ended_at_stop {
+            measures.push(Measure::new(
+                4,
+                None,
+                "sessions_not_ended_at_stop",
+                json!(n),
+            ));
+        }
         if let Some(v) = r.resume_s {
             measures.push(Measure::new(4, None, "resume_s", json!(round(v, 1))));
         }
@@ -992,7 +992,8 @@ struct Measured {
 /// The measures of row 4 and its row 0.
 #[derive(Clone, Debug, Default)]
 struct Row4 {
-    sessions_not_ended_at_stop: u64,
+    /// `None`: no live session ran when ClickHouse stopped.
+    sessions_not_ended_at_stop: Option<u64>,
     resume_s: Option<f64>,
     epochs_lost: u64,
     /// The instant reading resumed after the stop, from the read-pause counter; `None`: no pause.
@@ -1096,7 +1097,7 @@ fn live_lag(ch: &Ch, q: f64, from: u64, to: u64, keep: &str) -> io::Result<Optio
     .map(Some)
 }
 
-/// Row 5, then the steps, then row 4 on the running stack (the order of docs/spec/code.md#load-test).
+/// The steps, then row 4, then row 5 on the running stack (the order of docs/spec/code.md#load-test).
 async fn measure(
     stack: &Stack,
     net: &Relays,
@@ -1149,10 +1150,6 @@ async fn measure(
         cursor: LogCursor::new(&stack.dir().join("served.log")),
         hostile_ids,
     };
-    let row5 = match &plan.row5 {
-        Some(r5) => Some(row5_run(&mut run, source, r5, plan.step_s).await?),
-        None => None,
-    };
     let mut done = Vec::new();
     for &x in plan.steps {
         done.push(step(&mut run, source, x, plan.step_s).await?);
@@ -1164,6 +1161,15 @@ async fn measure(
         Some(r4)
     } else {
         None
+    };
+    // Row 5 is the last row: the idle pools of v0.2 are read after it (docs/spec/code.md#load-report, `idle`).
+    let row5 = match &plan.row5 {
+        Some(r5) => {
+            let (r5, restart) = row5_run(&mut run, source, r5, plan.step_s).await?;
+            restarts.push(restart);
+            Some(r5)
+        }
+        None => None,
     };
     // Row 3 needs both: collect walks no history before its history issue (it asks only the gap of its live
     // sessions), and the fed relays of this harness hold none (`Handle::feed` keeps no copy).
@@ -1280,10 +1286,14 @@ async fn row4_run(run: &mut Run<'_>, source: &mut Source) -> io::Result<(Row4, s
     let (before, restart) = stopped.map_err(io::Error::other)??;
     let (completeness, t2, _) = run.settle(DURING + 4, t0, "1").await?;
     let pauses = run.sampler.series(sample::METRICS[0], t0, t2 + 1);
-    let resumed = row4::resumed(&pauses, restart.stop_ms, t2 + 1);
+    let pause = row4::pause(&pauses, restart.stop_ms, t2 + 1);
     let ch = &run.ch;
-    let not_ended =
-        row4::sessions_not_ended(ch, RECORD, restart.stop_ms, restart.start_ms, resumed, "1")?;
+    let not_ended = row4::not_ended(
+        &row4::stop_sessions(ch, RECORD, restart.stop_ms, "1")?,
+        restart.stop_ms,
+        restart.start_ms,
+        pause.as_ref(),
+    );
     let first_ack = ch.number(&format!(
         "SELECT min(toUnixTimestamp64Milli(toDateTime64(acked, 3))) FROM {PG_FROM_CH} WHERE writer = 'collect' \
          AND toUnixTimestamp64Milli(toDateTime64(acked, 3)) > {}",
@@ -1294,7 +1304,7 @@ async fn row4_run(run: &mut Run<'_>, source: &mut Source) -> io::Result<(Row4, s
         sessions_not_ended_at_stop: not_ended,
         resume_s: (first_ack > 0.0).then(|| (first_ack - float(restart.start_ms)) / 1000.0),
         epochs_lost: row4::lost(&before, &after),
-        resumed,
+        resumed: pause.map(|p| p.resumed),
         collector_memory: run.peak("collect_memory", t0, t2).unwrap_or(0.0),
         completeness,
     };
@@ -1307,18 +1317,26 @@ struct Row5Plan {
     burst: Vec<bigbrotr_core::Event>,
 }
 
-/// Row 5: every hostile relay runs from the start of the stack. The corpus goes to fed relays (held elsewhere),
-/// the burst to the slow reader once it has a live subscription; `step_s` at 1 × live; then the hostile relays
-/// stop and `step_s` more at 1 × live are the baseline of the others; then row 0 and the parts.
+/// Row 5: the hostile relays, stopped until now, start, and collect starts again (`Stack::stop_for`): after a restart
+/// collect starts every active relay again from `probe` (docs/spec/collect.md#backoff), while the failure wait of
+/// a relay it could not reach grows to one hour over the rows before, so every hostile relay is new to the collect
+/// that runs the row. The corpus goes to fed relays (held elsewhere), the burst to the slow reader once it has a
+/// live subscription; `step_s` at 1 × live; then the hostile relays stop and `step_s` more at 1 × live are the
+/// baseline of the others; then row 0 and the parts.
 async fn row5_run(
     run: &mut Run<'_>,
     source: &mut Source,
     plan: &Row5Plan,
     step_s: u64,
-) -> io::Result<Row5> {
+) -> io::Result<(Row5, stack::Restart)> {
     use row5::Role;
     let h = run.hostiles;
     let at = |role| row5::index(role);
+    h.start().await?;
+    let stack = run.stack.clone();
+    let restart = tokio::task::spawn_blocking(move || stack.stop_for("collect", Duration::ZERO))
+        .await
+        .map_err(io::Error::other)??;
     row5::hold(&run.ch, HARNESS, "corpus", &plan.corpus.events)?;
     row5::hold(&run.ch, HARNESS, "burst", &plan.burst)?;
     let mut notes = Vec::new();
@@ -1348,7 +1366,7 @@ async fn row5_run(
     feed::feed(run.net, source, LIVE_EVENTS_PER_S, length).await;
     let b1 = now_ms();
     let keep = run.fed_relays();
-    let (completeness, _, _) = run.settle(DURING + 5, t0, &keep).await?;
+    let (completeness, t2, _) = run.settle(DURING + 5, t0, &keep).await?;
 
     let ch = &run.ch;
     let ids = run.hostile_ids;
@@ -1361,19 +1379,29 @@ async fn row5_run(
         let (server, i) = run.net.at(r);
         restricted_reqs += row5::naming(&server.counters(i).reqs, &plan.corpus.restricted);
     }
-    let sample_rows = ch
-        .query(&format!(
-            "SELECT count(), countIf(outcome = 'not_served') FROM {RECORD}.samples FINAL \
-             WHERE kind IN (4, 1059) FORMAT TSV"
-        ))
-        .ok()
-        .and_then(|t| {
-            let mut v = t.split_whitespace().map(str::parse::<u64>);
-            match (v.next(), v.next()) {
-                (Some(Ok(a)), Some(Ok(b))) => Some((a, b)),
-                _ => None,
-            }
-        });
+    let text = ch.query(&format!(
+        "SELECT count(), countIf(outcome = 'not_served') FROM {RECORD}.samples FINAL \
+         WHERE kind IN (4, 1059) FORMAT TSV"
+    ))?;
+    let mut v = text.split_whitespace().map(str::parse::<u64>);
+    let sample_rows = match (v.next(), v.next()) {
+        (Some(Ok(a)), Some(Ok(b))) => (a, b),
+        _ => {
+            let what = format!("samples of kinds 4 and 1059: {text}");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, what));
+        }
+    };
+    // Row 0 for the slow reader: every pair it served, live or in a history answer, is recorded on it.
+    let slow = id(Role::SlowReader);
+    let slow_served = row0::check_where(
+        ch,
+        RECORD,
+        HARNESS,
+        DURING + 5,
+        t0,
+        t2,
+        &format!("relay = {slow}"),
+    )?;
     let mut status: [row5::Status; row5::HOSTILE] = Default::default();
     for (j, s) in status.iter_mut().enumerate() {
         *s = row5::status(ch, stack::RELAY_STATUS, ids[j])?;
@@ -1403,16 +1431,20 @@ async fn row5_run(
         flood_live_subs,
         restricted_reqs,
         restricted_sample_rows: sample_rows,
-        slow_missing: row5::held_not_recorded(ch, RECORD, HARNESS, id(Role::SlowReader), "burst")?,
+        slow_missing: row5::held_not_recorded(ch, RECORD, HARNESS, slow, "burst")?
+            + slow_served.missing,
         hidden: row5::hidden(&plan.corpus.events),
     };
     let (measures, more) = row5::judge(&facts);
     notes.extend(more);
-    Ok(Row5 {
-        measures,
-        notes,
-        completeness,
-    })
+    Ok((
+        Row5 {
+            measures,
+            notes,
+            completeness,
+        },
+        restart,
+    ))
 }
 
 /// The registry name of hostile relay `j`: the relays after the fed ones (`stack::relay_url`).

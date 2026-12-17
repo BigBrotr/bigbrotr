@@ -658,6 +658,28 @@ fn a_close_of_a_live_subscription_is_counted() {
     assert_eq!(handle.counters(0).live_closes.len(), 1);
 }
 
+/// Property: after `forget_streamed` the streamed events of `BadSigs` still reach a live subscription but get no line
+/// of `pushed`, and an event that `publish` sends still gets its line. Source of truth: the 100 events the client
+/// reads, each of them streamed after the call.
+#[test]
+fn forgotten_streamed_events_keep_no_line() {
+    let rt = running();
+    let handle = spawn_beside(&rt, Vec::new(), 1, vec![Hostile::BadSigs { per_s: 1_000 }]);
+    handle.forget_streamed();
+    let mut ws = connect(&handle, 1);
+    send(&mut ws, &json!(["REQ", "l", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "l").is_empty());
+    for _ in 0..100 {
+        let msg = text(&mut ws);
+        assert!(msg.starts_with("[\"EVENT\",\"l\","), "{msg}");
+    }
+    assert!(handle.pushed().is_empty());
+    let e = fixtures::synthetic(1).remove(0);
+    handle.publish(0, e.clone());
+    let lines: Vec<(usize, EventId)> = handle.pushed().iter().map(|p| (p.relay, p.id)).collect();
+    assert_eq!(lines, vec![(0, e.id)]);
+}
+
 /// The events of a `REQ`, as `core` admits them, in the order received.
 fn req(ws: &mut Ws, sub: &str, filter: &Value) -> Vec<Event> {
     send(ws, &json!(["REQ", sub, filter]));

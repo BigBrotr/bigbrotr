@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::AsFd;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -399,6 +399,7 @@ impl Server {
         let shared = Arc::new(Shared {
             relays,
             pushed: Mutex::new(Vec::new()),
+            keep_streamed: AtomicBool::new(true),
             corpus,
             period: rate.period(),
             started: Instant::now(),
@@ -473,6 +474,12 @@ impl Handle {
     /// `budget`, and a copy that does not fit is skipped: the only bound of these copies, whatever the mode.
     pub fn feed(&self, relay: usize, event: &Event, budget: &LiveBudget) {
         lock(&self.shared.relays[relay]).push_live(event, true, Some(budget));
+    }
+
+    /// From now on the streamed events of `Flood` and `BadSigs` get no line of `pushed`: the load test streams
+    /// 15,000 of them a second for its row 5, and kept they would grow the harness by gigabytes.
+    pub fn forget_streamed(&self) {
+        self.shared.keep_streamed.store(false, Ordering::Relaxed);
     }
 
     /// Every live push so far, in order.
@@ -793,6 +800,8 @@ impl Drop for Handle {
 struct Shared {
     relays: Vec<Mutex<Relay>>,
     pushed: Mutex<Vec<Pushed>>,
+    /// The streamed events of `Flood` and `BadSigs` get a line of `pushed` (`Handle::forget_streamed`).
+    keep_streamed: AtomicBool,
     corpus: Vec<Event>,
     period: Option<Duration>,
     started: Instant,
@@ -1339,11 +1348,13 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32,
         // Signed outside the lock: a Flood relay signs thousands of events a second.
         let event = hostile::streamed(&keys, n, per_s, valid);
         lock(&shared.relays[relay]).push_live(&event, valid, None);
-        lock(&shared.pushed).push(Pushed {
-            relay,
-            id: event.id,
-            at,
-        });
+        if shared.keep_streamed.load(Ordering::Relaxed) {
+            lock(&shared.pushed).push(Pushed {
+                relay,
+                id: event.id,
+                at,
+            });
+        }
     }
 }
 

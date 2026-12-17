@@ -1,9 +1,9 @@
 //! Load test row 5 (docs/spec/flow.md#load-test): the 16 hostile relays of the row among the 2,000 relays of the run.
 //! They are the last 16 relays of the registry, on a replay server of their own that holds a corpus (`corpus`): the
-//! fed relays hold nothing. Row 5 runs first, at 1 × live, while every relay is new to collect; then the harness
-//! stops the hostile relays and feeds the same rate again for the baseline of the others' live p95. Each part of the
-//! pass value is one check (`judge`) on the harness's own SQL over `sessions FINAL`, `sightings FINAL` and
-//! `relay_status`, or on what the replay relays counted (`Counters`).
+//! fed relays hold nothing. Row 5 is the last row, at 1 × live: the hostile relays start, and collect starts again,
+//! so every hostile relay is new to it; then the harness stops the hostile relays and feeds the same rate again for
+//! the baseline of the others' live p95. Each part of the pass value is one check (`judge`) on the harness's own SQL
+//! over `sessions FINAL`, `sightings FINAL` and `relay_status`, or on what the replay relays counted (`Counters`).
 
 use std::collections::HashSet;
 use std::io;
@@ -216,6 +216,7 @@ impl Hostiles {
             },
         )
         .await?;
+        handle.forget_streamed();
         Ok(Hostiles {
             handle,
             base: (Instant::now(), super::now_ms()),
@@ -507,8 +508,9 @@ pub struct Facts {
     pub flood_live_subs: usize,
     /// `REQ` filters, on any relay of the run, that name a restricted id.
     pub restricted_reqs: u64,
-    /// Rows of `samples` of kinds 4 and 1059, and of them `not_served`; `None`: the table could not be read.
-    pub restricted_sample_rows: Option<(u64, u64)>,
+    /// Rows of `samples` of kinds 4 and 1059, and of them `not_served`.
+    pub restricted_sample_rows: (u64, u64),
+    /// The burst ids with no sighting on the slow-reader relay, plus its served pairs with none (row 0 for it).
     pub slow_missing: u64,
     /// The `created_at` of each event that `HideFromSet` keeps out of its set, held from other relays.
     pub hidden: Vec<u64>,
@@ -603,17 +605,19 @@ pub fn judge(f: &Facts) -> (Vec<(&'static str, f64)>, Vec<String>) {
     let (_, refuse) = f.of(Role::Refuse429);
     if f.upgrades[refuse].is_empty() {
         notes.push("refuse_429_before_120s: collect never dialled the 429 host".to_owned());
+    } else {
+        m.push((
+            "refuse_429_before_120s",
+            n(too_soon(&f.upgrades[refuse], RETRY_AFTER)),
+        ));
     }
-    m.push((
-        "refuse_429_before_120s",
-        n(too_soon(&f.upgrades[refuse], RETRY_AFTER)),
-    ));
     let (_, limited) = f.of(Role::RateLimited);
     let (refused, over) = over_limit(&f.requests[limited], PER_MINUTE);
     if refused == 0 {
         notes.push("rate_limited_over_limit: the host refused no request".to_owned());
+    } else {
+        m.push(("rate_limited_over_limit", n(over)));
     }
-    m.push(("rate_limited_over_limit", n(over)));
 
     let ends: Vec<u64> = f
         .sessions_of(Role::Flood)
@@ -630,10 +634,7 @@ pub fn judge(f: &Facts) -> (Vec<(&'static str, f64)>, Vec<String>) {
         .sessions_of(Role::Restricted)
         .filter(|s| s.history() && matches!(s.status.as_str(), "inconsistent" | "violation"))
         .count();
-    let (rows, not_served) = f.restricted_sample_rows.unwrap_or_else(|| {
-        notes.push("restricted: the samples table could not be read".to_owned());
-        (0, 0)
-    });
+    let (rows, not_served) = f.restricted_sample_rows;
     m.push(("restricted_samples", n(f.restricted_reqs + rows)));
     m.push((
         "restricted_absences",
@@ -795,7 +796,7 @@ mod tests {
             flood_live_closes: 0,
             flood_live_subs: 0,
             restricted_reqs: 0,
-            restricted_sample_rows: Some((0, 0)),
+            restricted_sample_rows: (0, 0),
             slow_missing: 0,
             hidden: vec![1_000],
         }
@@ -834,6 +835,9 @@ mod tests {
             ("others_live_p95_change", "others' live p95"),
             ("leave_out_not_inconsistent", "leave_out_not_inconsistent"),
             ("slow_reader_not_ended", "slow_reader_not_ended"),
+            // collect never dialled the 429 host, and the rate-limited host refused nothing: no evidence.
+            ("refuse_429_before_120s", "refuse_429_before_120s"),
+            ("rate_limited_over_limit", "rate_limited_over_limit"),
         ] {
             assert!(!got.contains(&absent), "{absent}");
             assert!(notes.iter().any(|n| n.starts_with(note)), "{notes:?}");
@@ -860,7 +864,9 @@ mod tests {
 
     // Property: the relay facts of a correct collect give every measure at its pass value: the flood relay closed
     // with its live subscription gone, the probed classes, the drops outside the slow reader's sessions, the
-    // refusals obeyed. Source of truth: the facts written here, read against the pass values of the row.
+    // refusals obeyed: the 429 host dialled again only after its 120 s, and the rate-limited host asked 21 requests
+    // in 20 s (the 21st refused, the first refusal) and the next one a minute later. Source of truth: the facts
+    // written here, read against the pass values of the row.
     #[test]
     fn the_facts_of_a_correct_collect_pass() {
         let mut f = facts();
@@ -874,6 +880,9 @@ mod tests {
         };
         f.flood_live_closes = 1;
         f.upgrades[index(Role::Refuse429)] = vec![t, at(t, 125), at(t, 400)];
+        let mut asked: Vec<Instant> = (0..=20).map(|s| at(t, s)).collect();
+        asked.push(at(t, 81));
+        f.requests[index(Role::RateLimited)] = asked;
         f.dropped_ms = vec![25, 30];
         f.sessions = vec![
             session(&f, Role::SlowReader, "live", "interrupted", 0),
