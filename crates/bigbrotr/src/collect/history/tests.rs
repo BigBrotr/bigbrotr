@@ -1096,19 +1096,9 @@ async fn body_fetch_order() {
     )
     .await;
     let corpus: BTreeSet<EventId> = events.iter().map(|e| e.id).collect();
-    let made_up: Vec<EventId> = tapped
-        .lock()
-        .unwrap()
-        .need
-        .values()
-        .flatten()
-        .filter(|id| !corpus.contains(id))
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let made_up = made_up(&tapped, &events);
     assert_eq!(made_up.len(), 1, "{made_up:?}");
-    let made_up = made_up[0];
+    let made_up = *made_up.first().unwrap();
 
     role.release(b);
     role.until("B's session ends ok, each body came", || async {
