@@ -25,13 +25,17 @@
 //! the read that held the header stay unparsed meanwhile: at most one chunk, inside the reserve.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker, ready};
 
+use prometheus_client::metrics::counter::Counter;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, protocol::WebSocketConfig};
+
+use crate::bandwidth::{Bandwidth, Take};
 
 /// The bytes of a dropped message that its first mark keeps: `["EVENT","` and a subscription id of 64 characters,
 /// with room for whitespace.
@@ -84,11 +88,36 @@ pub(crate) enum Mark {
     Large { bytes: u64 },
 }
 
-/// A socket under the WebSocket layer, with the message limit of its frames.
-#[derive(Debug)]
+/// A socket under the WebSocket layer, with the message limit of its frames, the count of the bytes it reads
+/// (`bb_net_received_bytes_total`), and on a history socket the bandwidth budget of its reads.
 pub struct Limit<S> {
     io: S,
     frames: Box<Frames>,
+    /// The series of the method that the socket reads for now; `None` until the owner names it, and on a live socket.
+    counter: Option<Counter>,
+    /// Bytes read with no series: the HTTP answer of the upgrade, and on a live socket the bytes since its last frame.
+    uncounted: u64,
+    gate: Option<Gate>,
+}
+
+impl<S: std::fmt::Debug> std::fmt::Debug for Limit<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Limit")
+            .field("io", &self.io)
+            .field("frames", &self.frames)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The bandwidth budget of a history socket (docs/spec/flow.md#governor, "Bandwidth"): no byte is read beyond the
+/// bytes taken. The first take of a request comes from the actor (`Limit::allow`); the reads past it take `CHUNK` at
+/// a time as they come, and while such a take waits the socket is not read.
+struct Gate {
+    bandwidth: Bandwidth,
+    held: Option<Take>,
+    waiting: Option<Pin<Box<dyn Future<Output = Take> + Send + Sync>>>,
+    /// Counts each start and each end of a wait for a take: odd while one waits.
+    stamp: u64,
 }
 
 impl<S> Limit<S> {
@@ -96,7 +125,60 @@ impl<S> Limit<S> {
         Self {
             io,
             frames: Box::new(Frames::new(max)),
+            counter: None,
+            uncounted: 0,
+            gate: None,
         }
+    }
+
+    /// The bytes read from here on count in `counter`, and so do the bytes read before any counter was named.
+    pub(crate) fn count(&mut self, counter: Counter) {
+        self.count_read(&counter);
+        self.counter = Some(counter);
+    }
+
+    /// The bytes read and not counted yet count in `counter`: a socket with no series of its own (the live socket,
+    /// whose frames name the session they belong to only once parsed) counts its bytes frame by frame.
+    pub(crate) fn count_read(&mut self, counter: &Counter) {
+        counter.inc_by(std::mem::take(&mut self.uncounted));
+    }
+
+    /// From here on the socket reads only bytes taken from `bandwidth`.
+    pub(crate) fn gate(&mut self, bandwidth: Bandwidth) {
+        self.gate = Some(Gate {
+            bandwidth,
+            held: None,
+            waiting: None,
+            stamp: 0,
+        });
+    }
+
+    /// The first take of a request: its answer reads it before it takes more.
+    pub(crate) fn allow(&mut self, take: Take) {
+        if let Some(gate) = self.gate.as_mut() {
+            match gate.held.as_mut() {
+                Some(held) => held.join(take),
+                None => gate.held = Some(take),
+            }
+        }
+    }
+
+    /// The answer of a request ended: what it did not read goes back to the budget, and a take that waits leaves the
+    /// queue.
+    pub(crate) fn settle(&mut self) {
+        if let Some(gate) = self.gate.as_mut() {
+            gate.held = None;
+            if gate.waiting.take().is_some() {
+                // The wait ends here: the stamp is even again.
+                gate.stamp += 1;
+            }
+        }
+    }
+
+    /// A number that changes at each start and each end of a wait for the budget, odd while one waits: a reader that
+    /// sees it change, or odd, knows that the socket was not read for the budget, which is not silence.
+    pub(crate) fn starved(&self) -> u64 {
+        self.gate.as_ref().map_or(0, |g| g.stamp)
     }
 
     /// The socket under the limit: plain TCP, or TLS for `wss`.
@@ -166,12 +248,26 @@ impl<S: AsyncRead + Unpin> AsyncRead for Limit<S> {
                 frames.waker = Some(cx.waker().clone());
                 return Poll::Pending;
             }
-            let mut chunk = ReadBuf::new(&mut frames.chunk);
+            let room = match this.gate.as_mut() {
+                Some(gate) => ready!(gate.room(cx)),
+                None => CHUNK,
+            };
+            let mut chunk = ReadBuf::new(frames.chunk.get_mut(..room).unwrap_or_default());
             ready!(Pin::new(&mut this.io).poll_read(cx, &mut chunk))?;
             let n = chunk.filled().len();
             if n == 0 {
                 // The end of the stream: tungstenite sees it, also inside a frame.
                 return Poll::Ready(Ok(()));
+            }
+            let read = u64::try_from(n).unwrap_or(u64::MAX);
+            match &this.counter {
+                Some(counter) => {
+                    counter.inc_by(read);
+                }
+                None => this.uncounted = this.uncounted.saturating_add(read),
+            }
+            if let Some(held) = this.gate.as_mut().and_then(|g| g.held.as_mut()) {
+                held.spend(read);
             }
             frames.feed(n);
         }
@@ -193,6 +289,30 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Limit<S> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+}
+
+impl Gate {
+    /// The bytes that the next read may take, at most `CHUNK`; a take of `CHUNK` from the budget when none are held.
+    fn room(&mut self, cx: &mut Context<'_>) -> Poll<usize> {
+        let held = self.held.as_ref().map_or(0, Take::bytes);
+        if held > 0 {
+            return Poll::Ready(usize::try_from(held).unwrap_or(usize::MAX).min(CHUNK));
+        }
+        let bandwidth = &self.bandwidth;
+        let stamp = &mut self.stamp;
+        let waiting = self.waiting.get_or_insert_with(|| {
+            *stamp += 1;
+            Box::pin(bandwidth.take(u64::try_from(CHUNK).unwrap_or(u64::MAX)))
+        });
+        let take = ready!(waiting.as_mut().poll(cx));
+        self.waiting = None;
+        self.stamp += 1;
+        let room = usize::try_from(take.bytes())
+            .unwrap_or(usize::MAX)
+            .min(CHUNK);
+        self.held = Some(take);
+        Poll::Ready(room)
     }
 }
 

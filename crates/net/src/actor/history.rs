@@ -2,8 +2,10 @@
 //! subscription at a time on it, the windows and body fetches in turn, at most one request in flight. A window is
 //! read by the paged REQ walk (`crate::walk`), with its spot checks; a body fetch asks ids, 500 per filter. Every
 //! request waits for room under the ceiling of its host (rule 6) and goes out only with the permit for its answer
-//! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit. A window of a NIP-77 relay is
-//! reconciled instead (`sync`). The class probe runs in the same queue (`probe`).
+//! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit. Under a bandwidth budget
+//! (`Shared::bandwidth`) a request goes out only with its first take, the bytes its permit reserves, and the socket
+//! reads no byte past its takes (docs/spec/flow.md#governor, "Bandwidth"). A window of a NIP-77 relay is reconciled
+//! instead (`sync`). The class probe runs in the same queue (`probe`).
 
 mod probe;
 mod sync;
@@ -24,6 +26,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{Control, Ctx, GOODBYE_WAIT, LocalSet, Report, Running, request, stop_signal, write};
 use crate::addr::{Kind, RequestSlot};
+use crate::bandwidth::Take;
 use crate::dial::{self, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
@@ -598,15 +601,25 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Err(answer) => return answer,
             },
         };
+        // The first take of the request: the bytes that its permit reserves for the answer.
+        let reserved = reserve.as_ref().map_or(0, Permit::bytes);
+        let Some(take) = self.budget(reserved).await else {
+            return Answer::Lost;
+        };
         let Some(slot) = self.slot().await else {
             return Answer::Lost;
         };
         let Ok(slot) = slot else {
-            self.socket = Some(socket);
+            self.keep(socket);
             return Answer::Paused;
         };
+        let received = self.ctx.shared.table.metrics().received(s.method);
+        socket.ws.get_mut().count(received);
         if request(&mut socket, slot, msg.encode()).await.is_err() {
             return Answer::Unsent;
+        }
+        if let Some(take) = take {
+            socket.ws.get_mut().allow(take);
         }
         s.sent = Some(clock.now());
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
@@ -614,11 +627,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
         loop {
             self.credit(reserve);
-            let frame = tokio::select! {
-                biased;
-                () = stop_signal(&mut self.stopped) => return Answer::Lost,
-                f = socket.ws.next() => Some(f),
-                () = clock.sleep(silent) => None,
+            let frame = loop {
+                // A wait for the budget is not silence: the silence clock starts again after it.
+                let starved = socket.ws.get_ref().starved();
+                let frame = tokio::select! {
+                    biased;
+                    () = stop_signal(&mut self.stopped) => return Answer::Lost,
+                    f = socket.ws.next() => Some(f),
+                    () = clock.sleep(silent) => None,
+                };
+                if frame.is_some() || !starving(&socket, starved) {
+                    break frame;
+                }
             };
             let at = clock.unix_ms();
             let text = match frame {
@@ -706,7 +726,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Ok(RelayMsg::Eose { sub: of }) if of == sub => {
                     s.pages += 1;
-                    self.socket = Some(socket);
+                    self.keep(socket);
                     self.ctx.shared.table.on_success(&self.ctx.url);
                     return Answer::Eose;
                 }
@@ -715,7 +735,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     message,
                     params,
                 }) if of == sub => {
-                    self.socket = Some(socket);
+                    self.keep(socket);
                     let answer = refused::Answer::Closed {
                         message: &message,
                         params: params.as_deref(),
@@ -733,13 +753,33 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         answered,
                     };
                     if self.ctx.refused(&answer).await {
-                        self.socket = Some(socket);
+                        self.keep(socket);
                         return Answer::Refused { open: true };
                     }
                 }
                 // A frame of an earlier subscription or of none of ours, or no NIP-01 message: counted, then dropped.
                 _ => {}
             }
+        }
+    }
+
+    /// The socket stays for the next request; what the answer of the last one did not read of its takes goes back
+    /// to the budget.
+    fn keep(&mut self, mut socket: Socket) {
+        socket.ws.get_mut().settle();
+        self.socket = Some(socket);
+    }
+
+    /// The first take of a request from the bandwidth budget: `bytes`, at most the budget size, waited for in the
+    /// queue of the budget (docs/spec/flow.md#governor, "Bandwidth"). `Some(None)`: no budget. `None`: `stop`.
+    async fn budget(&mut self, bytes: u64) -> Option<Option<Take>> {
+        let Some(bandwidth) = self.ctx.shared.bandwidth.clone() else {
+            return Some(None);
+        };
+        tokio::select! {
+            biased;
+            () = stop_signal(&mut self.stopped) => None,
+            take = bandwidth.take(bytes) => Some(Some(take)),
         }
     }
 
@@ -772,7 +812,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         match dialled {
             Ok(mut open) => {
-                open.socket.ws.get_mut().set_max(s.limits.message_max);
+                let limit = open.socket.ws.get_mut();
+                limit.set_max(s.limits.message_max);
+                if let Some(bandwidth) = &s.bandwidth {
+                    limit.gate(bandwidth.clone());
+                }
                 self.ctx.dialled(None);
                 Ok(open.socket)
             }
@@ -838,6 +882,12 @@ impl<R> Ctx<R> {
         })
         .await
     }
+}
+
+/// The socket waited for the budget since `starved` was read from it, or waits now (`Limit::starved`).
+fn starving(socket: &Socket, starved: u64) -> bool {
+    let now = socket.ws.get_ref().starved();
+    now != starved || now % 2 == 1
 }
 
 /// The machine-readable prefix of a `CLOSED` text: what comes before the first `:`.
