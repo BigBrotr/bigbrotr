@@ -236,8 +236,17 @@ def selector(kind, name):
 def all_units():
     """Every unit of cargo test --workspace: the targets with test = true, and --doc if a library has doc tests."""
     found = set()
+    libs = ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro")
     for p in packages():
         for t in p["targets"]:
+            kind = t["kind"][0]
+            # A selector runs a target also when it opts out, and full does not: an opt-out would run only in a share.
+            if kind in libs + ("bin", "test") and not t.get("test"):
+                die("%s of %s has test = false: a share would run what full skips; remove it or change tools/gate" % (
+                    t["name"], p["name"]))
+            if kind in libs and not t.get("doctest"):
+                die("%s of %s has doctest = false: a share would run what full skips; remove it or change tools/gate" % (
+                    t["name"], p["name"]))
             if not (t.get("test") or t.get("doctest")):
                 continue
             if t.get("required-features"):
@@ -419,8 +428,17 @@ self_test() {
   if (cd "$ws" && units part 3 2) 2> /dev/null; then fail "6. share 3 of 2"; fi
   echo '{"reason":"compiler-artifact","profile":{"test":true},"executable":"/x","target":{"kind":["test"],"name":"new"}}' > "$ws/built"
   if (cd "$ws" && units covered "$ws/built") 2> /dev/null; then fail "7. a binary in no unit passed"; fi
+  sed -n '/^full() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. full does not run units covered"
+  # A target that opts out of cargo test: full skips it, a selector would run it, so the units refuse it.
+  for opt in 'doctest = false' 'test = false'; do
+    printf '[lib]\n%s\n' "$opt" >> "$ws/a/Cargo.toml"
+    if (cd "$ws" && units list 2) 2> /dev/null; then fail "8. a library with $opt passed"; fi
+    sed -i '/^\[lib\]$/,$d' "$ws/a/Cargo.toml"
+  done
+  printf '[[test]]\nname = "both"\ntest = false\n' >> "$ws/b/Cargo.toml"
+  if (cd "$ws" && units list 2) 2> /dev/null; then fail "8. a test with test = false passed"; fi
   rm -rf "$ws"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full checks it, a target that opts out fails"
 }
 
 mode=${1:-}
@@ -434,6 +452,7 @@ case "$mode" in
     if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then
       GATE_PINNED=1 exec taskset -c "$GATE_CPUS" sh "$0" __full "$@"
     fi
+    trap 'rm -f "${up_log:-}" "${built:-}"' EXIT  # the temporary files of start_engines and full, also on a red exit
     unset RUSTC_WRAPPER
     export RUST_TEST_THREADS=8   # the gate owns its cores: not the 4 of the agents' environment
     unset CARGO_BUILD_JOBS        # nor their 2 build jobs
