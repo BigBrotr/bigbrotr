@@ -21,6 +21,11 @@ pub(crate) fn documents() -> Vec<Document> {
             major: 1,
             schema: || schemars::schema_for!(crate::probe::ProbeDoc),
         },
+        Document {
+            name: "status.relay",
+            major: 1,
+            schema: || schemars::schema_for!(crate::status::RelayDoc),
+        },
     ];
     core_doc::DOCUMENTS
         .iter()

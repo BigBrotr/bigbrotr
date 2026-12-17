@@ -610,7 +610,8 @@ pub async fn dial(
     } else {
         (MaybeTlsStream::Plain(won.stream), None)
     };
-    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, stream, message_max))
+    let reserve = (kind == Kind::Live).then_some(limit::RESERVE);
+    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, stream, message_max, reserve))
         .await
         .unwrap_or_else(|_| Err(Failed::new(DialError::Timeout, Phases::default())));
     let phases = Phases::after_tcp(
@@ -755,11 +756,12 @@ fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialError> {
 }
 
 /// The upgrade, which must answer `101`; an answer other than `101` gives its kept headers. `dial` adds the phases
-/// and the families to a failure. `Limit` reads the frames above TLS.
+/// and the families to a failure. `Limit` reads the frames above TLS, a live socket with the socket reserve.
 async fn upgrade(
     url: &RelayUrl,
     stream: MaybeTlsStream<TcpStream>,
     message_max: usize,
+    reserve: Option<u64>,
 ) -> Result<Ws, Box<Failed>> {
     let fail = |reason| Failed::new(reason, Phases::default());
     let mut request = url
@@ -777,7 +779,7 @@ async fn upgrade(
         .max_write_buffer_size(SEND_BUFFER);
     // `client_async_with_config` takes the `Host` header from the URL and returns any status other than 101 as an
     // error: it follows no redirect.
-    match limit::client(request, stream, message_max, config).await {
+    match limit::client(request, stream, message_max, reserve, config).await {
         Ok(ws) => Ok(ws),
         Err(tungstenite::Error::Http(answer)) => {
             let mut failed = fail(DialError::Http(answer.status().as_u16()));

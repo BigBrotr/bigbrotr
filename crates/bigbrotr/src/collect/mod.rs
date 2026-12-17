@@ -4,9 +4,11 @@
 //! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map,
 //! loaded at the start, and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
-//! that `/metrics` serves; the scheduler and the governor come with their issues.
+//! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
+//! bytes of the writer (`flow`); the scheduler comes with its issue.
 
 mod admit;
+mod flow;
 mod health;
 pub(crate) mod metrics;
 #[cfg_attr(
@@ -18,7 +20,7 @@ pub(crate) mod metrics;
 )]
 mod scheduler;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -29,15 +31,17 @@ use std::time::Duration;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{KindPolicy, Level, SessionId};
+use bigbrotr_core::{KindPolicy, Level, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Handle, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
+use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::ops::reconcile;
 use bigbrotr_store::pg::SessionIds;
+use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::Writer;
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use prometheus_client::registry::Registry;
@@ -142,18 +146,16 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
-    let pool = Pool::new(
-        derived.collect.live_bytes,
-        derived.collect.history_cap,
-        config::MESSAGE_POOL,
-    );
+    let pool = flow::pools(&derived);
+    let limits_of_governor = flow::limits(&derived, config.disk_free_min);
     let ((ch, pg), runtime) = match crate::engines(out).and_then(|e| Ok((e, crate::runtime(out)?)))
     {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     let admitting = (limits, policy);
-    match runtime.block_on(run(&ch, &pg, urls, admitting, pool, config.provenance, &handles)) {
+    let pools = (pool, limits_of_governor);
+    match runtime.block_on(run(&ch, &pg, urls, admitting, pools, config.provenance, &handles)) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Failure::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -193,13 +195,14 @@ struct Started {
     loaded: (WindowId, i64),
 }
 
-/// `admitting`: what each actor admits its copies with beside the map, the limits and the kind policy.
+/// `admitting`: what each actor admits its copies with beside the map, the limits and the kind policy. `pools`: the
+/// byte pools of the actors and the limits of the governor that sets their credit.
 async fn run(
     ch: &str,
     pg: &str,
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
-    pool: Pool,
+    (pool, governed): (Pool, governor::Limits),
     provenance: bool,
     handles: &Handles,
 ) -> Result<Stopped, Failure> {
@@ -208,10 +211,12 @@ async fn run(
     let resolver = Resolver::new().map_err(|e| Failure::Host("the DNS resolver", e))?;
     let begun = async {
         let started = start(ch, pg, urls, provenance, &handles.store).await?;
+        // The governor has a store of its own, so its row never waits behind an epoch transaction.
+        let of_governor = connect(ch, pg).await?;
         // After `start`: the engines answered, so a name of the Compose network has its address now.
-        Ok::<_, Failure>((started, engines(ch, pg, &resolver).await?))
+        Ok::<_, Failure>((started, of_governor, engines(ch, pg, &resolver).await?))
     };
-    let (started, engines) = tokio::select! {
+    let (started, of_governor, engines) = tokio::select! {
         begun = begun => begun?,
         how = signals.next() => return Ok(how),
     };
@@ -243,10 +248,12 @@ async fn run(
     let (items, items_rx) = mpsc::channel(QUEUE);
     // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
     let (acks, acks_rx) = watch::channel(None);
+    let cold = writer.cold();
     let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
     // No endpoint serves this registry: the admission metrics count on it until the served registry registers them
     // (#1329, then #1396).
     let mut registry = Registry::default();
+    let shares = flow::Shares::default();
     let admission = admit::Admission {
         read: admit::read_of(Arc::clone(&store)),
         want: admit::want_of(Arc::clone(&store)),
@@ -254,22 +261,38 @@ async fn run(
         queue_max: fallback::BATCH,
         map,
         loaded: Some(loaded),
+        shares: shares.clone(),
     };
     let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
     tracing::info!(relays = relays.len(), "collect starts");
-    let actors: Vec<Handle> = relays
-        .into_iter()
-        .map(|(id, url)| {
-            actor::spawn(
-                id,
-                url,
-                gap_from_ms,
-                shared.clone(),
-                pool.clone(),
-                reports.clone(),
-            )
-        })
-        .collect();
+    let actors: Arc<BTreeMap<RelayId, Handle>> = Arc::new(
+        relays
+            .into_iter()
+            .map(|(id, url)| {
+                let a = actor::spawn(
+                    id,
+                    url,
+                    gap_from_ms,
+                    shared.clone(),
+                    pool.clone(),
+                    reports.clone(),
+                );
+                (id, a)
+            })
+            .collect(),
+    );
+    let flow = tokio::spawn(
+        governed_flow(
+            (ch, pg),
+            governed,
+            &pool,
+            Arc::clone(&actors),
+            shares,
+            (cold, acks_rx.clone()),
+            handles,
+        )
+        .run(of_governor, governor::Every::new()),
+    );
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(admit::stage(
         reports_rx,
@@ -290,11 +313,15 @@ async fn run(
     // The clean stop (docs/spec/collect.md#start-stop-crash): stop reading, close every session, write the last epoch.
     // The stage ends when the last actor has sent its last row; the chain ends after it commits the last epoch.
     let _ = stopping.send(());
-    for a in &actors {
+    // The governor stops first: a state that it set after this would open a live subscription again.
+    flow.abort();
+    let _ = flow.await;
+    let actors = Arc::into_inner(actors).unwrap_or_default();
+    for a in actors.values() {
         a.stop(actor::Stop::Clean);
     }
     let stopped = async {
-        for a in actors {
+        for a in actors.into_values() {
             a.join().await;
         }
         joined(stage).await;
@@ -306,6 +333,47 @@ async fn run(
     chain_ended(chain.await)?;
     tracing::info!("collect stopped: the last epoch is acknowledged");
     Ok(how)
+}
+
+/// The governor of the role over the credit of `pool`, with its inputs: the cold bytes and the acknowledgements of the
+/// chain. Its credit starts at 0 (docs/spec/flow.md#permits). No writer publishes the chain in flight yet, so L has
+/// the times of the acknowledged epochs only; the epoch length and the `collect` part of the row have no reader yet.
+fn governed_flow(
+    (ch, pg): (&str, &str),
+    limits: governor::Limits,
+    pool: &Pool,
+    actors: Arc<BTreeMap<RelayId, Handle>>,
+    shares: flow::Shares,
+    (cold, acks): (
+        watch::Receiver<bigbrotr_store::writer::ColdBytes>,
+        watch::Receiver<Option<bigbrotr_store::writer::Ack>>,
+    ),
+    handles: &Handles,
+) -> flow::Flow {
+    let wanted = Pool::new(0, limits.max, 0).credit();
+    let (chain_times, chain_times_rx) = flow::chain_times();
+    let governor = Governor::new(
+        wanted.clone(),
+        limits,
+        Received::default(),
+        chain_times_rx,
+        watch::channel(None).1,
+        watch::channel(governor::EPOCH_MIN).0,
+        watch::channel(serde_json::Value::Null).1,
+        handles.store.clone(),
+    );
+    let (ch, pg) = (ch.to_owned(), pg.to_owned());
+    flow::Flow {
+        governor,
+        steer: flow::Steer::new(pool.credit(), wanted, actors, shares),
+        cold,
+        acks,
+        chain_times,
+        connect: Box::new(move || {
+            let (ch, pg) = (ch.clone(), pg.clone());
+            Box::pin(async move { Store::connect(&ch, &pg).await })
+        }),
+    }
 }
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
@@ -347,12 +415,24 @@ async fn start(
     })
 }
 
-/// Step 3: the cursor part of `bigbrotr reconcile`, then the close of the sessions that an unclean stop left `open`.
-/// The cursor check runs at every start: the `batch` rows do not name the cursors that an epoch moved, and after a
-/// clean stop no cursor is ahead of its sessions, so it moves nothing then. The close goes last: an `open` row is the
-/// sign of an unclean stop, so a stop during the repair leaves the sign, and the next start runs the whole repair
-/// again. Each step is idempotent and deletes no row.
+/// Step 3: the completion of the epochs that an earlier process cut after their `events` step, the cursor part of
+/// `bigbrotr reconcile`, then the close of the sessions that an unclean stop left `open`. The completion goes first, at
+/// every start: any stop between the bodies of an epoch and its acknowledgement leaves a journal row, also a stop
+/// that leaves no `open` session. Its error ends the start before the rest, so no key is read beside an insert of the
+/// earlier process that the engine did not stop (`Error::ChainHeld` names the table, never the id). The cursor check
+/// runs at every start: the `batch` rows do not name the cursors that an epoch moved, and after a clean stop no cursor
+/// is ahead of its sessions, so it moves nothing then. The close goes last: an `open` row is the sign of an unclean
+/// stop, so a stop during the repair leaves the sign, and the next start runs the whole repair again. Each step is
+/// idempotent and deletes no row of the record.
 async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
+    for done in writer.complete_journal().await? {
+        tracing::warn!(
+            epoch = done.epoch,
+            sightings = done.sightings,
+            not_found = done.not_found,
+            "start repair: cut epoch completed, the journaled sightings of its stored bodies written"
+        );
+    }
     let moved = reconcile::cursors(store, None).await?;
     let closed = writer.close_open_sessions().await?;
     if closed > 0 || !moved.back.is_empty() {

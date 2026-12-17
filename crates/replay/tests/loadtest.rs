@@ -4,6 +4,9 @@
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_replay::loadtest::ch::Ch;
@@ -99,6 +102,70 @@ fn pass_values_match_exit_md() {
     }
 }
 
+/// `t_<unix seconds>_<16 hex digits>`, the name rule of AGENTS.md, as `fresh_name` of the store testkit makes it: the
+/// random keys of `RandomState` (new keys per process, a different hasher per call) over a counter of this process.
+/// Seconds and nanoseconds alone are no rule: two tests on two threads can read the same clock.
+fn fresh_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let random =
+        RandomState::new().hash_one((NEXT.fetch_add(1, Ordering::Relaxed), std::process::id()));
+    format!("t_{unix}_{random:016x}")
+}
+
+/// The name rule of AGENTS.md, written out: `t_`, decimal seconds, `_`, 16 lowercase hex digits (64 random bits).
+fn follows_name_rule(name: &str) -> bool {
+    let Some((secs, random)) = name.strip_prefix("t_").and_then(|r| r.split_once('_')) else {
+        return false;
+    };
+    !secs.is_empty()
+        && secs.bytes().all(|b| b.is_ascii_digit())
+        && random.len() == 16
+        && random
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[test]
+fn database_names_differ() {
+    // 64 threads that start together and each make 157 names: at least 10,000 names, made at the same time.
+    let start = std::sync::Barrier::new(64);
+    let names: Vec<String> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..64)
+            .map(|_| {
+                s.spawn(|| {
+                    start.wait();
+                    (0..157).map(|_| fresh_name()).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
+    });
+    assert!(names.len() >= 10_000);
+    let distinct: HashSet<&String> = names.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        names.len(),
+        "two threads took the same name"
+    );
+    for name in &names {
+        assert!(follows_name_rule(name), "{name}");
+    }
+    // The rule itself: the old form of seconds and nanoseconds fails it, and so does a short random part.
+    assert!(!follows_name_rule("t_1765000000_123456789"));
+    assert!(!follows_name_rule("t_1765000000_00ff"));
+    assert!(follows_name_rule("t_1765000000_0123456789abcdef"));
+    // A database that TempCh creates on ClickHouse follows the rule too; TempCh and limited_container both call fresh_name.
+    let db = TempCh::new();
+    assert!(follows_name_rule(&db.name), "{}", db.name);
+}
+
 /// A database of its own on the ClickHouse of compose.yaml, removed at the end.
 struct TempCh {
     ch: Ch,
@@ -110,8 +177,7 @@ impl TempCh {
         let url = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
         let ch = Ch::parse(&url).unwrap();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let name = format!("t_{}_{}", now.as_secs(), now.subsec_nanos());
+        let name = fresh_name();
         ch.query(&format!("CREATE DATABASE {name}")).unwrap();
         TempCh { ch, name }
     }
@@ -349,8 +415,7 @@ fn host_oom_kills() -> u64 {
 /// A container of the PostgreSQL 18 image of compose.yaml with no restart policy (as in tests/load/compose.yaml) and
 /// a memory limit of 32 MiB with no swap, that runs `script` in `sh`.
 fn limited_container(script: &str) -> TempContainer {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let name = format!("t_{}_{}", now.as_secs(), now.subsec_nanos());
+    let name = fresh_name();
     TempContainer(docker(&[
         "run",
         "-d",
