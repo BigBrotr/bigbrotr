@@ -1,5 +1,5 @@
-//! `bigbrotr-replay`: the tools of the replay server; today `loadtest` (docs/spec/code.md#load-test). Never in the
-//! product image.
+//! `bigbrotr-replay`: the tools of the replay server: `loadtest` (docs/spec/code.md#load-test) and `crash-drill`
+//! (docs/spec/code.md#crash-drill). Never in the product image.
 
 use std::process::ExitCode;
 
@@ -8,12 +8,22 @@ use clap::Parser;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let Cli::Loadtest(args) = Cli::parse();
-    match loadtest::run(args).await {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("bigbrotr-replay loadtest: {e}");
-            ExitCode::FAILURE
-        }
+    match Cli::parse() {
+        Cli::Loadtest(args) => match loadtest::run(args).await {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("bigbrotr-replay loadtest: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        // A cycle that does not pass is exit 1 after the report: the tools/longrun job `crash` opens its issue.
+        Cli::CrashDrill(args) => match loadtest::crash::run(args).await {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(e) => {
+                eprintln!("bigbrotr-replay crash-drill: {e}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
