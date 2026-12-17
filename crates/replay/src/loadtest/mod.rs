@@ -1385,10 +1385,23 @@ mod tests {
         let _ = std::fs::remove_file(&log);
     }
 
+    /// The relay has ended every connection of `relay`, within 60 s.
+    fn gone(net: &Relays, relay: usize) -> bool {
+        let (server, r) = net.at(relay);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !crate::lock(&server.shared.relays[r]).conns.is_empty() {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
     // Property: a connection that ends gives the bytes of its unsent copies back, so the budget does not shrink over
-    // a run and `drain` ends: after a client that never read is gone, the unsent bytes are 0, the skipped copy has no
-    // served-log line, and the next copy is sent, not skipped. Source of truth: the copies fed here, the first one
-    // skipped, and the copy that a second client reads with tungstenite.
+    // a run and `drain` ends: after a client that never read is gone, the unsent bytes are 0, the relay ends its
+    // connection, the skipped copy has no served-log line, and the next copy is sent, not skipped. Source of truth:
+    // the copies fed here, the first one skipped, and the copy that a second client reads with tungstenite.
     #[test]
     fn a_connection_that_ends_gives_its_bytes_back() {
         const BUDGET: usize = 256 << 10;
@@ -1407,8 +1420,9 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         assert!(rt.block_on(drain(&net, deadline)));
         assert_eq!(net.budget.unsent(), 0);
-        // At 0 unsent bytes every copy fed so far has its line or never gets one.
-        let before = std::fs::read_to_string(&log).unwrap().lines().count();
+        // The socket can outlive its drop while a child process that another test starts holds a copy of its
+        // descriptor (fork to exec). Until the relay ends the connection, the last copy would go to it too.
+        assert!(gone(&net, 0), "the first connection did not end");
 
         let mut ws = subscribed(&net, 0);
         let last = copy(&base, fed);
@@ -1417,17 +1431,13 @@ mod tests {
         end(&net, 0);
         assert_eq!(read_to_end(&mut ws), vec![hex(&last.id.0)]);
         let ids: Vec<String> = served(&log).into_iter().map(|(_, id)| id).collect();
-        let (first, after) = ids.split_at(before);
-        let once: BTreeSet<&String> = first.iter().collect();
-        assert_eq!(once.len(), first.len(), "a copy with two lines");
-        let skipped = hex(&copy(&base, fed - 1).id.0);
-        assert!(!once.contains(&skipped), "the skipped copy has a line");
-        // The first client's socket can outlive its drop: a child process that another test starts holds a copy of
-        // every descriptor from its fork to its exec. The relay then sends the last copy on it too, with a line.
+        let lines = u64::try_from(ids.len()).unwrap();
         assert!(
-            !after.is_empty() && after.iter().all(|id| *id == hex(&last.id.0)),
-            "{after:?}"
+            lines <= fed,
+            "{lines} lines for {fed} copies fed, 1 of them skipped"
         );
+        let skipped = hex(&copy(&base, fed - 1).id.0);
+        assert!(!ids.contains(&skipped), "the skipped copy has a line");
     }
 
     // Property: the report of a run holds no byte of an event, also of a restricted kind (4 and 1059) and also of a
