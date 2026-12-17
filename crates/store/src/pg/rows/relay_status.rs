@@ -317,13 +317,14 @@ pub struct Listed {
 }
 
 /// The one read of the rows: the columns of `decode`, with the URL of each relay, in relay order. `filter` is the
-/// `WHERE` clause of the caller, empty for every row.
+/// `WHERE` clause of the caller. A relay with no row gives a row of nulls, so a filter that names no `s` column
+/// tells "no relay" from "no row".
 fn select_sql(filter: &str) -> String {
     let tick: Vec<String> = TICK.iter().map(|c| format!("s.{c}")).collect();
     format!(
         "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.hour_start, s.conns_hour, \
            s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, s.refused_after_success, {} \
-         FROM relay_status s JOIN relay r ON r.id = s.relay {filter} ORDER BY s.relay",
+         FROM relay r LEFT JOIN relay_status s ON s.relay = r.id {filter} ORDER BY s.relay",
         tick.join(", ")
     )
 }
@@ -391,14 +392,22 @@ pub async fn read(c: &impl GenericClient, relay: i32) -> Result<Option<RelayStat
     row.map(|r| decode(&r, at).map(|l| l.row)).transpose()
 }
 
-/// The row of the relay whose stored URL is `url`, or `None`: no such relay, or no row yet.
-pub async fn read_url(c: &impl GenericClient, url: &str) -> Result<Option<RelayStatus>, Error> {
-    let at = "read a relay status row";
+/// The row of the relay whose stored URL is `url`, in one statement: `None` when no relay has the URL, `Some(None)`
+/// for a relay with no row yet.
+pub async fn read_url(
+    c: &impl GenericClient,
+    url: &str,
+) -> Result<Option<Option<RelayStatus>>, Error> {
+    let at = "read the relay status row of a URL";
     let row = c
         .query_opt(select_sql("WHERE r.url = $1").as_str(), &[&url])
         .await
         .map_err(pg_error(at))?;
-    row.map(|r| decode(&r, at).map(|l| l.row)).transpose()
+    row.map(|r| {
+        let relay: Option<i32> = get(&r, 0, at)?;
+        relay.map(|_| decode(&r, at).map(|l| l.row)).transpose()
+    })
+    .transpose()
 }
 
 /// Every row, with the URL of its relay, in relay order, in one statement: one snapshot, so the rows that one
@@ -406,7 +415,7 @@ pub async fn read_url(c: &impl GenericClient, url: &str) -> Result<Option<RelayS
 pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
     let at = "read the relay status rows";
     let rows = c
-        .query(select_sql("").as_str(), &[])
+        .query(select_sql("WHERE s.relay IS NOT NULL").as_str(), &[])
         .await
         .map_err(pg_error(at))?;
     rows.iter().map(|r| decode(r, at)).collect()
