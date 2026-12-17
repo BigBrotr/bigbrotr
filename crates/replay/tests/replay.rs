@@ -455,9 +455,9 @@ fn kill_and_restart_keep_the_url() {
 
 /// Property: from `kill` to `restart`, and from `cut_all` to `restore_all`, a dial to each listener of the network is
 /// refused and no other socket of the host binds its port: not the local end of a connect, which takes a freed port
-/// with no `SO_REUSEADDR` (the red gate of #1386: `restore_all` met `AddrInUse`); then each listener serves again on
-/// its address. The listeners: an own one, the shared one of a `Paths` network, both of `TwoPorts`. Source of truth:
-/// the bind and connect results of the operating system, and the corpus.
+/// with no `SO_REUSEADDR` (the red gate of #1386: `restore_all` met `AddrInUse`), nor a listener with `SO_REUSEADDR`
+/// (#1551); then each listener serves again on its address. The listeners: an own one, the shared one of a `Paths`
+/// network, both of `TwoPorts`. Source of truth: the bind and connect results of the operating system, and the corpus.
 #[test]
 fn killed_ports_stay_held() {
     let rt = runtime();
@@ -482,6 +482,10 @@ fn killed_ports_stay_held() {
             );
             let stranger = tokio::net::TcpSocket::new_v4().unwrap();
             let taken = stranger.bind(addr).unwrap_err();
+            assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse, "{addr}");
+            // A listener with `SO_REUSEADDR`, as `std::net::TcpListener::bind` makes: the probe of
+            // `free_on_localhost` in a test beside this one, on a port of 127.0.0.2 that is a held one here.
+            let taken = std::net::TcpListener::bind(addr).unwrap_err();
             assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse, "{addr}");
         }
     };
