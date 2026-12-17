@@ -1,0 +1,200 @@
+//! The status snapshot of one actor: the values of the per-relay status row that live only in the RAM of the actor
+//! (docs/spec/flow.md#status, docs/spec/data.md#postgresql, `relay_status`). The actor changes one `watch` value in
+//! place where a value changes; `Handle::status` clones it, so a reader sends no message and holds no lock past the
+//! clone, and the actor never waits for a reader. Every field is a net type: collect maps them to its row, and adds the
+//! columns that it knows itself. No field holds relay text: a reason is a name of
+//! docs/spec/census.md#check-result, a refusal its class.
+
+use std::time::Duration;
+
+use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::relay_state::CheckReason;
+
+/// A UTC day in milliseconds: the day counters start again at 0 at its change.
+const DAY_MS: i64 = 86_400_000;
+
+/// The socket state of docs/spec/collect.md#backoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Socket {
+    /// No live connection yet: the state of an actor at its start.
+    Probe,
+    /// The live socket is open.
+    Connected,
+    /// The wait of the failure or the violation ladder runs.
+    Backoff,
+    /// The refusal pause of the host holds the live socket or its subscription.
+    Refused,
+    /// No live place on the address: the address cap of docs/spec/collect.md#limits.
+    Revisit,
+}
+
+impl Socket {
+    /// The value of the `socket` column.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Socket::Probe => "probe",
+            Socket::Connected => "connected",
+            Socket::Backoff => "backoff",
+            Socket::Refused => "refused",
+            Socket::Revisit => "revisit",
+        }
+    }
+}
+
+/// The outcome of the last new connection of the actor, either part (`relay_status.outcome`): the upgrade answered,
+/// or the dial failed with its reason; a refused answer on any socket of the actor is the newest outcome too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Answered,
+    Failed(CheckReason),
+    Refused(Refusal),
+}
+
+/// The values of one relay's status row that only its actor knows. Times are Unix milliseconds of the actor's clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Status {
+    pub socket: Socket,
+    pub outcome: Option<Outcome>,
+    pub outcome_at_ms: Option<i64>,
+    /// Failed new connections in a row, either part; an answered one sets it to 0, a refused one leaves it.
+    pub failed_run: u32,
+    /// The connection attempts of the live part since its last successful request (docs/spec/collect.md#backoff):
+    /// one per dial, so one per lookup of the relay's name.
+    pub attempts: u32,
+    /// The time of the next connection attempt of the live part, while it waits (`Backoff`, `Refused`, `Revisit`).
+    pub next_attempt_ms: Option<i64>,
+    /// The reason of the last failure: a dial that failed, or a live socket that ended.
+    pub last_error: Option<CheckReason>,
+    /// `EVENT` messages a second on the live socket, over the last `RATE_SPAN` of the actor; 0 without a socket.
+    pub live_rate: f64,
+    /// The arrival time of the last `EVENT` on the live socket.
+    pub live_event_at_ms: Option<i64>,
+    /// The events that the live token bucket holds, from 0 to its burst.
+    pub bucket: f64,
+    /// The history permits that the actor holds now: the reservations of its request and its NIP-77 local set.
+    pub credit_bytes: u64,
+    /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
+    pub broad_filters_refused: Option<bool>,
+    /// The UTC day of the three day counters below, in days since 1970-01-01.
+    pub day: i64,
+    /// The bytes of the messages read on the history socket that day.
+    pub served_today: u64,
+    /// History requests that ended after `silent_s` of silence that day.
+    pub silence_closes: u32,
+    /// The time the live socket was not read that day (`bb_net_read_pause_seconds_total`).
+    pub read_pause: Duration,
+}
+
+impl Status {
+    /// The status of an actor that starts at `unix_ms`.
+    pub(super) fn new(unix_ms: i64) -> Self {
+        Self {
+            socket: Socket::Probe,
+            outcome: None,
+            outcome_at_ms: None,
+            failed_run: 0,
+            attempts: 0,
+            next_attempt_ms: None,
+            last_error: None,
+            live_rate: 0.0,
+            live_event_at_ms: None,
+            bucket: 0.0,
+            credit_bytes: 0,
+            broad_filters_refused: None,
+            day: unix_ms.div_euclid(DAY_MS),
+            served_today: 0,
+            silence_closes: 0,
+            read_pause: Duration::ZERO,
+        }
+    }
+
+    /// At a new UTC day the day counters start again at 0.
+    pub(super) fn roll(&mut self, unix_ms: i64) {
+        let day = unix_ms.div_euclid(DAY_MS);
+        if day != self.day {
+            self.day = day;
+            self.served_today = 0;
+            self.silence_closes = 0;
+            self.read_pause = Duration::ZERO;
+        }
+    }
+}
+
+/// The live rate over spans of `RATE_SPAN`: the `EVENT` messages of the span that ended, over its length.
+pub(super) const RATE_SPAN: Duration = Duration::from_secs(10);
+
+/// The `EVENT` messages of the live socket in the span that runs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rate {
+    from: Duration,
+    events: u64,
+}
+
+impl Rate {
+    pub(super) fn new(now: Duration) -> Self {
+        Self {
+            from: now,
+            events: 0,
+        }
+    }
+
+    pub(super) fn event(&mut self) {
+        self.events += 1;
+    }
+
+    /// The end of the span that runs.
+    pub(super) fn ends_at(&self) -> Duration {
+        self.from + RATE_SPAN
+    }
+
+    /// The rate of the span, when it ended at `now`; the next span starts at `now`.
+    pub(super) fn roll(&mut self, now: Duration) -> Option<f64> {
+        let span = now.saturating_sub(self.from);
+        if span < RATE_SPAN {
+            return None;
+        }
+        let events = f64::from(u32::try_from(self.events).unwrap_or(u32::MAX));
+        let rate = events / span.as_secs_f64();
+        *self = Self::new(now);
+        Some(rate)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The day counters start again at 0 at the UTC day change, and only then; the other values stay. Source of
+    /// truth: the UTC day boundaries, by hand (1,700,006,400 s is 2023-11-15T00:00:00Z).
+    #[test]
+    fn day_counters_start_again_at_the_utc_day_change() {
+        let midnight_ms = 1_700_006_400_000;
+        let mut s = Status::new(midnight_ms - 1);
+        s.served_today = 5;
+        s.silence_closes = 2;
+        s.read_pause = Duration::from_millis(41);
+        s.attempts = 3;
+        s.roll(midnight_ms - 1);
+        assert_eq!((s.served_today, s.silence_closes), (5, 2));
+        s.roll(midnight_ms);
+        assert_eq!(
+            (s.served_today, s.silence_closes, s.read_pause, s.attempts),
+            (0, 0, Duration::ZERO, 3)
+        );
+        assert_eq!(s.day, 1_700_006_400 / 86_400);
+    }
+
+    /// The rate is the events of a whole span over its length; a span that has not ended gives none. Source of
+    /// truth: counts and times by hand.
+    #[test]
+    fn rate_of_each_span() {
+        let mut r = Rate::new(Duration::ZERO);
+        for _ in 0..25 {
+            r.event();
+        }
+        assert_eq!(r.roll(Duration::from_secs(9)), None);
+        assert_eq!(r.roll(Duration::from_secs(10)), Some(2.5));
+        assert_eq!(r.ends_at(), Duration::from_secs(20));
+        assert_eq!(r.roll(Duration::from_secs(20)), Some(0.0));
+    }
+}
