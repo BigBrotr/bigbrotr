@@ -382,9 +382,9 @@ async fn works_without_clickhouse() {
 
 // Property: when the rows cannot answer, `status` prints a problem and no state: no governor row yet (exit 1), a part
 // of collect that no collect writes (exit 1, its cause named), a URL of no relay (exit 4), a relay of the registry
-// with no `relay_status` row yet (exit 1, by every spelling of its URL; exit 0 once collect writes the row), a URL that
-// the URL rules refuse (exit 2), PostgreSQL that takes no connection (exit 1), no PostgreSQL address (exit 2). Source of truth:
-// docs/spec/cli.md#exit-codes.
+// with no `relay_status` row yet (exit 1, by every spelling of its URL; exit 0 once collect writes the row), a URL
+// that the URL rules refuse (exit 2), PostgreSQL that takes no connection (exit 1), no PostgreSQL address (exit 2).
+// Source of truth: docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn problems_when_rows_cannot_answer() {
     let db = TempDb::new().await;
