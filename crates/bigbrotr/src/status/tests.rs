@@ -118,16 +118,20 @@ const TTY: Style = Style {
 #[tokio::test]
 async fn stale_collect() {
     let db = TempDb::new().await;
-    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let d = derived();
     let read_at = |g: Governor| {
-        let (db, c, d) = (&db, &c, &d);
+        let (db, d) = (&db, &d);
         async move {
             row::upsert(db.postgres(), &g).await.unwrap();
-            build(&read(c).await.unwrap(), d, NOW)
+            let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+            build(&read(&mut c).await.unwrap(), d, NOW)
         }
     };
-    assert_eq!(build(&read(&c).await.unwrap(), &d, NOW), Err(Unread::NoRow));
+    assert_eq!(
+        build(&read(&mut c).await.unwrap(), &d, NOW),
+        Err(Unread::NoRow)
+    );
 
     let v = read_at(governor(NOW - 31_000, Some(part(NOW - 31_000))))
         .await
@@ -159,8 +163,8 @@ async fn stale_collect() {
     row::upsert(fresh.postgres(), &governor(NOW - 1_000, None))
         .await
         .unwrap();
-    let c2 = Coordination::connect(&fresh.postgres_url()).await.unwrap();
-    let v = build(&read(&c2).await.unwrap(), &d, NOW).unwrap();
+    let mut c2 = Coordination::connect(&fresh.postgres_url()).await.unwrap();
+    let v = build(&read(&mut c2).await.unwrap(), &d, NOW).unwrap();
     assert_eq!(v.doc.roles.collect, None);
     assert_eq!(v.doc.verdict.state, VerdictState::Ok);
     assert!(text::status(&v, Variant::Lines, &PIPE).contains("no state"));
@@ -251,7 +255,7 @@ fn work_left_from_the_document() {
 
 /// The relay of the hostile case: a URL with a path, an error text with an escape sequence and a bidirectional
 /// override, and a reject reason key with a control character.
-async fn hostile_relay(db: &TempDb) -> String {
+async fn hostile_relay(db: &TempDb) -> RelayUrl {
     let url = canonical("wss://Relay.Example.org/a%20b?x=1").unwrap();
     let id = db.store().relay_id(&url, "operator").await.unwrap().0;
     let tick = Tick {
@@ -268,7 +272,7 @@ async fn hostile_relay(db: &TempDb) -> String {
     relay_status::upsert_changed(db.postgres(), at(NOW - 5_000), &[tick])
         .await
         .unwrap();
-    url.as_str().to_owned()
+    url
 }
 
 // Property: each variant's text rendered from a saved view (written as JSON and read back) equals the text of the
@@ -320,7 +324,7 @@ async fn renders_from_document() {
         assert!(out.contains("bad\\u{0007}sig 2"), "{out}");
     }
     assert!(matches!(
-        relay(&url, "wss://no.such.example.org").await,
+        relay(&url, &canonical("wss://no.such.example.org").unwrap()).await,
         Err(Failed::NoRelay(_))
     ));
 }

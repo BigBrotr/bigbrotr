@@ -33,14 +33,20 @@ async fn list_matches_reads(db: &TempDb, with: &[i32], without: &[i32]) -> Vec<L
         assert_eq!(read.as_ref(), Some(&l.row));
         assert_eq!(l.url, urls[&l.row.tick.relay]);
         assert_eq!(
-            relay_status::read_url(pg, &l.url).await.unwrap().as_ref(),
-            Some(&l.row)
+            relay_status::read_url(pg, &l.url).await.unwrap(),
+            Some(Some(l.row.clone()))
         );
     }
     for id in without {
         assert_eq!(relay_status::read(pg, *id).await.unwrap(), None);
-        assert_eq!(relay_status::read_url(pg, &urls[id]).await.unwrap(), None);
+        assert_eq!(
+            relay_status::read_url(pg, &urls[id]).await.unwrap(),
+            Some(None)
+        );
     }
+    let unknown = "wss://no-relay.invalid";
+    assert!(!urls.values().any(|u| u == unknown));
+    assert_eq!(relay_status::read_url(pg, unknown).await.unwrap(), None);
     listed
 }
 
@@ -56,7 +62,8 @@ fn tick_at(relay: i32, v: i32) -> Tick {
 
 // Property: `list` gives every row once, in relay order, each equal to `read` of its id and to `read_url` of its
 // URL, the URL as the registry stores it: 50 relays of two hosts whose tick columns are set, null (`Tick::new`) and
-// changed by a second tick, with the counters and the host pause of other writers; a relay with no row is in no read.
+// changed by a second tick, with the counters and the host pause of other writers; a relay with no row is in no read,
+// and `read_url` tells it (`Some(None)`) from a URL of no relay (`None`).
 // Hostile rows: every column at an end of its type, and a URL that the URL rules would not write, read back as
 // stored; a word outside the socket states fails `list` and the read of that relay, never another read, and never
 // gives a value. Race: while another connection writes every row in one transaction, again and again, each `list`
