@@ -230,6 +230,7 @@ impl Role {
             limits: Limits::start(512 << 10),
             policy: Arc::new(KindPolicy::all(Level::Full)),
             fingerprints: admit::fingerprints(&map),
+            bandwidth: None,
         };
         let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
         pool.credit().set(64 << 20);

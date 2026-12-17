@@ -10,9 +10,11 @@
 //! live filter from the kind policy (`live::Kinds`). The brakes of the live reads (the token bucket, the live permit,
 //! the message pool before a large message, `Handle::hold_reads`, which stops the history requests too, a full channel
 //! to collect) with the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal.
-//! AUTH comes with a later issue.
+//! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method. The
+//! status snapshot of the relay for collect's status row (`status`, `Handle::status`). AUTH comes with a later issue.
 
 mod history;
+pub mod status;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -22,6 +24,7 @@ use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject, admit};
@@ -37,6 +40,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 use tracing::Span;
 
 use crate::addr::{Clock, Kind, RequestSlot, Table};
+use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::limit::Mark;
 use crate::live::{Bucket, Kinds, PAUSE_LIMIT, Pauses};
@@ -45,6 +49,7 @@ use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::walk::Gap;
 use history::{Check, History, Work};
+use status::{Outcome, Rate, Socket as SocketState};
 
 /// A WebSocket ping goes out this long after the socket opened, and again after each ping.
 const PING_EVERY: Duration = Duration::from_secs(60);
@@ -258,6 +263,9 @@ pub struct Shared<R> {
     /// of the process: a change of the file applies at a restart (docs/spec/config.md#reload).
     pub policy: Arc<KindPolicy>,
     pub fingerprints: Fingerprints,
+    /// The budget of the bytes read for history and audit (docs/spec/flow.md#governor, "Bandwidth"); `None` for
+    /// `bandwidth = "0"`. Live sockets never take from it.
+    pub bandwidth: Option<Bandwidth>,
 }
 
 impl<R> Clone for Shared<R> {
@@ -271,6 +279,7 @@ impl<R> Clone for Shared<R> {
             limits: self.limits,
             policy: Arc::clone(&self.policy),
             fingerprints: Arc::clone(&self.fingerprints),
+            bandwidth: self.bandwidth.clone(),
         }
     }
 }
@@ -307,6 +316,8 @@ pub struct Handle {
     control: watch::Sender<Control>,
     work: mpsc::UnboundedSender<Work>,
     checks: mpsc::UnboundedSender<Check>,
+    status: Arc<watch::Sender<status::Status>>,
+    clock: Arc<dyn Clock>,
     task: JoinHandle<()>,
 }
 
@@ -377,11 +388,26 @@ impl Handle {
             .send_modify(|c| c.closed = sub == LiveSub::Close);
     }
 
-    /// Ends when the actor ends: after `stop`, or when the sink is closed.
-    pub async fn join(self) {
+    /// The newest status snapshot of the relay (`status`): a clone, so the reader holds nothing of the actor. The day
+    /// counters of an earlier UTC day read 0.
+    pub fn status(&self) -> status::Status {
+        snapshot(&self.status, self.clock.as_ref())
+    }
+
+    /// Ends when the actor ends: after `stop`, or when the sink is closed. Gives the last status snapshot, with the
+    /// socket state as the actor left it.
+    pub async fn join(self) -> status::Status {
         // An actor never panics on relay bytes, and a release build aborts on panic.
         let _ = self.task.await;
+        snapshot(&self.status, self.clock.as_ref())
     }
+}
+
+/// A clone of the status in `board`, its day counters at the UTC day of `clock`.
+fn snapshot(board: &watch::Sender<status::Status>, clock: &dyn Clock) -> status::Status {
+    let mut s = board.borrow().clone();
+    s.roll(clock.unix_ms());
+    s
 }
 
 /// Starts the actor of `relay`. `gap_from_ms`: the end of the live coverage of the relay before this actor (W after a
@@ -426,6 +452,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (work, queue) = mpsc::unbounded_channel();
     let (checks, answers) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
+    let status = Arc::new(watch::channel(status::Status::new(shared.clock.unix_ms())).0);
+    let clock = Arc::clone(&shared.clock);
     let ctx = Ctx {
         relay,
         url,
@@ -434,6 +462,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         sink,
         broad: Arc::new(watch::channel(false).0),
         kinds,
+        status: Arc::clone(&status),
     };
     let history = History::new(
         ctx.clone(),
@@ -459,6 +488,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         first_failure: None,
         violations: 0,
         live_drops: VecDeque::new(),
+        rate: Rate::new(Duration::ZERO),
     });
     let task = tokio::spawn(async move {
         match actor {
@@ -473,6 +503,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
         control,
         work,
         checks,
+        status,
+        clock,
         task,
     }
 }
@@ -489,6 +521,8 @@ struct Ctx<R> {
     broad: Arc<watch::Sender<bool>>,
     /// The kinds of the live `REQ`, from the kind policy, and the note of each live session row.
     kinds: Arc<Kinds>,
+    /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
+    status: Arc<watch::Sender<status::Status>>,
 }
 
 impl<R> Clone for Ctx<R> {
@@ -501,6 +535,7 @@ impl<R> Clone for Ctx<R> {
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
             kinds: Arc::clone(&self.kinds),
+            status: Arc::clone(&self.status),
         }
     }
 }
@@ -529,6 +564,8 @@ struct Actor<R> {
     violations: u32,
     /// The clock times of the live sessions that messages above the limit ended, in the last `LIVE_DROPS_SPAN`.
     live_drops: VecDeque<Duration>,
+    /// The `EVENT` messages of the live socket in the span of the live rate that runs.
+    rate: Rate,
 }
 
 /// What woke the read loop: a frame, the live permit of the message that waits, or the bytes of the message pool
@@ -543,6 +580,9 @@ enum Next {
 enum After {
     Stopped,
     Failure,
+    /// No live place on the address (`DialError::Revisit`): the failure ladder paces the next attempt, but it is no
+    /// failure of the relay.
+    Revisit,
     Violation,
     /// The relay refused the connection: the host pause, and no step on the failure ladder.
     Refused,
@@ -573,6 +613,26 @@ enum Cause {
     PauseLimit,
     /// The actor sent `CLOSE`: `Handle::live`, or the no-thrash hour.
     LiveClosed,
+}
+
+impl Cause {
+    /// The reason of docs/spec/census.md#check-result of a live socket that ended by this cause; `None` for an end
+    /// that is no failure of the relay. A socket that broke or closed is `protocol`, missed pongs are `timeout`.
+    fn reason(self) -> Option<CheckReason> {
+        match self {
+            Cause::CloseFrame | Cause::ReadError | Cause::MessageLimit | Cause::SendFailed => {
+                Some(CheckReason::Protocol)
+            }
+            Cause::MissedPongs => Some(CheckReason::Timeout),
+            // `violation` and `closed` name their own reason.
+            Cause::Violation
+            | Cause::Closed(_)
+            | Cause::BroadFiltersRefused
+            | Cause::Stop
+            | Cause::PauseLimit
+            | Cause::LiveClosed => None,
+        }
+    }
 }
 
 impl std::fmt::Display for Cause {
@@ -837,17 +897,26 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 () = stop_signal(&mut self.stopped) => return,
                 () = self.ctx.sink.closed() => return,
             }
-            let after = self.connect().await;
-            let wait = match after {
+            // The socket state while the actor waits. A flagged relay has no live socket until a probe clears the
+            // flag: it waits for its probe, at no time of its own.
+            let (wait, state) = match self.connect().await {
                 After::Stopped => return,
-                After::Flagged => Duration::ZERO,
-                After::Failure => self.failure(),
+                After::Flagged => (Duration::ZERO, SocketState::Probe),
+                After::Failure => (self.failure(), SocketState::Backoff),
+                After::Revisit => (self.failure(), SocketState::Revisit),
                 After::Violation => {
                     self.violations = self.violations.saturating_add(1);
-                    retry::violation(self.violations, spread())
+                    let wait = retry::violation(self.violations, spread());
+                    (wait, SocketState::Backoff)
                 }
-                After::Refused => self.ctx.pause_left(),
+                After::Refused => (self.ctx.pause_left(), SocketState::Refused),
             };
+            let next_ms = (state != SocketState::Probe)
+                .then(|| self.ctx.shared.clock.unix_ms().saturating_add(millis(wait)));
+            self.ctx.note(|s| {
+                s.socket = state;
+                s.next_attempt_ms = next_ms;
+            });
             tokio::select! {
                 () = self.ctx.shared.clock.sleep(wait) => {}
                 () = stop_signal(&mut self.stopped) => return,
@@ -867,10 +936,19 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     fn success(&mut self) {
         self.failures = 0;
         self.first_failure = None;
+        self.ctx.note(|s| s.attempts = 0);
         self.ctx.shared.table.on_success(&self.ctx.url);
     }
 
     async fn connect(&mut self) -> After {
+        // A dial in a pause of the host waits for its end in the table (`Table::admit`).
+        let paused = self.ctx.shared.table.paused(&self.ctx.url).is_some();
+        self.ctx.note(|s| {
+            s.attempts = s.attempts.saturating_add(1);
+            if paused {
+                s.socket = SocketState::Refused;
+            }
+        });
         let s = &self.ctx.shared;
         let dialled = tokio::select! {
             d = dial::dial(&self.ctx.url, &s.guard, s.resolver.as_ref(), &s.table, Kind::Live, s.limits.message_max) => d,
@@ -879,14 +957,25 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         match dialled {
             // The family, the phases and the outcomes of the dial are for the `open` row of `checks`, which collect
             // writes from v0.3 (docs/spec/census.md#checks).
-            Ok(open) => self.read(open.socket).await,
+            Ok(open) => {
+                self.ctx.dialled(None);
+                self.ctx.note(|s| {
+                    s.socket = SocketState::Connected;
+                    s.next_attempt_ms = None;
+                });
+                self.read(open.socket).await
+            }
             Err(e) => {
                 if self.ctx.refused_dial(&e).await {
                     return After::Refused;
                 }
+                tracing::debug!(relay = self.ctx.relay.0, reason = %e, "dial failed");
                 // A `revisit` (no live place on the address) is no failure for health, which v0.1 does not write; the
                 // ladder only paces the next attempt.
-                tracing::debug!(relay = self.ctx.relay.0, reason = %e, "dial failed");
+                if matches!(e.reason, DialError::Revisit) {
+                    return After::Revisit;
+                }
+                self.ctx.dialled(Some(e.reason.reason()));
                 After::Failure
             }
         }
@@ -937,12 +1026,17 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             renew_at: None,
             bucket_brakes: false,
         };
+        self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
+        // The bytes after the last frame: pings, marks, a frame not read to its end.
+        let received = self.ctx.shared.table.metrics().received(Method::Live);
+        c.socket.ws.get_mut().count_read(&received);
         // The span that runs when the socket ends counts too.
         let now = self.ctx.shared.clock.now();
         if let Some(span) = c.pauses.resume(now) {
             self.count_pause(span);
         }
+        self.ctx.note(|s| s.live_rate = 0.0);
         after
     }
 
@@ -1106,6 +1200,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 break now;
             }
         };
+        if let Some(rate) = self.rate.roll(now) {
+            let bucket = self.bucket.level(now);
+            self.ctx.note(|s| {
+                s.live_rate = rate;
+                s.bucket = bucket;
+            });
+        }
         if c.ping.next <= now {
             if c.ping.waiting && !c.ping.paused {
                 c.ping.missed += 1;
@@ -1141,6 +1242,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.restart_at(c),
             c.pauses.over_at(now),
             self.bucket.wait(now),
+            Some(self.rate.ends_at()),
         ];
         // A time that is due and still waits on another condition has the wake of that condition.
         times
@@ -1164,10 +1266,17 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         // The pause of the host that `wait_pause` met: no request is wanted before its end. The restart opens its
         // session in it; its recovery waits.
         let paused = c.resubscribe_at.is_some_and(|r| r > now);
-        if !paused
-            && (c.resubscribe_at.take().is_some() || (!c.live.subscribed && c.want_live.is_none()))
-        {
-            self.subscribe(c);
+        if !paused {
+            let resumed = c.resubscribe_at.take().is_some();
+            if resumed {
+                self.ctx.note(|s| {
+                    s.socket = SocketState::Connected;
+                    s.next_attempt_ms = None;
+                });
+            }
+            if resumed || (!c.live.subscribed && c.want_live.is_none()) {
+                self.subscribe(c);
+            }
         }
         if self.restart_at(c).is_some_and(|r| r <= now) {
             self.restart(c).await;
@@ -1318,6 +1427,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             .metrics()
             .read_pause_seconds
             .inc_by(span.as_secs_f64());
+        self.ctx
+            .note(|s| s.read_pause = s.read_pause.saturating_add(span));
     }
 
     /// The live `REQ`, unless the live subscription is asked already, and the recovery `REQ` of a gap not yet asked
@@ -1424,7 +1535,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// `Err` when the `CLOSE` fails.
     async fn wait_pause(&mut self, c: &mut Conn) -> Result<(), ()> {
         c.want_gap = false;
-        c.resubscribe_at = Some(self.ctx.shared.clock.now() + self.ctx.pause_left());
+        self.hold_for_pause(c);
         if c.want_live.take().is_some()
             && let Some(early) = c.live.early.take()
         {
@@ -1434,6 +1545,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             return close_live_sub(c).await;
         }
         Ok(())
+    }
+
+    /// The pause of the host holds the live requests: they go out at its end (`resubscribe_at`), and until then the
+    /// socket state is `refused`.
+    fn hold_for_pause(&self, c: &mut Conn) {
+        let left = self.ctx.pause_left();
+        c.resubscribe_at = Some(self.ctx.shared.clock.now() + left);
+        let next_ms = self.ctx.shared.clock.unix_ms().saturating_add(millis(left));
+        self.ctx.note(|s| {
+            s.socket = SocketState::Refused;
+            s.next_attempt_ms = Some(next_ms);
+        });
     }
 
     /// A report of the live part to collect. A full channel stops the reads like a brake: the time the report waits
@@ -1495,7 +1618,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         permit: Permit,
         at: i64,
     ) -> Option<After> {
-        let Ok(msg) = RelayMsg::parse(text) else {
+        // The bytes read up to this frame count for its session: `req` for a frame of a recovery subscription, else
+        // `live` (`bb_net_received_bytes_total{method}`).
+        let parsed = RelayMsg::parse(text);
+        let method = match &parsed {
+            Ok(
+                RelayMsg::Event { sub, .. } | RelayMsg::Eose { sub } | RelayMsg::Closed { sub, .. },
+            ) if sub.starts_with(GAP) => Method::Req,
+            _ => Method::Live,
+        };
+        let received = self.ctx.shared.table.metrics().received(method);
+        c.socket.ws.get_mut().count_read(&received);
+        let Ok(msg) = parsed else {
             // Not NIP-01: counted on the live session and dropped.
             if let Some(s) = c.live.session.as_mut() {
                 s.frame(text.len());
@@ -1504,7 +1638,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         match msg {
             RelayMsg::Event { sub, event } => {
-                self.bucket.take(self.ctx.shared.clock.now());
+                let now = self.ctx.shared.clock.now();
+                self.bucket.take(now);
+                self.rate.event();
+                let bucket = self.bucket.level(now);
+                self.ctx.note(|s| {
+                    s.live_event_at_ms = Some(at);
+                    s.bucket = bucket;
+                });
                 let raw = text.slice_ref(event);
                 self.event(c, &sub, raw, text.len(), permit, at).await
             }
@@ -1829,6 +1970,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 let cause = Cause::Closed(closed_prefix(message));
                 self.end_live(c, live, status, at, cause).await;
                 if ends_socket {
+                    let reason = closed_reason(message);
+                    self.ctx.note(|s| s.last_error = Some(reason));
                     // `refused_auth` (no AUTH before v0.5) and every other `CLOSED` end the socket, and with it the
                     // recovery on it: its gap stays for the next connection.
                     if let Some(gap) = c.gap.take() {
@@ -1840,7 +1983,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 // The host pause; after it the subscription and the recovery of the gap
                 // (docs/spec/collect.md#backoff, rule 3).
                 self.refused(c, &answer).await;
-                c.resubscribe_at = Some(self.ctx.shared.clock.now() + self.ctx.pause_left());
+                self.hold_for_pause(c);
                 None
             }
             // Only the `CLOSED` of the recovery that runs answers a request: a repeated one, or one of an earlier
@@ -1862,6 +2005,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// The 1% rule ended the session of `sub`: it ends `violation`, the others on the socket `interrupted`.
     async fn violation(&mut self, c: &mut Conn, sub: &str, at: i64) -> After {
         settle(c);
+        self.ctx.note(|s| s.last_error = Some(CheckReason::Invalid));
         let (live, early, gap) = (c.live.session.take(), c.live.early.take(), c.gap.take());
         let status_of = |violating: bool| {
             if violating {
@@ -1892,6 +2036,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// dropped message keeps it at any cause.
     async fn close(&mut self, c: &mut Conn, at: i64, cause: Cause) -> After {
         settle(c);
+        if let Some(reason) = cause.reason() {
+            self.ctx.note(|s| s.last_error = Some(reason));
+        }
         let message_limit = cause == Cause::MessageLimit;
         for mut s in [c.live.early.take(), c.gap.take()].into_iter().flatten() {
             s.message_limit |= message_limit;
@@ -2184,8 +2331,13 @@ impl<R> Ctx<R> {
     /// `refused` up to its report: the pause and the halved rate are set, and the report is for the caller to send.
     fn refusal(&self, answer: &Answer<'_>) -> Option<Report> {
         let refusal = refused::classify(answer)?;
-        let own = refused::own_wait_s(answer, self.shared.clock.unix_ms());
+        let now_ms = self.shared.clock.unix_ms();
+        let own = refused::own_wait_s(answer, now_ms);
         self.shared.table.refused(&self.url, refusal, own, spread());
+        self.note(|s| {
+            s.outcome = Some(Outcome::Refused(refusal));
+            s.outcome_at_ms = Some(now_ms);
+        });
         Some(Report::Refused {
             relay: self.relay,
             refusal,
@@ -2221,6 +2373,35 @@ impl<R> Ctx<R> {
         Duration::from_millis(u64::try_from(left).unwrap_or(0))
     }
 
+    /// Changes the status snapshot in place; at a new UTC day its day counters start again first.
+    fn note(&self, change: impl FnOnce(&mut status::Status)) {
+        let now_ms = self.shared.clock.unix_ms();
+        self.status.send_modify(|s| {
+            s.roll(now_ms);
+            change(s);
+        });
+    }
+
+    /// The outcome of a new connection of either part that the relay did not refuse: answered (`None`), or failed with
+    /// its reason, one more in the run of failed ones.
+    fn dialled(&self, failed: Option<CheckReason>) {
+        let at = self.shared.clock.unix_ms();
+        self.note(|s| {
+            s.outcome_at_ms = Some(at);
+            match failed {
+                None => {
+                    s.outcome = Some(Outcome::Answered);
+                    s.failed_run = 0;
+                }
+                Some(reason) => {
+                    s.outcome = Some(Outcome::Failed(reason));
+                    s.last_error = Some(reason);
+                    s.failed_run = s.failed_run.saturating_add(1);
+                }
+            }
+        });
+    }
+
     /// A permit of `kind` for a message of `len` bytes, when the pool has room. `None`: the message is larger than
     /// the whole pool, so it can never be held.
     async fn permit(&self, kind: PoolKind, len: usize) -> Option<Permit> {
@@ -2250,6 +2431,25 @@ fn closed_prefix(message: &str) -> &'static str {
                 .is_some_and(|rest| rest.starts_with(':'))
         })
         .unwrap_or("other")
+}
+
+/// The reason of docs/spec/census.md#check-result of a `CLOSED` text: its NIP-01 prefix when the list has it, else
+/// `error`, as the census stores an unknown prefix.
+fn closed_reason(message: &str) -> CheckReason {
+    let prefix = message.split(':').next().unwrap_or_default();
+    match prefix {
+        "auth-required" => CheckReason::AuthRequired,
+        "payment-required" => CheckReason::PaymentRequired,
+        "pow" => CheckReason::Pow,
+        "restricted" => CheckReason::Restricted,
+        "blocked" => CheckReason::Blocked,
+        "rate-limited" => CheckReason::RateLimited,
+        "invalid" => CheckReason::Invalid,
+        "unsupported" => CheckReason::Unsupported,
+        "duplicate" => CheckReason::Duplicate,
+        "mute" => CheckReason::Mute,
+        _ => CheckReason::Error,
+    }
 }
 
 fn method_name(m: Method) -> &'static str {
@@ -2347,6 +2547,11 @@ async fn stop_signal(stopped: &mut watch::Receiver<Option<Stop>>) {
 pub(crate) fn spread() -> i32 {
     let s = bigbrotr_core::refusal::SPREAD_PERMILLE;
     rand::random_range(-s..=s)
+}
+
+/// The milliseconds of `wait`, for a time in Unix milliseconds.
+fn millis(wait: Duration) -> i64 {
+    i64::try_from(wait.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// Unix seconds of Unix milliseconds, rounded down.

@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
@@ -596,4 +597,229 @@ async fn epochs_newest_first() {
     assert_eq!(got[0].w, UNIX_EPOCH - Duration::from_secs(2_208_988_800));
     assert_eq!(c.w_ms().await.unwrap(), Some(253_402_300_799_999));
     assert_eq!(c.w_ms().await.unwrap(), max_w(&db).await);
+}
+
+/// The columns of the three writers of `relay_status` in the rows of `relays`, in relay order, by SQL: the pause
+/// (`refused_until`, `refused_wait`), the tick (`socket`, `attempts`) and the counts (`conns_day`).
+type Columns = (Option<SystemTime>, Option<i32>, String, i32, i32);
+
+async fn columns(db: &TempDb, relays: &[RelayId]) -> Vec<Option<Columns>> {
+    let mut out = Vec::new();
+    for r in relays {
+        let key = i32::try_from(r.0).unwrap();
+        out.push(
+            db.postgres()
+                .query_opt(
+                    "SELECT refused_until, refused_wait, socket, attempts, conns_day FROM relay_status \
+                     WHERE relay = $1",
+                    &[&key],
+                )
+                .await
+                .unwrap()
+                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))),
+        );
+    }
+    out
+}
+
+/// The tick of `relay` with `attempts` and `socket`.
+fn tick(relay: RelayId, attempts: i32, socket: Socket) -> Tick {
+    Tick {
+        socket,
+        attempts,
+        ..Tick::new(i32::try_from(relay.0).unwrap())
+    }
+}
+
+/// Three relays of one host, and one of another host.
+async fn host_relays(db: &TempDb) -> (Vec<RelayId>, RelayId) {
+    let mut host = Vec::new();
+    for path in ["a", "b", "c"] {
+        let url = canonical(&format!("wss://pause.example.com/{path}")).unwrap();
+        host.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    let url = canonical("wss://other.example.com").unwrap();
+    (host, db.store().relay_id(&url, "operator").await.unwrap())
+}
+
+// Property: a pause of one relay writes its end and its wait into the row of every relay of its host, also one with no
+// row yet, and no other row; a later tick and an older pause leave both as they were; of two pauses with one end the
+// larger wait stays, and a later end wins with its own wait, also a shorter one. The tick columns and the counts of
+// another writer keep their values through each pause. A relay that the registry does not hold is `Error::NoRelay`.
+// Source of truth: the rows by SQL, and rule 1 of docs/spec/collect.md#backoff ("a write keeps the later end of two
+// pauses of a host").
+#[tokio::test]
+async fn pause_host_writes_every_row() {
+    let db = TempDb::new().await;
+    let (r, other) = host_relays(&db).await;
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = 1_800_000_000_000;
+    c.upsert_relay_status(
+        t(base),
+        &[
+            tick(r[0], 1, Socket::Connected),
+            tick(r[1], 2, Socket::Backoff),
+        ],
+    )
+    .await
+    .unwrap();
+    c.count_connection(r[1], t(base)).await.unwrap();
+    c.count_connection(other, t(base)).await.unwrap();
+    let paused = |end: u64, wait: i32| (Some(t(base + end)), Some(wait));
+    let row = |(until, wait): (Option<SystemTime>, Option<i32>), socket: &str, attempts, conns| {
+        Some((until, wait, socket.to_owned(), attempts, conns))
+    };
+
+    assert_eq!(
+        c.pause_host(r[0], t(base + 1), t(base + 600_000), 600)
+            .await
+            .unwrap(),
+        3
+    );
+    let first = vec![
+        row(paused(600_000, 600), "connected", 1, 0),
+        row(paused(600_000, 600), "backoff", 2, 1),
+        row(paused(600_000, 600), "probe", 0, 0),
+    ];
+    assert_eq!(columns(&db, &r).await, first);
+    assert_eq!(
+        columns(&db, &[other]).await,
+        vec![row((None, None), "probe", 0, 1)]
+    );
+
+    // A later tick of every relay: the pause stays.
+    let ticks: Vec<Tick> = r.iter().map(|x| tick(*x, 9, Socket::Refused)).collect();
+    assert_eq!(c.upsert_relay_status(t(base + 2), &ticks).await.unwrap(), 3);
+    let ticked: Vec<_> = [0, 1, 0]
+        .iter()
+        .map(|conns| row(paused(600_000, 600), "refused", 9, *conns))
+        .collect();
+    assert_eq!(columns(&db, &r).await, ticked);
+
+    // An older pause written after them, through another relay of the host: both stay.
+    assert_eq!(
+        c.pause_host(r[1], t(base + 3), t(base + 300_000), 300)
+            .await
+            .unwrap(),
+        3
+    );
+    assert_eq!(columns(&db, &r).await, ticked);
+
+    // The same end with a larger wait, then a smaller one: the larger stays.
+    c.pause_host(r[2], t(base + 4), t(base + 600_000), 900)
+        .await
+        .unwrap();
+    c.pause_host(r[2], t(base + 5), t(base + 600_000), 60)
+        .await
+        .unwrap();
+    let same: Vec<_> = [0, 1, 0]
+        .iter()
+        .map(|conns| row(paused(600_000, 900), "refused", 9, *conns))
+        .collect();
+    assert_eq!(columns(&db, &r).await, same);
+
+    // A later end with a shorter wait: the later end and its wait.
+    c.pause_host(r[0], t(base + 6), t(base + 700_000), 60)
+        .await
+        .unwrap();
+    let later: Vec<_> = [0, 1, 0]
+        .iter()
+        .map(|conns| row(paused(700_000, 60), "refused", 9, *conns))
+        .collect();
+    assert_eq!(columns(&db, &r).await, later);
+    assert_eq!(
+        columns(&db, &[other]).await,
+        vec![row((None, None), "probe", 0, 1)]
+    );
+
+    let none = RelayId(u32::try_from(i32::MAX).unwrap());
+    assert!(matches!(
+        c.pause_host(none, t(base), t(base + 1), 60).await,
+        Err(Error::NoRelay { .. })
+    ));
+    assert!(matches!(
+        c.pause_host(RelayId(u32::MAX), t(base), t(base + 1), 60)
+            .await,
+        Err(Error::NoRelay { .. })
+    ));
+}
+
+// Property: a pause and a tick of one host at once, from two processes, 100 times: each time every row of the host
+// ends with the pause and with the tick, whichever commits first, also a row that one of them creates. Race: the two
+// statements on two connections at once; the rows are new in the first round. Source of truth: the rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pause_and_tick_at_once() {
+    let db = TempDb::new().await;
+    let (r, _) = host_relays(&db).await;
+    let one = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let two = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = 1_800_000_000_000;
+    for i in 1..=100_u64 {
+        let attempts = i32::try_from(i).unwrap();
+        let ticks: Vec<Tick> = r
+            .iter()
+            .map(|x| tick(*x, attempts, Socket::Refused))
+            .collect();
+        let relay = r[usize::try_from(i % 3).unwrap()];
+        let (paused, ticked) = tokio::join!(
+            one.pause_host(relay, t(base + i), t(base + i * 1_000), attempts),
+            two.upsert_relay_status(t(base + i), &ticks),
+        );
+        assert_eq!(paused.unwrap(), 3);
+        assert_eq!(ticked.unwrap(), 3);
+        let want = Some((
+            Some(t(base + i * 1_000)),
+            Some(attempts),
+            "refused".to_owned(),
+            attempts,
+            0,
+        ));
+        assert_eq!(columns(&db, &r).await, vec![want; 3], "round {i}");
+    }
+}
+
+// Property: two pauses of one host at once, from two processes, 100 times, never deadlock: both statements take the
+// rows of the host in relay order. Each time both succeed, and every row of the host ends with the later end and the
+// wait of that end, whichever commits first. Race: the two statements on two connections at once, through a different
+// relay of the host each, the later end on either side by turns; the rows are new in the first round. Source of truth:
+// PostgreSQL, which ends one of two statements that wait on each other with 40P01 (`deadlock_timeout`, 1 s), and the
+// rows by SQL against rule 1 of docs/spec/collect.md#backoff.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_pauses_of_one_host_at_once() {
+    let db = TempDb::new().await;
+    let (r, _) = host_relays(&db).await;
+    let one = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let two = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = 1_800_000_000_000;
+    for i in 1..=100_u64 {
+        let wait = i32::try_from(i).unwrap();
+        let (early, late) = (t(base + i * 1_000), t(base + i * 1_000 + 500));
+        let (first, second) = if i % 2 == 0 {
+            (early, late)
+        } else {
+            (late, early)
+        };
+        let (a, b) = tokio::join!(
+            one.pause_host(r[usize::try_from(i % 3).unwrap()], t(base + i), first, wait),
+            two.pause_host(
+                r[usize::try_from((i + 1) % 3).unwrap()],
+                t(base + i),
+                second,
+                wait + 1
+            ),
+        );
+        assert_eq!(a.unwrap(), 3, "round {i}");
+        assert_eq!(b.unwrap(), 3, "round {i}");
+        let later_wait = if i % 2 == 0 { wait + 1 } else { wait };
+        let got: Vec<_> = columns(&db, &r)
+            .await
+            .into_iter()
+            .map(|row| row.map(|(until, wait, ..)| (until, wait)))
+            .collect();
+        assert_eq!(
+            got,
+            vec![Some((Some(late), Some(later_wait))); 3],
+            "round {i}"
+        );
+    }
 }
