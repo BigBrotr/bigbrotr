@@ -1723,6 +1723,7 @@ mod tests {
                 limits: Limits::start(MAX_EVENT_SIZE),
                 policy: Arc::new(policy),
                 fingerprints: fingerprints(&run.map),
+                bandwidth: None,
             };
             let (sink, mut reports) = mpsc::channel(64);
             let (noted, saw) = mpsc::unbounded_channel();
