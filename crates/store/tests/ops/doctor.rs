@@ -1162,8 +1162,9 @@ async fn foreign_query_is_no_chain_insert() {
 // body with no sighting, doctor as `census` gives no document and the engine's ACCESS_DENIED error, which names
 // `system.processes`. While collect holds the lock, doctor waits for its next epoch and reads no process: `census`
 // gets past the invariants, and its first refused read is `system.disks`, which no migration grants to `census`
-// either (migrations/clickhouse/0004_disk_reads.sql grants it to `collect` only), so it gets no report: the box
-// "census gets its report" waits on the answer of the PR's `Spec conflict:` line. Source of truth: the grants of
+// either (migrations/clickhouse/0004_disk_reads.sql grants it to `collect` only). `census` is never a user of doctor
+// (cli.md#doctor), so "census gets its report" reads as: it passes the wait with no read of `system.processes`, and
+// its first error names `system.disks` and not `system.processes`. Source of truth: the grants of
 // migrations/clickhouse, and the body planted here with SQL.
 #[tokio::test]
 async fn no_processes_read_is_an_error() {
@@ -1198,5 +1199,6 @@ async fn no_processes_read_is_an_error() {
     )
     .await;
     assert!(denied(&e, "system.disks"), "{e}");
+    assert!(!format!("{e:?}").contains("system.processes"), "{e:?}");
     drop(collect);
 }
