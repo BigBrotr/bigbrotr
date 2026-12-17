@@ -3,9 +3,7 @@
 //! kind policy and the fingerprints of `Shared`; a message above the
 //! message limit is a named gap (docs/spec/config.md#event-size); each copy holds the byte permit of its message
 //! (docs/spec/flow.md#permits); the history queue asks one request at a time (docs/spec/collect.md#req-walk, rule 5),
-//! and a body fetch asks at most 500 ids per filter, each under the host ceiling (docs/spec/collect.md#limits); every
-//! request of the actor, of its live part and of its history part, goes out only with a slot of the host ceiling, and
-//! a frame that comes while a request waits for its slot answers nothing (docs/spec/collect.md#req-walk, rule 6).
+//! and a body fetch asks at most 500 ids per filter, each under the host ceiling (docs/spec/collect.md#limits).
 //! Source of truth: the replay server, its own code and not the actor's: the requests and pings it counts, the time
 //! of each, the events it pushes; for an order of frames that the replay server cannot send, the frames of a relay
 //! scripted in the test, in the NIP-01 form written here by hand; and the rules of the spec, written here by hand.
@@ -40,10 +38,9 @@ mod actor {
     use bigbrotr_replay::{Filter, Hostile, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, most_in_a_minute, replay, spawn, spawn_admitting, spawn_at,
-        spawn_limits, spawn_wss, unix_s,
+        BASE_MS, Run, config, limits, replay, spawn, spawn_admitting, spawn_at, spawn_limits,
+        spawn_wss, unix_s,
     };
-    use crate::common::tap::{Play, Tap, Up};
     use crate::common::tls::{self, Front};
 
     fn live_filter() -> Filter {
@@ -1815,9 +1812,9 @@ mod actor {
     }
 
     /// A fetch of 1,200 ids asks three filters, of 500, 500 and 200 ids, in order, and gets every body as a `req`
-    /// copy of its session. Each filter is a request under the host ceiling: the live `REQ` and the test fill the
-    /// ceiling first, so no filter goes out before that minute has passed. Source of truth: the `REQ`s that the replay
-    /// relay counts, and the time of each.
+    /// copy of its session. Each filter is a request under the host ceiling: the test fills the ceiling first, so
+    /// no filter goes out before that minute has passed. Source of truth: the `REQ`s that the replay relay counts,
+    /// and the time of each.
     #[tokio::test(start_paused = true)]
     async fn fetch_splits_500() {
         let corpus = fixtures::synthetic(1_200);
@@ -1825,8 +1822,8 @@ mod actor {
         let mut run = spawn(Some((&net, 0)), None);
         assert_eq!(run.open().await.method, Method::Live);
 
-        // The live `REQ` took one slot of the minute; the test takes the rest.
-        for _ in 1..REQUESTS_PER_MINUTE {
+        let full = Instant::now();
+        for _ in 0..REQUESTS_PER_MINUTE {
             let _slot = run.table.try_request(&run.url).unwrap();
         }
         assert!(run.table.try_request(&run.url).is_err());
@@ -1858,8 +1855,6 @@ mod actor {
             [500, 500, 200]
         );
         assert_eq!(asked.concat(), ids);
-        // The minute of the ceiling starts at the live `REQ`, the first request.
-        let full = c.requests[0];
         for &i in &fetched {
             assert_eq!(c.reqs[i].filters.len(), 1);
             assert!(
@@ -1867,372 +1862,6 @@ mod actor {
                 "a filter went out over the full ceiling"
             );
         }
-    }
-
-    /// `n` slots of the minute of the host ceiling, taken by the test before the actor runs.
-    fn take_slots(run: &Run, n: u32) {
-        for _ in 0..n {
-            let _slot = run.table.try_request(&run.url).unwrap();
-        }
-    }
-
-    /// The reports up to the end of session `session`; each spot check of it is answered with `check`.
-    async fn to_end(
-        run: &mut Run,
-        session: SessionId,
-        check: &[EventId],
-    ) -> (Vec<Report>, SessionEnd) {
-        let mut before = Vec::new();
-        loop {
-            match run.next().await {
-                Report::Checkpoint { session: of, .. } if of == session => {
-                    run.actor.check(session, check.to_vec());
-                }
-                Report::SessionEnd(e) if e.session == session => return (before, e),
-                other => before.push(other),
-            }
-        }
-    }
-
-    /// An id that no relay of the tests holds: a spot check of it passes.
-    const UNKNOWN: EventId = EventId([9; 32]);
-
-    /// The host ceiling holds for every request of the actor, of its live part and of its history part together
-    /// (docs/spec/collect.md#req-walk, rule 6): the live `REQ`, the recovery `REQ` and a walk of 2,000 events at 50 a
-    /// page (a tap cuts each page), asked at once, reach the relay at most 18 in any minute, and each took a slot: the
-    /// relay counts as many requests as the table gave. The requests past the first 18 wait for room, one longer than
-    /// the silence limit, and the walk still ends `ok`: the silence clock does not run while a request waits for
-    /// room. Source of truth: the request times that the replay relay counts, and the ceiling of the spec by hand.
-    #[tokio::test(start_paused = true)]
-    async fn requests_take_a_slot() {
-        let net = replay(config(fixtures::synthetic(2_000), 1, Vec::new())).await;
-        let tap = Tap::spawn(net.addr(0), Some(50)).await;
-        let mut run = spawn_at(Some(tap.addr), Some(BASE_MS));
-        let w = Window {
-            t_from: fixtures::SYNTHETIC_BASE,
-            t_to: fixtures::SYNTHETIC_BASE + 2_000,
-        };
-        run.actor.history(w, Class::Paged, SessionId(101), None);
-        let (_, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
-        assert_eq!((end.status, end.window), (Status::Ok, w));
-        assert!(end.pages >= 40, "{} pages", end.pages);
-
-        let times = net.counters(0).requests;
-        // The live `REQ`, the recovery, and the pages and the spot check of the walk, each answered with `EOSE`.
-        assert_eq!(times.len(), 2 + usize::try_from(end.pages).unwrap());
-        assert_eq!(
-            run.metrics.requests.get(),
-            u64::try_from(times.len()).unwrap(),
-            "a request without a slot"
-        );
-        assert_eq!(
-            most_in_a_minute(&times),
-            usize::try_from(REQUESTS_PER_MINUTE).unwrap()
-        );
-        let longest = times.windows(2).map(|t| t[1] - t[0]).max().unwrap();
-        assert!(
-            longest > Duration::from_secs(u64::from(limits().silent_s)),
-            "no request waited longer than the silence limit: {longest:?}"
-        );
-    }
-
-    /// Every kind of request of the actor takes a slot (docs/spec/collect.md#req-walk, rule 6): the live `REQ`, the
-    /// one that replaces it when the relay ignores `limit:0` (the tap drops the limit), the recovery `REQ`, the pages
-    /// and the spot check of a walk, a body fetch, the `COUNT` and the `NEG-OPEN` of a NIP-77 session, and the steps
-    /// of a probe. The requests on the wire equal the slots that the table gave, so none went out past it; the
-    /// frames that are no request (`CLOSE`, `NEG-MSG`, `NEG-CLOSE`) take none. Source of truth: the frames that the
-    /// tap reads on the wire, with no code of the actor.
-    #[tokio::test(start_paused = true)]
-    async fn every_request_takes_a_slot() {
-        let corpus = fixtures::synthetic(20);
-        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
-        let mut play = Play::pass();
-        play.up = Box::new(|text| {
-            Up::Pass(text.replace(r#"["REQ","live",{"limit":0}]"#, r#"["REQ","live",{}]"#))
-        });
-        let tap = Tap::play(net.addr(0), play).await;
-        let mut run = spawn_at(Some(tap.addr), Some(BASE_MS));
-        // The live session starts at the `EOSE` of the replacement, which asks from the first `EOSE` on.
-        loop {
-            if let Report::SessionOpen(o) = run.next().await
-                && o.method == Method::Live
-            {
-                assert!(o.filter.contains(r#""start":"since""#), "{}", o.filter);
-                break;
-            }
-        }
-        let w = Window {
-            t_from: fixtures::SYNTHETIC_BASE,
-            t_to: fixtures::SYNTHETIC_BASE + 20,
-        };
-        run.actor.history(w, Class::Paged, SessionId(101), None);
-        assert_eq!(
-            to_end(&mut run, SessionId(101), &[UNKNOWN]).await.1.status,
-            Status::Ok
-        );
-        run.actor.fetch(vec![corpus[0].id, UNKNOWN], SessionId(102));
-        loop {
-            if let Report::Fetched { missed, .. } = run.next().await {
-                assert_eq!(missed, [UNKNOWN]);
-                break;
-            }
-        }
-        run.actor.history(w, Class::Nip77, SessionId(103), None);
-        assert_eq!(
-            to_end(&mut run, SessionId(103), &[]).await.1.status,
-            Status::Ok
-        );
-        let probed = run.actor.probe(vec![UNKNOWN]);
-        tokio::time::timeout(Duration::from_secs(3_600), probed)
-            .await
-            .unwrap()
-            .unwrap();
-
-        let mut kinds: BTreeMap<&str, u64> = BTreeMap::new();
-        let log = tap.log();
-        for f in log.iter().filter(|f| f.out) {
-            let kind = match f.head() {
-                ("REQ", "live") if f.text.contains("since") => "live replacing",
-                ("REQ", "live") => "live",
-                ("REQ", "gap") => "recovery",
-                ("REQ", _) if f.text.contains(r#""ids""#) => "ids",
-                ("REQ", _) => "page or probe step",
-                ("COUNT", _) => "count",
-                ("NEG-OPEN", _) => "neg-open",
-                _ => continue,
-            };
-            *kinds.entry(kind).or_default() += 1;
-        }
-        let names: Vec<&str> = kinds.keys().copied().collect();
-        assert_eq!(
-            names,
-            [
-                "count",
-                "ids",
-                "live",
-                "live replacing",
-                "neg-open",
-                "page or probe step",
-                "recovery"
-            ]
-        );
-        assert_eq!(
-            run.metrics.requests.get(),
-            kinds.values().sum::<u64>(),
-            "requests on the wire {kinds:?}"
-        );
-    }
-
-    /// The live part and the history part ask for the one slot left in the minute at once: the live `REQ`, the
-    /// recovery `REQ` and the first page of a walk. One of them goes out, the others wait for the minute to pass, then
-    /// every request goes out and both parts work: the live session starts, and the walk ends `ok`. Source of
-    /// truth: the request times that the replay relay counts.
-    #[tokio::test(start_paused = true)]
-    async fn two_parts_race_for_one_slot() {
-        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
-        let mut run = spawn(Some((&net, 0)), Some(BASE_MS));
-        let full = Instant::now();
-        take_slots(&run, REQUESTS_PER_MINUTE - 1);
-        let w = Window {
-            t_from: fixtures::SYNTHETIC_BASE,
-            t_to: fixtures::SYNTHETIC_BASE + 20,
-        };
-        run.actor.history(w, Class::Paged, SessionId(101), None);
-        let (before, end) = to_end(&mut run, SessionId(101), &[]).await;
-        assert_eq!(end.status, Status::Ok);
-        // The live session opens at the `EOSE` of its `REQ`, before the end of the walk or after.
-        let is_live = |r: &Report| matches!(r, Report::SessionOpen(o) if o.method == Method::Live);
-        let mut live = before.iter().any(is_live);
-        while !live {
-            live = is_live(&run.next().await);
-        }
-        let times = net.counters(0).requests;
-        let in_first_minute = times
-            .iter()
-            .filter(|t| **t < full + Duration::from_secs(60))
-            .count();
-        assert_eq!(in_first_minute, 1, "{times:?}");
-        // The live `REQ`, the recovery, the pages of the walk.
-        assert_eq!(times.len(), 2 + usize::try_from(end.pages).unwrap());
-        assert_eq!(
-            run.metrics.requests.get(),
-            u64::from(REQUESTS_PER_MINUTE - 1) + u64::try_from(times.len()).unwrap()
-        );
-    }
-
-    /// A stop while the live `REQ`, the recovery `REQ` and a page of a walk wait for room: the actor ends at once, not
-    /// at the end of the minute, nothing goes to the relay, and the waits hold nothing: the table counts only the
-    /// slots of the test, and gives the whole minute again when they leave the window. The walk ends `interrupted`
-    /// and claims nothing. Source of truth: the counts of the replay relay and of the table.
-    #[tokio::test(start_paused = true)]
-    async fn stop_while_requests_wait() {
-        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
-        let mut run = spawn(Some((&net, 0)), Some(BASE_MS));
-        let full = Instant::now();
-        take_slots(&run, REQUESTS_PER_MINUTE);
-        let w = Window {
-            t_from: fixtures::SYNTHETIC_BASE,
-            t_to: fixtures::SYNTHETIC_BASE + 20,
-        };
-        run.actor.history(w, Class::Paged, SessionId(101), None);
-        // Both sockets open, and the walk opens its session before its first request.
-        let open = run.open().await;
-        assert_eq!((open.session, open.method), (SessionId(101), Method::Req));
-        while net.counters(0).upgrades.len() < 2 {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::advance(Duration::from_secs(30)).await;
-        assert!(net.counters(0).requests.is_empty());
-
-        let stopped = Instant::now();
-        let (url, table, metrics) = (run.url.clone(), run.table.clone(), run.metrics.clone());
-        let rest = run.stop(Stop::Clean).await;
-        assert!(
-            Instant::now() - stopped <= Duration::from_secs(1),
-            "the stop waited for room"
-        );
-        let ends: Vec<&SessionEnd> = rest
-            .iter()
-            .filter_map(|r| match r {
-                Report::SessionEnd(e) => Some(e),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(ends.len(), 1, "{rest:?}");
-        assert_eq!(
-            (
-                ends[0].session,
-                ends[0].status,
-                ends[0].window.t_from,
-                ends[0].window.t_to
-            ),
-            (SessionId(101), Status::Interrupted, w.t_to, w.t_to)
-        );
-        assert!(net.counters(0).requests.is_empty());
-        assert_eq!(metrics.requests.get(), u64::from(REQUESTS_PER_MINUTE));
-        tokio::time::advance(
-            (full + Duration::from_secs(60)).saturating_duration_since(Instant::now()),
-        )
-        .await;
-        for _ in 0..REQUESTS_PER_MINUTE {
-            let _slot = table.try_request(&url).unwrap();
-        }
-    }
-
-    /// A relay scripted here that answers the live `REQ` while it waits for room, before it goes out: an `EOSE` and an
-    /// event of `live`, an event of `gap`, a refused `NOTICE`, then a flood of 1,000 events of `live`. None of them
-    /// answers a request: no session opens, no copy and no refusal come, and the host is not paused. The `REQ` goes
-    /// out when the minute has passed, and the live session starts at the `EOSE` that answers it. Source of truth:
-    /// the frames written here by hand, and the time the relay reads the `REQ`.
-    #[tokio::test(start_paused = true)]
-    async fn answers_before_the_request_answer_nothing() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
-        let full = Instant::now();
-        take_slots(&run, REQUESTS_PER_MINUTE);
-        let (tcp, _) = bounded("dial", listener.accept()).await.unwrap();
-        tcp.set_nodelay(true).unwrap();
-        let mut relay = bounded("upgrade", tokio_tungstenite::accept_async(tcp))
-            .await
-            .unwrap();
-        let events = fixtures::synthetic(1_001);
-        write(&mut relay, r#"["EOSE","live"]"#).await;
-        write(&mut relay, &event_msg(&events[0])).await;
-        write(
-            &mut relay,
-            &format!(
-                r#"["EVENT","gap",{}]"#,
-                String::from_utf8(events[1].to_json()).unwrap()
-            ),
-        )
-        .await;
-        write(&mut relay, r#"["NOTICE","rate limit: slow down"]"#).await;
-        for e in &events[1..] {
-            write(&mut relay, &event_msg(e)).await;
-        }
-        for _ in 0..1_000 {
-            tokio::task::yield_now().await;
-        }
-        assert!(run.reports.try_recv().is_err());
-        assert!(run.table.paused(&run.url).is_none());
-        assert_eq!(run.metrics.requests.get(), u64::from(REQUESTS_PER_MINUTE));
-
-        // The first instant the minute of the test has room again.
-        advance_to(full, Duration::from_secs(60)).await;
-        assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
-        let asked = Instant::now();
-        assert!(
-            asked >= full + Duration::from_secs(60),
-            "{:?}",
-            asked - full
-        );
-        write(&mut relay, r#"["EOSE","live"]"#).await;
-        let open = run.open().await;
-        assert_eq!(
-            (open.method, open.filter.as_str()),
-            (Method::Live, r#"{"limit":0,"start":"eose"}"#)
-        );
-        assert!(open.started_ms >= run.clock.unix_ms_at(asked));
-    }
-
-    /// A relay that closes the socket while the live `REQ` waits for room: the actor sends nothing and reports
-    /// nothing, the wait counts no request, and the actor dials again. Source of truth: the frames that the scripted
-    /// relay reads, and the count of the table.
-    #[tokio::test(start_paused = true)]
-    async fn close_while_the_request_waits() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
-        take_slots(&run, REQUESTS_PER_MINUTE);
-        let (tcp, _) = bounded("dial", listener.accept()).await.unwrap();
-        let mut relay = bounded("upgrade", tokio_tungstenite::accept_async(tcp))
-            .await
-            .unwrap();
-        relay.close(None).await.unwrap();
-        // The actor reads the close frame and answers it; no text frame comes before.
-        while let Some(Ok(msg)) = relay.next().await {
-            assert!(!msg.is_text(), "{msg:?}");
-        }
-        let again = tokio::time::timeout(Duration::from_secs(3_600), listener.accept()).await;
-        assert!(again.is_ok(), "no second dial");
-        assert!(run.reports.try_recv().is_err());
-        assert_eq!(run.metrics.requests.get(), u64::from(REQUESTS_PER_MINUTE));
-    }
-
-    /// A pause of the host that begins while the live `REQ` waits for room wins over the room that comes
-    /// (docs/spec/collect.md#limits, "A `refused` pause always wins"): the `REQ` does not go out when the minute has
-    /// passed, only at the end of the pause, and the wait counts no request. Source of truth: the time the scripted
-    /// relay reads the `REQ`, and the pause that the table gives.
-    #[tokio::test(start_paused = true)]
-    async fn pause_while_the_request_waits() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
-        take_slots(&run, REQUESTS_PER_MINUTE);
-        let (tcp, _) = bounded("dial", listener.accept()).await.unwrap();
-        tcp.set_nodelay(true).unwrap();
-        let mut relay = bounded("upgrade", tokio_tungstenite::accept_async(tcp))
-            .await
-            .unwrap();
-        for _ in 0..1_000 {
-            tokio::task::yield_now().await;
-        }
-        // Another relay of the host is refused, with its own wait of 300 s.
-        let pause = run.table.refused(
-            &run.url,
-            bigbrotr_core::refusal::Refusal::Http(429),
-            Some(300),
-            0,
-        );
-        let refused = Instant::now();
-        advance_to(refused, Duration::from_secs(299)).await;
-        assert_eq!(run.metrics.requests.get(), u64::from(REQUESTS_PER_MINUTE));
-        advance_to(refused, Duration::from_secs(300)).await;
-        assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
-        assert!(run.clock.unix_ms_at(Instant::now()) >= pause.until_ms);
-        assert_eq!(
-            run.metrics.requests.get(),
-            u64::from(REQUESTS_PER_MINUTE) + 1
-        );
-        assert!(run.reports.try_recv().is_err());
     }
 
     /// The start values of docs/spec/collect.md#live, docs/spec/config.md#event-size, docs/spec/flow.md#path and

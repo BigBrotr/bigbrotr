@@ -50,8 +50,7 @@ impl ChainIds {
 
     /// Sends `SELECT 1` with each chain id and `replace_running_query = 1`: the engine cancels a running query of the
     /// same user with that id and answers after it ended. Code 216 (the query did not end in 60 s, or a query of
-    /// another user holds the id) is `Error::ChainHeld`. The server lists each `SELECT 1` until a moment after its
-    /// answer (#1518), so `running` just after can count it; it writes nothing.
+    /// another user holds the id) is `Error::ChainHeld`.
     pub(crate) async fn stop(&self, ch: &clickhouse::Client) -> Result<(), Error> {
         for table in TABLES {
             ch.query("SELECT 1")

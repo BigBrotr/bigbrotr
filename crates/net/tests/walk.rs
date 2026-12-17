@@ -20,7 +20,7 @@ use bigbrotr_net::actor::Report;
 use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Status, Step, Walk, Window};
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
-use common::actor::{Counter, Run, most_in_a_minute, replay, spawn, spawn_at, spawn_with};
+use common::actor::{Counter, Run, replay, spawn, spawn_at, spawn_with};
 use common::tap::{Frame, Play, Tap, Up};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::prelude::*;
@@ -1749,6 +1749,21 @@ async fn sync_after_page_cut() {
         "frames of the walk on the socket of the session: {late:?}"
     );
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// The most of `times` in any 60 s: a sliding window, as the relay and the ceiling count.
+fn most_in_a_minute(times: &[tokio::time::Instant]) -> usize {
+    let minute = std::time::Duration::from_secs(60);
+    times
+        .iter()
+        .map(|t| {
+            times
+                .iter()
+                .filter(|u| *t <= **u && **u < *t + minute)
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// The host ceiling and a refusal (docs/spec/collect.md#req-walk rule 6, #backoff rule 4). A replay relay that

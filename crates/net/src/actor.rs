@@ -6,8 +6,7 @@
 //! actor tells collect, the byte permit of each copy, `Limits`, the kind policy and the fingerprints of the dedupe
 //! map in `Shared`, and the history queue (`history`) with the paged REQ walk and its spot checks, the NIP-77
 //! session, and the refused class: a refusal pauses the whole host, halves its request rate and never moves the
-//! failure ladder. Every request of both parts goes out through `request`, with its slot of the host ceiling. The
-//! token bucket, renewal and AUTH come with later issues.
+//! failure ladder. The token bucket, renewal and AUTH come with later issues.
 
 mod history;
 
@@ -18,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject, admit};
@@ -26,13 +25,13 @@ use bigbrotr_core::{
     Access, Class, EventId, KindPolicy, Method, Received, RelayId, SessionId, Window, retry,
 };
 use bytes::Bytes;
-use futures_util::{FutureExt, SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 use tracing::Span;
 
-use crate::addr::{Clock, Kind, RequestSlot, Table};
+use crate::addr::{Clock, Kind, Table};
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
@@ -644,13 +643,6 @@ struct Conn {
     ping: Keepalive,
     /// The clock time of the next live subscription, while a pause of the host keeps it from going out.
     resubscribe_at: Option<Duration>,
-    /// The live `REQ` and the recovery `REQ` that wait for their slot under the host ceiling, the live one first
-    /// (docs/spec/collect.md#req-walk, rule 6). The socket is read while they wait, so a frame of their subscription
-    /// that comes before they go out answers nothing.
-    want_live: Option<Filter>,
-    want_gap: bool,
-    /// The wait for the slot of the next of them; dropped with the socket, so a stop while it waits counts nothing.
-    slot: Option<SlotWait>,
     /// Unix milliseconds of the last frame: proof that the relay was there.
     last_frame_ms: i64,
     /// A send failed or ran out of time: what the socket holds of it is unknown, so nothing more is written on it
@@ -761,15 +753,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 missed: 0,
             },
             resubscribe_at: None,
-            want_live: None,
-            want_gap: false,
-            slot: None,
             last_frame_ms: self.ctx.shared.clock.unix_ms(),
             broken: false,
             dropping: None,
         };
         let mut broad = self.ctx.broad.subscribe();
-        self.subscribe(&mut c);
+        if self.subscribe_after_pause(&mut c).await.is_err() {
+            return self.lost(&mut c).await;
+        }
         loop {
             if self.ctx.sink.is_closed() {
                 return After::Stopped;
@@ -777,29 +768,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             if *broad.borrow_and_update() {
                 return self.broad_refused(&mut c).await;
             }
-            if c.slot.is_none() && (c.want_live.is_some() || c.want_gap) {
-                c.slot = Some(self.ctx.slot());
-            }
-            // A slot that is there at once is taken before any frame: a request with room goes out when it is wanted,
-            // and the socket is read while one waits.
-            if let Some(slot) = c.slot.as_mut().and_then(FutureExt::now_or_never) {
-                c.slot = None;
-                if self.asked(&mut c, slot).await.is_err() {
-                    return self.lost(&mut c).await;
-                }
-                continue;
-            }
             let now = self.ctx.shared.clock.now();
             let wake = c.resubscribe_at.map_or(c.ping.next, |r| r.min(c.ping.next));
             let frame = tokio::select! {
                 f = c.socket.ws.next() => f,
-                slot = slot(&mut c.slot) => {
-                    c.slot = None;
-                    match self.asked(&mut c, slot).await {
-                        Ok(()) => continue,
-                        Err(()) => return self.lost(&mut c).await,
-                    }
-                }
                 () = self.ctx.shared.clock.sleep(wake.saturating_sub(now)) => {
                     match self.timers(&mut c).await {
                         Ok(()) => continue,
@@ -862,8 +834,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     async fn timers(&mut self, c: &mut Conn) -> Result<(), ()> {
         let now = self.ctx.shared.clock.now();
         if c.resubscribe_at.is_some_and(|r| r <= now) {
-            c.resubscribe_at = None;
-            self.subscribe(c);
+            self.subscribe_after_pause(c).await?;
         }
         if c.ping.next <= now {
             if c.ping.waiting {
@@ -879,42 +850,44 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         Ok(())
     }
 
-    /// The live `REQ`, unless the live subscription is asked already, and the recovery `REQ` of a gap not yet asked
-    /// (docs/spec/collect.md#live): both wait for their slot (`asked`). None while the relay is flagged `broad
-    /// filters refused`: the read loop then ends the socket.
-    fn subscribe(&self, c: &mut Conn) {
-        if *self.ctx.broad.borrow() {
-            return;
+    /// `subscribe`, unless a pause of the host runs: then at its end. During a pause no new request goes to the host,
+    /// also when the pause began while the socket opened (docs/spec/collect.md#backoff, rule 2).
+    async fn subscribe_after_pause(&mut self, c: &mut Conn) -> Result<(), ()> {
+        let left = self.ctx.pause_left();
+        if left.is_zero() {
+            c.resubscribe_at = None;
+            self.subscribe(c).await
+        } else {
+            c.resubscribe_at = Some(self.ctx.shared.clock.now() + left);
+            Ok(())
         }
-        if c.live.unanswered == 0 && c.live.session.is_none() {
-            c.want_live = Some(Filter {
-                limit: Some(0),
-                ..Filter::default()
-            });
-        }
-        c.want_gap = self.gap_from_ms.is_some();
     }
 
-    /// The slot of the next waiting request came, and the request goes out; or the pause of the host runs, and the
-    /// waiting requests go out after it (docs/spec/collect.md#backoff, rules 2 and 3). `Err` when the send fails.
-    async fn asked(&mut self, c: &mut Conn, slot: Result<RequestSlot, Pause>) -> Result<(), ()> {
-        let Ok(slot) = slot else {
-            return self.wait_pause(c).await;
-        };
-        // The flag came while the slot waited: the read loop ends the socket at its next turn.
+    /// The live `REQ` of `filter`: a new request, which waits for its answer. None while the relay is flagged
+    /// `broad filters refused`.
+    async fn ask_live(&mut self, c: &mut Conn, filter: Filter) -> Result<(), ()> {
         if *self.ctx.broad.borrow() {
             return Ok(());
         }
-        if let Some(filter) = c.want_live.take() {
-            // A new request, which waits for its answer.
-            req(c, slot, LIVE, filter).await?;
-            c.live.unanswered = 1;
-            c.live.asked_at = self.ctx.shared.clock.now();
-            c.live.filter = filter;
-            c.live.refused = false;
+        req(c, LIVE, filter).await?;
+        c.live.unanswered = 1;
+        c.live.asked_at = self.ctx.shared.clock.now();
+        c.live.filter = filter;
+        c.live.refused = false;
+        Ok(())
+    }
+
+    /// The live `REQ`, and the recovery `REQ` of a gap not yet asked (docs/spec/collect.md#live). None while the relay
+    /// is flagged `broad filters refused`: the read loop then ends the socket.
+    async fn subscribe(&mut self, c: &mut Conn) -> Result<(), ()> {
+        if *self.ctx.broad.borrow() {
             return Ok(());
         }
-        c.want_gap = false;
+        let filter = Filter {
+            limit: Some(0),
+            ..Filter::default()
+        };
+        self.ask_live(c, filter).await?;
         let Some(from_ms) = self.gap_from_ms else {
             return Ok(());
         };
@@ -928,7 +901,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if let Some(old) = c.gap.take() {
             self.ctx.end(old, Status::Interrupted, now_ms).await;
         }
-        req(c, slot, GAP, filter).await?;
+        req(c, GAP, filter).await?;
         c.gap_refused = false;
         // `until` is in the filter: the window asked ends after it.
         let to = until.saturating_add(1);
@@ -937,22 +910,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             t_to: to,
         };
         c.gap = Some(self.open(Method::Req, filter, None, now_ms, window).await);
-        Ok(())
-    }
-
-    /// The pause of the host keeps the waiting requests from going out: they are asked again at its end. A live `REQ`
-    /// that was to replace a subscription that ignored `limit:0` is a refused request: the `req` session of that
-    /// subscription ends `refused` now, and the subscription closes. `Err` when the `CLOSE` fails.
-    async fn wait_pause(&mut self, c: &mut Conn) -> Result<(), ()> {
-        c.want_gap = false;
-        c.resubscribe_at = Some(self.ctx.shared.clock.now() + self.ctx.pause_left());
-        if c.want_live.take().is_some()
-            && let Some(early) = c.live.early.take()
-        {
-            let at = self.ctx.shared.clock.unix_ms();
-            self.ctx.end(early, Status::Refused, at).await;
-            return req_close(c, LIVE).await;
-        }
         Ok(())
     }
 
@@ -1165,12 +1122,28 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     return None;
                 }
                 if c.live.early.is_some() && c.live.filter.since.is_none() {
-                    // The relay ignored `limit:0`: the subscription is replaced with one from now, a new request that
-                    // waits for its slot. In a pause of the host it does not go out (`wait_pause`).
-                    c.want_live = Some(Filter {
+                    // The relay ignored `limit:0`: the subscription is replaced with one from now.
+                    let left = self.ctx.pause_left();
+                    if !left.is_zero() {
+                        // That is a new request, and a pause of the host runs (docs/spec/collect.md#backoff, rules 2
+                        // and 3): the request ends `refused` here, its subscription closes, and the actor subscribes
+                        // again after the pause.
+                        if let Some(early) = c.live.early.take() {
+                            self.ctx.end(early, Status::Refused, at).await;
+                        }
+                        c.resubscribe_at = Some(self.ctx.shared.clock.now() + left);
+                        if req_close(c, LIVE).await.is_err() {
+                            return Some(self.lost(c).await);
+                        }
+                        return None;
+                    }
+                    let filter = Filter {
                         since: Some(unix_s(at)),
                         ..c.live.filter
-                    });
+                    };
+                    if self.ask_live(c, filter).await.is_err() {
+                        return Some(self.lost(c).await);
+                    }
                     return None;
                 }
                 let how = if c.live.filter.since.is_some() {
@@ -1576,13 +1549,6 @@ impl<R> Ctx<R> {
         self.refused(&answer).await
     }
 
-    /// The wait for the slot of one request to the relay under the ceiling of its host (`Table::request`). It holds
-    /// nothing while it waits: a wait that drops counts no request.
-    fn slot(&self) -> SlotWait {
-        let (table, url) = (self.shared.table.clone(), self.url.clone());
-        Box::pin(async move { table.request(&url).await })
-    }
-
     /// The rest of the refusal pause of the host, zero when none runs.
     fn pause_left(&self) -> Duration {
         let Some(pause) = self.shared.table.paused(&self.url) else {
@@ -1632,57 +1598,26 @@ fn method_name(m: Method) -> &'static str {
     }
 }
 
-/// The wait for the slot of one request (`Table::request`): `Err` with the pause of the host when it runs.
-type SlotWait = Pin<Box<dyn Future<Output = Result<RequestSlot, Pause>> + Send>>;
-
-/// The slot that `wait` waits for; with no wait, it never comes.
-async fn slot(wait: &mut Option<SlotWait>) -> Result<RequestSlot, Pause> {
-    match wait {
-        Some(wait) => wait.await,
-        None => std::future::pending().await,
-    }
-}
-
-/// Sends one request of the actor: a `REQ`, also one that replaces a subscription, a `COUNT`, a `NEG-OPEN`, a `REQ`
-/// by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
-/// host gave for it, used up by the send (docs/spec/collect.md#req-walk, rule 6). The caller starts its silence clock
-/// after the send: the wait for the slot is not silence. `Err` as `write`.
-pub(super) async fn request(
-    socket: &mut Socket,
-    _slot: RequestSlot,
-    text: String,
-) -> Result<(), ()> {
-    write(socket, Message::text(text)).await
-}
-
-/// Writes one frame that is no request (a ping, `CLOSE`, `NEG-MSG`, `NEG-CLOSE`), or a request for `request`. Awaits
-/// the send to its end, under `SEND_WAIT`, and never inside a `select!` branch that another branch can win:
-/// `tokio-tungstenite` documents cancel safety for `next` only. `Err`: the send failed or ran out of time, and what
-/// the socket holds of it is unknown; the caller drops the socket.
-pub(super) async fn write(socket: &mut Socket, msg: Message) -> Result<(), ()> {
-    match tokio::time::timeout(SEND_WAIT, socket.ws.send(msg)).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(_)) | Err(_) => Err(()),
-    }
-}
-
-/// `write` on the live socket: a send that fails marks the socket broken.
+/// Awaits the send to its end, under `SEND_WAIT`, and never inside a `select!` branch that another branch can win:
+/// `tokio-tungstenite` documents cancel safety for `next` only. A send that fails or runs out of time marks the
+/// socket broken; the caller ends the socket.
 async fn send(c: &mut Conn, msg: Message) -> Result<(), ()> {
-    let sent = write(&mut c.socket, msg).await;
-    c.broken |= sent.is_err();
-    sent
+    match tokio::time::timeout(SEND_WAIT, c.socket.ws.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) | Err(_) => {
+            c.broken = true;
+            Err(())
+        }
+    }
 }
 
-/// The live `REQ` or the recovery `REQ` of `sub`, with its slot: `request` on the live socket.
-async fn req(c: &mut Conn, slot: RequestSlot, sub: &str, filter: Filter) -> Result<(), ()> {
+async fn req(c: &mut Conn, sub: &str, filter: Filter) -> Result<(), ()> {
     let text = ClientMsg::Req {
         sub: sub.to_owned(),
         filter,
     }
     .encode();
-    let sent = request(&mut c.socket, slot, text).await;
-    c.broken |= sent.is_err();
-    sent
+    send(c, Message::text(text)).await
 }
 
 async fn req_close(c: &mut Conn, sub: &str) -> Result<(), ()> {

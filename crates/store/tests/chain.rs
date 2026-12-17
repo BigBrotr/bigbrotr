@@ -4136,19 +4136,6 @@ mod chain {
             .unwrap()
     }
 
-    /// The earlier query of a test with the id `id` that runs, by its text (`sleepEachRow`), as the admin user reads
-    /// `system.processes`. The `SELECT 1` of a stop carries the same id, and the server lists it until a moment after
-    /// its answer (#1518: the entry goes when the server has sent the answer and logged the query), so a count of the
-    /// id alone can still find that `SELECT 1`, which writes nothing.
-    async fn earlier_running(db: &TempDb, id: &str) -> u64 {
-        db.clickhouse()
-            .query("SELECT count() FROM system.processes WHERE query_id = ? AND position(query, 'sleepEachRow') > 0")
-            .bind(id)
-            .fetch_one()
-            .await
-            .unwrap()
-    }
-
     /// Waits until a query with the id `id` runs: the server lists a query some time after its client sent it.
     async fn until_running(db: &TempDb, id: &str) {
         for _ in 0..2_000 {
@@ -4194,13 +4181,11 @@ mod chain {
     }
 
     // Property: an `events` INSERT with the chain id whose client died still runs on the server, and the start of the
-    // next process stops it: `chain_inserts_running` is 1 before `stop_earlier_inserts`; when it returns, the admin
-    // user finds that insert in `system.processes` no more, and no row of it is in `events`. Not `chain_inserts_running`
-    // after the stop: it also counts the stop's own `SELECT 1`, which the server lists until a moment after its answer
-    // (`earlier_running`). Source of truth: the id built here from the token read by SQL, `system.processes` as the
-    // admin user, and docs/spec/data.md#writer-stopped (the server goes on with an INSERT after its client dies). The
-    // insert of 400,000 rows is held by the engine for a known time (one sleep per block of 1,000 rows), never by its
-    // size, so its run is no race.
+    // next process stops it: `chain_inserts_running` is 1 before `stop_earlier_inserts` and 0 when it returns, as the
+    // admin user reads the whole id in `system.processes`, and no row of that insert is in `events`. Source of truth:
+    // the id built here from the token read by SQL, `system.processes` as the admin user, and docs/spec/data.md#writer-
+    // stopped (the server goes on with an INSERT after its client dies). The insert of 400,000 rows is held by the
+    // engine for a known time (one sleep per block of 1,000 rows), never by its size, so its run is no race.
     #[tokio::test]
     async fn earlier_insert_cancelled_at_start() {
         let db = TempDb::new().await;
@@ -4226,16 +4211,16 @@ mod chain {
         assert!(insert.await.unwrap_err().is_cancelled());
         let collect = db.store_as("collect").await;
         assert_eq!(collect.chain_inserts_running().await.unwrap(), 1);
-        assert_eq!(earlier_running(&db, &id).await, 1);
+        assert_eq!(running(&db, &id).await, 1);
 
         db.writer().await.stop_earlier_inserts().await.unwrap();
-        assert_eq!(earlier_running(&db, &id).await, 0);
+        assert_eq!(collect.chain_inserts_running().await.unwrap(), 0);
+        assert_eq!(running(&db, &id).await, 0);
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
     }
 
-    // Property: two starts that stop the same earlier insert at once leave it running no more, and an error of either
-    // holds no token. Source of truth: `system.processes` as the admin user (`earlier_running`), and the token read by
-    // SQL.
+    // Property: two starts that stop the same earlier insert at once leave no chain insert running, and an error of
+    // either holds no token. Source of truth: `system.processes` as the admin user, and the token read by SQL.
     #[tokio::test]
     async fn two_starts_stop_one_earlier_insert() {
         let db = TempDb::new().await;
@@ -4250,7 +4235,7 @@ mod chain {
                 assert!(!has_token(&e, &token), "an error holds the token");
             }
         }
-        assert_eq!(earlier_running(&db, &id).await, 0);
+        assert_eq!(running(&db, &id).await, 0);
         assert!(earlier.await.unwrap().is_err());
     }
 

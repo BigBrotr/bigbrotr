@@ -22,7 +22,7 @@
       "$ref": "#/$defs/Engines"
     },
     "findings": {
-      "description": "One finding per problem or warning, with the commands to go on.",
+      "description": "One finding per problem, with the commands to go on.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/Finding"
@@ -45,17 +45,6 @@
     "ok": {
       "description": "No finding is a problem.",
       "type": "boolean"
-    },
-    "prune": {
-      "description": "The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/PruneInProgress"
-        },
-        {
-          "type": "null"
-        }
-      ]
     },
     "schema": {
       "$ref": "#/$defs/Schemas"
@@ -259,44 +248,6 @@
         "identity_sequences_behind_data"
       ]
     },
-    "PruneInProgress": {
-      "description": "An action of `prune_log` that stopped in the middle or runs now (docs/spec/data.md#prune-restart). While it is\nthere, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "description": "The `prune_log` id.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "months": {
-          "description": "The months of the action, `YYYYMM`; 0 is every `created_at` before 2020.",
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          }
-        },
-        "step": {
-          "description": "The last step finished, 0 to 3.",
-          "type": "integer",
-          "format": "uint8",
-          "maximum": 255,
-          "minimum": 0
-        },
-        "what": {
-          "description": "The form, `months` at v0.3.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "what",
-        "months",
-        "step"
-      ]
-    },
     "SchemaState": {
       "type": "object",
       "properties": {
@@ -339,11 +290,10 @@
       ]
     },
     "Severity": {
-      "description": "An open enum: `warning` joins it with the first warning (v0.3). A warning is exit 0.",
+      "description": "An open enum: `warning` joins it with the first warning (v0.3).",
       "type": "string",
       "enum": [
-        "problem",
-        "warning"
+        "problem"
       ]
     },
     "Summary": {

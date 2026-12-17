@@ -714,7 +714,6 @@ mod tests {
                 free_bytes: 3_190_000_000_000,
                 free_ratio: 0.886,
             },
-            prune: None,
             findings,
             summary: Summary {
                 ok: 10 - fail,

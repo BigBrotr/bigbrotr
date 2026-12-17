@@ -491,34 +491,12 @@ fn v02_commands_print_their_flags() {
             .code(),
         Some(1)
     );
-}
-
-/// Property: `relay probe` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
-/// that the URL rules refuse, an overlay relay (clearnet only before v0.5), a missing engine URL (the dial guard
-/// refuses the engine addresses, so it needs them); and no byte of the input reaches the output as a control byte.
-/// Source of truth: docs/spec/cli.md#exit-codes (2), docs/spec/census.md#url-rules and #dial-guard (step 8).
-#[test]
-fn relay_probe_refuses_before_any_dial() {
-    let onion = format!("ws://{}.onion", "a".repeat(56));
-    let env = [
-        ("BIGBROTR_CLICKHOUSE_URL", CLICKHOUSE),
-        ("BIGBROTR_POSTGRES_URL", POSTGRES),
-    ];
-    for (url, env, kind) in [
-        ("https://relay.example.com", &env[..], "relay-url"),
-        ("ws://127.0.0.1:7777", &env[..], "relay-url"),
-        ("ws://rel\u{1b}[31may.example.com", &env[..], "relay-url"),
-        (onion.as_str(), &env[..], "not-applicable"),
-        ("wss://relay.example.com", &[][..], "engine-url"),
-    ] {
-        let out = bigbrotr(&["relay", "probe", url, "--json"], env);
-        assert_eq!(out.status.code(), Some(2), "{url}");
-        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(doc["type"], format!("/docs/problems#{kind}"), "{url}");
-        for text in [&out.stdout, &out.stderr] {
-            assert!(!text.contains(&0x1b), "{url}");
-        }
-    }
+    assert_eq!(
+        bigbrotr(&["relay", "probe", "wss://relay.example.com"], &[])
+            .status
+            .code(),
+        Some(1)
+    );
 }
 
 /// Property: in a pipe `doctor` and `scrub` print tab-separated rows with words for marks and bare numbers, each

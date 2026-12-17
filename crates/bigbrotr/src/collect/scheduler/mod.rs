@@ -20,3 +20,6 @@ pub(crate) mod plan;
 pub(crate) mod registry;
 pub(crate) mod samples;
 pub(crate) mod unserved;
+
+#[cfg(test)]
+mod tests;

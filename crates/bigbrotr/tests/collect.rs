@@ -1406,23 +1406,16 @@ async fn restart_gap_hostile_answers() {
 
 // Property: a writer that ClickHouse refuses stops the reads of every actor, so the memory of collect stays under
 // 2 × its value at the first acknowledged epoch while the relays push far more than that; when the grant returns,
-// every pushed copy is in the record as a `live` copy.
-// The push is many relays at one burst each: a relay gets at most the burst of its live token bucket, so its reads
-// never wait for tokens and the brake of the stall is the full channel alone; a relay above the bucket would lose its
-// live subscription for an hour by the no-thrash rule. 20 relays: the memory of the config holds 20.
-// Source of truth: docs/spec/flow.md#path (steps 3 and 7: a full queue stops the actor); docs/spec/collect.md#live
-// (the live rate: burst 5,000 per relay); /proc VmRSS; the push list.
+// every pushed copy is in the record.
+// Source of truth: docs/spec/flow.md#path (steps 3 and 7: a full queue stops the actor); /proc VmRSS; the push list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn full_channel_stops_reads() {
-    const RELAYS: usize = 20;
-    const BURST: usize = 5_000;
+    const PUSHED: usize = 100_000;
     let db = TempDb::new().await;
-    let net = replay(RELAYS, Vec::new(), Rate::off()).await;
-    // 10 events before the stall, then one burst for each relay; the 10 are read seconds before, and the bucket
-    // gains 500 tokens a second.
-    let events = synthetic(10 + RELAYS * BURST);
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let events = synthetic(PUSHED + 10);
     let c = Collect::start(&db, &urls(&net));
-    live_open(&db, &c, u64::try_from(RELAYS).unwrap()).await;
+    live_open(&db, &c, 2).await;
     let start_kb = c.rss_kb();
 
     db.revoke_insert("events").await;
@@ -1437,7 +1430,7 @@ async fn full_channel_stops_reads() {
     })
     .await;
     for (i, e) in events[10..].iter().enumerate() {
-        net.publish(i % RELAYS, e.clone());
+        net.publish(i % 2, e.clone());
     }
     // Two more refused commits, 8 s: the actors read until the channels are full.
     wait_until("two more refused commits", &c, || async {
