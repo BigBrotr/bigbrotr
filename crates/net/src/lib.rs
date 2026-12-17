@@ -2,6 +2,7 @@
 
 pub mod actor;
 pub mod addr;
+pub mod bandwidth;
 pub mod dial;
 pub mod limit;
 pub mod live;

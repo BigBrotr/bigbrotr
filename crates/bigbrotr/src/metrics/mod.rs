@@ -67,6 +67,7 @@ pub(crate) fn reference_registry() -> Registry {
         .get_or_create(&bigbrotr_net::metrics::AnswerLabel {
             answer: "notice".into(),
         });
+    let _ = net.received(bigbrotr_core::Method::Req);
     let table = bigbrotr_store::metrics::TableLabel {
         table: "events".into(),
     };
@@ -588,8 +589,8 @@ mod tests {
         }
         // 5 x 3 spot checks with two labels each; one answer; one table in each of the two
         // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram;
-        // one pool in each of the two permit families.
-        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2) + 2);
+        // one pool in each of the two permit families; one method of the received bytes.
+        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2) + 2 + 1);
     }
 
     // Property: the registry that `/metrics` serves and the one that the reference reads hold the same metrics of the
