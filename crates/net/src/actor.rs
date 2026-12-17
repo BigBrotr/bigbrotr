@@ -10,6 +10,7 @@
 //! live filter from the kind policy (`live::Kinds`). The brakes of the live reads (the token bucket, the live permit,
 //! the message pool before a large message, `Handle::hold_reads`, which stops the history requests too, a full channel
 //! to collect) with the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal.
+//! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method.
 //! AUTH comes with a later issue.
 
 mod history;
@@ -37,6 +38,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 use tracing::Span;
 
 use crate::addr::{Clock, Kind, RequestSlot, Table};
+use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
 use crate::limit::Mark;
 use crate::live::{Bucket, Kinds, PAUSE_LIMIT, Pauses};
@@ -258,6 +260,9 @@ pub struct Shared<R> {
     /// of the process: a change of the file applies at a restart (docs/spec/config.md#reload).
     pub policy: Arc<KindPolicy>,
     pub fingerprints: Fingerprints,
+    /// The budget of the bytes read for history and audit (docs/spec/flow.md#governor, "Bandwidth"); `None` for
+    /// `bandwidth = "0"`. Live sockets never take from it.
+    pub bandwidth: Option<Bandwidth>,
 }
 
 impl<R> Clone for Shared<R> {
@@ -271,6 +276,7 @@ impl<R> Clone for Shared<R> {
             limits: self.limits,
             policy: Arc::clone(&self.policy),
             fingerprints: Arc::clone(&self.fingerprints),
+            bandwidth: self.bandwidth.clone(),
         }
     }
 }
@@ -938,6 +944,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             bucket_brakes: false,
         };
         let after = self.read_on(&mut c).await;
+        // The bytes after the last frame: pings, marks, a frame not read to its end.
+        let received = self.ctx.shared.table.metrics().received(Method::Live);
+        c.socket.ws.get_mut().count_read(&received);
         // The span that runs when the socket ends counts too.
         let now = self.ctx.shared.clock.now();
         if let Some(span) = c.pauses.resume(now) {
@@ -1495,7 +1504,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         permit: Permit,
         at: i64,
     ) -> Option<After> {
-        let Ok(msg) = RelayMsg::parse(text) else {
+        // The bytes read up to this frame count for its session: `req` for a frame of a recovery subscription, else
+        // `live` (`bb_net_received_bytes_total{method}`).
+        let parsed = RelayMsg::parse(text);
+        let method = match &parsed {
+            Ok(
+                RelayMsg::Event { sub, .. } | RelayMsg::Eose { sub } | RelayMsg::Closed { sub, .. },
+            ) if sub.starts_with(GAP) => Method::Req,
+            _ => Method::Live,
+        };
+        let received = self.ctx.shared.table.metrics().received(method);
+        c.socket.ws.get_mut().count_read(&received);
+        let Ok(msg) = parsed else {
             // Not NIP-01: counted on the live session and dropped.
             if let Some(s) = c.live.session.as_mut() {
                 s.frame(text.len());

@@ -20,6 +20,7 @@ use bigbrotr_net::actor::{
     self, Fingerprints, Handle, Ids, Limits, Report, SessionEnd, SessionOpen, Shared,
 };
 use bigbrotr_net::addr::{Clock, Table};
+use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Rate};
@@ -112,6 +113,8 @@ pub(crate) struct Run {
     pub(crate) metrics: NetMetrics,
     /// The address that the name of the relay has: `None` makes each next dial fail at its lookup.
     pub(crate) address: Arc<Mutex<Option<IpAddr>>>,
+    /// The bandwidth budget of the actor; an actor `beside` it takes from the same one.
+    pub(crate) bandwidth: Option<Bandwidth>,
 }
 
 /// A replay server of `config` on the paused clock.
@@ -206,16 +209,16 @@ pub(crate) fn spawn_with(at: SocketAddr, pool: Pool, ids: Arc<dyn Ids>) -> Run {
         limits(),
         "ws://replay.test",
         Guard::default(),
-        (pool, ids),
+        (pool, ids, None),
         full(),
     )
 }
 
-/// The pools of `POOL_BYTES` with the whole history pool as the credit, and the ids 1, 2, 3, …
-fn roomy() -> (Pool, Arc<dyn Ids>) {
+/// The pools of `POOL_BYTES` with the whole history pool as the credit, the ids 1, 2, 3, …, and no bandwidth budget.
+fn roomy() -> (Pool, Arc<dyn Ids>, Option<Bandwidth>) {
     let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
     pool.credit().set(POOL_BYTES);
-    (pool, Arc::new(Counter::default()))
+    (pool, Arc::new(Counter::default()), None)
 }
 
 /// Every kind at `full` and no known id: every copy gets the full check, as before collect gives its map.
@@ -247,6 +250,33 @@ impl Parts {
     }
 }
 
+/// The actor of the relay at `at` under `bandwidth`, with `limits`: both parts with no live gap, or only the history
+/// part. A copy whose id `known` knows gets the fingerprint check, as collect gives the map of the copies it has.
+pub(crate) fn spawn_budget(
+    at: SocketAddr,
+    live: bool,
+    limits: Limits,
+    bandwidth: Option<Bandwidth>,
+    known: Fingerprints,
+) -> Run {
+    spawn_url(
+        Some(at),
+        if live {
+            Parts::Both(None)
+        } else {
+            Parts::Probe
+        },
+        limits,
+        "ws://replay.test",
+        Guard::default(),
+        {
+            let (pool, ids, _) = roomy();
+            (pool, ids, bandwidth)
+        },
+        (Arc::new(KindPolicy::all(Level::Full)), known),
+    )
+}
+
 /// The history part alone of the actor of the relay at `at` (`actor::spawn_probe`).
 pub(crate) fn spawn_probe(at: SocketAddr) -> Run {
     spawn_url(
@@ -267,7 +297,7 @@ fn spawn_url(
     limits: Limits,
     origin: &str,
     guard: Guard,
-    (pool, ids): (Pool, Arc<dyn Ids>),
+    (pool, ids, bandwidth): (Pool, Arc<dyn Ids>, Option<Bandwidth>),
     (policy, fingerprints): (Arc<KindPolicy>, Fingerprints),
 ) -> Run {
     // Before the actor exists: a thread that is at a callsite of the actor while another thread installs the
@@ -291,6 +321,7 @@ fn spawn_url(
         limits,
         policy,
         fingerprints,
+        bandwidth: bandwidth.clone(),
     };
     let url = canonical(&format!("{origin}:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
@@ -311,6 +342,7 @@ fn spawn_url(
         clock,
         metrics,
         address,
+        bandwidth,
     }
 }
 
@@ -392,7 +424,7 @@ impl Run {
     }
 
     fn beside_parts(&self, at: SocketAddr, relay: bigbrotr_core::RelayId, parts: Parts) -> Run {
-        let (pool, ids) = roomy();
+        let (pool, ids, _) = roomy();
         let (policy, fingerprints) = full();
         let (tx, lookups) = mpsc::unbounded_channel();
         let address = Arc::new(Mutex::new(Some(at.ip())));
@@ -408,6 +440,7 @@ impl Run {
             limits: limits(),
             policy,
             fingerprints,
+            bandwidth: self.bandwidth.clone(),
         };
         let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
         let (sink, reports) = mpsc::channel(64);
@@ -422,6 +455,7 @@ impl Run {
             clock: self.clock.clone(),
             metrics: self.metrics.clone(),
             address,
+            bandwidth: self.bandwidth.clone(),
         }
     }
 }

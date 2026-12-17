@@ -242,6 +242,7 @@ async fn run(
         limits,
         policy: Arc::new(policy),
         fingerprints: admit::fingerprints(&map),
+        bandwidth: None,
     };
 
     let (reports, reports_rx) = mpsc::channel(QUEUE);

@@ -3,6 +3,7 @@
 
 use std::sync::atomic::AtomicU64;
 
+use bigbrotr_core::Method;
 use bigbrotr_core::refusal::Refusal;
 use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::metrics::counter::Counter;
@@ -28,6 +29,29 @@ impl AnswerLabel {
     }
 }
 
+/// The label of `bb_net_received_bytes_total`: the method of the session that the bytes are read for, `live`, `req` or
+/// `neg` (docs/spec/flow.md#metrics); a request by ids is `req`. A history socket counts each request under its
+/// method; a live socket counts the bytes read up to each frame under the method of the frame's subscription, so the
+/// frames of a recovery count `req`.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct MethodLabel {
+    pub method: String,
+}
+
+impl MethodLabel {
+    pub fn of(method: Method) -> Self {
+        let method = match method {
+            Method::Live => "live",
+            Method::Req => "req",
+            Method::Neg => "neg",
+            Method::Import => "import",
+        };
+        Self {
+            method: method.to_owned(),
+        }
+    }
+}
+
 /// The counters of the politeness row of docs/spec/flow.md#metrics. A clone counts into the same series.
 #[derive(Clone, Debug, Default)]
 pub struct NetMetrics {
@@ -44,6 +68,17 @@ pub struct NetMetrics {
     pub read_pause_seconds: Counter<f64, AtomicU64>,
     /// `bb_net_live_pause_ends_total`: the live sessions that the pause limit ended.
     pub live_pause_ends: Counter,
+    /// `bb_net_received_bytes_total{method}`: every byte read from a relay socket of an actor.
+    pub received: Family<MethodLabel, Counter>,
+}
+
+impl NetMetrics {
+    /// The series of `bb_net_received_bytes_total` of `method`.
+    pub fn received(&self, method: Method) -> Counter {
+        self.received
+            .get_or_create(&MethodLabel::of(method))
+            .clone()
+    }
 }
 
 pub fn register(registry: &mut Registry) -> NetMetrics {
@@ -79,6 +114,11 @@ pub fn register(registry: &mut Registry) -> NetMetrics {
         "live_pause_ends",
         "Live sessions that the live pause limit ended",
         metrics.live_pause_ends.clone(),
+    );
+    r.register(
+        "received_bytes",
+        "Bytes read from relay sockets, by the method of the sessions the socket reads for: live, req, neg",
+        metrics.received.clone(),
     );
     metrics
 }
