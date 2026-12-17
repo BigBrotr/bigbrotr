@@ -19,8 +19,8 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, AtZero, Carved, History, send};
-use crate::actor::{LocalSet, Report, Running, stop_signal};
+use super::{Answer, AtZero, Carved, History};
+use crate::actor::{LocalSet, Report, Running, request, stop_signal, write};
 use crate::dial::{Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{self, Filter};
@@ -454,7 +454,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     reserve = Some(permit);
                     let next = next.encode();
                     s.frame(next.len());
-                    if send(&mut socket, next).await.is_err() {
+                    if write(&mut socket, Message::text(next)).await.is_err() {
                         return Reconciled::End(Status::Interrupted);
                     }
                     fresh = true;
@@ -534,13 +534,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let slot = tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => return Err(Status::Interrupted),
-            slot = self.ctx.shared.table.request(&self.ctx.url) => slot,
+            slot = self.ctx.slot() => slot,
         };
-        if slot.is_err() {
+        let Ok(slot) = slot else {
             self.socket = Some(socket);
             return Err(Status::Refused);
-        }
-        send(&mut socket, text)
+        };
+        request(&mut socket, slot, text)
             .await
             .map_err(|()| Status::Interrupted)?;
         Ok(socket)
@@ -608,7 +608,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let close = ClientMsg::Close {
             sub: sub.to_owned(),
         };
-        if send(&mut socket, close.encode()).await.is_ok() {
+        if write(&mut socket, Message::text(close.encode()))
+            .await
+            .is_ok()
+        {
             self.socket = Some(socket);
         }
     }

@@ -3,6 +3,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::Kind;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
@@ -102,4 +103,70 @@ async fn verdicts_sum_to_copies_read() {
         pushed + 1
     );
     assert_invariants_zero(&invariants(&db).await, &log);
+}
+
+// Property: collect admits with the kind policy of v0.2: an ephemeral kind is `skip`, so its copy is counted
+// `skipped` before any check, also with a false signature (never `bad_sig`), and leaves no row; the other kinds are
+// stored at `full`.
+// Source of truth: docs/spec/collect.md#verification (`skipped` counted before any check), docs/spec/config.md#kinds
+// (an ephemeral kind that no rule names is `skip`; the file of this test has no rule), and the events published here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ephemeral_kinds_skipped() {
+    let db = TempDb::new().await;
+    let net = Server::spawn_with_paths_on(
+        RELAYS_AT,
+        Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let c = Collect::start(&db, &urls(&net));
+    live_open(&db, &c, 1).await;
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let events = synthetic_at(3, now_s);
+    // The id of the new content under kind 20001, and the signature of the old id: false.
+    let mut ephemeral = events[0].clone();
+    ephemeral.kind = Kind(20_001);
+    ephemeral.id = ephemeral.computed_id();
+    // One socket keeps its order: once the two later copies are sightings, the first was counted.
+    for e in [&ephemeral, &events[1], &events[2]] {
+        net.publish(0, e.clone());
+    }
+    wait_until("the stored kinds are sightings", &c, || async {
+        count(&db, "SELECT count() FROM sightings").await >= 2
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+
+    let rejected = |key: &'static str| {
+        let db = &db;
+        async move {
+            count(
+                db,
+                &format!(
+                    "SELECT sum(rejected['{key}']) FROM sessions FINAL WHERE status != 'open'"
+                ),
+            )
+            .await
+        }
+    };
+    assert_eq!(rejected("skipped").await, 1);
+    assert_eq!(rejected("bad_sig").await, 0);
+    assert_eq!(
+        count(&db, "SELECT count() FROM events WHERE level = 'full'").await,
+        2
+    );
+    assert_eq!(count(&db, "SELECT count() FROM events").await, 2);
+    assert_eq!(count(&db, "SELECT count() FROM sightings").await, 2);
 }

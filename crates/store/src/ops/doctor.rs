@@ -9,7 +9,8 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Marks, PER_PARTITION, thousands};
+use super::prune::Run;
+use super::{Marks, PER_PARTITION, gigabytes, thousands};
 use crate::migrations::{self, Mode, Step};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
@@ -28,7 +29,10 @@ pub struct DoctorDoc {
     /// `null` while a migration is pending.
     pub invariants: Option<Invariants>,
     pub disk: DiskFree,
-    /// One finding per problem, with the commands to go on.
+    /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prune: Option<PruneInProgress>,
+    /// One finding per problem or warning, with the commands to go on.
     pub findings: Vec<Finding>,
     pub summary: Summary,
 }
@@ -105,6 +109,20 @@ pub struct Invariants {
     pub identity_sequences_behind_data: u64,
 }
 
+/// An action of `prune_log` that stopped in the middle or runs now (docs/spec/data.md#prune-restart). While it is
+/// there, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PruneInProgress {
+    /// The `prune_log` id.
+    pub id: u64,
+    /// The form, `months` at v0.3.
+    pub what: String,
+    /// The months of the action, `YYYYMM`; 0 is every `created_at` before 2020.
+    pub months: Vec<u32>,
+    /// The last step finished, 0 to 3.
+    pub step: u8,
+}
+
 /// The disk of the record (docs/spec/flow.md#disk). The thresholds need `disk_free_min` of the configuration file,
 /// which a database command does not read at v0.1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
@@ -124,11 +142,12 @@ pub struct Finding {
     pub fix: Vec<String>,
 }
 
-/// An open enum: `warning` joins it with the first warning (v0.3).
+/// An open enum: `warning` joins it with the first warning (v0.3). A warning is exit 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Problem,
+    Warning,
 }
 
 /// The checks of this run: each engine, each schema and, when measured, each invariant.
@@ -138,6 +157,9 @@ pub struct Summary {
     pub warn: u32,
     pub fail: u32,
 }
+
+/// The two invariants that a prune between its steps raises, and that doctor does not count while it runs.
+const PRUNE_INVARIANTS: [&str; 2] = ["sightings_without_event", "events_without_sighting"];
 
 /// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
 pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
@@ -160,13 +182,15 @@ async fn check(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
     let engines = engines(store).await?;
     let pending = migrations::migrate(store, Mode::Check).await?;
     let schema = Schemas::of(&pending);
-    let (data, invariants) = if pending.is_empty() {
-        (
-            Some(data(store).await?),
-            Some(invariants(store, wait).await?),
-        )
+    let (data, invariants, prune) = if pending.is_empty() {
+        // The row is read before and after the counts: an action that ran at any time during them leaves the two
+        // invariants that it raises uncounted.
+        let before = Run::running(store).await?.into_iter().next();
+        let (data, invariants) = (data(store).await?, invariants(store, wait).await?);
+        let after = Run::running(store).await?.into_iter().next();
+        (Some(data), Some(invariants), after.or(before))
     } else {
-        (None, None)
+        (None, None, None)
     };
     let volume = disk::volume(store).await?;
     Ok(DoctorDoc::new(
@@ -178,6 +202,7 @@ async fn check(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
             free_bytes: volume.free,
             free_ratio: volume.free_ratio(),
         },
+        prune,
     ))
 }
 
@@ -188,30 +213,59 @@ impl DoctorDoc {
         data: Option<Data>,
         invariants: Option<Invariants>,
         disk: DiskFree,
+        running: Option<Run>,
     ) -> DoctorDoc {
         let mut findings = schema.findings();
         let mut checks = 4;
+        let mut warn = 0;
+        if let Some(run) = &running {
+            findings.push(Finding {
+                key: "prune".to_owned(),
+                severity: Severity::Warning,
+                detail: run.progress(),
+                fix: vec![
+                    "the next start of maintain finishes it; bigbrotr prune finishes it before its own action"
+                        .to_owned(),
+                ],
+            });
+            warn += 1;
+        }
         if let Some(inv) = &invariants {
             checks += 6;
             for (key, n) in inv.list() {
-                if n > 0 {
+                // A prune removes the rows that point to an event before the event: between its steps the two
+                // invariants of the write chain can be above 0 (docs/spec/data.md#prune-restart).
+                let by_prune = running.is_some() && PRUNE_INVARIANTS.contains(&key);
+                if n > 0 && !by_prune {
                     findings.push(invariant_finding(key, n));
                 }
             }
         }
-        let fail = u32::try_from(findings.len()).unwrap_or(u32::MAX);
+        let fail = u32::try_from(
+            findings
+                .iter()
+                .filter(|f| f.severity == Severity::Problem)
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
         DoctorDoc {
             format: DoctorFormat::V1,
-            ok: findings.is_empty(),
+            ok: fail == 0,
             engines,
             schema,
             data,
             invariants,
             disk,
+            prune: running.map(|r| PruneInProgress {
+                id: r.id,
+                what: "months".to_owned(),
+                months: r.months,
+                step: r.step,
+            }),
             findings,
             summary: Summary {
                 ok: checks - fail.min(checks),
-                warn: 0,
+                warn,
                 fail,
             },
         }
@@ -260,17 +314,22 @@ impl DoctorDoc {
                 let head = if i == 0 { "invariants" } else { "" };
                 let words: Vec<String> = pair
                     .iter()
-                    .map(|(key, n)| format!("{} {n} {}", key.replace('_', " "), mark(*n == 0)))
+                    .map(|(key, n)| {
+                        let word = format!("{} {n}", key.replace('_', " "));
+                        if self.prune.is_some() && PRUNE_INVARIANTS.contains(key) {
+                            format!("{word} (prune in progress)")
+                        } else {
+                            format!("{word} {}", mark(*n == 0))
+                        }
+                    })
                     .collect();
                 let _ = writeln!(s, "{head:<11} {}", words.join(" · "));
             }
         }
-        let tenths = self.disk.free_bytes / 100_000_000;
         let _ = writeln!(
             s,
-            "disk        {}.{} GB free · {:.1} %",
-            thousands(tenths / 10),
-            tenths % 10,
+            "disk        {} free · {:.1} %",
+            gigabytes(self.disk.free_bytes),
             self.disk.free_ratio * 100.0
         );
         let _ = writeln!(
@@ -282,7 +341,11 @@ impl DoctorDoc {
             self.summary.fail
         );
         for f in &self.findings {
-            let _ = writeln!(s, "{} {}: {}", mark(false), f.key, f.detail);
+            let head = match f.severity {
+                Severity::Problem => mark(false),
+                Severity::Warning => "warning:",
+            };
+            let _ = writeln!(s, "{head} {}: {}", f.key, f.detail);
             for fix in &f.fix {
                 let _ = writeln!(s, "  {fix}");
             }
@@ -604,7 +667,7 @@ async fn still(
 /// Collect writes one epoch at a time and seals one at each epoch length, also an empty one, so the next `batch` row
 /// after the call is that epoch's or a later one. `Error::EpochInFlight` when `wait` ends first: a count taken then
 /// would hold the bodies of that epoch, and a 0 in its place would hide a real fault.
-async fn settle(pg: &tokio_postgres::Client, wait: Duration) -> Result<(), Error> {
+pub(super) async fn settle(pg: &tokio_postgres::Client, wait: Duration) -> Result<(), Error> {
     let (acked, live) = epoch_state(pg).await?;
     if !live {
         return Ok(());

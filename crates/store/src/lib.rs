@@ -95,6 +95,11 @@ pub enum Error {
     BackupRefused { reason: String, fix: String },
     /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
     BackupFailed { detail: String, fix: String },
+    /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
+    /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on.
+    PruneRefused { reason: String, fix: String },
+    /// A prune action holds the advisory lock `prune` in another process (docs/spec/data.md#prune-restart).
+    PruneRunning { detail: String },
     /// A query with the chain id of `table` still runs (ClickHouse code 216): an insert of an earlier process that the
     /// engine did not stop in 60 s, an earlier insert of this writer after a lost connection, or a query of another
     /// user. It holds no engine text, which holds the id and so the token (docs/spec/data.md#writer-stopped).
@@ -109,7 +114,8 @@ impl Error {
             Error::Url { .. }
             | Error::Changed { .. }
             | Error::Newer { .. }
-            | Error::BackupRefused { .. } => 2,
+            | Error::BackupRefused { .. }
+            | Error::PruneRefused { .. } => 2,
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
             | Error::CollectLocked
@@ -117,6 +123,7 @@ impl Error {
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
             | Error::BackupFailed { .. }
+            | Error::PruneRunning { .. }
             | Error::ChainHeld { .. } => 1,
             Error::Behind { .. } => 3,
         }
@@ -156,6 +163,8 @@ impl fmt::Display for Error {
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
             Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
             Error::BackupFailed { detail, .. } => f.write_str(detail),
+            Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
+            Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
             Error::ChainHeld { table } => write!(
                 f,
                 "clickhouse: a query with the chain id of {table} still runs and was not stopped"
@@ -179,6 +188,8 @@ impl std::error::Error for Error {
             | Error::Behind { .. }
             | Error::BackupRefused { .. }
             | Error::BackupFailed { .. }
+            | Error::PruneRefused { .. }
+            | Error::PruneRunning { .. }
             | Error::ChainHeld { .. } => None,
         }
     }

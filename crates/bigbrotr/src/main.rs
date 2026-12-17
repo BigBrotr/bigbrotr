@@ -7,6 +7,7 @@ mod date;
 mod doc;
 mod logs;
 mod metrics;
+mod probe;
 mod render;
 
 use std::process::ExitCode;
@@ -83,10 +84,10 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
-        // The parsed arguments go to their owners: status to the status module (#555), the relay commands to the
-        // collect scheduler (#584). Until each is built, the command says so and does nothing.
+        Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
+        // The parsed arguments go to their owners: status to the status module (#555), `relay sync` to the collect
+        // scheduler (#1439). Until each is built, the command says so and does nothing.
         Command::Status(_) => unbuilt("status", out),
-        Command::Relay(RelayCmd::Probe { .. }) => unbuilt("relay probe", out),
         Command::Relay(RelayCmd::Sync { .. }) => unbuilt("relay sync", out),
     }
 }
@@ -156,6 +157,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             OpsReport::Scrub(doc) => render::scrub(doc, style),
             OpsReport::Reconcile(doc) => doc.text(),
             OpsReport::Backup(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
+            OpsReport::Prune(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
         }) {
             0 => report.exit_code(),
             failed => failed,
@@ -306,6 +308,15 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the backup did not end".into(),
             503,
             fix.as_str(),
+        ),
+        Error::PruneRefused { fix, .. } => {
+            ("prune-refused", "prune refused".into(), 400, fix.as_str())
+        }
+        Error::PruneRunning { .. } => (
+            "prune-running",
+            "another prune runs on this database".into(),
+            409,
+            "bigbrotr doctor",
         ),
     };
     ProblemDoc::new(name, title, status, e.to_string(), vec![fix.into()])
