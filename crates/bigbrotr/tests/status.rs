@@ -381,8 +381,9 @@ async fn works_without_clickhouse() {
 }
 
 // Property: when the rows cannot answer, `status` prints a problem and no state: no governor row yet (exit 1), a part
-// of collect that no collect writes (exit 1, its cause named), a relay with no row (exit 4), a URL that the URL rules
-// refuse (exit 2), PostgreSQL that takes no connection (exit 1), no PostgreSQL address (exit 2). Source of truth:
+// of collect that no collect writes (exit 1, its cause named), a URL of no relay (exit 4), a relay of the registry
+// with no `relay_status` row yet (exit 1, by every spelling of its URL; exit 0 once collect writes the row), a URL that
+// the URL rules refuse (exit 2), PostgreSQL that takes no connection (exit 1), no PostgreSQL address (exit 2). Source of truth:
 // docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn problems_when_rows_cannot_answer() {
@@ -437,6 +438,36 @@ async fn problems_when_rows_cannot_answer() {
 
     let (code, kind, _) = problem(&["status", "relay", "wss://no.such.example.org"], &env);
     assert_eq!((code, kind.as_str()), (Some(4), "/docs/problems#not-found"));
+
+    // A relay enters the registry (as collect enters a seed) between two calls; collect writes its row later. Each
+    // spelling of its URL finds the one relay.
+    let added = canonical("wss://added.example.org/a").unwrap();
+    let (code, kind, _) = problem(&["status", "relay", added.as_str()], &env);
+    assert_eq!((code, kind.as_str()), (Some(4), "/docs/problems#not-found"));
+    let id = db.store().relay_id(&added, "operator").await.unwrap().0;
+    for spelling in [added.as_str(), "WSS://Added.Example.ORG:443/a"] {
+        let (code, kind, doc) = problem(&["status", "relay", spelling], &env);
+        assert_eq!(
+            (code, kind.as_str()),
+            (Some(1), "/docs/problems#no-status"),
+            "{spelling}: {doc}"
+        );
+        assert!(
+            doc["detail"].as_str().unwrap().contains("in the registry"),
+            "{doc}"
+        );
+    }
+    let tick = Tick::new(i32::try_from(id).unwrap());
+    relay_status::upsert_changed(db.postgres(), SystemTime::now(), &[tick])
+        .await
+        .unwrap();
+    let out = bigbrotr(&["status", "relay", added.as_str(), "--json"], &env);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let (code, kind, _) = problem(&["status", "relay", "https://x\u{202e}.org"], &env);
     assert_eq!(
         (code, kind.as_str()),
