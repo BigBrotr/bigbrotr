@@ -1642,7 +1642,9 @@ fn check_alone(path: &PathBuf, extra: &[&str]) -> (Option<i32>, Value, String) {
 /// not store each of its kinds at its level, in `--json` and in the text; a rule that names an ephemeral kind at
 /// `full` or `meta` (one kind, a range, a range that crosses either end of 20000-29999, a range nested in another, a
 /// kind at each end) has the reason "collect of this build skips ephemeral kinds", a rule wholly outside keeps the
-/// mark it had, and `--kind 24133` says that kind is not stored at `full` in this build. The check reads only the file:
+/// mark it had, `--kind 24133` says that kind is not stored at `full` in this build, and `--kind` marks each kind
+/// outside 20000-29999 that the file gives a level other than `full` (the encrypted group with its own reason). The
+/// check reads only the file:
 /// with no engine URL, and the same path rewritten between two checks gives the verdict of the file at each check.
 /// Source of truth: `collect_level`, the policy that collect gives its actors (#1291), and the acceptance of #1509.
 #[test]
@@ -1752,6 +1754,78 @@ fn ephemeral_rules_not_applied() {
             "{row}"
         );
     }
+
+    // `--kind` outside 20000-29999: collect stores the kind at `full` whatever level the file gives it (the review's
+    // file of #1526), so each kind at another level is marked; a kind of the encrypted group by that group gets the
+    // group's reason. Edge kinds, a kind asked twice, and a kind past 65535 (refused, exit 2).
+    const GROUP: &str =
+        "collect of this build stores every kind at full (the encrypted group: #644)";
+    let outside = named(
+        "ephemeral-kind-outside",
+        "[resources]\nmemory = \"6GB\"\n[collect]\nrelays = [\"wss://relay.example.com\"]\n\
+         default = \"meta\"\n[collect.kinds]\n\"7\" = \"lean\"\n\"19000-21000\" = \"skip\"\n\
+         \"30000\" = \"full\"\n\"13\" = \"meta\"\n",
+    );
+    // (kind, level by the file, reason): 4 and 30024 by the encrypted group (default `lean`), 13 named by a number,
+    // 24133 by the ephemeral default `skip`.
+    let expected: [(u32, &str, Option<&str>); 12] = [
+        (7, "lean", Some(FULL)),
+        (1, "meta", Some(FULL)),
+        (0, "meta", Some(FULL)),
+        (65535, "meta", Some(FULL)),
+        (19500, "skip", Some(FULL)),
+        (20500, "skip", None),
+        (30000, "full", None),
+        (4, "lean", Some(GROUP)),
+        (30024, "lean", Some(GROUP)),
+        (13, "meta", Some(FULL)),
+        (24133, "skip", None),
+        (7, "lean", Some(FULL)),
+    ];
+    let asked: Vec<String> = expected
+        .iter()
+        .flat_map(|(k, _, _)| ["--kind".to_owned(), k.to_string()])
+        .collect();
+    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+    let (code, doc, text) = check_alone(&outside, &asked);
+    assert_eq!(code, Some(0), "{doc}");
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            l.split('\t')
+                .next()
+                .is_some_and(|k| k.parse::<u32>().is_ok())
+        })
+        .collect();
+    assert_eq!(
+        doc["kinds"].as_array().unwrap().len(),
+        expected.len(),
+        "{doc}"
+    );
+    for (i, (kind, level, why)) in expected.into_iter().enumerate() {
+        assert_eq!(
+            why.is_none(),
+            collect_level(kind) == level,
+            "the table disagrees with collect: {kind}"
+        );
+        let line = &doc["kinds"][i];
+        assert_eq!(line["kind"], kind, "{doc}");
+        assert_eq!(line["level"], level, "{doc}");
+        assert_eq!(line["not_applied"].as_str(), why, "{kind}: {doc}");
+        let row = lines
+            .iter()
+            .find(|l| l.starts_with(&format!("{kind}\t")))
+            .unwrap_or_else(|| panic!("no line {kind}: {text}"));
+        match why {
+            Some(why) => assert!(
+                row.ends_with(&format!(" · not applied in this build: {why}")),
+                "{row}"
+            ),
+            None => assert!(!row.contains("not applied"), "{row}"),
+        }
+    }
+    let (code, _, _) = check_alone(&outside, &["--kind", "65536"]);
+    assert_eq!(code, Some(2), "a kind past 65535");
 
     // The file changes under a running collect: each check reads the file as it is then.
     for (text, why) in [

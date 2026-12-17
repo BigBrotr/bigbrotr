@@ -218,7 +218,7 @@ impl ConfigCheckDoc {
                                 .line
                                 .map_or_else(|| "default".into(), |l| format!("{name}:{l}")),
                             class: kinds::class_name(bigbrotr_core::Kind(k).class()).into(),
-                            not_applied: config::build::kind_not_applied(k, d.level)
+                            not_applied: config::build::kind_not_applied(k, d.level, d.group)
                                 .map(str::to_owned),
                         }
                     })

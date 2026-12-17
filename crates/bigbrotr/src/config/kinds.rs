@@ -77,6 +77,8 @@ pub(crate) struct Decision {
     pub(crate) line: Option<u32>,
     /// An ephemeral kind that a rule stores: live only, coverage unknown.
     pub(crate) live_only: bool,
+    /// The level comes from the encrypted group.
+    pub(crate) group: bool,
 }
 
 impl Kinds {
@@ -146,18 +148,21 @@ impl Kinds {
                 },
                 line: r.line,
                 live_only: ephemeral && r.level != Level::Skip,
+                group: r.left == Left::Encrypted,
             },
             None if ephemeral => Decision {
                 level: Level::Skip,
                 rule: "ephemeral: skip unless named".into(),
                 line: None,
                 live_only: false,
+                group: false,
             },
             None => Decision {
                 level: self.default.level,
                 rule: text(&self.default),
                 line: self.default.line,
                 live_only: false,
+                group: false,
             },
         }
     }
