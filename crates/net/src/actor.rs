@@ -976,6 +976,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     // Larger than the whole live pool: it can never be held, like a message above the limit.
                     return self.close(c, at, Cause::MessageLimit).await;
                 }
+                // Reading stops at the arrival of this frame, not at the next `tick`: a session that ends while it
+                // waits never covers the time after it, which no copy of the relay was read in.
+                stop_reading(c, self.ctx.shared.clock.now(), at);
                 c.pending = Some((text, at));
                 continue;
             };
@@ -1598,8 +1601,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     self.success();
                     s.page(len);
                     // The recovery asked up to its request time: a live session that ended at or after it left a
-                    // gap of its own, from its end.
-                    self.gap_from_ms = self.live_ended_ms.filter(|&end| end >= s.started_ms);
+                    // gap of its own, from its end. With no live session now (its `REQ` refused, closed or not yet
+                    // answered), the time from the request on is unread: the gap starts there.
+                    self.gap_from_ms = self
+                        .live_ended_ms
+                        .filter(|&end| end >= s.started_ms)
+                        .or_else(|| c.live.session.is_none().then_some(s.started_ms));
                     self.end(c, s, Status::Interrupted, at).await;
                     if req_close(c, GAP).await.is_err() {
                         return Some(self.lost(c).await);
@@ -1633,6 +1640,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         c.live.session = Some(live);
         c.renew_at = Some(self.ctx.shared.clock.now() + RENEW);
+        // A gap that no recovery runs for or waits to ask: a recovery answered before this live session started.
+        if c.gap.is_none() {
+            c.want_gap |= self.gap_from_ms.is_some();
+        }
     }
 
     async fn closed(
@@ -1648,6 +1659,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let answer = Answer::Closed { message, params };
         match sub {
             LIVE if c.live.subscribed => {
+                let ends_socket = status != Status::Refused;
+                if ends_socket {
+                    settle(c);
+                }
                 c.live.unanswered = 0;
                 c.live.subscribed = false;
                 c.live.next = None;
@@ -1661,8 +1676,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 }
                 let cause = Cause::Closed(closed_prefix(message));
                 self.end_live(c, live, status, at, cause).await;
-                if status != Status::Refused {
-                    // `refused_auth` (no AUTH before v0.5) and every other `CLOSED` end the socket.
+                if ends_socket {
+                    // `refused_auth` (no AUTH before v0.5) and every other `CLOSED` end the socket, and with it the
+                    // recovery on it: its gap stays for the next connection.
+                    if let Some(gap) = c.gap.take() {
+                        self.end(c, gap, Status::Interrupted, at).await;
+                    }
                     self.close_socket(c).await;
                     return Some(After::Failure);
                 }
@@ -1805,7 +1824,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
         };
         s.message_limit |= cause == Cause::MessageLimit;
-        if status != Status::Violation {
+        // A live session that another session's violation ended (the recovery, the early `req`) ends no run of
+        // violations: the relay gets the next, longer wait.
+        if status != Status::Violation && cause != Cause::Violation {
             self.violations = 0;
         }
         if status == Status::Interrupted {

@@ -27,7 +27,7 @@ mod actor {
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
 
-    use bigbrotr_core::permit::PoolKind;
+    use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::policy::Selector;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::verify::{Admitted, Check};
@@ -37,11 +37,11 @@ mod actor {
     };
     use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
     use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
-    use bigbrotr_replay::{Filter, Hostile, fixtures};
+    use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, most_in_a_minute, replay, spawn, spawn_admitting, spawn_at,
-        spawn_limits, spawn_wss, unix_s,
+        BASE_MS, Counter, POOL_BYTES, Run, config, limits, most_in_a_minute, replay, spawn,
+        spawn_admitting, spawn_at, spawn_limits, spawn_with, spawn_wss, unix_s,
     };
     use crate::common::tap::{Play, Tap, Up};
     use crate::common::tls::{self, Front};
@@ -2233,6 +2233,357 @@ mod actor {
             u64::from(REQUESTS_PER_MINUTE) + 1
         );
         assert!(run.reports.try_recv().is_err());
+    }
+
+    /// The next `REQ` from the actor, over the failure ladder or a host pause; a `CLOSE` before it is skipped.
+    async fn next_req(relay: &mut WebSocketStream<TcpStream>) -> String {
+        let req = async {
+            loop {
+                match relay.next().await.unwrap().unwrap() {
+                    Message::Text(t) if !t.as_str().starts_with(r#"["CLOSE","#) => {
+                        return t.as_str().to_owned();
+                    }
+                    Message::Text(_) | Message::Ping(_) => {}
+                    other => panic!("want a text frame, got {other:?}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3_600), req)
+            .await
+            .expect("no REQ from the actor")
+    }
+
+    /// The `since` and the `until` of a recovery `REQ` of the actor, read from the NIP-01 form written here by hand.
+    fn gap_span(req: &str) -> (u64, u64) {
+        let span = req
+            .strip_prefix(r#"["REQ","gap",{"since":"#)
+            .and_then(|r| r.strip_suffix("}]"))
+            .unwrap_or_else(|| panic!("want a recovery REQ, got {req}"));
+        let (since, until) = span.split_once(r#","until":"#).unwrap();
+        (since.parse().unwrap(), until.parse().unwrap())
+    }
+
+    /// The next connection of the actor to the scripted relay of `listener`: the relay's side, and the recovery `REQ`
+    /// that follows the live `REQ`.
+    async fn reconnect(listener: &TcpListener) -> (WebSocketStream<TcpStream>, String) {
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(3_600), listener.accept())
+            .await
+            .expect("no dial")
+            .unwrap();
+        tcp.set_nodelay(true).unwrap();
+        let mut relay = bounded("upgrade", tokio_tungstenite::accept_async(tcp))
+            .await
+            .unwrap();
+        assert_eq!(next_req(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+        let gap = next_req(&mut relay).await;
+        (relay, gap)
+    }
+
+    /// The reports of the actor until it waits on the clock, with the clock held.
+    async fn drain(run: &mut Run) -> Vec<Report> {
+        let mut out = Vec::new();
+        for _ in 0..TURNS {
+            while let Ok(r) = run.reports.try_recv() {
+                out.push(r);
+            }
+            tokio::task::yield_now().await;
+        }
+        out
+    }
+
+    /// The final row of each session of `reports`: every session that opened ended once, and no other ended.
+    fn all_ended(reports: &[Report]) -> HashMap<SessionId, SessionEnd> {
+        let mut opened = HashSet::new();
+        let mut ended = HashMap::new();
+        for r in reports {
+            match r {
+                Report::SessionOpen(o) => assert!(opened.insert(o.session), "{r:?}"),
+                Report::SessionEnd(e) => {
+                    assert!(opened.contains(&e.session), "{r:?}");
+                    assert!(ended.insert(e.session, e.clone()).is_none(), "{r:?}");
+                }
+                _ => {}
+            }
+        }
+        let open: Vec<&SessionId> = opened.iter().filter(|s| !ended.contains_key(s)).collect();
+        assert!(open.is_empty(), "left open: {open:?} in {reports:?}");
+        ended
+    }
+
+    /// How the scripted relay of `live_closed_ends_the_recovery` answers while the recovery runs.
+    enum Cut {
+        /// `CLOSED` of the live `REQ` with this text: the socket ends.
+        Closed(&'static str),
+        /// One event of the recovery, then the relay drops the socket with no close frame.
+        Dropped,
+        /// The recovery's `EOSE` and a live `CLOSED` in one write: the same wake of the actor.
+        EoseThenClosed,
+    }
+
+    /// Property (#1409, case 1): after a restart, a socket that ends while the recovery runs leaves no session
+    /// `open`. At a live `CLOSED` that is no rate limit, the live request ends with the status of its prefix and the
+    /// recovery `interrupted` at the same instant; a relay that drops the socket mid-gap ends the recovery so too. The
+    /// gap start survives: the next connection asks the gap from the same `since`. A recovery whose `EOSE` came in the
+    /// same wake, before the `CLOSED` and while no live session ran, moves the gap start to its own request time
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written here by hand and the
+    /// `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn live_closed_ends_the_recovery() {
+        let w = BASE_MS - 3_600_000;
+        let events = fixtures::synthetic(1);
+        for (cut, live_status) in [
+            (
+                Cut::Closed("error: shutting down"),
+                Some(Status::Interrupted),
+            ),
+            (
+                Cut::Closed("auth-required: sign in"),
+                Some(Status::RefusedAuth),
+            ),
+            (Cut::Closed(""), Some(Status::Interrupted)),
+            (Cut::Dropped, None),
+            (Cut::EoseThenClosed, Some(Status::Interrupted)),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+            let (mut relay, first) = reconnect(&listener).await;
+            let (since, until) = gap_span(&first);
+            assert_eq!(since, unix_s(w) - 120);
+            let Report::SessionOpen(gap) = run.held().await else {
+                panic!("want the recovery session");
+            };
+            assert_eq!(gap.method, Method::Req);
+            let cut_ms = run.clock.unix_ms_at(Instant::now());
+            let next_since = match cut {
+                Cut::Closed(text) => {
+                    write(&mut relay, &format!(r#"["CLOSED","live","{text}"]"#)).await;
+                    since
+                }
+                Cut::Dropped => {
+                    let msg = format!(
+                        r#"["EVENT","gap",{}]"#,
+                        String::from_utf8(events[0].to_json()).unwrap()
+                    );
+                    write(&mut relay, &msg).await;
+                    assert!(matches!(run.held().await, Report::Copy { .. }));
+                    drop(relay);
+                    since
+                }
+                Cut::EoseThenClosed => {
+                    relay
+                        .feed(Message::text(r#"["EOSE","gap"]"#))
+                        .await
+                        .unwrap();
+                    relay
+                        .feed(Message::text(r#"["CLOSED","live","error: gone"]"#))
+                        .await
+                        .unwrap();
+                    relay.flush().await.unwrap();
+                    until - 120
+                }
+            };
+            let mut reports = vec![Report::SessionOpen(gap.clone())];
+            reports.extend(drain(&mut run).await);
+            let ends = all_ended(&reports);
+            let gap_end = &ends[&gap.session];
+            assert_eq!(
+                (gap_end.status, gap_end.ended_ms),
+                (Status::Interrupted, cut_ms)
+            );
+            let lives: Vec<Status> = ends
+                .values()
+                .filter(|e| e.method == Method::Live)
+                .map(|e| e.status)
+                .collect();
+            assert_eq!(lives, Vec::from_iter(live_status));
+            let (_relay, again) = reconnect(&listener).await;
+            assert_eq!(gap_span(&again).0, next_since);
+        }
+    }
+
+    /// Property (#1409, case 2): a stop while a frame waits for its live permit ends the live session at or before
+    /// the arrival of that frame, whose copy never comes: the session covers no time after the last frame it read,
+    /// also with the stop in the same wake as the frame. The relay drops what it cannot queue. Source of truth: the
+    /// served log of the replay relay, which names the frames that left it, and the instant of each push.
+    #[tokio::test(start_paused = true)]
+    async fn stop_ends_at_the_frame_that_waits() {
+        let events = fixtures::synthetic(2);
+        let room = events.iter().map(|e| event_msg(e).len()).max().unwrap();
+        for wait in [Duration::ZERO, Duration::from_secs(5)] {
+            let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+                "actor-stop-frame-waits-{}-{}.log",
+                std::process::id(),
+                wait.as_secs()
+            ));
+            let mut cfg = config(Vec::new(), 0, vec![Hostile::DropWhenUnread { buffer: 1 }]);
+            cfg.served_log = Some(ServedLog::create(&path).unwrap());
+            let net = replay(cfg).await;
+            let pool = Pool::new(u64::try_from(room).unwrap(), POOL_BYTES, POOL_BYTES);
+            pool.credit().set(POOL_BYTES);
+            let mut run = spawn_with(net.addr(0), pool, Arc::new(Counter::default()));
+            let open = run.open().await;
+            assert_eq!(open.method, Method::Live);
+            net.publish(0, events[0].clone());
+            let Report::Copy {
+                copy: first,
+                permit,
+            } = run.held().await
+            else {
+                panic!("want the first copy");
+            };
+            assert_eq!(first.event().id, events[0].id);
+            net.publish(0, events[1].clone());
+            // The actor reads the frame and waits for room, which the held copy keeps.
+            let late = drain(&mut run).await;
+            assert!(late.is_empty(), "{late:?}");
+            tokio::time::advance(wait).await;
+            let clock = run.clock.clone();
+            let rest = run.stop(Stop::Clean).await;
+            drop(permit);
+            let [Report::SessionEnd(end)] = rest.as_slice() else {
+                panic!("want only the end of the live session: {rest:?}");
+            };
+            let served: Vec<EventId> = std::fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    let f: Vec<&str> = line.split('\t').collect();
+                    assert_eq!(f[2], "live", "{line}");
+                    EventId(hex::decode(f[1]).unwrap().try_into().unwrap())
+                })
+                .collect();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(served, [events[0].id, events[1].id]);
+            let pushed = net.pushed();
+            let arrived = clock.unix_ms_at(pushed[1].at);
+            assert_eq!(
+                (end.session, end.status, end.found),
+                (open.session, Status::Ok, 1)
+            );
+            assert!(
+                end.ended_ms <= arrived,
+                "ended {} after the dropped frame came at {arrived}",
+                end.ended_ms
+            );
+            assert!(end.ended_ms >= clock.unix_ms_at(pushed[0].at));
+        }
+    }
+
+    /// The scripted relay of `refused_live_keeps_the_gap`: what it writes once it read the live and the recovery
+    /// `REQ`, and how the live request ends.
+    const REFUSED_ORDERS: [(&[&str], Status); 3] = [
+        (
+            &[
+                r#"["CLOSED","live","rate-limited: slow down"]"#,
+                r#"["EOSE","gap"]"#,
+            ],
+            Status::Refused,
+        ),
+        (
+            &[
+                r#"["EOSE","gap"]"#,
+                r#"["CLOSED","live","rate-limited: slow down"]"#,
+            ],
+            Status::Refused,
+        ),
+        // No refusal: the recovery answers before the live `REQ`, whose session starts after it.
+        (&[r#"["EOSE","gap"]"#, r#"["EOSE","live"]"#], Status::Ok),
+    ];
+
+    /// Property (#1409, case 3): a recovery answered while no live session runs keeps the gap: the time from its
+    /// request on is unread. Its `EOSE` moves the gap start to its request time, and the next recovery, when the
+    /// live subscription is back (after the host pause of a `rate-limited:` refusal, or at once when the live
+    /// session starts after the recovery's `EOSE`), asks from there − 120 s to its own request time
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written here by hand and the
+    /// `REQ`s the relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn refused_live_keeps_the_gap() {
+        let w = BASE_MS - 3_600_000;
+        for (frames, live_status) in REFUSED_ORDERS {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+            let (mut relay, first) = reconnect(&listener).await;
+            let (since, until) = gap_span(&first);
+            assert_eq!(since, unix_s(w) - 120);
+            for f in frames {
+                relay.feed(Message::text(*f)).await.unwrap();
+            }
+            relay.flush().await.unwrap();
+            if live_status == Status::Refused {
+                assert_eq!(next_req(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+                write(&mut relay, r#"["EOSE","live"]"#).await;
+            }
+            let again = next_req(&mut relay).await;
+            let (again_since, again_until) = gap_span(&again);
+            assert_eq!(again_since, until - 120, "{frames:?}");
+            assert!(again_until >= until);
+            let reports = drain(&mut run).await;
+            let ends: Vec<(Method, Status)> = reports
+                .iter()
+                .filter_map(|r| match r {
+                    Report::SessionEnd(e) => Some((e.method, e.status)),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                ends.contains(&(Method::Req, Status::Interrupted)),
+                "{reports:?}"
+            );
+            if live_status == Status::Refused {
+                assert!(
+                    ends.contains(&(Method::Live, Status::Refused)),
+                    "{reports:?}"
+                );
+            }
+            assert_eq!(
+                run.stop(Stop::Clean)
+                    .await
+                    .iter()
+                    .filter(|r| matches!(r, Report::SessionEnd(e) if e.method == Method::Live && e.status == Status::Ok))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    /// Property (#1409, case 4): a violation in the recovery moves the violation ladder like any other: the live
+    /// session that it ends on the socket resets nothing. A relay that forges every copy of its recovery answer
+    /// ends each recovery `violation`; the waits before the second and the third connection are 15 min and 30 min,
+    /// ±20% (docs/spec/collect.md#backoff). Source of truth: the replay relay's upgrade times.
+    #[tokio::test(start_paused = true)]
+    async fn recovery_violations_move_the_ladder() {
+        let net = replay(config(
+            fixtures::synthetic(20),
+            0,
+            vec![Hostile::ForgedCopy],
+        ))
+        .await;
+        let mut run = spawn(Some((&net, 0)), Some(BASE_MS));
+        let mut ends = Vec::new();
+        while ends.len() < 6 {
+            if let Report::SessionEnd(e) = run.next().await {
+                ends.push((e.method, e.status));
+            }
+        }
+        let per_socket = [
+            (Method::Req, Status::Violation),
+            (Method::Live, Status::Interrupted),
+        ];
+        for socket in ends.chunks(2) {
+            let mut got = socket.to_vec();
+            got.sort_by_key(|&(m, _)| m == Method::Live);
+            assert_eq!(got, per_socket);
+        }
+        let ups = net.counters(0).upgrades;
+        assert!(ups.len() >= 3, "{ups:?}");
+        for (k, (lo, hi)) in [(720, 1_080), (1_440, 2_160)].into_iter().enumerate() {
+            let waited = ups[k + 1] - ups[k];
+            assert!(
+                (Duration::from_secs(lo)..=Duration::from_secs(hi)).contains(&waited),
+                "wait {}: {waited:?}",
+                k + 1
+            );
+        }
     }
 
     /// The start values of docs/spec/collect.md#live, docs/spec/config.md#event-size, docs/spec/flow.md#path and
