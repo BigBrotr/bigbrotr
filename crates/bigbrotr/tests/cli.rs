@@ -481,15 +481,16 @@ fn v02_commands_print_their_flags() {
         bigbrotr(&["status", "--why", "relays"], &[]).status.code(),
         Some(2)
     );
+    // Parsed, then refused before any read: no BIGBROTR_POSTGRES_URL is a configuration error.
     assert_eq!(
         bigbrotr(&["status", "--why", "disk"], &[]).status.code(),
-        Some(1)
+        Some(2)
     );
     assert_eq!(
         bigbrotr(&["status", "relay", "wss://relay.example.com"], &[])
             .status
             .code(),
-        Some(1)
+        Some(2)
     );
 }
 
