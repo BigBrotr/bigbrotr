@@ -223,7 +223,7 @@ mod live {
         assert_eq!(first_end.session, first.session);
         assert_eq!(read(&mut relay).await, r#"["CLOSE","gap"]"#);
 
-        // After the pause: the live `REQ` and the recovery of the refused session.
+        // After the pause: the live `REQ` and the recovery of the refused session, the second of the socket: its own id.
         assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
         let asked = tokio::time::timeout(Duration::from_secs(30), read(&mut relay))
             .await
@@ -236,7 +236,10 @@ mod live {
         assert!(t3 <= until);
         assert_eq!(
             asked,
-            format!(r#"["REQ","gap",{{"since":{},"until":{until}}}]"#, t3 - 120)
+            format!(
+                r#"["REQ","gap-1",{{"since":{},"until":{until}}}]"#,
+                t3 - 120
+            )
         );
 
         // The relay reads nothing more, so it sends no pong: two missed pongs end the socket at its last frame.
