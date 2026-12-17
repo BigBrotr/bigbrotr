@@ -60,7 +60,8 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    origin/dev, then the squash of each ready PR. A PR that does not apply is dropped: status failure, "conflict in
    the train", and a PR comment.
 2. Run the gate once on the train: tools/gate full --no-status <commit> ($GATE in its place only in the
-   self-test; a real run ignores GATE with a line). A train whose tree
+   self-test; a real run ignores GATE with a line), with GATE_TRAIN=1: this gate keeps its priority, every other
+   gate runs at a lower one (tools/gate, "Priority"). A train whose tree
    passed before (.git/green-trees) is not gated again. The gate line logs the seconds and "N tests" when the gate
    prints them.
 3. Red: run the gate on origin/dev alone. Red: run it once more. Green the second time: the line "flaky", and
@@ -332,7 +333,7 @@ def gate(repo, wt, what, reuse=True):
         return True, "", 0
     start = time.time()
     cmd = "%s %s" % (gate_command(), git("rev-parse", "HEAD", cwd=wt))
-    p = subprocess.run(cmd, shell=True, cwd=repo, capture_output=True, text=True)
+    p = subprocess.run(cmd, shell=True, cwd=repo, capture_output=True, text=True, env=dict(os.environ, GATE_TRAIN="1"))
     tests = re.search(r" in \d+s, (\d+) tests", p.stdout)  # the last line of tools/gate full
     log(repo, "gate: %s in %ds%s (%s)" % ("green" if p.returncode == 0 else "red", time.time() - start, ", %s tests" % tests.group(1) if tests else "", what))
     if p.returncode == 0:
@@ -551,6 +552,7 @@ def self_test():
         os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
                           GATE="sh %s" % os.path.join(tmp, "gate.sh"), FAKE=tmp, PATH=tmp + os.pathsep + os.environ["PATH"])
         with open(os.path.join(tmp, "gate.sh"), "w") as f:  # the test gate: red when the commit holds a file named BAD
+            f.write('[ "$GATE_TRAIN" = 1 ] || { echo "no GATE_TRAIN"; exit 1; }\n')  # the train gate keeps its priority
             f.write('if git cat-file -e "$1:BAD" 2>/dev/null; then echo "BAD is in the tree"; exit 1; fi\n')
         with open(os.path.join(tmp, "gh"), "w") as f:
             f.write(FAKE_GH)
