@@ -84,7 +84,7 @@ pub(super) struct Admission {
     pub(super) map: SharedMap,
     /// The window of that load and the Unix millisecond at which the stage closes it.
     pub(super) loaded: Option<(WindowId, i64)>,
-    /// The new bodies of each relay: the live state `sole_closed` closes the relays above the sole-source value.
+    /// The sole-source share of each relay: the live state `sole_closed` closes the relays above its value.
     pub(super) shares: Shares,
 }
 
@@ -338,6 +338,10 @@ impl Stage {
             .entry(p.copy.session())
             .or_insert_with(|| Open::new(p.copy.relay()));
         if !open.asked.matches(p.copy.event()) {
+            // Dropped, but the relay gave a copy: the sole-source share counts a copy of any result.
+            let (relay, id) = (p.copy.relay(), p.copy.event().id);
+            self.shares
+                .copy(relay, &id, p.copy.method(), false, now_ms());
             open.out_of_filter += 1;
             self.metrics.count("out_of_filter", 1);
             return Ok(());
@@ -367,7 +371,12 @@ impl Stage {
             let map = read_map(&self.map);
             for id in ids {
                 match map.known_id(&id) {
-                    Some(known) => open.announced.push(known),
+                    Some(known) => {
+                        // The relay holds the body: a `neg` copy for the sole-source share.
+                        self.shares
+                            .copy(open.relay, &id, Method::Neg, false, now_ms());
+                        open.announced.push(known);
+                    }
                     None if map.skipped(&id) => {}
                     None => wanted.push(id),
                 }
@@ -447,10 +456,13 @@ impl Stage {
             Seen::Known { .. } => "known",
             Seen::New | Seen::Unsure => "new",
         };
-        // The copy that brings a body gives it: every later copy of the id is known.
-        if seen == Seen::New {
-            self.shares.new_body(p.copy.relay(), now_ms());
-        }
+        self.shares.copy(
+            p.copy.relay(),
+            &p.copy.event().id,
+            p.copy.method(),
+            seen == Seen::New,
+            now_ms(),
+        );
         self.metrics.count(result, 1);
         let sent = self.send(Item::Copy(p.copy, seen)).await;
         drop(p.permit);

@@ -13,12 +13,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{KindPolicy, Level, Method, RelayId, SessionId};
+use bigbrotr_core::{EventId, KindPolicy, Level, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Handle, Ids, Limits, Report, Shared, Stop};
 use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
@@ -121,16 +121,19 @@ async fn relays(
 // all do; no live socket is held unread meanwhile; on resume each relay subscribes again and asks its gap as `req`
 // from the end of its live coverage − 120 s; every session of the run ends in the record. Source of truth:
 // docs/spec/flow.md#governor (`sole_closed`, `closed`, `SoleSourceHigh` 25%), docs/spec/collect.md#live (rule 4, the
-// 120 s margin of the recovery); the shares by hand: the flooding relay pushes new bodies at 20/s, the two others
-// share 3 bodies, so only the flooding relay passes 25%. Hostile: a relay that floods new bodies. Race: the states
-// change while copies flow. The admission stage reads as the SQL user `collect`.
+// 120 s margin of the recovery), docs/spec/flow.md#sole-source; the shares by hand: once both other relays read
+// live, the test publishes the same 100 bodies on each, so each body that one makes new the other also gives, and
+// neither is alone on any (by the first copy, each would hold about 50 of them); the flooding relay pushes bodies of
+// its own at 20/s, so it alone passes 25%. The sample takes every id from 30 ids on, so a test of seconds reaches
+// the floor. Hostile: a relay that floods new bodies. Race: the states change while copies flow. The admission stage
+// reads as the SQL user `collect`.
 #[tokio::test]
 async fn guard_closes_subscriptions() {
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic(3),
         relays: 2,
-        rate: Rate::live(5.0),
+        rate: Rate::live(0.0),
         hostile: vec![Hostile::Flood {
             months: 0,
             per_s: 20,
@@ -152,7 +155,10 @@ async fn guard_closes_subscriptions() {
     let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
     let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
-    let shares = Shares::default();
+    let shares = Shares::new(Sample {
+        every: 1,
+        floor: 30,
+    });
     let mut registry = Registry::default();
     let admission = Admission {
         read: admit::read_of(Arc::clone(&store)),
@@ -236,14 +242,33 @@ async fn guard_closes_subscriptions() {
             live_open.insert(s.relay);
         }
     }
+    // Each of the 100 bodies goes to both other relays, after both read live.
+    let base = u64::try_from(now_ms() / 1_000).unwrap();
+    for e in synthetic_at(100, base) {
+        net.publish(0, e.clone());
+        net.publish(1, e);
+    }
     let only_flood: HashSet<RelayId> = [flood].into();
+    // Both other relays have given all 100 bodies, each of them is alone on none, and only the flooding relay is above.
+    let others: HashSet<RelayId> = relays.iter().map(|r| r.0).filter(|r| *r != flood).collect();
     tokio::time::timeout(DEADLINE, async {
-        while shares.above(SOLE_SOURCE_HIGH, now_ms()) != only_flood {
+        loop {
+            let all = {
+                let s = shares.0.lock().unwrap();
+                s.ids.values().filter(|f| others.contains(&f.relay)).count()
+            };
+            let alone = alone(&shares);
+            if all == 100
+                && others.iter().all(|r| !alone.contains_key(r))
+                && shares.above(SOLE_SOURCE_HIGH, now_ms()) == only_flood
+            {
+                break;
+            }
             acks.changed().await.unwrap();
         }
     })
     .await
-    .expect("the flooding relay never gave more than 25% of the new bodies");
+    .expect("the flooding relay never alone gave more than 25% of the new bodies");
 
     // `sole_closed`: the flooding relay closes; no live session of another relay ends.
     let sole_close_s = now_ms() / 1_000;
@@ -386,35 +411,124 @@ fn cold_hold_keeps_the_governor_credit() {
     assert!(pool.try_take(PoolKind::History, 1_000).is_some());
 }
 
-// Property: the share of a relay counts the new bodies it gave in the last 24 h; a bucket older than 24 h leaves the
-// sum, and a relay at exactly the value is not above it. Source of truth: data.md `relay_status.sole_source` (last
-// 24 h), docs/spec/flow.md#alerts (more than 25%); the counts by hand.
+/// The id of number `n`: distinct for each `n`.
+fn id(n: u64) -> EventId {
+    let mut b = [0; 32];
+    b[..8].copy_from_slice(&n.to_le_bytes());
+    EventId(b)
+}
+
+/// The sampled ids of `shares` whose first relay is still alone on them, by relay.
+fn alone(shares: &Shares) -> HashMap<RelayId, usize> {
+    let s = shares.0.lock().unwrap();
+    let mut out = HashMap::new();
+    for f in s.ids.values().filter(|f| f.alone) {
+        *out.entry(f.relay).or_default() += 1;
+    }
+    out
+}
+
+// Property: the share counts only the bodies of a relay that no other relay gave: a relay whose live bodies a second
+// relay also sends, by any method and verdict, is not above the value, while a relay that floods bodies of its own
+// is; a second copy from the same relay changes nothing; history bodies are in no share. Source of truth:
+// docs/spec/flow.md#sole-source with the sample of the spec (1 in 64, floor 1,000); the counts by hand: relay 1 makes
+// 60,000 bodies new and relay 2 sends each of them, relay 3 makes 40,000 new alone, so relay 3 holds 40% and relay 1
+// 0% (by the first copy, relay 1 would hold 60%). Hostile: the flooding relay; it also sends each body twice.
 #[test]
-fn shares_of_the_last_24_hours() {
+fn sole_source_counts_only_this_relay() {
     let shares = Shares::default();
+    let now = 1_000 * 3_600_000;
+    let methods = [Method::Live, Method::Req, Method::Neg];
+    for n in 0..60_000 {
+        shares.copy(RelayId(1), &id(n), Method::Live, true, now);
+        let by = methods[usize::try_from(n % 3).unwrap()];
+        shares.copy(RelayId(2), &id(n), by, false, now);
+    }
+    for n in 60_000..100_000 {
+        shares.copy(RelayId(3), &id(n), Method::Live, true, now);
+        shares.copy(RelayId(3), &id(n), Method::Live, false, now);
+    }
+    // History bodies: new, but by `req`, so in no share and not in the sample's total.
+    for n in 100_000..200_000 {
+        shares.copy(RelayId(4), &id(n), Method::Req, true, now);
+    }
+    let sampled = shares.0.lock().unwrap().ids.len();
+    // 100,000 / 64 = 1,562; 6 standard deviations either way.
+    assert!((1_330..=1_800).contains(&sampled), "{sampled} ids sampled");
+    assert_eq!(
+        shares.above(SOLE_SOURCE_HIGH, now),
+        [RelayId(3)].into(),
+        "only the relay alone on its bodies is above 25%"
+    );
+    assert!(!alone(&shares).contains_key(&RelayId(1)));
+}
+
+// Property: below the floor of sampled ids no relay has a share, even one alone on every body; at the floor it has.
+// The key of each process draws its own sample. Source of truth: docs/spec/flow.md#sole-source (fewer than 1,000
+// sampled ids: no share; a hash under a key of the process); the counts by hand.
+#[test]
+fn sole_source_floor_and_key() {
+    let now = 1_000 * 3_600_000;
+    let shares = Shares::default();
+    // 30,000 / 64 = 469 sampled ids, far under 1,000.
+    for n in 0..30_000 {
+        shares.copy(RelayId(1), &id(n), Method::Live, true, now);
+    }
+    assert!(shares.above(SOLE_SOURCE_HIGH, now).is_empty());
+    let few = Shares::new(Sample {
+        every: 1,
+        floor: 10,
+    });
+    for n in 0..9 {
+        few.copy(RelayId(1), &id(n), Method::Live, true, now);
+    }
+    assert!(few.above(SOLE_SOURCE_HIGH, now).is_empty(), "9 ids of 10");
+    few.copy(RelayId(1), &id(9), Method::Live, true, now);
+    assert_eq!(few.above(SOLE_SOURCE_HIGH, now), [RelayId(1)].into());
+    // Two processes sample other ids: a relay cannot learn the sample of one from another.
+    let other = Shares::default();
+    for n in 0..30_000 {
+        other.copy(RelayId(1), &id(n), Method::Live, true, now);
+    }
+    let (a, b) = (shares.0.lock().unwrap(), other.0.lock().unwrap());
+    let both = a.ids.keys().filter(|k| b.ids.contains_key(k)).count();
+    // Independent samples share about 469 / 64 = 7 ids.
+    assert!(both < 60, "{both} ids in both samples");
+}
+
+// Property: the share covers the last 24 h: an hour older than 24 h leaves the sum and its ids leave the sample, so a
+// copy that comes later changes no share; a relay at exactly the value is not above it. Source of truth:
+// docs/spec/flow.md#sole-source (the last 24 h, hourly buckets), docs/spec/flow.md#alerts (more than 25%); the counts
+// by hand.
+#[test]
+fn sole_source_of_the_last_24_hours() {
+    let shares = Shares::new(Sample { every: 1, floor: 1 });
     let hour = 3_600_000;
     let start = 1_000 * hour;
-    for _ in 0..6 {
-        shares.new_body(RelayId(1), start);
+    for n in 0..6 {
+        shares.copy(RelayId(1), &id(n), Method::Live, true, start);
     }
-    for _ in 0..2 {
-        shares.new_body(RelayId(2), start + hour);
-        shares.new_body(RelayId(3), start + hour);
+    for n in 6..8 {
+        shares.copy(RelayId(2), &id(n), Method::Live, true, start + hour);
+        shares.copy(RelayId(3), &id(n + 2), Method::Live, true, start + hour);
     }
     // 6, 2, 2 of 10: only relay 1 is above 25%.
     assert_eq!(
         shares.above(SOLE_SOURCE_HIGH, start + hour),
         [RelayId(1)].into()
     );
-    // 24 h after the first bucket it leaves: 2 and 2 of 4 are 50% each.
+    // 24 h after the first hour it leaves: 2 and 2 of 4 are 50% each.
     assert_eq!(
         shares.above(SOLE_SOURCE_HIGH, start + 24 * hour),
         [RelayId(2), RelayId(3)].into()
     );
+    // A live body of the next hour drops the ids of the first one from the sample.
+    shares.copy(RelayId(5), &id(11), Method::Live, true, start + 24 * hour);
+    assert_eq!(shares.0.lock().unwrap().ids.len(), 5);
     // One of 4 is exactly 25%: not above.
-    let even = Shares::default();
+    let even = Shares::new(Sample { every: 1, floor: 1 });
     for r in 1..=4 {
-        even.new_body(RelayId(r), start);
+        even.copy(RelayId(r), &id(u64::from(r)), Method::Live, true, start);
     }
     assert!(even.above(SOLE_SOURCE_HIGH, start).is_empty());
     assert!(Shares::default().above(SOLE_SOURCE_HIGH, start).is_empty());

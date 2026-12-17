@@ -10,12 +10,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::permit::{Credit, Pool};
+use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_store::governor::{self, Clock, Governor, Live};
 use bigbrotr_store::writer::{Ack, ColdBytes};
@@ -24,10 +25,10 @@ use tokio::sync::{mpsc, watch};
 
 use crate::config::{self, Derived};
 
-/// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay that gave more than this share of the new bodies of the last
-/// 24 h closes its live subscription first past the history guard (start value).
+/// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
+/// subscription first past the history guard (start value).
 pub(super) const SOLE_SOURCE_HIGH: f64 = 0.25;
-/// The share of a relay is counted in buckets of this many milliseconds, over `SHARE_BUCKETS` of them.
+/// The sole-source share is counted in buckets of this many milliseconds, over `SHARE_BUCKETS` of them.
 const SHARE_BUCKET_MS: i64 = 3_600_000;
 const SHARE_BUCKETS: usize = 24;
 /// The chain times of acknowledged epochs that wait for the next governor tick; past it a time is dropped, never
@@ -58,46 +59,164 @@ pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governo
     }
 }
 
-/// The new bodies that each relay gave, in hourly buckets over the last 24 h (`relay_status.sole_source`,
-/// docs/spec/flow.md#governor). A body is counted for the relay whose copy made it new, once: every later copy of it
-/// is known. The admission stage counts; the flow reads. Clones share the counts.
-#[derive(Clone, Default)]
-pub(super) struct Shares(Arc<Mutex<VecDeque<Bucket>>>);
+/// The sample of the sole-source share: 1 id in `every`, and no share while fewer than `floor` sampled ids are in
+/// the 24 h (docs/spec/flow.md#sole-source).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sample {
+    pub(super) every: u64,
+    pub(super) floor: u64,
+}
 
-/// One hour of `Shares`: its number since 1970, and the new bodies of each relay in it.
-type Bucket = (i64, HashMap<RelayId, u64>);
+/// The sample of docs/spec/flow.md#sole-source: 1 id in 64, at least 1,000 ids.
+pub(super) const SAMPLE: Sample = Sample {
+    every: 64,
+    floor: 1_000,
+};
+
+/// The sole-source share of each relay (docs/spec/flow.md#sole-source): of the sampled bodies that a live copy made
+/// new in the last 24 h, the share whose first copy came on the relay's live subscription and of which no other
+/// relay gave a copy since. The admission stage tells it every copy; the flow reads. Clones share the counts.
+#[derive(Clone)]
+pub(super) struct Shares(Arc<Mutex<Sampled>>);
+
+impl Default for Shares {
+    fn default() -> Shares {
+        Shares::new(SAMPLE)
+    }
+}
+
+struct Sampled {
+    sample: Sample,
+    /// The key of the process: a relay cannot choose ids that fall in the sample.
+    key: RandomState,
+    /// Each sampled id that live made new in the 24 h: the relay of its first copy, its hour, and whether that relay
+    /// is still alone on it.
+    ids: HashMap<EventId, First>,
+    /// The hours of the 24 h, oldest first.
+    hours: VecDeque<Hour>,
+}
+
+#[derive(Clone, Copy)]
+struct First {
+    relay: RelayId,
+    hour: i64,
+    alone: bool,
+}
+
+/// One hour: its number since 1970, the sampled ids that live made new in it, and those still alone, by relay.
+struct Hour {
+    hour: i64,
+    new: u64,
+    alone: HashMap<RelayId, u64>,
+}
 
 impl Shares {
-    /// `relay` gave a new body at `now_ms`.
-    pub(super) fn new_body(&self, relay: RelayId, now_ms: i64) {
-        let bucket = now_ms.div_euclid(SHARE_BUCKET_MS);
-        let mut buckets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if buckets.back().is_none_or(|(b, _)| *b < bucket) {
-            buckets.push_back((bucket, HashMap::new()));
+    pub(super) fn new(sample: Sample) -> Shares {
+        Shares(Arc::new(Mutex::new(Sampled {
+            sample,
+            key: RandomState::new(),
+            ids: HashMap::new(),
+            hours: VecDeque::new(),
+        })))
+    }
+
+    /// A copy of `id` from `relay` at `now_ms`, by `method`; `new`: it made the body new. Every copy that reaches
+    /// admission comes here, whatever its method and its verdict.
+    pub(super) fn copy(
+        &self,
+        relay: RelayId,
+        id: &EventId,
+        method: Method,
+        new: bool,
+        now_ms: i64,
+    ) {
+        let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !s.key.hash_one(id).is_multiple_of(s.sample.every.max(1)) {
+            return;
         }
-        if let Some((_, counts)) = buckets.back_mut() {
-            *counts.entry(relay).or_default() += 1;
-        }
-        while buckets.len() > SHARE_BUCKETS {
-            buckets.pop_front();
+        if new && method == Method::Live {
+            s.first(relay, *id, now_ms.div_euclid(SHARE_BUCKET_MS));
+        } else {
+            s.also(relay, id);
         }
     }
 
-    /// The relays whose share of the new bodies of the 24 h before `now_ms` is above `share`.
+    /// The relays whose share in the 24 h before `now_ms` is above `share`; none while the sample is under its floor.
     pub(super) fn above(&self, share: f64, now_ms: i64) -> HashSet<RelayId> {
         let first = now_ms.div_euclid(SHARE_BUCKET_MS) - i64::try_from(SHARE_BUCKETS).unwrap_or(0);
-        let buckets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut sums: HashMap<RelayId, u64> = HashMap::new();
-        for (_, counts) in buckets.iter().filter(|(b, _)| *b > first) {
-            for (relay, n) in counts {
-                *sums.entry(*relay).or_default() += n;
+        let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut alone: HashMap<RelayId, u64> = HashMap::new();
+        let mut new = 0;
+        for h in s.hours.iter().filter(|h| h.hour > first) {
+            new += h.new;
+            for (relay, n) in &h.alone {
+                *alone.entry(*relay).or_default() += n;
             }
         }
-        let total: u64 = sums.values().sum();
-        sums.into_iter()
-            .filter(|&(_, n)| ratio(n, total) > share)
+        if new < s.sample.floor {
+            return HashSet::new();
+        }
+        alone
+            .into_iter()
+            .filter(|&(_, n)| ratio(n, new) > share)
             .map(|(relay, _)| relay)
             .collect()
+    }
+}
+
+impl Sampled {
+    /// A sampled id that a live copy of `relay` made new in `hour`.
+    fn first(&mut self, relay: RelayId, id: EventId, hour: i64) {
+        if self.hours.back().is_none_or(|h| h.hour < hour) {
+            self.hours.push_back(Hour {
+                hour,
+                new: 0,
+                alone: HashMap::new(),
+            });
+            // The hours that left the 24 h leave with their ids: the sample holds one day.
+            let first = hour - i64::try_from(SHARE_BUCKETS).unwrap_or(0);
+            if self.hours.front().is_some_and(|h| h.hour <= first) {
+                self.hours.retain(|h| h.hour > first);
+                self.ids.retain(|_, f| f.hour > first);
+            }
+        }
+        let Some(h) = self.hours.back_mut() else {
+            return;
+        };
+        // A body that the dedupe map made new twice (its id left the map) keeps its first relay.
+        if self.ids.contains_key(&id) {
+            return;
+        }
+        h.new += 1;
+        *h.alone.entry(relay).or_default() += 1;
+        self.ids.insert(
+            id,
+            First {
+                relay,
+                hour: h.hour,
+                alone: true,
+            },
+        );
+    }
+
+    /// A copy of a sampled id from `relay`: when another relay made it new, that relay is no longer alone on it.
+    fn also(&mut self, relay: RelayId, id: &EventId) {
+        let Some(f) = self.ids.get_mut(id) else {
+            return;
+        };
+        if !f.alone || f.relay == relay {
+            return;
+        }
+        f.alone = false;
+        let (of, hour) = (f.relay, f.hour);
+        if let Some(n) = self
+            .hours
+            .iter_mut()
+            .find(|h| h.hour == hour)
+            .and_then(|h| h.alone.get_mut(&of))
+        {
+            *n = n.saturating_sub(1);
+        }
     }
 }
 
