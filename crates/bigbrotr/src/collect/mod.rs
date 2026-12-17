@@ -140,7 +140,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
-    let pool = flow::pools(&derived);
+    let pool = flow::pools(&derived, &handles.core);
     let limits_of_governor = flow::limits(&derived, config.disk_free_min);
     let ((ch, pg), runtime) = match crate::engines(out).and_then(|e| Ok((e, crate::runtime(out)?)))
     {
