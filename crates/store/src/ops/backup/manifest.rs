@@ -57,8 +57,8 @@ pub struct TableEntry {
     pub table: String,
     /// The `partition_id` of `system.parts`; `all` for a table with no `PARTITION BY`.
     pub partition: String,
-    /// `count()` of the partition when its piece was chosen: the rows that a restore of the piece gives, without the
-    /// rows that a lightweight `DELETE` hides.
+    /// `count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its
+    /// chain gives, without the rows that a lightweight `DELETE` hid.
     pub rows: u64,
     pub piece: String,
     pub chain: Vec<String>,
@@ -82,8 +82,8 @@ pub fn piece_path(table: &str, partition: &str, id: &str) -> String {
 /// What the new backup does with one partition that exists now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// Not copied: the manifest names the piece and chain of the newest complete manifest again.
-    Same { piece: String, chain: Vec<String> },
+    /// Not copied: the manifest names the entry of the newest complete manifest again.
+    Same,
     /// Copied whole, with no base.
     Base,
     /// Copied as an increment on `base`; `chain` is the chain of the new piece.
@@ -91,8 +91,9 @@ pub enum Choice {
 }
 
 /// The piece of one partition. `last`: its entry in the newest complete manifest, never a folder at the target, because
-/// an interrupted backup leaves a piece that ClickHouse refuses as a base. `changed`: a part of it was written at or
-/// after the start minute of that manifest. `chain_bad`: a failed proof marked its chain.
+/// an interrupted backup leaves a piece that ClickHouse refuses as a base. `rows`: `count()` of the partition now.
+/// `changed`: a part of it was written at or after the start minute of that manifest. `chain_bad`: a failed proof
+/// marked its chain.
 pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, chain_bad: bool) -> Choice {
     let Some(last) = last else {
         return Choice::Base;
@@ -101,10 +102,7 @@ pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, chain_bad: bo
         return Choice::Base;
     }
     if !changed && last.rows == rows {
-        return Choice::Same {
-            piece: last.piece.clone(),
-            chain: last.chain.clone(),
-        };
+        return Choice::Same;
     }
     // The pieces a restore reads now: the chain and the piece. At MAX_CHAIN the next copy is a base.
     if last.chain.len() + 1 >= MAX_CHAIN {
@@ -203,13 +201,7 @@ mod tests {
         let last = entry("p/b", &["p/a"], 10);
         assert_eq!(choose(None, 10, false, false), Choice::Base);
         assert_eq!(choose(Some(&last), 10, false, true), Choice::Base);
-        assert_eq!(
-            choose(Some(&last), 10, false, false),
-            Choice::Same {
-                piece: "p/b".into(),
-                chain: vec!["p/a".into()]
-            }
-        );
+        assert_eq!(choose(Some(&last), 10, false, false), Choice::Same);
         let inc = Choice::Increment {
             base: "p/b".into(),
             chain: vec!["p/a".into(), "p/b".into()],

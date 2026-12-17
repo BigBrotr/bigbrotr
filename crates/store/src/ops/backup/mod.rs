@@ -294,6 +294,8 @@ pub async fn run_awaiting_at(
 pub enum Point {
     /// After the `count()` of this table, before the first `BACKUP` of its partitions.
     Counted(&'static str),
+    /// After the first `BACKUP` of a partition of this table, before the rows of its piece are read.
+    Copied(&'static str),
     /// After the second read of the partitions, before the manifest.
     Checked,
 }
@@ -618,6 +620,7 @@ async fn backup(
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
     drain(store, target).await?;
+    let reader = PieceReader::open(store).await?;
     let expiry_before = expire(target, cutoff).await?;
     let (existing, _) = manifests(target).await?;
     if existing.iter().any(|m| m.id == id) {
@@ -631,7 +634,8 @@ async fn backup(
     let newest = existing.last();
 
     let (postgres, files, pg_schema, cut) = copy_postgres(&lock.pg, target, id).await?;
-    let (tables, entries, rebased) = copy_clickhouse(store, target, id, newest, pause).await?;
+    let (tables, entries, rebased) =
+        copy_clickhouse(store, target, &reader, id, newest, pause).await?;
 
     let mut config = Vec::new();
     for file in &run.config {
@@ -804,6 +808,9 @@ const RECORD_PARTS: &str = "FROM system.parts \
 /// increment on that manifest's piece. Returns the tables done, the manifest entries and the partitions that left a
 /// bad chain.
 ///
+/// `rows` of a copied partition is read from its piece after its `BACKUP` (`PieceReader`), never from the table: the
+/// table changes under the run, in both directions. An uncopied partition keeps the `rows` of the entry it names again.
+///
 /// `prune` and `keep` hold another lock, so a partition can go while the run copies: after its `count()` (its `BACKUP`
 /// then passes and copies nothing, measured) or, unchanged, after the first read (its old piece then holds a pruned
 /// month). So the partitions are read again after the last `BACKUP`, and an entry stays only when a part that the
@@ -814,6 +821,7 @@ const RECORD_PARTS: &str = "FROM system.parts \
 async fn copy_clickhouse(
     store: &Store,
     target: &Target,
+    reader: &PieceReader,
     id: &str,
     newest: Option<&Manifest>,
     pause: &mut Pause<'_>,
@@ -886,10 +894,15 @@ async fn copy_clickhouse(
             let key = (p.table.clone(), p.partition_id.clone());
             let chain_bad = bad.contains(&key);
             let piece = manifest::piece_path(&p.table, &p.partition_id, id);
-            let rows = counts.get(&p.partition_id).copied().unwrap_or(0);
-            let choice = manifest::choose(last.get(&key), rows, p.changed != 0, chain_bad);
+            let now = counts.get(&p.partition_id).copied().unwrap_or(0);
+            let named = last.get(&key);
+            let choice = manifest::choose(named, now, p.changed != 0, chain_bad);
             let (piece, chain) = match choice {
-                Choice::Same { piece, chain } => (piece, chain),
+                // Not copied: the entry of the newest manifest again, with the rows of its piece.
+                Choice::Same => {
+                    entries.extend(named.cloned());
+                    continue;
+                }
                 Choice::Increment { base, chain } => {
                     match backup_piece(store, target, &p, &piece, Some(&base)).await {
                         Ok(()) => {
@@ -917,6 +930,8 @@ async fn copy_clickhouse(
                     (piece, Vec::new())
                 }
             };
+            reached(pause, |at| matches!(at, Point::Copied(t) if t == table)).await;
+            let rows = reader.rows(store, target, &p.table, &piece).await?;
             entries.push(TableEntry {
                 table: p.table,
                 partition: p.partition_id,
@@ -954,8 +969,10 @@ async fn copy_clickhouse(
     Ok((tables, entries, rebased))
 }
 
-/// `count()` of each partition of `table`: the rows a restore of its piece gives. `sum(rows)` of `system.parts` also
-/// counts the rows that a lightweight `DELETE` hides until a merge (docs/spec/deploy.md#backup).
+/// `count()` of each partition of `table` now. Only the choice of the piece reads it: a partition with the count of
+/// its named entry and no new part is not copied again. It is never the `rows` of a new piece: a merge of repeat
+/// rows (`events`, `sightings`, maintain's `OPTIMIZE ... FINAL`) or a lightweight `DELETE` of `prune` takes rows after
+/// this read, and an insert of collect adds some.
 async fn counts(store: &Store, table: &str) -> Result<BTreeMap<String, u64>, Error> {
     if !safe_segment(table) {
         return Err(failed(format!(
@@ -971,6 +988,97 @@ async fn counts(store: &Store, table: &str) -> Result<BTreeMap<String, u64>, Err
         .await
         .map_err(ch_error(format!("count the rows of {table}")))?;
     Ok(rows.into_iter().collect())
+}
+
+/// Reads the rows of a piece from the piece itself, through a database of the engine `Backup` on it:
+/// `<record database>_piece`, which exists only while one piece is read. ClickHouse opens the piece with its chain as
+/// a restore does, so the count is what `RESTORE` gives, without the rows that a lightweight `DELETE` hid. No other
+/// source is exact: `system.backups` has no row count, and `count.txt` of a part counts the hidden rows too. Measured
+/// on 26.8.59.11, a partition of 50,000,000 rows on the disk `backups`: 60 parts, create 0.1 s, `count()` 2 ms (no
+/// column read); with a `DELETE` mask on every part, `count()` 15 ms and 3 MB read; an empty piece gives 0.
+struct PieceReader {
+    record: String,
+    database: String,
+}
+
+impl PieceReader {
+    /// Drops the database that a killed run left. A database of that name with another engine is not this command's
+    /// and is never dropped: the run stops before its first write.
+    async fn open(store: &Store) -> Result<PieceReader, Error> {
+        let ch = store.clickhouse();
+        let record: String = ch
+            .query("SELECT currentDatabase()")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the name of the database"))?;
+        if !safe_segment(&record) {
+            return Err(failed(format!(
+                "the database {record:?} has a name no piece reader can take; nothing was written"
+            )));
+        }
+        let database = format!("{record}_piece");
+        let engine: Option<String> = ch
+            .query("SELECT engine FROM system.databases WHERE name = ?")
+            .bind(&database)
+            .fetch_optional()
+            .await
+            .map_err(ch_error("read system.databases"))?;
+        match engine.as_deref() {
+            None => {}
+            Some("Backup") => {
+                ch.query(&format!("DROP DATABASE IF EXISTS `{database}` SYNC"))
+                    .execute()
+                    .await
+                    .map_err(ch_error(format!("drop the database {database}")))?;
+            }
+            Some(other) => {
+                return Err(Error::BackupFailed {
+                    detail: format!(
+                        "the database {database} has the engine {other}: backup run reads each piece through a \
+                         database of that name and does not drop one it did not make; nothing was written"
+                    ),
+                    fix: format!(
+                        "rename or drop the database {database} as the admin user, then run it again"
+                    ),
+                });
+            }
+        }
+        Ok(PieceReader { record, database })
+    }
+
+    /// `count()` of `table` in the piece at `piece`, which this run wrote.
+    async fn rows(
+        &self,
+        store: &Store,
+        target: &Target,
+        table: &str,
+        piece: &str,
+    ) -> Result<u64, Error> {
+        let ch = store.clickhouse();
+        let at = || ch_error(format!("count the rows of the piece {piece}"));
+        ch.query(&format!(
+            "CREATE DATABASE `{}` ENGINE = Backup('{}', {})",
+            self.database,
+            self.record,
+            target.clickhouse(piece)
+        ))
+        .execute()
+        .await
+        .map_err(at())?;
+        let rows = ch
+            .query(&format!(
+                "SELECT count() FROM `{}`.`{table}`",
+                self.database
+            ))
+            .fetch_one()
+            .await
+            .map_err(at())?;
+        ch.query(&format!("DROP DATABASE `{}` SYNC", self.database))
+            .execute()
+            .await
+            .map_err(at())?;
+        Ok(rows)
+    }
 }
 
 async fn backup_piece(

@@ -273,18 +273,35 @@ fn entry<'a>(
 
 /// The rows of `piece` (one partition of `events`), restored with its chain by ClickHouse into a table of its own.
 async fn restored(db: &TempDb, piece: &str, name: &str) -> u64 {
+    restored_of(db, "events", piece, name).await
+}
+
+/// The rows of `piece` (one partition of `table`), restored with its chain by ClickHouse into the table `name`. The
+/// table is made first and its merges are stopped, so no merge of repeat rows runs between the restore and the count.
+async fn restored_of(db: &TempDb, table: &str, piece: &str, name: &str) -> u64 {
     let ch = db.clickhouse();
-    ch.query(&format!(
-        "RESTORE TABLE events AS {name} FROM S3(bb_backup, '{}/{piece}')",
-        db.name()
-    ))
-    .execute()
-    .await
-    .unwrap();
+    for query in [
+        format!("CREATE TABLE {name} AS {table}"),
+        format!("SYSTEM STOP MERGES {name}"),
+        format!(
+            "RESTORE TABLE {table} AS {name} FROM S3(bb_backup, '{}/{piece}')",
+            db.name()
+        ),
+    ] {
+        ch.query(&query).execute().await.unwrap();
+    }
     ch.query(&format!("SELECT count() FROM {name}"))
         .fetch_one()
         .await
         .unwrap()
+}
+
+/// Each entry of `m` restores to exactly its `rows`: the piece with its chain, read by ClickHouse's `RESTORE`.
+async fn restores_to_its_rows(db: &TempDb, m: &Manifest, tag: &str) {
+    for (i, e) in m.tables.iter().enumerate() {
+        let held = restored_of(db, &e.table, &e.piece, &format!("r_{tag}{i}")).await;
+        assert_eq!(held, e.rows, "{e:?}");
+    }
 }
 
 async fn rows(db: &TempDb, partition: &str) -> u64 {
@@ -435,7 +452,7 @@ async fn chains_on_manifest() {
     clean(&target).await;
 }
 
-// Property (docs/spec/deploy.md#backup: `rows` is `count()` of the partition): after a lightweight DELETE, whose rows
+// Property (docs/spec/deploy.md#backup: `rows` is `count()` of the piece): after a lightweight DELETE, whose rows
 // stay in the parts until a merge, the manifest names the rows that a query sees and that the restore of the piece
 // gives. Source of truth: the rows inserted and deleted here, count() of the table, and RESTORE of the piece.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1129,7 +1146,7 @@ async fn pruned_partition_leaves_the_manifest() {
 // between the steps of a prune and at the same time as one, and partitions go while it copies. A backup between step
 // 2 and step 3 passes and names what is active then: the events of the months, no sightings of them, and the
 // `running` row of `prune_log`. A backup started together with a prune and with an insert into a kept month passes
-// too, and each piece of `events` that its manifest names holds its `rows` (more only in the month of the insert).
+// too, and each piece of `events` that its manifest names holds its `rows`, the month of the insert too.
 // After each prune ends, the next backup names no dropped partition and every piece of `events` it names restores
 // to its `rows`. Source of truth: the steps of docs/spec/data.md#prune-restart (step 2 drops `sightings`,
 // step 3 `events`), the record of `prune::setup`, and ClickHouse's RESTORE of each piece with its chain.
@@ -1184,11 +1201,7 @@ async fn backup_while_a_prune_runs() {
     let events = beside.tables.iter().filter(|t| t.table == "events");
     for (i, e) in events.enumerate() {
         let held = restored(&twin, &e.piece, &format!("r_c{i}")).await;
-        if e.partition == "202502" {
-            assert!(held >= e.rows, "{e:?} holds {held}");
-        } else {
-            assert_eq!(held, e.rows, "{e:?}");
-        }
+        assert_eq!(held, e.rows, "{e:?}");
     }
     let last = run(twin.store(), &target, plan(t0 + 120)).await.unwrap();
     let m = manifest(&target, &last.id).await;
@@ -1357,5 +1370,205 @@ async fn partition_dropped_after_the_second_read() {
     let third = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
     let m3 = manifest(&target, &third.id).await;
     assert!(m3.tables.iter().all(|t| t.table != "events"), "{m3:?}");
+    clean(&target).await;
+}
+
+async fn sightings_do(db: &TempDb, query: &str) {
+    db.clickhouse().query(query).execute().await.unwrap();
+}
+
+async fn sightings(db: &TempDb, partition: &str) -> u64 {
+    db.clickhouse()
+        .query(&format!(
+            "SELECT count() FROM sightings WHERE _partition_id = '{partition}'"
+        ))
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property (docs/spec/deploy.md#backup: `rows` is the count of the piece; race): rows that leave a partition after
+// the `count()` of its table and before its `BACKUP` are not in `rows`. A merge of repeat rows (`OPTIMIZE ... FINAL`,
+// as maintain runs it) and a lightweight `DELETE` (as `prune` runs it on `sightings`) run at that point of a base
+// and of an increment; every entry of each manifest then restores to exactly its `rows`: 5 of the 10 rows of
+// 202411, 0 of the 6 of 202412, and 3 of the 4 added to 202412. Source of truth: the rows inserted, merged and
+// deleted here, at a point of the run that the test holds (no clock), and ClickHouse's RESTORE of each piece with its
+// chain into a table whose merges are stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_are_the_rows_of_the_piece() {
+    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    // The same 5 keys twice: two parts that a merge folds into 5 rows.
+    insert(&db, NOV, 5, 0).await;
+    insert(&db, NOV, 5, 0).await;
+    insert(&db, DEC, 6, 0).await;
+    let other = super::another_store(&db).await;
+    let t0 = start();
+    let at = Point::Counted("sightings");
+    let first = run_awaiting_at(&other, &target, plan(t0), at, async {
+        assert_eq!(sightings(&db, "202411").await, 10);
+        sightings_do(&db, "OPTIMIZE TABLE sightings PARTITION ID '202411' FINAL").await;
+        sightings_do(
+            &db,
+            &format!("DELETE FROM sightings WHERE created_at >= {DEC}"),
+        )
+        .await;
+    })
+    .await
+    .unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    assert_eq!(entry(&m1, "sightings", "202411").rows, 5, "{m1:?}");
+    assert_eq!(entry(&m1, "sightings", "202412").rows, 0, "{m1:?}");
+    restores_to_its_rows(&db, &m1, "a").await;
+
+    insert(&db, DEC, 4, 100).await;
+    let second = run_awaiting_at(&other, &target, plan(t0 + 60), at, async {
+        assert_eq!(sightings(&db, "202412").await, 4);
+        sightings_do(
+            &db,
+            &format!("DELETE FROM sightings WHERE created_at = {DEC} + 100"),
+        )
+        .await;
+    })
+    .await
+    .unwrap();
+    let m2 = manifest(&target, &second.id).await;
+    let dec = entry(&m2, "sightings", "202412");
+    assert_eq!((dec.rows, dec.chain.len()), (3, 1), "{dec:?}");
+    // 202411 was not copied again: the entry of the first manifest, with the rows of its piece.
+    assert_eq!(
+        entry(&m2, "sightings", "202411"),
+        entry(&m1, "sightings", "202411")
+    );
+    restores_to_its_rows(&db, &m2, "b").await;
+    clean(&target).await;
+}
+
+// Property (race): a lightweight `DELETE` after the `BACKUP` of a partition and before the read of its rows does not
+// change `rows`: the manifest names the 6 rows of the piece, which restores to 6, while the table holds 2. The next
+// run copies the partition again, and its piece holds the 2. Source of truth: the rows inserted and deleted here, at
+// a point of the run that the test holds (no clock), and ClickHouse's RESTORE of each piece with its chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_after_the_piece_is_written() {
+    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 6, 0).await;
+    let other = super::another_store(&db).await;
+    let t0 = start();
+    let at = Point::Copied("sightings");
+    let first = run_awaiting_at(&other, &target, plan(t0), at, async {
+        sightings_do(
+            &db,
+            &format!("DELETE FROM sightings WHERE created_at >= {DEC} + 2"),
+        )
+        .await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(sightings(&db, "202412").await, 2);
+    let m1 = manifest(&target, &first.id).await;
+    let dec = entry(&m1, "sightings", "202412");
+    assert_eq!(dec.rows, 6, "{dec:?}");
+    assert_eq!(
+        restored_of(&db, "sightings", &dec.piece, "r_first").await,
+        6
+    );
+
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let m2 = manifest(&target, &second.id).await;
+    let dec = entry(&m2, "sightings", "202412");
+    assert_eq!((dec.rows, dec.chain.len()), (2, 1), "{dec:?}");
+    assert_eq!(
+        restored_of(&db, "sightings", &dec.piece, "r_second").await,
+        2
+    );
+    clean(&target).await;
+}
+
+async fn piece_database_engine(db: &TempDb) -> Option<String> {
+    db.clickhouse()
+        .query("SELECT engine FROM system.databases WHERE name = ?")
+        .bind(format!("{}_piece", db.name()))
+        .fetch_optional()
+        .await
+        .unwrap()
+}
+
+// Property (restricted, hostile; docs/spec/deploy.md#backup: the rows of a piece are read through the database
+// `<record database>_piece`): no run leaves that database. One that a killed run left is readable by no role user
+// (`collect`, `census`: ACCESS_DENIED), and the next run drops it and passes. A database of that name that is not of
+// the engine `Backup` is not this command's: the run exits 1 and names it before any write at the target, and the
+// database keeps its row. Source of truth: the grants that migrate gives, read by the engine; `system.databases`; the
+// files at the target; the row written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_database_is_this_commands_only() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let ch = db.clickhouse();
+    let scratch = format!("{}_piece", db.name());
+    insert(&db, DEC, 6, 0).await;
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    assert_eq!(piece_database_engine(&db).await, None);
+
+    let m1 = manifest(&target, &first.id).await;
+    ch.query(&format!(
+        "CREATE DATABASE {scratch} ENGINE = Backup('{}', S3(bb_backup, '{}/{}'))",
+        db.name(),
+        db.name(),
+        entry(&m1, "events", "202412").piece
+    ))
+    .execute()
+    .await
+    .unwrap();
+    for user in ["collect", "census"] {
+        let refused = db
+            .clickhouse_as(user)
+            .query(&format!("SELECT count() FROM {scratch}.events"))
+            .fetch_one::<u64>()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
+    }
+    insert(&db, DEC, 3, 100).await;
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    assert_eq!(piece_database_engine(&db).await, None);
+    let m2 = manifest(&target, &second.id).await;
+    assert_eq!(entry(&m2, "events", "202412").rows, 9);
+    assert_eq!(entry(&m2, "sightings", "202412").rows, 9);
+
+    for query in [
+        format!("CREATE DATABASE {scratch}"),
+        format!("CREATE TABLE {scratch}.mine (n UInt8) ENGINE = MergeTree ORDER BY n"),
+        format!("INSERT INTO {scratch}.mine VALUES (7)"),
+    ] {
+        ch.query(&query).execute().await.unwrap();
+    }
+    let before: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
+    insert(&db, DEC, 1, 200).await;
+    let e = run(db.store(), &target, plan(t0 + 120)).await.unwrap_err();
+    let kept: Vec<u8> = ch
+        .query(&format!("SELECT n FROM {scratch}.mine"))
+        .fetch_all()
+        .await
+        .unwrap();
+    ch.query(&format!("DROP DATABASE {scratch} SYNC"))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(kept, [7]);
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(
+        matches!(&e, Error::BackupFailed { detail, fix }
+            if detail.contains(&scratch) && detail.contains("nothing was written") && fix.contains(&scratch)),
+        "{e}"
+    );
+    let after: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
+    assert_eq!(before, after);
     clean(&target).await;
 }
