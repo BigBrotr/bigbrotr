@@ -1015,3 +1015,176 @@ async fn collection_write_under_backup() {
     assert!(writes >= 2, "{writes} writes ran beside the BACKUPs");
     clean(&target).await;
 }
+
+/// The entries of `m` in a partition that `prune --before 2025-01` drops (`super::prune::M`).
+fn pruned_entries(m: &Manifest) -> Vec<(&str, &str)> {
+    m.tables
+        .iter()
+        .filter(|t| ["events", "sightings", "samples"].contains(&t.table.as_str()))
+        .filter(|t| ["202411", "202412"].contains(&t.partition.as_str()))
+        .map(|t| (t.table.as_str(), t.partition.as_str()))
+        .collect()
+}
+
+/// Every file at the target under the pieces of the dropped partitions of `events`.
+async fn pruned_pieces(target: &Target) -> Vec<String> {
+    files(target)
+        .await
+        .into_iter()
+        .map(|(p, _)| p)
+        .filter(|p| {
+            p.starts_with("pieces/events/202411/") || p.starts_with("pieces/events/202412/")
+        })
+        .collect()
+}
+
+/// The state and step of the one `prune_log` row in `piece`, restored with its chain into a table of its own: the
+/// `removed` marker as a restore gives it.
+async fn restored_marker(db: &TempDb, piece: &str, name: &str) -> Vec<(String, u8)> {
+    let ch = db.clickhouse();
+    ch.query(&format!(
+        "RESTORE TABLE prune_log AS {name} FROM S3(bb_backup, '{}/{piece}')",
+        db.name()
+    ))
+    .execute()
+    .await
+    .unwrap();
+    ch.query(&format!(
+        "SELECT toString(state), step FROM {name} FINAL ORDER BY id"
+    ))
+    .fetch_all()
+    .await
+    .unwrap()
+}
+
+// Property (docs/spec/deploy.md#backup: "A partition that `prune` or `keep` dropped has no active part, so it leaves
+// the next manifest, and its pieces expire with the last kept manifest that names them"): after `prune --before`, the
+// next backup names no dropped partition, keeps the unchanged ones on their old piece and holds the `removed` marker
+// (`prune_log`); the backup from before the prune still restores its month while it is kept; 36 days later no file of
+// a dropped partition is left. Race: a run killed between a piece and its manifest left a piece of a month that the
+// prune then dropped; expiry removes it. Source of truth: the record of `prune::setup` (5 events at second 1,000 of
+// 2024-11), the partitions that `prune --before 2025-01` drops, and the listing of the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pruned_partition_leaves_the_manifest() {
+    let (db, _, _) = super::prune::setup().await;
+    let target = target(&db).await;
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    assert_eq!(pruned_entries(&m1).len(), 6, "{m1:?}");
+    let nov = entry(&m1, "events", "202411").piece.clone();
+
+    let killed = id_of(&db, t0 + 60).await;
+    db.clickhouse()
+        .query(&format!(
+            "BACKUP TABLE events PARTITION ID '202411' TO S3(bb_backup, '{}/pieces/events/202411/{killed}')",
+            db.name()
+        ))
+        .execute()
+        .await
+        .unwrap();
+    target
+        .put(
+            &format!("backups/{killed}/postgres/job.copy.zst"),
+            b"x".to_vec(),
+        )
+        .await
+        .unwrap();
+
+    super::prune::prune_m(db.store()).await.unwrap();
+    let second = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    assert_eq!(
+        (second.expiry_before.incomplete, second.expiry_before.pieces),
+        (1, 1),
+        "{second:?}"
+    );
+    let m2 = manifest(&target, &second.id).await;
+    assert!(pruned_entries(&m2).is_empty(), "{m2:?}");
+    assert_eq!(
+        entry(&m2, "events", "202501"),
+        entry(&m1, "events", "202501")
+    );
+    assert_eq!(
+        restored_marker(&db, &entry(&m2, "prune_log", "all").piece, "r_log").await,
+        [("done".to_owned(), 3)]
+    );
+    // The first backup is in the kept set, so its piece of the dropped month is still there and restores.
+    assert_eq!(restored(&db, &nov, "r_nov").await, 5);
+
+    let third = run(db.store(), &target, plan(t0 + 36 * 86_400))
+        .await
+        .unwrap();
+    assert_eq!(third.expiry_before.backups, 2, "{third:?}");
+    let m3 = manifest(&target, &third.id).await;
+    assert!(pruned_entries(&m3).is_empty(), "{m3:?}");
+    assert_eq!(pruned_pieces(&target).await, Vec::<String>::new());
+    clean(&target).await;
+}
+
+// Property (race, hostile): a backup and a prune are not one writer: each has its own lock, so a backup can run
+// between the steps of a prune and at the same time as one, and partitions go while it copies. A backup between step
+// 2 and step 3 passes and names what is active then: the events of the months, no sightings of them, and the
+// `running` row of `prune_log`. A backup started together with a prune and with an insert into a kept month passes
+// too. After each prune ends, the next backup names no dropped partition and every piece of `events` it names
+// restores to its `rows`. Source of truth: the steps of docs/spec/data.md#prune-restart (step 2 drops `sightings`,
+// step 3 `events`), the record of `prune::setup`, and ClickHouse's RESTORE of each piece with its chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_while_a_prune_runs() {
+    use super::prune::{M, month, prune_m, setup};
+    use bigbrotr_store::ops::prune::{History, before_awaiting_after};
+
+    let (db, _, _) = setup().await;
+    let target = target(&db).await;
+    let other = super::another_store(&db).await;
+    let t0 = start();
+    let mut between = None;
+    before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
+        between = Some(run(&other, &target, plan(t0)).await.unwrap());
+    })
+    .await
+    .unwrap();
+    let m1 = manifest(&target, &between.unwrap().id).await;
+    assert_eq!(
+        pruned_entries(&m1),
+        [("events", "202411"), ("events", "202412")]
+    );
+    assert_eq!(entry(&m1, "events", "202411").rows, 5);
+    assert_eq!(
+        restored_marker(&db, &entry(&m1, "prune_log", "all").piece, "r_log").await,
+        [("running".to_owned(), 2)]
+    );
+    let after = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let m2 = manifest(&target, &after.id).await;
+    assert!(pruned_entries(&m2).is_empty(), "{m2:?}");
+    for (i, e) in m2.tables.iter().filter(|t| t.table == "events").enumerate() {
+        assert_eq!(restored(&db, &e.piece, &format!("r_a{i}")).await, e.rows);
+    }
+    clean(&target).await;
+
+    let (twin, _, _) = setup().await;
+    let target = self::target(&twin).await;
+    let (a, b) = (
+        super::another_store(&twin).await,
+        super::another_store(&twin).await,
+    );
+    run(twin.store(), &target, plan(t0)).await.unwrap();
+    let feb = month("2025-02").start_s();
+    let (pruned, copied, ()) = tokio::join!(
+        prune_m(&a),
+        run(&b, &target, plan(t0 + 60)),
+        insert(&twin, feb, 7, 5_000)
+    );
+    pruned.unwrap();
+    copied.unwrap();
+    let last = run(twin.store(), &target, plan(t0 + 120)).await.unwrap();
+    let m = manifest(&target, &last.id).await;
+    assert!(pruned_entries(&m).is_empty(), "{m:?}");
+    assert_eq!(
+        entry(&m, "events", "202502").rows,
+        rows(&twin, "202502").await
+    );
+    for (i, e) in m.tables.iter().filter(|t| t.table == "events").enumerate() {
+        assert_eq!(restored(&twin, &e.piece, &format!("r_b{i}")).await, e.rows);
+    }
+    clean(&target).await;
+}
