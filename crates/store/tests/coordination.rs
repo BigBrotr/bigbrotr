@@ -3,8 +3,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::future::Future;
-use std::pin::pin;
-use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
@@ -43,16 +41,43 @@ fn gov(v: u64) -> Governor {
     }
 }
 
-/// Polls `f` `n` times, then drops it: a read cancelled in flight.
-async fn cancel_after<F: Future>(f: F, n: usize) {
-    let mut f = pin!(f);
-    for _ in 0..n {
-        let polled = std::future::poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx).is_ready())).await;
-        if polled {
-            return;
-        }
-        tokio::task::yield_now().await;
+/// Holds `table` on `lock` until `read` waits on it, drops `read` there, then frees the table: a read cancelled
+/// between its statements, after the ones before the statement on `table` ran.
+async fn cancel_blocked<F: Future>(
+    read: F,
+    table: &str,
+    lock: &tokio_postgres::Client,
+    watch: &tokio_postgres::Client,
+) {
+    lock.batch_execute(&format!(
+        "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+    ))
+    .await
+    .unwrap();
+    tokio::select! {
+        biased;
+        () = until_blocked(watch, table) => {}
+        _ = read => panic!("a read of {table} ended under the lock"),
     }
+    lock.batch_execute("COMMIT").await.unwrap();
+}
+
+/// After one round trip on `c`, which ends after any message that a cancelled read left queued, no backend of this
+/// database is inside a transaction while idle: a cancelled read left none open.
+async fn no_open_transaction(c: &Coordination, watch: &tokio_postgres::Client) {
+    c.w_ms().await.unwrap();
+    let open: Vec<String> = watch
+        .query(
+            "SELECT state FROM pg_stat_activity WHERE datname = current_database() \
+             AND state LIKE 'idle in transaction%'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(open, Vec::<String>::new(), "a transaction left open");
 }
 
 /// The `batch` rows of collect by SQL, the highest epoch first.
@@ -138,8 +163,10 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
 // Property: `Coordination::connect` takes a PostgreSQL URL alone and gives each read equal to the read through the
 // store's connection: the snapshot (governor row, newest epochs of collect, marked days), every relay status row with
 // its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse database is dropped first, so
-// no read can need it, and the session is read-only, so no read writes. A read cancelled in flight, after each number
-// of polls, leaves no transaction open: the next snapshot sees a governor row written after the cancel. A read while
+// no read can need it, and the session is read-only, so no read writes. A read cancelled in flight leaves no
+// transaction open: each read is dropped while a statement of it waits on a table lock, the snapshot once at each of
+// its three statements; then no backend of the database is idle in a transaction (`pg_stat_activity`), and the next
+// snapshot sees a governor row written after the cancel. A read while
 // the governor row is written again and again gives one whole row each time, never older than the last read. A URL
 // that is not one is a usage error; a database that does not exist an engine error. Source of truth: the rows
 // written here, read by SQL and by the row functions on the store's connection.
@@ -202,16 +229,20 @@ async fn reads_equal_store() {
     let status2 = canonical("wss://status2.example.com").unwrap();
     assert_eq!(c.relay(&status2).await.unwrap(), RelayLookup::NoRow);
 
-    // Cancelled reads, each after 1 to 5 polls, then a governor row that only a new snapshot can see.
-    for n in 1..=5 {
-        cancel_after(c.snapshot(10), n).await;
-        cancel_after(c.relay(&status2), n).await;
-        cancel_after(c.relay_statuses(), n).await;
-        let v = 100 + u64::try_from(n).unwrap();
+    // Cancelled reads, each at a statement held by a lock, then a governor row that only a new snapshot can see.
+    let lock = connect(&db.postgres_url()).await;
+    let watch = connect(&db.postgres_url()).await;
+    for (v, table) in (101..).zip(["governor", "batch", "marked_day"]) {
+        cancel_blocked(c.snapshot(10), table, &lock, &watch).await;
+        no_open_transaction(&c, &watch).await;
         row::upsert(pg, &gov(v)).await.unwrap();
         assert_eq!(c.snapshot(10).await.unwrap().governor, Some(gov(v)));
-        check(&mut c, &db, &keys).await;
     }
+    cancel_blocked(c.relay(&status2), "relay_status", &lock, &watch).await;
+    no_open_transaction(&c, &watch).await;
+    cancel_blocked(c.relay_statuses(), "relay_status", &lock, &watch).await;
+    no_open_transaction(&c, &watch).await;
+    check(&mut c, &db, &keys).await;
 
     // The governor row written again and again on the store's connection while `Coordination` reads it.
     let versions = 250;
@@ -259,7 +290,7 @@ async fn reads_equal_store() {
 async fn relay_lookup_three_answers() {
     let db = TempDb::new().await;
     let pg = db.postgres();
-    let mut c = Coordination::connect(&read_only_url(&db)).await.unwrap();
+    let c = Coordination::connect(&read_only_url(&db)).await.unwrap();
     let id = db
         .store()
         .relay_id(&canonical("wss://Lookup.Example.com/").unwrap(), "operator")
@@ -374,15 +405,15 @@ fn state(s: &Snapshot) -> (u64, u64, usize) {
     (g, e, s.marked_days.len())
 }
 
-/// Waits, without a clock, until a statement of this database waits on a lock of the `marked_day` table.
-async fn until_blocked(watch: &tokio_postgres::Client) {
+/// Waits, without a clock, until a statement of this database waits on a lock of `table`.
+async fn until_blocked(watch: &tokio_postgres::Client, table: &str) {
     loop {
         let n: i64 = watch
             .query_one(
                 "SELECT count(*) FROM pg_locks WHERE NOT granted AND database = \
                    (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                 AND relation = 'marked_day'::regclass",
-                &[],
+                 AND relation = $1::text::regclass",
+                &[&table],
             )
             .await
             .unwrap()
@@ -414,7 +445,7 @@ async fn snapshot_is_one_state() {
 
     write_state(&writer, 2, true).await;
     let commit = async {
-        until_blocked(&watch).await;
+        until_blocked(&watch, "marked_day").await;
         writer.batch_execute("COMMIT").await.unwrap();
     };
     let (s, ()) = tokio::join!(c.snapshot(5), commit);
@@ -437,7 +468,7 @@ async fn snapshot_is_one_state() {
         }
     };
     let commit = async {
-        until_blocked(&watch).await;
+        until_blocked(&watch, "marked_day").await;
         writer.batch_execute("COMMIT").await.unwrap();
     };
     let (mixed, ()) = tokio::join!(separate, commit);

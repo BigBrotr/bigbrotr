@@ -70,28 +70,16 @@ impl Coordination {
         relay_status::list(&self.pg).await
     }
 
-    /// The status of the relay whose stored URL is `url`. `RelayUrl` is the canonical form that the `relay` table
-    /// stores, so two spellings of one URL find one relay.
-    pub async fn relay(&mut self, url: &RelayUrl) -> Result<RelayLookup, Error> {
-        let tx = self.read_only().await?;
-        let at = "read the relay of a URL";
-        let row = tx
-            .query_opt("SELECT id FROM relay WHERE url = $1", &[&url.as_str()])
-            .await
-            .map_err(pg_error(at))?;
-        let id: Option<i32> = row
-            .map(|r| r.try_get(0))
-            .transpose()
-            .map_err(pg_error(at))?;
-        let lookup = match id {
-            None => RelayLookup::NoRelay,
-            Some(id) => match relay_status::read(&tx, id).await? {
-                None => RelayLookup::NoRow,
-                Some(row) => RelayLookup::Row(Box::new(row)),
+    /// The status of the relay whose stored URL is `url`, in one statement. `RelayUrl` is the canonical form that the
+    /// `relay` table stores, so two spellings of one URL find one relay.
+    pub async fn relay(&self, url: &RelayUrl) -> Result<RelayLookup, Error> {
+        Ok(
+            match relay_status::read_url(&self.pg, url.as_str()).await? {
+                None => RelayLookup::NoRelay,
+                Some(None) => RelayLookup::NoRow,
+                Some(Some(row)) => RelayLookup::Row(Box::new(row)),
             },
-        };
-        end(tx).await?;
-        Ok(lookup)
+        )
     }
 
     /// W, in Unix milliseconds: the highest `w` of collect, as `Store::w_ms` reads it; `None` before its first epoch.
