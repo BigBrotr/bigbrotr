@@ -101,6 +101,11 @@ pub const POSTGRES: &[Migration] = &[
         name: "chain_token",
         sql: include_str!("../../../../migrations/postgres/0004_chain_token.sql"),
     },
+    Migration {
+        version: 5,
+        name: "epoch_journal",
+        sql: include_str!("../../../../migrations/postgres/0005_epoch_journal.sql"),
+    },
 ];
 
 pub fn list(engine: Engine) -> &'static [Migration] {

@@ -62,6 +62,11 @@ struct Row {
 
 /// The keys of `keys` that `events` holds. One read per `BATCH` keys; none for no key.
 pub async fn resolve(store: &Store, keys: &[Key]) -> Result<Vec<Found>, Error> {
+    read(store.clickhouse(), keys).await
+}
+
+/// `resolve` with the client `ch`: the writer reads with its own user (`Writer::complete_journal`).
+pub(crate) async fn read(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Found>, Error> {
     let mut found = Vec::new();
     for batch in keys.chunks(BATCH) {
         let mut data = Vec::with_capacity(batch.len() * KEY_BYTES);
@@ -92,7 +97,7 @@ pub async fn resolve(store: &Store, keys: &[Key]) -> Result<Vec<Found>, Error> {
              GROUP BY kind, pubkey, created_at, id",
             params.join(", ")
         );
-        let mut query = store.clickhouse().query(&sql);
+        let mut query = ch.query(&sql);
         for (n, field) in fields.into_iter().enumerate() {
             query = query.param(&format!("k{n}"), field);
         }
