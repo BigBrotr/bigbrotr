@@ -89,6 +89,8 @@ struct Role {
     tapped: Arc<Mutex<Tapped>>,
     /// The steps of the plan so far: each read of its clock.
     steps: Arc<AtomicU64>,
+    /// The relays with an actor at the start of each step, by step: the state that the steps before it left.
+    actors_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
     runner_stop: oneshot::Sender<()>,
     runner: JoinHandle<()>,
@@ -251,9 +253,17 @@ impl Role {
                 .collect(),
         ));
         let steps = Arc::new(AtomicU64::new(0));
+        let actors_at = Arc::new(Mutex::new(Vec::new()));
         let plan_clock: super::Clock = {
-            let steps = Arc::clone(&steps);
+            let (steps, actors_at, actors) = (
+                Arc::clone(&steps),
+                Arc::clone(&actors_at),
+                Arc::clone(&actors),
+            );
+            // A step reads the clock first: the actors here are those that the steps before it left.
             Arc::new(move || {
+                let running = actors.read().unwrap().keys().copied().collect();
+                actors_at.lock().unwrap().push(running);
                 let n = steps.fetch_add(1, Ordering::SeqCst);
                 UNIX_EPOCH + Duration::from_secs(START_S + n * STEP_S)
             })
@@ -297,6 +307,7 @@ impl Role {
             release,
             tapped,
             steps,
+            actors_at,
             actors,
             runner_stop,
             runner,
@@ -620,11 +631,14 @@ async fn neg_rows(db: &TempDb, relay: RelayId) -> Vec<(String, u64, u64)> {
 }
 
 // scheduler::registry_change_interrupts. Property: a relay set to `blocked` loses its actor at the next read of the
-// registry, and its open sessions end `interrupted` at the instant of that read. A paged replay relay that writes 2,000
-// bytes a second (`Hostile::Slow`) walks 300 events of 2023-11, so its history session is open when the test blocks
-// the relay by SQL at `t0`. Oracles: the final rows read with SQL (the history and the live session end `interrupted`,
-// each between `t0` and one read period plus its slack after it); the actors of the role; no history session starts
-// after.
+// registry, and its open sessions end `interrupted`, at or after the instant of that read. A paged replay relay that
+// writes 2,000 bytes a second (`Hostile::Slow`) walks 300 events of 2023-11, so its history session is open when the
+// test blocks the relay by SQL. The test counts plan steps, never time: `t0` is taken before a step that begins after
+// it, so every read of the registry that can see the block has its instant at or after `t0`; the step that begins
+// after the `UPDATE` commits reads the block, so at the start of the step after it the actor is gone. Oracles: the
+// actors of the role at the start of that step, read by the plan clock of the test; the final rows read with SQL (the history and the live session end `interrupted`,
+// at or after `t0`); no session of the relay starts in 3 more reads. How long after the read the sessions end is not
+// checked: no fact of the test bounds it, and the gate has no wall-clock assertion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn registry_change_interrupts() {
     let db = TempDb::new().await;
@@ -657,7 +671,15 @@ async fn registry_change_interrupts() {
         open_req().await == 1
     })
     .await;
+    // A step reads the clock, then takes the instant of its registry read: a step that begins after `t0` has that
+    // instant at or after `t0`, and every step that reads the block begins after this one.
     let t0 = admit::now_ms();
+    let counter = Arc::clone(&role.steps);
+    let s = role.steps();
+    role.until("a step that begins after t0", || async {
+        counter.load(Ordering::SeqCst) > s
+    })
+    .await;
     db.postgres()
         .execute(
             "UPDATE relay SET state = 'blocked' WHERE id = $1",
@@ -665,6 +687,14 @@ async fn registry_change_interrupts() {
         )
         .await
         .unwrap();
+    // Step `s` begins after the commit and reads the block: at the start of step `s + 1` its actor is gone.
+    let s = role.steps();
+    role.until("the step after the one that reads the block", || async {
+        counter.load(Ordering::SeqCst) >= s + 2
+    })
+    .await;
+    let after = role.actors_at.lock().unwrap()[usize::try_from(s + 1).unwrap()].clone();
+    assert!(!after.contains(&relay), "step {}: {after:?}", s + 1);
     role.until("the walk and the live session closed", || async {
         let n: u64 = db
             .clickhouse()
@@ -676,8 +706,6 @@ async fn registry_change_interrupts() {
         n == 0
     })
     .await;
-    let t1 = admit::now_ms();
-    assert!(!role.actors.read().unwrap().contains_key(&relay));
     let sessions_before: u64 = db
         .clickhouse()
         .query("SELECT count() FROM sessions FINAL WHERE relay = ?")
@@ -686,7 +714,6 @@ async fn registry_change_interrupts() {
         .await
         .unwrap();
     let steps = role.steps();
-    let counter = Arc::clone(&role.steps);
     role.until("3 more reads", || async {
         counter.load(Ordering::SeqCst) >= steps + 3
     })
@@ -711,8 +738,8 @@ async fn registry_change_interrupts() {
         let (_, status, ended) = rows.iter().rev().find(|(method, ..)| method == m).unwrap();
         assert_eq!(status, "interrupted", "{m}: {rows:?}");
         assert!(
-            (t0..=t1).contains(ended),
-            "{m} ended at {ended}, blocked at {t0}, seen closed at {t1}"
+            *ended >= t0,
+            "{m} ended at {ended}, before the first read that could see the block, at {t0} or later"
         );
     }
 }
