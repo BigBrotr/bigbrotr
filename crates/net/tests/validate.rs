@@ -231,7 +231,8 @@ mod validate {
     ///   fails `blocked-address` before any connection;
     /// - a WebSocket echo, which sends back the `REQ`, fails `timeout`; `EOSE` and `CLOSED` of another subscription
     ///   are no answer either; a frame that is no NIP-01 message, a `CLOSED` with no message, and a socket that ends
-    ///   with no answer fail `protocol`;
+    ///   with no answer fail `protocol`; a `CLOSED` with no message after a valid `EVENT` or an `AUTH` challenge
+    ///   passes, as docs/spec/census.md#candidates asks only one answer and no forged event;
     /// - a relay that answers with messages of every reject reason fails `protocol`;
     /// - an `EVENT` over the message limit is read past: with its `EOSE` after it the relay passes;
     /// - an upgrade answer with a head of 1 MiB fails `protocol`; an overlay URL is `not-applicable`, never dialled.
@@ -306,6 +307,22 @@ mod validate {
         assert_eq!(
             against(&texts(&[r#"["CLOSED","validate",""]"#])).await,
             fail(CheckReason::Protocol)
+        );
+        // After an answer, a CLOSED of the subscription ends the read, with a message or none.
+        let closed = r#"["CLOSED","validate",""]"#.to_owned();
+        let auth = r#"["AUTH","c"]"#.to_owned();
+        assert_eq!(
+            against(&[event(SUB, false), closed.clone()]).await,
+            Validation::Pass
+        );
+        assert_eq!(against(&[auth, closed]).await, Validation::Pass);
+        assert_eq!(
+            against(&[
+                event(SUB, false),
+                r#"["CLOSED","validate","error: shutting down"]"#.to_owned()
+            ])
+            .await,
+            Validation::Pass
         );
         // A socket that ends after the REQ, with no answer.
         let raw = Raw::bind().await;
@@ -406,11 +423,18 @@ mod validate {
         assert_eq!(net.counters(1).upgrades.len(), 2);
     }
 
-    /// Property: an attempt dropped in the middle of step 2, its `REQ` sent and no answer yet, closes its socket and
-    /// gives back its socket place. Sources of truth: the relay side, which reads the end of the connection, and the
-    /// cap of `Kind::Other` places on the address, `OTHER_SOCKETS`, which all return.
+    /// Property: an attempt dropped in the middle of step 2, its `REQ` sent, before an answer or after a valid
+    /// `EVENT` while it reads on, closes its socket and gives back its socket place. Sources of truth: the relay side,
+    /// which reads the end of the connection, and the cap of `Kind::Other` places on the address, `OTHER_SOCKETS`,
+    /// which all return.
     #[tokio::test]
     async fn cancel_during_read() {
+        cancel_after(&[]).await;
+        cancel_after(&[event(SUB, false)]).await;
+    }
+
+    /// Drops an attempt after the relay read its `REQ` and sent `frames`, with no end of the read.
+    async fn cancel_after(frames: &[String]) {
         let raw = Raw::bind().await;
         let table = table();
         let relay = on(raw.addr);
@@ -421,6 +445,9 @@ mod validate {
                 panic!("want the REQ of step 2");
             };
             assert_eq!(req.as_str(), REQ);
+            for f in frames {
+                conn.send(&frame(true, 1, f.as_bytes())).await;
+            }
             heard.send(()).unwrap();
             // Returns at the end of the socket: the dropped attempt closed it.
             while conn.next().await.is_some() {}

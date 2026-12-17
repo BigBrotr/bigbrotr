@@ -135,8 +135,8 @@ enum Read {
     /// A valid answer of step 2, and no forged event.
     Answer,
     Refusal(Refusal, Option<u32>),
-    /// A forged `EVENT`, a text frame that is no NIP-01 message, a `CLOSED` of `SUB` with no message, a socket that
-    /// ended with no answer, or only `NOTICE`s that are no refusal: `protocol`.
+    /// A forged `EVENT`, a text frame that is no NIP-01 message, a `CLOSED` of `SUB` with no message before an
+    /// answer, a socket that ended with no answer, or only `NOTICE`s that are no refusal: `protocol`.
     Broken,
     /// `READ_TIMEOUT` passed with no frame that is an answer or a `NOTICE`.
     Silent,
@@ -185,7 +185,8 @@ async fn read(socket: &mut Socket, table: &Table, deadline: Instant) -> Read {
                 if let Some(refusal) = refused::classify(&answer) {
                     return Read::Refusal(refusal, refused::own_wait_s(&answer, table.unix_ms()));
                 }
-                return if message.is_empty() {
+                // An empty CLOSED is no answer of its own, but it ends a read that has one.
+                return if message.is_empty() && !answered {
                     Read::Broken
                 } else {
                     Read::Answer
