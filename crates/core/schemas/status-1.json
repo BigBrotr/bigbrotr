@@ -123,7 +123,16 @@
     "roles",
     "lag",
     "disk",
-    "memory"
+    "memory",
+    "alerts",
+    "backup",
+    "config_applied",
+    "config_hash",
+    "generated_current",
+    "heartbeat",
+    "notify",
+    "setup",
+    "warnings"
   ],
   "$defs": {
     "AccessMode": {
@@ -488,7 +497,10 @@
         }
       },
       "required": [
-        "wanted"
+        "wanted",
+        "credit_ratio",
+        "merge_pool_ratio",
+        "parts_max"
       ]
     },
     "Ingest": {
@@ -560,7 +572,14 @@
           ],
           "format": "double"
         }
-      }
+      },
+      "required": [
+        "admit_s",
+        "chain_s",
+        "derived_s",
+        "epoch_s",
+        "live_p95_s"
+      ]
     },
     "LargestPart": {
       "type": "object",
@@ -677,7 +696,8 @@
         }
       },
       "required": [
-        "limit_bytes"
+        "limit_bytes",
+        "used_bytes"
       ]
     },
     "NextJob": {
@@ -787,7 +807,11 @@
           "format": "uint32",
           "minimum": 0
         }
-      }
+      },
+      "required": [
+        "clickhouse",
+        "postgres"
+      ]
     },
     "ServeStatus": {
       "description": "The status row of serve.",

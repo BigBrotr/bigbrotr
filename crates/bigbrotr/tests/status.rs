@@ -233,8 +233,8 @@ fn validate(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut 
     }
 }
 
-/// `doc` is valid under the committed `crates/core/schemas/status-1.json`.
-fn assert_valid(doc: &Value) {
+/// The errors of `doc` under the committed `crates/core/schemas/status-1.json`.
+fn schema_errors(doc: &Value) -> Vec<String> {
     let schema: Value = serde_json::from_str(
         &std::fs::read_to_string(format!(
             "{}/../core/schemas/status-1.json",
@@ -245,6 +245,12 @@ fn assert_valid(doc: &Value) {
     .unwrap();
     let mut errors = Vec::new();
     validate(&schema, &schema, doc, "$", &mut errors);
+    errors
+}
+
+/// `doc` is valid under the committed schema.
+fn assert_valid(doc: &Value) {
+    let errors = schema_errors(doc);
     assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
 }
 
@@ -510,9 +516,9 @@ fn null_at(doc: &Value, paths: &[&str]) {
 // Property: a value that `status` did not read is a key with `null`, never 0, false, "" or []: on a governor row
 // that could not read the engine (`p`, `m`, `l` NULL), with a cap of 0 and no `batch` row, the governor values and
 // `lag.chain_s` are null; without `stages.collect` the lags of collect and the memory reading of collect are null too;
-// the values with no v0.2 source are null on both; the document is valid under the committed schema, and
-// `--why credit` says "not read" for the same values. A `store` part without `record_bytes` or `volume_bytes` exits 1
-// with `status-row`, never `disk.used_bytes` 0. Source of truth: docs/spec/api.md#res-status ("Not read is null") and
+// the values with no v0.2 source are null on both; the document is valid under the committed schema, which refuses
+// it without one of these keys, and `--why credit` says "not read" for the same values. A `store` part without
+// `record_bytes` or `volume_bytes` exits 1 with `status-row`, never `disk.used_bytes` 0. Source of truth: docs/spec/api.md#res-status ("Not read is null") and
 // the `DECISIONS.md` row of "not read".
 #[tokio::test]
 async fn not_read_is_null() {
@@ -573,6 +579,21 @@ async fn not_read_is_null() {
         ],
     );
     assert!(doc["roles"].get("collect").is_none(), "{doc:#}");
+    // The key of a value not read stays: the committed schema refuses a document without it.
+    for path in NEVER_READ
+        .iter()
+        .chain(&["/lag/chain_s", "/memory/collect/used_bytes"])
+    {
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        let mut without = doc.clone();
+        let object = if parent.is_empty() {
+            without.as_object_mut()
+        } else {
+            without.pointer_mut(parent).and_then(Value::as_object_mut)
+        };
+        object.unwrap().remove(key);
+        assert!(!schema_errors(&without).is_empty(), "{path}");
+    }
     assert_eq!(doc["lag"]["epoch_s"], 2.0);
     assert!(credit(&no_part).starts_with("governor  credit not read"));
 
@@ -613,8 +634,8 @@ fn last_postgres_migration() -> u64 {
 }
 
 // Property: `schema.postgres` is the version of the last PostgreSQL migration, read from the ledger; a user without
-// the grant on the ledger gets `null` there and the rest of the document; a ledger read that times out prints no
-// document (exit 1), never a version. `memory` has `collect`, `clickhouse` and `postgres`, the last two with
+// the grant on the ledger gets `null` there and the rest of the document; a ledger read that fails for another
+// cause prints no document (exit 1), never a version. `memory` has `collect`, `clickhouse` and `postgres`, the last two with
 // `used_bytes` null and `limit_bytes` the shares that `config check --json` gives for the same file. Source of truth:
 // the files of migrations/postgres/, the output of `bigbrotr config check --json`, docs/spec/api.md#res-status.
 #[tokio::test]
@@ -671,21 +692,21 @@ async fn schema_and_memory_keys() {
     assert_eq!(doc["schema"]["postgres"], Value::Null, "{doc:#}");
     assert_eq!(doc["roles"]["collect"]["relays"]["live"], 18);
 
-    // The ledger held by a migration that does not end: the read of its version reaches `statement_timeout`.
+    // A ledger read that fails for another cause than the grant (here SQLSTATE 42P01: no ledger table) prints no
+    // document and no version.
     db.postgres()
-        .batch_execute("BEGIN; LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("DROP TABLE schema_migrations")
         .await
         .unwrap();
-    let slow = format!("{pg}&options=-c%20statement_timeout%3D300");
-    let out = bigbrotr(&["status", "--json"], &[("BIGBROTR_POSTGRES_URL", &slow)]);
-    db.postgres().batch_execute("ROLLBACK").await.unwrap();
+    let out = bigbrotr(&["status", "--json"], &[("BIGBROTR_POSTGRES_URL", &pg)]);
     let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1), "{problem}");
+    assert_eq!(problem["format"], "bigbrotr.problem/1", "{problem}");
     assert!(
         problem["detail"]
             .as_str()
             .unwrap()
-            .contains("schema version: canceling statement due to statement timeout"),
+            .contains("read the PostgreSQL schema version"),
         "{problem}"
     );
 }

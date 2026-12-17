@@ -5,12 +5,36 @@
 //! A value that `status` did not read is `null` and its key stays, never 0, `false`, `""` or `[]`: each `Option`
 //! below that has no other comment is that "not read" (docs/spec/api.md#res-status).
 
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
+
+/// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
+/// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
+/// `null` (the `DECISIONS.md` row of "not read").
+fn every_key_required(schema: &mut Schema) {
+    let keys: Vec<serde_json::Value> = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .map(|p| p.keys().cloned().map(serde_json::Value::String).collect())
+        .unwrap_or_default();
+    // The order of the fields, as serde writes them, is the order that `required` lists first.
+    let mut required: Vec<serde_json::Value> = schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for key in keys {
+        if !required.contains(&key) {
+            required.push(key);
+        }
+    }
+    schema.insert("required".to_owned(), serde_json::Value::Array(required));
+}
 
 /// The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL
 /// (docs/spec/flow.md#status), so it works with ClickHouse down.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct StatusDoc {
     // First key: serde writes the fields in this order.
     pub format: StatusFormat,
@@ -87,6 +111,7 @@ pub enum SetupState {
 
 /// The last migration applied to each engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct SchemaVersions {
     pub clickhouse: Option<u32>,
     pub postgres: Option<u32>,
@@ -266,6 +291,7 @@ pub struct Ingest {
 
 /// The inputs and the output of the governor tick (docs/spec/flow.md#governor).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct Governor {
     /// Null when the history cap is 0.
     pub credit_ratio: Option<f64>,
@@ -279,6 +305,7 @@ pub struct Governor {
 /// Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A
 /// stage with no sample is null.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct Lag {
     pub admit_s: Option<f64>,
     pub epoch_s: Option<f64>,
@@ -309,6 +336,7 @@ pub struct Memory {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct MemoryUse {
     /// Null while the service gave no reading.
     pub used_bytes: Option<u64>,

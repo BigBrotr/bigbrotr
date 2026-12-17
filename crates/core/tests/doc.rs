@@ -588,6 +588,24 @@ fn value_without_source_is_null() {
         .remove("clickhouse");
     assert!(round_trip("status", &status.to_string()).is_err());
     assert!(!schema_errors("status", &status).is_empty());
+    // The key of a value not read stays: the schema refuses a status document without it.
+    for path in [
+        "/alerts",
+        "/config_hash",
+        "/lag/chain_s",
+        "/roles/collect/governor/parts_max",
+        "/memory/collect/used_bytes",
+    ] {
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        let mut without: Value = serde_json::from_str(&golden("status")).unwrap();
+        let object = if parent.is_empty() {
+            without.as_object_mut()
+        } else {
+            without.pointer_mut(parent).and_then(Value::as_object_mut)
+        };
+        object.unwrap().remove(key);
+        assert!(!schema_errors("status", &without).is_empty(), "{path}");
+    }
     // A `null` that no stage fills is never read as a value: `latest.net` holds nothing but `null`.
     let mut relay: Value = serde_json::from_str(&golden("relay")).unwrap();
     relay["latest"]["net"] = json!({ "asn": 24940 });
