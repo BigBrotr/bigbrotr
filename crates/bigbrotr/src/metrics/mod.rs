@@ -588,8 +588,8 @@ mod tests {
         }
         // 5 x 3 spot checks with two labels each; one answer; one table in each of the two
         // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram;
-        // one pool in each of the two permit families.
-        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2) + 2);
+        // one pool in each of the two permit families; the three methods of the received bytes.
+        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2) + 2 + 3);
     }
 
     // Property: the registry that `/metrics` serves and the one that the reference reads hold the same metrics of the
