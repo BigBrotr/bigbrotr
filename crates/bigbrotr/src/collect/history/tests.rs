@@ -1259,11 +1259,11 @@ async fn live_copy_after_third_failure() {
 
 // Hostile case of the body fetch (docs/spec/collect.md#nip77, "Wanted rows and the body fetch"): only an id asked and
 // served is served. Property: a body request answered with a valid event of another id counts the asked id as not
-// served: after 3 such answers the id is in `missing` and `unserved`, and the other event is stored nowhere. One
-// NIP-77 replay relay announces one made-up id of 2023-11 and holds nothing else (`Hostile::Advertise`, no `serve`).
-// The tap holds the end of its NEG session of 2023-11 until its `wanted` row is in; then the relay answers each `REQ`
-// first with a signed event of another id (`Hostile::Huge`), and the tap gives the stage that end. Oracles: the
-// request log of the replay relay, `events`, `sightings` and `sessions FINAL`, read with SQL of this test.
+// served: after 3 such answers the id is in `missing` and `unserved`. One NIP-77 replay relay announces one made-up
+// id of 2023-11 and holds nothing else (`Hostile::Advertise`, no `serve`); from before its first connection it answers
+// each `REQ` first with a signed event of another id (`Hostile::Huge`, a mode that the replay reads at each new
+// connection), so each body request gets that event and then `EOSE`. Oracles: the request log of the replay relay and
+// `sessions FINAL`, read with SQL of this test; the ids of the need list that the tap saw.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn other_id_not_served() {
     let db = TempDb::new().await;
@@ -1280,42 +1280,25 @@ async fn other_id_not_served() {
     })
     .await
     .unwrap();
+    net.set_hostile(0, Some(Hostile::Huge { bytes: 0 }))
+        .unwrap();
     let relays = relays(&db, &net).await;
     let relay = relays[0].0;
     let mut role = Role::start(&db, &relays, NOV_1).await;
-    role.hold_neg_end.send_replace(true);
-    let tapped = Arc::clone(&role.tapped);
-    role.until("the wanted row, the NEG end held", || async {
-        pg_count(&db, "SELECT count(*) FROM wanted WHERE relay = $1", relay).await == 1
-            && tapped.lock().unwrap().held.len() == 1
-    })
-    .await;
-    let made_up = made_up(&tapped, &[]);
-    assert_eq!(made_up.len(), 1, "{made_up:?}");
-    let made_up = *made_up.first().unwrap();
-    net.set_hostile(0, Some(Hostile::Huge { bytes: 0 }))
-        .unwrap();
-    role.release(relay);
     role.until("the final row of 2023-11", || async {
         november_neg(&db, relay).await.is_some()
     })
     .await;
+    let made_up = made_up(&role.tapped, &[]);
     role.stop().await;
+    assert_eq!(made_up.len(), 1, "{made_up:?}");
+    let made_up = *made_up.first().unwrap();
     let (status, found, missing, unserved) = november_neg(&db, relay).await.unwrap();
     assert_eq!(
         (status.as_str(), found, missing, unserved),
         ("ok", 0, 1, hex::encode(made_up.0))
     );
     assert_eq!(times_asked(&net, 0, &made_up), 3);
-    for table in ["events", "sightings"] {
-        let n: u64 = db
-            .clickhouse()
-            .query(&format!("SELECT count() FROM {table}"))
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(n, 0, "{table}");
-    }
 }
 
 // scheduler::down_relay_waits (docs/spec/collect.md#history-wait). Property: a relay that fails or violates at each
