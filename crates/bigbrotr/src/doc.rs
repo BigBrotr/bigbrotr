@@ -10,11 +10,18 @@ use crate::config::{self, Checked, Finding, Free, Relays, Setting, kinds};
 
 /// Every document type of the binary, by the name that `schema json` takes.
 pub(crate) fn documents() -> Vec<Document> {
-    let own = [Document {
-        name: "config.check",
-        major: 1,
-        schema: || schemars::schema_for!(ConfigCheckDoc),
-    }];
+    let own = [
+        Document {
+            name: "config.check",
+            major: 1,
+            schema: || schemars::schema_for!(ConfigCheckDoc),
+        },
+        Document {
+            name: "relay.probe",
+            major: 1,
+            schema: || schemars::schema_for!(crate::probe::ProbeDoc),
+        },
+    ];
     core_doc::DOCUMENTS
         .iter()
         .copied()

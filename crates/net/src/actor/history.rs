@@ -17,11 +17,11 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, Received, SessionId, Window};
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::{Ctx, GOODBYE_WAIT, LocalSet, Report, Running, SEND_WAIT, stop_signal};
+use super::{Ctx, GOODBYE_WAIT, LocalSet, Report, Running, request, stop_signal, write};
 use crate::addr::Kind;
 use crate::dial::{self, Resolve, Socket};
 use crate::limit::Mark;
@@ -568,13 +568,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let slot = tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => return Answer::Lost,
-            slot = self.ctx.shared.table.request(&self.ctx.url) => slot,
+            slot = self.ctx.slot() => slot,
         };
-        if slot.is_err() {
+        let Ok(slot) = slot else {
             self.socket = Some(socket);
             return Answer::Paused;
-        }
-        if send(&mut socket, msg.encode()).await.is_err() {
+        };
+        if request(&mut socket, slot, msg.encode()).await.is_err() {
             return Answer::Unsent;
         }
         s.sent = Some(clock.now());
@@ -712,7 +712,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let close = ClientMsg::Close {
                 sub: sub.to_owned(),
             };
-            if send(&mut socket, close.encode()).await.is_ok() {
+            if write(&mut socket, Message::text(close.encode()))
+                .await
+                .is_ok()
+            {
                 self.socket = Some(socket);
             }
         }
@@ -793,14 +796,6 @@ fn status(s: walk::Status) -> Status {
         walk::Status::Violation => Status::Violation,
         walk::Status::Budget => Status::Budget,
         walk::Status::Inconsistent => Status::Inconsistent,
-    }
-}
-
-/// A send under the limit of every send of the actor (`SEND_WAIT`); on `Err` the caller drops the socket.
-async fn send(socket: &mut Socket, text: String) -> Result<(), ()> {
-    match tokio::time::timeout(SEND_WAIT, socket.ws.send(Message::text(text))).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(_)) | Err(_) => Err(()),
     }
 }
 
