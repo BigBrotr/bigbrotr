@@ -492,10 +492,12 @@ async fn terminal_is_compact() {
 
 /// The check of the lines of a run of collect with `sessions` sessions and `epochs` epochs. Each line of the role is a
 /// status event, named by its target and message, with its own bound: per session one open, one end and one socket
-/// close; one line per epoch; one start, stop and metrics line. A line that depends on the runner is named by its
-/// target: a warning of the DNS resolver (at most one per lookup, one per session) and a governor line (at most one
-/// state change per tick, a tick per epoch and one more). Any other line fails, so a line that grows with the event
-/// count fails at its first copy. `Err` names the line or the event over its bound.
+/// close; one line per epoch; one start, stop and metrics line; one probe per relay, and each relay has a session (the
+/// probe of a relay with no class runs at the first plan step of history, also with `since = "none"`: its result
+/// holds the broad-filters flag of the live subscription, docs/spec/collect.md#class). A line that depends on the
+/// runner is named by its target: a warning of the DNS resolver (at most one per lookup, one per session) and a
+/// governor line (at most one state change per tick, a tick per epoch and one more). Any other line fails, so a line
+/// that grows with the event count fails at its first copy. `Err` names the line or the event over its bound.
 fn check_status_lines(lines: &[Value], sessions: u64, epochs: u64) -> Result<(), String> {
     let role = [
         ("bigbrotr_net::actor", "session open", sessions),
@@ -509,6 +511,7 @@ fn check_status_lines(lines: &[Value], sessions: u64, epochs: u64) -> Result<(),
             1,
         ),
         ("bigbrotr::metrics::serve", "metrics endpoints listen", 1),
+        ("bigbrotr::collect::history", "relay probed", sessions),
     ];
     let mut counts = std::collections::BTreeMap::<&str, (u64, u64)>::new();
     for l in lines {
@@ -562,9 +565,10 @@ fn hosted_with(extra: impl Iterator<Item = String>) -> Vec<Value> {
 }
 
 // Property: the line check passes the log of hosted run 50124449220 (2 sessions, 3 epochs, 12 lines), that log with
-// a hosts-file warning for each DNS lookup (one per session) and with a governor line for each 10 s tick of a slow
-// run, and fails that log with one debug line per copy, whether the copy is in a field or in the message text, with
-// one line per 200 copies (fewer lines than any bound of the run) and with a status event of the role per copy.
+// a hosts-file warning for each DNS lookup (one per session), with a governor line for each 10 s tick of a slow run
+// and with a probe of each relay, and fails that log with one debug line per copy, whether the copy is in a field or
+// in the message text, with one line per 200 copies (fewer lines than any bound of the run) and with a status event
+// of the role per copy.
 // Source of truth: the log of issue #1592; docs/spec/code.md#logs (never one line per Nostr event); the lines made
 // here.
 #[test]
@@ -585,6 +589,13 @@ fn status_line_check() {
     let lookups = (1..sessions).map(warn);
     let ticks = (1..=epochs).map(governor);
     check_status_lines(&hosted_with(lookups.chain(ticks)), sessions, epochs).unwrap();
+    // The probe of each of the 2 relays, as the history runner logs it.
+    let probed = |i: u64| {
+        format!(
+            r#"{{"class":"Nip77","level":"info","msg":"relay probed","relay":{i},"target":"bigbrotr::collect::history","ts":"2026-12-17T18:23:22Z"}}"#
+        )
+    };
+    check_status_lines(&hosted_with((1..=sessions).map(probed)), sessions, epochs).unwrap();
 
     let in_field = |i: u64| {
         format!(
@@ -618,6 +629,10 @@ fn status_line_check() {
         (
             hosted_with((0..2_000).map(session_end)),
             "2002 lines of session end",
+        ),
+        (
+            hosted_with((0..2_000).map(probed)),
+            "2000 lines of relay probed",
         ),
     ] {
         let e = check_status_lines(&bad, sessions, epochs).unwrap_err();
