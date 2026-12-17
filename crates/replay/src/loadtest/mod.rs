@@ -1386,8 +1386,9 @@ mod tests {
     }
 
     // Property: a connection that ends gives the bytes of its unsent copies back, so the budget does not shrink over
-    // a run and `drain` ends: after a client that never read is gone, the unsent bytes are 0, and the next copy is
-    // sent, not skipped. Source of truth: the copy that a second client reads with tungstenite.
+    // a run and `drain` ends: after a client that never read is gone, the unsent bytes are 0, the skipped copy has no
+    // served-log line, and the next copy is sent, not skipped. Source of truth: the copies fed here, the first one
+    // skipped, and the copy that a second client reads with tungstenite.
     #[test]
     fn a_connection_that_ends_gives_its_bytes_back() {
         const BUDGET: usize = 256 << 10;
@@ -1406,6 +1407,8 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         assert!(rt.block_on(drain(&net, deadline)));
         assert_eq!(net.budget.unsent(), 0);
+        // At 0 unsent bytes every copy fed so far has its line or never gets one.
+        let before = std::fs::read_to_string(&log).unwrap().lines().count();
 
         let mut ws = subscribed(&net, 0);
         let last = copy(&base, fed);
@@ -1413,10 +1416,17 @@ mod tests {
         assert_eq!(net.skipped(), 1);
         end(&net, 0);
         assert_eq!(read_to_end(&mut ws), vec![hex(&last.id.0)]);
-        let lines = u64::try_from(served(&log).len()).unwrap();
+        let ids: Vec<String> = served(&log).into_iter().map(|(_, id)| id).collect();
+        let (first, after) = ids.split_at(before);
+        let once: BTreeSet<&String> = first.iter().collect();
+        assert_eq!(once.len(), first.len(), "a copy with two lines");
+        let skipped = hex(&copy(&base, fed - 1).id.0);
+        assert!(!once.contains(&skipped), "the skipped copy has a line");
+        // The first client's socket can outlive its drop: a child process that another test starts holds a copy of
+        // every descriptor from its fork to its exec. The relay then sends the last copy on it too, with a line.
         assert!(
-            lines <= fed,
-            "{lines} lines for {fed} copies fed, 1 of them skipped"
+            !after.is_empty() && after.iter().all(|id| *id == hex(&last.id.0)),
+            "{after:?}"
         );
     }
 
