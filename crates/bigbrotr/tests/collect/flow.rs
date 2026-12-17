@@ -14,7 +14,7 @@ use bigbrotr_replay::{Class, Config, Hostile, Nip77, Rate, Server};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
 
-use super::common::role::{Collect, RELAYS_AT, config, count, env, live_open, urls, wait_until};
+use super::common::role::{Collect, RELAYS_AT, count, env, live_open, urls, wait_until};
 use super::history::history_env;
 use super::served::{listening, scrape};
 
@@ -302,14 +302,13 @@ async fn pool_gauges_show_derived_sizes() {
         .await
         .unwrap();
         let urls = urls(&net);
-        let mut env = env(&db, &urls);
-        let file = config(&db, &urls);
-        let text = std::fs::read_to_string(&file)
+        let env = env(&db, &urls);
+        // The file of `env`, at `memory`.
+        let file = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
+        let text = std::fs::read_to_string(file)
             .unwrap()
             .replace("memory = \"8GB\"", &format!("memory = \"{memory}\""));
-        std::fs::write(&file, text).unwrap();
-        env.retain(|(k, _)| *k != "BIGBROTR_CONFIG");
-        env.push(("BIGBROTR_CONFIG", file.display().to_string()));
+        std::fs::write(file, text).unwrap();
         let want = planned(&env);
         assert_eq!(want[2], f64::from(64u32 << 20));
 
