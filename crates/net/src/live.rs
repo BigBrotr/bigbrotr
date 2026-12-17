@@ -165,20 +165,29 @@ impl Pauses {
     }
 
     /// While a stop that counts runs: the instant at which the unread total passes the limit if it goes on. The
-    /// total cannot fall then (the running span grows at the rate at which at most one ended span leaves the window),
-    /// and it changes at rate 0 or 1, so a step of the missing time never passes the instant, and the steps end once
-    /// no ended span is leaving.
+    /// running span grows at rate 1; an ended span leaves the window at rate 1 from 60 s after its start to 60 s after
+    /// its end. The ended spans are disjoint, oldest first, and all before the running one, so at most one leaves at a
+    /// time: the total grows at rate 1 outside those leaving times and stays flat inside them. The walk goes over
+    /// them in order, so a long flat time costs one step, not one step per millisecond.
     pub fn over_at(&self, now: Duration) -> Option<Duration> {
         self.counts?;
+        let need = PAUSE_LIMIT + TICK;
         let mut t = now;
-        for _ in 0..=2 * SPANS + 2 {
-            let missing = (PAUSE_LIMIT + TICK).saturating_sub(self.unread(t));
-            if missing.is_zero() {
+        let mut total = self.unread(now);
+        for s in &self.spans {
+            let leaves_from = (s.from + PAUSE_WINDOW).max(t);
+            let leaves_to = s.to + PAUSE_WINDOW;
+            if leaves_to <= t {
+                continue;
+            }
+            let rise = leaves_from - t;
+            if total + rise >= need {
                 break;
             }
-            t += missing;
+            total += rise;
+            t = leaves_to;
         }
-        Some(t)
+        Some(t + need.saturating_sub(total))
     }
 
     /// The pause limit passed at `now`: the Unix milliseconds at which reading first stopped in the window, which is

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f7dc071daa969353c40108a66c1cad5ab1f7ea1df6ff725cb7c64273b111e7ef # shrinks to gaps = [(0, 1561), (19531, 0), (19780, 0), (5215, 0), (5474, 0)]
