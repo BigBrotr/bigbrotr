@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use crate::metrics::{StoreMetrics, TableLabel};
+use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
 use crate::pg::rows::{governor as row, marked_day, wanted};
 use crate::transfer::{Month, Received};
@@ -358,8 +359,11 @@ async fn read(store: &Store) -> Result<Reading, Error> {
         .await
         .map_err(ch_error(at))?;
     let volume = disk::volume(store).await?;
-    let wanted = wanted::count(store.postgres()).await?;
-    let marked = marked_day::list(store.postgres()).await?.len();
+    let wanted = store.postgres_run(Again::Always, wanted::count).await?;
+    let marked = store
+        .postgres_run(Again::Always, marked_day::list)
+        .await?
+        .len();
     Ok(Reading {
         partitions,
         merge_tasks,
@@ -407,7 +411,7 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
 /// (docs/spec/flow.md#give-up-order, step 3). An absent row, a row older than 30 s, or 30 s ahead of this clock, and a
 /// row that cannot be read are no go-ahead: `pause`, as collect may have stopped and nothing guards the disk.
 pub async fn go_ahead(store: &Store) -> Bulk {
-    match row::read(store.postgres()).await {
+    match store.postgres_run(Again::Always, row::read).await {
         Ok(r) => {
             let now = SystemTime::now();
             let age = |at: SystemTime| {
@@ -510,7 +514,8 @@ impl Governor {
         let cap = self.limits.transfer_per_month;
         let month = match self.month {
             Some(m) => m,
-            None => row::read(store.postgres())
+            None => store
+                .postgres_run(Again::Always, row::read)
                 .await?
                 .and_then(|r| serde_json::from_value(r.stages.get("transfer")?.clone()).ok())
                 .unwrap_or_else(|| Month::start(at)),
@@ -616,7 +621,10 @@ impl Governor {
             reason: self.reason.clone(),
             stages,
         };
-        row::upsert(store.postgres(), &g).await?;
+        // The upsert writes the same row again: it runs again after an end of its connection.
+        store
+            .postgres_run(Again::Always, |pg| row::upsert(pg, &g))
+            .await?;
         Ok(next)
     }
 

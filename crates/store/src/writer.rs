@@ -753,6 +753,7 @@ impl Writer {
                 connection.reset();
                 return Err(Error::Timeout {
                     at: "epoch transaction".to_owned(),
+                    after_s: PG_TIMEOUT.as_secs(),
                 });
             }
         }
