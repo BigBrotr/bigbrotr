@@ -2,16 +2,26 @@
 //! Each test finds a migration by its name part, never by its number (docs/spec/cli.md#migrate).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
-use bigbrotr_store::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, migrate, statements};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::migrations::{
+    self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
+    POSTGRES, SCHEMA_WAIT, SchemaLock, Target, migrate, statements,
+};
+use bigbrotr_store::ops::backup::manifest::{Cut, Manifest, ManifestFormat, SchemaVersions};
+use bigbrotr_store::ops::backup::target::Target as BackupTarget;
+use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
+use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::{Error, Store};
 use sha2::{Digest, Sha256};
 use tokio::task::{JoinError, JoinSet};
+use tokio::time::timeout;
 
 /// One file of `migrations/<engine>/` as the ledger must record it: (version, name, SHA-256 of the bytes).
 /// Read from the folder here, not from the static list of the crate.
-fn files(engine: &str) -> Vec<(u32, String, String)> {
+fn files_in(engine: &str) -> Vec<(u32, String, String)> {
     let dir = format!("{}/../../migrations/{engine}", env!("CARGO_MANIFEST_DIR"));
     let mut out: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
@@ -97,8 +107,8 @@ async fn tables(db: &TempDb) -> (Vec<String>, Vec<String>) {
 async fn twice_is_noop() {
     let db = TempDb::new().await;
     let (ch, pg) = (ch_ledger(&db).await, pg_ledger(&db).await);
-    assert_eq!(without_time(&ch), files("clickhouse"));
-    assert_eq!(without_time(&pg), files("postgres"));
+    assert_eq!(without_time(&ch), files_in("clickhouse"));
+    assert_eq!(without_time(&pg), files_in("postgres"));
     let before = tables(&db).await;
     assert!(before.0.contains(&"events".to_owned()) && before.1.contains(&"relay".to_owned()));
 
@@ -122,7 +132,7 @@ async fn twice_is_noop() {
 #[tokio::test]
 async fn changed_file_refused() {
     let db = TempDb::new().await;
-    let record = files("postgres")
+    let record = files_in("postgres")
         .into_iter()
         .find(|(_, n, _)| n == "record")
         .unwrap();
@@ -149,7 +159,7 @@ async fn changed_file_refused() {
         .unwrap();
     assert_eq!(migrate(db.store(), Mode::Check).await.unwrap(), []);
 
-    let record = files("clickhouse")
+    let record = files_in("clickhouse")
         .into_iter()
         .find(|(_, n, _)| n == "record")
         .unwrap();
@@ -172,7 +182,7 @@ async fn changed_file_refused() {
 #[tokio::test]
 async fn newer_schema_refused() {
     let db = TempDb::unmigrated().await;
-    let last = files("clickhouse").last().unwrap().0;
+    let last = files_in("clickhouse").last().unwrap().0;
     db.clickhouse()
         .query(
             "CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
@@ -206,7 +216,7 @@ async fn newer_schema_refused() {
 
     // The same in PostgreSQL, on a pair of its own.
     let db = TempDb::unmigrated().await;
-    let last = files("postgres").last().unwrap().0;
+    let last = files_in("postgres").last().unwrap().0;
     db.postgres()
         .batch_execute(
             "CREATE TABLE schema_migrations (version integer PRIMARY KEY, name text NOT NULL, \
@@ -279,7 +289,7 @@ async fn stopped_file_finishes() {
             .iter()
             .any(|(n, g)| n == "grant to collect" && g == "INSERT")
     );
-    let ledger = Arc::new(files("clickhouse"));
+    let ledger = Arc::new(files_in("clickhouse"));
     let cases = CLICKHOUSE
         .iter()
         .enumerate()
@@ -469,4 +479,745 @@ async fn chain_token_once_and_query_id_only() {
         matches!(&e, bigbrotr_store::Error::ClickHouse { source, .. } if source.to_string().contains("(ACCESS_DENIED)")),
         "{e}"
     );
+}
+
+/// A guard against a hang only: every wait of these tests ends on a fact long before it.
+const HANG: Duration = Duration::from_secs(120);
+
+/// A ClickHouse file of a test after the files of this binary: `n` after the last one.
+fn after(n: u32, name: &'static str, sql: &'static str) -> Migration {
+    Migration {
+        version: CLICKHOUSE.last().unwrap().version + n,
+        name,
+        sql,
+    }
+}
+
+/// The ClickHouse files of this binary, then `extra`.
+fn with(extra: &[Migration]) -> Vec<Migration> {
+    CLICKHOUSE.iter().chain(extra).copied().collect()
+}
+
+fn files(clickhouse: &[Migration]) -> Files<'_> {
+    Files {
+        clickhouse,
+        postgres: POSTGRES,
+    }
+}
+
+/// An online file of a test: one new table, named by the file.
+const PROBE: &str = "-- online\nCREATE TABLE IF NOT EXISTS probe (x UInt64 CODEC(LZ4)) ENGINE = MergeTree ORDER BY x";
+const PROBE_TWO: &str = "-- online\nCREATE TABLE IF NOT EXISTS probe_two (x UInt64 CODEC(LZ4)) ENGINE = MergeTree ORDER BY x";
+const PROBE_THREE: &str = "-- online\nCREATE TABLE IF NOT EXISTS probe_three (x UInt64 CODEC(LZ4)) ENGINE = MergeTree ORDER BY x";
+
+/// The versions in the ClickHouse ledger.
+async fn ch_versions(db: &TempDb) -> Vec<u32> {
+    without_time(&ch_ledger(db).await)
+        .into_iter()
+        .map(|(v, _, _)| v)
+        .collect()
+}
+
+async fn has_table(db: &TempDb, name: &str) -> bool {
+    tables(db).await.0.iter().any(|t| t == name)
+}
+
+/// The announcement as SQL reads it, whoever holds a lock.
+async fn announcement(db: &TempDb) -> Option<Announce> {
+    migration_announce::read(db.postgres()).await.unwrap()
+}
+
+/// The pid of the session that `pg_stat_activity` names `bigbrotr <role>` in this database.
+async fn pid_of(db: &TempDb, role: &str) -> i32 {
+    db.postgres()
+        .query_one(
+            "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1",
+            &[&format!("bigbrotr {role}")],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property: a role that holds the schema lock in shared mode and releases it after the announcement lets migrate
+// apply, and migrate then deletes the row; a role that never releases makes migrate exit 1 when 300 s of its clock have
+// passed, naming the holder, with no row left and no file applied. A role that starts while the row is there takes no
+// lock. Sources of truth: pg_locks and pg_stat_activity of PostgreSQL, the ledger and the tables read by SQL, and the
+// 300 s of DECISIONS.md.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waits_for_shared_holders() {
+    let db = TempDb::new().await;
+    assert_eq!(SCHEMA_WAIT, Duration::from_secs(300));
+    let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
+    let chain = with(&extra);
+    let before = ch_versions(&db).await;
+
+    // a. The holder releases once it sees the announcement.
+    let holder = SchemaLock::shared(db.store(), "collect")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(holder.announced().await.unwrap(), None);
+    let clock = Manual::new(0);
+    let o = Options {
+        files: files(&chain[..chain.len() - 1]),
+        clock: &clock,
+        ..Options::new()
+    };
+    let mut run = pin!(migrations::run(db.store(), &o));
+    let mut asked = clock.deadline();
+    tokio::select! {
+        r = &mut run => panic!("migrate ended with the holder still there: {r:?}"),
+        // The fact: migrate asks its clock for the deadline once it has written the announcement.
+        _ = asked.wait_for(|d| *d == Some(300_000)) => {}
+    }
+    let seen = holder.announced().await.unwrap().unwrap();
+    assert_eq!(seen.version, extra[0].full_name());
+    assert!(!has_table(&db, "probe").await);
+    // A role that starts now takes no lock and waits for migrate.
+    assert!(
+        SchemaLock::shared(db.store(), "census")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    holder.release().await.unwrap();
+    let doc = timeout(HANG, run).await.unwrap().unwrap();
+    assert_eq!(doc.applied.len(), 1);
+    assert_eq!(doc.applied[0].name, "probe");
+    assert!(has_table(&db, "probe").await);
+    assert_eq!(announcement(&db).await, None);
+    assert_eq!(clock.now(), 0, "no time passed on the clock of migrate");
+
+    // b. The holder never releases.
+    let holder = SchemaLock::shared(db.store(), "collect")
+        .await
+        .unwrap()
+        .unwrap();
+    let pid = pid_of(&db, "collect").await;
+    let ledger = ch_versions(&db).await;
+    assert_eq!(ledger.len(), before.len() + 1);
+    let clock = Manual::new(1_000);
+    let o = Options {
+        files: files(&chain),
+        clock: &clock,
+        ..Options::new()
+    };
+    let mut run = pin!(migrations::run(db.store(), &o));
+    let mut asked = clock.deadline();
+    tokio::select! {
+        r = &mut run => panic!("migrate ended with the holder still there: {r:?}"),
+        _ = asked.wait_for(|d| *d == Some(301_000)) => {}
+    }
+    assert_eq!(
+        announcement(&db).await.unwrap().version,
+        extra[1].full_name()
+    );
+    clock.set(301_000);
+    let e = timeout(HANG, run).await.unwrap().unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let msg = e.to_string();
+    assert!(
+        msg.contains("bigbrotr collect")
+            && msg.contains(&format!("pid {pid},"))
+            && msg.contains("300 s"),
+        "{msg}"
+    );
+    assert_eq!(announcement(&db).await, None);
+    assert_eq!(ch_versions(&db).await, ledger);
+    assert!(!has_table(&db, "probe_two").await);
+    // The old role goes on: its lock and its connection are whole.
+    assert_eq!(holder.announced().await.unwrap(), None);
+}
+
+// Property: with nothing pending, migrate returns at once, also while a role holds the schema lock, reads no backup
+// target, and writes no announcement: PostgreSQL refuses every insert into migration_announce, and the run passes. `--plan` writes nothing
+// either. Source of truth: a trigger of PostgreSQL that refuses the insert, and the ledgers read by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_pending_writes_nothing() {
+    let db = TempDb::new().await;
+    let holder = SchemaLock::shared(db.store(), "collect")
+        .await
+        .unwrap()
+        .unwrap();
+    db.refuse_insert_postgres("migration_announce").await;
+    let (ch, pg) = (ch_ledger(&db).await, pg_ledger(&db).await);
+    // A clock that never moves: a run that waited for the lock would never end.
+    let clock = Manual::new(0);
+    // A target that cannot be read: nothing pending needs none.
+    let unreadable =
+        || -> Result<BackupTarget, Error> { panic!("the target is read with nothing pending") };
+    let o = Options {
+        clock: &clock,
+        backup: Some(&unreadable),
+        ..Options::new()
+    };
+    let doc = timeout(HANG, migrations::run(db.store(), &o))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(doc.applied.is_empty() && doc.pending.is_empty());
+    assert_eq!(doc.backup.result, BackupResult::NotNeeded);
+    assert_eq!(
+        (doc.schema.clickhouse, doc.schema.postgres),
+        (
+            CLICKHOUSE.last().unwrap().version,
+            POSTGRES.last().unwrap().version
+        )
+    );
+    assert_eq!(*clock.deadline().borrow(), None, "no wait for the lock");
+
+    // --plan with a file pending: it lists the file, takes no lock and writes nothing.
+    let chain = with(&[after(1, "probe", PROBE)]);
+    let o = Options {
+        files: files(&chain),
+        plan: true,
+        clock: &clock,
+        ..Options::new()
+    };
+    let doc = timeout(HANG, migrations::run(db.store(), &o))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(doc.applied.is_empty());
+    assert_eq!(doc.pending.len(), 1);
+    let p = &doc.pending[0];
+    assert_eq!(
+        (p.engine.as_str(), p.name.as_str(), p.kind),
+        (
+            "clickhouse",
+            chain.last().unwrap().full_name().as_str(),
+            Kind::Online
+        )
+    );
+    assert_eq!((p.partitions, p.bytes, p.estimate_s), (0, 0, 0));
+    assert_eq!(doc.schema.clickhouse, CLICKHOUSE.last().unwrap().version);
+    assert_eq!(*clock.deadline().borrow(), None, "no wait for the lock");
+
+    // The command of the binary, with nothing pending and no target.
+    let doc = timeout(HANG, MigrateCmd::default().run(db.store()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(doc.applied.is_empty());
+
+    assert_eq!(ch_ledger(&db).await, ch);
+    assert_eq!(pg_ledger(&db).await, pg);
+    assert!(!has_table(&db, "probe").await);
+    assert_eq!(announcement(&db).await, None);
+    assert_eq!(holder.announced().await.unwrap(), None);
+}
+
+// Property (race): two migrate at once on one database: exactly one applies the pending file, the other applies
+// nothing and leaves no announcement. Source of truth: the ledger, read by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_at_once_apply_once() {
+    let db = TempDb::new().await;
+    let ch_url = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let other = Store::connect(&format!("{ch_url}/{}", db.name()), &db.postgres_url())
+        .await
+        .unwrap();
+    let chain = with(&[after(1, "probe", PROBE)]);
+    let o = Options {
+        files: files(&chain),
+        ..Options::new()
+    };
+    let (one, two) = timeout(HANG, async {
+        tokio::join!(migrations::run(db.store(), &o), migrations::run(&other, &o))
+    })
+    .await
+    .unwrap();
+    let mut applied = [one.unwrap().applied.len(), two.unwrap().applied.len()];
+    applied.sort_unstable();
+    assert_eq!(applied, [0, 1]);
+    assert_eq!(
+        ch_versions(&db).await.last(),
+        Some(&chain.last().unwrap().version)
+    );
+    assert_eq!(announcement(&db).await, None);
+}
+
+// Property (hostile): an announcement that a killed migrate left behind pauses no role: a role reads a row only while a
+// migrate holds its lock on a session that began before the row was written, so also not while a later migrate holds
+// its lock; and that later migrate deletes the row, also with nothing pending. Source of truth: the row and the locks,
+// written here by SQL, and pg_stat_activity.backend_start.
+#[tokio::test]
+async fn stale_announcement_pauses_no_role() {
+    let db = TempDb::new().await;
+    let micros = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
+    let row = Announce {
+        version: "9999_gone".to_owned(),
+        at: std::time::SystemTime::UNIX_EPOCH
+            + Duration::from_micros(u64::try_from(micros).unwrap()),
+    };
+    migration_announce::write(db.postgres(), &row)
+        .await
+        .unwrap();
+    let lock = SchemaLock::shared(db.store(), "collect")
+        .await
+        .unwrap()
+        .expect("a stale row pauses no role");
+    assert_eq!(lock.announced().await.unwrap(), None);
+
+    // The lock of migrate, "bbmigrat", held on the session that wrote the row, as the migrate that writes it holds it:
+    // the row is live.
+    let bbmigrat = 0x6262_6d69_6772_6174_i64;
+    db.postgres()
+        .execute("SELECT pg_advisory_lock($1)", &[&bbmigrat])
+        .await
+        .unwrap();
+    assert_eq!(lock.announced().await.unwrap(), Some(row.clone()));
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&bbmigrat])
+        .await
+        .unwrap();
+
+    // A later migrate, on a session that began after the row: while it holds the lock, before it deletes the row, the
+    // row pauses no role.
+    let ch_url = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let later = Store::connect(&format!("{ch_url}/{}", db.name()), &db.postgres_url())
+        .await
+        .unwrap();
+    let holder = new_session(&db).await;
+    holder
+        .execute("SELECT pg_advisory_lock($1)", &[&bbmigrat])
+        .await
+        .unwrap();
+    assert_eq!(lock.announced().await.unwrap(), None);
+    drop(holder);
+
+    // That migrate, with nothing pending, deletes the row.
+    let doc = timeout(HANG, migrations::run(&later, &Options::new()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(doc.applied.is_empty());
+    assert_eq!(announcement(&db).await, None);
+}
+
+/// A PostgreSQL session of its own in the database of a pair, begun now.
+async fn new_session(db: &TempDb) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+/// A folder of the test machine as a `file://` target, removed when the test ends.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new(db: &TempDb) -> Folder {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("bb-migrate-{}", db.name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Folder(dir)
+    }
+
+    fn target(&self) -> BackupTarget {
+        BackupTarget::File {
+            root: self.0.clone(),
+            url: "file:///mnt/usb/backups".to_owned(),
+        }
+    }
+
+    /// A complete backup as `backup run` leaves it: `backups/<id>/BACKUP.json`, here with the manifest `m`.
+    fn manifest(&self, folder: &str, m: &Manifest) {
+        let dir = self.0.join("backups").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("BACKUP.json"), serde_json::to_vec(m).unwrap()).unwrap();
+    }
+
+    fn mode(&self, sub: &str, mode: u32) {
+        let path = self.0.join(sub);
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, mode);
+        std::fs::set_permissions(&path, perms).unwrap();
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn manifest(id: &str, tag: Option<&str>) -> Manifest {
+    Manifest {
+        format: ManifestFormat::V1,
+        id: id.to_owned(),
+        tag: tag.map(str::to_owned),
+        bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
+        schema: SchemaVersions {
+            clickhouse: 1,
+            postgres: 1,
+        },
+        epoch: Cut {
+            last_acked: None,
+            ins: None,
+        },
+        tables: Vec::new(),
+        postgres: Vec::new(),
+        config: Vec::new(),
+    }
+}
+
+// Property: with a backup target and record rows, a pending migration needs a complete backup tagged
+// `pre-<version of this binary>`: without one migrate exits 2, names `backup run --tag pre-<version>`, and writes
+// nothing; with it, with `--no-backup`, or with an empty record it applies. A manifest of another tag, of another
+// folder, a folder with no manifest, or a file that is no manifest is no such backup (hostile); a target that cannot be
+// read is exit 1 with nothing written (restricted). Sources of truth: the layout of docs/spec/deploy.md#backup
+// (`backups/<id>/BACKUP.json`, the manifest bigbrotr.backup/1) written here, and the rows of system.tables.
+#[tokio::test]
+async fn pre_backup_required() {
+    let db = TempDb::new().await;
+    let folder = Folder::new(&db);
+    let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
+    let tag = format!("pre-{}", env!("CARGO_PKG_VERSION"));
+    let extra = [
+        after(1, "probe", PROBE),
+        after(2, "probe_two", PROBE_TWO),
+        after(3, "probe_three", PROBE_THREE),
+    ];
+    let chain = with(&extra);
+    let run = async |n: usize, no_backup: bool, plan: bool| -> Result<MigrateDoc, Error> {
+        let o = Options {
+            files: files(&chain[..CLICKHOUSE.len() + n]),
+            backup: Some(&target),
+            no_backup,
+            plan,
+            ..Options::new()
+        };
+        migrations::run(db.store(), &o).await
+    };
+
+    // a. An empty record needs no backup.
+    let doc = run(1, false, false).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::NoRecordRows);
+    assert_eq!(doc.applied.len(), 1);
+
+    // b. Record rows and no backup with the tag: refused, also with the hostile neighbours of one.
+    db.clickhouse()
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+    folder.manifest(
+        "2026-12-18T0900Z",
+        &manifest("2026-12-18T0900Z", Some("pre-0.0.1")),
+    );
+    folder.manifest(
+        "2026-12-18T0901Z",
+        &manifest("2026-12-18T0800Z", Some(&tag)),
+    );
+    folder.manifest("2026-12-18T0902Z", &manifest("2026-12-18T0902Z", None));
+    std::fs::create_dir_all(folder.0.join("backups/2026-12-18T0903Z")).unwrap();
+    std::fs::create_dir_all(folder.0.join("backups/2026-12-18T0904Z")).unwrap();
+    std::fs::write(
+        folder.0.join("backups/2026-12-18T0904Z/BACKUP.json"),
+        format!("{{\"tag\":\"{tag}\"}}"),
+    )
+    .unwrap();
+    let ledger = ch_versions(&db).await;
+    let e = run(2, false, false).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    assert!(
+        e.to_string()
+            .contains(&format!("bigbrotr backup run --tag {tag}")),
+        "{e}"
+    );
+    assert!(
+        matches!(&e, Error::MigrateRefused { fix, .. } if fix.contains("--no-backup")),
+        "{e}"
+    );
+    let doc = run(2, false, true).await.unwrap();
+    assert_eq!(
+        doc.backup.result,
+        BackupResult::Missing,
+        "--plan says it and goes on"
+    );
+    assert_eq!(ch_versions(&db).await, ledger);
+    assert!(!has_table(&db, "probe_two").await);
+    assert_eq!(announcement(&db).await, None);
+
+    // c. A target that this process cannot read: exit 1, nothing written.
+    folder.mode("backups", 0o000);
+    let e = run(2, false, false).await.unwrap_err();
+    folder.mode("backups", 0o700);
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert_eq!(ch_versions(&db).await, ledger);
+
+    // d. The backup with the tag: applied.
+    folder.manifest(
+        "2026-12-18T1000Z",
+        &manifest("2026-12-18T1000Z", Some(&tag)),
+    );
+    let doc = run(2, false, false).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::Found);
+    assert_eq!(doc.backup.id.as_deref(), Some("2026-12-18T1000Z"));
+    assert_eq!(doc.applied[0].name, "probe_two");
+
+    // e. --no-backup, with no backup at all: applied.
+    std::fs::remove_dir_all(folder.0.join("backups")).unwrap();
+    let doc = run(3, true, false).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::Skipped);
+    assert_eq!(doc.applied[0].name, "probe_three");
+}
+
+// Property: a ledger row whose SHA-256 differs from the file makes migrate exit 2 with a message that names the
+// migration and the data folder BIGBROTR_DATA, before it writes anything, also with a file pending. Source of truth:
+// the file names of migrations/ and docs/spec/deploy.md#upgrade.
+#[tokio::test]
+async fn fingerprint_names_data_folder() {
+    let db = TempDb::new().await;
+    let record = files_of("postgres", "record");
+    db.postgres()
+        .execute(
+            "UPDATE schema_migrations SET sha256 = repeat('0', 64) WHERE name = 'record'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let chain = with(&[after(1, "probe", PROBE)]);
+    let o = Options {
+        files: files(&chain),
+        ..Options::new()
+    };
+    let ledger = ch_versions(&db).await;
+    let e = migrations::run(db.store(), &o).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    let msg = e.to_string();
+    assert!(
+        msg.contains(&format!("migrations/postgres/{:04}_record.sql", record.0))
+            && msg.contains("BIGBROTR_DATA"),
+        "{msg}"
+    );
+    assert_eq!(ch_versions(&db).await, ledger);
+    assert_eq!(announcement(&db).await, None);
+}
+
+/// The ledger row of the file `name` of `engine`, read from the folder.
+fn files_of(engine: &str, name: &str) -> (u32, String, String) {
+    files_in(engine)
+        .into_iter()
+        .find(|(_, n, _)| n == name)
+        .unwrap()
+}
+
+// Property: every file declares `-- online` or `-- heavy` in its first line; a PostgreSQL file is online; a heavy file
+// has its line `-- rewrite`, an online one none; and the applied part of every file rewrites nothing: after the whole
+// chain the database has no mutation, so every rewriting ALTER is in the rewrite of a heavy file. Source of truth:
+// system.mutations of ClickHouse, where every statement that rewrites parts leaves a row, also on an empty table
+// (measured on 26.8.59.11: MODIFY COLUMN of a type, UPDATE, MATERIALIZE COLUMN; a codec change leaves none).
+#[tokio::test]
+async fn rewriting_alter_is_declared_heavy() {
+    for (engine, list) in [("clickhouse", CLICKHOUSE), ("postgres", POSTGRES)] {
+        for m in list {
+            let first = m.sql.lines().next().unwrap_or_default().trim_end();
+            assert!(
+                first == "-- online" || first == "-- heavy",
+                "{engine}/{}: first line {first:?}",
+                m.file()
+            );
+            let marks = m
+                .sql
+                .lines()
+                .filter(|l| l.trim_end() == "-- rewrite")
+                .count();
+            match m.kind() {
+                Kind::Online => assert_eq!(marks, 0, "{engine}/{}", m.file()),
+                Kind::Heavy => {
+                    assert_eq!(
+                        engine,
+                        "clickhouse",
+                        "{}: a PostgreSQL file is online",
+                        m.file()
+                    );
+                    assert_eq!(marks, 1, "{engine}/{}", m.file());
+                }
+            }
+        }
+    }
+    let db = TempDb::new().await;
+    let mutations: Vec<(String, String)> = db
+        .clickhouse()
+        .query("SELECT table, command FROM system.mutations WHERE database = currentDatabase()")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(
+        mutations,
+        [],
+        "a statement that rewrites parts in the applied part of a file"
+    );
+}
+
+/// A heavy file of a test: the schema part adds a column, which rewrites nothing; the rewrite writes it into every
+/// part, a mutation.
+const HEAVY: &str = "-- heavy\n-- A test file.\n\
+    ALTER TABLE config_log ADD COLUMN IF NOT EXISTS heavy_probe UInt8 DEFAULT 1 CODEC(LZ4);\n\
+    -- rewrite\n\
+    ALTER TABLE config_log MATERIALIZE COLUMN heavy_probe;\n";
+const HEAVY_TWO: &str = "-- heavy\n\
+    ALTER TABLE config_log ADD COLUMN IF NOT EXISTS heavy_two UInt8 DEFAULT 1 CODEC(LZ4);\n\
+    -- rewrite\n\
+    ALTER TABLE config_log MATERIALIZE COLUMN heavy_two;\n";
+
+async fn jobs(db: &TempDb) -> Vec<(String, String, String)> {
+    db.postgres()
+        .query("SELECT name, args::text, state FROM job ORDER BY id", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+async fn mutations(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.mutations WHERE database = currentDatabase()")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: `--plan` prints a heavy file with its tables and the size of its rewrite; migrate applies the schema part
+// of a heavy file and runs no rewrite; the rewrite waits until `--confirm=<full name>` queues one job row for
+// maintain, and a second confirm adds none; a confirm of an unknown or online name is exit 2 and writes nothing; a
+// confirm of a heavy file still pending applies it and queues it in one run. Sources of truth: system.parts and
+// system.mutations of ClickHouse, the job table read by SQL, and the rewrite run here by hand.
+#[tokio::test]
+async fn heavy_waits_for_confirm() {
+    let db = TempDb::new().await;
+    for i in 0..3 {
+        db.clickhouse()
+            .query("INSERT INTO config_log VALUES (now64(3), repeat(toString(?), 32), 'all', '{}')")
+            .bind(i)
+            .execute()
+            .await
+            .unwrap();
+    }
+    let heavy = after(1, "heavy_probe", HEAVY);
+    let two = after(2, "heavy_two", HEAVY_TWO);
+    let chain = with(&[heavy, two]);
+    let one = &chain[..chain.len() - 1];
+    let name = heavy.full_name();
+
+    // --plan: the size of the rewrite.
+    let (partitions, rows, bytes, largest): (u64, u64, u64, u64) = db
+        .clickhouse()
+        .query(
+            "SELECT count(), sum(r), sum(b), max(b) FROM (SELECT sum(rows) AS r, sum(bytes_on_disk) AS b \
+             FROM system.parts WHERE database = currentDatabase() AND active AND table = 'config_log' \
+             GROUP BY partition_id)",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(rows, 3);
+    let o = Options {
+        files: files(one),
+        plan: true,
+        ..Options::new()
+    };
+    let doc = migrations::run(db.store(), &o).await.unwrap();
+    let p = &doc.pending[0];
+    assert_eq!((p.name.as_str(), p.kind), (name.as_str(), Kind::Heavy));
+    assert_eq!(p.tables, ["config_log"]);
+    assert_eq!(
+        (p.partitions, p.rows, p.bytes, p.needs_free_bytes),
+        (partitions, rows, bytes, largest)
+    );
+    assert!(
+        p.free_bytes.is_some_and(|f| f > 0) && p.estimate_s >= 1,
+        "{p:?}"
+    );
+
+    // Applied without consent: the column is there, no rewrite ran, none is queued.
+    let o = Options {
+        files: files(one),
+        ..Options::new()
+    };
+    let doc = migrations::run(db.store(), &o).await.unwrap();
+    assert_eq!(doc.applied[0].name, "heavy_probe");
+    assert_eq!(doc.rewrites.len(), 1);
+    assert_eq!(
+        (
+            doc.rewrites[0].name.as_str(),
+            doc.rewrites[0].state.as_str()
+        ),
+        (name.as_str(), "waiting")
+    );
+    assert_eq!(mutations(&db).await, 0);
+    assert_eq!(jobs(&db).await, []);
+
+    // A confirm of no heavy file.
+    for wrong in ["9999_nothing", "0001_record", "heavy_probe"] {
+        let o = Options {
+            files: files(one),
+            confirm: Some(wrong),
+            ..Options::new()
+        };
+        let e = migrations::run(db.store(), &o).await.unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{wrong}: {e}");
+        assert!(e.to_string().contains(wrong), "{e}");
+    }
+    assert_eq!(jobs(&db).await, []);
+
+    // The consent: one job row, twice.
+    for _ in 0..2 {
+        let o = Options {
+            files: files(one),
+            confirm: Some(&name),
+            ..Options::new()
+        };
+        let doc = migrations::run(db.store(), &o).await.unwrap();
+        assert!(doc.applied.is_empty());
+        assert_eq!(doc.rewrites[0].state, "queued");
+    }
+    let want = format!("migrate:clickhouse/{name}");
+    let queued = jobs(&db).await;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(
+        (queued[0].0.as_str(), queued[0].2.as_str()),
+        (want.as_str(), "queued")
+    );
+    let args: serde_json::Value = serde_json::from_str(&queued[0].1).unwrap();
+    assert_eq!(
+        args,
+        serde_json::json!({"engine": "clickhouse", "version": heavy.version, "name": "heavy_probe"})
+    );
+    assert_eq!(mutations(&db).await, 0, "migrate never runs a rewrite");
+
+    // A heavy file still pending, confirmed in the same run.
+    let two_name = two.full_name();
+    let o = Options {
+        files: files(&chain),
+        confirm: Some(&two_name),
+        ..Options::new()
+    };
+    let doc = migrations::run(db.store(), &o).await.unwrap();
+    assert_eq!(doc.applied[0].name, "heavy_two");
+    let states: Vec<(&str, &str)> = doc
+        .rewrites
+        .iter()
+        .map(|r| (r.name.as_str(), r.state.as_str()))
+        .collect();
+    assert_eq!(
+        states,
+        [(name.as_str(), "queued"), (two_name.as_str(), "queued")]
+    );
+    assert_eq!(mutations(&db).await, 0);
+
+    // The source of truth of rewriting_alter_is_declared_heavy: the rewrite, run by hand, is a mutation.
+    for s in statements(heavy.parts().1.unwrap()) {
+        db.clickhouse().query(s).execute().await.unwrap();
+    }
+    assert_eq!(mutations(&db).await, 1);
 }
