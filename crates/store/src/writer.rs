@@ -786,6 +786,12 @@ impl Writer {
         Ok(ack)
     }
 
+    /// Sets the clean-stop mark on the connection of the collect lock (`chain::run` at its normal end); a writer
+    /// without the lock writes none.
+    pub(crate) async fn mark_clean(&self) -> Result<(), Error> {
+        self.pg.lock().await.mark_clean().await
+    }
+
     /// Closes every `open` session at W (`Store::w_ms`), 0 before any epoch, or at the `pinned` time of its relay
     /// when that is earlier, as `interrupted`: after an unclean stop nothing confirms what they read after W, and
     /// the cold rows of the relay from `pinned` on were lost (docs/spec/collect.md#start-stop-crash). A `req` or `neg`

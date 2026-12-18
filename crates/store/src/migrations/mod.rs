@@ -116,6 +116,11 @@ pub const POSTGRES: &[Migration] = &[
         name: "collect_fence",
         sql: include_str!("../../../../migrations/postgres/0006_collect_fence.sql"),
     },
+    Migration {
+        version: 7,
+        name: "collect_stop",
+        sql: include_str!("../../../../migrations/postgres/0007_collect_stop.sql"),
+    },
 ];
 
 pub fn list(engine: Engine) -> &'static [Migration] {

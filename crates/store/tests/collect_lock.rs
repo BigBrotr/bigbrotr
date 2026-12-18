@@ -4,17 +4,20 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId};
+use bigbrotr_core::{Access, KindPolicy, Level, Method, Received, SessionId};
 use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor::{Invariants, run_waiting};
-use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, Epoch, Writer};
+use bigbrotr_store::testkit::{self, Manual, TempDb};
+use bigbrotr_store::writer::{Ack, Epoch, SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
 
 /// "bbcollec", as docs/spec/collect.md#role writes it.
@@ -109,23 +112,9 @@ fn empty(number: u64) -> Epoch {
 async fn bodies(db: &TempDb, number: u64) -> Epoch {
     let url = canonical("wss://relay.example.com").unwrap();
     let relay = db.store().relay_id(&url, "operator").await.unwrap();
-    let policy = KindPolicy::all(Level::Full);
     let mut epoch = testkit::epoch(number);
-    for e in synthetic(5) {
-        let raw = e.to_json();
-        let len = u64::try_from(raw.len()).unwrap();
-        let received = Received {
-            relay,
-            session: SessionId(1),
-            method: Method::Req,
-            raw: raw.into(),
-            recv_ms: 1_000,
-            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-        };
-        epoch.push(
-            admit(&received, &policy, 1 << 20, |_| None).unwrap(),
-            Seen::New,
-        );
+    for a in copies(relay) {
+        epoch.push(a, Seen::New);
     }
     testkit::seal(&mut epoch, 2_000, 1_000);
     epoch
@@ -660,4 +649,461 @@ async fn writer_without_the_lock_has_no_fence() {
     commit_after_end(&mut w, &empty(2)).await.unwrap();
     assert_eq!(epochs(&db).await, 2);
     assert_eq!(holder(&db).await, None);
+}
+
+/// The clean-stop mark, read with SQL (docs/spec/data.md#postgresql, `collect_stop`).
+async fn clean(db: &TempDb) -> bool {
+    db.postgres()
+        .query_one("SELECT clean FROM collect_stop", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn set_clean(db: &TempDb, clean: bool) {
+    db.postgres()
+        .execute("UPDATE collect_stop SET clean = $1", &[&clean])
+        .await
+        .unwrap();
+}
+
+/// Returns once no session holds the collect lock: a blocking take of the test's connection, then its release.
+async fn lock_free(db: &TempDb) {
+    db.postgres()
+        .execute("SELECT pg_advisory_lock($1)", &[&KEY])
+        .await
+        .unwrap();
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&KEY])
+        .await
+        .unwrap();
+}
+
+/// The copies of the 5 bodies of `synthetic(5)` that `relay` served, as the producer sends them to the chain.
+fn copies(relay: bigbrotr_core::RelayId) -> Vec<bigbrotr_core::verify::Admitted> {
+    let policy = KindPolicy::all(Level::Full);
+    synthetic(5)
+        .into_iter()
+        .map(|e| {
+            let raw = e.to_json();
+            let len = u64::try_from(raw.len()).unwrap();
+            let received = Received {
+                relay,
+                session: SessionId(1),
+                method: Method::Req,
+                raw: raw.into(),
+                recv_ms: 1_000,
+                permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+            };
+            admit(&received, &policy, 1 << 20, |_| None).unwrap()
+        })
+        .collect()
+}
+
+/// A chain of collect on a writer, with a clock that only the test moves: an epoch is sealed only when the test sets
+/// the clock to its deadline, or when the input closes.
+struct Chain {
+    tx: tokio::sync::mpsc::Sender<Item>,
+    acks: tokio::sync::watch::Receiver<Option<Ack>>,
+    clock: Manual,
+    deadline: tokio::sync::watch::Receiver<Option<i64>>,
+    task: tokio::task::JoinHandle<Result<(), Error>>,
+}
+
+impl Chain {
+    fn start(w: Writer) -> Chain {
+        let clock = Manual::new(1_000_000);
+        let w = w.with_inputs(Inputs {
+            clock: Arc::new(clock.clone()),
+            ..Inputs::default()
+        });
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let (acks_tx, acks) = tokio::sync::watch::channel(None);
+        Chain {
+            tx,
+            acks,
+            deadline: clock.deadline(),
+            clock,
+            task: tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx)),
+        }
+    }
+
+    /// Seals the open epoch with every item sent: the clock goes to its deadline once the chain has taken each item,
+    /// which it puts into the open epoch as it takes it.
+    async fn seal(&mut self) {
+        while self.tx.capacity() < self.tx.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+        let now = self.clock.now();
+        let due = *self
+            .deadline
+            .wait_for(|d| d.is_some_and(|d| d > now))
+            .await
+            .unwrap();
+        self.clock.set(due.unwrap());
+    }
+
+    /// The acknowledgement of epoch `n` or a later one.
+    async fn acked(&mut self, n: u64) {
+        within(
+            "the epoch is acknowledged",
+            self.acks.wait_for(|a| a.is_some_and(|a| a.epoch >= n)),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Closes the input and returns the end of the run and the last epoch acknowledged.
+    async fn close(self) -> (Result<(), Error>, Option<u64>) {
+        drop(self.tx);
+        let ended = within("the chain ends", self.task).await.unwrap();
+        let last = self.acks.borrow().map(|a| a.epoch);
+        (ended, last)
+    }
+}
+
+/// `count(*)` and `max(epoch)` of `batch`: the epochs acknowledged.
+async fn batch_epochs(db: &TempDb) -> (i64, Option<i64>) {
+    let r = db
+        .postgres()
+        .query_one("SELECT count(*), max(epoch) FROM batch", &[])
+        .await
+        .unwrap();
+    (r.get(0), r.get(1))
+}
+
+// Property: the mark is true only between the normal end of a chain of collect and the first take of the next
+// writer: false before the first epoch of a new writer (also after a clean stop), true once its input closed and its
+// last epoch is in `batch` (and false while that epoch waits for its `batch` row after the input closed), false again
+// when the next `collect_lock()` returns; `Store::collect_clean` reads the same.
+// The writer runs one chain: a second `chain::run` of it does not compile (the doc test of `chain::run`). Source of
+// truth: the row read with SQL, the `batch` rows against the acknowledgements, docs/spec/statistics.md#clean-stop.
+#[tokio::test]
+async fn clean_mark_follows_the_writer() {
+    let db = TempDb::new().await;
+    assert!(!clean(&db).await, "migrate writes false");
+    for round in 1..=2_i64 {
+        let lock = db.store().collect_lock().await.unwrap();
+        assert!(!clean(&db).await, "round {round}: a new writer");
+        assert!(!db.store().collect_clean().await.unwrap());
+        let mut chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
+        chain.seal().await;
+        chain.acked(1).await;
+        assert!(!clean(&db).await, "round {round}: a live writer");
+        // The last epoch waits at its `batch` row until the test's transaction ends: the input is closed, and the
+        // mark stays false until that epoch is acknowledged.
+        db.postgres()
+            .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let Chain { tx, acks, task, .. } = chain;
+        drop(tx);
+        within("the last epoch waits for `batch`", async {
+            while db
+                .postgres()
+                .query_one(
+                    "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+                     WHERE c.relname = 'batch' AND NOT l.granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                == 0
+            {}
+        })
+        .await;
+        assert!(
+            !clean(&db).await,
+            "round {round}: the last epoch not acknowledged"
+        );
+        db.postgres().batch_execute("COMMIT").await.unwrap();
+        let ended = within("the chain ends", task).await.unwrap();
+        let last = acks.borrow().map(|a| a.epoch);
+        ended.unwrap();
+        assert!(clean(&db).await, "round {round}: after the clean end");
+        assert!(db.store().collect_clean().await.unwrap());
+        let last = i64::try_from(last.unwrap()).unwrap();
+        assert_eq!(batch_epochs(&db).await, (last, Some(last)));
+        assert_eq!(last, 2 * round, "two epochs a round");
+        lock_free(&db).await;
+    }
+    let _lock = db.store().collect_lock().await.unwrap();
+    assert!(!clean(&db).await, "the next take clears it");
+}
+
+// Property (fault injection): the backend of the writer ends between two epochs, and again inside an epoch between
+// its `sightings` and `sessions` steps (INSERT on `sessions` revoked from the user `collect` until then): through each
+// gap and each take again the mark stays false; once the input closes, it is true. Source of truth: the row read with
+// SQL, `pg_terminate_backend`, `sightings` and `sessions` counted in ClickHouse, the `batch` rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_session_keeps_the_mark_false() {
+    let db = TempDb::new().await;
+    set_clean(&db, true).await;
+    let collect = db.store_as("collect").await;
+    let relay = collect
+        .relay_id(&canonical("wss://relay.example.com").unwrap(), "operator")
+        .await
+        .unwrap();
+    let mut registry = prometheus_client::registry::Registry::default();
+    let metrics = bigbrotr_store::metrics::register(&mut registry);
+    // The `sessions` steps that the writer has run, failed or not: read in this process, with no request.
+    let sessions_steps = || {
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
+        text.lines()
+            .find_map(|l| {
+                l.strip_prefix("bb_store_chain_seconds_count{step=\"sessions\"} ")?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .unwrap_or_else(|| panic!("no sessions step: {text}"))
+    };
+    let w = collect
+        .collect_writer(collect.collect_lock().await.unwrap())
+        .await
+        .unwrap();
+    let mut chain = Chain::start(w.with_metrics(metrics));
+    assert!(!clean(&db).await);
+    chain.seal().await;
+    chain.acked(1).await;
+    end_holder(&db).await;
+    assert!(!clean(&db).await, "between two epochs");
+    chain.seal().await;
+    chain.acked(2).await;
+    assert!(holder(&db).await.is_some());
+    assert!(!clean(&db).await, "after the take again");
+
+    db.revoke_insert("sessions").await;
+    for a in copies(relay) {
+        chain.tx.send(Item::Copy(a, Seen::New)).await.unwrap();
+    }
+    chain
+        .tx
+        .send(Item::Session(SessionRow {
+            id: SessionId(1),
+            relay,
+            access: Access::Anon,
+            method: SessionMethod::Req,
+            filter: "{}".to_owned(),
+            t_from: 0,
+            t_to: 1,
+            started_ms: 1_000,
+            ended_ms: 2_000,
+            found: 5,
+            missing: 0,
+            remote_ids: 0,
+            bytes: 0,
+            messages: 0,
+            pages: 1,
+            rejected: Vec::new(),
+            unserved: Vec::new(),
+            tls: true,
+            status: Status::Ok,
+        }))
+        .await
+        .unwrap();
+    let before = sessions_steps();
+    chain.seal().await;
+    // The `sessions` step of the epoch ran and was refused: its `sightings` step is done.
+    within("the sessions step of the epoch is refused", async {
+        while sessions_steps() == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let count = async |sql: &str| -> u64 { db.clickhouse().query(sql).fetch_one().await.unwrap() };
+    assert_eq!(count("SELECT count() FROM sightings").await, 5);
+    assert_eq!(count("SELECT count() FROM sessions").await, 0);
+    end_holder(&db).await;
+    assert!(!clean(&db).await, "inside the epoch");
+    db.grant_insert("sessions").await;
+    chain.acked(3).await;
+    assert_eq!(count("SELECT count() FROM sessions").await, 1);
+    assert!(!clean(&db).await, "after the epoch");
+    let (ended, last) = chain.close().await;
+    ended.unwrap();
+    assert!(clean(&db).await);
+    let last = i64::try_from(last.unwrap()).unwrap();
+    assert_eq!(batch_epochs(&db).await, (last, Some(last)));
+}
+
+// Property (race): 200 rounds, each a writer that ends cleanly and then a new writer that commits one epoch with 5
+// sightings of a relay of its round, beside a task that counts those sightings and then reads the mark, in sequence
+// until the commit returns: no read finds a row and then the mark true, and some reads find rows, so the reads reach
+// the steps of the epoch. Each round also reads once before the new writer (the mark true, no row) and once after
+// its commit (rows, the mark false), so both answers are seen in a fixed order. Source of truth: `sightings` counted
+// in ClickHouse, the row read with SQL on a connection of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clean_mark_never_beside_a_row_of_the_next_writer() {
+    let db = TempDb::new().await;
+    let (reader, connection) = tokio_postgres::connect(&postgres_url(&db), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let reader = Arc::new(reader);
+    let mut hits = 0_u64;
+    for round in 0..200_u32 {
+        let lock = db.store().collect_lock().await.unwrap();
+        let chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
+        chain.close().await.0.unwrap();
+        lock_free(&db).await;
+        let relay = db
+            .store()
+            .relay_id(
+                &canonical(&format!("wss://r{round}.example.com")).unwrap(),
+                "operator",
+            )
+            .await
+            .unwrap();
+        let read = {
+            let (ch, pg) = (db.clickhouse().clone(), Arc::clone(&reader));
+            move || {
+                let (ch, pg) = (ch.clone(), Arc::clone(&pg));
+                async move {
+                    let rows: u64 = ch
+                        .query("SELECT count() FROM sightings WHERE relay = ?")
+                        .bind(relay.0)
+                        .fetch_one()
+                        .await
+                        .unwrap();
+                    let clean: bool = pg
+                        .query_one("SELECT clean FROM collect_stop", &[])
+                        .await
+                        .unwrap()
+                        .get(0);
+                    (rows, clean)
+                }
+            }
+        };
+        assert_eq!(
+            read().await,
+            (0, true),
+            "round {round}: before the new writer"
+        );
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let beside = tokio::spawn({
+            let (read, done) = (read.clone(), Arc::clone(&done));
+            async move {
+                // One task, reads in sequence: 3 tasks with about 25,000 requests on one client got `SendRequest`
+                // errors, one task with as many in sequence none (measured on the ClickHouse of compose.yaml).
+                let mut hits = 0_u64;
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    let (rows, clean) = read().await;
+                    assert!(
+                        rows == 0 || !clean,
+                        "round {round}: {rows} rows and the mark true"
+                    );
+                    hits += u64::from(rows > 0);
+                }
+                hits
+            }
+        });
+        let mut w = db
+            .store()
+            .collect_writer(db.store().collect_lock().await.unwrap())
+            .await
+            .unwrap();
+        let number = u64::try_from(batch_epochs(&db).await.1.unwrap()).unwrap() + 1;
+        let mut epoch = testkit::epoch(number);
+        for a in copies(relay) {
+            epoch.push(a, Seen::New);
+        }
+        testkit::seal(&mut epoch, 2_000, 1_000);
+        w.commit(&epoch).await.unwrap();
+        done.store(true, std::sync::atomic::Ordering::Release);
+        hits += beside.await.unwrap();
+        assert_eq!(read().await, (5, false), "round {round}: after the commit");
+        drop(w);
+        lock_free(&db).await;
+    }
+    assert!(hits > 0, "no read saw a row of the new writer");
+}
+
+// Property (hostile): a trigger refuses every UPDATE of `collect_stop` after the first take of the writer: the chain
+// acknowledges its epochs, then `chain::run` returns the error of the mark, and the mark stays false. Source of truth:
+// the trigger of the test, the row read with SQL, the `batch` rows.
+#[tokio::test]
+async fn refused_mark_is_the_error_of_the_chain() {
+    let db = TempDb::new().await;
+    set_clean(&db, true).await;
+    let mut chain = Chain::start(
+        db.store()
+            .collect_writer(db.store().collect_lock().await.unwrap())
+            .await
+            .unwrap(),
+    );
+    assert!(!clean(&db).await);
+    db.postgres()
+        .batch_execute(
+            "CREATE FUNCTION refuse_mark() RETURNS trigger LANGUAGE plpgsql AS \
+             $$BEGIN RAISE EXCEPTION 'mark refused by the test'; END$$; \
+             CREATE TRIGGER refuse_mark BEFORE UPDATE ON collect_stop FOR EACH ROW EXECUTE FUNCTION refuse_mark()",
+        )
+        .await
+        .unwrap();
+    chain.seal().await;
+    chain.acked(1).await;
+    let (ended, last) = chain.close().await;
+    let e = ended.unwrap_err();
+    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+    assert!(e.to_string().contains("set the clean-stop mark"), "{e}");
+    assert!(!clean(&db).await);
+    let last = i64::try_from(last.unwrap()).unwrap();
+    assert_eq!(batch_epochs(&db).await, (last, Some(last)));
+}
+
+// Property (restricted): a writer without the collect lock (census, and a chain on such a writer) never writes the
+// mark, true or false, also when its backend ends between two epochs; no session holds the collect lock. Source of
+// truth: the row set and read with SQL, `pg_locks`.
+#[tokio::test]
+async fn writer_without_the_lock_keeps_the_mark() {
+    let db = TempDb::new().await;
+    for mark in [true, false] {
+        set_clean(&db, mark).await;
+        let mut census = db.census_writer().await;
+        let n = u64::try_from(batch_epochs(&db).await.1.unwrap_or(0)).unwrap();
+        census.commit(&empty(n + 1)).await.unwrap();
+        assert!(end_backends(&db).await >= 1);
+        commit_after_end(&mut census, &empty(n + 2)).await.unwrap();
+        assert_eq!(clean(&db).await, mark);
+        let mut chain = Chain::start(db.writer().await);
+        chain.seal().await;
+        chain.acked(n + 3).await;
+        chain.close().await.0.unwrap();
+        assert_eq!(clean(&db).await, mark);
+        assert_eq!(holder(&db).await, None);
+    }
+}
+
+// Property (restricted): `collect_stop` with no row: the take is an error and no session keeps the lock, and
+// `Store::collect_clean` is an error, never a mark. A database before the migration (no table) takes the lock as
+// before, and the migration then writes the row false. Source of truth: `pg_locks`, the row deleted and the table
+// dropped with SQL, the SQL of the migration.
+#[tokio::test]
+async fn no_mark_row_is_no_lock() {
+    let db = TempDb::new().await;
+    db.postgres()
+        .execute("DELETE FROM collect_stop", &[])
+        .await
+        .unwrap();
+    let e = db.store().collect_lock().await.err().unwrap();
+    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+    assert!(e.to_string().contains("clear the clean-stop mark"), "{e}");
+    assert_eq!(holder(&db).await, None);
+    assert!(db.store().collect_clean().await.is_err());
+
+    db.postgres()
+        .batch_execute("DROP TABLE collect_stop")
+        .await
+        .unwrap();
+    let lock = db.store().collect_lock().await.unwrap();
+    assert!(holder(&db).await.is_some());
+    let file = bigbrotr_store::migrations::POSTGRES
+        .iter()
+        .find(|m| m.name == "collect_stop")
+        .unwrap();
+    db.postgres().batch_execute(file.sql).await.unwrap();
+    assert!(!clean(&db).await);
+    drop(lock);
 }

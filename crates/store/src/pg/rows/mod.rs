@@ -12,6 +12,7 @@ pub mod backup_proof;
 pub mod batch;
 pub mod candidate;
 pub mod collect_fence;
+pub mod collect_stop;
 pub mod derived;
 pub mod endpoint;
 pub mod epoch_journal;

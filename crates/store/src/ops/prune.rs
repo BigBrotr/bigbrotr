@@ -2,7 +2,9 @@
 //! drops the whole `created_at` months before a month from `sightings` and `events`, and the `asked_at` months before
 //! it from `samples`, under the advisory lock `prune`, in the steps of docs/spec/data.md#prune-restart. The
 //! `prune_log` row is written first, so a removed window answers `unknown` with the reason `removed` from step 0 on.
-//! A drop waits for no go-ahead of the governor: it is the way out of a full disk (docs/spec/flow.md#disk).
+//! A drop waits for no go-ahead of the governor: it is the way out of a full disk (docs/spec/flow.md#disk). Every
+//! step that removes events runs inside the pause of collect (docs/spec/collect.md#prune-pause): the advisory lock
+//! `prune_pause`, a new token of the collect fence, and a writer of collect that has stopped.
 
 use std::fmt::Write;
 use std::future::Future;
@@ -13,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Marks, gigabytes, thousands};
+use crate::pg::Again;
 use crate::pg::rows::repeats;
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -200,12 +203,20 @@ const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_
 /// The advisory lock `prune` of one action at a time, as a job lock is named (docs/spec/data.md#postgresql).
 const LOCK: &str = "SELECT pg_try_advisory_lock(hashtext('prune'))";
 const UNLOCK: &str = "SELECT pg_advisory_unlock(hashtext('prune'))";
-/// The longest wait for the epoch of collect in flight before the torn sightings are removed (step 3): doctor's.
-const ACK_WAIT: Duration = Duration::from_secs(300);
+/// The advisory lock `prune_pause` of docs/spec/collect.md#prune-pause, as a job lock is named: collect pauses while a
+/// session holds it.
+const PAUSE: &str = "SELECT pg_advisory_lock(hashtext('prune_pause'))";
+const PAUSE_UNLOCK: &str = "SELECT pg_advisory_unlock(hashtext('prune_pause'))";
+/// The longest wait for the writer of collect to stop inside the pause: doctor's bound (docs/spec/collect.md#prune-pause,
+/// step 3).
+const STOP_WAIT: Duration = Duration::from_secs(300);
+/// The time between two reads of the collect lock and of the chain inserts in that wait.
+const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// `prune --before month`: refuses while `since` asks history for a month before `month` or the confirmation is not
 /// the month, finishes an action that stopped in the middle, plans the drop from `system.parts`, and with
-/// `dry_run` changes nothing; else it runs the steps and returns what it removed.
+/// `dry_run` changes nothing; else it pauses collect and runs the steps, and returns what it removed.
+/// `Err(CollectLocked)` when the writer of collect has not stopped in 300 s: no row is written and nothing removed.
 pub async fn before(
     store: &Store,
     month: Month,
@@ -213,7 +224,19 @@ pub async fn before(
     confirm: Option<&str>,
     dry_run: bool,
 ) -> Result<PruneDoc, Error> {
-    act(store, month, since, confirm, dry_run, None).await
+    act(store, month, since, confirm, dry_run, None, STOP_WAIT).await
+}
+
+/// `before` with `bound` in place of the 300 s of the wait for the writer of collect to stop.
+#[cfg(feature = "testkit")]
+pub async fn before_bounded(
+    store: &Store,
+    month: Month,
+    since: History,
+    bound: Duration,
+) -> Result<PruneDoc, Error> {
+    let confirm = month.to_string();
+    act(store, month, since, Some(&confirm), false, None, bound).await
 }
 
 /// `before`, stopped as by a kill once step `stop` is logged: the lock goes with its session, the row stays `running`.
@@ -232,6 +255,7 @@ pub async fn before_killed_after(
         Some(&confirm),
         false,
         Some(Halt::Kill(stop)),
+        STOP_WAIT,
     )
     .await
 }
@@ -248,7 +272,16 @@ pub async fn before_awaiting_after(
 ) -> Result<PruneDoc, Error> {
     let confirm = month.to_string();
     let halt = Halt::Await(step, Box::pin(then));
-    act(store, month, since, Some(&confirm), false, Some(halt)).await
+    act(
+        store,
+        month,
+        since,
+        Some(&confirm),
+        false,
+        Some(halt),
+        STOP_WAIT,
+    )
+    .await
 }
 
 /// What the steps do once a step is logged; only the testkit sets one, so a release build constructs no variant.
@@ -281,6 +314,7 @@ async fn act(
     confirm: Option<&str>,
     dry_run: bool,
     mut halt: Option<Halt<'_>>,
+    bound: Duration,
 ) -> Result<PruneDoc, Error> {
     refuse(month, since, confirm, dry_run)?;
     if dry_run {
@@ -289,13 +323,17 @@ async fn act(
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let finished = finish_locked(store, &lock).await?;
+    let mut pause = None;
+    let finished = finish_locked(store, &lock, &mut pause, bound).await?;
     let plan = Plan::read(store, month).await?;
     if plan.months.is_empty() {
         // Only `samples` months, or nothing: a drop of `samples` needs no row, and a run that stops before it is
         // done again whole by the next prune.
         if !halted(0, &mut halt).await {
             drop_partitions(store, &lock, "samples", &plan.samples_months).await?;
+        }
+        if let Some(p) = pause {
+            p.free().await;
         }
         lock.release().await?;
         let free = if plan.samples_months.is_empty() {
@@ -305,8 +343,14 @@ async fn act(
         };
         return Ok(plan.doc(month, false, None, finished, Vec::new(), free));
     }
+    // Before the row of step 0: a prune that gives up in the wait has written nothing (docs/spec/collect.md#prune-pause).
+    let pause = match pause {
+        Some(p) => p,
+        None => Pause::take(store, bound).await?,
+    };
     let mut run = Run::start(store, &lock, &plan.months).await?;
     let rebuilds = steps(store, &lock, &mut run, &mut halt).await?;
+    pause.free().await;
     lock.release().await?;
     let free = crate::disk::volume(store).await?.free;
     Ok(Plan {
@@ -545,21 +589,48 @@ impl Lock {
 
 /// Runs the next steps of every action that stopped in the middle (`prune_log` `running`): maintain calls it at start,
 /// before its first job (docs/spec/data.md#prune-restart). Returns the ids it finished; `Err(PruneRunning)` while
-/// the action still runs in another process.
+/// the action still runs in another process; `Err(CollectLocked)` when the writer of collect has not stopped in 300 s,
+/// with each row as it was.
 pub async fn finish_running(store: &Store) -> Result<Vec<u64>, Error> {
+    finish_running_within(store, STOP_WAIT).await
+}
+
+/// `finish_running` with `bound` in place of the 300 s of the wait for the writer of collect to stop.
+#[cfg(feature = "testkit")]
+pub async fn finish_running_bounded(store: &Store, bound: Duration) -> Result<Vec<u64>, Error> {
+    finish_running_within(store, bound).await
+}
+
+async fn finish_running_within(store: &Store, bound: Duration) -> Result<Vec<u64>, Error> {
     if Run::running(store).await?.is_empty() {
         return Ok(Vec::new());
     }
+    // A user that may not drop changes nothing, the pause and the fence token included.
+    can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let finished = finish_locked(store, &lock).await?;
+    let mut pause = None;
+    let finished = finish_locked(store, &lock, &mut pause, bound).await?;
+    if let Some(p) = pause {
+        p.free().await;
+    }
     lock.release().await?;
     Ok(finished)
 }
 
-/// Under the lock, the `running` rows are actions that stopped: none runs now.
-async fn finish_locked(store: &Store, lock: &Lock) -> Result<Vec<u64>, Error> {
+/// Under the lock, the `running` rows are actions that stopped: none runs now. Their steps remove events, so they run
+/// inside the pause, taken before the first of them; at the bound of its wait the error returns with each row as it
+/// was (docs/spec/collect.md#prune-pause, step 3).
+async fn finish_locked(
+    store: &Store,
+    lock: &Lock,
+    pause: &mut Option<Pause>,
+    bound: Duration,
+) -> Result<Vec<u64>, Error> {
     let mut finished = Vec::new();
     for mut run in Run::running(store).await? {
+        if pause.is_none() {
+            *pause = Some(Pause::take(store, bound).await?);
+        }
         tracing::info!(
             id = run.id,
             step = run.step,
@@ -569,6 +640,100 @@ async fn finish_locked(store: &Store, lock: &Lock) -> Result<Vec<u64>, Error> {
         finished.push(run.id);
     }
     Ok(finished)
+}
+
+/// Whether a session holds the advisory lock `prune_pause` of this database: collect pauses while one does
+/// (docs/spec/collect.md#prune-pause). Only the key of `hashtext('prune_pause')` as one bigint counts: `classid` is its
+/// high half and `objid` its low half, with `objsubid` 1 (the PostgreSQL manual, "Advisory locks").
+pub async fn pause_held(store: &Store) -> Result<bool, Error> {
+    store
+        .postgres_run(Again::Always, |pg| async move {
+            pg.query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                   AND ((classid::bigint << 32) | objid::bigint) = hashtext('prune_pause')::bigint)",
+                &[],
+            )
+            .await
+            .map(|r| r.get(0))
+            .map_err(pg_error("read the holder of prune_pause"))
+        })
+        .await
+}
+
+/// The pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause` on a PostgreSQL session of
+/// its own, taken under the lock `prune`. A crash or a dropped `Pause` ends the session and frees it, so collect never
+/// waits for a dead prune.
+struct Pause(tokio_postgres::Client);
+
+impl Pause {
+    /// Takes `prune_pause`, replaces the token of the collect fence, then waits until the writer of collect has
+    /// stopped. At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run.
+    async fn take(store: &Store, bound: Duration) -> Result<Pause, Error> {
+        let client = super::lock_session(store, "prune_pause").await?;
+        client
+            .query_one(PAUSE, &[])
+            .await
+            .map_err(pg_error("take the lock prune_pause"))?;
+        let pause = Pause(client);
+        // The token before the first read of the collect lock: a writer that takes its lock after that read finds
+        // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
+        let stopped = async {
+            store.fence_collect().await?;
+            writer_stopped(store, bound).await
+        };
+        match stopped.await {
+            Ok(()) => Ok(pause),
+            Err(e) => {
+                pause.free().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Frees the lock on its session. An error means that the session has ended, and the lock with it.
+    async fn free(self) {
+        if let Err(e) = self.0.query_one(PAUSE_UNLOCK, &[]).await {
+            tracing::warn!(error = %e, "free prune_pause: its session has ended, and the lock with it");
+        }
+    }
+}
+
+/// Waits until the writer of collect has stopped: no session holds the collect lock and no insert with a chain id
+/// runs (docs/spec/data.md#writer-stopped). The lock first: an insert that a start sends after the free lock was
+/// read belongs to a writer that took the lock after the new fence token and reads `prune_pause` before it writes.
+/// A writer that has stopped at the call passes also with a `bound` of 0. Each read has the bound `STOP_WAIT`
+/// whatever `bound` is, so a hung read never hangs the prune. At `bound`: `Err(CollectLocked)`, exit 1.
+async fn writer_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
+    let called = tokio::time::Instant::now();
+    loop {
+        let read = async {
+            let locked = store.collect_locked().await?;
+            let inserts = if locked {
+                0
+            } else {
+                store.chain_inserts_running().await?
+            };
+            Ok::<_, Error>((locked, inserts))
+        };
+        let (locked, inserts) = tokio::time::timeout(STOP_WAIT, read)
+            .await
+            .map_err(|_| Error::CollectLocked)??;
+        if !locked && inserts == 0 {
+            return Ok(());
+        }
+        let waited = called.elapsed();
+        if waited >= bound {
+            tracing::warn!(
+                collect_lock = locked,
+                chain_inserts = inserts,
+                waited_s = waited.as_secs(),
+                "the writer of collect did not stop; the prune removed nothing more"
+            );
+            return Err(Error::CollectLocked);
+        }
+        tokio::time::sleep(STOP_POLL.min(bound - waited)).await;
+    }
 }
 
 /// One `months` action as its `prune_log` row holds it.
@@ -717,7 +882,7 @@ async fn steps(
         }
     }
     if run.step < 3 {
-        // The row says step 3 right after the drop, before the wait of `torn`: a restart from step 3 does not drop
+        // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
         // the partitions again, so it keeps the rows that collect wrote into them since.
         run.rows += drop_partitions(store, lock, "events", &run.months).await?;
         run.step = 3;
@@ -766,13 +931,12 @@ async fn drop_partitions(
     Ok(rows)
 }
 
-/// The sightings of the removed months whose event is gone. collect writes into any month while the steps run: an
-/// epoch writes its events, then its sightings, so the sightings of an epoch whose events step 3 dropped can come
-/// after step 2. A lightweight delete removes them once the epoch in flight at the drop is acknowledged; it is
-/// idempotent, so a restart from step 3 runs it again. Returns the sightings removed: each key once, at any number
-/// of unmerged copies (docs/spec/data.md#exact-counts).
+/// The sightings of the removed months whose event is gone. The steps run inside the pause, with the writer of
+/// collect stopped; but a prune killed after step 2 frees its pause, and collect then writes into the removed months
+/// until `finish_running` pauses it again: a sighting of a body that step 3 then drops. A lightweight delete removes
+/// them; it is idempotent, so a restart from step 3 runs it again. Returns the sightings removed: each key once, at
+/// any number of unmerged copies (docs/spec/data.md#exact-counts).
 async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64, Error> {
-    super::doctor::settle(store, ACK_WAIT).await?;
     let from = if run.months.contains(&BEFORE_2020) {
         0
     } else {
