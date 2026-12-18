@@ -1438,3 +1438,129 @@ mod crash_drill {
         assert_eq!(crash::present(&cut, &after, &after), 2);
     }
 }
+
+// Property: the pool bytes of the row `idle` are the `bb_core_permits_bytes` series of each pool in a `/metrics`
+// text; a text without the family, or without one pool (a `permits_capacity_bytes` series of it does not stand in),
+// is an error, never 0. Source of truth: the text that prometheus-client encodes from the gauges of core, set here.
+#[test]
+fn idle_pools_from_scrape() {
+    use bigbrotr_core::metrics::{BytesGauge, PoolLabel, register};
+    use bigbrotr_core::permit::PoolKind;
+    use bigbrotr_replay::loadtest::idle::pools_from_scrape;
+    use prometheus_client::registry::Registry;
+
+    let encoded = |r: &Registry| {
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, r).unwrap();
+        text
+    };
+    let mut registry = Registry::default();
+    let m = register(&mut registry);
+    let set =
+        |family: &prometheus_client::metrics::family::Family<PoolLabel, BytesGauge>, pool, v| {
+            family.get_or_create(&PoolLabel { pool }).set(v);
+        };
+    let no_series = encoded(&registry);
+    let err = pools_from_scrape(&no_series).unwrap_err().to_string();
+    assert!(err.contains("no bb_core_permits_bytes"), "{err}");
+    assert!(pools_from_scrape("").is_err());
+
+    set(&m.permits_bytes, PoolKind::History, 4096);
+    set(&m.permits_bytes, PoolKind::Live, 0);
+    set(&m.permits_capacity_bytes, PoolKind::Message, 64 << 20);
+    let text = encoded(&registry);
+    assert!(
+        text.contains("bb_core_permits_bytes{pool=\"history\"} 4096"),
+        "{text}"
+    );
+    let err = pools_from_scrape(&text).unwrap_err().to_string();
+    assert!(err.contains("pool=\"message\""), "{err}");
+
+    set(&m.permits_bytes, PoolKind::Message, 0);
+    assert_eq!(
+        pools_from_scrape(&encoded(&registry)).unwrap(),
+        [0, 4096, 0]
+    );
+}
+
+/// A Compose project of the test with one service `collect` and its folder, removed at the end.
+struct TempStack {
+    stack: stack::Stack,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for TempStack {
+    fn drop(&mut self) {
+        let _ = self.stack.run(&["down", "-v", "--timeout", "5"]);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The service `collect`: the PostgreSQL 18 image of compose.yaml with the restart policy `on-failure`. On the first
+/// start of its container it waits for /dev/shm/go, then exits with 1, once; every later start runs on until `TERM`.
+/// The product image has no shell, and `docker kill` starts no restart policy.
+const EXITS_ONCE: &str = "services:\n  collect:\n    image: postgres:18\n    restart: on-failure\n    \
+    entrypoint: [\"sh\", \"-c\"]\n    command: [\"trap 'exit 0' TERM; if [ -e /once ]; then sleep 1000000 & wait; \
+    exit 0; fi; while [ ! -e /dev/shm/go ]; do sleep 0.05; done; touch /once; exit 1\"]\n";
+
+fn temp_stack() -> TempStack {
+    let name = fresh_name();
+    let dir = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let compose = dir.join("compose.yaml");
+    std::fs::write(&compose, EXITS_ONCE).unwrap();
+    let stack = stack::Stack::prepare(&compose, &dir, &[], &[], "24GB", 0.0)
+        .unwrap()
+        .in_project(&name);
+    TempStack { stack, dir }
+}
+
+// Property: the reading of the row `idle` (`collect_container`, `collect_started_ms`) is equal at two reads with no
+// start between them; a start by the restart policy and a `docker restart` each change the start time and keep the
+// container; a recreated service changes the container; no container is an error, not a reading. Source of truth:
+// the `die` and `start` events of Docker, and the container Ids that `docker compose` prints.
+#[test]
+fn every_start_of_a_service_changes_its_reading() {
+    use bigbrotr_replay::loadtest::idle::reading;
+
+    let t = temp_stack();
+    let s = &t.stack;
+    s.run(&["up", "-d", "--wait", "--wait-timeout", "120"])
+        .unwrap();
+    let a = reading(s, "collect").unwrap();
+    assert!(a.started_ms > 0);
+    assert_eq!(reading(s, "collect").unwrap(), a);
+    let id = a.container.clone();
+
+    let mut events = Events::follow(&id);
+    docker(&["exec", &id, "touch", "/dev/shm/go"]);
+    assert_eq!(events.next("die"), "1");
+    events.next("start");
+    let policy = reading(s, "collect").unwrap();
+    assert_eq!(policy.container, a.container);
+    assert_ne!(policy.started_ms, a.started_ms);
+
+    docker(&["restart", &id]);
+    let restarted = reading(s, "collect").unwrap();
+    assert_eq!(restarted.container, a.container);
+    assert_ne!(restarted.started_ms, policy.started_ms);
+
+    s.run(&[
+        "up",
+        "-d",
+        "--wait",
+        "--wait-timeout",
+        "120",
+        "--force-recreate",
+        "collect",
+    ])
+    .unwrap();
+    let recreated = reading(s, "collect").unwrap();
+    let ids = s.run(&["ps", "-a", "-q", "--no-trunc", "collect"]).unwrap();
+    assert_eq!(recreated.container, ids.trim());
+    assert_ne!(recreated.container, a.container);
+
+    s.run(&["rm", "-s", "-f", "collect"]).unwrap();
+    let err = reading(s, "collect").unwrap_err().to_string();
+    assert!(err.contains("no container of collect"), "{err}");
+}
