@@ -80,11 +80,9 @@ jobs:
         run: |
           git config --global user.name ci && git config --global user.email ci@example.com
           tools/gate tests --part ${{ matrix.part }}/${{ strategy.job-total }}
-      # The gate prints only its last line (and the last 30 lines of a red run); the whole log has the seconds of each
-      # test binary, the input of tools/gate weights.
-      - name: The log of the share
-        if: always()
-        run: if [ -f .git/gate-tests.log ]; then cat .git/gate-tests.log; fi
+      # On hosted CI the gate prints its whole log as it is written: a share that hangs or is cancelled shows its last
+      # tests (libtest names a test that runs over 60 s), and a green one the seconds of each test binary, the input of
+      # tools/gate weights.
 
   # timeout-minutes: 1.5 x the estimate of a slow runner, about 400 s with a cold clippy (PR #1550); no run measured yet.
   checks:

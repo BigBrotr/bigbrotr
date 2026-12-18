@@ -42,7 +42,8 @@
 # CARGO_BUILD_JOBS of the agents' environment (2): the gate owns its cores.
 # Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
 # keeps .git/gate-red-<UTC time>-<commit>.log, the last 20. checks and tests write .git/gate-checks.log and
-# .git/gate-tests.log the same way.
+# .git/gate-tests.log the same way. On hosted CI the log also goes to stdout as it is written (follow), so that a
+# job that hangs or is cancelled shows its last tests.
 # checks and the N shares of tests together run what full runs, each test binary in exactly one share: hosted CI runs
 # them as parallel jobs, each on its own runner and engines (one engine pair with more test threads gave timeouts).
 # Priority: the train gate is the serial step of every merge. tools/merge-train sets GATE_TRAIN=1: that gate keeps
@@ -120,6 +121,21 @@ checkout() {
   trap 'exit 143' TERM
   trap 'exit 129' HUP
   git -C "$1" worktree add --quiet --detach "$dir" "$2"
+}
+
+# Wait for the background process $child, whose output goes to the file $1, and return its exit status. On hosted
+# CI the lines of $1 also go to stdout as they are written: a job that hangs or is cancelled then shows the last
+# tests in its log (libtest names a test that runs over 60 s). No pipe, so no lost exit status. Outside hosted CI,
+# only the file.
+follow() {
+  follower=
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    tail -n +1 -f --pid="$child" "$1" 9>&- &  # GNU tail: it stops after $child ends, with the last lines
+    follower=$!
+  fi
+  rc=0; wait "$child" || rc=$?
+  if [ -n "$follower" ]; then wait "$follower" || true; fi
+  return "$rc"
 }
 
 fast() {
@@ -475,7 +491,21 @@ self_test() {
   [ "$(env -u GITHUB_ACTIONS -u GATE_TRAIN sh "$self" __nice)" -eq $(( base + 10 > 19 ? 19 : base + 10 )) ] || fail "10. a gate that is not the train keeps its priority"
   [ "$(env -u GITHUB_ACTIONS GATE_TRAIN=1 sh "$self" __nice)" -eq "$base" ] || fail "10. the train gate lowers its priority"
   [ "$(env -u GATE_TRAIN GITHUB_ACTIONS=true sh "$self" __nice)" -eq "$base" ] || fail "10. hosted CI lowers the priority"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, nice +10 but for the train and hosted CI"
+  # follow: on hosted CI the log also reaches stdout, and the exit status of the child stays, red or green.
+  f=$(mktemp)
+  for ci in true ''; do
+    for rc in 0 3; do
+      : > "$f"  # the child of the shell that runs follow, as in the gate: wait needs its own child
+      out=$(sh -c 'echo line one; sleep 1; echo line two; exit "$1"' x "$rc" > "$f" 2>&1 & child=$!
+        GITHUB_ACTIONS=$ci follow "$f") && got=0 || got=$?
+      [ "$got" = "$rc" ] || fail "11. follow gave $got for an exit $rc (GITHUB_ACTIONS=$ci)"
+      want=; [ "$ci" = true ] && want=$(printf 'line one\nline two')
+      [ "$out" = "$want" ] || fail "11. follow printed '$out' (GITHUB_ACTIONS=$ci)"
+      [ "$(cat "$f")" = "$(printf 'line one\nline two')" ] || fail "11. the log file lost lines (GITHUB_ACTIONS=$ci)"
+    done
+  done
+  rm -f "$f"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, nice +10 but for the train and hosted CI, the log on stdout only on hosted CI with the exit status kept"
 }
 
 mode=${1:-}
@@ -541,10 +571,11 @@ case "$mode" in
     trap 'kill $child 2>/dev/null; exit 129' HUP
     target_slot "$dir" || exit 1
     start=$(date +%s)
+    : > "$dir.log"  # before the child: follow reads it at once
     # shellcheck disable=SC2086 # tests and its share, two words
     (cd "$dir" && exec sh "$self" __full $name) > "$dir.log" 2>&1 9>&- &
     child=$!
-    if wait "$child"; then state=success; else state=failure; fi
+    if follow "$dir.log"; then state=success; else state=failure; fi
     took=$(( $(date +%s) - start ))
     cp "$dir.log" "$log"  # its own log first: gates that run at once must not mix their lines
     if [ "$state" = failure ]; then  # the next run overwrites gate.log: a red one keeps its own copy, the last 20 stay
@@ -552,7 +583,7 @@ case "$mode" in
       ls -1t "${log%.log}"-red-*.log | tail -n +21 | while read -r f; do rm -f "$f"; done
     fi
     tests=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$dir.log" | awk '{ s += $1 } END { print s + 0 }')
-    [ "$state" = success ] || tail -n 30 "$dir.log"
+    [ "$state" = success ] || [ "${GITHUB_ACTIONS:-}" = true ] || tail -n 30 "$dir.log"  # hosted CI: follow printed it
     echo "gate/$name $state for $sha in ${took}s, $tests tests"
     if [ "$status" = yes ]; then
       (cd "$root" && gh api "repos/{owner}/{repo}/statuses/$sha" -f state="$state" \

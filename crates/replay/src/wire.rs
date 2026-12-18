@@ -387,6 +387,15 @@ pub(crate) fn closed_msg(sub: &str, text: &str) -> Vec<u8> {
     verb_sub_text("CLOSED", sub, text)
 }
 
+/// `CLOSED` with the wait of NIP-01 as a fourth element, a string of milliseconds, when `retry_ms` is set.
+pub(crate) fn closed_wait_msg(sub: &str, text: &str, retry_ms: Option<u64>) -> Vec<u8> {
+    match retry_ms {
+        Some(ms) => serde_json::to_vec(&serde_json::json!(["CLOSED", sub, text, ms.to_string()]))
+            .unwrap_or_default(),
+        None => closed_msg(sub, text),
+    }
+}
+
 pub(crate) fn notice_msg(text: &str) -> Vec<u8> {
     [&b"[\"NOTICE\","[..], &quoted(text), b"]"].concat()
 }
