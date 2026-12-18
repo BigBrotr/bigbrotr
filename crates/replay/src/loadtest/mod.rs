@@ -81,6 +81,8 @@ pub enum Cli {
     /// The crash drill on the load test stack with ClickHouse on LazyFS (docs/spec/code.md#crash-drill); prints
     /// `acked_epochs_checked <n>` last.
     CrashDrill(crash::Args),
+    /// N valid signed events with the shape of the test corpus, as zstd JSON lines (docs/spec/flow.md#event-generator).
+    Generate(crate::generate::Args),
 }
 
 #[derive(clap::Args, Clone, Debug)]
