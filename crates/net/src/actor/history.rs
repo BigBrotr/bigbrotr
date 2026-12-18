@@ -79,9 +79,9 @@ pub(super) struct History<R> {
     /// The hold of collect (`Handle::hold_reads`): no request goes out while it holds.
     control: watch::Receiver<Control>,
     socket: Option<Socket>,
-    /// The number of the last subscription id. Each walk and each fetch has its own id, which its requests replace
-    /// in turn: a relay can still send an `EVENT` of a subscription after its `EOSE`, or a `CLOSED` in answer to its
-    /// `CLOSE`, and such a frame must not count for the next session.
+    /// The number of the last subscription id. Each request goes out on an id that no request before it left open
+    /// (`Sub`): a relay can still send an `EVENT` of a subscription after its `EOSE`, or a `CLOSED` in answer to its
+    /// `CLOSE`, and such a frame must not count for the next request.
     subs: u64,
     /// The relay's page (docs/spec/collect.md#class): each walk starts with the cut that the walk before measured.
     page: usize,
@@ -92,9 +92,33 @@ pub(super) struct History<R> {
     local: u64,
 }
 
+/// The history subscription of a walk, a fetch or a probe step: its id and whether the relay holds it open. A
+/// request after an `EOSE` goes out on a new id, after the `CLOSE` of the open one (docs/spec/collect.md#req-walk,
+/// rule 5): NIP-01 lets the relay push new events that match the open filter until it reads that `CLOSE`, and they
+/// are then frames of an earlier subscription, not events of the next page.
+struct Sub {
+    id: String,
+    open: bool,
+}
+
+/// One read of the history socket (`History::read`).
+enum Read {
+    /// A text frame, the permit of its bytes, and the time it came in Unix milliseconds.
+    Text(Bytes, Permit, i64),
+    /// No frame before the deadline.
+    Silent,
+    /// The relay closed the socket, or it failed.
+    Closed,
+    /// A message above the limit, or one larger than the whole history pool.
+    Limit,
+    /// `AtZero::End` at credit 0: the rest of the reservation does not cover the message of these bytes.
+    NoCredit(usize),
+    Stopped,
+}
+
 /// How one request ended.
 enum Answer {
-    /// `EOSE`: the subscription stays open on the relay until the next request replaces it or a `CLOSE` ends it.
+    /// `EOSE`: the subscription stays open on the relay until its `CLOSE`.
     Eose,
     /// `CLOSED`, with the relay's text: the relay ended the subscription.
     Closed(String),
@@ -226,12 +250,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             to: w.t_to,
         };
         let mut walk = Walk::new(window, None, self.page);
-        let sub = self.sub();
+        let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
         let mut reserve = None;
-        // The subscription is open on the relay: after an `EOSE`, until the `CLOSE` at the end.
-        let mut open = false;
         let outcome = loop {
             match walk.next() {
                 Step::Done(outcome) => break outcome,
@@ -252,14 +274,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         continue;
                     };
                     reserve = Some(permit);
-                    let msg = ClientMsg::ReqPage {
-                        sub: sub.clone(),
-                        filter,
-                    };
                     let answer = self
                         .ask(
-                            msg,
-                            &sub,
+                            |sub| ClientMsg::ReqPage { sub, filter },
+                            &mut sub,
                             &mut s,
                             &mut reserve,
                             AtZero::End,
@@ -277,9 +295,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             },
                         )
                         .await;
-                    if let Some(still) = answer.open() {
-                        open = still;
-                    }
                     match answer {
                         Answer::Eose => {
                             let _ = walk.on_page(&[], true);
@@ -310,22 +325,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         walk.on_silence();
                         continue;
                     };
-                    let checked = self
-                        .check(&ids, &sub, &mut s, &mut reserve, &mut walk)
+                    self.check(&ids, &mut sub, &mut s, &mut reserve, &mut walk)
                         .await;
-                    if let Some(still) = checked {
-                        open = still;
-                    }
                 }
             }
         };
         let ended = self.ctx.shared.clock.unix_ms();
         drop(reserve);
         self.credit(&None);
-        // After `stop` the socket closes with no `CLOSE`.
-        if open && !self.stopping() {
-            self.unsubscribe(&sub).await;
-        }
+        self.unsubscribe(&sub).await;
         if let Some(page) = outcome.page {
             self.page = page;
         }
@@ -339,72 +347,54 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// The spot check of a stretch: `ids` asked once by id on the walk's subscription, then its result goes to the
     /// walk. It reads its answer from the reservation of the walk, so it needs no new one
-    /// (docs/spec/collect.md#spot-checks). Returns whether the subscription is open after it, or `None` when no
-    /// request went out.
+    /// (docs/spec/collect.md#spot-checks).
     async fn check(
         &mut self,
         ids: &[EventId],
-        sub: &str,
+        sub: &mut Sub,
         s: &mut Running,
         reserve: &mut Option<Permit>,
         walk: &mut Walk,
-    ) -> Option<bool> {
+    ) {
         let mut served = false;
-        let mut open = None;
         for chunk in ids.chunks(IDS_PER_FILTER) {
             if self.paused() {
                 // A check does not go out during a host pause: the stretch stays unproved.
-                walk.on_closed("rate-limited");
-                return open;
+                return walk.on_closed("rate-limited");
             }
             if reserve.is_none() && self.ctx.pool.credit().get() == 0 {
                 // No permit for its answer: it does not go out (docs/spec/collect.md#req-walk, rule 7).
-                walk.on_spent();
-                return open;
+                return walk.on_spent();
             }
-            let msg = ClientMsg::ReqIds {
-                sub: sub.to_owned(),
-                ids: chunk.to_vec(),
-            };
+            let ids = chunk.to_vec();
             let answer = self
-                .ask(msg, sub, s, reserve, AtZero::End, |copy| match copy {
-                    Some(copy) if chunk.contains(&copy.event().id) => {
-                        served = true;
-                        Fate::New
-                    }
-                    // An id not asked, or a body that fails verification, is no served id.
-                    _ => Fate::Out,
-                })
+                .ask(
+                    |sub| ClientMsg::ReqIds { sub, ids },
+                    sub,
+                    s,
+                    reserve,
+                    AtZero::End,
+                    |copy| match copy {
+                        Some(copy) if chunk.contains(&copy.event().id) => {
+                            served = true;
+                            Fate::New
+                        }
+                        // An id not asked, or a body that fails verification, is no served id.
+                        _ => Fate::Out,
+                    },
+                )
                 .await;
-            if let Some(still) = answer.open() {
-                open = Some(still);
-            }
             match answer {
                 Answer::Eose => {}
                 // An id refused for AUTH is not checkable: neither served nor not served.
                 Answer::Closed(text) if matches!(prefix(&text), "auth-required" | "restricted") => {
                 }
-                Answer::Closed(text) => {
-                    walk.on_closed(prefix(&text));
-                    return open;
-                }
-                Answer::Lost | Answer::Unsent => {
-                    walk.on_silence();
-                    return open;
-                }
-                Answer::Violation => {
-                    walk.on_violation();
-                    return open;
-                }
-                Answer::Refused { .. } | Answer::Paused => {
-                    walk.on_closed("rate-limited");
-                    return open;
-                }
+                Answer::Closed(text) => return walk.on_closed(prefix(&text)),
+                Answer::Lost | Answer::Unsent => return walk.on_silence(),
+                Answer::Violation => return walk.on_violation(),
+                Answer::Refused { .. } | Answer::Paused => return walk.on_closed("rate-limited"),
                 // The answer does not fit the reservation at credit 0: the stretch stays unproved.
-                Answer::Budget => {
-                    walk.on_spent();
-                    return open;
-                }
+                Answer::Budget => return walk.on_spent(),
             }
         }
         walk.on_check(if served {
@@ -412,7 +402,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         } else {
             CheckResult::Passed
         });
-        open
     }
 
     /// The ids that collect gives for the checkpoint of `session`. `None`: `stop`, or collect ended.
@@ -444,8 +433,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .running(session, Method::Req, Filter::default(), None, at, empty);
         let mut once = HashSet::with_capacity(ids.len());
         let ids: Vec<EventId> = ids.iter().copied().filter(|id| once.insert(*id)).collect();
-        let sub = self.sub();
-        let mut open = false;
+        let mut sub = self.sub();
         let (mut missed, mut unsent, mut refused) = (Vec::new(), Vec::new(), false);
         let mut chunks = ids.chunks(IDS_PER_FILTER);
         for chunk in chunks.by_ref() {
@@ -463,29 +451,30 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 return;
             };
             let mut reserve = Some(permit);
-            let msg = ClientMsg::ReqIds {
-                sub: sub.clone(),
-                ids: chunk.to_vec(),
-            };
+            let ids = chunk.to_vec();
             let mut answered = vec![false; chunk.len()];
             let answer = self
-                .ask(msg, &sub, &mut s, &mut reserve, AtZero::Wait, |copy| {
-                    let Some(copy) = copy else {
-                        return Fate::Out;
-                    };
-                    // An id not asked, or a body that fails verification, answers nothing.
-                    match chunk.iter().position(|id| *id == copy.event().id) {
-                        Some(i) => {
-                            answered[i] = true;
-                            Fate::New
+                .ask(
+                    |sub| ClientMsg::ReqIds { sub, ids },
+                    &mut sub,
+                    &mut s,
+                    &mut reserve,
+                    AtZero::Wait,
+                    |copy| {
+                        let Some(copy) = copy else {
+                            return Fate::Out;
+                        };
+                        // An id not asked, or a body that fails verification, answers nothing.
+                        match chunk.iter().position(|id| *id == copy.event().id) {
+                            Some(i) => {
+                                answered[i] = true;
+                                Fate::New
+                            }
+                            None => Fate::Out,
                         }
-                        None => Fate::Out,
-                    }
-                })
+                    },
+                )
                 .await;
-            if let Some(still) = answer.open() {
-                open = still;
-            }
             let rest = chunk
                 .iter()
                 .zip(&answered)
@@ -513,11 +502,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         for chunk in chunks {
             unsent.extend_from_slice(chunk);
         }
-        // After `stop` the socket closes with no `CLOSE`, and the fetch reports nothing: also a stop that comes
-        // during the `CLOSE`.
-        if open && !self.stopping() {
-            self.unsubscribe(&sub).await;
-        }
+        // After `stop` the fetch reports nothing: also a stop that comes during the `CLOSE`.
+        self.unsubscribe(&sub).await;
         if self.stopping() {
             return;
         }
@@ -540,10 +526,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             || self.ctx.sink.is_closed()
     }
 
-    /// The id of a new subscription.
-    fn sub(&mut self) -> String {
+    /// A new subscription, not open yet.
+    fn sub(&mut self) -> Sub {
         self.subs += 1;
-        format!("h{}", self.subs)
+        Sub {
+            id: format!("h{}", self.subs),
+            open: false,
+        }
     }
 
     fn paused(&self) -> bool {
@@ -580,10 +569,34 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// One request on the subscription `sub`, read to its `EOSE` or its `CLOSED`. `fate` decides each `EVENT` of
-    /// `sub`: an admitted copy, or `None` for one that failed admission; only a `New` copy goes to collect. `at_zero`:
-    /// what a message past the reservation does at credit 0.
+    /// One request on the subscription `sub`, read to its `EOSE` or its `CLOSED`; `msg` makes it from the id. A
+    /// subscription that the relay holds open after the request before gets its `CLOSE` first, and the request goes
+    /// out on a new id. `fate` decides each `EVENT` of `sub`: an admitted copy, or `None` for one that failed
+    /// admission; only a `New` copy goes to collect. `at_zero`: what a message past the reservation does at credit 0.
     async fn ask(
+        &mut self,
+        msg: impl FnOnce(String) -> ClientMsg,
+        sub: &mut Sub,
+        s: &mut Running,
+        reserve: &mut Option<Permit>,
+        at_zero: AtZero,
+        fate: impl FnMut(Option<&Admitted>) -> Fate,
+    ) -> Answer {
+        if sub.open {
+            self.unsubscribe(sub).await;
+            *sub = self.sub();
+        }
+        let answer = self
+            .exchange(msg(sub.id.clone()), &sub.id, s, reserve, at_zero, fate)
+            .await;
+        if let Some(open) = answer.open() {
+            sub.open = open;
+        }
+        answer
+    }
+
+    /// The request `msg` of the subscription `sub`, sent and read to its answer (`ask`).
+    async fn exchange(
         &mut self,
         msg: ClientMsg,
         sub: &str,
@@ -622,71 +635,24 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             socket.ws.get_mut().allow(take);
         }
         s.sent = Some(clock.now());
+        let mut deadline = self.deadline();
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;
-        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
         loop {
-            self.credit(reserve);
-            let frame = loop {
-                // A wait for the budget is not silence: the silence clock starts again after it.
-                let starved = socket.ws.get_ref().starved();
-                let frame = tokio::select! {
-                    biased;
-                    () = stop_signal(&mut self.stopped) => return Answer::Lost,
-                    f = socket.ws.next() => Some(f),
-                    () = clock.sleep(silent) => None,
-                };
-                if frame.is_some() || !starving(&socket, starved) {
-                    break frame;
-                }
-            };
-            let at = clock.unix_ms();
-            let text = match frame {
-                Some(Some(Ok(Message::Text(text)))) => Bytes::from(text),
-                // A mark of `limit::Limit`, which drops every binary message of the relay: the `Head` of a message
-                // above the limit, the first mark of the socket. The request ends with the gap; the bytes read of
-                // the message count.
-                Some(Some(Ok(Message::Binary(_)))) => {
-                    let limit = socket.ws.get_mut();
-                    if let Some(Mark::Head { bytes, .. }) = limit.mark() {
-                        s.messages += 1;
-                        s.bytes = s
-                            .bytes
-                            .saturating_add(bytes)
-                            .saturating_add(limit.unmarked());
-                    }
-                    s.message_limit = true;
-                    return Answer::Lost;
-                }
-                // A ping gets its pong from the WebSocket layer.
-                Some(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)))) => continue,
-                Some(Some(Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong {
-                    ..
-                })))) => {
-                    s.message_limit = true;
-                    return Answer::Lost;
-                }
-                None => {
+            let (text, permit, at) = match self
+                .read(&mut socket, Some(s), reserve, at_zero, &mut deadline)
+                .await
+            {
+                Read::Text(text, permit, at) => (text, permit, at),
+                Read::Silent => {
                     self.ctx.silence();
                     return Answer::Lost;
                 }
-                // A close, or a socket error: the request ends where it got to.
-                Some(None | Some(Ok(Message::Close(_)) | Err(_))) => return Answer::Lost,
-            };
-            self.ctx.served(text.len());
-            let permit = tokio::select! {
-                biased;
-                () = stop_signal(&mut self.stopped) => return Answer::Lost,
-                p = self.ctx.carve(reserve, text.len(), at_zero) => p,
-            };
-            let permit = match permit {
-                Carved::Permit(permit) => permit,
-                Carved::TooLarge => {
-                    s.message_limit = true;
-                    return Answer::Lost;
-                }
-                Carved::NoCredit => {
-                    s.frame(text.len());
+                // A message above the limit ends the request with the gap (`read` names it in `s`); a close, a
+                // socket error or `stop` ends it where it got to.
+                Read::Closed | Read::Limit | Read::Stopped => return Answer::Lost,
+                Read::NoCredit(len) => {
+                    s.frame(len);
                     return Answer::Budget;
                 }
             };
@@ -694,6 +660,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match RelayMsg::parse(&text) {
                 Ok(RelayMsg::Event { sub: of, event }) if of == sub => {
                     answered = true;
+                    // The relay answers the request: its silence counts from here. No other frame moves the
+                    // deadline (docs/spec/collect.md#req-walk, rule 8).
+                    deadline = self.deadline();
                     let r = Received {
                         relay: self.ctx.relay,
                         session: s.id,
@@ -763,6 +732,100 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
+    /// The clock time by which the answer to the request just sent must come: `silent_s` from now. Frames that are
+    /// not that answer do not move it, so a relay that sends other frames cannot hold a request open
+    /// (docs/spec/collect.md#req-walk, rule 8).
+    fn deadline(&self) -> Duration {
+        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
+        self.ctx.shared.clock.now() + silent
+    }
+
+    /// The next text frame before `deadline`, with the permit of its bytes out of `reserve` (`Ctx::carve`), for a REQ
+    /// walk, a body fetch, a probe step and a NIP-77 session alike. A dropped message above the limit counts in `s`,
+    /// when given, as the gap of its session. A wait for the budget or for the permit of a frame is not silence
+    /// (docs/spec/collect.md#req-walk, rules 6 and 7): it moves `deadline` for the caller too, so the read after a
+    /// frame that is no answer does not start past it.
+    async fn read(
+        &mut self,
+        socket: &mut Socket,
+        mut s: Option<&mut Running>,
+        reserve: &mut Option<Permit>,
+        at_zero: AtZero,
+        deadline: &mut Duration,
+    ) -> Read {
+        let clock = self.ctx.shared.clock.clone();
+        self.credit(reserve);
+        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
+        let text = loop {
+            let wait = deadline.saturating_sub(clock.now());
+            let starved = socket.ws.get_ref().starved();
+            let frame = tokio::select! {
+                biased;
+                () = stop_signal(&mut self.stopped) => return Read::Stopped,
+                f = socket.ws.next() => Some(f),
+                () = clock.sleep(wait) => None,
+            };
+            // A wait for the budget is not silence: the silence clock starts again after it.
+            if frame.is_none() && starving(socket, starved) {
+                *deadline = clock.now() + silent;
+                continue;
+            }
+            match frame {
+                Some(Some(Ok(Message::Text(text)))) => {
+                    self.ctx.served(text.len());
+                    break Bytes::from(text);
+                }
+                // A mark of `limit::Limit`, which drops every binary message of the relay: the `Head` of a message
+                // above the limit, the first mark of the socket. The bytes read of the message count.
+                Some(Some(Ok(Message::Binary(_)))) => {
+                    if let Some(s) = s.as_mut() {
+                        let limit = socket.ws.get_mut();
+                        if let Some(Mark::Head { bytes, .. }) = limit.mark() {
+                            s.messages += 1;
+                            s.bytes = s
+                                .bytes
+                                .saturating_add(bytes)
+                                .saturating_add(limit.unmarked());
+                        }
+                        s.message_limit = true;
+                    }
+                    return Read::Limit;
+                }
+                Some(Some(Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong {
+                    ..
+                })))) => {
+                    if let Some(s) = s.as_mut() {
+                        s.message_limit = true;
+                    }
+                    return Read::Limit;
+                }
+                // A ping gets its pong from the WebSocket layer; it answers no request.
+                Some(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)))) => {}
+                None => return Read::Silent,
+                Some(None | Some(Ok(Message::Close(_)) | Err(_))) => return Read::Closed,
+            }
+        };
+        let at = clock.unix_ms();
+        let before = clock.now();
+        let permit = tokio::select! {
+            biased;
+            () = stop_signal(&mut self.stopped) => return Read::Stopped,
+            p = self.ctx.carve(reserve, text.len(), at_zero) => p,
+        };
+        // The wait for the permit of the frame is our own brake, not silence.
+        *deadline += clock.now().saturating_sub(before);
+        match permit {
+            Carved::Permit(permit) => Read::Text(text, permit, at),
+            Carved::TooLarge => {
+                if let Some(s) = s {
+                    s.message_limit = true;
+                }
+                Read::Limit
+            }
+            Carved::NoCredit => Read::NoCredit(text.len()),
+        }
+    }
+
     /// The socket stays for the next request; what the answer of the last one did not read of its takes goes back
     /// to the budget.
     fn keep(&mut self, mut socket: Socket) {
@@ -783,11 +846,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The `CLOSE` of `sub`; a send that fails drops the socket.
-    async fn unsubscribe(&mut self, sub: &str) {
+    /// The `CLOSE` of `sub` when the relay holds it open; a send that fails drops the socket. After `stop` the socket
+    /// closes with no `CLOSE`.
+    async fn unsubscribe(&mut self, sub: &Sub) {
+        if !sub.open || self.stopping() {
+            return;
+        }
         if let Some(mut socket) = self.socket.take() {
             let close = ClientMsg::Close {
-                sub: sub.to_owned(),
+                sub: sub.id.clone(),
             };
             if write(&mut socket, Message::text(close.encode()))
                 .await

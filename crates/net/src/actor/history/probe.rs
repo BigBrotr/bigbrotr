@@ -148,21 +148,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut reserve = Some(permit);
         // The wait for room can outlast the credit, a pause, or `stop`.
         self.ready().await?;
-        let sub = self.sub();
+        let mut sub = self.sub();
         let mut s = self.measure(Method::Req);
         let answer = self
-            .ask(
-                msg(sub.clone()),
-                &sub,
-                &mut s,
-                &mut reserve,
-                AtZero::Wait,
-                |copy| {
-                    seen(copy);
-                    // Nothing goes to collect, and nothing is counted as out of the filter.
-                    Fate::Seen
-                },
-            )
+            .ask(msg, &mut sub, &mut s, &mut reserve, AtZero::Wait, |copy| {
+                seen(copy);
+                // Nothing goes to collect, and nothing is counted as out of the filter.
+                Fate::Seen
+            })
             .await;
         let ms = self.took(&s);
         drop(reserve);
@@ -170,9 +163,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if self.stopping() {
             return Err(NoResult);
         }
-        if answer.open() == Some(true) {
-            self.unsubscribe(&sub).await;
-        }
+        self.unsubscribe(&sub).await;
         let end = match answer {
             // `Budget` does not come: a step waits for credit (`AtZero::Wait`).
             Answer::Refused { .. } | Answer::Paused | Answer::Budget => return Err(NoResult),
