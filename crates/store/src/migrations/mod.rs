@@ -249,6 +249,9 @@ const LEDGER_POSTGRES: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
 /// belongs to one database, so test databases never wait for each other.
 const LOCK: i64 = 0x6262_6d69_6772_6174;
 
+/// How a run reads its backup target.
+pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
+
 /// What one run of `migrate` does besides the engines.
 pub struct Options<'a> {
     pub files: Files<'a>,
@@ -256,8 +259,9 @@ pub struct Options<'a> {
     pub plan: bool,
     /// `--confirm=<migration>`: consent to the rewrite of this heavy migration.
     pub confirm: Option<&'a str>,
-    /// The target of `BIGBROTR_BACKUP_URL`; `None`: no target, so no backup check.
-    pub backup: Option<&'a BackupTarget>,
+    /// The target of `BIGBROTR_BACKUP_URL`, read only when the backup check needs it, so a target that cannot be read
+    /// fails no run with nothing pending; `None`: no target, so no backup check.
+    pub backup: Option<&'a TargetOf<'a>>,
     /// `--no-backup`: apply without the backup `pre-<release>`; a rollback is then impossible.
     pub no_backup: bool,
     /// The version of this binary: the backup before its migrations has the tag `pre-<release>`.
@@ -342,9 +346,6 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         .map(|name| cmd::confirmed(o.files, name))
         .transpose()?;
     let backup = cmd::backup_check(store, o, &todo).await?;
-    if backup.result == BackupResult::Missing {
-        return Err(cmd::missing(o, &backup));
-    }
     if !todo.is_empty() {
         let pg = store.postgres();
         let last = todo.last().map(|(_, m)| m.full_name()).unwrap_or_default();

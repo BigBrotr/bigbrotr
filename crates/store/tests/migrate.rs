@@ -630,8 +630,8 @@ async fn waits_for_shared_holders() {
     assert_eq!(holder.announced().await.unwrap(), None);
 }
 
-// Property: with nothing pending, migrate returns at once, also while a role holds the schema lock, and writes no
-// announcement: PostgreSQL refuses every insert into migration_announce, and the run passes. `--plan` writes nothing
+// Property: with nothing pending, migrate returns at once, also while a role holds the schema lock, reads no backup
+// target, and writes no announcement: PostgreSQL refuses every insert into migration_announce, and the run passes. `--plan` writes nothing
 // either. Source of truth: a trigger of PostgreSQL that refuses the insert, and the ledgers read by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_pending_writes_nothing() {
@@ -644,8 +644,12 @@ async fn nothing_pending_writes_nothing() {
     let (ch, pg) = (ch_ledger(&db).await, pg_ledger(&db).await);
     // A clock that never moves: a run that waited for the lock would never end.
     let clock = Manual::new(0);
+    // A target that cannot be read: nothing pending needs none.
+    let unreadable =
+        || -> Result<BackupTarget, Error> { panic!("the target is read with nothing pending") };
     let o = Options {
         clock: &clock,
+        backup: Some(&unreadable),
         ..Options::new()
     };
     let doc = timeout(HANG, migrations::run(db.store(), &o))
@@ -828,7 +832,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
 async fn pre_backup_required() {
     let db = TempDb::new().await;
     let folder = Folder::new(&db);
-    let target = folder.target();
+    let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
     let tag = format!("pre-{}", env!("CARGO_PKG_VERSION"));
     let extra = [
         after(1, "probe", PROBE),
@@ -836,18 +840,19 @@ async fn pre_backup_required() {
         after(3, "probe_three", PROBE_THREE),
     ];
     let chain = with(&extra);
-    let run = async |n: usize, no_backup: bool| -> Result<MigrateDoc, Error> {
+    let run = async |n: usize, no_backup: bool, plan: bool| -> Result<MigrateDoc, Error> {
         let o = Options {
             files: files(&chain[..CLICKHOUSE.len() + n]),
             backup: Some(&target),
             no_backup,
+            plan,
             ..Options::new()
         };
         migrations::run(db.store(), &o).await
     };
 
     // a. An empty record needs no backup.
-    let doc = run(1, false).await.unwrap();
+    let doc = run(1, false, false).await.unwrap();
     assert_eq!(doc.backup.result, BackupResult::NoRecordRows);
     assert_eq!(doc.applied.len(), 1);
 
@@ -874,7 +879,7 @@ async fn pre_backup_required() {
     )
     .unwrap();
     let ledger = ch_versions(&db).await;
-    let e = run(2, false).await.unwrap_err();
+    let e = run(2, false, false).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(
         e.to_string()
@@ -885,13 +890,19 @@ async fn pre_backup_required() {
         matches!(&e, Error::MigrateRefused { fix, .. } if fix.contains("--no-backup")),
         "{e}"
     );
+    let doc = run(2, false, true).await.unwrap();
+    assert_eq!(
+        doc.backup.result,
+        BackupResult::Missing,
+        "--plan says it and goes on"
+    );
     assert_eq!(ch_versions(&db).await, ledger);
     assert!(!has_table(&db, "probe_two").await);
     assert_eq!(announcement(&db).await, None);
 
     // c. A target that this process cannot read: exit 1, nothing written.
     folder.mode("backups", 0o000);
-    let e = run(2, false).await.unwrap_err();
+    let e = run(2, false, false).await.unwrap_err();
     folder.mode("backups", 0o700);
     assert_eq!(e.exit_code(), 1, "{e}");
     assert_eq!(ch_versions(&db).await, ledger);
@@ -901,14 +912,14 @@ async fn pre_backup_required() {
         "2026-12-18T1000Z",
         &manifest("2026-12-18T1000Z", Some(&tag)),
     );
-    let doc = run(2, false).await.unwrap();
+    let doc = run(2, false, false).await.unwrap();
     assert_eq!(doc.backup.result, BackupResult::Found);
     assert_eq!(doc.backup.id.as_deref(), Some("2026-12-18T1000Z"));
     assert_eq!(doc.applied[0].name, "probe_two");
 
     // e. --no-backup, with no backup at all: applied.
     std::fs::remove_dir_all(folder.0.join("backups")).unwrap();
-    let doc = run(3, true).await.unwrap();
+    let doc = run(3, true, false).await.unwrap();
     assert_eq!(doc.backup.result, BackupResult::Skipped);
     assert_eq!(doc.applied[0].name, "probe_three");
 }

@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{BackupTarget, Done, Files, Kind, Migration, Options, statements};
+use super::{BackupTarget, Done, Files, Kind, Migration, Options, TargetOf, statements};
 use crate::ops::backup::manifest::{Manifest, ManifestFormat};
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
@@ -30,16 +30,12 @@ impl MigrateCmd {
     /// The command of the binary: the backup target from `BIGBROTR_BACKUP_URL` and
     /// `BIGBROTR_BACKUP_CREDENTIALS_FILE`, as `backup run` reads them; an empty or unset URL is no target.
     pub async fn run(self, store: &Store) -> Result<MigrateDoc, Error> {
-        let target = match std::env::var("BIGBROTR_BACKUP_URL") {
-            Ok(url) if !url.is_empty() => {
-                Some(BackupTarget::parse(&url, crate::ops::backup::credentials)?)
-            }
-            _ => None,
-        };
+        let url = std::env::var("BIGBROTR_BACKUP_URL").unwrap_or_default();
+        let target: &TargetOf = &|| BackupTarget::parse(&url, crate::ops::backup::credentials);
         let o = Options {
             plan: self.plan,
             confirm: self.confirm.as_deref(),
-            backup: target.as_ref(),
+            backup: (!url.is_empty()).then_some(target),
             no_backup: self.no_backup,
             ..Options::new()
         };
@@ -265,7 +261,8 @@ fn tables(rewrite: &str) -> Vec<String> {
 }
 
 /// The backup check of docs/spec/deploy.md#upgrade, in its order: nothing pending, `--no-backup`, no target, no record
-/// row, then the manifests at the target.
+/// row, then the manifests at the target. No backup with the tag is exit 2, before anything is written; with `--plan`
+/// it is `Missing`.
 pub(super) async fn backup_check(
     store: &Store,
     o: &Options<'_>,
@@ -281,30 +278,29 @@ pub(super) async fn backup_check(
         if record_rows(store).await? == 0 {
             (BackupResult::NoRecordRows, None)
         } else {
-            match tagged(target, &tag).await? {
+            let target = target()?;
+            match tagged(&target, &tag).await? {
                 Some(id) => (BackupResult::Found, Some(id)),
-                None => (BackupResult::Missing, None),
+                None if o.plan => (BackupResult::Missing, None),
+                None => {
+                    let shown = target.shown();
+                    return Err(Error::MigrateRefused {
+                        reason: format!(
+                            "a migration is pending, the record holds rows, and the backup target {shown} holds no \
+                             complete backup tagged {tag}: run bigbrotr backup run --tag {tag} first"
+                        ),
+                        fix: format!(
+                            "bigbrotr backup run --tag {tag}; or bigbrotr migrate --no-backup, and a rollback is \
+                             then impossible"
+                        ),
+                    });
+                }
             }
         }
     } else {
         (BackupResult::NoTarget, None)
     };
     Ok(BackupCheck { result, tag, id })
-}
-
-/// The refusal of a run whose backup check found no backup: exit 2, before anything is written.
-pub(super) fn missing(o: &Options<'_>, check: &BackupCheck) -> Error {
-    let tag = &check.tag;
-    let target = o.backup.map_or("", BackupTarget::shown);
-    Error::MigrateRefused {
-        reason: format!(
-            "a migration is pending, the record holds rows, and the backup target {target} holds no complete \
-             backup tagged {tag}: run bigbrotr backup run --tag {tag} first"
-        ),
-        fix: format!(
-            "bigbrotr backup run --tag {tag}; or bigbrotr migrate --no-backup, and a rollback is then impossible"
-        ),
-    }
 }
 
 /// The rows of the record tables: those on the storage policy `record`, as `backup run` copies them.
