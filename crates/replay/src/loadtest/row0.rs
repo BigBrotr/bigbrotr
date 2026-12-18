@@ -1,6 +1,7 @@
 //! Load test row 0, completeness (docs/spec/code.md#load-test): the served log of the replay server against
 //! `sightings FINAL`, by the harness's own SQL, never through `doctor`. A pair served and with no sighting for that
-//! relay is `missing`; a sighting of a pair that the log never holds is `extra`.
+//! relay is `missing`, but an id that an `ok` `neg` session counted unserved (docs/spec/collect.md#nip77); a sighting
+//! of a pair that the log never holds is `extra`.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -57,11 +58,17 @@ pub fn load(ch: &Ch, harness: &str, step: u32, lines: &[u8]) -> io::Result<()> {
     )
 }
 
-/// The result of row 0 for one step.
+/// The length limit of the `unserved` list of a session (docs/spec/data.md#sessions). The harness is an oracle and
+/// shares no code with collect, so it holds the limit itself.
+const UNSERVED_LIST: u64 = 100;
+
+/// The result of row 0 for one step. `unserved` counts the pairs with no sighting that an `ok` `neg` session
+/// counted unserved: they are not in `missing`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Completeness {
     pub missing: u64,
     pub extra: u64,
+    pub unserved: u64,
 }
 
 /// Row 0 for `step`: `missing` counts the pairs served in the step with no sighting of that relay and id, by any
@@ -81,6 +88,13 @@ pub fn check(
 /// `check`, with `missing` over the served pairs whose `relay` (the registry id, 0 for a URL with none) holds
 /// the condition `keep`: row 0 during row 5 leaves out the hostile relays, whose announced ids and false signatures
 /// are lines of the served log that no sighting may answer; row 5 judges them by its own parts.
+///
+/// An `ok` `neg` session S of relay R may end with ids that R announced and never served
+/// (docs/spec/collect.md#nip77): A(S) are the ids that the log has R announce (`neg`) between the `started` and the
+/// `ended` of S, with no sighting on R and no body served by R (a body served and not recorded is lost, whatever a
+/// session says). With `missing` of S at most the list limit, the ids of A(S) in its `unserved` are exempt when they
+/// are at most its `missing`; above the limit, all of A(S) are exempt when they are at most its `missing`. An exempt
+/// pair counts in `unserved`, every other pair with no sighting in `missing`.
 pub fn check_where(
     ch: &Ch,
     record: &str,
@@ -96,12 +110,25 @@ pub fn check_where(
              LEFT JOIN {harness}.relay_map AS m ON s.url = m.url {filter}"
         )
     };
-    let missing = ch.number(&format!(
-        "SELECT count() FROM (SELECT relay, id FROM ({}) WHERE {keep}) AS v LEFT ANTI JOIN \
-         (SELECT DISTINCT relay, id FROM {record}.sightings FINAL WHERE src = 0) AS g \
-         ON v.relay = g.relay AND v.id = g.id",
+    let sighted = format!("SELECT DISTINCT relay, id FROM {record}.sightings FINAL WHERE src = 0");
+    let lost = format!(
+        "SELECT v.relay AS relay, v.id AS id FROM (SELECT relay, id FROM ({}) WHERE {keep}) AS v \
+         LEFT ANTI JOIN ({sighted}) AS g ON v.relay = g.relay AND v.id = g.id",
         served(&format!("WHERE s.step = {step}"))
-    ))?;
+    );
+    let lost_n = count(ch.number(&format!("SELECT count() FROM ({lost})"))?);
+    // Only a pair that its relay announced and never served can be exempt: with none lost, no session is read.
+    let only_announced = only_announced(harness);
+    let semi = |set: &str| {
+        format!(
+            "SELECT count() FROM ({lost}) AS l LEFT SEMI JOIN ({set}) AS e ON l.relay = e.relay AND l.id = e.id"
+        )
+    };
+    let unserved = if lost_n > 0 && count(ch.number(&semi(&only_announced))?) > 0 {
+        count(ch.number(&semi(&exempt(record, harness, &sighted, &only_announced)))?)
+    } else {
+        0
+    };
     let extra = ch.number(&format!(
         "SELECT count() FROM (SELECT DISTINCT relay, id FROM {record}.sightings FINAL \
          WHERE src = 0 AND first_seen >= fromUnixTimestamp64Milli({from_ms}) \
@@ -110,9 +137,40 @@ pub fn check_where(
         served("")
     ))?;
     Ok(Completeness {
-        missing: count(missing),
+        missing: lost_n - unserved,
         extra: count(extra),
+        unserved,
     })
+}
+
+/// The pairs `(relay, id)` of the served log that have a `neg` line and no line of a body.
+fn only_announced(harness: &str) -> String {
+    format!(
+        "SELECT m.relay AS relay, s.id AS id FROM {harness}.served AS s \
+         INNER JOIN {harness}.relay_map AS m ON s.url = m.url GROUP BY relay, id HAVING min(s.method = 'neg') = 1"
+    )
+}
+
+/// The pairs `(relay, id)` that an `ok` `neg` session exempts, as `check_where` says.
+fn exempt(record: &str, harness: &str, sighted: &str, only_announced: &str) -> String {
+    let announced = format!(
+        "SELECT DISTINCT k.id AS sid, k.relay AS relay, a.id AS id, has(k.unserved, a.id) AS listed, \
+         k.missing AS missing FROM (SELECT m.relay AS relay, s.id AS id, s.ms AS ms FROM {harness}.served AS s \
+         INNER JOIN {harness}.relay_map AS m ON s.url = m.url WHERE s.method = 'neg') AS a \
+         INNER JOIN (SELECT id, relay, missing, unserved, toUnixTimestamp64Milli(started) AS started_ms, \
+         toUnixTimestamp64Milli(ended) AS ended_ms FROM {record}.sessions FINAL \
+         WHERE method = 'neg' AND status = 'ok') AS k ON a.relay = k.relay \
+         WHERE a.ms >= k.started_ms AND a.ms <= k.ended_ms"
+    );
+    // Per session: `held` the ids of A(S), `listed_held` those in its `unserved`.
+    format!(
+        "SELECT DISTINCT relay, id FROM (SELECT relay, id, listed, missing, \
+         count() OVER (PARTITION BY sid) AS held, countIf(listed) OVER (PARTITION BY sid) AS listed_held \
+         FROM (SELECT x.sid AS sid, x.relay AS relay, x.id AS id, x.listed AS listed, x.missing AS missing \
+         FROM ({announced}) AS x LEFT ANTI JOIN ({sighted}) AS g ON x.relay = g.relay AND x.id = g.id \
+         LEFT SEMI JOIN ({only_announced}) AS o ON x.relay = o.relay AND x.id = o.id)) \
+         WHERE if(missing <= {UNSERVED_LIST}, listed AND listed_held <= missing, held <= missing)"
+    )
 }
 
 /// Row 0 of a step once the copies of the step were served: `check` counts, and while copies are missing and
@@ -139,13 +197,20 @@ fn count(v: f64) -> u64 {
     format!("{v:.0}").parse().unwrap_or(0)
 }
 
-/// The text of row 0 over the steps: `0 missing · 0 extra over 4 steps`.
+/// The text of row 0 over the steps: `0 missing · 0 extra over 4 steps`, with `· 1 unserved` before `over` when a
+/// session exempted a pair.
 pub fn summary(steps: &[Completeness]) -> String {
     let missing: u64 = steps.iter().map(|c| c.missing).sum();
     let extra: u64 = steps.iter().map(|c| c.extra).sum();
+    let unserved: u64 = steps.iter().map(|c| c.unserved).sum();
+    let unserved = if unserved == 0 {
+        String::new()
+    } else {
+        format!(" · {unserved} unserved")
+    };
     let n = steps.len();
     let s = if n == 1 { "" } else { "s" };
-    format!("{missing} missing · {extra} extra over {n} step{s}")
+    format!("{missing} missing · {extra} extra{unserved} over {n} step{s}")
 }
 
 /// Reads the served log in whole lines while the replay server appends to it: each `take` returns the lines after
