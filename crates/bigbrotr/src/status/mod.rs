@@ -474,6 +474,8 @@ pub(crate) enum Failed {
     Store(Error),
     Unread(Unread),
     NoRelay(String),
+    /// A relay of the registry with no `relay_status` row: collect has not written it yet.
+    NoRelayRow(String),
 }
 
 /// The view of the database of `postgres_url` at `now_ms`.
@@ -489,14 +491,15 @@ pub(crate) async fn view(
     build(&rows, derived, now_ms).map_err(Failed::Unread)
 }
 
-/// The row of the relay of `url`. A relay with no row is "not found" as a URL of no relay is.
+/// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer.
 async fn relay(postgres_url: &str, url: &RelayUrl) -> Result<RelayDoc, Failed> {
     let c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
     match c.relay(url).await.map_err(Failed::Store)? {
         RelayLookup::Row(r) => Ok(RelayDoc::of(url.as_str(), &r)),
-        RelayLookup::NoRelay | RelayLookup::NoRow => Err(Failed::NoRelay(url.as_str().to_owned())),
+        RelayLookup::NoRelay => Err(Failed::NoRelay(url.as_str().to_owned())),
+        RelayLookup::NoRow => Err(Failed::NoRelayRow(url.as_str().to_owned())),
     }
 }
 
@@ -603,15 +606,25 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
         Err(Failed::NoRelay(url)) => out.problem(
             &ProblemDoc::new(
                 "not-found",
-                "no status row for this relay".into(),
+                "no relay has this URL".into(),
                 404,
-                format!(
-                    "{}: no relay has this URL, or collect has not written its row yet",
-                    text::visible(&url)
-                ),
+                format!("{}: no relay of the registry has this URL", text::visible(&url)),
                 vec!["bigbrotr relay list".into()],
             ),
             4,
+        ),
+        Err(Failed::NoRelayRow(url)) => out.problem(
+            &ProblemDoc::new(
+                "no-status",
+                "collect has not written the status row of this relay yet".into(),
+                503,
+                format!(
+                    "{}: the relay is in the registry, and collect has written no row for it yet",
+                    text::visible(&url)
+                ),
+                vec!["docker compose up -d collect".into()],
+            ),
+            1,
         ),
     }
 }

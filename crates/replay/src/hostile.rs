@@ -357,7 +357,7 @@ fn advertised(ids: usize, signed: bool) -> Vec<Event> {
 }
 
 /// The events `HideFromSet` hides: those whose id starts with an even byte, about half.
-fn hidden(e: &Event) -> bool {
+pub(crate) fn hidden(e: &Event) -> bool {
     e.id.0[0].is_multiple_of(2)
 }
 

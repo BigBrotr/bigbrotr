@@ -286,7 +286,7 @@ async fn collect_runs_doctor() {
     let db = TempDb::new().await;
     let collect = store_as(&db, "collect").await;
 
-    let report = OpsCmd::Doctor.run(&collect).await.unwrap();
+    let report = OpsCmd::Doctor { full: false }.run(&collect).await.unwrap();
     assert_eq!(report.exit_code(), 0);
     let OpsReport::Doctor(doc) = report else {
         panic!("not a doctor document")

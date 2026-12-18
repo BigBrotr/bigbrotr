@@ -1,6 +1,7 @@
-//! The pass values of load test rows 0 to 3: one table, in the order and the units of the row cells of
+//! The pass values of load test rows 0 to 5: one table, in the order and the units of the row cells of
 //! docs/EXIT.md#load-test. Each number of a cell is one item, so `loadtest::pass_values_match_exit_md` reads the cells
-//! with its own parser and compares number for number.
+//! with its own parser and compares number for number; a pass value that a cell writes in words ("no `ok` session")
+//! is a `Check`, which has no number there.
 
 use super::report::Measure;
 
@@ -11,6 +12,8 @@ pub enum Op {
     Below,
     AtLeast,
     Equal,
+    /// The absolute value is below the limit: a change either way.
+    AbsBelow,
 }
 
 /// One number of a row cell.
@@ -26,6 +29,12 @@ pub enum Item {
         op: Op,
         exit: f64,
         scale: f64,
+    },
+    /// The measures must hold `op` against `value`, a pass value that the cell writes in words.
+    Check {
+        measures: &'static [&'static str],
+        op: Op,
+        value: f64,
     },
 }
 
@@ -59,9 +68,57 @@ const fn percent(measure: &'static [&'static str], step: Option<u32>, op: Op, ex
     }
 }
 
-/// Rows 0 to 3 of docs/EXIT.md#load-test. Row 0 holds once per step: its measures carry each step of the run, so its
-/// items have no step and match every one.
-pub const ROWS: [Row; 4] = [
+const fn check(measures: &'static [&'static str], op: Op, value: f64) -> Item {
+    Item::Check {
+        measures,
+        op,
+        value,
+    }
+}
+
+/// The parts of the cell of row 5, in its order (split at `;`): a phrase of the part and its measures, the names of
+/// docs/spec/code.md#load-report. `loadtest::row5_checks_every_part` holds each against the cell.
+pub const ROW5_PARTS: [(&str, &[&str]); 11] = [
+    (
+        "others' live p95",
+        &["others_live_p95_change", "others_lag_s"],
+    ),
+    (
+        "false signatures",
+        &["sightings_false_sig", "sightings_unserved"],
+    ),
+    (
+        "broad-filter relay",
+        &["broad_filter_flagged", "broad_filter_ok_sessions"],
+    ),
+    (
+        "leaves ids out",
+        &["leave_out_not_inconsistent", "hide_not_inconsistent"],
+    ),
+    (
+        "slow-reader relay",
+        &["slow_reader_not_ended", "slow_reader_missing"],
+    ),
+    ("429 host", &["refuse_429_before_120s"]),
+    ("rate-limited host", &["rate_limited_over_limit"]),
+    (
+        "5,000 events/s",
+        &["flood_pause_ends_max_hour", "flood_live_closed"],
+    ),
+    (
+        "kinds 4 and 1059",
+        &["restricted_samples", "restricted_absences"],
+    ),
+    ("ignores `until`", &["ignore_until_paged"]),
+    (
+        "30-day relay",
+        &["depth_limit_paged", "depth_limit_written"],
+    ),
+];
+
+/// Rows 0 to 5 of docs/EXIT.md#load-test. Row 0 holds once per step and once during each of rows 4 and 5: its
+/// measures carry each, so its items have no step and match every one.
+pub const ROWS: [Row; 6] = [
     Row {
         row: 0,
         stage: "v0.2",
@@ -123,7 +180,87 @@ pub const ROWS: [Row; 4] = [
         ],
         named: &[],
     },
+    Row {
+        row: 4,
+        stage: "v0.2",
+        test: "clickhouse stopped 60 s",
+        items: &[
+            Item::Setup(60.0),
+            check(&["sessions_not_ended_at_stop"], Op::Equal, 0.0),
+            pass(&["resume_s"], None, Op::Below, 30.0),
+            check(&["epochs_lost"], Op::Equal, 0.0),
+        ],
+        named: &[],
+    },
+    Row {
+        row: 5,
+        stage: "v0.2",
+        test: "hostile relays",
+        items: &[
+            Item::Pass {
+                measures: &["others_live_p95_change"],
+                step: None,
+                op: Op::AbsBelow,
+                exit: 10.0,
+                scale: 0.01,
+            },
+            pass(&["others_lag_s"], None, Op::Below, 5.0),
+            pass(
+                &["sightings_false_sig", "sightings_unserved"],
+                None,
+                Op::Equal,
+                0.0,
+            ),
+            check(&["broad_filter_flagged"], Op::Equal, 1.0),
+            check(&["broad_filter_ok_sessions"], Op::Equal, 0.0),
+            // "its NIP-77 set": a name.
+            Item::Setup(77.0),
+            check(
+                &["leave_out_not_inconsistent", "hide_not_inconsistent"],
+                Op::Equal,
+                0.0,
+            ),
+            check(&["slow_reader_not_ended"], Op::Equal, 0.0),
+            // "row 0 passes for it": a name, judged by the measure after it.
+            Item::Setup(0.0),
+            check(&["slow_reader_missing"], Op::Equal, 0.0),
+            Item::Setup(429.0),
+            Item::Setup(120.0),
+            check(&["refuse_429_before_120s"], Op::Equal, 0.0),
+            check(&["rate_limited_over_limit"], Op::Equal, 0.0),
+            Item::Setup(5000.0),
+            pass(&["flood_pause_ends_max_hour"], None, Op::AtMost, 3.0),
+            check(&["flood_live_closed"], Op::Equal, 1.0),
+            Item::Setup(4.0),
+            Item::Setup(1059.0),
+            check(
+                &["restricted_samples", "restricted_absences"],
+                Op::Equal,
+                0.0,
+            ),
+            check(&["ignore_until_paged"], Op::Equal, 0.0),
+            Item::Setup(30.0),
+            check(
+                &["depth_limit_paged", "depth_limit_written"],
+                Op::Equal,
+                1.0,
+            ),
+        ],
+        named: &[],
+    },
 ];
+
+/// The measures of a row, in the order of its items.
+pub fn measures_of(row: &Row) -> Vec<&'static str> {
+    row.items
+        .iter()
+        .flat_map(|i| match *i {
+            Item::Setup(_) => [].as_slice(),
+            Item::Pass { measures, .. } | Item::Check { measures, .. } => measures,
+        })
+        .copied()
+        .collect()
+}
 
 /// The verdict of one row.
 #[derive(Clone, Debug, PartialEq)]
@@ -143,17 +280,21 @@ pub fn judge(row: &Row, measures: &[Measure], missing: Option<&str>) -> Verdict 
     }
     let mut failed = Vec::new();
     for item in row.items {
-        let Item::Pass {
-            measures: names,
-            step,
-            op,
-            exit,
-            scale,
-        } = *item
-        else {
-            continue;
+        let (names, step, op, limit) = match *item {
+            Item::Setup(_) => continue,
+            Item::Pass {
+                measures,
+                step,
+                op,
+                exit,
+                scale,
+            } => (measures, step, op, exit * scale),
+            Item::Check {
+                measures,
+                op,
+                value,
+            } => (measures, None, op, value),
         };
-        let limit = exit * scale;
         for name in names {
             let found: Vec<&Measure> = measures
                 .iter()
@@ -173,9 +314,14 @@ pub fn judge(row: &Row, measures: &[Measure], missing: Option<&str>) -> Verdict 
                     Op::Below => v < limit,
                     Op::AtLeast => v >= limit,
                     Op::Equal => v == limit,
+                    Op::AbsBelow => v.abs() < limit,
                 };
                 if !holds {
-                    let at = m.step.map_or(String::new(), |s| format!(" at {s} x"));
+                    let at = match (m.step, m.during) {
+                        (Some(s), _) => format!(" at {s} x"),
+                        (None, Some(r)) => format!(" during row {r}"),
+                        (None, None) => String::new(),
+                    };
                     failed.push(format!("{name}{at} {v} against {limit}"));
                 }
             }
