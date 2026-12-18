@@ -382,49 +382,54 @@ async fn cold_relay_quota_ends_only_its_live() {
     let mut again = false;
     let mut since = None;
     let mut reopened = false;
-    let wait = tokio::time::timeout(3 * DEADLINE, async {
-        while since.is_none() || !reopened {
-            let held = cold
-                .borrow_and_update()
-                .relays
-                .get(&hostile)
-                .is_some_and(|&b| b >= config::COLD_PER_RELAY);
-            if held {
-                clock.set(clock.now() + COLD_AGE_MS);
-                epoch(&mut role, &clock).await;
-                continue;
-            }
-            if !again {
-                again = true;
-                for first in partitions().into_iter().take(64) {
-                    let e = sized_at(SIZE, first + 2 * 86_400);
-                    old.insert(e.id, e.to_json().len());
-                    net.publish(0, e);
-                }
-            }
-            let s = tokio::select! {
-                s = role.saw.recv() => s.expect("the tap ended"),
-                changed = cold.changed() => {
-                    changed.expect("the writer ended");
-                    continue;
-                }
-            };
-            assert!(!(live_end(&s) && s.relay != hostile), "{s:?}");
-            if s.relay != hostile || s.status != Status::Open {
-                continue;
-            }
-            match s.method {
-                Method::Req => {
-                    let f: serde_json::Value = serde_json::from_str(&s.filter).unwrap();
-                    since = f["since"].as_u64();
-                }
-                Method::Live => reopened = true,
-                _ => {}
+    while since.is_none() || !reopened {
+        let held = cold
+            .borrow_and_update()
+            .relays
+            .get(&hostile)
+            .is_some_and(|&b| b >= config::COLD_PER_RELAY);
+        if held {
+            clock.set(clock.now() + COLD_AGE_MS);
+            epoch(&mut role, &clock).await;
+            continue;
+        }
+        if !again {
+            again = true;
+            for first in partitions().into_iter().take(64) {
+                let e = sized_at(SIZE, first + 2 * 86_400);
+                old.insert(e.id, e.to_json().len());
+                net.publish(0, e);
             }
         }
-    })
-    .await;
-    assert!(wait.is_ok(), "no gap and new live session in time");
+        // The hang guard of one wait, which holds the 60 s of reading: the drains before it take an epoch each, as
+        // many as the frames that come late need, so a guard of the whole would count the speed of the host.
+        let next = tokio::time::timeout(3 * DEADLINE, async {
+            tokio::select! {
+                s = role.saw.recv() => Some(s.expect("the tap ended")),
+                changed = cold.changed() => {
+                    changed.expect("the writer ended");
+                    None
+                }
+            }
+        })
+        .await
+        .expect("no gap and new live session in time");
+        let Some(s) = next else {
+            continue;
+        };
+        assert!(!(live_end(&s) && s.relay != hostile), "{s:?}");
+        if s.relay != hostile || s.status != Status::Open {
+            continue;
+        }
+        match s.method {
+            Method::Req => {
+                let f: serde_json::Value = serde_json::from_str(&s.filter).unwrap();
+                since = f["since"].as_u64();
+            }
+            Method::Live => reopened = true,
+            _ => {}
+        }
+    }
     // The pause counts once it ends: the relay stopped its reads for more than the 10 s limit.
     assert!(role.status(hostile).read_pause > Duration::from_secs(10));
     for (relay, _) in &relays[1..] {
