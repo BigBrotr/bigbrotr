@@ -917,26 +917,55 @@ fn row_at(at: SystemTime, bulk: Bulk) -> row::Governor {
     }
 }
 
-// Property: `go_ahead` gives the `bulk` of a fresh row; no row, a row written 31 s ago and a row 31 s ahead of the
-// clock are no go-ahead (`pause`).
+// Property: `go_ahead` gives the `bulk` of a fresh row; no row, a row more than 30 s older and a row more than 30 s
+// ahead of the clock are no go-ahead (`pause`); 30 s exactly, on either side, is still fresh. The edge is decided on
+// the row as read back from PostgreSQL and a clock the test holds (`go_ahead_at`); `go_ahead` itself reads the host
+// clock, so its cases stand 1 h from the edge, and its fresh case is asserted only when the test's own clock shows
+// that no more than 30 s passed (a slow host cannot make a wrong answer pass or a right one fail).
 // Source of truth: "treat a row older than 30 s as no go-ahead" of docs/spec/flow.md#governor; the times are written
 // into the row, nothing waits.
 #[tokio::test]
 async fn go_ahead_needs_a_fresh_row() {
     let db = TempDb::new().await;
     assert_eq!(gov::go_ahead(db.store()).await, Bulk::Pause, "no row");
-    let now = SystemTime::now();
+    assert_eq!(gov::go_ahead_at(None, SystemTime::now()), Bulk::Pause);
     let s = Duration::from_secs;
+    let ms = Duration::from_millis;
+    // A whole second: PostgreSQL keeps microseconds, so the row read back holds this time exactly.
+    let at = UNIX_EPOCH + s(1_797_584_230);
     let cases = [
-        (now - s(31), Bulk::MayStart, Bulk::Pause),
-        (now + s(31), Bulk::MayStart, Bulk::Pause),
-        (now - s(5), Bulk::MayStart, Bulk::MayStart),
-        (now - s(5), Bulk::Stop, Bulk::Stop),
-        (now - s(5), Bulk::Pause, Bulk::Pause),
+        (at + s(30), Bulk::MayStart, Bulk::MayStart),
+        (at + s(30) + ms(1), Bulk::MayStart, Bulk::Pause),
+        (at - s(30), Bulk::MayStart, Bulk::MayStart),
+        (at - s(30) - ms(1), Bulk::MayStart, Bulk::Pause),
+        (at + s(5), Bulk::MayStart, Bulk::MayStart),
+        (at + s(5), Bulk::Stop, Bulk::Stop),
+        (at + s(5), Bulk::Pause, Bulk::Pause),
     ];
-    for (at, bulk, want) in cases {
+    for (now, bulk, want) in cases {
         row::upsert(db.postgres(), &row_at(at, bulk)).await.unwrap();
-        assert_eq!(gov::go_ahead(db.store()).await, want, "{bulk:?} at {at:?}");
+        let read = row::read(db.postgres()).await.unwrap();
+        assert_eq!(read.as_ref().map(|r| r.at), Some(at));
+        assert_eq!(
+            gov::go_ahead_at(read.as_ref(), now),
+            want,
+            "{bulk:?} at {now:?}"
+        );
+    }
+    let hour = s(3_600);
+    for at in [SystemTime::now() - hour, SystemTime::now() + hour] {
+        row::upsert(db.postgres(), &row_at(at, Bulk::MayStart))
+            .await
+            .unwrap();
+        assert_eq!(gov::go_ahead(db.store()).await, Bulk::Pause, "{at:?}");
+    }
+    let at = SystemTime::now();
+    row::upsert(db.postgres(), &row_at(at, Bulk::Stop))
+        .await
+        .unwrap();
+    let got = gov::go_ahead(db.store()).await;
+    if SystemTime::now().duration_since(at).unwrap_or_default() <= s(30) {
+        assert_eq!(got, Bulk::Stop);
     }
 }
 
