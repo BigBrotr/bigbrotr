@@ -774,7 +774,8 @@ async fn batch_epochs(db: &TempDb) -> (i64, Option<i64>) {
 
 // Property: the mark is true only between the normal end of a chain of collect and the first take of the next
 // writer: false before the first epoch of a new writer (also after a clean stop), true once its input closed and its
-// last epoch is in `batch`, false again when the next `collect_lock()` returns; `Store::collect_clean` reads the same.
+// last epoch is in `batch` (and false while that epoch waits for its `batch` row after the input closed), false again
+// when the next `collect_lock()` returns; `Store::collect_clean` reads the same.
 // The writer runs one chain: a second `chain::run` of it does not compile (the doc test of `chain::run`). Source of
 // truth: the row read with SQL, the `batch` rows against the acknowledgements, docs/spec/statistics.md#clean-stop.
 #[tokio::test]
@@ -789,7 +790,36 @@ async fn clean_mark_follows_the_writer() {
         chain.seal().await;
         chain.acked(1).await;
         assert!(!clean(&db).await, "round {round}: a live writer");
-        let (ended, last) = chain.close().await;
+        // The last epoch waits at its `batch` row until the test's transaction ends: the input is closed, and the
+        // mark stays false until that epoch is acknowledged.
+        db.postgres()
+            .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let Chain { tx, acks, task, .. } = chain;
+        drop(tx);
+        within("the last epoch waits for `batch`", async {
+            while db
+                .postgres()
+                .query_one(
+                    "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+                     WHERE c.relname = 'batch' AND NOT l.granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                == 0
+            {}
+        })
+        .await;
+        assert!(
+            !clean(&db).await,
+            "round {round}: the last epoch not acknowledged"
+        );
+        db.postgres().batch_execute("COMMIT").await.unwrap();
+        let ended = within("the chain ends", task).await.unwrap();
+        let last = acks.borrow().map(|a| a.epoch);
         ended.unwrap();
         assert!(clean(&db).await, "round {round}: after the clean end");
         assert!(db.store().collect_clean().await.unwrap());
@@ -899,20 +929,20 @@ async fn lost_session_keeps_the_mark_false() {
 }
 
 // Property (race): 200 rounds, each a writer that ends cleanly and then a new writer that commits one epoch with 5
-// sightings of a relay of its round, beside a task that counts those sightings and then reads the mark: no read finds
-// a row and then the mark true. Each round also reads once before the new writer (the mark true, no row) and once
-// after its commit (rows, the mark false), so both answers are seen in a fixed order. Source of truth: `sightings`
-// counted in ClickHouse, the row read with SQL on a connection of its own.
+// sightings of a relay of its round, beside a task that counts those sightings and then reads the mark, in sequence
+// until the commit returns: no read finds a row and then the mark true, and some reads find rows, so the reads reach
+// the steps of the epoch. Each round also reads once before the new writer (the mark true, no row) and once after
+// its commit (rows, the mark false), so both answers are seen in a fixed order. Source of truth: `sightings` counted
+// in ClickHouse, the row read with SQL on a connection of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clean_mark_never_beside_a_row_of_the_next_writer() {
-    const READS: u64 = 20;
     let db = TempDb::new().await;
     let (reader, connection) = tokio_postgres::connect(&postgres_url(&db), tokio_postgres::NoTls)
         .await
         .unwrap();
     tokio::spawn(connection);
     let reader = Arc::new(reader);
-    let mut reads = 0_u64;
+    let mut hits = 0_u64;
     for round in 0..200_u32 {
         let lock = db.store().collect_lock().await.unwrap();
         let chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
@@ -955,18 +985,18 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
         let beside = tokio::spawn({
             let (read, done) = (read.clone(), Arc::clone(&done));
             async move {
-                // At most READS reads a round: with about 25,000 requests of 3 tasks on one client, the client got
-                // `SendRequest` errors (measured on the ClickHouse of compose.yaml).
-                let mut n = 0_u64;
-                while n < READS && !done.load(std::sync::atomic::Ordering::Acquire) {
+                // One task, reads in sequence: 3 tasks with about 25,000 requests on one client got `SendRequest`
+                // errors, one task with as many in sequence none (measured on the ClickHouse of compose.yaml).
+                let mut hits = 0_u64;
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
                     let (rows, clean) = read().await;
                     assert!(
                         rows == 0 || !clean,
                         "round {round}: {rows} rows and the mark true"
                     );
-                    n += 1;
+                    hits += u64::from(rows > 0);
                 }
-                n
+                hits
             }
         });
         let mut w = db
@@ -982,12 +1012,12 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
         testkit::seal(&mut epoch, 2_000, 1_000);
         w.commit(&epoch).await.unwrap();
         done.store(true, std::sync::atomic::Ordering::Release);
-        reads += beside.await.unwrap();
+        hits += beside.await.unwrap();
         assert_eq!(read().await, (5, false), "round {round}: after the commit");
         drop(w);
         lock_free(&db).await;
     }
-    assert!(reads > 0);
+    assert!(hits > 0, "no read saw a row of the new writer");
 }
 
 // Property (hostile): a trigger refuses every UPDATE of `collect_stop` after the first take of the writer: the chain
