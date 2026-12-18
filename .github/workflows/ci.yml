@@ -7,9 +7,12 @@
 #   (tools/gate tests --part I/N, each on its own runner and engines; N is the length of the list part, and lives
 #   only here), and "checks" (tools/gate checks: full without cargo test). The final job "gate" needs every job of
 #   the push run and is green only when each of them is: the one result of the run.
-# - Each push run starts at once, beside the runs before it: no concurrency group. The v0.1 criterion (under
-#   600 s, tests/acceptance/v0.1-ci.sh) counts from the start of the run, so a run that waits for another fails it;
-#   a queue measured 717 s and 824 s for runs of about 400 s.
+# - A push run cancels the push run before it on dev (concurrency group, cancel-in-progress). The merge train
+#   merges its PRs one by one, so a train of N gave N runs at once, and their jobs queued for runners: the run of
+#   376d4286 took 655 s for about 450 s of work, over the v0.1 criterion (under 600 s from the start of the run,
+#   tests/acceptance/v0.1-ci.sh), and the run capped trains at 3 PRs for it. The train gated its tip in full, so
+#   only the tip needs the hosted run; a cancelled run is no green run and does not count (--status success).
+#   Never queue instead of cancel: a run that waits for another fails the criterion (717 s and 824 s measured).
 # - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
 #   the fuzz targets, one job per target. By hand, on one branch: gh workflow run ci.yml --ref BRANCH
 # tools/promote moves main to a commit whose push run is green; the artefact of that run is
@@ -30,6 +33,10 @@ on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   actions: read          # job changed reads the push runs
@@ -192,7 +199,7 @@ jobs:
   # The one job result of the run, for a branch rule: green only when each job it needs is green. tools/promote and
   # tests/acceptance/v0.1-ci.sh read the result of the whole run, never a job name.
   gate:
-    if: always() && needs.changed.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.changed.outputs.run == 'true' }}  # a run cancelled by a newer push gives no red gate
     needs: [changed, tests, checks, release-build, long]
     runs-on: ubuntu-latest
     timeout-minutes: 1
