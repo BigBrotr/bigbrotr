@@ -1,6 +1,7 @@
 //! The flow control of collect (docs/spec/flow.md#permits, docs/spec/flow.md#governor,
 //! docs/spec/flow.md#cold-quota): the byte pools that `Derived` sizes, the governor loop on a store of its own, and the
-//! steering of the actors by what it decides and by the cold bytes of the writer. Three rules meet here:
+//! steering of the actors by what it decides and by the cold bytes of the writer. The relay status rows (`rows`) are
+//! written at the tick of the governor. Three rules meet here:
 //!
 //! - the history pool gives a permit only up to the governor's credit, and to none while the cold total holds; the
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
@@ -8,10 +9,8 @@
 //! - the live state of the governor closes the live subscriptions: every one at `closed`, the relays above the
 //!   sole-source value at `sole_closed`; each opens again, with its gap asked as `req`, when the state allows it.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::future::Future;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime};
 
@@ -21,9 +20,10 @@ use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_store::governor::{self, Clock, Governor, Live};
 use bigbrotr_store::writer::{Ack, ColdBytes};
-use bigbrotr_store::{Error, Store, disk};
+use bigbrotr_store::{Store, disk};
 use tokio::sync::{mpsc, watch};
 
+use super::rows::Rows;
 use crate::config::{self, Derived};
 
 /// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
@@ -146,6 +146,17 @@ impl Shares {
 
     /// The relays whose share in the 24 h before `now_ms` is above `share`; none while the sample is under its floor.
     pub(super) fn above(&self, share: f64, now_ms: i64) -> HashSet<RelayId> {
+        self.of(now_ms)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&(_, s)| s > share)
+            .map(|(relay, _)| relay)
+            .collect()
+    }
+
+    /// The share of each relay alone on a body in the 24 h before `now_ms`; a relay that is not in the map has 0.
+    /// `None` while the sample is under its floor: no relay has a share.
+    pub(super) fn of(&self, now_ms: i64) -> Option<HashMap<RelayId, f64>> {
         let first = now_ms.div_euclid(SHARE_BUCKET_MS) - i64::try_from(SHARE_BUCKETS).unwrap_or(0);
         let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut alone: HashMap<RelayId, u64> = HashMap::new();
@@ -156,14 +167,12 @@ impl Shares {
                 *alone.entry(*relay).or_default() += n;
             }
         }
-        if new < s.sample.floor {
-            return HashSet::new();
-        }
-        alone
-            .into_iter()
-            .filter(|&(_, n)| ratio(n, new) > share)
-            .map(|(relay, _)| relay)
-            .collect()
+        (new >= s.sample.floor).then(|| {
+            alone
+                .into_iter()
+                .map(|(relay, n)| (relay, ratio(n, new)))
+                .collect()
+        })
     }
 }
 
@@ -322,12 +331,16 @@ impl Steer {
     }
 }
 
-/// A new store for the governor after its connection failed: the PostgreSQL connection of a `Store` is never opened
-/// again, so without a new one the `governor` row would stop at the first restart of PostgreSQL.
-pub(super) type Connect =
-    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Store, Error>> + Send>> + Send>;
+/// What the writer gives the governor: its cold bytes, the acknowledgements of its chain, and the time at which the
+/// chain took the epoch in flight (`Writer::chain_running`), from which the governor reads a stalled chain.
+pub(super) struct ChainOut {
+    pub(super) cold: watch::Receiver<ColdBytes>,
+    pub(super) acks: watch::Receiver<Option<Ack>>,
+    pub(super) running: watch::Receiver<Option<SystemTime>>,
+}
 
-/// The governor loop of collect and the steering of the actors by its state and by the cold bytes.
+/// The governor loop of collect, the steering of the actors by its state and by the cold bytes, and the relay status
+/// rows at the same tick.
 pub(super) struct Flow {
     pub(super) governor: Governor,
     pub(super) steer: Steer,
@@ -335,23 +348,26 @@ pub(super) struct Flow {
     /// The acknowledgements of the chain: each gives the governor its chain time.
     pub(super) acks: watch::Receiver<Option<Ack>>,
     pub(super) chain_times: mpsc::Sender<Duration>,
-    pub(super) connect: Connect,
+    pub(super) rows: Rows,
+    /// The relays that the admission stage saw refused (`Report::Refused`).
+    pub(super) refused: mpsc::UnboundedReceiver<RelayId>,
 }
 
 impl Flow {
-    /// Runs until `clock` ends. The cold bytes act at once, never at the tick: the quota protects memory
-    /// (docs/spec/flow.md#cold-quota). A tick whose row was not written opens a new store for the next one.
-    pub(super) async fn run(mut self, mut store: Store, mut clock: impl Clock) {
+    /// Runs until `clock` ends, then gives back the rows for the last write of the stop. The cold bytes act at once,
+    /// never at the tick: the quota protects memory (docs/spec/flow.md#cold-quota); so does a refusal, whose host
+    /// pause goes into the rows at once (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL
+    /// connection again after it ended, so a tick whose row was not written is followed by one that writes it.
+    pub(super) async fn run(mut self, store: Store, mut clock: impl Clock) -> Rows {
         let mut cold_open = true;
         let mut acks_open = true;
+        let mut refused_open = true;
         self.on_cold();
         loop {
             tokio::select! {
                 at = clock.tick() => {
-                    let Some(at) = at else { return };
-                    if let Some(fresh) = self.tick(&store, at).await {
-                        store = fresh;
-                    }
+                    let Some(at) = at else { return self.rows };
+                    self.tick(&store, at).await;
                 }
                 changed = self.cold.changed(), if cold_open => match changed {
                     Ok(()) => self.on_cold(),
@@ -367,6 +383,17 @@ impl Flow {
                     }
                     Err(_) => acks_open = false,
                 },
+                relay = self.refused.recv(), if refused_open => match relay {
+                    Some(relay) => {
+                        // The refusals that came meanwhile go with it: a host refused many times is written once.
+                        let mut relays = BTreeSet::from([relay]);
+                        while let Ok(r) = self.refused.try_recv() {
+                            relays.insert(r);
+                        }
+                        self.rows.refused(relays).await;
+                    }
+                    None => refused_open = false,
+                },
             }
         }
     }
@@ -377,26 +404,16 @@ impl Flow {
         self.steer.credit(&cold);
     }
 
-    /// One governor tick at `at`; a new store when the row was not written and one could be opened.
-    async fn tick(&mut self, store: &Store, at: SystemTime) -> Option<Store> {
-        let fresh = match self.governor.tick(store, at).await {
-            Ok(state) => {
-                self.steer.live(state.live, unix_ms(at));
-                None
-            }
+    /// One governor tick at `at`, then the relay status rows of the same instant.
+    async fn tick(&mut self, store: &Store, at: SystemTime) {
+        match self.governor.tick(store, at).await {
+            Ok(state) => self.steer.live(state.live, unix_ms(at)),
             Err(e) => {
-                tracing::warn!(error = %e, "governor row not written; the governor opens a new store");
-                match (self.connect)().await {
-                    Ok(s) => Some(s),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "the governor has no new store yet");
-                        None
-                    }
-                }
+                tracing::warn!(error = %e, "governor row not written; the next tick writes it")
             }
-        };
+        }
         self.steer.credit(&self.cold.borrow());
-        fresh
+        self.rows.tick(at).await;
     }
 }
 

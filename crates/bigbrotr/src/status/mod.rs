@@ -92,9 +92,10 @@ pub(crate) struct GovernorRow {
     pub(crate) parts: Option<f64>,
     pub(crate) merges: Option<f64>,
     pub(crate) chain: Option<f64>,
-    /// Delayed inserts in the last governor tick, from `stages.store.delayed_inserts`; 0 while the governor does not
-    /// write it.
-    pub(crate) delayed: u64,
+    /// Delayed inserts in the last governor tick, from `stages.store.delayed_inserts`; `None` when the key is absent:
+    /// the first tick of a governor and a tick that could not read the counter measured nothing
+    /// (docs/spec/flow.md#status).
+    pub(crate) delayed: Option<u64>,
     pub(crate) disk_free: u64,
     pub(crate) wanted: u64,
     /// `none`, `history` or `collection`.
@@ -203,7 +204,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         parts: g.p.map(f64::from),
         merges: g.m.map(f64::from),
         chain: g.l.map(f64::from),
-        delayed: store("delayed_inserts").unwrap_or(0),
+        delayed: store("delayed_inserts"),
         disk_free: unsigned(g.disk_free),
         wanted: unsigned(g.wanted),
         guard: g.guard.as_str().to_owned(),
