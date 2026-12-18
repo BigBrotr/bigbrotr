@@ -369,6 +369,8 @@ where
 // histogram as `_count` and `_sum`); the names of docs/spec/flow.md#metrics.
 #[test]
 fn handles_reach_the_role() {
+    use bigbrotr_census::metrics::{CensusMetrics, RelaysLabel};
+    use bigbrotr_core::doc::{Health, RelayState};
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
     use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
@@ -382,6 +384,7 @@ fn handles_reach_the_role() {
             net,
             store,
             bigbrotr,
+            census,
         } = handles;
         // The core handle is set by a pool only.
         let pool = Pool::with_metrics(41, 42, 43, &core);
@@ -453,6 +456,16 @@ fn handles_reach_the_role() {
             .inc_by(31);
         relays_without_live.set(32);
         clock_offset_seconds.set(-0.375);
+        let CensusMetrics {
+            relays,
+            last_round_timestamp_seconds,
+            canary_ok,
+        } = census;
+        relays
+            .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Flaky))
+            .set(33);
+        last_round_timestamp_seconds.set(34);
+        canary_ok.set(1);
         let body = scrape(addr);
         for (name, value) in [
             ("bb_core_permits_bytes{pool=\"message\"}", 40.0),
@@ -482,6 +495,9 @@ fn handles_reach_the_role() {
             ),
             ("bb_bigbrotr_relays_without_live", 32.0),
             ("bb_bigbrotr_clock_offset_seconds", -0.375),
+            ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
+            ("bb_census_last_round_timestamp_seconds", 34.0),
+            ("bb_census_canary_ok", 1.0),
         ] {
             assert_eq!(sample(&body, name), Some(value), "{name}: {body}");
         }

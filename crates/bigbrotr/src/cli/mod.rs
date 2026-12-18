@@ -4,6 +4,7 @@
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 
+use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::StoreCmd;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
@@ -66,6 +67,8 @@ pub(crate) enum Color {
 pub(crate) enum Command {
     #[command(flatten)]
     Store(StoreCmd),
+    #[command(flatten)]
+    Census(CensusCmd),
     /// Run the role that reads the relays and writes the record, until SIGTERM (docs/spec/collect.md#role)
     Collect,
     /// Run the role of compaction, backups, verify, alerts and repairs; rebuild one derived table
@@ -108,7 +111,10 @@ pub(crate) enum Command {
 impl Command {
     /// A role runs until a signal and logs from `info`; a command logs from `warn` (docs/spec/code.md#roles).
     pub(crate) fn is_role(&self) -> bool {
-        matches!(self, Command::Collect | Command::Maintain { cmd: None })
+        match self {
+            Command::Census(cmd) => cmd.is_role(),
+            other => matches!(other, Command::Collect | Command::Maintain { cmd: None }),
+        }
     }
 }
 
@@ -116,6 +122,7 @@ impl Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Role {
     Collect,
+    Census,
 }
 
 /// `status` (docs/spec/cli.md#status).
