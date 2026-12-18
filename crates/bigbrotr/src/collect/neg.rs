@@ -164,6 +164,7 @@ impl<'a> Harness<'a> {
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
+            announcers: admit::announcers_of(Arc::clone(&store)),
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),

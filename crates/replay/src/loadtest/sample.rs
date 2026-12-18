@@ -56,16 +56,12 @@ impl Sampler {
                 let mut set = Vec::new();
                 for (cgroup, who) in [(&collect, "collect"), (&clickhouse, "clickhouse")] {
                     let c = read_cgroup(cgroup);
-                    let names: [&'static str; 3] = if who == "collect" {
-                        ["collect_memory", "collect_cpu_usec", "collect_oom_kill"]
+                    let names: [&'static str; 2] = if who == "collect" {
+                        ["collect_memory", "collect_cpu_usec"]
                     } else {
-                        [
-                            "clickhouse_memory",
-                            "clickhouse_cpu_usec",
-                            "clickhouse_oom_kill",
-                        ]
+                        ["clickhouse_memory", "clickhouse_cpu_usec"]
                     };
-                    for (series, v) in names.into_iter().zip([c.memory, c.cpu_usec, c.oom_kill]) {
+                    for (series, v) in names.into_iter().zip([c.memory, c.cpu_usec]) {
                         set.push((series, super::float(v)));
                     }
                 }
