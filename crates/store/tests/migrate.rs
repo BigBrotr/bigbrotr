@@ -378,6 +378,37 @@ async fn collect_fence_once() {
     assert_eq!(tokens().await, first);
 }
 
+// Property: migrate writes one `collect_stop` row with the mark false, and neither a second migrate nor the insert of
+// its file run again changes a mark that a writer set. Source of truth: docs/spec/data.md#postgresql (`collect_stop`),
+// the rows read by SQL.
+#[tokio::test]
+async fn collect_stop_once() {
+    let db = TempDb::new().await;
+    let marks = async || -> Vec<bool> {
+        db.postgres()
+            .query("SELECT clean FROM collect_stop", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    };
+    assert_eq!(marks().await, [false]);
+    db.postgres()
+        .execute("UPDATE collect_stop SET clean = true", &[])
+        .await
+        .unwrap();
+    assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
+    let file = POSTGRES.iter().find(|m| m.name == "collect_stop").unwrap();
+    let insert = statements(file.sql)
+        .into_iter()
+        .filter(|s| s.starts_with("INSERT"))
+        .collect::<Vec<_>>();
+    assert_eq!(insert.len(), 1);
+    db.postgres().batch_execute(insert[0]).await.unwrap();
+    assert_eq!(marks().await, [true]);
+}
+
 // Property: migrate writes one `chain_token` row, and neither a second migrate nor the insert of its file run again
 // changes the token. `collect` reads the column `query_id` of `system.processes` and nothing else of it (its `user`
 // and `KILL QUERY` are ACCESS_DENIED); `census` cannot read it, so its `chain_inserts_running` is the engine's

@@ -104,6 +104,21 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// publishes the seal time of the epoch in flight from its take to its acknowledgement (`Writer::chain_running`).
 /// `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)` when a take of
 /// the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role, #collect-fence).
+///
+/// At its normal end the chain of collect sets the clean-stop mark, after its last acknowledged epoch; an error of
+/// that write is the error of the run (docs/spec/statistics.md#clean-stop). The writer ends with the run: a resume
+/// after a pause needs a new `Store::collect_lock`, whose first take clears the mark again.
+///
+/// ```compile_fail,E0382
+/// # async fn f(store: bigbrotr_store::Store) -> Result<(), bigbrotr_store::Error> {
+/// let writer = store.collect_writer(store.collect_lock().await?).await?;
+/// let (_items, rx) = tokio::sync::mpsc::channel(1);
+/// let (acks, _) = tokio::sync::watch::channel(None);
+/// bigbrotr_store::chain::run(rx, writer, acks.clone()).await?;
+/// let (_items, rx) = tokio::sync::mpsc::channel(1);
+/// bigbrotr_store::chain::run(rx, writer, acks).await
+/// # }
+/// ```
 pub async fn run(
     mut items: mpsc::Receiver<Item>,
     writer: Writer,
@@ -148,8 +163,13 @@ pub async fn run(
             due = false;
             done = closed && cold.is_empty();
         }
-        if done && chain.is_none() {
-            return Ok(());
+        if done
+            && chain.is_none()
+            && let Some(w) = idle
+        {
+            // Every epoch is acknowledged and no row is left: nothing of this writer can still come
+            // (docs/spec/statistics.md#clean-stop). An error of the mark leaves it false.
+            return w.mark_clean().await;
         }
         tokio::select! {
             item = items.recv(), if !closed && !due && !open.full() => {
