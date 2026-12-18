@@ -1694,18 +1694,19 @@ async fn all_manifests(target: &Target) -> Vec<Manifest> {
 }
 
 /// Every partition of every manifest at the target restores to the rows its manifest names. A piece restored with
-/// its chain is the same rows for each manifest that names it, so each distinct piece is restored once and checked
-/// against every entry that names it.
-async fn every_kept_backup_restores(db: &TempDb, target: &Target, n: &mut u32) -> usize {
+/// its chain is the same rows for each manifest that names it, and a piece never changes once written, so each
+/// distinct piece is restored once across the calls (`rows`) and checked against every entry that names it.
+async fn every_kept_backup_restores(
+    db: &TempDb,
+    target: &Target,
+    rows: &mut std::collections::BTreeMap<(String, String), u64>,
+) -> usize {
     let all = all_manifests(target).await;
-    let mut rows: std::collections::BTreeMap<(String, String), u64> =
-        std::collections::BTreeMap::new();
     for m in &all {
         for e in &m.tables {
             let key = (e.table.clone(), e.piece.clone());
             if !rows.contains_key(&key) {
-                *n += 1;
-                let name = format!("r_expiry_{n}");
+                let name = format!("r_expiry_{}", rows.len());
                 let count = restored_of(db, &e.table, &e.piece, &name).await;
                 db.clickhouse()
                     .query(&format!("DROP TABLE {name} SYNC"))
@@ -1740,7 +1741,7 @@ async fn backup_expiry_keeps_bases() {
     let t0 = start();
     let m_start = month(M).start_s();
     let mut unchanged = None;
-    let mut restores = 0;
+    let mut restores = std::collections::BTreeMap::new();
     for day in 0..=40u64 {
         if day == 20 {
             prune_m(db.store()).await.unwrap();

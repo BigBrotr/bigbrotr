@@ -129,7 +129,7 @@ impl BackupCmd {
             BackupCmd::Verify { id, all, facts } => {
                 let scope = if all { Scope::All } else { Scope::Next };
                 let v = Verify {
-                    disk_free_min: facts.disk_free_min,
+                    disk_free_min: facts.disk_free_min("backup verify")?,
                     lock_wait: LOCK_WAIT,
                     sample: verify::SAMPLE,
                 };

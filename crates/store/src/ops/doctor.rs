@@ -158,12 +158,16 @@ pub struct PruneInProgress {
 pub struct DiskFree {
     pub free_bytes: u64,
     pub free_ratio: f64,
-    /// Below this free space ClickHouse refuses inserts (v0.3).
-    pub refuse_bytes: u64,
+    /// Below this free space ClickHouse refuses inserts (v0.3). The three guards are absent when the app read no
+    /// `disk_free_min`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refuse_bytes: Option<u64>,
     /// Below it every live subscription closes (v0.3).
-    pub collection_stop_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection_stop_bytes: Option<u64>,
     /// Below it history, rebuilds, compaction and `backup verify` stop (v0.3).
-    pub history_stop_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_stop_bytes: Option<u64>,
 }
 
 /// The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target
@@ -250,7 +254,7 @@ pub async fn run_waiting(store: &Store, wait: Duration) -> Result<DoctorDoc, Err
         wait,
         day::today(),
         false,
-        disk::DiskFreeMin::Auto,
+        Some(disk::DiskFreeMin::Auto),
         None,
     )
     .await
@@ -264,7 +268,15 @@ pub async fn run_at(
     today: Day,
     full: bool,
 ) -> Result<DoctorDoc, Error> {
-    check(store, wait, today, full, disk::DiskFreeMin::Auto, None).await
+    check(
+        store,
+        wait,
+        today,
+        full,
+        Some(disk::DiskFreeMin::Auto),
+        None,
+    )
+    .await
 }
 
 /// `doctor` with the facts of a test: `disk_free_min`, and the backup target, or the error that reading it gave.
@@ -272,7 +284,7 @@ pub async fn run_at(
 pub async fn run_with(
     store: &Store,
     wait: Duration,
-    disk_free_min: disk::DiskFreeMin,
+    disk_free_min: Option<disk::DiskFreeMin>,
     target: Option<Result<crate::ops::backup::target::Target, Error>>,
 ) -> Result<DoctorDoc, Error> {
     check(store, wait, day::today(), false, disk_free_min, target).await
@@ -300,7 +312,7 @@ async fn check(
     wait: Duration,
     today: Day,
     full: bool,
-    disk_free_min: disk::DiskFreeMin,
+    disk_free_min: Option<disk::DiskFreeMin>,
     target: Option<Result<crate::ops::backup::target::Target, Error>>,
 ) -> Result<DoctorDoc, Error> {
     let engines = engines(store).await?;
@@ -332,7 +344,12 @@ async fn check(
         None
     };
     let volume = disk::volume(store).await?;
-    let guards = disk::thresholds(disk_free_min.value(volume, &disk::partitions(store).await?));
+    let guards = match disk_free_min {
+        Some(min) => Some(disk::thresholds(
+            min.value(volume, &disk::partitions(store).await?),
+        )),
+        None => None,
+    };
     let backup = match target {
         None => None,
         Some(target) => Some(backup::read(store, target).await),
@@ -344,9 +361,9 @@ async fn check(
         DiskFree {
             free_bytes: volume.free,
             free_ratio: volume.free_ratio(),
-            refuse_bytes: guards.refuse,
-            collection_stop_bytes: guards.collection,
-            history_stop_bytes: guards.history,
+            refuse_bytes: guards.as_ref().map(|g| g.refuse),
+            collection_stop_bytes: guards.as_ref().map(|g| g.collection),
+            history_stop_bytes: guards.as_ref().map(|g| g.history),
         },
         backup,
     ))
@@ -567,14 +584,24 @@ impl DoctorDoc {
             );
         }
         let d = &self.disk;
+        let guards = match (
+            d.history_stop_bytes,
+            d.collection_stop_bytes,
+            d.refuse_bytes,
+        ) {
+            (Some(history), Some(collection), Some(refuse)) => format!(
+                "history stops at {}, collection at {}, inserts refused at {}",
+                gigabytes(history),
+                gigabytes(collection),
+                gigabytes(refuse)
+            ),
+            _ => "guards not shown: the configuration file was not read".to_owned(),
+        };
         let _ = writeln!(
             s,
-            "disk        {} free · {:.1} % · history stops at {}, collection at {}, inserts refused at {}",
+            "disk        {} free · {:.1} % · {guards}",
             gigabytes(d.free_bytes),
-            d.free_ratio * 100.0,
-            gigabytes(d.history_stop_bytes),
-            gigabytes(d.collection_stop_bytes),
-            gigabytes(d.refuse_bytes)
+            d.free_ratio * 100.0
         );
         if let Some(b) = &self.backup {
             let v = &b.verify;

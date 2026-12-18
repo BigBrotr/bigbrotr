@@ -2208,7 +2208,8 @@ async fn no_processes_read_is_an_error() {
 // Property (#1530, docs/spec/flow.md#disk): `disk` of doctor gives the three guards of `disk_free_min`: inserts
 // refused at the value, collection stopped at 4/3 of it, history at 5/3; with `"auto"` on a new install the value is
 // the floor of 10 GB; the document validates against the committed schema, has no `backup` section with no target,
-// and the text names the three guards. Source of truth: the ratios of docs/spec/flow.md#disk, computed here by hand.
+// and the text names the three guards; with no value from the app the three keys are absent, never guessed. Source of
+// truth: the ratios of docs/spec/flow.md#disk, computed here by hand.
 #[tokio::test]
 async fn disk_guards() {
     use bigbrotr_store::disk::DiskFreeMin;
@@ -2228,7 +2229,7 @@ async fn disk_guards() {
             16_666_666_666,
         ),
     ] {
-        let doc = run_with(db.store(), Duration::ZERO, min, None)
+        let doc = run_with(db.store(), Duration::ZERO, Some(min), None)
             .await
             .unwrap();
         let d = &doc.disk;
@@ -2238,7 +2239,7 @@ async fn disk_guards() {
                 d.collection_stop_bytes,
                 d.history_stop_bytes
             ),
-            (refuse, collection, history),
+            (Some(refuse), Some(collection), Some(history)),
             "{min:?}"
         );
         assert!(doc.backup.is_none());
@@ -2257,4 +2258,28 @@ async fn disk_guards() {
             "{line}"
         );
     }
+
+    // No value from the app (a configuration file that was not read): no guard is guessed. The three keys are absent,
+    // the document still validates and exits 0, and the text says why.
+    let doc = run_with(db.store(), Duration::ZERO, None, None)
+        .await
+        .unwrap();
+    let report = OpsReport::Doctor(Box::new(doc));
+    let value: Value = serde_json::from_str(&json(&report)).unwrap();
+    let schema = committed_schema();
+    assert_eq!(
+        schema_errors(&schema, &schema, &value, "doctor"),
+        Vec::<String>::new()
+    );
+    let disk = value["disk"].as_object().unwrap();
+    assert_eq!(
+        disk.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["free_bytes", "free_ratio"]
+    );
+    assert_eq!(report.exit_code(), 0);
+    let text = report.render(Marks::PIPE);
+    assert!(
+        text.contains("guards not shown: the configuration file was not read"),
+        "{text}"
+    );
 }

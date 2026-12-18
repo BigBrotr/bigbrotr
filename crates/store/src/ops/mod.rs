@@ -21,10 +21,12 @@ use crate::{Error, Store};
 
 /// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file and the backup
 /// target `BIGBROTR_BACKUP_URL`. A database command does not read the configuration file: the app that has read it sets
-/// `disk_free_min`. clap fills it with `Default`, the environment of the process and the default of the file, `auto`.
+/// `disk_free_min`. clap fills it with `Default`: the environment of the process, and no `disk_free_min`, so a command
+/// that needs it and was not given it never guesses one that differs from the file collect runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
-    pub disk_free_min: DiskFreeMin,
+    /// `None`: the app did not read it. `backup verify` then refuses; `doctor` shows no guards.
+    pub disk_free_min: Option<DiskFreeMin>,
     /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
     pub backup_url: Option<String>,
 }
@@ -32,7 +34,7 @@ pub struct Facts {
 impl Default for Facts {
     fn default() -> Facts {
         Facts {
-            disk_free_min: DiskFreeMin::Auto,
+            disk_free_min: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
         }
     }
@@ -46,6 +48,18 @@ impl Facts {
             fix: "set BIGBROTR_BACKUP_URL in .env, then bigbrotr config env (docs/spec/deploy.md#backup)".to_owned(),
         })?;
         Target::parse(url, backup::credentials)
+    }
+
+    /// `disk_free_min`, or the refusal of a command that needs it (exit 2).
+    pub fn disk_free_min(&self, command: &str) -> Result<DiskFreeMin, Error> {
+        self.disk_free_min.ok_or_else(|| Error::BackupRefused {
+            reason: format!(
+                "{command} needs disk_free_min of [resources], and the configuration file was not read"
+            ),
+            fix: "run it with the file of this install: -c <file> or BIGBROTR_CONFIG; bigbrotr config check -c <file> \
+                  names its errors"
+                .to_owned(),
+        })
     }
 }
 

@@ -191,7 +191,10 @@
       "properties": {
         "collection_stop_bytes": {
           "description": "Below it every live subscription closes (v0.3).",
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         },
@@ -206,23 +209,26 @@
         },
         "history_stop_bytes": {
           "description": "Below it history, rebuilds, compaction and `backup verify` stop (v0.3).",
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         },
         "refuse_bytes": {
-          "description": "Below this free space ClickHouse refuses inserts (v0.3).",
-          "type": "integer",
+          "description": "Below this free space ClickHouse refuses inserts (v0.3). The three guards are absent when the app read no\n`disk_free_min`.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         }
       },
       "required": [
         "free_bytes",
-        "free_ratio",
-        "refuse_bytes",
-        "collection_stop_bytes",
-        "history_stop_bytes"
+        "free_ratio"
       ]
     },
     "DoctorFormat": {

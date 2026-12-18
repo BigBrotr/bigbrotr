@@ -698,7 +698,7 @@ async fn doctor_reports_the_cycle() {
     let doctor = |t: Option<Result<Target, bigbrotr_store::Error>>| {
         let (db, schema) = (&db, &schema);
         async move {
-            let doc: DoctorDoc = run_with(db.store(), Duration::ZERO, DiskFreeMin::Auto, t)
+            let doc: DoctorDoc = run_with(db.store(), Duration::ZERO, Some(DiskFreeMin::Auto), t)
                 .await
                 .unwrap();
             let report = OpsReport::Doctor(Box::new(doc.clone()));
