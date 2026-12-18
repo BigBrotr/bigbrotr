@@ -499,6 +499,11 @@ async fn fence_or_lock_is_seen() {
     }
     eprintln!("acknowledged {acked}, fenced {stopped}");
     assert_eq!(acked + stopped, 200);
+    // A run in which one path never ran would prove nothing about the race.
+    assert!(
+        acked > 0 && stopped > 0,
+        "acknowledged {acked}, fenced {stopped}"
+    );
 }
 
 // Property: a token replaced while the session of the writer lives costs it nothing: the next 3 epochs are
