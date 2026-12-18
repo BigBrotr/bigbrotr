@@ -1112,6 +1112,12 @@ impl Relay {
                     sub: sub.clone(),
                     filters: filters.clone(),
                 });
+                if let Some(answer) = hostile::refused_req(mode.as_ref(), &sub, &filters) {
+                    // A refused `REQ` ends a subscription of the same id that was open (NIP-01: a `REQ` replaces it).
+                    c.subs.remove(&sub);
+                    c.send_text(&answer);
+                    return;
+                }
                 let mut filters = filters;
                 if mode == Some(Hostile::IgnoreUntil) {
                     for f in &mut filters {
@@ -1145,7 +1151,7 @@ impl Relay {
                         .iter()
                         .enumerate()
                         .filter(|(_, e)| view.shows(f, e, Access::Req));
-                    for (i, _) in matching.take(f.limit.unwrap_or(usize::MAX)) {
+                    for (i, _) in matching.take(hostile::page(mode.as_ref(), f)) {
                         take[i] = true;
                     }
                 }
