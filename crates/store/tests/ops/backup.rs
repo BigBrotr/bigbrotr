@@ -1043,17 +1043,47 @@ async fn logged(
 
 // Property (docs/spec/deploy.md#backup: the collection stays in place at every instant): a write of the collection never
 // takes it away from a BACKUP that runs at the same time, and no BACKUP holds a write back. Source of truth: the result
-// of each BACKUP, as ClickHouse gives it, and `system.processes` of ClickHouse: a write that starts after a BACKUP is
-// there and ends while that BACKUP is still there ran inside it. With DROP then CREATE, 40 to 45 % of such BACKUPs
-// failed (measured), so 20 at once catch that form. The 20 are short, and on a loaded host each can end before a write
-// does (2 cores: 9 of 47 runs saw no write inside one), so one more BACKUP is held long by ClickHouse itself: 1 MB at
-// `max_backup_bandwidth` 250 KB/s, 3.7 s (measured). A write that waits for the BACKUPs to end never finds its BACKUP
-// still there.
+// of each BACKUP, as ClickHouse gives it, and `system.processes` of ClickHouse.
+// a. 20 BACKUPs at once beside writes back to back: with DROP then CREATE, 40 to 45 % of such BACKUPs failed
+//    (measured), so 20 catch that form.
+// b. One BACKUP held long by ClickHouse itself (1 MB at `max_backup_bandwidth` 250 KB/s, 3.7 s measured; on 2 cores a
+//    short BACKUP can end before a write does): a write that starts after it is in `system.processes` and ends while it
+//    is still there ran inside it. A write that waits for the BACKUPs to end never finds it still there. One writer at a
+//    time in a and b, so a DROP then CREATE form meets only the BACKUPs, never a second writer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn collection_write_under_backup() {
     let db = TempDb::new().await;
     insert(&db, DEC, 3, 0).await;
+    let own = OwnCollection::new(&db);
+    let target = own.target(&db, SECRET).await;
     let ch = db.clickhouse();
+    target.write_collection(ch).await.unwrap();
+
+    // a.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let writes = async {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            target.write_collection(ch).await.unwrap();
+        }
+    };
+    let backups = async {
+        let results =
+            futures_util::future::join_all((0..20).map(|n| backup_through(&db, &target, n))).await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        results
+    };
+    let ((), results) = tokio::join!(writes, backups);
+    let failed: Vec<String> = results
+        .into_iter()
+        .filter_map(|r| r.err().map(|e| e.to_string()))
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} of 20 failed: {failed:?}",
+        failed.len()
+    );
+
+    // b.
     ch.query("CREATE TABLE slow (x String) ENGINE = MergeTree ORDER BY tuple()")
         .execute()
         .await
@@ -1062,26 +1092,25 @@ async fn collection_write_under_backup() {
         .execute()
         .await
         .unwrap();
-    let own = OwnCollection::new(&db);
-    let target = own.target(&db, SECRET).await;
-    target.write_collection(ch).await.unwrap();
-    let slow = async {
-        ch.query(&format!(
-            "BACKUP TABLE slow TO {} SETTINGS max_backup_bandwidth = 250000",
-            target.clickhouse("pieces/probe/slow")
-        ))
-        .execute()
-        .await
-    };
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let writes = async {
-        let mut inside = None;
-        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            // A BACKUP of this test that ClickHouse runs now, the long one first.
+    let slow = async {
+        let result = ch
+            .query(&format!(
+                "BACKUP TABLE slow TO {} SETTINGS max_backup_bandwidth = 250000",
+                target.clickhouse("pieces/probe/slow")
+            ))
+            .execute()
+            .await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        result
+    };
+    let probe = async {
+        let mut inside = false;
+        while !inside && !stop.load(std::sync::atomic::Ordering::Relaxed) {
             let backup: Option<String> = ch
                 .query(
                     "SELECT query_id FROM system.processes WHERE current_database = ? \
-                     AND startsWith(query, 'BACKUP TABLE') ORDER BY startsWith(query, 'BACKUP TABLE slow') DESC LIMIT 1",
+                     AND startsWith(query, 'BACKUP TABLE slow')",
                 )
                 .bind(db.name())
                 .fetch_optional()
@@ -1098,31 +1127,13 @@ async fn collection_write_under_backup() {
                 .fetch_one()
                 .await
                 .unwrap();
-            if still == 1 {
-                inside = Some(backup);
-            }
+            inside = still == 1;
         }
         inside
     };
-    let backups = async {
-        let short =
-            futures_util::future::join_all((0..20).map(|n| backup_through(&db, &target, n)));
-        let (mut results, slow) = tokio::join!(short, slow);
-        results.push(slow);
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        results
-    };
-    let (inside, results) = tokio::join!(writes, backups);
-    let failed: Vec<String> = results
-        .into_iter()
-        .filter_map(|r| r.err().map(|e| e.to_string()))
-        .collect();
-    assert!(
-        failed.is_empty(),
-        "{} of 21 failed: {failed:?}",
-        failed.len()
-    );
-    assert!(inside.is_some(), "no write ran inside a BACKUP");
+    let (slow, inside) = tokio::join!(slow, probe);
+    slow.unwrap();
+    assert!(inside, "no write ran inside the long BACKUP");
     clean(&target).await;
 }
 
