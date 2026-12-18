@@ -937,7 +937,7 @@ mod tests {
     }
 
     // Property: collect admits with the level that `config check` names for each kind, on rule sets that use every left
-    // side and three pairs of `default` and `encrypted`: the file, its explanation and the stored rows agree. Source of
+    // side and four pairs of `default` and `encrypted`: the file, its explanation and the stored rows agree. Source of
     // truth: the resolver of `config::kinds` (`Kinds::level`), which reaches the group by number rules of its own, and
     // the precedence of docs/spec/config.md#kinds (a range beats `encrypted`, `encrypted` beats a class).
     #[test]
