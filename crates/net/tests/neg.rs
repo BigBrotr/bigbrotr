@@ -1776,8 +1776,10 @@ async fn shapeless_answer_is_read_by_its_type() {
         t_to: T0 + DAY,
     };
     let silent_ms = i64::from(limits().silent_s) * 1_000;
+    // A frame of the tap for a subscription, and what the case table says of it.
+    type Row = (fn(&str) -> String, bool);
     // The frame in place of the `COUNT` answer, and whether only the silence after it ends the wait.
-    let counts: [(fn(&str) -> String, bool); 5] = [
+    let counts: [Row; 5] = [
         (
             |sub| format!(r#"["COUNT","{sub}",{{"count":"many"}}]"#),
             false,
@@ -1813,7 +1815,7 @@ async fn shapeless_answer_is_read_by_its_type() {
     }
 
     // The frame in place of the relay's first `NEG-MSG`, and whether the session ends at once with a `NEG-CLOSE`.
-    let firsts: [(fn(&str) -> String, bool); 4] = [
+    let firsts: [Row; 4] = [
         (|sub| format!(r#"["NEG-MSG","{sub}",5]"#), true),
         (|sub| format!(r#"["NEG-MSG","{sub}","61","61"]"#), true),
         (|sub| format!(r#"["NEG-ERR","{sub}"]"#), true),
