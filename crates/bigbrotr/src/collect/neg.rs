@@ -171,6 +171,7 @@ impl<'a> Harness<'a> {
             loaded: None,
             shares: super::flow::Shares::default(),
             hub: None,
+            refused: None,
         };
         let unserved_ids = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);

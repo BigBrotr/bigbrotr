@@ -41,6 +41,7 @@ use tokio::time::MissedTickBehavior;
 
 use super::admit::{Body, Hub, SharedMap, Toward};
 use super::flow::{Actors, read_actors};
+use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Assign, Inputs};
@@ -86,7 +87,9 @@ pub(super) struct Parts {
     /// The report channel of the stage: the final rows of the runner's sessions go there.
     pub(super) stage: mpsc::Sender<Report>,
     pub(super) actors: Actors,
-    pub(super) urls: BTreeMap<RelayId, RelayUrl>,
+    /// The URL of each actor; the runner also tells the relay status rows its `wanted` counts, the last snapshot of
+    /// each actor it stops, and holds their lock for its probe writes.
+    pub(super) board: Board,
     pub(super) spawn: Spawn,
     pub(super) ids: Arc<dyn Ids>,
     pub(super) map: SharedMap,
@@ -131,7 +134,7 @@ pub(super) struct Runner {
     toward: mpsc::UnboundedReceiver<Toward>,
     stage: mpsc::Sender<Report>,
     actors: Actors,
-    urls: BTreeMap<RelayId, RelayUrl>,
+    board: Board,
     spawn: Spawn,
     ids: Arc<dyn Ids>,
     map: SharedMap,
@@ -170,7 +173,7 @@ impl Runner {
             toward: parts.toward,
             stage: parts.stage,
             actors: parts.actors,
-            urls: parts.urls,
+            board: parts.board,
             spawn: parts.spawn,
             ids: parts.ids,
             map: parts.map,
@@ -298,8 +301,9 @@ impl Runner {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let std::collections::btree_map::Entry::Vacant(free) = actors.entry(relay) {
                 tracing::info!(relay = relay.0, url = %url, "relay active: its actor starts");
-                free.insert((self.spawn)(relay, url.clone()));
-                self.urls.insert(relay, url);
+                // The URL first: a refusal of the new actor finds the host of its pause.
+                self.board.add(relay, url.clone());
+                free.insert((self.spawn)(relay, url));
             }
         }
         let active: HashSet<RelayId> = read_actors(&self.actors).keys().copied().collect();
@@ -338,7 +342,8 @@ impl Runner {
         }
         if let Some(h) = handle {
             h.stop(Stop::Removed);
-            tokio::spawn(h.join());
+            let (board, relay) = (self.board.clone(), stop.relay);
+            tokio::spawn(async move { board.ended(relay, h.join().await) });
         }
     }
 
@@ -400,7 +405,11 @@ impl Runner {
             auth_required: Some(p.probe.auth_required),
             broad_filters_refused: broad_filters(&p),
         };
-        match self.store.write_probe(relay, now, &probe).await {
+        let written = {
+            let _rows = self.board.write().await;
+            self.store.write_probe(relay, now, &probe).await
+        };
+        match written {
             Ok(()) => {
                 self.neg_errors.remove(&relay);
                 tracing::info!(relay = relay.0, class = ?p.probe.class, "relay probed");
@@ -432,9 +441,9 @@ impl Runner {
                 continue;
             };
             let paused = self
-                .urls
-                .get(&relay)
-                .is_some_and(|u| self.table.paused(u).is_some());
+                .board
+                .url(relay)
+                .is_some_and(|u| self.table.paused(&u).is_some());
             if class == Class::Live
                 || paused
                 || self.probing.contains(&relay)
@@ -452,7 +461,9 @@ impl Runner {
                 self.pos.insert(relay, c);
             }
             let wanted = if class == Class::Nip77 {
-                u64::try_from(self.store.wanted(relay).await?.len()).unwrap_or(u64::MAX)
+                let n = u64::try_from(self.store.wanted(relay).await?.len()).unwrap_or(u64::MAX);
+                self.board.wanted(relay, n);
+                n
             } else {
                 0
             };
