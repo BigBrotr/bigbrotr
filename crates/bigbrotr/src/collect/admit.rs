@@ -1405,10 +1405,10 @@ mod tests {
             [
                 format!("neg 1 {x} {t}"),
                 format!("neg 3 {x} {t}"),
-                format!("move 1 None [\"{x}\"]"),
-                format!("move 2 None [\"{x}\"]"),
-                format!("move 3 None [\"{x}\"]"),
-                "move 1 Some(5) []".to_owned(),
+                format!("move 1 Keep [\"{x}\"]"),
+                format!("move 2 Keep [\"{x}\"]"),
+                format!("move 3 Keep [\"{x}\"]"),
+                "move 1 Set(5) []".to_owned(),
             ]
         );
         assert!(
