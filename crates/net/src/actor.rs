@@ -536,7 +536,7 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
-    /// The kinds of the live `REQ`, from the kind policy, and the note of each live session row.
+    /// The kinds of the live `REQ`, from the kind policy, and the note of each session row.
     kinds: Arc<Kinds>,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
     status: Arc<watch::Sender<status::Status>>,
@@ -677,8 +677,9 @@ struct Running {
     access: Access,
     method: Method,
     filter: Filter,
-    /// The kind policy of a live session, for its `kept` or `skipped` note; `None` for `req` and `neg`.
-    kinds: Option<Arc<Kinds>>,
+    /// The kind policy, for the `kept` or `skipped` note of the row: admission drops a skipped kind in every method,
+    /// so a `req` or `neg` row without it would prove the absence of a kind it never kept (docs/spec/data.md#presence).
+    kinds: Arc<Kinds>,
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
@@ -704,10 +705,7 @@ struct Running {
 impl Running {
     /// The `filter` column: the members of the filter asked, then the notes.
     fn filter_json(&self) -> String {
-        let mut members = vec![self.filter.members()];
-        if let Some(kinds) = &self.kinds {
-            members.push(kinds.note());
-        }
+        let mut members = vec![self.filter.members(), self.kinds.note()];
         if let Some(start) = self.start {
             members.push(format!(r#""start":"{start}""#));
         }
@@ -2211,7 +2209,7 @@ impl<R> Ctx<R> {
             access: Access::Anon,
             method,
             filter,
-            kinds: (method == Method::Live).then(|| Arc::clone(&self.kinds)),
+            kinds: Arc::clone(&self.kinds),
             start: None,
             message_limit: false,
             saturated: Vec::new(),
