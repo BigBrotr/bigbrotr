@@ -1,4 +1,6 @@
 //! The text of each document for people (docs/spec/cli.md#rules): a rendering of its JSON document and nothing more.
+//! Each printer takes the document and the style, no store and no clock, so the same document gives the same text;
+//! every string from a relay or an author passes `inert` (docs/spec/security.md#output).
 
 use std::fmt::Write;
 
@@ -13,6 +15,21 @@ use serde_json::Value;
 use crate::cli::Style;
 use crate::config::{Finding, gb, gb1, kinds};
 use crate::doc::{ConfigCheckDoc, Threshold};
+
+pub(crate) mod event;
+mod form;
+mod inert;
+pub(crate) mod relay;
+pub(crate) mod status;
+
+#[cfg(test)]
+mod examples;
+#[cfg(test)]
+mod golden_texts;
+#[cfg(test)]
+mod modes;
+
+pub(crate) use inert::{ascii, inert};
 
 /// `config check`: the values with their origins, the memory split, what the collect share holds, then the
 /// findings and their count (docs/spec/config.md#config-check).
