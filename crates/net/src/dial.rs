@@ -8,7 +8,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -92,13 +92,13 @@ impl Guard {
     /// reaches an engine port, also when the engines run on public addresses. The rule is the whole address: an
     /// engine serves more ports than the configured one (ClickHouse: native, MySQL, PostgreSQL wire, TLS).
     pub fn with_engines(mut self, engines: impl IntoIterator<Item = IpAddr>) -> Self {
-        self.engines.extend(engines.into_iter().map(reached));
+        self.engines.extend(engines.into_iter().map(url::reached));
         self
     }
 
     /// Whether a connection may go to `addr`.
     pub fn check(&self, addr: SocketAddr) -> Result<(), DialError> {
-        let target = reached(addr.ip());
+        let target = url::reached(addr.ip());
         if self.engines.contains(&target) {
             return Err(DialError::Blocked {
                 addr,
@@ -142,25 +142,6 @@ impl Guard {
         // Every answer, not only the one dialled: a name with one public and one private answer is a rebinding attempt.
         addrs.iter().try_for_each(|a| self.check(*a))?;
         Ok(addrs)
-    }
-}
-
-/// The address a connection reaches: an IPv4-mapped or NAT64 answer is its embedded IPv4 address (step 2).
-pub(crate) fn reached(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6)
-            if url::BY_IPV4.iter().any(|b| match b.net {
-                IpAddr::V6(net) => {
-                    let host_bits = 128 - u32::from(b.len);
-                    u128::from(net).checked_shr(host_bits) == u128::from(v6).checked_shr(host_bits)
-                }
-                IpAddr::V4(_) => false,
-            }) =>
-        {
-            let [.., a, b, c, d] = v6.octets();
-            IpAddr::V4(Ipv4Addr::new(a, b, c, d))
-        }
-        ip => ip,
     }
 }
 

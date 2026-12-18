@@ -24,7 +24,7 @@ use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Rate};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::Instant;
 
 /// The start values, at the start value of `max_event_size` (docs/spec/config.md#event-size).
@@ -81,6 +81,33 @@ impl Ids for Counter {
     fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>> {
         let id = self.0.fetch_add(1, Ordering::Relaxed) + 1;
         Box::pin(async move { SessionId(id) })
+    }
+}
+
+/// Session ids 1, 2, 3, …, one each time the test adds a permit to `open`; `asked` counts the requests.
+pub(crate) struct Gate {
+    pub(crate) open: Semaphore,
+    pub(crate) asked: AtomicU64,
+    given: AtomicU64,
+}
+
+impl Gate {
+    pub(crate) fn new() -> Self {
+        Self {
+            open: Semaphore::new(0),
+            asked: AtomicU64::new(0),
+            given: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Ids for Gate {
+    fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>> {
+        Box::pin(async move {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            self.open.acquire().await.unwrap().forget();
+            SessionId(self.given.fetch_add(1, Ordering::Relaxed) + 1)
+        })
     }
 }
 

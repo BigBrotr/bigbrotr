@@ -426,7 +426,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     pool: Pool,
     sink: Sink,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, Some(gap_from_ms))
+    start(relay, url, shared, pool, sink, Parts::Both { gap_from_ms })
 }
 
 /// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
@@ -440,17 +440,26 @@ pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
     pool: Pool,
     sink: Sink,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, None)
+    start(relay, url, shared, pool, sink, Parts::History)
 }
 
-/// The tasks of one actor: the history part, and the live part with the start of its gap when `live` is `Some`.
+/// The parts of an actor that `start` runs.
+enum Parts {
+    /// The live part, with the start of the relay's gap, and the history part.
+    Both {
+        gap_from_ms: Option<i64>,
+    },
+    History,
+}
+
+/// The tasks of one actor.
 fn start<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
-    live: Option<Option<i64>>,
+    parts: Parts,
 ) -> Handle {
     let (stop, stopped) = watch::channel(None);
     let (control, controls) = watch::channel(Control::default());
@@ -476,25 +485,28 @@ fn start<R: Resolve + Send + Sync + 'static>(
         stopped.clone(),
         control.subscribe(),
     );
-    let actor = live.map(|gap_from_ms| Actor {
-        bucket: Bucket::new(
-            ctx.shared.limits.live_per_s,
-            ctx.shared.limits.burst,
-            ctx.shared.clock.now(),
-        ),
-        ctx,
-        stopped,
-        control: controls,
-        passes: VecDeque::new(),
-        quiet_until: None,
-        gap_from_ms,
-        live_sub: 0,
-        failures: 0,
-        first_failure: None,
-        violations: 0,
-        live_drops: VecDeque::new(),
-        rate: Rate::new(Duration::ZERO),
-    });
+    let actor = match parts {
+        Parts::Both { gap_from_ms } => Some(Actor {
+            bucket: Bucket::new(
+                ctx.shared.limits.live_per_s,
+                ctx.shared.limits.burst,
+                ctx.shared.clock.now(),
+            ),
+            ctx,
+            stopped,
+            control: controls,
+            passes: VecDeque::new(),
+            quiet_until: None,
+            gap_from_ms,
+            live_sub: 0,
+            failures: 0,
+            first_failure: None,
+            violations: 0,
+            live_drops: VecDeque::new(),
+            rate: Rate::new(Duration::ZERO),
+        }),
+        Parts::History => None,
+    };
     let task = tokio::spawn(async move {
         match actor {
             Some(actor) => {
@@ -1315,13 +1327,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             // A renewal that waits for its slot has no session to end: the restart opens the next one.
             unwant_live(c);
             let at = first_ms.max(live.started_ms);
-            let id = self.ctx.shared.ids.next().await;
-            let window = Window { t_from: 0, t_to: 0 };
-            c.live.next =
-                Some(
-                    self.ctx
-                        .running(id, Method::Live, c.live.filter.clone(), None, at, window),
-                );
+            self.stage_next_live(c, at).await;
             // The subscription was answered: only the 60 s restart starts the next session, also on a relay that
             // never sends `EOSE` (no first event after 30 s starts one).
             c.live.unanswered = 0;
@@ -1351,18 +1357,28 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             return;
         };
         let at = self.ctx.shared.clock.unix_ms();
-        let window = Window { t_from: 0, t_to: 0 };
-        let live = self.ctx.running(
-            next.id,
-            Method::Live,
-            c.live.filter.clone(),
-            Some("resume"),
-            at,
-            window,
-        );
-        c.live.session = Some(self.announce(c, live).await);
+        self.open_live(c, next.id, "resume", at).await;
         c.renew_at = Some(self.ctx.shared.clock.now() + RENEW);
         c.want_gap = self.gap_from_ms.is_some();
+    }
+
+    /// The live session after the one that ends at `at` takes its id now, and waits in `next` for the restart or
+    /// for the answer of its subscription.
+    async fn stage_next_live(&mut self, c: &mut Conn, at: i64) {
+        let id = self.ctx.shared.ids.next().await;
+        let next = self
+            .ctx
+            .running(id, Method::Live, c.live.filter.clone(), at);
+        c.live.next = Some(next);
+    }
+
+    /// The live session `id` starts at `at` by `how`; its open row goes to collect through `emit`.
+    async fn open_live(&mut self, c: &mut Conn, id: SessionId, how: &'static str, at: i64) {
+        let mut live = self
+            .ctx
+            .running(id, Method::Live, c.live.filter.clone(), at);
+        live.start = Some(how);
+        c.live.session = Some(self.announce(c, live).await);
     }
 
     /// The 24 h renewal, now that its `REQ` has a slot: the live session ends `ok` at the last instant read, `CLOSE`,
@@ -1371,13 +1387,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     async fn renewal(&mut self, c: &mut Conn) -> Result<Filter, ()> {
         let at = self.read_until(c);
         let live = c.live.session.take();
-        let id = self.ctx.shared.ids.next().await;
-        let window = Window { t_from: 0, t_to: 0 };
-        c.live.next =
-            Some(
-                self.ctx
-                    .running(id, Method::Live, c.live.filter.clone(), None, at, window),
-            );
+        self.stage_next_live(c, at).await;
         c.renew_at = None;
         self.end_live(c, live, Status::Ok, at, Cause::Stop).await;
         close_live_sub(c).await?;
@@ -1522,9 +1532,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             t_from: to,
             t_to: to,
         };
-        let gap = self
-            .open(c, Method::Req, filter, None, now_ms, window)
-            .await;
+        let mut gap = self.open(c, Method::Req, filter, now_ms).await;
+        gap.window = window;
         c.gap = Some(gap);
         Ok(())
     }
@@ -1583,17 +1592,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     /// A new session with the next id of the process; its open row goes to collect through `emit`.
-    async fn open(
-        &mut self,
-        c: &mut Conn,
-        method: Method,
-        filter: Filter,
-        start: Option<&'static str>,
-        at: i64,
-        window: Window,
-    ) -> Running {
+    async fn open(&mut self, c: &mut Conn, method: Method, filter: Filter, at: i64) -> Running {
         let id = self.ctx.shared.ids.next().await;
-        let s = self.ctx.running(id, method, filter, start, at, window);
+        let s = self.ctx.running(id, method, filter, at);
         self.announce(c, s).await
     }
 
@@ -1679,7 +1680,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 }
                 None
             }
-            RelayMsg::Other => {
+            // `parse` reads no `COUNT` and no `NEG-*`: each is `Other`.
+            RelayMsg::Other
+            | RelayMsg::Count { .. }
+            | RelayMsg::NegMsg { .. }
+            | RelayMsg::NegErr { .. } => {
                 if let Some(s) = c.live.session.as_mut() {
                     s.frame(text.len());
                 }
@@ -1755,9 +1760,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 } else {
                     // Before `EOSE` the relay ignores `limit:0`: these are `req` copies of their own session.
                     if c.live.early.is_none() {
-                        let window = Window { t_from: 0, t_to: 0 };
                         let filter = c.live.filter.clone();
-                        let early = self.open(c, Method::Req, filter, None, at, window).await;
+                        let early = self.open(c, Method::Req, filter, at).await;
                         c.live.early = Some(early);
                     }
                     c.live.early.as_mut()
@@ -1825,12 +1829,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let live = c.live.session.take()?;
         self.log_interrupted(live.id, Cause::MessageLimit);
         self.end(c, live, Status::Interrupted, at).await;
-        let window = Window { t_from: 0, t_to: 0 };
-        let filter = c.live.filter.clone();
-        let next = self
-            .open(c, Method::Live, filter, Some("resume"), at, window)
-            .await;
-        c.live.session = Some(next);
+        let id = self.ctx.shared.ids.next().await;
+        self.open_live(c, id, "resume", at).await;
         None
     }
 
@@ -1912,21 +1912,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if let Some(early) = c.live.early.take() {
             self.end(c, early, Status::Interrupted, at).await;
         }
-        let window = Window { t_from: 0, t_to: 0 };
-        let filter = c.live.filter.clone();
-        let live = match c.live.next.take() {
-            Some(next) => {
-                let live = self
-                    .ctx
-                    .running(next.id, Method::Live, filter, Some(how), at, window);
-                self.announce(c, live).await
-            }
-            None => {
-                self.open(c, Method::Live, filter, Some(how), at, window)
-                    .await
-            }
+        let id = match c.live.next.take() {
+            Some(next) => next.id,
+            None => self.ctx.shared.ids.next().await,
         };
-        c.live.session = Some(live);
+        self.open_live(c, id, how, at).await;
         c.renew_at = Some(self.ctx.shared.clock.now() + RENEW);
         // This subscription was open at the relay from before the recovery request, so its session reads the time
         // from that request on: the gap that an answered recovery left at its request time ends, and a recovery that
@@ -2125,9 +2115,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 s
             }
             None => {
-                let window = Window { t_from: 0, t_to: 0 };
                 let filter = c.live.filter.clone();
-                self.open(c, Method::Live, filter, None, at, window).await
+                self.open(c, Method::Live, filter, at).await
             }
         };
         s.message_limit |= cause == Cause::MessageLimit;
@@ -2208,21 +2197,13 @@ fn settle(c: &mut Conn) {
 }
 
 impl<R> Ctx<R> {
-    /// A session that runs and counts, with no row of its own yet.
-    fn running(
-        &self,
-        id: SessionId,
-        method: Method,
-        filter: Filter,
-        start: Option<&'static str>,
-        at: i64,
-        window: Window,
-    ) -> Running {
+    /// A session that runs and counts from `at`, with no row of its own yet, no window and no `start` note.
+    fn running(&self, id: SessionId, method: Method, filter: Filter, at: i64) -> Running {
         let span = tracing::info_span!(
             "session",
             id = id.0,
             relay = self.relay.0,
-            method = method_name(method)
+            method = method.as_str()
         );
         Running {
             id,
@@ -2231,11 +2212,11 @@ impl<R> Ctx<R> {
             method,
             filter,
             kinds: (method == Method::Live).then(|| Arc::clone(&self.kinds)),
-            start,
+            start: None,
             message_limit: false,
             saturated: Vec::new(),
             started_ms: at,
-            window,
+            window: Window::EMPTY,
             found: 0,
             bytes: 0,
             messages: 0,
@@ -2247,21 +2228,6 @@ impl<R> Ctx<R> {
             sent: None,
             span,
         }
-    }
-
-    /// A session `id` and its open row.
-    async fn open(
-        &self,
-        id: SessionId,
-        method: Method,
-        filter: Filter,
-        start: Option<&'static str>,
-        at: i64,
-        window: Window,
-    ) -> Running {
-        let s = self.running(id, method, filter, start, at, window);
-        self.report(self.open_row(&s)).await;
-        s
     }
 
     /// The open row of `s`.
@@ -2418,15 +2384,6 @@ impl<R> Ctx<R> {
     async fn permit(&self, kind: PoolKind, len: usize) -> Option<Permit> {
         let bytes = u64::try_from(len).unwrap_or(u64::MAX);
         std::future::poll_fn(|cx| self.pool.poll_take(kind, bytes, cx)).await
-    }
-}
-
-fn method_name(m: Method) -> &'static str {
-    match m {
-        Method::Live => "live",
-        Method::Req => "req",
-        Method::Neg => "neg",
-        Method::Import => "import",
     }
 }
 

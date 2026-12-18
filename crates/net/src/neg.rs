@@ -1,6 +1,6 @@
-//! The NIP-77 client: the `NEG-*` frames, the `COUNT` that sizes a window, and the reconciliation as a pure state
-//! machine (docs/spec/collect.md#nip77). No socket, no clock, no task: the session sends what `Step::Send` holds and
-//! ends on every other step. The reconciliation is the pinned `negentropy` crate; the framing is our own.
+//! The NIP-77 client: the reconciliation as a pure state machine (docs/spec/collect.md#nip77). No socket, no clock,
+//! no task: the session sends what `Step::Send` holds and ends on every other step. The reconciliation is the pinned
+//! `negentropy` crate; the frames are those of `msg`.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bigbrotr_core::EventId;
 use negentropy::{Bound, Id, Item, Negentropy, NegentropyStorageBase, NegentropyStorageVector};
 
-use crate::msg::{Malformed, Reader, nibble};
+use crate::msg::{ClientMsg, Malformed, RelayMsg};
 
 /// The largest message inside a NIP-77 session, in bytes (docs/spec/flow.md#path, step 2).
 pub const MESSAGE_MAX: usize = 2 << 20;
@@ -29,7 +29,8 @@ pub enum NegError {
     EmptyWindow,
     /// A frame over `MESSAGE_MAX`, read no further.
     TooLarge,
-    /// Not a `NEG-MSG` or `NEG-ERR` frame of the NIP-77 shape, in strict JSON.
+    /// Not a `COUNT`, `NEG-MSG` or `NEG-ERR` frame of its shape, in strict JSON; or, for the reconciliation, a
+    /// frame of another type.
     Malformed,
     /// The `NEG-MSG` payload is not hex of whole bytes.
     BadHex,
@@ -54,175 +55,6 @@ pub enum NegError {
 impl From<Malformed> for NegError {
     fn from(_: Malformed) -> Self {
         NegError::Malformed
-    }
-}
-
-/// A frame from the client to the relay. `encode` writes the subscription id with no JSON escape: the ids that
-/// `Client` makes hold digits and `-` only.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ClientMsg {
-    Open {
-        sub: String,
-        since: u64,
-        until: u64,
-        payload: Vec<u8>,
-    },
-    Msg {
-        sub: String,
-        payload: Vec<u8>,
-    },
-    Close {
-        sub: String,
-    },
-    /// `COUNT` (NIP-45) of the window `[since, until]`, both included: the size of a window before its `NEG-OPEN`
-    /// (docs/spec/collect.md#nip77, "Windows").
-    Count {
-        sub: String,
-        since: u64,
-        until: u64,
-    },
-}
-
-impl ClientMsg {
-    /// The JSON text of the frame.
-    pub fn encode(&self) -> String {
-        match self {
-            ClientMsg::Open {
-                sub,
-                since,
-                until,
-                payload,
-            } => format!(
-                r#"["NEG-OPEN","{sub}",{{"since":{since},"until":{until}}},"{}"]"#,
-                to_hex(payload)
-            ),
-            ClientMsg::Msg { sub, payload } => {
-                format!(r#"["NEG-MSG","{sub}","{}"]"#, to_hex(payload))
-            }
-            ClientMsg::Close { sub } => format!(r#"["NEG-CLOSE","{sub}"]"#),
-            ClientMsg::Count { sub, since, until } => {
-                format!(r#"["COUNT","{sub}",{{"since":{since},"until":{until}}}]"#)
-            }
-        }
-    }
-}
-
-/// A frame from the relay to the client.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RelayMsg {
-    /// `["NEG-MSG", sub, hex]`, the payload decoded.
-    Msg { sub: String, payload: Vec<u8> },
-    /// `["NEG-ERR", sub, reason]`, or with a 4th element: the largest set the relay serves
-    /// (docs/spec/collect.md#nip77, "Windows").
-    Err {
-        sub: String,
-        reason: String,
-        max: Option<u64>,
-    },
-}
-
-impl RelayMsg {
-    /// Strict JSON of the NIP-77 shape, at most `MESSAGE_MAX` bytes; the length is checked before any byte is read.
-    pub fn parse(raw: &[u8]) -> Result<Self, NegError> {
-        if raw.len() > MESSAGE_MAX {
-            return Err(NegError::TooLarge);
-        }
-        let mut r = Reader { raw, at: 0 };
-        r.token(b'[')?;
-        let kind = r.string()?;
-        r.token(b',')?;
-        let sub = r.string()?;
-        r.token(b',')?;
-        let msg = match kind.as_str() {
-            "NEG-MSG" => RelayMsg::Msg {
-                sub,
-                payload: from_hex(&r.string()?).ok_or(NegError::BadHex)?,
-            },
-            "NEG-ERR" => {
-                let reason = r.string()?;
-                let max = if r.next_is(b',') {
-                    r.token(b',')?;
-                    Some(r.uint()?)
-                } else {
-                    None
-                };
-                RelayMsg::Err { sub, reason, max }
-            }
-            _ => return Err(NegError::Malformed),
-        };
-        r.token(b']')?;
-        if r.next_is_end() {
-            Ok(msg)
-        } else {
-            Err(NegError::Malformed)
-        }
-    }
-}
-
-/// The message type of a relay frame: the first string of its array, unchecked past it. `None`: no array that
-/// starts with a string. A NIP-77 session reads it to know which parser a frame of the history socket needs.
-pub fn kind(raw: &[u8]) -> Option<String> {
-    let mut r = Reader { raw, at: 0 };
-    r.token(b'[').ok()?;
-    r.string().ok()
-}
-
-/// A `COUNT` answer of the relay (NIP-45).
-#[derive(Debug, PartialEq, Eq)]
-pub struct Count {
-    pub sub: String,
-    pub count: u64,
-    /// The relay marked the count `approximate`: any value of the member but `false`, so that a relay that writes it
-    /// in another form is not taken at its word. An approximate count serves the cut of a window, never as proof of
-    /// its size.
-    pub approximate: bool,
-}
-
-/// `["COUNT", sub, {"count": n, …}]` (NIP-45), in strict JSON. Members other than `count` and `approximate` (`hll`)
-/// are read past. At most `MESSAGE_MAX` bytes, checked before any byte is read.
-pub fn count(raw: &[u8]) -> Result<Count, NegError> {
-    if raw.len() > MESSAGE_MAX {
-        return Err(NegError::TooLarge);
-    }
-    let mut r = Reader { raw, at: 0 };
-    r.token(b'[')?;
-    if r.string()? != "COUNT" {
-        return Err(NegError::Malformed);
-    }
-    r.token(b',')?;
-    let sub = r.string()?;
-    r.token(b',')?;
-    r.token(b'{')?;
-    let mut count = None;
-    let mut approximate = false;
-    if !r.next_is(b'}') {
-        loop {
-            let key = r.string()?;
-            r.token(b':')?;
-            if key == "count" && count.is_none() {
-                count = Some(r.uint()?);
-            } else if key == "count" {
-                return Err(NegError::Malformed);
-            } else if key == "approximate" {
-                approximate |= r.value()? != b"false";
-            } else {
-                r.value()?;
-            }
-            if !r.next_is(b',') {
-                break;
-            }
-            r.token(b',')?;
-        }
-    }
-    r.token(b'}')?;
-    r.token(b']')?;
-    match count {
-        Some(count) if r.next_is_end() => Ok(Count {
-            sub,
-            count,
-            approximate,
-        }),
-        _ => Err(NegError::Malformed),
     }
 }
 
@@ -322,7 +154,7 @@ impl Client {
 
     /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01).
     pub fn open(&self) -> ClientMsg {
-        ClientMsg::Open {
+        ClientMsg::NegOpen {
             sub: self.sub.clone(),
             since: self.window.start,
             until: self.window.end - 1,
@@ -332,12 +164,13 @@ impl Client {
 
     /// `NEG-CLOSE`, sent after `Done` and after an `Error`.
     pub fn close(&self) -> ClientMsg {
-        ClientMsg::Close {
+        ClientMsg::NegClose {
             sub: self.sub.clone(),
         }
     }
 
-    pub fn on_msg(&mut self, msg: &RelayMsg) -> Step {
+    /// The step after a `NEG-MSG` or a `NEG-ERR` of the relay.
+    pub fn on_msg(&mut self, msg: &RelayMsg<'_>) -> Step {
         if self.ended {
             return Step::Error(NegError::Ended);
         }
@@ -346,12 +179,12 @@ impl Client {
         step
     }
 
-    fn step(&mut self, msg: &RelayMsg) -> Step {
+    fn step(&mut self, msg: &RelayMsg<'_>) -> Step {
         match msg {
-            RelayMsg::Msg { sub, .. } | RelayMsg::Err { sub, .. } if *sub != self.sub => {
+            RelayMsg::NegMsg { sub, .. } | RelayMsg::NegErr { sub, .. } if *sub != self.sub => {
                 Step::Error(NegError::UnknownSub)
             }
-            RelayMsg::Err { reason, max, .. } => {
+            RelayMsg::NegErr { reason, max, .. } => {
                 if reason == "blocked" || reason.starts_with("blocked:") {
                     Step::Blocked {
                         max: *max,
@@ -363,7 +196,7 @@ impl Client {
                     })
                 }
             }
-            RelayMsg::Msg { payload, .. } => {
+            RelayMsg::NegMsg { payload, .. } => {
                 self.rounds += 1;
                 if self.rounds > self.rounds_max {
                     return Step::Error(NegError::TooManyRounds);
@@ -382,7 +215,7 @@ impl Client {
                             Some(payload) if !self.sent.insert(self.hasher.hash_one(&payload)) => {
                                 Step::Error(NegError::NoProgress)
                             }
-                            Some(payload) => Step::Send(ClientMsg::Msg {
+                            Some(payload) => Step::Send(ClientMsg::NegMsg {
                                 sub: self.sub.clone(),
                                 payload,
                             }),
@@ -391,6 +224,7 @@ impl Client {
                     }
                 }
             }
+            _ => Step::Error(NegError::Malformed),
         }
     }
 
@@ -449,24 +283,4 @@ impl NegentropyStorageBase for Shared {
     fn find_lower_bound(&self, first: usize, last: usize, value: &Bound) -> usize {
         self.0.find_lower_bound(first, last, value)
     }
-}
-
-fn from_hex(s: &str) -> Option<Vec<u8>> {
-    s.as_bytes()
-        .chunks(2)
-        .map(|pair| match pair {
-            [hi, lo] => Some((nibble(*hi)? << 4) | nibble(*lo)?),
-            _ => None,
-        })
-        .collect()
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push(char::from(DIGITS[usize::from(b >> 4)]));
-        out.push(char::from(DIGITS[usize::from(b & 0xf)]));
-    }
-    out
 }

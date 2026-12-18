@@ -1,5 +1,5 @@
 # The cargo-fuzz project of core: outside the workspace, built with the nightly toolchain only
-# (docs/spec/code.md#fuzz). One target per public parser of core; crates/core/tests/fuzzed.rs checks the list.
+# (docs/spec/code.md#fuzz). One target per public parser of core; crates/net/tests/fuzzed.rs checks the list.
 [package]
 name = "bigbrotr-core-fuzz"
 version = "0.0.0"
