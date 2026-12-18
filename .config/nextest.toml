@@ -1,0 +1,23 @@
+# cargo-nextest, the test runner of the full gate (tools/gate full, docs/spec/code.md#test-runner). nextest runs each
+# test in a process of its own and the tests of every test binary at once. A step that a test binary did once for
+# all of its tests (a OnceCell, a Once) now runs once per test, in several processes at the same time.
+#
+# This file holds only test groups: tests that must not run beside each other, each with its reason. tools/gate
+# refuses every other key (retries, a default filter, a timeout that passes a test). A new group needs a measured
+# reason; a test that fails beside other tests for another reason is a defect of the test or of the product.
+
+# The tests of an s3:// backup target start the service s3 of compose.yaml when it is not up:
+# "docker compose up -d --wait --no-recreate s3" (crates/store/tests/ops/backup.rs, s3_up). Two such commands at once
+# for a service that is not there both create the container, and all but one fail with "Conflict. The container name
+# is already in use" (measured with 8 at once, Docker Compose 5.8.1: 7 of 8 failed, in each of 3 rounds). This happens
+# wherever s3 is not up: a new host, a host after its s3 was removed, a hosted runner. One at a time: the first test
+# starts s3, the next ones find it (measured on a hosted runner, run 50370628850: the first test 35 s, no conflict).
+# priority: the group starts first, beside the other tests; in the order of the names it would start near the end
+# and could run on alone after the last other test.
+[test-groups.s3-start]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = "binary_id(bigbrotr-store::ops) & test(/^backup::/)"
+test-group = "s3-start"
+priority = 100
