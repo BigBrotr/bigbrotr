@@ -218,7 +218,7 @@ async fn idle_reads_zero(c: &Collect, addr: SocketAddr) {
 // flow::pools_return_to_zero_when_idle. Property: no permit of a collect run outlives its session and its rows
 // (docs/spec/flow.md#idle-pools). 20 replay relays, 10 `paged` and 10 NIP-77, hold 60 events of 2 days ago, which
 // history asks (`since = "3 days"`), and push 20 new events live, one each. Once each relay has ended its history
-// and the record holds all 80 events, the replay `Handle` is dropped: then
+// and the record holds a sighting of all 80 events and a `live` one of the 20, the replay `Handle` is dropped: then
 // `bb_store_cold_bytes` reaches 0 and each of `live`, `history` and `message` reads 0 bytes. Race: every scrape of
 // the run, taken while the relays send, has no pool above its size. Restricted: the NIP-77 sets and their wanted
 // rows hold history permits until their checks pass (item 4). Source of truth: the 80 ids given to the replay relays;
@@ -237,25 +237,27 @@ async fn pools_return_to_zero_when_idle() {
         relays.publish(i, e.clone());
     }
     let all = u64::try_from(CORPUS + RELAYS).unwrap();
+    // The sightings, not the events: an epoch inserts its `events` rows before its `sightings` rows
+    // (docs/spec/data.md#write-chain), so a reading between the two finds all 80 events and no sighting of the last
+    // ones (#1625). The `live` sightings by name: a later history window asks up to now, so a `req` copy of a live
+    // event can come too, and in another epoch. A lost live copy never comes, so it fails at the deadline.
     wait_until(
-        "the record holds every event, every history ended",
+        "the record holds a sighting of every event and a live one of each live event, every history ended",
         &c,
         || async {
             let now = scrape(addr).await.unwrap();
             assert_eq!(over(&now), Vec::<String>::new());
-            count(&db, "SELECT uniqExact(id) FROM events").await == all
+            count(&db, "SELECT uniqExact(id) FROM sightings").await == all
+                && count(
+                    &db,
+                    "SELECT uniqExact(id) FROM sightings WHERE method = 'live'",
+                )
+                .await
+                    == u64::try_from(RELAYS).unwrap()
                 && history_done(&db, &relays.ids).await
         },
     )
     .await;
-    assert_eq!(
-        count(
-            &db,
-            "SELECT uniqExact(id) FROM sightings WHERE method = 'live'"
-        )
-        .await,
-        u64::try_from(RELAYS).unwrap()
-    );
 
     drop(relays);
     idle_reads_zero(&c, addr).await;
