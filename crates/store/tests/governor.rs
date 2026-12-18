@@ -788,7 +788,7 @@ async fn held_epoch_halves_credit() {
         {}
     })
     .await
-    .expect("no epoch transaction waits for batch in 600 s");
+    .unwrap_or_else(|_| panic!("no epoch transaction waits for batch in 600 s"));
     assert_eq!(*running.borrow(), Some(ms_time(due)));
 
     let stalled = due + 1_500;

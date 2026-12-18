@@ -2947,7 +2947,7 @@ mod chain {
         };
         tokio::time::timeout(Duration::from_secs(600), wait)
             .await
-            .expect("no epoch transaction waits for batch in 600 s")
+            .unwrap_or_else(|_| panic!("no epoch transaction waits for batch in 600 s"))
     }
 
     async fn batch_rows(db: &TempDb, epoch: u64) -> i64 {
@@ -3001,7 +3001,7 @@ mod chain {
             let value =
                 *tokio::time::timeout(Duration::from_secs(600), running.wait_for(Option::is_some))
                     .await
-                    .expect("no take in 600 s")
+                    .unwrap_or_else(|_| panic!("no take in 600 s"))
                     .unwrap();
             assert_eq!(value, Some(time_of(due)), "epoch {want}");
             batch_waiter(&db, None).await;
