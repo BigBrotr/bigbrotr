@@ -130,6 +130,8 @@ struct Role {
     /// The steps of the plan so far: each read of its clock.
     steps: Arc<AtomicU64>,
     step_s: u64,
+    /// The relays with an actor at the start of each step, by step: the state that the steps before it left.
+    actors_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
     runner_stop: oneshot::Sender<()>,
     runner: JoinHandle<()>,
@@ -329,9 +331,17 @@ impl Role {
                 .collect(),
         ));
         let step_s = wiring.step_s;
+        let actors_at = Arc::new(Mutex::new(Vec::new()));
         let plan_clock: super::Clock = {
-            let steps = Arc::clone(&steps);
+            let (steps, actors_at, actors) = (
+                Arc::clone(&steps),
+                Arc::clone(&actors_at),
+                Arc::clone(&actors),
+            );
+            // A step reads the clock first: the actors here are those that the steps before it left.
             Arc::new(move || {
+                let running = actors.read().unwrap().keys().copied().collect();
+                actors_at.lock().unwrap().push(running);
                 let n = steps.fetch_add(1, Ordering::SeqCst);
                 UNIX_EPOCH + Duration::from_secs(START_S + n * step_s)
             })
@@ -395,6 +405,7 @@ impl Role {
             tapped,
             steps,
             step_s,
+            actors_at,
             actors,
             runner_stop,
             runner,
@@ -723,11 +734,15 @@ async fn neg_rows(db: &TempDb, relay: RelayId) -> Vec<(String, u64, u64)> {
 }
 
 // scheduler::registry_change_interrupts. Property: a relay set to `blocked` loses its actor at the next read of the
-// registry, and its open sessions end `interrupted` at the instant of that read. A paged replay relay that writes 2,000
-// bytes a second (`Hostile::Slow`) walks 300 events of 2023-11, so its history session is open when the test blocks
-// the relay by SQL at `t0`. Oracles: the final rows read with SQL (the history and the live session end `interrupted`,
-// each between `t0` and one read period plus its slack after it); the actors of the role; no history session starts
-// after.
+// registry, and its open sessions end `interrupted`, at or after the instant of that read. A paged replay relay that
+// writes 2,000 bytes a second (`Hostile::Slow`) walks 300 events of 2023-11, so its history session is open when the
+// test blocks the relay by SQL. The test counts plan steps, never time: `t0` is taken before a step that begins after
+// it, so every read of the registry that can see the block has its instant at or after `t0`; the step that begins
+// after the `UPDATE` commits reads the block, so at the start of the step after it the actor is gone. Oracles: the
+// actors of the role at the start of that step, read by the plan clock of the test; the final rows read with SQL (the
+// history and the live session end `interrupted`, at or after `t0`); no session of the relay starts in 3 more reads.
+// How long after the read the sessions end is not checked: no fact of the test bounds it, and the gate has no
+// wall-clock assertion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn registry_change_interrupts() {
     let db = TempDb::new().await;
@@ -760,7 +775,15 @@ async fn registry_change_interrupts() {
         open_req().await == 1
     })
     .await;
+    // A step reads the clock, then takes the instant of its registry read: a step that begins after `t0` has that
+    // instant at or after `t0`, and every step that reads the block begins after this one.
     let t0 = admit::now_ms();
+    let counter = Arc::clone(&role.steps);
+    let s = role.steps();
+    role.until("a step that begins after t0", || async {
+        counter.load(Ordering::SeqCst) > s
+    })
+    .await;
     db.postgres()
         .execute(
             "UPDATE relay SET state = 'blocked' WHERE id = $1",
@@ -768,6 +791,14 @@ async fn registry_change_interrupts() {
         )
         .await
         .unwrap();
+    // Step `s` begins after the commit and reads the block: at the start of step `s + 1` its actor is gone.
+    let s = role.steps();
+    role.until("the step after the one that reads the block", || async {
+        counter.load(Ordering::SeqCst) >= s + 2
+    })
+    .await;
+    let after = role.actors_at.lock().unwrap()[usize::try_from(s + 1).unwrap()].clone();
+    assert!(!after.contains(&relay), "step {}: {after:?}", s + 1);
     role.until("the walk and the live session closed", || async {
         let n: u64 = db
             .clickhouse()
@@ -779,7 +810,6 @@ async fn registry_change_interrupts() {
         n == 0
     })
     .await;
-    assert!(!role.actors.read().unwrap().contains_key(&relay));
     let sessions_before: u64 = db
         .clickhouse()
         .query("SELECT count() FROM sessions FINAL WHERE relay = ?")
@@ -788,7 +818,6 @@ async fn registry_change_interrupts() {
         .await
         .unwrap();
     let steps = role.steps();
-    let counter = Arc::clone(&role.steps);
     role.until("3 more reads", || async {
         counter.load(Ordering::SeqCst) >= steps + 3
     })
@@ -813,8 +842,8 @@ async fn registry_change_interrupts() {
         let (_, status, ended) = rows.iter().rev().find(|(method, ..)| method == m).unwrap();
         assert_eq!(status, "interrupted", "{m}: {rows:?}");
         assert!(
-            (t0..t0 + 5_000).contains(ended),
-            "{m} ended at {ended}, blocked at {t0}"
+            *ended >= t0,
+            "{m} ended at {ended}, before the first read that could see the block, at {t0} or later"
         );
     }
 }
@@ -834,84 +863,87 @@ async fn probe_row(
         .map(|r| (r.get(0), r.get(1), r.get(2)))
 }
 
-// scheduler::probe_writes_class. Property: a relay with no class is probed at start, and again after 3 NIP-77 errors
-// in a row. A replay relay with NIP-77 off (`Class::Paged`: `NEG-ERR` to every `NEG-OPEN`, `CLOSED` to `COUNT`)
-// gets class `paged`, a `probed_at` and page 500 in its row. The test then writes class `nip77` into the row with a
-// `probed_at` of the plan's clock, as a relay that turned NIP-77 off since its probe: its next NEG sessions end
-// `interrupted` by the relay, and after the third in a row the relay is probed again: class `paged` and a later
-// `probed_at`. Restricted case: a second relay answers a filter without `ids` with an empty `EOSE` and serves by id
-// (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`) and has no known id here, so step 4 has no id to
-// ask: its flag `broad_filters_refused` stays NULL, never a `false` that no step measured; the paged relay's step 3
-// passed, so its flag is `false` (docs/spec/collect.md#class). Oracles: the rows and `sessions FINAL`, read with SQL
-// of this test; the class and the hostile mode of each replay relay.
+// scheduler::probe_writes_class. Property: a relay with no class is probed at start, and a relay is probed again after
+// 3 NIP-77 errors in a row. Relay A, a replay relay with NIP-77 off (`Class::Paged`: `NEG-ERR` to every `NEG-OPEN`,
+// `CLOSED` to `COUNT`), has no row: it gets class `paged`, a `probed_at` and page 500. Relay B is the same relay type,
+// but its row says class `nip77`, probed at the plan's first instant, as a relay that turned NIP-77 off since its
+// probe: its history is never covered by NIP-77, so its NEG sessions end `interrupted` by the relay, and after the
+// third in a row it is probed again: class `paged` and a later `probed_at`. B's row is written before the start, so the
+// test waits only for facts of the runner (rows), never for a walk to be slower than a SQL write (run 50165156745: on
+// a one-core runner A's walks covered 2023-11 before the test wrote `nip77` into A's row, so the plan had nothing to
+// ask by NIP-77, no error came, and no probe). Restricted case: relay C answers a filter without `ids` with an empty
+// `EOSE` and serves by id (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`) and has no known id here,
+// so step 4 has no id to ask: its flag `broad_filters_refused` stays NULL, never a `false` that no step measured; A's
+// step 3 passed, so its flag is `false` (docs/spec/collect.md#class). Oracles: the rows and `sessions FINAL`, read with
+// SQL of this test; the class and the hostile mode of each replay relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_writes_class() {
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic(10),
-        relays: 1,
+        relays: 2,
         rate: Rate::off(),
         hostile: vec![Hostile::EmptyAnswer],
-        classes: vec![ReplayClass::Paged],
+        classes: vec![ReplayClass::Paged, ReplayClass::Paged],
         served_log: None,
     })
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    let relay = relays[0].0;
-    let refusing = relays[1].0;
-    assert_eq!(probe_row(&db, relay).await, None);
+    let [a, b, refusing] = [relays[0].0, relays[1].0, relays[2].0];
+    assert_eq!(probe_row(&db, a).await, None);
+    let start = UNIX_EPOCH + Duration::from_secs(START_S);
+    let nip77 = bigbrotr_store::pg::Probe {
+        class: Some(bigbrotr_core::Class::Nip77),
+        probed_at: Some(start),
+        page: Some(500),
+        auth_required: Some(false),
+        broad_filters_refused: Some(false),
+    };
+    db.store().write_probe(b, start, &nip77).await.unwrap();
+    let start_s = i64::try_from(START_S).unwrap();
+
     let mut role = Role::start(&db, &relays, NOV_1).await;
     role.until("the probe of a relay with no class", || async {
-        matches!(
-            probe_row(&db, relay).await,
-            Some((Some(_), Some(_), Some(_)))
-        )
+        matches!(probe_row(&db, a).await, Some((Some(_), Some(_), Some(_))))
     })
     .await;
-    let (class, first, page) = probe_row(&db, relay).await.unwrap();
+    let (class, first, page) = probe_row(&db, a).await.unwrap();
     assert_eq!((class.as_deref(), page), (Some("paged"), Some(500)));
+    assert!(first.is_some());
     role.until(
         "the probe of the relay that refuses broad filters",
         || async { matches!(probe_row(&db, refusing).await, Some((Some(_), Some(_), _))) },
     )
     .await;
-    let flags: Vec<(i32, Option<bool>)> = db
-        .postgres()
-        .query(
-            "SELECT relay, broad_filters_refused FROM relay_status ORDER BY relay",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    let key = |r: RelayId| i32::try_from(r.0).unwrap();
-    assert_eq!(flags, [(key(relay), Some(false)), (key(refusing), None)]);
+    let flag = |r: RelayId| {
+        let db = &db;
+        async move {
+            db.postgres()
+                .query_one(
+                    "SELECT broad_filters_refused FROM relay_status WHERE relay = $1",
+                    &[&i32::try_from(r.0).unwrap()],
+                )
+                .await
+                .unwrap()
+                .get::<_, Option<bool>>(0)
+        }
+    };
+    assert_eq!((flag(a).await, flag(refusing).await), (Some(false), None));
 
-    let at = i64::try_from(START_S + role.steps() * STEP_S).unwrap();
-    db.postgres()
-        .execute(
-            "UPDATE relay_status SET class = 'nip77', probed_at = to_timestamp($2::bigint) WHERE relay = $1",
-            &[&i32::try_from(relay.0).unwrap(), &at],
-        )
-        .await
-        .unwrap();
-    role.until("class paged again, from a later probe", || async {
-        let (class, probed, _) = probe_row(&db, relay).await.unwrap();
-        class.as_deref() == Some("paged") && probed > Some(at)
+    role.until("B probed again: class paged, a later probed_at", || async {
+        let (class, probed, _) = probe_row(&db, b).await.unwrap();
+        class.as_deref() == Some("paged") && probed > Some(start_s)
     })
     .await;
     role.stop().await;
-    let rows = neg_rows(&db, relay).await;
+    let rows = neg_rows(&db, b).await;
     let failed = rows.iter().filter(|(s, ..)| s == "interrupted").count();
     assert!(failed >= 3, "{rows:?}");
     assert!(
         rows.iter().all(|(s, f, t)| s == "interrupted" && f == t),
         "{rows:?}"
     );
-    assert!(first.is_some());
 }
 
 // neg::local_set_own_sightings_only. Property: the local set of a NIP-77 session holds the ids that its relay gave to
