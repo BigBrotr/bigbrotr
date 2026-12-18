@@ -274,8 +274,8 @@ pub(crate) struct Inputs {
     /// P and M; `None` when the governor could not read the engine.
     pub(crate) parts: Option<f64>,
     pub(crate) merges: Option<f64>,
-    /// Delayed inserts in the last governor tick.
-    pub(crate) delayed: u64,
+    /// Delayed inserts in the last governor tick; `None` when the tick did not measure them.
+    pub(crate) delayed: Option<u64>,
     /// L.
     pub(crate) chain: Option<f64>,
     pub(crate) cold_bytes: u64,
@@ -307,7 +307,7 @@ impl Inputs {
     pub(crate) fn engine_hot(&self) -> bool {
         self.parts.is_some_and(|p| p > PARTS_HOT)
             || self.merges.is_some_and(|m| m > MERGES_HOT)
-            || self.delayed > 0
+            || self.delayed.is_some_and(|d| d > 0)
     }
 
     pub(crate) fn chain_hot(&self) -> bool {
@@ -388,7 +388,7 @@ mod tests {
             bandwidth: Some(60 * MB),
             parts: Some(87.0),
             merges: Some(0.31),
-            delayed: 0,
+            delayed: Some(0),
             chain: Some(0.16),
             cold_bytes: 41 * MB,
             cold_quota: 512 * MB,
@@ -466,7 +466,7 @@ mod tests {
             (
                 "a delayed insert",
                 Inputs {
-                    delayed: 1,
+                    delayed: Some(1),
                     ..calm()
                 },
                 Stage::Engine,
@@ -626,7 +626,7 @@ mod tests {
             (
                 prop_oneof![Just(None), (0.0..1_000.0f64).prop_map(Some)],
                 share(),
-                0..3u64,
+                prop_oneof![Just(None), (0..3u64).prop_map(Some)],
                 share(),
             ),
             (big(), big(), 0..100_000u64, 0.0..1.0f64, big()),
