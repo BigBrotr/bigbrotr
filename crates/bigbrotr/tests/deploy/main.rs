@@ -4,7 +4,8 @@
 //! collect is the release form, staging binds 127.0.0.1 on its own cores, its size is the size rule, its install
 //! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
 //! here; the sources of truth are the spec rules each test names. The image and the static binary that the
-//! Dockerfile builds: image.rs; the guard of its release tests: release.rs.
+//! Dockerfile builds: image.rs; the guard of its release tests: release.rs; the system logs of the release
+//! ClickHouse: logs.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -16,6 +17,7 @@ use bigbrotr_core::url::canonical;
 mod config_env;
 mod image;
 mod install;
+mod logs;
 mod release;
 
 fn root() -> PathBuf {
@@ -581,15 +583,21 @@ fn staging_limits_are_its_shares() {
     );
 }
 
-/// A Compose project of a test: compose.yaml with an override file of the test (no published port), its own name
-/// (docs/spec/code.md#isolation), stopped with its volumes on drop, also when the test fails.
+/// A Compose project of a test: the Compose files `files`, then an override file of the test (no published port), its
+/// own name (docs/spec/code.md#isolation), stopped with its volumes on drop, also when the test fails.
 struct Project {
     name: String,
+    files: &'static [&'static str],
     overrides: PathBuf,
 }
 
 impl Project {
+    /// The dev stack: compose.yaml and the overrides of the test.
     fn new(overrides: &str) -> Self {
+        Self::of(&["compose.yaml"], overrides)
+    }
+
+    fn of(files: &'static [&'static str], overrides: &str) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
@@ -601,52 +609,49 @@ impl Project {
         );
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("overrides.yaml");
-        std::fs::write(&path, overrides).unwrap();
-        Project {
+        let project = Project {
             name,
-            overrides: path,
-        }
+            files,
+            overrides: dir.join("overrides.yaml"),
+        };
+        project.set_overrides(overrides);
+        project
+    }
+
+    /// Replace the overrides of the test: the next `up` starts the services as the files now say, on the same volumes.
+    fn set_overrides(&self, overrides: &str) {
+        std::fs::write(&self.overrides, overrides).unwrap();
     }
 
     fn compose(&self, args: &[&str]) -> std::process::Output {
-        Command::new("docker")
-            .args(["compose", "-p", &self.name, "-f", "compose.yaml", "-f"])
+        let mut cmd = Command::new("docker");
+        cmd.args(["compose", "-p", &self.name]);
+        for file in self.files {
+            cmd.args(["-f", file]);
+        }
+        cmd.arg("-f")
             .arg(&self.overrides)
             .args(args)
             .current_dir(root())
+            // The values of the .env that deploy/staging/install writes; compose.yaml alone reads neither.
+            .env("BIGBROTR_STAGING_SHA", "0".repeat(40))
+            .env("BIGBROTR_STAGING_ADMIN_SHA256", "0".repeat(64))
             .output()
             .unwrap()
     }
 
-    fn up_clickhouse(&self) {
-        let up = self.compose(&["up", "-d", "--wait", "clickhouse"]);
+    fn up(&self, services: &[&str]) {
+        let up = self.compose(&[&["up", "-d", "--wait"], services].concat());
         assert!(
             up.status.success(),
             "up: {}",
             String::from_utf8_lossy(&up.stderr)
         );
     }
-}
 
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
-    }
-}
-
-// Property: the ClickHouse of the dev compose.yaml, started as Compose starts it (a project of its own here, with no
-// published port), has the storage policies record and derived, and a MergeTree table on each takes an insert and
-// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). The first
-// query comes right after up --wait, on a new volume, so the server that answered the healthcheck is the one that
-// stays. Source of truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both)
-// and ClickHouse's own system.storage_policies.
-#[test]
-fn dev_clickhouse_has_the_storage_policies() {
-    let project = Project::new("services: {clickhouse: {ports: !override []}}\n");
-    project.up_clickhouse();
-    let query = |sql: &str| {
-        let out = project.compose(&[
+    /// The answer of ClickHouse to `sql`, run in its container as the admin user of compose.yaml.
+    fn query(&self, sql: &str) -> String {
+        let out = self.compose(&[
             "exec",
             "-T",
             "clickhouse",
@@ -665,12 +670,30 @@ fn dev_clickhouse_has_the_storage_policies() {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8(out.stdout).unwrap()
-    };
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
+    }
+}
+
+// Property: the ClickHouse of the dev compose.yaml, started as Compose starts it (a project of its own here, with no
+// published port), has the storage policies record and derived, and a MergeTree table on each takes an insert and
+// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). The first
+// query comes right after up --wait, on a new volume, so the server that answered the healthcheck is the one that
+// stays. Source of truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both)
+// and ClickHouse's own system.storage_policies.
+#[test]
+fn dev_clickhouse_has_the_storage_policies() {
+    let project = Project::new("services: {clickhouse: {ports: !override []}}\n");
+    project.up(&["clickhouse"]);
     assert_eq!(
-        query("SELECT policy_name FROM system.storage_policies ORDER BY policy_name"),
+        project.query("SELECT policy_name FROM system.storage_policies ORDER BY policy_name"),
         "default\nderived\nrecord\n"
     );
-    let got = query(
+    let got = project.query(
         "CREATE TABLE r (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record';
          CREATE TABLE d (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived';
          INSERT INTO r VALUES (41); INSERT INTO d VALUES (42);
@@ -716,7 +739,7 @@ fn dev_clickhouse_health_needs_the_container_address() {
       test: [\"CMD\", \"clickhouse-client\", \"--user\", \"bigbrotr\", \"--password\", \"bigbrotr\", \"-q\", \"SELECT 1\"]
 ",
     );
-    project.up_clickhouse();
+    project.up(&["clickhouse"]);
     let out = project.compose(&["exec", "-T", "clickhouse", "sh", "-c", &health]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "healthy on a loopback-only server");
