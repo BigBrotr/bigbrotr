@@ -77,32 +77,19 @@ async fn epoch(role: &mut Role, clock: &Manual) {
         .unwrap();
 }
 
-/// Every value that the writer published and the test saw, with the history permits in use and the credit of the
-/// history pool read at that moment.
-#[derive(Clone, Debug)]
-struct Seen {
-    cold: ColdBytes,
-    history_in_use: u64,
-    credit: u64,
-}
-
-/// Records each published cold value until the writer ends.
+/// Records each cold value that the writer published and the test saw, until the writer ends.
 fn watch_cold(
     role: &Role,
 ) -> (
-    Arc<std::sync::Mutex<Vec<Seen>>>,
+    Arc<std::sync::Mutex<Vec<ColdBytes>>>,
     tokio::task::JoinHandle<()>,
 ) {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (mut cold, pool, out) = (role.cold.clone(), role.pool.clone(), Arc::clone(&seen));
+    let (mut cold, out) = (role.cold.clone(), Arc::clone(&seen));
     let task = tokio::spawn(async move {
         while cold.changed().await.is_ok() {
             let c = cold.borrow_and_update().clone();
-            out.lock().unwrap().push(Seen {
-                cold: c,
-                history_in_use: pool.in_use(PoolKind::History),
-                credit: pool.credit().get(),
-            });
+            out.lock().unwrap().push(c);
         }
     });
     (seen, task)
@@ -235,7 +222,17 @@ async fn cold_total_holds_history() {
                 role.pool.credit().get() == 0
             })
             .await;
+            // Only the seal of an epoch ends a hold, and no epoch seals before the test moves the clock: each read
+            // of the pool here is in the same hold as the read of `hold` before it. A permit taken in the hold
+            // would raise the history bytes in use.
+            let mut in_use = role.pool.in_use(PoolKind::History);
             while role.cold.borrow().hold {
+                let now = role.pool.in_use(PoolKind::History);
+                assert!(
+                    now <= in_use,
+                    "a history permit in the hold: {in_use} B, then {now} B"
+                );
+                in_use = now;
                 epoch(&mut role, &clock).await;
                 assert!(
                     clock.now() - start_ms < COLD_AGE_MS,
@@ -276,16 +273,10 @@ async fn cold_total_holds_history() {
     role.stop().await;
     watcher.await.unwrap();
     let seen = seen.lock().unwrap().clone();
-    // Inside one hold the history pool gives no permit: its bytes in use never grow.
+    // A hold ends only below 3/4 of the quota.
     for pair in seen.windows(2) {
-        if pair[0].cold.hold && pair[1].cold.hold && pair[0].credit == 0 {
-            assert!(
-                pair[1].history_in_use <= pair[0].history_in_use,
-                "a history permit in the hold: {pair:?}"
-            );
-        }
-        if pair[0].cold.hold && !pair[1].cold.hold {
-            assert!(pair[1].cold.total < QUOTA / 4 * 3, "{pair:?}");
+        if pair[0].hold && !pair[1].hold {
+            assert!(pair[1].total < QUOTA / 4 * 3, "{pair:?}");
         }
     }
     assert_eq!(bodies(&db).await, u64::try_from(ids.len()).unwrap());
@@ -438,7 +429,7 @@ async fn cold_relay_quota_ends_only_its_live() {
     let seen = seen.lock().unwrap().clone();
     assert!(
         seen.iter()
-            .all(|s| s.cold.relays.keys().all(|r| *r == hostile)),
+            .all(|s| s.relays.keys().all(|r| *r == hostile)),
         "another relay had cold rows"
     );
     // The replay log: the old-month bytes each relay sent.
