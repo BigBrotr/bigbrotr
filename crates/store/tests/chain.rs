@@ -523,22 +523,15 @@ async fn chain_order_events_first() {
         .commit(&walk_of(1, &events, &relays, 1_000, known_copy))
         .await
         .unwrap();
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
+    // relays, two of events, sightings, id_index, tags, sessions (`TempDb::query_log`).
     let log: Vec<(String, i64, i64, String)> = db
-        .clickhouse()
-        .query(
+        .query_log(
             "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
              toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
              WHERE current_database = ? AND user = 'collect' AND query_kind = 'Insert' AND type = 'QueryFinish'",
+            7,
         )
-        .bind(db.name())
-        .fetch_all()
-        .await
-        .unwrap();
+        .await;
     let of = |t: &str| -> Vec<(i64, i64)> {
         log.iter()
             .filter(|(table, ..)| table == t)

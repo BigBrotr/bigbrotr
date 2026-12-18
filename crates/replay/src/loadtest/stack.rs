@@ -250,31 +250,11 @@ impl Stack {
         ))
     }
 
-    /// The one way a row stops a service and starts it again (load test row 4 stops ClickHouse): `docker compose
-    /// stop`, `down` with the service stopped, `docker compose start`. Returns the Unix ms of the stop command and of
-    /// the start command, the container as it was before the stop and after it (a start clears `OOMKilled` and sets
-    /// `StartedAt`), and the raw `State.StartedAt` of the start it made, which `memory_errors` takes as no error
-    /// only after a clean stop of a running container. Blocking: an async caller runs it on a thread of its own, so
-    /// the feed goes on.
+    /// The container of `service` stopped and started again by `stop_start`, the one way a row does it (load test
+    /// row 4 stops ClickHouse). Blocking: an async caller runs it on a thread of its own, so the feed goes on.
     pub fn stop_for(&self, service: &'static str, down: Duration) -> io::Result<Restart> {
         let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
-        let id = id.trim();
-        let before = inspect(service, id)?;
-        let stop_ms = super::now_ms();
-        self.run(&["stop", service])?;
-        let stopped = inspect(service, id)?;
-        std::thread::sleep(down);
-        let start_ms = super::now_ms();
-        self.run(&["start", service])?;
-        let started = inspect(service, id)?;
-        Ok(Restart {
-            service,
-            stop_ms,
-            start_ms,
-            before,
-            stopped,
-            started_at: started.started_at,
-        })
+        stop_start(service, id.trim(), down)
     }
 
     /// Stops the stack and removes its containers and volumes; the folder of the run stays.
@@ -293,9 +273,7 @@ impl Stack {
                 format!("no container of {service}"),
             ));
         }
-        Ok(PathBuf::from(format!(
-            "/sys/fs/cgroup/system.slice/docker-{id}.scope"
-        )))
+        Ok(cgroup_of(id))
     }
 
     /// The container of each service of `SERVICES` as `inspect` reads it.
@@ -323,7 +301,53 @@ impl Stack {
     }
 }
 
-/// A stop and a start of a service that a row made (`Stack::stop_for`).
+/// The one function of the harness that stops a container and starts it again (docs/spec/code.md#load-report):
+/// `docker stop` (the grace time of its Compose service), `down`, `docker start`. Returns the Unix ms of the stop
+/// command and of the start command, the container as it was before the stop and after it (a start clears
+/// `OOMKilled` and sets `StartedAt`), and the raw `State.StartedAt` of the start it made: `memory_errors` takes it as
+/// no error only after a clean stop of a running container, and the `oom_kill` count as a start that a step made.
+pub fn stop_start(service: &'static str, id: &str, down: Duration) -> io::Result<Restart> {
+    let before = inspect(service, id)?;
+    let stop_ms = super::now_ms();
+    docker(&["stop", id])?;
+    let stopped = inspect(service, id)?;
+    std::thread::sleep(down);
+    let start_ms = super::now_ms();
+    docker(&["start", id])?;
+    let started = inspect(service, id)?;
+    Ok(Restart {
+        service,
+        stop_ms,
+        start_ms,
+        before,
+        stopped,
+        started_at: started.started_at,
+    })
+}
+
+/// The cgroup folder of the container `id` (cgroup v2, the systemd driver of Docker). A start keeps it.
+pub fn cgroup_of(id: &str) -> PathBuf {
+    PathBuf::from(format!("/sys/fs/cgroup/system.slice/docker-{id}.scope"))
+}
+
+/// `docker <args>`; its standard error as the error.
+fn docker(args: &[&str]) -> io::Result<()> {
+    let out = Command::new("docker")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(failed(
+        &format!("docker {}", args.join(" ")),
+        String::from_utf8_lossy(&out.stderr).trim(),
+    ))
+}
+
+/// A stop and a start of a service that a row made (`stop_start`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restart {
     pub service: &'static str,
@@ -432,10 +456,9 @@ fn made_start<'a>(a: &'a Container, made: &'a [Restart]) -> &'a str {
 pub struct Cgroup {
     pub memory: u64,
     pub cpu_usec: u64,
-    pub oom_kill: u64,
 }
 
-/// `memory.current`, `usage_usec` of `cpu.stat` and `oom_kill` of `memory.events`; a missing file reads as 0.
+/// `memory.current` and `usage_usec` of `cpu.stat`; a missing file reads as 0.
 pub fn read_cgroup(dir: &Path) -> Cgroup {
     let file = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
     let key = |text: &str, key: &str| {
@@ -446,7 +469,6 @@ pub fn read_cgroup(dir: &Path) -> Cgroup {
     Cgroup {
         memory: file("memory.current").trim().parse().unwrap_or(0),
         cpu_usec: key(&file("cpu.stat"), "usage_usec "),
-        oom_kill: key(&file("memory.events"), "oom_kill "),
     }
 }
 

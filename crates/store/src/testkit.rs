@@ -127,6 +127,38 @@ impl TempDb {
         self.store.clickhouse()
     }
 
+    /// The rows of `sql`, a read of `system.query_log` with the name of this database bound to its one `?`, once
+    /// it gives at least `n`, the rows the test knows must come. ClickHouse sends the answer of a query before it adds
+    /// the `QueryFinish` row of that query to the log (`finishExecutedQuery`: the answer, then `onFinish`), so a
+    /// `SYSTEM FLUSH LOGS` just after the last answer can come before that row. The flush and the read are made again
+    /// until there are `n` rows, at most 100 times, never on a clock; then the rows come as they are, and the
+    /// assertion of the caller fails on a missing or an extra row and shows them.
+    pub async fn query_log<T: clickhouse::RowOwned + clickhouse::RowRead>(
+        &self,
+        sql: &str,
+        n: usize,
+    ) -> Vec<T> {
+        let mut rows = Vec::new();
+        for _ in 0..100 {
+            self.clickhouse()
+                .query("SYSTEM FLUSH LOGS")
+                .execute()
+                .await
+                .expect("flush the logs");
+            rows = self
+                .clickhouse()
+                .query(sql)
+                .bind(self.name())
+                .fetch_all()
+                .await
+                .expect("read the query log");
+            if rows.len() >= n {
+                break;
+            }
+        }
+        rows
+    }
+
     /// The connection of the store, in this database.
     pub fn postgres(&self) -> &tokio_postgres::Client {
         self.store.postgres()

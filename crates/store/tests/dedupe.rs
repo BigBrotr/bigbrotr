@@ -125,22 +125,17 @@ fn sealed(mut epoch: Epoch) -> Epoch {
     epoch
 }
 
-/// The fallback reads that ClickHouse ran in this database.
-async fn fallback_reads(db: &TempDb) -> u64 {
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
-    db.clickhouse()
-        .query(
-            "SELECT count() FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+/// The fallback reads that ClickHouse ran in this database, once there are at least `n`, the reads the test knows
+/// must have run (`TempDb::query_log`).
+async fn fallback_reads(db: &TempDb, n: usize) -> usize {
+    let reads: Vec<String> = db
+        .query_log(
+            "SELECT query_id FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
              AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)')",
+            n,
         )
-        .bind(db.name())
-        .fetch_one()
-        .await
-        .unwrap()
+        .await;
+    reads.len()
 }
 
 // Property: a first copy with a false signature leaves nothing in the map, so the real event that arrives after it
@@ -366,7 +361,7 @@ fn unsure_falls_back_to_one_batched_read() {
     stored.sort();
     let collect = rt.block_on(db.store_as("collect"));
 
-    let batches = RefCell::new(0u64);
+    let batches = RefCell::new(0usize);
     let cases = std::env::var_os("PROPTEST_CASES").map_or(200, |_| Config::default().cases);
     let mut runner = TestRunner::new(Config {
         cases,
@@ -385,12 +380,12 @@ fn unsure_falls_back_to_one_batched_read() {
                 .collect();
             want.sort_by_key(|f| f.key);
             prop_assert_eq!(got, want);
-            *batches.borrow_mut() += u64::from(!keys.is_empty());
+            *batches.borrow_mut() += usize::from(!keys.is_empty());
             Ok(())
         })
         .unwrap();
     let batches = batches.into_inner();
-    assert_eq!(rt.block_on(fallback_reads(&db)), batches);
+    assert_eq!(rt.block_on(fallback_reads(&db, batches)), batches);
 
     // One batch over BATCH: every stored key and random ones after it, in two reads.
     let mut keys = stored.clone();
@@ -402,7 +397,7 @@ fn unsure_falls_back_to_one_batched_read() {
     let got = rt.block_on(resolve(&collect, &keys)).unwrap();
     assert_eq!(got.len(), STORED);
     assert!(got.iter().all(|f| truth.get(&f.key) == Some(&f.ins)));
-    assert_eq!(rt.block_on(fallback_reads(&db)), batches + 2);
+    assert_eq!(rt.block_on(fallback_reads(&db, batches + 2)), batches + 2);
 }
 
 // Property: a fallback read that the engine refuses is an error of the store with the code and name of the
@@ -780,7 +775,8 @@ async fn known_id_writes_sighting_only() {
     assert_eq!(stage(&mut map, db.store(), a, &mut epoch).await, Seen::New);
     w.commit(&sealed(epoch)).await.unwrap();
     map.confirm(1);
-    let reads = fallback_reads(&db).await;
+    // The id was not in the map: one fallback read found no body.
+    assert_eq!(fallback_reads(&db, 1).await, 1);
     let bodies: u64 = db
         .clickhouse()
         .query("SELECT count() FROM events")
@@ -803,7 +799,7 @@ async fn known_id_writes_sighting_only() {
         .await
         .unwrap();
     assert_eq!((bodies, after), (1, 1));
-    assert_eq!(fallback_reads(&db).await, reads);
+    assert_eq!(fallback_reads(&db, 1).await, 1);
     assert_eq!(
         sighting_relays(&db, &e.id).await,
         vec![relays[0].0, relays[1].0]
