@@ -27,7 +27,7 @@ use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::{self, relay_status};
 use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::writer::{Ack, ColdBytes};
+use bigbrotr_store::writer::{Ack, ColdBytes, Hot};
 use prometheus_client::registry::Registry;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
@@ -646,6 +646,8 @@ struct Role {
     flow: tokio::task::JoinHandle<Rows>,
     /// The chain in flight, as the writer publishes it to the governor.
     running: watch::Receiver<Option<SystemTime>>,
+    /// The cold bytes, as the writer publishes them to the rows.
+    cold: watch::Receiver<ColdBytes>,
     acks: watch::Receiver<Option<Ack>>,
     stopping: oneshot::Sender<()>,
     forward: tokio::task::JoinHandle<()>,
@@ -654,11 +656,16 @@ struct Role {
 }
 
 impl Role {
-    async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits) -> Role {
-        let writer = db.writer().await;
+    /// `hot`: the hot months of the chain; the other months wait as cold rows.
+    async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits, hot: Hot) -> Role {
+        let writer = db.writer().await.with_inputs(chain::Inputs {
+            hot: watch::channel(hot).1,
+            ..chain::Inputs::default()
+        });
         let (items, items_rx) = mpsc::channel(512);
         let (acks_tx, acks) = watch::channel(None);
         let running = writer.chain_running();
+        let cold = writer.cold();
         let out = ChainOut {
             cold: writer.cold(),
             acks: acks.clone(),
@@ -737,6 +744,7 @@ impl Role {
             ticked,
             flow,
             running,
+            cold,
             acks,
             stopping,
             forward,
@@ -885,13 +893,19 @@ fn from_snapshot(s: &net_status::Status) -> Vec<String> {
         s.attempts.to_string(),
         format!("{:?}", s.next_attempt_ms.map(at_ms)),
         format!("{:?}", s.live_event_at_ms.map(at_ms)),
-        format!("{:.3}", s.live_rate),
-        format!("{:.3}", s.bucket),
+        // The columns are `real`: the nearest f32, as PostgreSQL stores it.
+        format!("{:.3}", f32_of(s.live_rate)),
+        format!("{:.3}", f32_of(s.bucket)),
         s.read_pause.as_millis().to_string(),
         s.credit_bytes.to_string(),
         s.served_today.to_string(),
         s.silence_closes.to_string(),
     ]
+}
+
+#[allow(clippy::as_conversions, clippy::cast_possible_truncation)]
+fn f32_of(x: f64) -> f32 {
+    x as f32
 }
 
 /// The same columns as a row holds them.
@@ -942,7 +956,7 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
         disk_free_min: disk::DiskFreeMin::Bytes(1 << 60),
         transfer_per_month: 0,
     };
-    let mut role = Role::start(&db, Counter::from(0), limits).await;
+    let mut role = Role::start(&db, Counter::from(0), limits, Hot::Every).await;
     let (relay, url) = &relays[0];
     role.spawn(*relay, url);
     role.live(*relay, Status::Open).await;
@@ -984,7 +998,8 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
 }
 
 // Property: at each tick every relay's `relay_status` row holds the snapshot of its actor and collect's own values
-// (cold bytes 0, no sole-source share under the floor of the sample), and the probe fields that the runner wrote keep
+// (the cold bytes that the writer publishes, the `wanted` rows that the runner counted, no sole-source share under
+// the floor of the sample), and the probe fields that the runner wrote keep
 // their values; a quiet tick changes no row (`at` stays); after PostgreSQL ends collect's connections, the next tick
 // writes the rows and the `governor` row again; at the stop each row holds the last snapshot of its actor. Source of
 // truth: `Handle::status` before and after the tick (equal, so the tick read exactly them), mapped by hand from
@@ -1005,7 +1020,14 @@ async fn status_rows_tick() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 2).await;
-    let mut role = Role::start(&db, Counter::from(0), calm()).await;
+    // Only the months of now are hot: the history rows of the corpus wait as cold rows of their relay.
+    let mut role = Role::start(
+        &db,
+        Counter::from(0),
+        calm(),
+        Hot::History(std::collections::BTreeSet::new()),
+    )
+    .await;
     for (relay, url) in &relays {
         role.spawn(*relay, url);
         role.live(*relay, Status::Open).await;
@@ -1018,16 +1040,36 @@ async fn status_rows_tick() {
         role.status(first).live_event_at_ms.is_some()
     })
     .await;
+    // A history page of the corpus gives the first relay cold rows; the runner counted 7 `wanted` rows of it.
+    role.pool.credit().set(1 << 20);
+    read_actors(&role.actors)[&first].history(
+        bigbrotr_core::Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 100,
+        },
+        bigbrotr_core::Class::Paged,
+        SessionId(5_000),
+        None,
+    );
+    reached("the cold rows of the first relay", || async {
+        role.cold
+            .borrow()
+            .relays
+            .get(&first)
+            .is_some_and(|&b| b > 0)
+    })
+    .await;
+    role.board.wanted(first, 7);
 
     // A tick between two equal snapshots wrote exactly them.
     let mut s = wall_s();
-    let (at, quiet) = loop {
-        let before = role.snapshots();
+    let (at, quiet, cold) = loop {
+        let before = (role.snapshots(), role.cold.borrow().clone());
         s += 10;
         let at = UNIX_EPOCH + Duration::from_secs(s);
         role.tick(at).await;
-        if role.snapshots() == before {
-            break (at, before);
+        if (role.snapshots(), role.cold.borrow().clone()) == before {
+            break (at, before.0, before.1);
         }
         assert!(
             s < wall_s() + 100,
@@ -1035,17 +1077,30 @@ async fn status_rows_tick() {
         );
     };
     let rows = status_rows(&db).await;
+    // A row whose values did not change at the last tick keeps the time of the tick that wrote them.
+    let mut written = BTreeMap::new();
     for (relay, snapshot) in &quiet {
         let row = row_of(&rows, *relay);
-        assert_eq!(row.at, at, "relay {relay:?}");
+        assert!(row.at <= at, "relay {relay:?}");
+        written.insert(*relay, row.at);
         assert_eq!(
             from_row(&row.tick),
             from_snapshot(snapshot),
             "relay {relay:?}"
         );
+        let (cold, wanted) = if *relay == first {
+            (cold.relays[&first], Some(7))
+        } else {
+            (0, None)
+        };
         assert_eq!(
-            (row.tick.cold_bytes, row.tick.sole_source, row.tick.class),
-            (Some(0), None, None),
+            (
+                row.tick.cold_bytes,
+                row.tick.wanted,
+                row.tick.sole_source,
+                row.tick.class
+            ),
+            (Some(i64::try_from(cold).unwrap()), wanted, None, None),
             "relay {relay:?}"
         );
     }
@@ -1054,7 +1109,7 @@ async fn status_rows_tick() {
     role.tick(UNIX_EPOCH + Duration::from_secs(s + 10)).await;
     assert_eq!(role.snapshots(), quiet, "the relays did not stay quiet");
     for (relay, _) in &relays {
-        assert_eq!(row_of(&status_rows(&db).await, *relay).at, at);
+        assert_eq!(row_of(&status_rows(&db).await, *relay).at, written[relay]);
     }
 
     // The runner writes a probe under the lock of the rows; the next tick keeps it.
@@ -1127,6 +1182,76 @@ async fn status_rows_tick() {
     }
 }
 
+// Property: the row of a relay whose actor the runner stopped gets the last snapshot of that actor, also when the
+// write of the tick after the stop fails: the next tick that writes takes it. Source of truth: `Handle::join` of the
+// stopped actor, mapped by hand from docs/spec/data.md#postgresql (`relay_status`); docs/spec/flow.md#status (the
+// rows at the 10 s tick). Hostile: PostgreSQL refuses the write of the rows after their read.
+#[tokio::test]
+async fn status_row_of_a_removed_relay() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(3),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 1).await;
+    let (relay, url) = &relays[0];
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    role.spawn(*relay, url);
+    role.live(*relay, Status::Open).await;
+    let s = wall_s();
+    role.tick(UNIX_EPOCH + Duration::from_secs(s)).await;
+    let running = row_of(&status_rows(&db).await, *relay);
+    assert_eq!(running.tick.socket, relay_status::Socket::Connected);
+    // A live event after the tick: the last snapshot differs from the row.
+    for e in synthetic_at(1, wall_s()) {
+        net.publish(0, e);
+    }
+    reached("a live event", || async {
+        role.status(*relay).live_event_at_ms.is_some()
+    })
+    .await;
+
+    // The runner removes the relay (`Runner::stop_relay`).
+    let handle = role.actors.write().unwrap().remove(relay).unwrap();
+    handle.stop(Stop::Removed);
+    let last = handle.join().await;
+    assert_ne!(from_snapshot(&last), from_row(&running.tick));
+    role.board.ended(*relay, last.clone());
+
+    // PostgreSQL refuses each write of the rows; their read still passes.
+    db.postgres()
+        .batch_execute(
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON relay_status \
+             FOR EACH ROW EXECUTE FUNCTION refuse();",
+        )
+        .await
+        .unwrap();
+    role.tick(UNIX_EPOCH + Duration::from_secs(s + 10)).await;
+    assert_eq!(
+        row_of(&status_rows(&db).await, *relay).at,
+        running.at,
+        "a write passed the trigger"
+    );
+    db.postgres()
+        .batch_execute("DROP TRIGGER refuse ON relay_status")
+        .await
+        .unwrap();
+    let back = UNIX_EPOCH + Duration::from_secs(s + 20);
+    role.tick(back).await;
+    let row = row_of(&status_rows(&db).await, *relay);
+    assert_eq!(row.at, back, "the last snapshot was not written");
+    assert_eq!(from_row(&row.tick), from_snapshot(&last));
+    role.stop().await;
+}
+
 // Property: a refusal from one relay of a host writes `refused_until` and `refused_wait` into the rows of every relay
 // of that host at once, and no relay of the host gets a new connection or request before it; a collect started again
 // in the pause takes it from the rows and sends that host nothing; a pause taken while PostgreSQL refuses connections
@@ -1169,7 +1294,7 @@ async fn host_pause_shared() {
     }
     let [refusing, beside, other, later] = [ids[0], ids[1], ids[2], ids[3]];
 
-    let mut role = Role::start(&db, Counter::from(0), calm()).await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     role.spawn(other, &urls[2]);
     role.live(other, Status::Open).await;
     role.spawn(refusing, &urls[0]);
@@ -1249,7 +1374,7 @@ async fn host_pause_shared() {
 
     // A collect started again in the pause: its table gets the pause from the rows before any actor dials.
     role.stop().await;
-    let mut role = Role::start(&db, Counter::from(10_000), calm()).await;
+    let mut role = Role::start(&db, Counter::from(10_000), calm(), Hot::Every).await;
     role.spawn(other, &urls[2]);
     role.spawn(refusing, &urls[0]);
     role.spawn(beside, &urls[1]);
@@ -1340,7 +1465,7 @@ async fn governor_sees_a_stalled_chain() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let mut role = Role::start(&db, Counter::from(0), calm()).await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     let (relay, url) = &relays[0];
     role.spawn(*relay, url);
     role.live(*relay, Status::Open).await;

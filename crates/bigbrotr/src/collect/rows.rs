@@ -86,6 +86,13 @@ impl Board {
     fn take_ended(&self) -> Vec<(RelayId, Status)> {
         std::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
     }
+
+    /// Puts back the snapshots of a write that failed, before any that came during it: the later one of a relay wins.
+    fn put_back(&self, earlier: Vec<(RelayId, Status)>) {
+        let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        let later = std::mem::replace(&mut *ended, earlier);
+        ended.extend(later);
+    }
 }
 
 /// The writer of the rows, on a PostgreSQL connection of its own that opens again after it ended.
@@ -165,14 +172,19 @@ impl Rows {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::warn!(error = %e, "relay status rows not read; the next tick writes them");
-                for (relay, last) in ended {
-                    self.board.ended(relay, last);
-                }
+                self.board.put_back(ended);
                 return;
             }
         };
         self.take_pauses(&rows, at);
-        // A running actor of a relay wins over the last snapshot of an earlier actor of it.
+        // A running actor of a relay wins over the last snapshot of an earlier actor of it. The others wait for the
+        // next tick if this write fails: no actor of theirs gives a later snapshot.
+        let running: HashSet<RelayId> = snapshots.iter().map(|(relay, _)| *relay).collect();
+        let removed: Vec<(RelayId, Status)> = ended
+            .iter()
+            .filter(|(relay, _)| !running.contains(relay))
+            .cloned()
+            .collect();
         let snapshots: BTreeMap<RelayId, Status> = ended.into_iter().chain(snapshots).collect();
         let rows: HashMap<i32, &Listed> = rows.iter().map(|l| (l.row.tick.relay, l)).collect();
         self.write_pauses(at, &rows, snapshots.keys().copied())
@@ -201,6 +213,7 @@ impl Rows {
             .collect();
         if let Err(e) = self.coordination.upsert_relay_status(at, &ticks).await {
             tracing::warn!(error = %e, "relay status rows not written; the next tick writes them");
+            self.board.put_back(removed);
         }
     }
 
