@@ -509,7 +509,7 @@ impl Writer {
         let last = u64::try_from(last)
             .unwrap_or(0)
             .max(epoch_journal::max_epoch(pg).await?);
-        let pinned = pinned(pg).await?.into_iter().collect();
+        let pinned: Vec<(RelayId, i64)> = pinned(pg).await?.into_iter().collect();
         Ok(Writer {
             ch,
             pg: Arc::new(Mutex::new(connection)),
@@ -520,7 +520,10 @@ impl Writer {
             next_epoch: last + 1,
             metrics: StoreMetrics::default(),
             inputs: Inputs::default(),
-            cold: watch::Sender::new(ColdBytes::default()),
+            cold: watch::Sender::new(ColdBytes {
+                pinned: pinned.iter().copied().collect(),
+                ..ColdBytes::default()
+            }),
             taken: watch::Sender::new(None),
             pinned,
             chain,
@@ -626,7 +629,8 @@ impl Writer {
     }
 
     /// The cold bytes, per relay and in total, at each change (docs/spec/flow.md#cold-quota): collect stops reading a
-    /// relay at its quota and gives no history permit while the total holds.
+    /// relay at its quota and gives no history permit while the total holds. Also the `pinned` time of each live
+    /// cursor that has one, at each acknowledged change (`ColdBytes::pinned`).
     pub fn cold(&self) -> watch::Receiver<ColdBytes> {
         self.cold.subscribe()
     }

@@ -198,7 +198,10 @@ pub async fn run(
                 // Before the ack: a reader that sees the ack sees no epoch in flight.
                 w.taken.send_replace(None);
                 idle = Some(w);
-                acks.send_replace(Some(ack?));
+                let ack = ack?;
+                // Before the ack too: a reader that sees the ack sees the `pinned` times that its epoch wrote.
+                cold.acknowledged();
+                acks.send_replace(Some(ack));
             }
         }
     }

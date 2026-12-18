@@ -1337,6 +1337,160 @@ async fn lean_row_replaced_by_full() {
     }
 }
 
+/// The event `n` of the copies of `newest_id`: `base` at `created_at`, with its own content and the id of it.
+fn at_time(base: &Event, created_at: u64, n: usize) -> Event {
+    let mut e = base.clone();
+    e.created_at = created_at;
+    e.content = format!("newest {n}");
+    e.id = e.computed_id();
+    e
+}
+
+/// The answer of `Store::newest_id` by its definition, a fold over the copies that the writer stored: the largest
+/// (`created_at`, id) of `relay` at or below `until`.
+fn newest_of(stored: &[(Event, RelayId)], relay: RelayId, until: u64) -> Option<EventId> {
+    stored
+        .iter()
+        .filter(|(e, r)| *r == relay && e.created_at <= until)
+        .map(|(e, _)| (e.created_at, e.id))
+        .max()
+        .map(|(_, id)| id)
+}
+
+/// Writes `copies` in one epoch of the writer; each is a copy that its relay served at its index.
+async fn store_copies(db: &TempDb, number: u64, copies: &[(Event, RelayId)]) {
+    let mut epoch = testkit::epoch(number);
+    for (i, (e, r)) in copies.iter().enumerate() {
+        let recv = 1_796_860_000_000 + i64::try_from(i).unwrap();
+        epoch.push(known_copy(e, *r, recv), Seen::New);
+    }
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    db.writer().await.commit(&epoch).await.unwrap();
+}
+
+/// A sighting of `id` by `relay` from the import `src`, as an import writes it (docs/spec/data.md#import).
+async fn imported(db: &TempDb, created_at: u64, id: EventId, relay: RelayId, src: u16) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT ?, unhex(?), ?, 'import', ?, now64(3), 20796, 1",
+        )
+        .bind(created_at)
+        .bind(hex::encode(id.0))
+        .bind(relay.0)
+        .bind(src)
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property: `Store::newest_id(relay, until)` is the id of the newest sighting of `relay` with `src = 0` at or below
+// `until`, the largest id on a tie of `created_at`, for every `until` at and around each stored time: across both
+// overflow partitions and several months, for a relay with none (`None`), one whose newer sightings are above
+// `until` (the answer goes back), and with a newer imported sighting (`src` 1) and a newer sighting of another relay
+// beside it, which are never the answer. The stores of the roles `collect` and `census`, with their real grants, read
+// the same answer. Source of truth: a fold over the copies the test gave the writer (`newest_of`), and
+// docs/spec/collect.md#class, step 4 ("the newest known id of that relay").
+#[tokio::test]
+async fn newest_id_is_the_newest_own_sighting() {
+    let db = TempDb::new().await;
+    let r = relays(&db, 3).await;
+    let (a, b, none) = (r[0], r[1], r[2]);
+    let base = synthetic(1).remove(0);
+    const T1: u64 = 1_700_000_000;
+    const T2: u64 = 1_750_000_000;
+    let times = [
+        (a, 1_500_000_000),
+        (a, T1),
+        (a, T1),
+        (a, T1),
+        (a, T2),
+        (a, 2_300_000_000),
+        (b, T2 + 10),
+        (b, T1 - 10),
+    ];
+    let stored: Vec<(Event, RelayId)> = times
+        .iter()
+        .enumerate()
+        .map(|(n, &(relay, t))| (at_time(&base, t, n), relay))
+        .collect();
+    // Two epochs: the answer is read across parts.
+    store_copies(&db, 1, &stored[..4]).await;
+    store_copies(&db, 2, &stored[4..]).await;
+    // Newer than T2 of a: an imported sighting of a, of the same and of another id; none for the relay `none`.
+    imported(&db, T2 + 5, at_time(&base, T2 + 5, 100).id, a, 1).await;
+    imported(&db, T2 + 6, stored[4].0.id, a, 1).await;
+    imported(&db, T2 + 7, at_time(&base, T2 + 7, 101).id, none, 1).await;
+
+    let collect = db.store_as("collect").await;
+    let census = db.store_as("census").await;
+    let mut untils = vec![0, u64::MAX];
+    for &(_, t) in &times {
+        untils.extend([t - 1, t, t + 1]);
+    }
+    untils.extend([T2 + 5, T2 + 6, T2 + 7]);
+    for relay in [a, b, none] {
+        for &until in &untils {
+            let want = newest_of(&stored, relay, until);
+            for store in [db.store(), &collect, &census] {
+                assert_eq!(
+                    store.newest_id(relay, until).await.unwrap(),
+                    want,
+                    "relay {relay:?} until {until}"
+                );
+            }
+        }
+    }
+    // The tie at T1 gives the largest of its three ids; the relay with only imported sightings has none.
+    let tie = stored[1..4].iter().map(|(e, _)| e.id).max();
+    assert_eq!(db.store().newest_id(a, T2 - 1).await.unwrap(), tie);
+    assert_eq!(db.store().newest_id(none, u64::MAX).await.unwrap(), None);
+}
+
+// Property: for a relay with a large history, the read takes the newest sighting from the end of the key order and
+// stops there: it reads fewer rows than the relay has, while the sightings of another relay with newer times lie
+// above them; the answer is the fold of the copies. Source of truth: `read_rows` of the query in `system.query_log`,
+// and the fold `newest_of`.
+#[tokio::test]
+async fn newest_id_reads_backwards() {
+    const N: usize = 40_000;
+    let db = TempDb::new().await;
+    let r = relays(&db, 2).await;
+    let (a, b) = (r[0], r[1]);
+    let base = synthetic(1).remove(0);
+    let start: u64 = 1_700_000_000;
+    let stored: Vec<(Event, RelayId)> = (0..2 * N)
+        .map(|n| {
+            // a: the first N seconds; b: the N seconds after them.
+            let relay = if n < N { a } else { b };
+            (at_time(&base, start + u64::try_from(n).unwrap(), n), relay)
+        })
+        .collect();
+    store_copies(&db, 1, &stored).await;
+    for (relay, until) in [(a, u64::MAX), (b, u64::MAX), (b, start + 100)] {
+        assert_eq!(
+            db.store().newest_id(relay, until).await.unwrap(),
+            newest_of(&stored, relay, until),
+            "relay {relay:?} until {until}"
+        );
+    }
+    let read: Vec<u64> = db
+        .query_log(
+            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query LIKE 'SELECT id FROM sightings WHERE created_at <= % LIMIT 1%' ORDER BY event_time_microseconds",
+            3,
+        )
+        .await;
+    assert_eq!(read.len(), 3, "{read:?}");
+    let n = u64::try_from(N).unwrap();
+    // a: its newest lies below the N rows of b, which the read passes, and it stops there, before a's other rows.
+    // b: its newest is the last row. b below `start + 100`: the key skips the rows above it, then the read stops.
+    assert!(
+        read[0] >= n && read[0] < 2 * n && read[1] < n / 4 && read[2] < n / 4,
+        "{read:?}"
+    );
+}
+
 mod writer {
     use super::*;
 
@@ -3440,6 +3594,125 @@ mod chain {
         assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, n);
         assert_eq!(pinned_of(&db, relay).await, None);
         assert_eq!(broken(&db).await, []);
+    }
+
+    /// Fails unless the `pinned` times on `Writer::cold()` are, relay by relay, the `pinned` of the live cursor read by
+    /// SQL: a relay with none has no entry. Returns them.
+    async fn published_is_sql(
+        db: &TempDb,
+        cold: &tokio::sync::watch::Receiver<ColdBytes>,
+        relays: &[RelayId],
+    ) -> BTreeMap<RelayId, i64> {
+        let published = cold.borrow().pinned.clone();
+        let mut sql = BTreeMap::new();
+        for &r in relays {
+            if let Some(p) = pinned_of(db, r).await {
+                sql.insert(r, p);
+            }
+        }
+        assert_eq!(published.into_iter().collect::<BTreeMap<_, _>>(), sql);
+        sql
+    }
+
+    // Property: the value on `Writer::cold()` holds, for each relay, the `pinned` time of its live cursor by SQL, at
+    // every step: two relays whose rows of old months wait in cold buffers (one with an older row that came later),
+    // a third with rows of a hot month only (no entry), while an epoch that sets `pinned` is in flight (the old
+    // value: its transaction waits), after its acknowledgement (the receive time of the oldest cold row), after the
+    // cold rows are written and acknowledged (no entry, `pinned` NULL), across a crash between the cold rows written
+    // to ClickHouse and the transaction that clears `pinned` (the old value stays on both), at the open of the next
+    // writer (the value that the crash left) and after its clean stop (no entry). The cold bytes of a relay show at
+    // once, its `pinned` only with its acknowledged epoch. Source of truth: the `cursor` rows read by SQL, the receive
+    // times the test sent, and docs/spec/data.md#postgresql (`pinned`: the oldest receive time not acknowledged of a
+    // cold partition).
+    #[tokio::test]
+    async fn cold_publishes_pinned() {
+        let db = TempDb::new().await;
+        let r = relays(&db, 3).await;
+        let (a, b, c) = (r[0], r[1], r[2]);
+        let starts = month_starts(&db, &[202_305, 202_103, 202_612]).await;
+        let base = synthetic(1).remove(0);
+        let mut n = 0;
+        let mut event = |start: u64| {
+            n += 1;
+            month_event(&base, start, n, 100)
+        };
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut sent: Vec<(Event, RelayId)> = Vec::new();
+        for (relay, start, recv) in [
+            (a, starts[0], RECV0 + 30),
+            (a, starts[0], RECV0 + 10),
+            (b, starts[1], RECV0 + 20),
+            (c, starts[2], RECV0 + 5),
+        ] {
+            let e = event(start);
+            run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New))
+                .await;
+            sent.push((e, relay));
+        }
+        run.settle().await;
+        let bytes = run.cold.borrow().clone();
+        assert_eq!(
+            bytes.relays.keys().copied().collect::<BTreeSet<_>>(),
+            BTreeSet::from([a, b])
+        );
+        assert!(published_is_sql(&db, &run.cold, &r).await.is_empty());
+
+        // The epoch that sets `pinned` is in flight: its transaction waits for `batch`.
+        hold_batch(&db).await;
+        let due = run.deadline().await;
+        run.clock.set(due);
+        batch_waiter(&db, None).await;
+        assert!(published_is_sql(&db, &run.cold, &r).await.is_empty());
+        db.postgres().batch_execute("COMMIT").await.unwrap();
+        let want = run.last + 1;
+        ack_of(&mut run, want).await;
+        assert_eq!(
+            published_is_sql(&db, &run.cold, &r).await,
+            BTreeMap::from([(a, RECV0 + 10), (b, RECV0 + 20)])
+        );
+        assert!(present(&db, c).await.contains(&id_hex(&sent[3].0)));
+        assert!(present(&db, a).await.is_empty());
+
+        // An older row of b comes later, in another cold month.
+        let e = event(starts[0]);
+        run.send(Item::Copy(known_copy(&e, b, RECV0 + 1), Seen::New))
+            .await;
+        sent.push((e, b));
+        run.epoch().await;
+        assert_eq!(
+            published_is_sql(&db, &run.cold, &r).await,
+            BTreeMap::from([(a, RECV0 + 10), (b, RECV0 + 1)])
+        );
+
+        // 300 s later the cold rows are written and acknowledged.
+        run.epoch_at(CLOCK0 + 300_000).await;
+        assert!(published_is_sql(&db, &run.cold, &r).await.is_empty());
+        assert_eq!(run.cold.borrow().total, 0);
+        for (e, relay) in &sent {
+            assert!(present(&db, *relay).await.contains(&id_hex(e)));
+        }
+
+        // The crash: new cold rows of a set `pinned`; the epoch that writes them is refused until the chain dies.
+        let e = event(starts[1]);
+        run.send(Item::Copy(known_copy(&e, a, RECV0 + 40), Seen::New))
+            .await;
+        run.epoch().await;
+        let pinned = BTreeMap::from([(a, RECV0 + 40)]);
+        assert_eq!(published_is_sql(&db, &run.cold, &r).await, pinned);
+        db.refuse_insert_postgres("batch").await;
+        run.clock.set(CLOCK0 + 600_000);
+        while !present(&db, a).await.contains(&id_hex(&e)) {}
+        let cold = run.cold.clone();
+        run.crash().await;
+        db.allow_insert_postgres("batch").await;
+        assert_eq!(published_is_sql(&db, &cold, &r).await, pinned);
+
+        // The next writer opens with what the crash left; its first epoch clears it.
+        let run = Run::start(&db, CLOCK0 + 3_600_000, COLD_QUOTA_MAX).await;
+        assert_eq!(published_is_sql(&db, &run.cold, &r).await, pinned);
+        let cold = run.cold.clone();
+        run.stop().await;
+        assert!(published_is_sql(&db, &cold, &r).await.is_empty());
     }
 
     /// The kinds of the events of `many_months`: a regular kind and each kind of the restricted set, which is

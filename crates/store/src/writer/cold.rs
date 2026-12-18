@@ -64,7 +64,8 @@ fn previous(month: u32) -> u32 {
     }
 }
 
-/// The cold bytes that the writer publishes at each change (docs/spec/flow.md#cold-quota).
+/// The cold bytes that the writer publishes at each change (docs/spec/flow.md#cold-quota), and the `pinned` time of
+/// each relay.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColdBytes {
     pub total: u64,
@@ -73,6 +74,12 @@ pub struct ColdBytes {
     /// The total reached its quota and is not yet below 3/4 of it: no new history permit, and the cold buffers go
     /// out without their wait.
     pub hold: bool,
+    /// Per relay with one, the `pinned` time of its live cursor in Unix ms: the receive time of its oldest cold row
+    /// not yet acknowledged (docs/spec/data.md#postgresql). It changes only when the epoch that writes it is
+    /// acknowledged, so it is the value of the cursor row, never one that a crash before the commit would lose; at the
+    /// open of the writer, the times that a run which stopped without writing its cold rows left
+    /// (docs/spec/collect.md#start-stop-crash). Collect copies it into `relay_status.pinned` (docs/spec/flow.md#status).
+    pub pinned: HashMap<RelayId, i64>,
 }
 
 /// The cold buffers of a chain, its held rows and the `pinned` times it has written.
@@ -89,7 +96,8 @@ pub struct Cold {
     held: HashMap<RelayId, VecDeque<Held>>,
     /// The cold rows sent so far: the number of the next one.
     sent: u64,
-    /// The `pinned` time of each relay as the epochs sealed so far leave it.
+    /// The `pinned` time of each relay as the epochs sealed so far leave it: the value of the cursor rows once the
+    /// epoch in flight is acknowledged.
     pinned: HashMap<RelayId, i64>,
     published: watch::Sender<ColdBytes>,
     gauge: Gauge,
@@ -304,6 +312,18 @@ impl Cold {
         self.pinned = pinned;
     }
 
+    /// The epoch sealed last is acknowledged: its `pinned` moves are in the cursor rows, so they are published. One
+    /// epoch is in flight at a time, so the `pinned` times of the last `fill` are those of that epoch.
+    pub fn acknowledged(&self) {
+        self.published.send_if_modified(|c| {
+            let changed = c.pinned != self.pinned;
+            if changed {
+                c.pinned.clone_from(&self.pinned);
+            }
+            changed
+        });
+    }
+
     /// No cold row and no held row.
     pub fn is_empty(&self) -> bool {
         self.buffers.is_empty() && self.held.is_empty()
@@ -381,15 +401,15 @@ impl Cold {
         open.absorb(buffer.rows);
     }
 
+    /// Publishes the cold bytes; the `pinned` times wait for their acknowledgement (`acknowledged`).
     fn publish_all(&self) {
-        let c = ColdBytes {
-            total: self.total,
-            relays: self.relays.clone(),
-            hold: self.hold,
-        };
-        self.published.send_if_modified(|old| {
-            let changed = *old != c;
-            *old = c;
+        self.published.send_if_modified(|c| {
+            let changed = c.total != self.total || c.hold != self.hold || c.relays != self.relays;
+            if changed {
+                c.total = self.total;
+                c.hold = self.hold;
+                c.relays.clone_from(&self.relays);
+            }
             changed
         });
         self.gauge
