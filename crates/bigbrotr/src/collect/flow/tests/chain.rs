@@ -1,0 +1,451 @@
+//! The two cold quotas of the chain of collect on the parts of the role (docs/spec/flow.md#epoch, "Hot and cold
+//! months"; docs/spec/flow.md#cold-quota): actors on replay relays, the admission stage, the governor and the steering
+//! of `governed_flow`, and the chain with collect's inputs. The chain clock is a `testkit::Manual` that the test moves:
+//! a cold buffer ages only when the test says so, so a buffer that went out before 300 s of that clock went out by a
+//! quota, never by its age.
+
+use bigbrotr_replay::ServedLog;
+use bigbrotr_replay::fixtures::sized_at;
+use bigbrotr_store::testkit::Manual;
+
+use super::*;
+
+/// A cold buffer goes out after this much chain time (docs/spec/flow.md#epoch).
+const COLD_AGE_MS: i64 = 300_000;
+
+/// The first second of each of the 242 partitions of `events` (docs/spec/data.md#partitions): one second before 2020,
+/// the 240 months from 2020-01 to 2039-12, and the first second of 2040. The test reads the partitions that its rows
+/// landed in from ClickHouse, so a wrong date here fails it.
+fn partitions() -> Vec<u64> {
+    let mut out = vec![1_500_000_000];
+    for year in 2020..2040 {
+        for month in 1..=12 {
+            out.push(month_start(year, month));
+        }
+    }
+    out.push(2_208_988_800);
+    out
+}
+
+/// The first second of a UTC month (H. Hinnant, "days_from_civil").
+fn month_start(year: u64, month: u64) -> u64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468) * 86_400
+}
+
+/// The partitions of `events` that hold rows, by ClickHouse.
+async fn stored_partitions(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SELECT uniqExact(_partition_id) FROM events")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The bodies in `events`: the database of a test holds only the events of its relays.
+async fn bodies(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM events FINAL")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The live sessions of the record by relay and status, from `sessions FINAL`.
+async fn live_rows(db: &TempDb) -> Vec<(u32, String, u64)> {
+    db.clickhouse()
+        .query(
+            "SELECT relay, toString(status), count() FROM sessions FINAL WHERE method = 'live' \
+             GROUP BY relay, status ORDER BY relay, status",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// Moves the chain clock to the end of the open epoch and waits for an acknowledgement.
+async fn epoch(role: &mut Role, clock: &Manual) {
+    let due = (*clock.deadline().borrow()).unwrap_or_else(|| clock.now());
+    clock.set(due.max(clock.now()));
+    tokio::time::timeout(DEADLINE, role.acks.changed())
+        .await
+        .expect("no epoch acknowledged in time")
+        .unwrap();
+}
+
+/// Every value that the writer published and the test saw, with the history permits in use and the credit of the
+/// history pool read at that moment.
+#[derive(Clone, Debug)]
+struct Seen {
+    cold: ColdBytes,
+    history_in_use: u64,
+    credit: u64,
+}
+
+/// Records each published cold value until the writer ends.
+fn watch_cold(role: &Role) -> (Arc<std::sync::Mutex<Vec<Seen>>>, tokio::task::JoinHandle<()>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (mut cold, pool, out) = (role.cold.clone(), role.pool.clone(), Arc::clone(&seen));
+    let task = tokio::spawn(async move {
+        while cold.changed().await.is_ok() {
+            let c = cold.borrow_and_update().clone();
+            out.lock().unwrap().push(Seen {
+                cold: c,
+                history_in_use: pool.in_use(PoolKind::History),
+                credit: pool.credit().get(),
+            });
+        }
+    });
+    (seen, task)
+}
+
+/// Waits until each of `relays` has reported an open live session; another report fails the test when `never` holds.
+async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
+    let mut open = HashSet::new();
+    while open.len() < relays.len() {
+        let s = next(&mut role.saw).await;
+        if s.method == Method::Live && s.status == Status::Open {
+            open.insert(s.relay);
+        }
+    }
+}
+
+// chain::cold_total_holds_history. Property: with the total cold quota at 64 MB, 40 replay relays serve events of all
+// 242 partitions by history and live; while the total holds, the
+// history pool gives no permit (its credit is 0 and its bytes in use never grow), a walk that needs one ends
+// `budget`, and the cold buffers go out at once; below 3/4 of the quota the hold ends and the history pool gets the
+// governor's credit again; no live session ends, as the live pool has room. Every event reaches the record, in 242
+// partitions. Source of truth: docs/spec/flow.md#cold-quota (items 1 to 3, the end at 3/4), docs/spec/flow.md#epoch
+// (300 s, 8,192 rows), docs/spec/collect.md#req-walk (rule 7, `budget` at credit 0); the quota and the sizes by
+// hand: 40 × 242 events of 7 kB by history and of 500 B by live are 73 MB, over the quota, and less than the quota
+// plus the quarter that a hold sends out, so the run holds once; each month has at most 80 rows, far under 8,192; the
+// chain clock never reaches 300 s, so only the hold sends a buffer out; the partitions by ClickHouse; `sessions
+// FINAL` by SQL. Hostile: relays that spread their events over every month. Race: the live rows of old months reach
+// the chain while the first history pages of the same relays come. Not checked here: that the cold bytes never pass
+// the quota. A row that comes during the hold still adds to the total, and its permit is gone (#1663).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_total_holds_history() {
+    const RELAYS: usize = 40;
+    const QUOTA: u64 = 64_000_000;
+    let db = TempDb::new().await;
+    // One replay server per relay, each on its own address (`OWN_ADDRESS`).
+    let mut net = Vec::new();
+    let mut relays = Vec::new();
+    for i in 0..RELAYS {
+        let config = Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        };
+        let n = bigbrotr_replay::Server::spawn_on(relay_ip(i), config).await.unwrap();
+        let url = canonical(&format!("ws://r{i}{OWN_ADDRESS}:{}", n.addr(0).port())).unwrap();
+        relays.push((db.store().relay_id(&url, "operator").await.unwrap(), url));
+        net.push(n);
+    }
+    let partitions = partitions();
+    assert_eq!(partitions.len(), 242);
+    // The history of each relay: one event of 7 kB in each partition, stored before any actor connects.
+    let mut ids = HashSet::new();
+    for i in 0..RELAYS {
+        for first in &partitions {
+            let e = sized_at(7_000, first + 86_400 + u64::try_from(i).unwrap());
+            ids.insert(e.id);
+            net[i].publish(0, e);
+        }
+    }
+    let clock = Manual::new(now_ms());
+    let start_ms = clock.now();
+    let max = 64 << 20;
+    let limits = governor::Limits {
+        max,
+        disk_free_min: disk::DiskFreeMin::Bytes(0),
+        transfer_per_month: 0,
+    };
+    let wiring = Wiring {
+        hot: Hot::History(std::collections::BTreeSet::new()),
+        cold_quota: QUOTA,
+        clock: Arc::new(clock.clone()),
+        checks: true,
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
+    let (seen, watcher) = watch_cold(&role);
+    for (relay, url) in &relays {
+        role.spawn(*relay, url);
+    }
+    all_live(&mut role, &relays).await;
+    // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 reach it.
+    let base = wall_s();
+    for k in 0..21 {
+        role.tick(UNIX_EPOCH + Duration::from_secs(base + 10 * k)).await;
+    }
+    assert_eq!(role.pool.credit().get(), max);
+
+    // Live: one event of 500 B in each partition on every relay. They are published before the walks start: a relay
+    // pushes a new event to every open subscription that matches, the walk's too, whose next page then counts it out
+    // of its filter.
+    for (i, n) in net.iter().enumerate() {
+        for first in &partitions {
+            let e = sized_at(500, first + 2 * 86_400 + u64::try_from(i).unwrap());
+            ids.insert(e.id);
+            n.publish(0, e);
+        }
+    }
+    // Each relay walks every partition; a walk that the hold ends `budget` is asked again after the hold, as the
+    // runner asks the rest of a window again.
+    let window = bigbrotr_core::Window {
+        t_from: 0,
+        t_to: 2_300_000_000,
+    };
+    let mut asked = 0;
+    let mut ask = |role: &Role, relay: RelayId| {
+        asked += 1;
+        read_actors(&role.actors)[&relay].history(
+            window,
+            bigbrotr_core::Class::Paged,
+            SessionId(1_000_000 + asked),
+            None,
+        );
+    };
+    for (relay, _) in &relays {
+        ask(&role, *relay);
+    }
+
+    // The hold is sent out by epochs; outside it the cold rows wait. The run ends when every relay has walked its
+    // history to the end.
+    let (mut done, mut holds, mut again) = (HashSet::new(), 0, Vec::new());
+    while done.len() < RELAYS {
+        if role.cold.borrow().hold {
+            holds += 1;
+            reached("the history credit is 0 in the hold", || async {
+                role.pool.credit().get() == 0
+            })
+            .await;
+            while role.cold.borrow().hold {
+                epoch(&mut role, &clock).await;
+                assert!(
+                    clock.now() - start_ms < COLD_AGE_MS,
+                    "the chain clock reached the age of a cold buffer"
+                );
+            }
+            reached("the governor's credit after the hold", || async {
+                role.pool.credit().get() == max
+            })
+            .await;
+        }
+        if !role.cold.borrow().hold {
+            for relay in again.drain(..) {
+                ask(&role, relay);
+            }
+        }
+        let mut cold = role.cold.clone();
+        tokio::select! {
+            s = next(&mut role.saw) => {
+                assert!(
+                    s.method != Method::Live || s.status == Status::Open,
+                    "a live session ended: {s:?}"
+                );
+                match (s.method, s.status) {
+                    (Method::Req, Status::Ok) => {
+                        done.insert(s.relay);
+                    }
+                    (Method::Req, Status::Budget) => again.push(s.relay),
+                    (Method::Req, Status::Open) => {}
+                    _ => panic!("{s:?}"),
+                }
+            }
+            _ = cold.wait_for(|c| c.hold) => {}
+        }
+    }
+    assert!(holds > 0, "the cold total never reached its quota");
+
+    role.stop().await;
+    watcher.await.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    // Inside one hold the history pool gives no permit: its bytes in use never grow.
+    for pair in seen.windows(2) {
+        if pair[0].cold.hold && pair[1].cold.hold && pair[0].credit == 0 {
+            assert!(
+                pair[1].history_in_use <= pair[0].history_in_use,
+                "a history permit in the hold: {pair:?}"
+            );
+        }
+        if pair[0].cold.hold && !pair[1].cold.hold {
+            assert!(pair[1].cold.total < QUOTA / 4 * 3, "{pair:?}");
+        }
+    }
+    assert_eq!(bodies(&db).await, u64::try_from(ids.len()).unwrap());
+    assert_eq!(stored_partitions(&db).await, 242);
+    for (relay, status, n) in live_rows(&db).await {
+        assert_eq!((status.as_str(), n), ("ok", 1), "relay {relay}");
+    }
+}
+
+// chain::cold_relay_quota_ends_only_its_live. Property: one replay relay sends events of all 242 partitions live
+// beside 3 relays of the current month: only it reaches 32 MB of cold bytes and stops its reads; its live session
+// ends by the pause limit and, once its rows went out and it read again, it asks its gap as `req`; no live session of
+// the other relays ends. Source of truth: docs/spec/flow.md#epoch (32 MB per relay; a pause over 10 s in 60 s ends
+// the live session and the gap returns as `req`), docs/spec/collect.md#live (rules 2 and 4: the restart after 60 s of
+// reading, the gap from the end of live coverage − 120 s); the replay log of the relays (the old-month bytes each
+// sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand: 242 × 10 events of 16 kB are 38.7 MB,
+// over 32 MB. Hostile: the relay of 242 months. Restricted: the total quota is the largest, so only the quota of one
+// relay holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_relay_quota_ends_only_its_live() {
+    const SIZE: usize = 16_000;
+    let db = TempDb::new().await;
+    let log = std::env::temp_dir().join(format!(
+        "bigbrotr-cold-relay-{}-{}.log",
+        std::process::id(),
+        now_ms()
+    ));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 4,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: Some(ServedLog::create(&log).unwrap()),
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 4).await;
+    let hostile = relays[0].0;
+    let clock = Manual::new(now_ms());
+    let wiring = Wiring {
+        hot: Hot::History(std::collections::BTreeSet::new()),
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(clock.clone()),
+        checks: false,
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
+    let (seen, watcher) = watch_cold(&role);
+    for (relay, url) in &relays {
+        role.spawn(*relay, url);
+    }
+    all_live(&mut role, &relays).await;
+
+    // The current month on the 3 others, before and after the hostile relay fills its quota.
+    let now_s = wall_s();
+    for i in 1..4 {
+        for e in synthetic_at(5, now_s) {
+            net.publish(i, e);
+        }
+    }
+    let mut old = HashMap::new();
+    for k in 0..10 {
+        for first in partitions() {
+            let e = sized_at(SIZE, first + 86_400 + k);
+            old.insert(e.id, e.to_json().len());
+            net.publish(0, e);
+        }
+    }
+    let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
+    let ended = until(
+        &mut role.saw,
+        "the live session of the hostile relay ends",
+        |s| live_end(s) && s.relay == hostile,
+        |s| live_end(s) && s.relay != hostile,
+    )
+    .await;
+    assert_eq!(ended.status, Status::Interrupted);
+    assert!(
+        role.cold.borrow().relays[&hostile] >= config::COLD_PER_RELAY,
+        "{:?}",
+        role.cold.borrow()
+    );
+    for i in 1..4 {
+        for e in synthetic_at(5, now_s + 10) {
+            net.publish(i, e);
+        }
+    }
+
+    // Its rows go out after their 300 s, 4 months an epoch; then it reads again, opens a new live session after 60 s
+    // of reading, and asks its gap as `req`.
+    clock.set(clock.now() + COLD_AGE_MS);
+    while role.cold.borrow().relays.get(&hostile).copied().unwrap_or(0) >= config::COLD_PER_RELAY {
+        epoch(&mut role, &clock).await;
+    }
+    let mut since = None;
+    let mut reopened = false;
+    let wait = tokio::time::timeout(3 * DEADLINE, async {
+        while since.is_none() || !reopened {
+            let s = role.saw.recv().await.expect("the tap ended");
+            assert!(!(live_end(&s) && s.relay != hostile), "{s:?}");
+            if s.relay != hostile || s.status != Status::Open {
+                continue;
+            }
+            match s.method {
+                Method::Req => {
+                    let f: serde_json::Value = serde_json::from_str(&s.filter).unwrap();
+                    since = f["since"].as_u64();
+                }
+                Method::Live => reopened = true,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(wait.is_ok(), "no gap and new live session in time");
+    // The pause counts once it ends: the relay stopped its reads for more than the 10 s limit.
+    assert!(role.status(hostile).read_pause > Duration::from_secs(10));
+    for (relay, _) in &relays[1..] {
+        assert_eq!(role.status(*relay).read_pause, Duration::ZERO, "relay {relay:?}");
+    }
+    let since = since.unwrap();
+    // The replay log: the REQ of the gap reached the relay; it may come after the report that opened its session.
+    let asked = || {
+        net.counters(0)
+            .reqs
+            .iter()
+            .any(|r| r.filters.iter().any(|f| f.since == Some(since) && f.limit != Some(0)))
+    };
+    reached("the REQ of the gap on the replay relay", || async { asked() }).await;
+
+    role.stop().await;
+    watcher.await.unwrap();
+    // Only the hostile relay ever had cold bytes.
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|s| s.cold.relays.keys().all(|r| *r == hostile)),
+        "another relay had cold rows"
+    );
+    // The replay log: the old-month bytes each relay sent.
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    let mut sent: HashMap<usize, usize> = HashMap::new();
+    for line in text.lines() {
+        let mut f = line.split('\t');
+        let (url, id) = (f.next().unwrap(), f.next().unwrap());
+        let i = net.urls().iter().position(|u| u == url).unwrap();
+        let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
+        *sent.entry(i).or_default() += old.get(&id).copied().unwrap_or(0);
+    }
+    assert!(
+        sent.get(&0).copied().unwrap_or(0) >= usize::try_from(config::COLD_PER_RELAY).unwrap(),
+        "{sent:?}"
+    );
+    assert_eq!((1..4).map(|i| sent.get(&i).copied().unwrap_or(0)).sum::<usize>(), 0);
+    // `sessions FINAL`: the hostile relay has its interrupted session and the one of the stop; each other relay one.
+    let rows = live_rows(&db).await;
+    for (relay, _) in &relays {
+        let mut of: Vec<(&str, u64)> = rows
+            .iter()
+            .filter(|(r, _, _)| *r == relay.0)
+            .map(|(_, s, n)| (s.as_str(), *n))
+            .collect();
+        of.sort_unstable();
+        let want = if *relay == hostile {
+            vec![("interrupted", 1), ("ok", 1)]
+        } else {
+            vec![("ok", 1)]
+        };
+        assert_eq!(of, want, "relay {relay:?}");
+    }
+}
