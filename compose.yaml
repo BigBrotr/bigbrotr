@@ -96,6 +96,8 @@ services:
     environment:
       BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr
       BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
+    # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user> (docs/spec/deploy.md#secrets).
+    secrets: [ch_collect, ch_census, ch_reader]
     restart: "no"
     depends_on:
       clickhouse: {condition: service_healthy}
@@ -130,6 +132,17 @@ services:
 volumes:
   clickhouse:
   postgres:
+
+# The secret files of the user step of migrate. Each holds the development password that the engine URLs of this file
+# give the SQL users, so the step changes no login: the users are global on the shared engine, and every test and
+# worktree logs in with that password (docs/spec/code.md#isolation). Compose bind-mounts each file with its host owner
+# and mode, so the image user 65532 reads it only when it is readable by all, as a checkout under umask 022 or 002
+# makes it (under 077 migrate exits 2 and names the file). deploy/staging/install copies config/, so staging has the
+# same files; the CI loopback step of .github/workflows/ci.yml gives the folder to migrate (BIGBROTR_SECRETS_DIR).
+secrets:
+  ch_collect: {file: ./config/dev-secrets/ch_collect}
+  ch_census: {file: ./config/dev-secrets/ch_census}
+  ch_reader: {file: ./config/dev-secrets/ch_reader}
 
 # The storage policies that every table of docs/spec/data.md#conventions names. On this one disk each is one volume
 # on the disk default; an installation defines its own disks (v0.3). Inline, so no path of a checkout is bound.
