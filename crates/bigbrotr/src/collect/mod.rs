@@ -397,17 +397,20 @@ async fn run(
         for (relay, a) in actors {
             last.push((relay, a.join().await));
         }
-        // The row of each relay shows how its actor ended.
-        if let Some(rows) = &rows {
-            rows.last(std::time::SystemTime::now(), last).await;
-        }
         joined(stage).await;
+        last
     };
-    tokio::select! {
-        () = stopped => {}
+    // Nothing else awaits here: the chain ends soon after the stage, and a chain that ends first reads as a lost lock.
+    let last = tokio::select! {
+        last = stopped => last,
         ended = &mut chain => return Err(lost(ended)),
+    };
+    let ended = chain.await;
+    // The row of each relay shows how its actor ended.
+    if let Some(rows) = &rows {
+        rows.last(std::time::SystemTime::now(), last).await;
     }
-    chain_ended(chain.await)?;
+    chain_ended(ended)?;
     tracing::info!("collect stopped: the last epoch is acknowledged");
     Ok(how)
 }
