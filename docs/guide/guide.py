@@ -35,6 +35,8 @@ INLINE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # lines that the check never read). A fenced block is shown as text, so only prose is searched.
 UNSAFE = re.compile(r"(?i)<\s*/?\s*(script|iframe|object|embed|style|link|meta|base|form|svg|math)\b|javascript:|\bon[a-z]+\s*=|\{\{#")
 SHELL_STOP = ("|", "&", ";", ">", "<")
+# The name of a held-out script: the files that tests/acceptance/run takes for a stage vX.Y, "$1/$2"-*.sh.
+HELD_OUT = re.compile(r"v[0-9]+\.[0-9]+-[^/\0]*\.sh")
 
 
 def pages(guide):
@@ -116,13 +118,11 @@ def script_lines(path):
 
 
 def test_script(root, marker):
-    """The held-out script that a marker names, or None: an executable file under tests/ that is not a page. A
-    name with no slash is in tests/acceptance/; a name with a slash is a path from the repository root."""
-    path = ((root / "tests/acceptance" / marker) if "/" not in marker else (root / marker)).resolve()
-    tests = (root / "tests").resolve()
-    if path.is_relative_to(tests) and path.suffix != ".md" and path.is_file() and os.access(path, os.X_OK):
-        return path
-    return None
+    """The held-out script that a marker names, or None: a file tests/acceptance/vX.Y-*.sh, named without its
+    folder. tests/acceptance/run runs exactly these, each with sh, so the mode of the file does not count; it runs
+    no other file (lib.sh, run, a load script, a page), so a command held only there runs in no test."""
+    path = root / "tests/acceptance" / marker
+    return path if HELD_OUT.fullmatch(marker) and path.is_file() else None
 
 
 def bigbrotr_args(line):
@@ -164,8 +164,9 @@ def check(guide, root=ROOT, binary=None):
     """The errors of a guide folder: each "file:line: reason". Rules (docs/spec/product.md#smaller-outputs, every
     command shown runs in a test):
     - a block of language sh or console holds commands; the last line before it that is not blank is
-      <!-- test: docs --> (the docs job of pages.yml runs it) or <!-- test: <script> --> (a held-out script: an
-      executable file under tests/, not a page, that holds each command line of the block outside a comment);
+      <!-- test: docs --> (the docs job of pages.yml runs it) or <!-- test: <script> --> (a held-out script that
+      tests/acceptance/run runs, named vX.Y-<name>.sh without its folder, that holds each command line of the block
+      outside a comment line);
     - a block of any other language holds no "$ " line, so no command hides in an output block;
     - the prose holds no script, frame, style, form or event attribute, and no mdBook directive;
     - with a binary: each bigbrotr command line, and each inline code span that starts with "bigbrotr ", parses with
@@ -192,7 +193,7 @@ def check(guide, root=ROOT, binary=None):
             elif marker != "docs":
                 script = test_script(root, marker)
                 if script is None:
-                    errors.append("%s: the test script %s is no executable file under tests/" % (where, marker))
+                    errors.append("%s: the test script %s is no held-out script: name a file vX.Y-<name>.sh of tests/acceptance/" % (where, marker))
                     continue
                 held = script_lines(script)
                 for c in cmds:

@@ -1,3 +1,0 @@
-# Summary
-
-- [Page](page.md)
