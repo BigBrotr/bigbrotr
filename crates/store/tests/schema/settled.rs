@@ -64,6 +64,11 @@ const FSYNC_TABLES: [&str; 19] = [
     "tags",
 ];
 
+/// The columns with a `DEFAULT` that exist at the v0.3 close in the tables of `CODEC_TABLES` and in `samples`: their
+/// codec, type and place are settled like those of the other columns. A column with a `DEFAULT` added later is not in
+/// the list, so it leaves the hash as it is (docs/spec/data.md#freeze, the additive rule).
+const SETTLED_DEFAULTS: [&str; 1] = ["sessions.missing_known"];
+
 /// The fsync settings of the policy.
 const FSYNC: [&str; 2] = ["fsync_after_insert", "fsync_part_directory"];
 
@@ -772,8 +777,9 @@ async fn logical_differs(db: &TempDb) -> Option<String> {
 /// The physical items of the tables of `ch` in `database`, one per line, sorted: the partition expression of
 /// `PARTITION_TABLES`; the fsync settings of `FSYNC_TABLES`; per table of `CODEC_TABLES` its index granularity, its
 /// columns in order and the codec of each; and `samples` whole: engine, keys, partition, index granularity, and each
-/// column in order with its type, default and codec (docs/spec/data.md#freeze). A column with a `DEFAULT` is left
-/// out (additive), and so are the comments, the storage policy, the indexes and the settings that change at run time.
+/// column in order with its type, default and codec (docs/spec/data.md#freeze). A column with a `DEFAULT` that is not
+/// in `SETTLED_DEFAULTS` is left out (additive), and so are the comments, the storage policy, the indexes and the
+/// settings that change at run time.
 async fn physical_text(ch: &clickhouse::Client, database: &str) -> String {
     let tables = tables(ch, database).await;
     let groups: [(&[&str], Lines); 4] = [
@@ -832,7 +838,8 @@ fn setting<'a>(t: &'a Table, name: &str) -> &'a str {
     t.settings.get(name).map_or("unset", String::as_str)
 }
 
-/// The columns of `t` without a `DEFAULT`, in their order in the table; their order is one line of `lines`.
+/// The settled columns of the table `name`: those without a `DEFAULT` and those of `SETTLED_DEFAULTS`, in their order in
+/// the table; their order is one line of `lines`.
 fn settled_columns<'a>(
     name: &str,
     t: &'a Table,
@@ -841,7 +848,9 @@ fn settled_columns<'a>(
     let mut columns: Vec<(&String, &Column)> = t
         .columns
         .iter()
-        .filter(|(_, c)| c.kind != "DEFAULT")
+        .filter(|(column, c)| {
+            c.kind != "DEFAULT" || SETTLED_DEFAULTS.contains(&format!("{name}.{column}").as_str())
+        })
         .collect();
     columns.sort_by_key(|(_, c)| c.position);
     let order: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
@@ -885,8 +894,9 @@ async fn frozen_ddl_hash() {
 
 // Property: the physical text moves on each physical item, made in a scratch migration through migrate: the codec of
 // sightings.first_seen, the partition of samples, fsync_part_directory of relay_canon, the order of the settled
-// columns of samples; it stays on a new nullable column of checks, a new column with a default in events, and a
-// column comment; and the logical hash stays through all of them.
+// columns of samples, the codec of sessions.missing_known (a column with a DEFAULT that exists at the close); it stays
+// on a new nullable column of checks, a new column with a default in events, and a column comment; and the logical
+// hash stays through all of them.
 // Source of truth: the physical items of docs/spec/data.md#freeze and the additive rule of
 // docs/spec/data.md#migrations, applied by hand.
 #[tokio::test]
@@ -926,6 +936,11 @@ async fn physical_hash_moves_on_physical_items_only() {
         (
             true,
             format!("ALTER TABLE samples MODIFY COLUMN ins {ins} FIRST"),
+        ),
+        (
+            true,
+            "ALTER TABLE sessions MODIFY COLUMN missing_known UInt64 DEFAULT 0 CODEC(ZSTD(3))"
+                .to_owned(),
         ),
         (
             false,

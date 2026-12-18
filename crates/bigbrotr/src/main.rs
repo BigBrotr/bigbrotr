@@ -252,8 +252,8 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
     }
 }
 
-/// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`; its user needs only the
-/// grants of `reader` (docs/spec/cli.md#short-commands).
+/// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`, whose user needs only the
+/// grants of `reader`; `BIGBROTR_POSTGRES_URL` gives the schema lock and the ledger (docs/spec/cli.md#short-commands).
 fn schema_docs(out: &Out) -> u8 {
     let ((ch, pg), runtime) = match engines(out).and_then(|urls| Ok((urls, runtime(out)?))) {
         Ok(ready) => ready,
