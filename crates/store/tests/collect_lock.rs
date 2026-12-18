@@ -446,16 +446,32 @@ async fn new_fence_stops_the_writer() {
     assert!(holder(&db).await.is_some());
 }
 
+/// The order of the prune's two steps and the writer's commit in one round of `fence_or_lock_is_seen`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    /// The prune replaces the token and reads the lock before the commit starts.
+    FenceFirst,
+    /// The commit is acknowledged before the prune starts.
+    CommitFirst,
+    /// Both at once.
+    Race,
+}
+
 // Property (race): the prune replaces the token and then reads the collect lock, while a writer whose backend ended
 // takes the lock again and commits: in no round does the prune read a free lock while the writer's commit is
-// acknowledged. 200 rounds, each with a new writer. Source of truth: `Store::collect_locked` (`pg_locks`), the
-// answer of the commit, docs/spec/collect.md#collect-fence (one of the two sees the other).
+// acknowledged. Two rounds in a fixed order show both answers (a fence first: `CollectFenced` and a free lock; a
+// commit first: acknowledged and a held lock); then 200 rounds at once, each with a new writer, for the order
+// property. Source of truth: `Store::collect_locked` (`pg_locks`), the answer of the commit,
+// docs/spec/collect.md#collect-fence (one of the two sees the other).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fence_or_lock_is_seen() {
     let db = TempDb::new().await;
     let prune = second(&db).await;
     let (mut acked, mut stopped) = (0, 0);
-    for round in 0..200_u64 {
+    let rounds = [Order::FenceFirst, Order::CommitFirst]
+        .into_iter()
+        .chain(std::iter::repeat_n(Order::Race, 200));
+    for (round, order) in (0_u64..).zip(rounds) {
         let lock = db.store().collect_lock().await.unwrap();
         let mut w = db.store().collect_writer(lock).await.unwrap();
         end_holder(&db).await;
@@ -473,17 +489,36 @@ async fn fence_or_lock_is_seen() {
             prune.fence_collect().await.unwrap();
             prune.collect_locked().await.unwrap()
         };
-        let (committed, locked) =
-            within("the round ends", async { tokio::join!(commit, fence) }).await;
+        let (committed, locked) = within("the round ends", async {
+            match order {
+                Order::FenceFirst => {
+                    let locked = fence.await;
+                    (commit.await, locked)
+                }
+                Order::CommitFirst => {
+                    let committed = commit.await;
+                    (committed, fence.await)
+                }
+                Order::Race => tokio::join!(commit, fence),
+            }
+        })
+        .await;
         match committed {
             Ok(_) => {
                 assert!(
                     locked,
                     "round {round}: a free lock beside an acknowledged commit"
                 );
-                acked += 1;
+                assert_ne!(order, Order::FenceFirst, "round {round}");
+                acked += u32::from(order == Order::Race);
             }
-            Err(Error::CollectFenced) => stopped += 1,
+            Err(Error::CollectFenced) => {
+                assert_ne!(order, Order::CommitFirst, "round {round}");
+                if order == Order::FenceFirst {
+                    assert!(!locked, "round {round}: the lock of an ended backend");
+                }
+                stopped += u32::from(order == Order::Race);
+            }
             Err(e) => panic!("round {round}: {e}"),
         }
         drop(w);
@@ -497,13 +532,8 @@ async fn fence_or_lock_is_seen() {
             .await
             .unwrap();
     }
-    eprintln!("acknowledged {acked}, fenced {stopped}");
+    eprintln!("racing rounds: acknowledged {acked}, fenced {stopped}");
     assert_eq!(acked + stopped, 200);
-    // A run in which one path never ran would prove nothing about the race.
-    assert!(
-        acked > 0 && stopped > 0,
-        "acknowledged {acked}, fenced {stopped}"
-    );
 }
 
 // Property: a token replaced while the session of the writer lives costs it nothing: the next 3 epochs are
