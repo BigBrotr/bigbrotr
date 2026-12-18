@@ -495,14 +495,29 @@ fn refused_ends_at_point_reached() {
     );
 
     let cases = [
-        (Stop::Closed("rate-limited"), Status::Refused, true),
+        (Stop::Refused, Status::Refused, true),
+        (
+            Stop::Closed("rate-limited: slow down"),
+            Status::Refused,
+            true,
+        ),
         (Stop::Silence, Status::Interrupted, true),
-        (Stop::Closed("error"), Status::Interrupted, true),
+        (
+            Stop::Closed("error: shutting down"),
+            Status::Interrupted,
+            true,
+        ),
+        // No `:`: no NIP-01 prefix.
+        (Stop::Closed("auth-required"), Status::Interrupted, true),
         // A page of only rejected events: not an empty page, and it moves no `until`.
         (Stop::Rejected(5), Status::Interrupted, true),
         (Stop::Rejected(1), Status::Interrupted, true),
-        (Stop::Closed("auth-required"), Status::RefusedAuth, false),
-        (Stop::Closed("restricted"), Status::RefusedAuth, false),
+        (
+            Stop::Closed("auth-required: sign in"),
+            Status::RefusedAuth,
+            false,
+        ),
+        (Stop::Closed("restricted:"), Status::RefusedAuth, false),
     ];
     for (stop, status, covers) in cases {
         // Before the first checkpoint nothing is checked; after it the checked stretch is written.
@@ -1261,6 +1276,68 @@ async fn stop_at_a_page_boundary() {
             .iter()
             .any(|f| !f.out && f.head() == ("EOSE", last.1))
     );
+}
+
+/// Restricted (review of #1683, finding 1): collect does not read its reports for 60 s, twice the silence limit, while
+/// the last copy of a page waits for room in the report channel (64 places). The relay sends the page's `EOSE` 70 s
+/// after the `REQ`, 10 s after collect reads again. A wait of our own chain is no silence of the relay
+/// (docs/spec/collect.md#req-walk, rule 7): the page ends with its `EOSE`, and the walk ends `ok` over its window.
+/// Source of truth: the test's own paused clock, which only `advance` moves past the blocked report, and the 64
+/// reports that the channel holds while the copy waits.
+#[tokio::test(start_paused = true)]
+async fn blocked_report_is_no_silence() {
+    // One copy per place of the channel, and one more that waits for room.
+    let corpus = fixtures::synthetic(65);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let events: Vec<String> = corpus
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+    let first = AtomicUsize::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+            if !history || first.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let mut answer: Vec<(Duration, String)> = events
+                .iter()
+                .map(|e| (Duration::ZERO, format!(r#"["EVENT","{sub}",{e}]"#)))
+                .collect();
+            answer.push((Duration::from_secs(70), format!(r#"["EOSE","{sub}"]"#)));
+            Up::Later(answer)
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 65,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    assert_eq!(run.open().await.session, SessionId(101));
+    // The channel fills with 64 copies; the 65th waits for room.
+    for _ in 0..10_000 {
+        if run.reports.len() == 64 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(run.reports.len(), 64);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!((end.status, end.window), (RowStatus::Ok, w));
+    let copies: HashSet<EventId> = reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Copy { copy, .. } => Some(copy.event().id),
+            _ => None,
+        })
+        .collect();
+    assert!(corpus.iter().all(|e| copies.contains(&e.id)));
 }
 
 /// Yields until the replay relay has counted `n` `REQ`s: a frame on loopback takes a few turns of the runtime.
