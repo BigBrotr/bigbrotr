@@ -16,6 +16,7 @@ pub(crate) mod tls;
 
 use std::collections::HashSet;
 
+use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Step, Walk, Window};
 use proptest::collection;
@@ -80,7 +81,10 @@ impl FakeRelay {
 pub(crate) enum Stop {
     Silence,
     Budget,
+    /// `CLOSED` with this text.
     Closed(&'static str),
+    /// The host is paused.
+    Refused,
     /// The page of the request at that step is this many events that fail admission.
     Rejected(usize),
 }
@@ -114,7 +118,8 @@ pub(crate) fn drive(
             match stop {
                 Stop::Silence => walk.on_silence(),
                 Stop::Budget => walk.on_budget(),
-                Stop::Closed(prefix) => walk.on_closed(prefix),
+                Stop::Closed(text) => walk.on_closed(Closed::parse(text)),
+                Stop::Refused => walk.on_refused(),
                 Stop::Rejected(n) => {
                     assert!(
                         matches!(walk.next(), Step::Request(_)),

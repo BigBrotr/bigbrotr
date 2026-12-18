@@ -15,7 +15,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
-use bigbrotr_core::refusal::Pause;
+use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, Received, SessionId, Window};
@@ -238,7 +238,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Step::Request(filter) => {
                     if self.paused() {
                         // A host pause that stops the next request is a refusal (docs/spec/collect.md#backoff).
-                        walk.on_closed("rate-limited");
+                        walk.on_refused();
                         continue;
                     }
                     if self.ctx.pool.credit().get() == 0 {
@@ -284,11 +284,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Answer::Eose => {
                             let _ = walk.on_page(&[], true);
                         }
-                        Answer::Closed(text) => walk.on_closed(prefix(&text)),
+                        Answer::Closed(text) => walk.on_closed(Closed::parse(&text)),
                         Answer::Lost | Answer::Unsent => walk.on_silence(),
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
-                        Answer::Refused { .. } | Answer::Paused => walk.on_closed("rate-limited"),
+                        Answer::Refused { .. } | Answer::Paused => walk.on_refused(),
                         // The reservation of the page is spent at credit 0: a check would hold none (rule 7).
                         Answer::Budget => walk.on_spent(),
                     }
@@ -354,7 +354,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         for chunk in ids.chunks(IDS_PER_FILTER) {
             if self.paused() {
                 // A check does not go out during a host pause: the stretch stays unproved.
-                walk.on_closed("rate-limited");
+                walk.on_refused();
                 return open;
             }
             if reserve.is_none() && self.ctx.pool.credit().get() == 0 {
@@ -382,10 +382,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match answer {
                 Answer::Eose => {}
                 // An id refused for AUTH is not checkable: neither served nor not served.
-                Answer::Closed(text) if matches!(prefix(&text), "auth-required" | "restricted") => {
-                }
+                Answer::Closed(text) if Closed::parse(&text).status() == Status::RefusedAuth => {}
                 Answer::Closed(text) => {
-                    walk.on_closed(prefix(&text));
+                    walk.on_closed(Closed::parse(&text));
                     return open;
                 }
                 Answer::Lost | Answer::Unsent => {
@@ -397,7 +396,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return open;
                 }
                 Answer::Refused { .. } | Answer::Paused => {
-                    walk.on_closed("rate-limited");
+                    walk.on_refused();
                     return open;
                 }
                 // The answer does not fit the reservation at credit 0: the stretch stays unproved.
@@ -888,11 +887,6 @@ impl<R> Ctx<R> {
 fn starving(socket: &Socket, starved: u64) -> bool {
     let now = socket.ws.get_ref().starved();
     now != starved || now % 2 == 1
-}
-
-/// The machine-readable prefix of a `CLOSED` text: what comes before the first `:`.
-fn prefix(text: &str) -> &str {
-    text.split(':').next().unwrap_or_default()
 }
 
 fn status(s: walk::Status) -> Status {
