@@ -102,7 +102,7 @@ pub async fn read(stack: &Stack) -> io::Result<Idle> {
         let now = tokio::time::Instant::now();
         let last = stack::scrape(&addr).map(|t| stack::metric(&t, COLD));
         match last {
-            Some(Some(v)) if v == 0.0 => {
+            Some(Some(0.0)) => {
                 let since = *zero_since.get_or_insert(now);
                 if now - since >= QUIET {
                     break;
