@@ -7,13 +7,18 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use std::collections::{BTreeMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::Store;
-use bigbrotr_store::ops::doctor::{DoctorDoc, Invariants, RECONCILE, Severity, run_waiting};
+use bigbrotr_store::ops::doctor::{
+    Day, DoctorDoc, Invariants, RECONCILE, Severity, check_day, closed_days, run_at, run_waiting,
+};
+use bigbrotr_store::ops::prune::{self, History};
 use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
+use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
+use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
 use serde_json::Value;
@@ -21,7 +26,10 @@ use serde_json::Value;
 use super::{W_MS, another_store, copy, json, record, schema_errors, session};
 
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
-    let report = OpsCmd::Doctor.run(db.store()).await.unwrap();
+    let report = OpsCmd::Doctor { full: false }
+        .run(db.store())
+        .await
+        .unwrap();
     let doc = match &report {
         OpsReport::Doctor(d) => (**d).clone(),
         other => panic!("not a doctor document: {other:?}"),
@@ -179,8 +187,8 @@ async fn finds_seeded_faults() {
 }
 
 // Property: one document renders on a terminal as in a pipe, with `✓` for each `ok` mark and `✗` for each `error:`
-// (docs/spec/cli.md#output), and nothing else changes. Source of truth: the one fault planted here, so 10 checks pass
-// (2 engines, 3 schema, 5 invariants) and 3 marks fail (its invariant, the summary, its finding).
+// (docs/spec/cli.md#output), and nothing else changes. Source of truth: the one fault planted here, so 11 checks pass
+// (2 engines, 3 schema, 5 invariants, the detached parts) and 3 marks fail (its invariant, the summary, its finding).
 #[tokio::test]
 async fn marks_on_a_terminal() {
     let db = TempDb::new().await;
@@ -206,7 +214,7 @@ async fn marks_on_a_terminal() {
     }
     assert_eq!(
         (terminal.matches('✓').count(), terminal.matches('✗').count()),
-        (10, 3),
+        (11, 3),
         "{terminal}"
     );
 }
@@ -253,7 +261,8 @@ async fn epoch_during_the_run_is_no_fault() {
         .batch_execute("BEGIN; LOCK TABLE cursor IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let mut run = tokio::spawn(async move { OpsCmd::Doctor.run(&doctor_store).await });
+    let mut run =
+        tokio::spawn(async move { OpsCmd::Doctor { full: false }.run(&doctor_store).await });
     tokio::select! {
         () = waiting(&db) => {}
         r = &mut run => panic!("doctor ended before it read the cursors: {r:?}"),
@@ -639,9 +648,11 @@ fn committed_schema() -> Value {
 }
 
 // Property: the document validates against the committed schema with no key beyond it, starts with "format" then
-// "ok", and a clean, migrated TempDb exits 0; the same holds for a document with a finding and for one whose
-// schema is behind (`data` and `invariants` null, exit 3). Source of truth: crates/store/schemas/doctor-1.json,
-// read as JSON Schema by `schema_errors`, and docs/spec/cli.md#json-contract.
+// "ok", and a clean, migrated TempDb (a fresh install) exits 0 with every invariant and `detached_parts` 0 and no key
+// of a stored day or a snapshot; the same holds for a document with a finding, for one with every v0.3 key (a
+// stored day and a part snapshot), and for one whose schema is behind (`data` and `invariants` null, the v0.3 keys
+// absent, exit 3). Source of truth: crates/store/schemas/doctor-1.json, read as JSON Schema by `schema_errors`, and
+// docs/spec/cli.md#json-contract.
 #[tokio::test]
 async fn json_matches_schema() {
     let schema = committed_schema();
@@ -666,9 +677,34 @@ async fn json_matches_schema() {
     assert_eq!(value["ok"], true);
     assert_eq!(value["data"]["first_seen_min"], Value::Null);
     assert_eq!(value["findings"], serde_json::json!([]));
+    assert!(
+        value["invariants"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|n| n == 0)
+    );
+    assert_eq!(value["detached_parts"], 0);
+    for absent in ["invariants_checked_to", "parts", "prune"] {
+        assert!(value.get(absent).is_none(), "{absent}");
+    }
     assert_eq!(
         value["summary"],
-        serde_json::json!({"ok": 10, "warn": 0, "fail": 0})
+        serde_json::json!({"ok": 11, "warn": 0, "fail": 0})
+    );
+
+    let stored = TempDb::new().await;
+    record(&stored, &synthetic(3)).await;
+    check_closed(&stored, D + 2).await;
+    snapshot(&stored).await;
+    let report = OpsReport::Doctor(Box::new(doctor_on(&stored, D + 2, false).await.1));
+    let value = check(&report);
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(value["invariants_checked_to"], "2026-12-10");
+    assert_eq!(value["parts"]["uncovered"], 0);
+    assert_eq!(
+        value["summary"],
+        serde_json::json!({"ok": 12, "warn": 0, "fail": 0})
     );
 
     let faulty = TempDb::new().await;
@@ -685,11 +721,579 @@ async fn json_matches_schema() {
     assert_eq!(report.exit_code(), 3);
     assert_eq!(value["data"], Value::Null);
     assert_eq!(value["invariants"], Value::Null);
+    for absent in ["invariants_checked_to", "detached_parts", "parts"] {
+        assert!(value.get(absent).is_none(), "{absent}");
+    }
     assert_eq!(value["schema"]["clickhouse"]["applied"], 0);
     assert_eq!(
         value["findings"][0]["fix"],
         serde_json::json!(["bigbrotr migrate"])
     );
+}
+
+/// The insert day of the epoch of `record`: 2026-12-09.
+const D: Day = 20_796;
+/// One UTC day in milliseconds.
+const DAY_MS: i64 = 86_400_000;
+
+/// `doctor` on the insert day `today` with no bound on the wait, as `--full` when `full`; its exit code and document.
+async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, DoctorDoc) {
+    let doc = run_at(db.store(), NO_BOUND, today, full).await.unwrap();
+    (OpsReport::Doctor(Box::new(doc.clone())).exit_code(), doc)
+}
+
+/// A sighting of the key `(1700000000, byte × 32)` with no body, on the insert day `ins`.
+async fn lone_sighting(db: &TempDb, ins: Day, byte: u8) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             VALUES (1700000000, unhex(repeat(?, 32)), 1, 'req', 0, now64(3), ?, 1)",
+        )
+        .bind(format!("{byte:02x}"))
+        .bind(ins)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// A body of the key `(1700000000, byte × 32)` on the insert day `ins`.
+async fn body(db: &TempDb, ins: Day, byte: u8) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat(?, 32)), unhex(repeat('00', 64)), \
+             [], '', 0, 'meta', ?)",
+        )
+        .bind(format!("{byte:02x}"))
+        .bind(ins)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The rows of `invariant_day`: `(ins, name, value)`, in order.
+async fn stored_rows(db: &TempDb) -> Vec<(Day, String, i64)> {
+    db.postgres()
+        .query(
+            "SELECT ins, name, value FROM invariant_day ORDER BY ins, name",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+/// Checks every day that `closed_days` gives at `today`, as maintain does; returns those days.
+async fn check_closed(db: &TempDb, today: Day) -> Vec<Day> {
+    let days = closed_days(db.store(), today).await.unwrap();
+    for d in &days {
+        let checks = check_day(db.store(), *d, SystemTime::now()).await.unwrap();
+        assert!(checks.is_some(), "no prune runs: day {d} is checked");
+    }
+    days
+}
+
+/// An empty epoch of collect sealed on the insert day `ins`: its `batch` row.
+async fn batch_on(writer: &mut Writer, number: u64, ins: Day) {
+    let mut epoch = bigbrotr_store::testkit::epoch(number);
+    let at = i64::from(ins) * DAY_MS + 1_000;
+    bigbrotr_store::testkit::seal(&mut epoch, at, at - 1_000);
+    writer.commit(&epoch).await.unwrap();
+}
+
+// Property: day d stays open while collect holds its lock and has no `batch` row with `ins` > d, also when it holds
+// the lock with no `batch` row at all; it closes at such a row, or when the lock is free; a day that has not ended is
+// never closed. A running import holds its own job lock and keeps the day open the same way. The days come oldest
+// first, from the first insert day of the record, and a checked day is not given again. Source of truth: the rule of
+// docs/spec/statistics.md#day-job ("When a day is closed", the batch row and the lock as the issue gives them), the
+// `batch` rows and the locks taken here, and the insert day of the record (`D`).
+#[tokio::test]
+async fn day_closure() {
+    let db = TempDb::new().await;
+    assert_eq!(
+        closed_days(db.store(), D + 5).await.unwrap(),
+        Vec::<Day>::new()
+    );
+    let collect = another_store(&db).await;
+    let lock = collect.collect_lock().await.unwrap();
+    // The lock held with no batch row: nothing is closed, though the record has rows of day D.
+    body(&db, D, 0x0a).await;
+    assert_eq!(
+        closed_days(db.store(), D + 2).await.unwrap(),
+        Vec::<Day>::new()
+    );
+
+    record(&db, &synthetic(3)).await;
+    let mut writer = db.writer().await;
+    assert_eq!(
+        closed_days(db.store(), D + 2).await.unwrap(),
+        Vec::<Day>::new()
+    );
+    batch_on(&mut writer, 2, D + 1).await;
+    assert_eq!(closed_days(db.store(), D + 2).await.unwrap(), vec![D]);
+    // D + 1 has ended, and collect has no batch after it.
+    assert_eq!(closed_days(db.store(), D + 3).await.unwrap(), vec![D]);
+    // Day D + 2 has not ended at D + 2.
+    batch_on(&mut writer, 3, D + 2).await;
+    assert_eq!(
+        closed_days(db.store(), D + 2).await.unwrap(),
+        vec![D, D + 1]
+    );
+
+    drop(lock);
+    collect_gone(&db).await;
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1, D + 2, D + 3]
+    );
+
+    // A running import with its job lock and a batch row of D + 2: D + 2 stays open while it holds the lock.
+    let import = pg_session(&db).await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO job (name, state) VALUES ('import:7', 'running'); \
+             INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (100, 'import:7', now(), 20798, 1, 1)",
+        )
+        .await
+        .unwrap();
+    let held: bool = import
+        .query_one("SELECT pg_try_advisory_lock(hashtext('import:7'))", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(held);
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1]
+    );
+    drop(import);
+    within("the import lock is free", async {
+        while closed_days(db.store(), D + 4).await.unwrap().len() < 4 {}
+    })
+    .await;
+
+    // Day D checked: the next call starts after it.
+    assert!(
+        check_day(db.store(), D, SystemTime::now())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D + 1, D + 2, D + 3]
+    );
+}
+
+/// A PostgreSQL session of its own on the database of `db`; dropping it ends the session.
+async fn pg_session(db: &TempDb) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+/// The two invariants that read the record, from a document.
+fn record_checks(doc: &DoctorDoc) -> (u64, u64) {
+    let inv = doc.invariants.unwrap();
+    (inv.sightings_without_event, inv.events_without_sighting)
+}
+
+// Property: the two checks of a closed day are stored once in `invariant_day` with their values, and doctor reads the
+// stored rows: a sighting without event and a body without sighting seeded on closed day D give values 1 and doctor
+// exit 3, with the stored day named in the finding and `invariants_checked_to` the last closed day; `--full` gives the
+// same values. The same faults on the open day are found directly, with no row stored for that day. A stored row is
+// what doctor reads: after the body of the stored fault arrives, doctor still counts it and `--full` does not, and
+// nothing writes the new value (docs/spec/collect.md#prune-pause). A row of a day that is not closed is not read.
+// Source of truth: the faults seeded here with SQL on chosen insert days, the rule of docs/spec/data.md#write-chain
+// ("What each check costs"), and the closure at `today` with no collect lock.
+#[tokio::test]
+async fn stored_invariants() {
+    let db = TempDb::new().await;
+    record(&db, &synthetic(5)).await;
+    lone_sighting(&db, D, 0xa1).await;
+    body(&db, D, 0xb1).await;
+    let today = D + 2;
+    assert_eq!(check_closed(&db, today).await, vec![D, D + 1]);
+    assert_eq!(
+        stored_rows(&db).await,
+        vec![
+            (D, "events_without_sighting".to_owned(), 1),
+            (D, "sightings_without_event".to_owned(), 1),
+            (D + 1, "events_without_sighting".to_owned(), 0),
+            (D + 1, "sightings_without_event".to_owned(), 0),
+        ]
+    );
+    assert!(closed_days(db.store(), today).await.unwrap().is_empty());
+
+    let (exit, doc) = doctor_on(&db, today, false).await;
+    assert_eq!((exit, record_checks(&doc)), (3, (1, 1)));
+    assert_eq!(doc.invariants_checked_to.as_deref(), Some("2026-12-10"));
+    assert!(
+        doc.findings
+            .iter()
+            .all(|f| f.detail.ends_with("stored for insert days 2026-12-09")),
+        "{:?}",
+        doc.findings
+    );
+    let (exit, full) = doctor_on(&db, today, true).await;
+    assert_eq!((exit, record_checks(&full)), (3, (1, 1)));
+    assert_eq!(full.invariants, doc.invariants);
+    assert_eq!(full.invariants_checked_to, None);
+
+    // The same faults on the open day: found directly, and no row is stored for it.
+    lone_sighting(&db, today, 0xa2).await;
+    body(&db, today, 0xb2).await;
+    let (exit, doc) = doctor_on(&db, today, false).await;
+    assert_eq!((exit, record_checks(&doc)), (3, (2, 2)));
+    assert_eq!(record_checks(&doctor_on(&db, today, true).await.1), (2, 2));
+    assert_eq!(stored_rows(&db).await.len(), 4);
+
+    // A row of the open day, written by hand with 0, is not read: the open day is still read on the record.
+    for name in [
+        Invariant::SightingsWithoutEvent,
+        Invariant::EventsWithoutSighting,
+    ] {
+        invariant_day::put(
+            db.postgres(),
+            &Check {
+                ins: today,
+                name,
+                value: 0,
+                checked_at: SystemTime::now(),
+                ms: 0,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let (_, doc) = doctor_on(&db, today, false).await;
+    assert_eq!(record_checks(&doc), (2, 2));
+    assert_eq!(doc.invariants_checked_to.as_deref(), Some("2026-12-10"));
+
+    // The stale stored row: the body of the stored sighting and a sighting of the stored body arrive on day D. Doctor
+    // reads the stored values; `--full` reads the record.
+    body(&db, D, 0xa1).await;
+    lone_sighting(&db, D, 0xb1).await;
+    assert_eq!(record_checks(&doctor_on(&db, today, false).await.1), (2, 2));
+    assert_eq!(record_checks(&doctor_on(&db, today, true).await.1), (1, 1));
+}
+
+/// Breaks the first active part of `table` on disk and loads the table again, as a server start after a lost write
+/// does: the engine sets the part aside in `detached/` with the reason `broken-on-start`. The part is a file of the
+/// engine's own disk, so the test cuts it inside the ClickHouse container of compose.yaml, which its host name
+/// names. Returns the reason that `system.detached_parts` gives.
+async fn break_a_part(db: &TempDb, table: &str) -> String {
+    let ch = db.clickhouse();
+    let (host, path): (String, String) = ch
+        .query(
+            "SELECT hostName(), path FROM system.parts \
+             WHERE database = currentDatabase() AND table = ? AND active ORDER BY name LIMIT 1",
+        )
+        .bind(table)
+        .fetch_one()
+        .await
+        .unwrap();
+    let cut = std::process::Command::new("docker")
+        .args(["exec", &host, "sh", "-c"])
+        .arg(format!(
+            "f=$(ls {path}*.bin | head -n 1) && truncate -s 3 \"$f\""
+        ))
+        .status()
+        .unwrap();
+    assert!(cut.success(), "docker exec {host}");
+    for sql in [
+        format!("DETACH TABLE {table}"),
+        format!("ATTACH TABLE {table}"),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
+    }
+    ch.query("SELECT assumeNotNull(reason) FROM system.detached_parts WHERE database = currentDatabase() AND table = ?")
+        .bind(table)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: a broken part of `events` set aside by the engine makes `detached_parts` 1, a problem with its finding,
+// and exit 3; a broken part of `tags`, a locator rebuilt from the record, and a part that a user detached do not
+// count. Source of truth: the part cut here on the engine's disk, and the reason the engine gives for it in
+// `system.detached_parts`, read as the admin user.
+#[tokio::test]
+async fn detached_record_part() {
+    let db = TempDb::new().await;
+    record(&db, &synthetic(5)).await;
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), doc.detached_parts), (0, Some(0)));
+
+    // A part of a record table that a user detached has no reason: it is no damage.
+    let ch = db.clickhouse();
+    ch.query(
+        "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
+         SELECT 1, 1, unhex(repeat('aa', 32)), 1700000000, 1, 'known', 'served', now64(3), 20796",
+    )
+    .execute()
+    .await
+    .unwrap();
+    let part: String = ch
+        .query(
+            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'samples' AND active LIMIT 1",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    ch.query(&format!("ALTER TABLE samples DETACH PART '{part}'"))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(doctor(&db).await.1.detached_parts, Some(0));
+
+    ch.query("INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd', 20796)")
+        .execute()
+        .await
+        .unwrap();
+    assert!(break_a_part(&db, "tags").await.starts_with("broken"));
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), doc.detached_parts), (0, Some(0)));
+
+    assert!(break_a_part(&db, "events").await.starts_with("broken"));
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), doc.detached_parts), (3, Some(1)));
+    let keys: Vec<&str> = doc.findings.iter().map(|f| f.key.as_str()).collect();
+    assert!(keys.contains(&"detached_parts"), "{keys:?}");
+    assert!(
+        report
+            .text()
+            .contains("detached    broken or unexpected parts of record tables 1 error:"),
+        "{}",
+        report.text()
+    );
+}
+
+/// Records the active parts of the record tables in `part_snapshot`, as maintain's daily snapshot does.
+async fn snapshot(db: &TempDb) {
+    let parts: Vec<(String, String, i64, i64, u64)> = db
+        .clickhouse()
+        .query(
+            "SELECT table, partition_id, min_block_number, max_block_number, rows FROM system.parts \
+             WHERE active AND database = currentDatabase() AND table IN (SELECT name FROM system.tables \
+               WHERE database = currentDatabase() AND storage_policy = 'record')",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let parts: Vec<Part> = parts
+        .into_iter()
+        .map(|(tbl, partition, min_block, max_block, rows)| Part {
+            tbl,
+            partition,
+            min_block,
+            max_block,
+            rows: i64::try_from(rows).unwrap(),
+        })
+        .collect();
+    assert!(!parts.is_empty());
+    part_snapshot::replace(db.postgres(), SystemTime::now(), &parts)
+        .await
+        .unwrap();
+}
+
+/// One `samples` row asked at `asked_s`: one insert, so one part of the month of `asked_s`.
+async fn sample(db: &TempDb, asked_s: u64) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
+             SELECT 1, 1, unhex(repeat('aa', 32)), 1700000000, 1, 'known', 'served', toDateTime64(?, 3), 20796",
+        )
+        .bind(asked_s)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The active parts of `samples` in `partition`, oldest block first.
+async fn parts_of(db: &TempDb, partition: &str) -> Vec<String> {
+    db.clickhouse()
+        .query(
+            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'samples' AND active \
+             AND partition_id = ? ORDER BY min_block_number",
+        )
+        .bind(partition)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+fn uncovered(doc: &DoctorDoc) -> u64 {
+    doc.parts.as_ref().map(|p| p.uncovered).unwrap()
+}
+
+// Property: each block range of the part snapshot that no active part of its partition holds is a problem (exit 3,
+// the finding `parts.uncovered`); a range that a merge joined into a larger part stays covered; a partition that a
+// prune dropped since the snapshot is none, and a prune before the snapshot excuses no later loss of the same month.
+// With no snapshot the key is absent. Source of truth: the parts of `system.parts` recorded here as maintain records
+// them, the parts dropped here by hand, and the `prune_log` rows of the real prune.
+#[tokio::test]
+async fn uncovered_part_range() {
+    let (db, _, _) = super::prune::setup().await;
+    let ch = db.clickhouse();
+    assert_eq!(doctor(&db).await.1.parts, None);
+    snapshot(&db).await;
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0));
+
+    // Three parts of one month of samples in the snapshot, then merged into one: every range is covered.
+    let feb = super::prune::month("2025-02").start_s();
+    for s in [10, 20, 30] {
+        sample(&db, feb + s).await;
+    }
+    snapshot(&db).await;
+    for table in ["events", "sightings", "samples"] {
+        ch.query(&format!("OPTIMIZE TABLE {table} FINAL"))
+            .execute()
+            .await
+            .unwrap();
+    }
+    assert_eq!(parts_of(&db, "202502").await.len(), 1);
+    assert_eq!(uncovered(&doctor(&db).await.1), 0);
+
+    // The prune drops the months before M from three tables after the snapshot: none is uncovered.
+    super::prune::prune_m(db.store()).await.unwrap();
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0));
+
+    // A hole: three parts of one month, the middle one lost.
+    let mar = super::prune::month("2025-03").start_s();
+    for s in [10, 20, 30] {
+        sample(&db, mar + s).await;
+    }
+    snapshot(&db).await;
+    let middle = parts_of(&db, "202503").await.remove(1);
+    ch.query(&format!("ALTER TABLE samples DROP PART '{middle}'"))
+        .execute()
+        .await
+        .unwrap();
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), uncovered(&doc)), (3, 1));
+    assert!(
+        doc.findings.iter().any(|f| f.key == "parts.uncovered"),
+        "{:?}",
+        doc.findings
+    );
+    assert!(report.text().contains(" · uncovered block ranges 1 error:"));
+
+    // A month that comes back after the prune and is then lost: the prune came before this snapshot, so it counts.
+    let nov = super::prune::month("2024-11").start_s();
+    sample(&db, nov + 10).await;
+    snapshot(&db).await;
+    ch.query("ALTER TABLE samples DROP PARTITION ID '202411'")
+        .execute()
+        .await
+        .unwrap();
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), uncovered(&doc)), (3, 1));
+}
+
+// Property (race): a merge or a prune while doctor reads leaves no range uncovered. Merges run in a loop beside 20
+// runs of doctor; a prune stopped after its step 2 (sightings and samples dropped, events not yet) is read by doctor
+// with the prune warning and no uncovered range. Source of truth: the snapshot taken before both, and the rule that a
+// merge only joins ranges (docs/spec/cli.md#doctor, `parts`).
+#[tokio::test]
+async fn parts_read_beside_merges_and_a_prune() {
+    let (db, _, _) = super::prune::setup().await;
+    let jan = super::prune::month("2025-01").start_s();
+    for s in 0..6 {
+        sample(&db, jan + s).await;
+    }
+    snapshot(&db).await;
+    let merger = another_store(&db).await;
+    let ch = db.clickhouse().clone();
+    let merges = tokio::spawn(async move {
+        for s in 6..26 {
+            ch.query(
+                "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
+                 SELECT 1, 1, unhex(repeat('aa', 32)), 1700000000, 1, 'known', 'served', toDateTime64(?, 3), 20796",
+            )
+            .bind(jan + s)
+            .execute()
+            .await
+            .unwrap();
+            ch.query("OPTIMIZE TABLE samples FINAL")
+                .execute()
+                .await
+                .unwrap();
+        }
+        drop(merger);
+    });
+    for _ in 0..20 {
+        assert_eq!(uncovered(&doctor(&db).await.1), 0);
+    }
+    merges.await.unwrap();
+
+    let store = another_store(&db).await;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let during = seen.clone();
+    let reader = another_store(&db).await;
+    prune::before_awaiting_after(
+        &store,
+        super::prune::month(super::prune::M),
+        History::LiveOnly,
+        2,
+        async move {
+            let doc = run_waiting(&reader, Duration::ZERO).await.unwrap();
+            *during.lock().unwrap() = Some(doc);
+        },
+    )
+    .await
+    .unwrap();
+    let doc = seen.lock().unwrap().take().unwrap();
+    assert_eq!(uncovered(&doc), 0);
+    assert!(doc.prune.is_some());
+    assert!(doc.ok, "{:?}", doc.findings);
+}
+
+// Property (restricted): a ClickHouse user that may not read `system.detached_parts` gets no document and the
+// engine's ACCESS_DENIED that names the table, never a 0 for a check it could not do. Source of truth: the grants of
+// the user `census` in the migrations, which name no system table.
+#[tokio::test]
+async fn detached_read_denied_is_an_error() {
+    let db = TempDb::new().await;
+    record(&db, &synthetic(3)).await;
+    let census = db.store_as("census").await;
+    let e = run_waiting(&census, NO_BOUND).await.unwrap_err();
+    let text = e.to_string();
+    assert!(
+        text.contains("ACCESS_DENIED") && text.contains("system.detached_parts"),
+        "{text}"
+    );
+    assert_eq!(e.exit_code(), 1);
+}
+
+// Property (race): while a prune action is `running` in `prune_log` (here one killed after its step 2: the sightings
+// of the months before M dropped, their events not yet), `check_day` stores no row, since its counts hold what the
+// action removed in part; after the action is finished, the same day is stored with 0. Source of truth: the `running`
+// row of the real prune, the record of `setup` (every body with its sightings, insert day D), and
+// docs/spec/data.md#prune-restart.
+#[tokio::test]
+async fn check_day_waits_for_a_running_prune() {
+    let (db, _, _) = super::prune::setup().await;
+    let m = super::prune::month(super::prune::M);
+    prune::before_killed_after(&another_store(&db).await, m, History::LiveOnly, 2)
+        .await
+        .unwrap();
+    assert_eq!(closed_days(db.store(), D + 1).await.unwrap(), vec![D]);
+    assert_eq!(
+        check_day(db.store(), D, SystemTime::now()).await.unwrap(),
+        None
+    );
+    assert_eq!(stored_rows(&db).await, Vec::new());
+
+    prune::finish_running(db.store()).await.unwrap();
+    assert_eq!(check_closed(&db, D + 1).await, vec![D]);
+    assert!(stored_rows(&db).await.iter().all(|(_, _, v)| *v == 0));
 }
 
 /// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` sightings.
@@ -848,19 +1452,6 @@ async fn journaled_cut_epoch_is_no_fault() {
     assert_eq!(report.exit_code(), 0);
 }
 
-/// A body with no sighting, at `created_at` 1700000000, whose id is 32 times the byte `b`.
-async fn body(db: &TempDb, b: u8) {
-    db.clickhouse()
-        .query(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('{b:02x}', 32)), unhex(repeat('00', 64)), \
-             [], '', 0, 'meta', 20797)"
-        ))
-        .execute()
-        .await
-        .unwrap();
-}
-
 /// A journal entry of the body of `id` at `created_at`, served by `relay`.
 fn entry(created_at: u64, id: [u8; 32], relay: RelayId, first_seen: i64) -> Entry {
     Entry {
@@ -888,7 +1479,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
     let (relays, mut ids) = record(&db, &events).await;
     plant(&db, "event with no sighting", &relays, &mut ids).await;
     for b in [0xe1, 0xe2, 0xe3] {
-        body(&db, b).await;
+        body(&db, D + 1, b).await;
     }
     let sighted = &events[0];
     let entries = [
@@ -931,7 +1522,10 @@ async fn journal_row_hides_only_its_cut_bodies() {
         .execute("UPDATE epoch_journal SET n = n + 1", &[])
         .await
         .unwrap();
-    let e = OpsCmd::Doctor.run(db.store()).await.unwrap_err();
+    let e = OpsCmd::Doctor { full: false }
+        .run(db.store())
+        .await
+        .unwrap_err();
     assert!(
         e.to_string()
             .contains(&format!("read the journal row of epoch {acknowledged}")),
@@ -1231,10 +1825,10 @@ async fn foreign_query_is_no_chain_insert() {
 // Property: a user that cannot read `system.processes` never takes the writer as stopped: with the lock free and a
 // body with no sighting, doctor as `census` gives no document and the engine's ACCESS_DENIED error, which names
 // `system.processes`. While collect holds the lock, doctor waits for its next epoch and reads no process: `census`
-// gets past the invariants, and its first refused read is `system.disks`, which no migration grants to `census`
-// either (migrations/clickhouse/0004_disk_reads.sql grants it to `collect` only). `census` is never a user of doctor
+// gets past the invariants, and its first refused read is `system.detached_parts`, which no migration grants to
+// `census` either (migrations/clickhouse/0010_detached_reads.sql grants it to `collect` only). `census` is never a user of doctor
 // (cli.md#doctor), so "census gets its report" reads as: it passes the wait with no read of `system.processes`, and
-// its first error names `system.disks` and not `system.processes`. Source of truth: the grants of
+// its first error names `system.detached_parts` and not `system.processes`. Source of truth: the grants of
 // migrations/clickhouse, and the body planted here with SQL.
 #[tokio::test]
 async fn no_processes_read_is_an_error() {
@@ -1268,7 +1862,7 @@ async fn no_processes_read_is_an_error() {
         },
     )
     .await;
-    assert!(denied(&e, "system.disks"), "{e}");
+    assert!(denied(&e, "system.detached_parts"), "{e}");
     assert!(!format!("{e:?}").contains("system.processes"), "{e:?}");
     drop(collect);
 }

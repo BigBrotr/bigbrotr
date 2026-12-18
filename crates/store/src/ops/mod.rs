@@ -22,7 +22,11 @@ pub enum OpsCmd {
     #[command(subcommand)]
     Backup(backup::BackupCmd),
     /// Check engines, schema, data and the invariants of the record (docs/spec/cli.md#doctor)
-    Doctor,
+    Doctor {
+        /// Read every insert day of the record again, in place of the stored checks of the closed days
+        #[arg(long)]
+        full: bool,
+    },
     /// Rebuild cursors and identities from the record
     Reconcile,
     /// Compute ids and verify signatures of stored events again (docs/spec/cli.md#short-commands)
@@ -79,12 +83,12 @@ impl OpsCmd {
 
     /// Each command but `doctor`, which reports the schema itself, first reads the ledgers.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
-        if !matches!(self, OpsCmd::Doctor) {
+        if !matches!(self, OpsCmd::Doctor { .. }) {
             unmigrated(store).await?;
         }
         match self {
             OpsCmd::Backup(cmd) => cmd.run(store).await.map(OpsReport::Backup),
-            OpsCmd::Doctor => doctor::run(store)
+            OpsCmd::Doctor { full } => doctor::run(store, full)
                 .await
                 .map(|d| OpsReport::Doctor(Box::new(d))),
             OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
