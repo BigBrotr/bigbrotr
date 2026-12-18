@@ -201,11 +201,16 @@ mod tests {
     use super::*;
     use crate::testkit::TempDb;
 
+    /// The backend of `c`, read by a simple query, so that no request of `c` is left without its answer: `query_one`
+    /// with a text prepares a named statement and, when it drops, sends its Close with no wait. A backend ended before
+    /// that answer ends a client that waits for one, and `Ended::idle` is false.
     async fn backend(c: &Client) -> i32 {
-        c.query_one("SELECT pg_backend_pid()", &[])
-            .await
-            .unwrap()
-            .get(0)
+        let answer = c.simple_query("SELECT pg_backend_pid()").await.unwrap();
+        let pid = answer.iter().find_map(|m| match m {
+            tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0),
+            _ => None,
+        });
+        pid.unwrap().parse().unwrap()
     }
 
     fn postgres(source: tokio_postgres::Error) -> Error {
