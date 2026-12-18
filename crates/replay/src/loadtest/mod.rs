@@ -11,6 +11,7 @@
 pub mod ch;
 pub mod crash;
 pub mod feed;
+pub mod idle;
 pub mod oom;
 pub mod pass;
 pub mod report;
@@ -243,6 +244,15 @@ impl Relays {
         })
     }
 
+    /// Stops every relay: no listener, no connection, so collect can neither read nor reconnect.
+    async fn stop(&self) {
+        for server in &self.servers {
+            for r in 0..server.urls().len() {
+                server.kill(r).await;
+            }
+        }
+    }
+
     fn len(&self) -> usize {
         self.servers.iter().map(|s| s.urls().len()).sum()
     }
@@ -405,6 +415,14 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         return Err(e);
     }
     let first = stack.containers();
+    // The collect of the row `idle` at `start`: read after `up`, before the first step.
+    let start = match idle::reading(&stack, "collect") {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = stack.down();
+            return Err(e);
+        }
+    };
     // The OOM kills of collect and ClickHouse, followed from `started_ms` (docs/spec/code.md#load-report).
     let watches = match watch(&stack, started_ms) {
         Ok(w) => w,
@@ -444,6 +462,7 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         measured: &measured,
         first: &first,
         last: &last,
+        start: &start,
         corpus_skipped: source.skipped.counts(),
         folder,
     };
@@ -504,6 +523,8 @@ struct Report<'a> {
     /// The containers at the start and at the end of the run.
     first: &'a [Container],
     last: &'a [Container],
+    /// The collect of the row `idle` after `up`.
+    start: &'a idle::Reading,
     corpus_skipped: Vec<(&'static str, u64)>,
     folder: &'a Path,
 }
@@ -521,6 +542,7 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         measured,
         first,
         last,
+        start,
         corpus_skipped,
         folder,
     } = run;
@@ -530,6 +552,7 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         row4,
         row5,
         restarts,
+        idle,
         ..
     } = measured;
     let errors = stack::memory_errors(first, last, restarts);
@@ -612,6 +635,15 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
             measures.push(Measure::new(5, None, name, json!(round(*v, 3))));
         }
     }
+    // The last row of the run; the steps carry rows 1 and 2.
+    let last_row = if row5.is_some() {
+        Some(5)
+    } else if row4.is_some() {
+        Some(4)
+    } else {
+        (!steps_done.is_empty()).then_some(2)
+    };
+    measures.extend(idle_measures(start, idle, last_row));
 
     let mut md = String::new();
     let _ = writeln!(
@@ -729,6 +761,11 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
     );
     let _ = writeln!(
         md,
+        "idle  live {} · history {} · message {} · started {} {}",
+        idle.pools[0], idle.pools[1], idle.pools[2], start.started_ms, idle.collect.started_ms
+    );
+    let _ = writeln!(
+        md,
         "report {} · metrics.parquet",
         folder.join("report.md").display()
     );
@@ -763,6 +800,24 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
             .collect::<serde_json::Map<String, Value>>(),
     });
     (doc, md, passed)
+}
+
+/// The row `idle` (docs/spec/code.md#load-report): one `pool_bytes` per pool `during` the last row of the run (none
+/// when no row ran), then `collect_container` and `collect_started_ms` at `start` and at `idle`, as read.
+fn idle_measures(start: &idle::Reading, idle: &idle::Idle, during: Option<u8>) -> Vec<Measure> {
+    let mut out = Vec::new();
+    for (pool, bytes) in idle::POOLS.iter().zip(idle.pools) {
+        let m = Measure::idle("pool_bytes", json!(bytes)).with("pool", pool);
+        out.push(match during {
+            Some(row) => m.during(row),
+            None => m,
+        });
+    }
+    for (at, r) in [("start", start), ("idle", &idle.collect)] {
+        out.push(Measure::idle("collect_container", json!(r.container)).with("at", at));
+        out.push(Measure::idle("collect_started_ms", json!(r.started_ms)).with("at", at));
+    }
+    out
 }
 
 fn round(v: f64, places: i32) -> f64 {
@@ -1028,6 +1083,8 @@ struct Measured {
     row5: Option<Row5>,
     /// The stops and starts of services that rows made.
     restarts: Vec<stack::Restart>,
+    /// The idle reading after the last row.
+    idle: idle::Idle,
 }
 
 /// The measures of row 4 and its row 0.
@@ -1206,11 +1263,14 @@ async fn measure(
     } else {
         None
     };
-    // Row 5 is the last row: the idle pools of v0.2 are read after it (docs/spec/code.md#load-report, `idle`).
     let row5 = match &plan.row5 {
         Some(r5) => Some(row5_run(&mut run, source, r5, plan.step_s).await?),
         None => None,
     };
+    // The row `idle` after the last row (docs/spec/flow.md#idle-pools): no relay can send, then the reading.
+    net.stop().await;
+    hostiles.stop().await;
+    let idle = idle::read(stack).await?;
     // Row 3 needs both: collect walks no history before its history issue (it asks only the gap of its live
     // sessions), and the fed relays of this harness hold none (`Handle::feed` keeps no copy).
     let row3_missing =
@@ -1234,6 +1294,7 @@ async fn measure(
         row4,
         row5,
         restarts,
+        idle,
     })
 }
 
@@ -1610,6 +1671,10 @@ mod tests {
             row4: None,
             row5: None,
             restarts: Vec::new(),
+            idle: idle::Idle {
+                pools: [0, 4096, 0],
+                collect: START.clone(),
+            },
         };
         let report = Report {
             args: &args,
@@ -1622,10 +1687,64 @@ mod tests {
             measured: &measured,
             first: &[],
             last: &[],
+            start: &START,
             corpus_skipped: Vec::new(),
             folder: Path::new("."),
         };
         render(&report, &[0])
+    }
+
+    /// The collect of `rendered`, the same at `start` and at `idle`.
+    const START: idle::Reading = idle::Reading {
+        container: String::new(),
+        started_ms: 1_797_588_672_123,
+    };
+
+    // Property: the row `idle` of the report holds one `pool_bytes` per pool with `during` the last row (none when
+    // no row ran) and the four collect measures, each with its `at`, as read and not compared; report.md has their
+    // line. Source of truth: the table of docs/spec/code.md#load-report, row `idle`, and the values given here.
+    #[test]
+    fn the_idle_row_is_in_the_report() {
+        let (doc, md, _) = rendered(&[Step {
+            x: 1,
+            ..Step::default()
+        }]);
+        let idle: Vec<&Value> = doc["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["row"] == "idle")
+            .collect();
+        let want = [
+            json!({ "row": "idle", "name": "pool_bytes", "pool": "live", "during": 2, "value": 0 }),
+            json!({ "row": "idle", "name": "pool_bytes", "pool": "history", "during": 2, "value": 4096 }),
+            json!({ "row": "idle", "name": "pool_bytes", "pool": "message", "during": 2, "value": 0 }),
+            json!({ "row": "idle", "name": "collect_container", "at": "start", "value": "" }),
+            json!({ "row": "idle", "name": "collect_started_ms", "at": "start", "value": 1_797_588_672_123u64 }),
+            json!({ "row": "idle", "name": "collect_container", "at": "idle", "value": "" }),
+            json!({ "row": "idle", "name": "collect_started_ms", "at": "idle", "value": 1_797_588_672_123u64 }),
+        ];
+        assert_eq!(idle, want.iter().collect::<Vec<_>>());
+        assert!(
+            md.lines().any(|l| l
+                == "idle  live 0 · history 4096 · message 0 · started 1797588672123 1797588672123"),
+            "{md}"
+        );
+        let (doc, _, _) = rendered(&[]);
+        let pools = doc["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["name"] == "pool_bytes")
+            .count();
+        assert_eq!(pools, 3);
+        assert!(
+            doc["measures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m.get("during").is_none())
+        );
     }
 
     // Property: a copy that a load test relay skips, because the unsent copies fill the budget, is counted, has no

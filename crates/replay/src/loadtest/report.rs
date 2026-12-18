@@ -4,12 +4,13 @@
 use serde_json::{Value, json};
 
 /// One measured value: `row`, `name`, `value`, and the `step` (× live) where the row takes one per step, or the row
-/// it ran `during` (row 0 in rows 3 to 7).
+/// it ran `during` (row 0 in rows 3 to 7), and the text keys of its table cell (`pool` and `at` of row `idle`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Measure {
     pub row: String,
     pub step: Option<u32>,
     pub during: Option<u8>,
+    pub keys: Vec<(&'static str, String)>,
     pub name: String,
     pub value: Value,
 }
@@ -20,9 +21,24 @@ impl Measure {
             row: row.to_string(),
             step,
             during: None,
+            keys: Vec::new(),
             name: name.to_owned(),
             value,
         }
+    }
+
+    /// A measure of the row `idle` (docs/spec/code.md#load-report).
+    pub fn idle(name: &str, value: Value) -> Measure {
+        Measure {
+            row: "idle".to_owned(),
+            ..Measure::new(0, None, name, value)
+        }
+    }
+
+    /// The measure with the text key `key` set to `value`.
+    pub fn with(mut self, key: &'static str, value: &str) -> Measure {
+        self.keys.push((key, value.to_owned()));
+        self
     }
 
     /// The measure taken during load test row `row`.
@@ -47,6 +63,9 @@ impl Measure {
             }
             if let Some(row) = self.during {
                 map.insert("during".into(), json!(row));
+            }
+            for (key, value) in &self.keys {
+                map.insert((*key).into(), json!(value));
             }
         }
         m

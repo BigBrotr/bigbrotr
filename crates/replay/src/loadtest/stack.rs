@@ -40,6 +40,7 @@ pub fn relay_url(i: usize, port: u16) -> String {
 pub struct Stack {
     /// The compose file, then the files that change it (the crash drill's `tests/load/crash.yaml`).
     compose: Vec<PathBuf>,
+    project: String,
     dir: PathBuf,
     env: Vec<(&'static str, String)>,
     ch_port: u16,
@@ -118,6 +119,7 @@ impl Stack {
         std::fs::write(dir.join("collect.env"), env)?;
         Ok(Stack {
             compose: vec![compose.to_owned()],
+            project: std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| PROJECT.to_owned()),
             dir: dir.to_owned(),
             env: vec![
                 ("BB_LOAD_DIR", dir.display().to_string()),
@@ -135,6 +137,12 @@ impl Stack {
         self
     }
 
+    /// The stack in the Compose project `name` in place of the one of `prepare`: a test's own project.
+    pub fn in_project(mut self, name: &str) -> Stack {
+        name.clone_into(&mut self.project);
+        self
+    }
+
     /// Sets `name` for every Compose command from now on: a variable of the compose files.
     pub fn set_env(&mut self, name: &'static str, value: String) {
         self.env.push((name, value));
@@ -142,9 +150,8 @@ impl Stack {
 
     /// The command `docker compose <args>` on this stack, not started.
     pub(crate) fn command(&self, args: &[&str]) -> Command {
-        let project = std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| PROJECT.to_owned());
         let mut c = Command::new("docker");
-        c.args(["compose", "-p", &project]);
+        c.args(["compose", "-p", &self.project]);
         for file in &self.compose {
             c.arg("-f").arg(file);
         }
