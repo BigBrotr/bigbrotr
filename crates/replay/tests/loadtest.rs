@@ -423,6 +423,151 @@ fn row0_finds_a_missing_copy() {
     assert_eq!((unknown.missing, unknown.extra), (1, 0));
 }
 
+/// One `neg` session of relay 1 over `[T0, T0 + 20 ms]`, planted with `status`, `missing` and `unserved`, and the
+/// served log of step 1: relay 1 announces each id of `lacking` at `at` and serves no body of it; it announces and
+/// serves id 1, which has its sighting; it announces and serves each id of `bodied`, which has none. Returns row 0 of
+/// step 1.
+struct NegCase {
+    status: &'static str,
+    missing: u64,
+    unserved: Vec<u16>,
+    lacking: Vec<u16>,
+    at: u64,
+    bodied: Vec<u16>,
+}
+
+fn neg_id(n: u16) -> String {
+    format!("{n:04x}").repeat(16)
+}
+
+impl NegCase {
+    fn new(missing: u64, unserved: &[u16], lacking: &[u16]) -> NegCase {
+        NegCase {
+            status: "ok",
+            missing,
+            unserved: unserved.to_vec(),
+            lacking: lacking.to_vec(),
+            at: T0 + 10,
+            bodied: Vec::new(),
+        }
+    }
+
+    fn row0(&self) -> row0::Completeness {
+        let db = TempCh::new();
+        let (ch, name) = (&db.ch, db.name.as_str());
+        db.table("sightings");
+        db.table("sessions");
+        row0::create(ch, name).unwrap();
+        ch.query(&format!(
+            "INSERT INTO {name}.relay_map VALUES ('ws://127.0.2.1:4000', 1)"
+        ))
+        .unwrap();
+        let line = |n: u16, method: &str, ms: u64| {
+            format!("ws://127.0.2.1:4000\t{}\t{method}\t{ms}\n", neg_id(n))
+        };
+        let mut log = line(1, "neg", T0 + 5) + &line(1, "req", T0 + 6);
+        for &n in &self.lacking {
+            log += &line(n, "neg", self.at);
+        }
+        for &n in &self.bodied {
+            log += &line(n, "neg", T0 + 5);
+            log += &line(n, "req", T0 + 6);
+        }
+        row0::load(ch, name, 1, log.as_bytes()).unwrap();
+        ch.query(&format!(
+            "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             VALUES (1700000000, unhex('{}'), 1, 'req', 0, fromUnixTimestamp64Milli({}), 1, 1)",
+            neg_id(1),
+            T0 + 7
+        ))
+        .unwrap();
+        let unserved: Vec<String> = self
+            .unserved
+            .iter()
+            .map(|&n| format!("unhex('{}')", neg_id(n)))
+            .collect();
+        ch.query(&format!(
+            "INSERT INTO {name}.sessions (id, relay, method, status, t_from, t_to, started, ended, missing, unserved) \
+             SELECT 7, 1, 'neg', '{}', 1690000000, 1700000001, fromUnixTimestamp64Milli({T0}), \
+             fromUnixTimestamp64Milli({}), {}, CAST([{}], 'Array(FixedString(32))')",
+            self.status,
+            T0 + 20,
+            self.missing,
+            unserved.join(", ")
+        ))
+        .unwrap();
+        row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap()
+    }
+}
+
+// Property: an id that relay R announced in the window of an `ok` `neg` session and never served, with no sighting on
+// R, is no missing copy when the session counted it unserved (`missing` 1, the id in `unserved`): row 0 prints it as
+// unserved. Source of truth: the session row and the served lines planted by hand, read against
+// docs/spec/collect.md#nip77, "Unserved ids".
+#[test]
+fn row0_exempts_unserved() {
+    let c = NegCase::new(1, &[0xE], &[0xE]).row0();
+    assert_eq!((c.missing, c.extra, c.unserved), (0, 0, 1));
+    assert_eq!(
+        row0::summary(&[c]),
+        "0 missing · 0 extra · 1 unserved over 1 step"
+    );
+}
+
+// Property: the exemption takes out only what the session row vouches for. An id it does not list, a session that
+// counts none, a second id beyond its count, an id announced outside its window, an id whose body was served and not
+// recorded, and a session that did not end `ok` each leave the id missing; above the list limit (100) every id
+// without a sighting is exempt while they are at most its `missing`, and none is when they are more. Source of truth:
+// the session rows and served lines planted by hand, read against docs/spec/collect.md#nip77 and
+// docs/spec/data.md#sessions (the limit of `unserved`).
+#[test]
+fn row0_unserved_hostile() {
+    let missing = |c: row0::Completeness| (c.missing, c.unserved);
+    // The id in the log is E, the list names F.
+    assert_eq!(missing(NegCase::new(1, &[0xF], &[0xE]).row0()), (1, 0));
+    // The session counted no unserved id.
+    assert_eq!(missing(NegCase::new(0, &[0xE], &[0xE]).row0()), (1, 0));
+    // Two ids lack a sighting, the session counted one: E is vouched for, G is lost.
+    assert_eq!(missing(NegCase::new(1, &[0xE], &[0xE, 0x6]).row0()), (1, 1));
+    // E announced after the session ended: no session vouches for it.
+    let late = NegCase {
+        at: T0 + 30,
+        ..NegCase::new(1, &[0xE], &[0xE])
+    };
+    assert_eq!(missing(late.row0()), (1, 0));
+    // A body of E was served and not recorded: a lost copy, whatever the session counts.
+    let bodied = NegCase {
+        bodied: vec![0xE],
+        ..NegCase::new(1, &[0xE], &[])
+    };
+    assert_eq!(missing(bodied.row0()), (1, 0));
+    // Above the limit of the list: 150 counted, the first 100 listed, 102 without a sighting.
+    let listed: Vec<u16> = (0x100..0x164).collect();
+    let mut lacking = listed.clone();
+    lacking.extend([0x200, 0x201]);
+    assert_eq!(
+        missing(NegCase::new(150, &listed, &lacking).row0()),
+        (0, 102)
+    );
+    // ... and 101 counted for those 102: the count does not vouch for them, all are missing.
+    assert_eq!(
+        missing(NegCase::new(101, &listed, &lacking).row0()),
+        (102, 0)
+    );
+}
+
+// Property: a `neg` session that did not end `ok` covers nothing, so its `unserved` list exempts nothing. Source of
+// truth: the session row planted by hand, read against docs/spec/data.md#sessions (the status table).
+#[test]
+fn row0_unserved_needs_an_ok_session() {
+    let c = NegCase {
+        status: "interrupted",
+        ..NegCase::new(1, &[0xE], &[0xE])
+    }
+    .row0();
+    assert_eq!((c.missing, c.unserved), (1, 0));
+}
+
 // Property: a copy that was served before the step quiesced and is recorded only after the first count (it waited in
 // the socket buffers of a relay whose reads collect paused) is late, not missing: row 0 counts again after each newer
 // epoch and ends at 0; a copy that never arrives is still missing when the wait for an epoch ends at its limit.

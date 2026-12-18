@@ -1668,7 +1668,10 @@ mod tests {
         let step = |missing| Step {
             x: 10,
             skipped,
-            completeness: Completeness { missing, extra: 0 },
+            completeness: Completeness {
+                missing,
+                ..Completeness::default()
+            },
             ..Step::default()
         };
         let not_covered = format!(
