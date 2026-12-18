@@ -630,8 +630,8 @@ impl Writer {
     }
 
     /// The time at which the chain of this writer (`chain::run`) took the epoch in flight, on the clock of its
-    /// inputs; `None` at its acknowledgement and while no epoch is in flight. An epoch sent again after a failure keeps
-    /// the time of its first take. The governor reads the age of the chain from it (`Governor::new`).
+    /// inputs; `None` at its acknowledgement, when the chain ends on `CollectLocked`, and while no epoch is in flight.
+    /// An epoch sent again after a failure keeps the time of its first take. The governor reads the age of the chain from it (`Governor::new`).
     pub fn chain_running(&self) -> watch::Receiver<Option<SystemTime>> {
         self.taken.subscribe()
     }
