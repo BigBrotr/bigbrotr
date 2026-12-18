@@ -1,9 +1,10 @@
 //! `bigbrotr restore <id>` (docs/spec/deploy.md#restore, docs/spec/cli.md#backup): one backup written into empty
 //! engines, under the job lock `backup`. It never merges into a running record: engines that hold a row are refused
-//! with exit 2 and nothing changed. The order: the empty check, the schema check, the migrations up to the backup's
-//! schema (tables, users, grants, profiles and views that no backup holds), the user step (the passwords of the secret
-//! files), the PostgreSQL files, each partition from its piece and chain, `reconcile`, the sample check, the removal of
-//! the events without a restored sighting and the marks of their insert days, and `bigbrotr.toml.restored`.
+//! with exit 2 and nothing changed. The order: the confirmation, the empty check, the schema check, the migrations up
+//! to the backup's schema (tables, users, grants, profiles and views that no backup holds), the user step (the
+//! passwords of the secret files), the PostgreSQL files, each partition from its piece and chain, `reconcile`, the
+//! sample check, the removal of the events without a restored sighting and the marks of their insert days, and
+//! `bigbrotr.toml.restored`. `restore --list` prints the complete backups as `backup list` does.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,14 +17,92 @@ use serde::Serialize;
 use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
 use super::backup::verify::{PgFile, copy_files};
-use super::backup::{Lock, manifests};
+use super::backup::{LOCK_WAIT, Lock, list, manifests};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
-use super::{Marks, thousands};
+use super::{Facts, Marks, OpsReport, thousands};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Engine, Error, Store, ch_error, pg_error};
+
+/// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL]` or `--list [--from URL]`.
+#[derive(clap::Args, Debug)]
+pub struct Args {
+    /// The backup id, or a tag: the newest backup with it
+    #[arg(
+        value_name = "ID",
+        required_unless_present = "list",
+        conflicts_with = "list",
+        value_parser = name
+    )]
+    pub id: Option<String>,
+    /// The complete backups at the target, newest first, as backup list prints them
+    #[arg(long)]
+    pub list: bool,
+    /// The id of the backup, also when <ID> is its tag: the confirmation in a script
+    #[arg(long, value_name = "ID", conflicts_with = "list", value_parser = name)]
+    pub confirm: Option<String>,
+    /// The backup target in place of BIGBROTR_BACKUP_URL, before .env names it
+    #[arg(long, value_name = "URL")]
+    pub from: Option<String>,
+    #[arg(skip)]
+    pub facts: Facts,
+}
+
+/// A backup id or a tag has the characters of a tag of `backup run`, so a refusal or a fix that names it holds no
+/// other byte (docs/spec/security.md#output).
+fn name(s: &str) -> Result<String, String> {
+    super::backup::tag(s)
+        .map_err(|_| "a backup id or tag is 1 to 64 of A-Z, a-z, 0-9, '-', '_' and '.'".to_owned())
+}
+
+impl Args {
+    /// The command of the binary: the target of `--from`, else of `Facts`; the secret files, the users and the path of
+    /// `bigbrotr.toml.restored` of `Facts`.
+    pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
+        let Args {
+            id,
+            list: _,
+            confirm,
+            from,
+            mut facts,
+        } = self;
+        let target = match from {
+            None => facts.target()?,
+            Some(url) => {
+                facts.backup_url = Some(url);
+                // A refusal names the flag that gave the URL.
+                facts.target().map_err(|e| match e {
+                    Error::BackupRefused { reason, fix } => Error::BackupRefused {
+                        reason: reason.replace("BIGBROTR_BACKUP_URL", "--from"),
+                        fix: fix.replace("BIGBROTR_BACKUP_URL in .env", "--from"),
+                    },
+                    other => other,
+                })?
+            }
+        };
+        // clap takes an id or `--list`, never both and never neither.
+        let Some(id) = id.as_deref() else {
+            return list::run(store, &target)
+                .await
+                .map(|d| OpsReport::Backup(super::backup::Report::List(d)));
+        };
+        let users: Vec<&str> = facts.users.iter().map(String::as_str).collect();
+        let r = Restore {
+            id,
+            confirm: confirm.as_deref(),
+            secrets: &facts.secrets,
+            users: &users,
+            config_out: &facts.restored,
+            lock_wait: LOCK_WAIT,
+            sample: SAMPLE,
+        };
+        run(store, &target, &r)
+            .await
+            .map(|d| OpsReport::Restore(Box::new(d)))
+    }
+}
 
 /// The rows of `events` whose id and signature a restore computes again (start value, docs/spec/cli.md#backup).
 pub const SAMPLE: u64 = 100_000;
@@ -51,6 +130,8 @@ const LOCATORS: [Locator; 4] = [
 pub struct Restore<'a> {
     /// The backup id, or a tag: the newest backup with it.
     pub id: &'a str,
+    /// `--confirm`: the id of the backup that `id` names, never its tag (docs/spec/cli.md#backup).
+    pub confirm: Option<&'a str>,
     /// The folder of the secret files `ch_<user>` of the user step.
     pub secrets: &'a Path,
     /// The SQL users of the user step (`migrations::users::USERS` in the binary).
@@ -116,6 +197,7 @@ pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<Rest
             ),
             fix: "bigbrotr restore --list names the complete backups".to_owned(),
         })?;
+    confirmed(r, m)?;
     // The engines may be empty, so the lock writes no `job` row: there is no table for it yet.
     let lock = Lock::bare(store, r.lock_wait).await?;
     let result = restore(store, target, m, r, &lock).await;
@@ -199,6 +281,30 @@ async fn restore(
         orphans_removed,
         days_marked,
         config,
+    })
+}
+
+/// The confirmation of docs/spec/cli.md#backup: `--confirm` is the id of the backup, also when the command names it by
+/// its tag. Else the command stops before the job lock and the engines (exit 2) and names the flag with the id, as the
+/// other confirmations of the binary do (docs/spec/cli.md#rules). The store asks no question, on a terminal neither.
+fn confirmed(r: &Restore<'_>, m: &Manifest) -> Result<(), Error> {
+    if r.confirm == Some(m.id.as_str()) {
+        return Ok(());
+    }
+    let reason = match r.confirm {
+        None => format!(
+            "restore writes backup {} into the engines and needs its id as the confirmation",
+            m.id
+        ),
+        Some(given) => format!(
+            "--confirm={given} is not the id of backup {}: the confirmation is the id, also when the command names \
+             the backup by its tag",
+            m.id
+        ),
+    };
+    Err(Error::BackupRefused {
+        reason,
+        fix: format!("--confirm={}", m.id),
     })
 }
 
