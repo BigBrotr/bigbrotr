@@ -1440,7 +1440,10 @@ async fn waits_for_a_killed_insert() {
         .fetch_one()
         .await
         .unwrap();
-    assert!(ended > 0 && dropped > ended, "insert ended {ended}, drop started {dropped}");
+    assert!(
+        ended > 0 && dropped > ended,
+        "insert ended {ended}, drop started {dropped}"
+    );
 }
 
 // Property (hostile): a writer of collect that lost its lock session while a prune held the pause writes nothing

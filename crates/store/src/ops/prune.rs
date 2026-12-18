@@ -272,7 +272,16 @@ pub async fn before_awaiting_after(
 ) -> Result<PruneDoc, Error> {
     let confirm = month.to_string();
     let halt = Halt::Await(step, Box::pin(then));
-    act(store, month, since, Some(&confirm), false, Some(halt), STOP_WAIT).await
+    act(
+        store,
+        month,
+        since,
+        Some(&confirm),
+        false,
+        Some(halt),
+        STOP_WAIT,
+    )
+    .await
 }
 
 /// What the steps do once a step is logged; only the testkit sets one, so a release build constructs no variant.
