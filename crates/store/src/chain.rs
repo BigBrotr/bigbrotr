@@ -100,7 +100,8 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 
 /// Runs until `items` closes, then writes every cold and held row in the epochs that follow, commits the last one and
 /// returns. A failed commit is sent again with growing waits: collect waits, because no row of the next epoch is read
-/// while that one is due. Each epoch opens with the length on the governor's channel at that moment.
+/// while that one is due. Each epoch opens with the length on the governor's channel at that moment. The writer
+/// publishes the seal time of the epoch in flight from its take to its acknowledgement (`Writer::chain_running`).
 /// `Err(CollectLocked)` at once when another process holds the collect lock: collect exits 1
 /// (docs/spec/collect.md#role).
 pub async fn run(
@@ -137,6 +138,8 @@ pub async fn run(
             open.seal(now, w_ms);
             number += 1;
             let sealed = std::mem::replace(&mut open, Epoch::new(number));
+            // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
+            w.taken.send_replace(Some(sealed.sealed_at()));
             chain = Some(Box::pin(async move {
                 let ack = commit_until_acked(&mut w, &sealed).await;
                 (w, ack)
@@ -170,6 +173,8 @@ pub async fn run(
             (w, ack) = async { match chain.as_mut() { Some(c) => c.await, None => std::future::pending().await } },
                 if chain.is_some() => {
                 chain = None;
+                // Before the ack: a reader that sees the ack sees no epoch in flight.
+                w.taken.send_replace(None);
                 idle = Some(w);
                 acks.send_replace(Some(ack?));
             }

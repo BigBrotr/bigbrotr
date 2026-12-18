@@ -444,6 +444,8 @@ pub struct Writer {
     pub(crate) inputs: Inputs,
     /// The cold bytes that `Cold` publishes.
     pub(crate) cold: watch::Sender<ColdBytes>,
+    /// The time at which `chain::run` took the epoch in flight; `None` while no epoch is in flight.
+    pub(crate) taken: watch::Sender<Option<SystemTime>>,
     /// The live cursors with a `pinned` time when the writer opened: the cold rows of a run that stopped without
     /// writing them. The first epoch clears each one that no cold row of this run holds.
     pub(crate) pinned: Vec<(RelayId, i64)>,
@@ -517,6 +519,7 @@ impl Writer {
             metrics: StoreMetrics::default(),
             inputs: Inputs::default(),
             cold: watch::Sender::new(ColdBytes::default()),
+            taken: watch::Sender::new(None),
             pinned,
             chain,
         })
@@ -624,6 +627,13 @@ impl Writer {
     /// relay at its quota and gives no history permit while the total holds.
     pub fn cold(&self) -> watch::Receiver<ColdBytes> {
         self.cold.subscribe()
+    }
+
+    /// The time at which the chain of this writer (`chain::run`) took the epoch in flight, on the clock of its
+    /// inputs; `None` at its acknowledgement and while no epoch is in flight. An epoch sent again after a failure keeps
+    /// the time of its first take. The governor reads the age of the chain from it (`Governor::new`).
+    pub fn chain_running(&self) -> watch::Receiver<Option<SystemTime>> {
+        self.taken.subscribe()
     }
 
     pub(crate) fn metrics(&self) -> &StoreMetrics {
