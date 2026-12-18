@@ -290,14 +290,19 @@ fn content(text: &str) -> String {
     }
 }
 
-/// `t attic · client nostrudel`: each tag as its values with spaces, the line cut to a line; `none` with no tag.
+/// `t attic · client nostrudel`: each tag as its values with spaces; on a terminal the line cut to a line, in a pipe
+/// each tag a field of its own, so a tab inside a tag is an escape and never a separator; `none` with no tag.
 fn tags(list: &[Vec<String>], style: &Style) -> String {
     if list.is_empty() {
         return "none".to_owned();
     }
-    let sep = if style.tty { DOT } else { "\t" };
     let joined: Vec<String> = list.iter().map(|t| t.join(" ")).collect();
-    inert_cut(&joined.join(sep), LINE_CHARS)
+    if style.tty {
+        inert_cut(&joined.join(DOT), LINE_CHARS)
+    } else {
+        let each: Vec<String> = joined.iter().map(|t| inert(t)).collect();
+        each.join("\t")
+    }
 }
 
 /// The coordinate of a replaceable or addressable event, `30023:52f22665…39a1:attic-log`; `None` for other kinds.
@@ -400,5 +405,25 @@ mod tests {
         let line = tags(&many, &TTY);
         assert_eq!(line.chars().count(), super::LINE_CHARS);
         assert_eq!(tags(&[], &TTY), "none");
+    }
+
+    // Property: in a pipe each tag is one field: the separator is a tab, and a tab inside a tag value is its escape,
+    // so the two never give the same bytes. Source of truth: the row "Pipe or file" of docs/spec/cli.md#output
+    // (tab-separated) and the escapes of docs/spec/security.md#output.
+    #[test]
+    fn tags_in_a_pipe_are_fields() {
+        let pipe = Style { tty: false, ..TTY };
+        let tag = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            tags(
+                &[tag(&["t", "attic"]), tag(&["client", "nostrudel"])],
+                &pipe
+            ),
+            "t attic\tclient nostrudel"
+        );
+        assert_eq!(
+            tags(&[tag(&["t", "a\tb"]), tag(&["client", "x"])], &pipe),
+            "t a\\u{0009}b\tclient x"
+        );
     }
 }

@@ -81,6 +81,12 @@ fn pipe_is_tab_separated_words() {
             .starts_with("ws://b4voatfe…ct52c63.onion\tactive\tup\tnip77\t1904\t410204\t0.072\n"),
         "{relays_pipe}"
     );
+    // The two tags of the event of api.md are two fields.
+    let event_pipe = event(&golden("event"), &golden("sightings"), &PIPE);
+    assert!(
+        event_pipe.contains("\ntags\tt nostr\tt relays\n"),
+        "{event_pipe}"
+    );
     // Each line of `status` and `relay show` is its label, a tab, then its parts.
     let status_pipe = status(&golden("status"), &PIPE);
     let relay_pipe = relay(&golden("relay"), &PIPE);

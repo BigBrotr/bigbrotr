@@ -101,7 +101,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `maintain rebuild <table> [--drop-removed]` | rebuild one derived table from the record now ([maintain rebuild](#rebuild)) | v0.3 |
 | `schema json <command>` · `schema docs` | print the JSON Schema of a `--json` document; print the schema reference | v0.1 |
 
-Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigbrotr/bigbrotr.toml`), `--json`, `-q, --quiet`, `-v, --verbose` (repeatable; `-vv` adds the engine queries), `--color auto|always|never` (`NO_COLOR` is respected), `--progress auto|plain` (`plain`: ASCII only, [output](#output)), `-h`, `--help`, `-V, --version`.
+Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigbrotr/bigbrotr.toml`), `--json`, `-q, --quiet`, `-v, --verbose` (repeatable; `-vv` adds the engine queries), `--color auto|always|never` (`NO_COLOR` is respected), `-h`, `--help`, `-V, --version`.
 
 The roles and the commands without a section of their own (`config env`, `open`, `completions`, `health`, `reconcile`, `scrub`, `schema`) are in [Roles and short commands](#short-commands). The roles also serve `/healthz`, `/readyz` and `/metrics` ([deploy.md#monitoring](deploy.md#monitoring)).
 
