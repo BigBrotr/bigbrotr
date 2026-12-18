@@ -4,12 +4,14 @@
 //! (docs/spec/collect.md#sessions).
 #![no_main]
 
+use bigbrotr_core::Window;
 use bigbrotr_core::refusal::Closed;
-use bigbrotr_net::walk::{Status, Step, Walk, Window};
+use bigbrotr_core::session::Status;
+use bigbrotr_net::walk::{Step, Walk};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|text: &str| {
-    let mut walk = Walk::new(Window { from: 0, to: 1_000 }, None, 500);
+    let mut walk = Walk::new(Window { t_from: 0, t_to: 1_000 }, None, 500);
     walk.on_closed(Closed::parse(text));
     let Step::Done(outcome) = walk.next() else {
         panic!("the walk goes on after CLOSED")
@@ -29,8 +31,8 @@ fuzz_target!(|text: &str| {
     assert_eq!(
         outcome.window,
         Window {
-            from: 1_000,
-            to: 1_000
+            t_from: 1_000,
+            t_to: 1_000
         }
     );
 });

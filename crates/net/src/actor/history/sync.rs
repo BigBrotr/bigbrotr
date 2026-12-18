@@ -23,8 +23,8 @@ use super::{Answer, AtZero, Carved, History, starving};
 use crate::actor::{LocalSet, Report, Running, request, stop_signal, write};
 use crate::dial::{Resolve, Socket};
 use crate::limit::Mark;
-use crate::msg::{self, Filter};
-use crate::neg::{self, Client, ClientMsg, NegError, Step};
+use crate::msg::{ClientMsg, RelayMsg};
+use crate::neg::{self, Client, NegError, Step};
 use crate::refused;
 
 /// A piece of at most this many seconds that the relay still refuses for its size ends the session `refused_size`;
@@ -125,21 +125,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The local set holds a history permit to the end; a set that leaves no room in the whole history pool for one
     /// answer beside it can never run: `budget`, as with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, mut local: LocalSet) {
-        let asked = Filter {
-            kinds: None,
-            since: Some(w.t_from),
-            until: Some(w.t_to.saturating_sub(1)),
-            limit: None,
-        };
-        let nothing = Window {
-            t_from: w.t_to,
-            t_to: w.t_to,
-        };
-        let at = self.ctx.shared.clock.unix_ms();
-        let mut s = self
-            .ctx
-            .open(session, Method::Neg, asked, None, at, nothing)
-            .await;
+        let mut s = self.open_window(w, session, Method::Neg).await;
         // Sorted, so the slice of a piece is found by its bounds; no id twice, which the negentropy set refuses.
         local.0.sort_unstable();
         local.0.dedup();
@@ -301,50 +287,48 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Counted::End(Status::Interrupted);
                 }
             };
-            let answer = match neg::kind(&text).as_deref() {
-                Some("COUNT") => match neg::count(&text) {
-                    Ok(c) if c.sub == sub => Counted::Of(Count {
-                        n: c.count,
-                        approximate: c.approximate,
-                    }),
-                    Ok(_) => continue,
-                    Err(_) => Counted::Unsupported,
-                },
+            let answer = match RelayMsg::parse_neg(&text) {
+                Ok(RelayMsg::Count {
+                    sub: of,
+                    count,
+                    approximate,
+                }) if of == sub => Counted::Of(Count {
+                    n: count,
+                    approximate,
+                }),
                 // A refusal pauses the host (docs/spec/collect.md#backoff); any other `CLOSED` or `NOTICE` makes a
                 // relay without `COUNT`.
-                Some("CLOSED") => match msg::RelayMsg::parse(&text) {
-                    Ok(msg::RelayMsg::Closed {
-                        sub: of,
-                        message,
-                        params,
-                    }) if of == sub => {
-                        let answer = refused::Answer::Closed {
-                            message: &message,
-                            params: params.as_deref(),
-                        };
-                        if self.ctx.refused(&answer).await {
-                            Counted::End(Status::Refused)
-                        } else {
-                            Counted::Unsupported
-                        }
+                Ok(RelayMsg::Closed {
+                    sub: of,
+                    message,
+                    params,
+                }) if of == sub => {
+                    let answer = refused::Answer::Closed {
+                        message: &message,
+                        params: params.as_deref(),
+                    };
+                    if self.ctx.refused(&answer).await {
+                        Counted::End(Status::Refused)
+                    } else {
+                        Counted::Unsupported
                     }
-                    _ => continue,
-                },
+                }
                 // The `COUNT` has no other answer yet: its answer ends this read.
-                Some("NOTICE") => match msg::RelayMsg::parse(&text) {
-                    Ok(msg::RelayMsg::Notice { message }) => {
-                        let answer = refused::Answer::Notice {
-                            text: &message,
-                            answered: false,
-                        };
-                        if self.ctx.refused(&answer).await {
-                            Counted::End(Status::Refused)
-                        } else {
-                            Counted::Unsupported
-                        }
+                Ok(RelayMsg::Notice { message }) => {
+                    let answer = refused::Answer::Notice {
+                        text: &message,
+                        answered: false,
+                    };
+                    if self.ctx.refused(&answer).await {
+                        Counted::End(Status::Refused)
+                    } else {
+                        Counted::Unsupported
                     }
-                    _ => Counted::Unsupported,
-                },
+                }
+                // A `COUNT` or a `NOTICE` that is not of its shape is still the answer.
+                Err(_) if matches!(RelayMsg::kind(&text).as_deref(), Some("COUNT" | "NOTICE")) => {
+                    Counted::Unsupported
+                }
                 // A late frame of an earlier request.
                 _ => continue,
             };
@@ -417,42 +401,47 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
             };
             let answers = std::mem::replace(&mut fresh, false);
-            match neg::kind(&text).as_deref() {
-                Some("NEG-MSG" | "NEG-ERR") => {}
-                Some("NOTICE") => {
+            let msg = match RelayMsg::parse_neg(&text).map_err(|_| RelayMsg::kind(&text)) {
+                Ok(msg @ (RelayMsg::NegMsg { .. } | RelayMsg::NegErr { .. })) => msg,
+                Ok(RelayMsg::Notice { message }) => {
                     if answers {
                         self.halve();
                     }
                     // A `NOTICE` of the refused class while the `NEG-OPEN` waits refuses it
                     // (docs/spec/collect.md#backoff, rule 5): the relay may still hold the reconciliation, so it is
                     // closed.
-                    if let Ok(msg::RelayMsg::Notice { message }) = msg::RelayMsg::parse(&text) {
-                        let answer = refused::Answer::Notice {
-                            text: &message,
-                            answered,
-                        };
-                        if self.ctx.refused(&answer).await {
-                            self.neg_close(socket, &sub).await;
-                            return Reconciled::End(Status::Refused);
-                        }
+                    let answer = refused::Answer::Notice {
+                        text: &message,
+                        answered,
+                    };
+                    if self.ctx.refused(&answer).await {
+                        self.neg_close(socket, &sub).await;
+                        return Reconciled::End(Status::Refused);
+                    }
+                    continue;
+                }
+                // Its subscription is unread: the frame of a reconciliation that cannot go on.
+                Err(Some(kind)) if kind == "NEG-MSG" || kind == "NEG-ERR" => {
+                    self.neg_close(socket, &sub).await;
+                    return Reconciled::End(Status::Interrupted);
+                }
+                // A `NOTICE` that is not of its shape refuses nothing.
+                Err(Some(kind)) if kind == "NOTICE" => {
+                    if answers {
+                        self.halve();
                     }
                     continue;
                 }
                 // A late frame of an earlier request.
                 _ => continue,
-            }
-            let Ok(msg) = neg::RelayMsg::parse(&text) else {
-                // Its subscription is unread: the frame of a reconciliation that cannot go on.
-                self.neg_close(socket, &sub).await;
-                return Reconciled::End(Status::Interrupted);
             };
             match &msg {
-                neg::RelayMsg::Msg { sub: of, payload } if *of == sub => {
+                RelayMsg::NegMsg { sub: of, payload } if *of == sub => {
                     s.frame(text.len());
                     largest = largest.max(u64::try_from(payload.len()).unwrap_or(u64::MAX));
                     rounds = rounds.saturating_add(1);
                 }
-                neg::RelayMsg::Err { sub: of, .. } if *of == sub => {}
+                RelayMsg::NegErr { sub: of, .. } if *of == sub => {}
                 // A late frame of an earlier reconciliation.
                 _ => continue,
             }
@@ -648,7 +637,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// `NEG-CLOSE` of a reconciliation that the relay still holds; a send that fails drops the socket.
     async fn neg_close(&mut self, mut socket: Socket, sub: &str) {
-        let close = ClientMsg::Close {
+        let close = ClientMsg::NegClose {
             sub: sub.to_owned(),
         };
         if write(&mut socket, Message::text(close.encode()))

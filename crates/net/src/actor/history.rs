@@ -31,7 +31,7 @@ use crate::dial::{self, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
-use crate::walk::{self, CheckResult, Fate, Step, Walk};
+use crate::walk::{CheckResult, Fate, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
@@ -205,27 +205,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// with the status and the written window of the walk (docs/spec/collect.md#sessions); the asked window is in
     /// the filter.
     async fn walk(&mut self, w: Window, session: SessionId) {
-        // `since` and `until` are both included: `[t_from, t_to)` ends at `t_to` − 1.
-        let asked = Filter {
-            kinds: None,
-            since: Some(w.t_from),
-            until: Some(w.t_to.saturating_sub(1)),
-            limit: None,
-        };
-        let nothing = Window {
-            t_from: w.t_to,
-            t_to: w.t_to,
-        };
-        let at = self.ctx.shared.clock.unix_ms();
-        let mut s = self
-            .ctx
-            .open(session, Method::Req, asked, None, at, nothing)
-            .await;
-        let window = walk::Window {
-            from: w.t_from,
-            to: w.t_to,
-        };
-        let mut walk = Walk::new(window, None, self.page);
+        let mut s = self.open_window(w, session, Method::Req).await;
+        let mut walk = Walk::new(w, None, self.page);
         let sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -294,10 +275,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                 }
                 Step::Check { stretch, saturated } => {
-                    let stretch = Window {
-                        t_from: stretch.from,
-                        t_to: stretch.to,
-                    };
                     self.credit(&reserve);
                     self.ctx
                         .report(Report::Checkpoint {
@@ -329,12 +306,34 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if let Some(page) = outcome.page {
             self.page = page;
         }
-        s.window = Window {
-            t_from: outcome.window.from,
-            t_to: outcome.window.to,
-        };
+        s.window = outcome.window;
         s.saturated = outcome.saturated;
-        self.ctx.end(s, status(outcome.status), ended).await;
+        self.ctx.end(s, outcome.status, ended).await;
+    }
+
+    /// The session of the history window `w` opens (docs/spec/collect.md#sessions). The asked window is in its
+    /// filter, where `since` and `until` are both included: `[t_from, t_to)` ends at `t_to` − 1. Its own window
+    /// covers nothing until its end writes one.
+    pub(super) async fn open_window(
+        &self,
+        w: Window,
+        session: SessionId,
+        method: Method,
+    ) -> Running {
+        let asked = Filter {
+            kinds: None,
+            since: Some(w.t_from),
+            until: Some(w.t_to.saturating_sub(1)),
+            limit: None,
+        };
+        let at = self.ctx.shared.clock.unix_ms();
+        let mut s = self.ctx.running(session, method, asked, at);
+        s.window = Window {
+            t_from: w.t_to,
+            t_to: w.t_to,
+        };
+        self.ctx.report(self.ctx.open_row(&s)).await;
+        s
     }
 
     /// The spot check of a stretch: `ids` asked once by id on the walk's subscription, then its result goes to the
@@ -437,10 +436,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// after it are unsent too. `stop` ends it with no report.
     async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
         let at = self.ctx.shared.clock.unix_ms();
-        let empty = Window { t_from: 0, t_to: 0 };
         let mut s = self
             .ctx
-            .running(session, Method::Req, Filter::default(), None, at, empty);
+            .running(session, Method::Req, Filter::default(), at);
         let mut once = HashSet::with_capacity(ids.len());
         let ids: Vec<EventId> = ids.iter().copied().filter(|id| once.insert(*id)).collect();
         let sub = self.sub();
@@ -887,19 +885,6 @@ impl<R> Ctx<R> {
 fn starving(socket: &Socket, starved: u64) -> bool {
     let now = socket.ws.get_ref().starved();
     now != starved || now % 2 == 1
-}
-
-fn status(s: walk::Status) -> Status {
-    match s {
-        walk::Status::Ok => Status::Ok,
-        walk::Status::Interrupted => Status::Interrupted,
-        walk::Status::Saturated => Status::Saturated,
-        walk::Status::Refused => Status::Refused,
-        walk::Status::RefusedAuth => Status::RefusedAuth,
-        walk::Status::Violation => Status::Violation,
-        walk::Status::Budget => Status::Budget,
-        walk::Status::Inconsistent => Status::Inconsistent,
-    }
 }
 
 #[cfg(test)]

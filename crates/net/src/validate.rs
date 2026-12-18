@@ -203,7 +203,12 @@ async fn read(socket: &mut Socket, table: &Table, deadline: Instant) -> Read {
                 notice = true;
             }
             RelayMsg::Other => answered |= is_auth(text.as_bytes()),
-            RelayMsg::Eose { .. } | RelayMsg::Closed { .. } => {}
+            // A frame of another subscription; `parse` reads no `COUNT` and no `NEG-*`.
+            RelayMsg::Eose { .. }
+            | RelayMsg::Closed { .. }
+            | RelayMsg::Count { .. }
+            | RelayMsg::NegMsg { .. }
+            | RelayMsg::NegErr { .. } => {}
         }
     }
     if answered { Read::Answer } else { Read::Broken }

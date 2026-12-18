@@ -271,15 +271,21 @@ pub const BY_IPV4: &[Block] = &[
     },
 ];
 
-/// The block of the address table that holds `ip`, the most specific one; `None` for an address that may be dialled.
-pub fn blocked(ip: IpAddr) -> Option<Block> {
-    let ip = match ip {
+/// The address that a connection to `ip` reaches: an IPv4-mapped or NAT64 address (`BY_IPV4`) is its embedded IPv4
+/// address.
+pub fn reached(ip: IpAddr) -> IpAddr {
+    match ip {
         IpAddr::V6(v6) if BY_IPV4.iter().any(|b| b.contains(ip)) => {
             let [.., a, b, c, d] = v6.octets();
             IpAddr::V4(Ipv4Addr::new(a, b, c, d))
         }
         _ => ip,
-    };
+    }
+}
+
+/// The block of the address table that holds `ip`, the most specific one; `None` for an address that may be dialled.
+pub fn blocked(ip: IpAddr) -> Option<Block> {
+    let ip = reached(ip);
     BLOCKS
         .iter()
         .filter(|b| b.contains(ip))

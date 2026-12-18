@@ -11,7 +11,7 @@
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{EventId, Method, SessionId, Window};
+use bigbrotr_core::{EventId, Method, SessionId};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
@@ -250,8 +250,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The counts of a step: `ask` and `reconcile` count into a session, which the probe never reports.
     fn measure(&self, method: Method) -> Running {
         let at = self.ctx.shared.clock.unix_ms();
-        let none = Window { t_from: 0, t_to: 0 };
         self.ctx
-            .running(SessionId(0), method, Filter::default(), None, at, none)
+            .running(SessionId(0), method, Filter::default(), at)
     }
 }

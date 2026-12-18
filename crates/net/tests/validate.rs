@@ -10,7 +10,7 @@ mod common;
 
 // The tests sit in `mod validate` so that their names are `validate::<name>`, the names of the issue.
 mod validate {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::net::SocketAddr;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -18,7 +18,7 @@ mod validate {
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{Kind, OTHER_SOCKETS, Table, TokioClock};
-    use bigbrotr_net::dial::{Dns, Guard, Resolve};
+    use bigbrotr_net::dial::Guard;
     use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_net::validate::{Failure, READ_TIMEOUT, SUB, Validation, attempt};
     use bigbrotr_replay::{Config, Hostile, Rate, fixtures};
@@ -30,17 +30,7 @@ mod validate {
 
     use super::common;
     use super::common::raw::{Raw, frame};
-
-    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
-    /// Every host name is the address of `self`: the loopback listeners of the tests.
-    struct At(IpAddr);
-
-    impl Resolve for At {
-        async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
-            Ok(vec![self.0])
-        }
-    }
+    use super::common::{At, LOOPBACK};
 
     fn table() -> Table {
         Table::new(Arc::new(TokioClock::default()), &NetMetrics::default())
