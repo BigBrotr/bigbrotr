@@ -408,35 +408,16 @@ async fn round_after_its_checks() {
 }
 
 /// The inserts of the user `census` in `db` that finished: table, start and end in microseconds, rows written. The
-/// test knows `n`, the number of inserts it waits for. ClickHouse sends the answer of an insert before it adds the
-/// `QueryFinish` row of that insert to the query log (`finishExecutedQuery`: the answer, then `onFinish`), so a
-/// `SYSTEM FLUSH LOGS` just after the last answer can come before that row: the read is made again until it has `n`
-/// inserts, at most 100 times; then the caller's assertions show the log as it is.
+/// test knows `n`, the number of inserts it waits for (`TempDb::query_log`).
 async fn census_inserts(db: &TempDb, n: usize) -> Vec<(String, i64, i64, u64)> {
-    let mut log = Vec::new();
-    for _ in 0..100 {
-        db.clickhouse()
-            .query("SYSTEM FLUSH LOGS")
-            .execute()
-            .await
-            .unwrap();
-        log = db
-            .clickhouse()
-            .query(
-                "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
-                 toUnixTimestamp64Micro(event_time_microseconds), written_rows FROM system.query_log \
-                 WHERE current_database = ? AND user = 'census' AND query_kind = 'Insert' AND type = 'QueryFinish' \
-                 ORDER BY query_start_time_microseconds",
-            )
-            .bind(db.name())
-            .fetch_all()
-            .await
-            .unwrap();
-        if log.len() >= n {
-            break;
-        }
-    }
-    log
+    db.query_log(
+        "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
+         toUnixTimestamp64Micro(event_time_microseconds), written_rows FROM system.query_log \
+         WHERE current_database = ? AND user = 'census' AND query_kind = 'Insert' AND type = 'QueryFinish' \
+         ORDER BY query_start_time_microseconds",
+        n,
+    )
+    .await
 }
 
 /// The inserts of the user `census` into `table` of `db` that ClickHouse refused for a missing right (`ACCESS_DENIED`,

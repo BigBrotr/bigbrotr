@@ -29,7 +29,7 @@ Optional keys (BigBrotr: DECISIONS.md, the process rows):
                review (reviewer pr mode), workers (implementer), sweeper, light, critical (an issue with the label
                critical: its implementer, its fixes and its reviews), escalation (a fix from the round of the escalation
                row of DECISIONS.md on, the milestone dogfood). critical and sweeper default to workers, escalation to deep.
-  lane_cap     how many issues hold one lane at once: an integer, or {"default": N, "<lane>": M} (default 1: the
+  lane_cap     how many workers (an issue or a bundle) hold one lane at once: an integer, or {"default": N, "<lane>": M} (default 1: the
                playbook). Locks always hold one. tools/next reads it.
   review       "risk" (default: the playbook) or "every": every PR gets the reviewer, a must-fix is reviewed again after
                its fix, and fix rounds never block the issue (tools/merge-train).

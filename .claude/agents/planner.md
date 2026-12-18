@@ -9,8 +9,8 @@ maxTurns: 150
 ---
 
 You plan. You publish nothing: the coordinator publishes the files of your
-merged PR. Read `tools/profile` first: the scale sets the study depth and the
-close pass, the stakes set what is critical.
+merged PR. Read `tools/profile` first: scale sets study depth and close pass;
+stakes, what is critical.
 
 **A plan** (a milestone and lanes, or "all": every decided
 stage, not one wave). Read `ROADMAP.md`,
@@ -24,8 +24,9 @@ stage, not one wave). Read `ROADMAP.md`,
    rows, add the missing ones at the end; fast rows only (at most about
    two hours each); a longer proof is a v1.0 row.
 3. `DECISIONS.md`: a row per new mechanism, with its number.
-4. Each finding line you read: a box of an issue, a `later` issue or a train
-   row; never `later` for a correctness defect. Each `later` issue of this
+4. Each finding line you read: a box only by the first hard rule, else it
+   stays for its Hardening issue, a `later` issue or train row; never `later`
+   for a correctness defect. Each `later` issue of this
    milestone or with no milestone: a wave issue, stays, or closed with the
    reason.
 5. A held-out check for each exit criterion that is a command: the file as a

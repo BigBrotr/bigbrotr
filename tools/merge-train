@@ -815,6 +815,15 @@ def self_test():
         record(work, [{"number": 70, "head": "a" * 40, "step": "fix", "reason": "must-fix", "round": 2, "closes": []}], set())
         text = open(os.path.join(work, ".git", "loop.log")).read()
         assert text.count("fix #70 aaaaaaaaa round 2: must-fix") == 1 and "#71" not in text, text[-200:]
+        print("--- a bundle PR (several Closes lines): critical by any issue; a block at round 4 marks each issue")
+        bundle = pr(72, body="Closes #31\nCloses #32", closingIssuesReferences=[{"number": 31}, {"number": 32}],
+                    statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}], comments=[{"body": "Review: no must-fix"}] + [{"body": "The merge train dropped this PR: gate red"}] * 4)
+        row = steps([bundle], critical=[32], red=None, review="risk")[0]
+        assert (row["closes"], row["critical"], row["step"]) == ([31, 32], True, "blocked"), row
+        before = len(open(os.path.join(tmp, "calls")).read().splitlines())
+        record(work, [row], set())
+        made = [c.split(" --body")[0] for c in open(os.path.join(tmp, "calls")).read().splitlines()[before:]]
+        assert made == ["issue edit 31 --add-label blocked", "issue comment 31", "issue edit 32 --add-label blocked", "issue comment 32"], made
         commit("w1", "w1.txt", "w\n"); commit("w2", "BAD", "x\n"); git("switch", "--quiet", "dev", cwd=work)
         with open(os.path.join(tmp, "counted.sh"), "w") as f:  # the test gate, with the last line of tools/gate full
             f.write('sh %s "$1" && echo "gate/full success for $1 in 3s, 12 tests"\n' % os.path.join(tmp, "gate.sh"))
