@@ -19,7 +19,7 @@ use tokio_postgres::Client;
 use crate::writer::{Ack, Epoch, Pinned, Stream};
 use crate::{Error, Store, pg_error};
 use rows::marked_day::{self, Locator};
-use rows::{epoch_journal, relay_status, text_enum, wanted};
+use rows::{collect_fence, epoch_journal, relay_status, text_enum, wanted};
 
 /// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
 const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
@@ -36,11 +36,23 @@ impl Store {
     /// Takes the collect lock on a new PostgreSQL connection: the connection of the writer of collect
     /// (`Store::collect_writer`). That connection holds the lock while it lives, and each new connection of that writer
     /// takes the lock again before its first request, so the writer of collect writes nothing without the lock.
-    /// `Err(CollectLocked)` when another process holds it: collect exits 1 (docs/spec/collect.md#role).
+    /// `Err(CollectLocked)` when another process holds it: collect exits 1 (docs/spec/collect.md#role). The take writes
+    /// a new token of the collect fence, which every later take of this writer compares (docs/spec/collect.md#collect-fence).
     pub async fn collect_lock(&self) -> Result<CollectLock, Error> {
         let mut pg = Connection::new(self.pg_config.clone(), true);
         pg.client().await?;
         Ok(CollectLock(pg))
+    }
+
+    /// Replaces the token of the collect fence: a writer of collect that has no lock session now ends with
+    /// `CollectFenced` at its next take (docs/spec/collect.md#collect-fence). A prune that removes events calls it
+    /// after it takes `prune_pause` and before it reads the collect lock. A second run writes another token, which
+    /// fences the same writers.
+    pub async fn fence_collect(&self) -> Result<(), Error> {
+        self.postgres_run(Again::Always, |pg| async move {
+            collect_fence::replace(pg).await.map(drop)
+        })
+        .await
     }
 
     /// The registry id of `url`: the `host` and `relay` rows are inserted when missing, with `source` as the
@@ -524,9 +536,10 @@ impl Slot {
 }
 
 /// A PostgreSQL connection of its own, opened again on the first request after it ended or after `reset`. With the
-/// collect lock, each new connection takes the lock before it serves a request: no request runs on a connection
-/// without the lock, and an epoch transaction commits only while its session holds the lock
-/// (docs/spec/collect.md#role).
+/// collect lock, each new connection takes the lock and checks the collect fence before it serves a request: no
+/// request runs on a connection without the lock, an epoch transaction commits only while its session holds the lock
+/// (docs/spec/collect.md#role), and no request runs after a prune or another collect replaced the token while this
+/// writer had no session (docs/spec/collect.md#collect-fence).
 pub(crate) struct Connection {
     config: tokio_postgres::Config,
     client: Option<Client>,
@@ -534,8 +547,21 @@ pub(crate) struct Connection {
     ended: Option<Ended>,
     /// Shared with the `Slot` of this connection, which reads the count before a call waits.
     timeouts: Arc<Timeouts>,
-    /// `Some` with the collect lock: the backend that took it last, `None` before the first take.
-    lock: Option<Option<Backend>>,
+    /// `Some` with the collect lock.
+    lock: Option<Held>,
+}
+
+/// What the writer of collect keeps of its takes of the collect lock.
+#[derive(Default)]
+struct Held {
+    /// The backend that took the lock last; `None` before the first take.
+    last: Option<Backend>,
+    /// The token of the collect fence that the first take wrote: `None` before it, `Some(None)` when that take found
+    /// no table (a database that `migrate` has not brought to this binary, where no prune runs either). Each later
+    /// take compares, so such a writer is fenced at its first take after `migrate`.
+    token: Option<Option<String>>,
+    /// A take found another token: every later request is `CollectFenced`, with no new session.
+    fenced: bool,
 }
 
 /// One backend of PostgreSQL. The pid alone is not enough: after a restart, the pids are given again from the start.
@@ -554,7 +580,7 @@ impl Connection {
             client: None,
             ended: None,
             timeouts: Arc::default(),
-            lock: collect_lock.then_some(None),
+            lock: collect_lock.then(Held::default),
         }
     }
 
@@ -620,16 +646,57 @@ impl Connection {
     }
 
     async fn open(&mut self, seen: u64) -> Result<Client, Error> {
+        if self.lock.as_ref().is_some_and(|held| held.fenced) {
+            return Err(Error::CollectFenced);
+        }
         let (client, ended) = self.timeouts.connect(seen, &self.config).await?;
         self.ended = Some(ended);
-        if let Some(last) = &mut self.lock {
-            let taken = take(&client, *last).await?;
-            if last.is_some() {
+        if let Some(held) = &mut self.lock {
+            let again = held.last.is_some();
+            // Kept before the fence: after an error below, this backend can still hold the lock while it ends, and the
+            // next take waits for it as for its own.
+            held.last = Some(take(&client, held.last).await?);
+            match fence(&client, held.token.as_ref()).await {
+                Ok(token) => held.token = Some(token),
+                Err(e) => {
+                    held.fenced = matches!(e, Error::CollectFenced);
+                    // The lock is free when the error returns, not when PostgreSQL sees the end of the dropped client.
+                    // On a session that has ended the unlock fails, and the end frees the lock.
+                    let _ = client
+                        .execute("SELECT pg_advisory_unlock($1)", &[&COLLECT_LOCK])
+                        .await;
+                    return Err(e);
+                }
+            }
+            if again {
                 tracing::info!("the collect lock is held again, on a new connection");
             }
-            *last = Some(taken);
         }
         Ok(client)
+    }
+}
+
+/// The check of the collect fence on a session that holds the collect lock, in statements of their own after the take,
+/// so they read what was committed before the lock was granted (docs/spec/collect.md#collect-fence). The first take of
+/// a writer (`kept` `None`) writes a new token, which fences every earlier writer; a later take reads the token and is
+/// `CollectFenced` when it is not the kept one. The token to keep, `None` when the table is not there.
+async fn fence(client: &Client, kept: Option<&Option<String>>) -> Result<Option<String>, Error> {
+    let token = match kept {
+        None => collect_fence::replace(client).await,
+        Some(_) => collect_fence::read(client).await,
+    };
+    let token = match token {
+        Ok(t) => Some(t),
+        Err(Error::Postgres { source, .. })
+            if source.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE) =>
+        {
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    match kept {
+        Some(k) if *k != token => Err(Error::CollectFenced),
+        _ => Ok(token),
     }
 }
 

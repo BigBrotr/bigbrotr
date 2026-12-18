@@ -14,7 +14,7 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor::{Invariants, run_waiting};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::Epoch;
+use bigbrotr_store::writer::{Ack, Epoch, Writer};
 use bigbrotr_store::{Error, Store};
 
 /// "bbcollec", as docs/spec/collect.md#role writes it.
@@ -103,6 +103,32 @@ fn empty(number: u64) -> Epoch {
     let mut e = testkit::epoch(number);
     testkit::seal(&mut e, 1_000, 0);
     e
+}
+
+/// A sealed epoch with this number and the 5 bodies of `synthetic(5)`, from one relay of the registry.
+async fn bodies(db: &TempDb, number: u64) -> Epoch {
+    let url = canonical("wss://relay.example.com").unwrap();
+    let relay = db.store().relay_id(&url, "operator").await.unwrap();
+    let policy = KindPolicy::all(Level::Full);
+    let mut epoch = testkit::epoch(number);
+    for e in synthetic(5) {
+        let raw = e.to_json();
+        let len = u64::try_from(raw.len()).unwrap();
+        let received = Received {
+            relay,
+            session: SessionId(1),
+            method: Method::Req,
+            raw: raw.into(),
+            recv_ms: 1_000,
+            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+        };
+        epoch.push(
+            admit(&received, &policy, 1 << 20, |_| None).unwrap(),
+            Seen::New,
+        );
+    }
+    testkit::seal(&mut epoch, 2_000, 1_000);
+    epoch
 }
 
 // Property: the collect lock admits one holder per database, also two takes in one process; the second gets exit 1
@@ -251,27 +277,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     let mut w = collect.collect_writer(lock).await.unwrap();
     w.commit(&empty(1)).await.unwrap();
 
-    let url = canonical("wss://relay.example.com").unwrap();
-    let relay = db.store().relay_id(&url, "operator").await.unwrap();
-    let policy = KindPolicy::all(Level::Full);
-    let mut epoch = testkit::epoch(2);
-    for e in synthetic(5) {
-        let raw = e.to_json();
-        let len = u64::try_from(raw.len()).unwrap();
-        let received = Received {
-            relay,
-            session: SessionId(1),
-            method: Method::Req,
-            raw: raw.into(),
-            recv_ms: 1_000,
-            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-        };
-        epoch.push(
-            admit(&received, &policy, 1 << 20, |_| None).unwrap(),
-            Seen::New,
-        );
-    }
-    testkit::seal(&mut epoch, 2_000, 1_000);
+    let epoch = bodies(&db, 2).await;
     let held = "ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0";
     db.clickhouse().query(held).execute().await.unwrap();
     assert!(matches!(
@@ -344,4 +350,279 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     .await;
     assert_eq!(doc.invariants.unwrap(), Invariants::default());
     assert_eq!(holder(&db).await, Some(again));
+}
+
+fn fenced<T>(r: Result<T, Error>) -> bool {
+    match r {
+        Err(e @ Error::CollectFenced) => {
+            assert_eq!(e.exit_code(), 1);
+            true
+        }
+        Err(e) => panic!("{e}"),
+        Ok(_) => false,
+    }
+}
+
+/// The result of `w.commit(epoch)` after the backend of the writer ended: the first try can still go to the ended
+/// connection (a PostgreSQL error, as the chain sees it); the second opens a new one.
+async fn commit_after_end(w: &mut Writer, epoch: &Epoch) -> Result<Ack, Error> {
+    match w.commit(epoch).await {
+        Err(Error::Postgres { .. }) => w.commit(epoch).await,
+        r => r,
+    }
+}
+
+/// Ends the backend that holds the collect lock, and returns once it is gone from `pg_stat_activity`.
+async fn end_holder(db: &TempDb) {
+    let pid = holder(db).await.unwrap();
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    within("the ended backend leaves", async {
+        while db
+            .postgres()
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE pid = $1",
+                &[&pid],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            > 0
+        {}
+    })
+    .await;
+}
+
+async fn events(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+async fn token(db: &TempDb) -> String {
+    db.postgres()
+        .query_one("SELECT token::text FROM collect_fence", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property: a writer of collect whose backend ended while a prune replaced the fence token commits nothing more: the
+// next epoch with bodies and the next block of session ids are `CollectFenced` (exit 1), and the `batch` rows, the
+// sequence `session_id` and `events` are as before; the lock is free when the error returns, and a new take then holds
+// it. Source of truth: `pg_locks`, `pg_stat_activity`, the `batch` rows and the sequence read with the SQL of this
+// file, `count()` of `events`, docs/spec/collect.md#collect-fence.
+#[tokio::test]
+async fn new_fence_stops_the_writer() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut ids = w.session_ids();
+    ids.next().await.unwrap();
+    w.commit(&empty(1)).await.unwrap();
+    let epoch = bodies(&db, 2).await;
+
+    end_holder(&db).await;
+    db.store().fence_collect().await.unwrap();
+    assert!(fenced(commit_after_end(&mut w, &epoch).await));
+    assert_eq!(holder(&db).await, None);
+    assert_eq!(epochs(&db).await, 1);
+    assert_eq!(events(&db).await, 0);
+    for _ in 1..1_000 {
+        ids.next().await.unwrap();
+    }
+    assert!(fenced(ids.next().await));
+    assert!(fenced(w.commit(&epoch).await));
+    assert_eq!(sequence(&db).await, 1);
+    assert_eq!(epochs(&db).await, 1);
+    assert_eq!(events(&db).await, 0);
+    assert_eq!(holder(&db).await, None);
+
+    let _again = db.store().collect_lock().await.unwrap();
+    assert!(holder(&db).await.is_some());
+}
+
+// Property (race): the prune replaces the token and then reads the collect lock, while a writer whose backend ended
+// takes the lock again and commits: in no round does the prune read a free lock while the writer's commit is
+// acknowledged. 200 rounds, each with a new writer. Source of truth: `Store::collect_locked` (`pg_locks`), the
+// answer of the commit, docs/spec/collect.md#collect-fence (one of the two sees the other).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fence_or_lock_is_seen() {
+    let db = TempDb::new().await;
+    let prune = second(&db).await;
+    let (mut acked, mut stopped) = (0, 0);
+    for round in 0..200_u64 {
+        let lock = db.store().collect_lock().await.unwrap();
+        let mut w = db.store().collect_writer(lock).await.unwrap();
+        end_holder(&db).await;
+        let epoch = empty(round + 1);
+        let commit = async {
+            // As the chain sends it again: a try on the ended connection, then one on a new session.
+            loop {
+                match w.commit(&epoch).await {
+                    Err(Error::Postgres { .. } | Error::Timeout { .. }) => {}
+                    r => return r,
+                }
+            }
+        };
+        let fence = async {
+            prune.fence_collect().await.unwrap();
+            prune.collect_locked().await.unwrap()
+        };
+        let (committed, locked) =
+            within("the round ends", async { tokio::join!(commit, fence) }).await;
+        match committed {
+            Ok(_) => {
+                assert!(
+                    locked,
+                    "round {round}: a free lock beside an acknowledged commit"
+                );
+                acked += 1;
+            }
+            Err(Error::CollectFenced) => stopped += 1,
+            Err(e) => panic!("round {round}: {e}"),
+        }
+        drop(w);
+        // The next round takes the lock once this writer's session has released it.
+        db.postgres()
+            .execute("SELECT pg_advisory_lock($1)", &[&KEY])
+            .await
+            .unwrap();
+        db.postgres()
+            .execute("SELECT pg_advisory_unlock($1)", &[&KEY])
+            .await
+            .unwrap();
+    }
+    eprintln!("acknowledged {acked}, fenced {stopped}");
+    assert_eq!(acked + stopped, 200);
+}
+
+// Property: a token replaced while the session of the writer lives costs it nothing: the next 3 epochs are
+// acknowledged on the same backend, which keeps the lock. Source of truth: `pg_locks` and the `batch` rows.
+#[tokio::test]
+async fn new_fence_beside_a_live_session_is_no_stop() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut w = db.store().collect_writer(lock).await.unwrap();
+    w.commit(&empty(1)).await.unwrap();
+    let pid = holder(&db).await.unwrap();
+    db.store().fence_collect().await.unwrap();
+    for n in 2..=4 {
+        w.commit(&empty(n)).await.unwrap();
+    }
+    assert_eq!(epochs(&db).await, 4);
+    assert_eq!(holder(&db).await, Some(pid));
+}
+
+// Property: `chain::run` ends with `CollectFenced` at once on a fenced writer, with no retry: the error that a retry
+// cannot clear. Source of truth: the end of the task within the hang guard; a chain that retried would wait forever,
+// as every try is `CollectFenced` again. The `batch` rows show nothing acknowledged.
+#[tokio::test]
+async fn chain_ends_on_a_new_fence() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let w = db.store().collect_writer(lock).await.unwrap();
+    end_holder(&db).await;
+    db.store().fence_collect().await.unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let (acks, ack) = tokio::sync::watch::channel(None);
+    drop(tx);
+    let ended = within("the chain ends", bigbrotr_store::chain::run(rx, w, acks)).await;
+    assert!(fenced(ended));
+    assert!(ack.borrow().is_none());
+    assert_eq!(epochs(&db).await, 0);
+}
+
+// Property: the start of another collect fences an earlier writer that lost its session: its take writes a new
+// token, so the earlier writer's next commit is `CollectFenced` and never meets the epochs of the other (no retry
+// without end). Source of truth: `pg_locks`, the `batch` rows and the token read with SQL.
+#[tokio::test]
+async fn another_start_fences_the_writer() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut w = db.store().collect_writer(lock).await.unwrap();
+    w.commit(&empty(1)).await.unwrap();
+    let before = token(&db).await;
+    end_holder(&db).await;
+    let other = second(&db).await;
+    let mut b = other
+        .collect_writer(other.collect_lock().await.unwrap())
+        .await
+        .unwrap();
+    assert_ne!(token(&db).await, before);
+    b.commit(&empty(2)).await.unwrap();
+    drop(b);
+    db.postgres()
+        .execute("SELECT pg_advisory_lock($1)", &[&KEY])
+        .await
+        .unwrap();
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&KEY])
+        .await
+        .unwrap();
+    assert!(fenced(commit_after_end(&mut w, &empty(2)).await));
+    assert_eq!(epochs(&db).await, 2);
+    assert_eq!(holder(&db).await, None);
+}
+
+// Property (hostile): `collect_fence` with no row: the take is an error and no session keeps the lock; the replace of
+// the prune is an error too, never a fence taken as written. Source of truth: `pg_locks`, the row deleted with SQL.
+#[tokio::test]
+async fn no_fence_row_is_no_lock() {
+    let db = TempDb::new().await;
+    db.postgres()
+        .execute("DELETE FROM collect_fence", &[])
+        .await
+        .unwrap();
+    let e = db.store().collect_lock().await.err().unwrap();
+    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+    assert!(e.to_string().contains("collect fence"), "{e}");
+    assert_eq!(holder(&db).await, None);
+    let e = db.store().fence_collect().await.unwrap_err();
+    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+}
+
+// Property: a writer that took its lock before `migrate` made `collect_fence` (an older database) holds it as before,
+// and is fenced at its first take after the table is there: a prune may have run in between. Source of truth:
+// `pg_locks`, the `batch` rows, the table dropped and made again with the SQL of the migration.
+#[tokio::test]
+async fn writer_before_the_fence_table_is_fenced_after_it() {
+    let db = TempDb::new().await;
+    db.postgres()
+        .batch_execute("DROP TABLE collect_fence")
+        .await
+        .unwrap();
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut w = db.store().collect_writer(lock).await.unwrap();
+    w.commit(&empty(1)).await.unwrap();
+    end_holder(&db).await;
+    commit_after_end(&mut w, &empty(2)).await.unwrap();
+    let file = bigbrotr_store::migrations::POSTGRES
+        .iter()
+        .find(|m| m.name == "collect_fence")
+        .unwrap();
+    db.postgres().batch_execute(file.sql).await.unwrap();
+    end_holder(&db).await;
+    assert!(fenced(commit_after_end(&mut w, &empty(3)).await));
+    assert_eq!(epochs(&db).await, 2);
+    assert_eq!(holder(&db).await, None);
+}
+
+// Property (restricted): a writer without the collect lock, as census opens it, reads no fence: after a new token and
+// the end of its backend its next commit is acknowledged on a new session, and no session holds the collect lock.
+// Source of truth: `pg_locks`, `pg_stat_activity` and the `batch` rows.
+#[tokio::test]
+async fn writer_without_the_lock_has_no_fence() {
+    let db = TempDb::new().await;
+    let mut w = db.writer().await;
+    w.commit(&empty(1)).await.unwrap();
+    db.store().fence_collect().await.unwrap();
+    assert!(end_backends(&db).await >= 1);
+    commit_after_end(&mut w, &empty(2)).await.unwrap();
+    assert_eq!(epochs(&db).await, 2);
+    assert_eq!(holder(&db).await, None);
 }
