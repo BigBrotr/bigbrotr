@@ -457,6 +457,23 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     Ok(passed)
 }
 
+/// The measure `memory_errors` of row 2: per service the larger, never the sum, of its OOM kills (`oom` of collect
+/// and ClickHouse) and 1 when `errors` (`stack::memory_errors`) names it, so a kill of a main process, which is in
+/// both, counts once.
+fn memory_error_count(errors: &[&str], oom: (u64, u64)) -> u64 {
+    stack::SERVICES
+        .iter()
+        .map(|service| {
+            let kills = match *service {
+                "collect" => oom.0,
+                "clickhouse" => oom.1,
+                _ => 0,
+            };
+            kills.max(u64::from(errors.contains(service)))
+        })
+        .sum()
+}
+
 /// The watches of collect and ClickHouse, in that order.
 fn watch(stack: &Stack, started_ms: u64) -> io::Result<[oom::Watch; 2]> {
     let id = |service| stack.run(&["ps", "-a", "-q", "--no-trunc", service]);
@@ -516,7 +533,7 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         ..
     } = measured;
     let errors = stack::memory_errors(first, last, restarts);
-    let stopped = f64::from(u32::try_from(errors.len()).unwrap_or(u32::MAX));
+    let memory_errors = memory_error_count(&errors, *oom);
 
     let mut measures = Vec::new();
     for s in steps_done {
@@ -567,12 +584,7 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
             "sightings_per_s",
             json!(round(max(|s| s.sightings_per_s), 1)),
         ));
-        measures.push(Measure::new(
-            2,
-            None,
-            "memory_errors",
-            json!(float(oom.0 + oom.1) + stopped),
-        ));
+        measures.push(Measure::new(2, None, "memory_errors", json!(memory_errors)));
         measures.push(Measure::new(2, None, "gives_way", json!(gives_way.clone())));
     }
     let during = |row: u8, c: &Completeness| {
@@ -1554,6 +1566,22 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    // Property: memory_errors counts a kill of a main process once although both the OOM count and the stopped or
+    // started services name it; a second kill, a stopped service with no kill and a kill of a child process with no
+    // stop each add one. Source of truth: the counts written here.
+    #[test]
+    fn memory_errors_count_a_main_kill_once() {
+        assert_eq!(memory_error_count(&[], (0, 0)), 0);
+        assert_eq!(memory_error_count(&["collect"], (1, 0)), 1);
+        assert_eq!(memory_error_count(&["collect"], (2, 0)), 2);
+        assert_eq!(memory_error_count(&[], (0, 1)), 1);
+        assert_eq!(memory_error_count(&["clickhouse", "postgres"], (1, 1)), 3);
+        assert_eq!(
+            memory_error_count(&["collect", "clickhouse", "postgres"], (0, 0)),
+            3
+        );
     }
 
     /// The report of a run of `steps` on a stack made by hand, with the verdict of row 0.

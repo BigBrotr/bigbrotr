@@ -144,7 +144,8 @@ impl Watch {
             }
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let probes = Arc::new(Mutex::new(Vec::new()));
+        // The first sample before the watch returns: a start that the caller makes at once is then a start after it.
+        let probes = Arc::new(Mutex::new(vec![probe(service, &id, &cgroup)]));
         let (s, p, dir, who) = (
             Arc::clone(&stop),
             Arc::clone(&probes),
@@ -152,10 +153,13 @@ impl Watch {
             id.clone(),
         );
         let sampler = std::thread::spawn(move || {
-            while !s.load(Ordering::Relaxed) {
+            loop {
+                std::thread::sleep(EVERY);
+                if s.load(Ordering::Relaxed) {
+                    break;
+                }
                 let one = probe(service, &who, &dir);
                 crate::lock(&p).push(one);
-                std::thread::sleep(EVERY);
             }
         });
         Ok(Watch {
