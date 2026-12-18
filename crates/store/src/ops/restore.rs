@@ -43,7 +43,7 @@ pub struct Args {
     /// The id of the backup, also when <ID> is its tag: the confirmation in a script
     #[arg(long, value_name = "ID", conflicts_with = "list", value_parser = name)]
     pub confirm: Option<String>,
-    /// The backup target in place of BIGBROTR_BACKUP_URL, before .env names it
+    /// An s3:// backup target, before .env names BIGBROTR_BACKUP_URL
     #[arg(long, value_name = "URL")]
     pub from: Option<String>,
     #[arg(skip)]
@@ -71,7 +71,7 @@ impl Args {
         let target = match from {
             None => facts.target()?,
             Some(url) => {
-                facts.backup_url = Some(url);
+                facts.backup_url = Some(from_target(url, facts.backup_url.as_deref())?);
                 // A refusal names the flag that gave the URL.
                 facts.target().map_err(|e| match e {
                     Error::BackupRefused { reason, fix } => Error::BackupRefused {
@@ -101,6 +101,35 @@ impl Args {
         run(store, &target, &r)
             .await
             .map(|d| OpsReport::Restore(Box::new(d)))
+    }
+}
+
+/// `--from` names the target of a new host before `.env` does (docs/spec/cli.md#backup). Every `BACKUP` and `RESTORE`
+/// of a host names the one collection `bb_backup`, and each command writes its target into it before it reads, with no
+/// lock: a `--from` other than the `BIGBROTR_BACKUP_URL` of the host would send the next `BACKUP` of a running backup
+/// to that target. So it is refused, before any write. A `file://` target is the folder that `config env` mounts at
+/// `/backups` from `BIGBROTR_BACKUP_URL`, never the folder of a flag: with no `BIGBROTR_BACKUP_URL`, `--from` takes
+/// `s3://` only. An empty `BIGBROTR_BACKUP_URL` is no target, as `migrate` reads it.
+fn from_target(url: String, set: Option<&str>) -> Result<String, Error> {
+    let refused = |reason: &str, fix: &str| Error::BackupRefused {
+        reason: reason.to_owned(),
+        fix: fix.to_owned(),
+    };
+    match set.filter(|set| !set.is_empty()) {
+        Some(set) if set == url => Ok(url),
+        Some(_) => Err(refused(
+            "--from names another target than BIGBROTR_BACKUP_URL: every backup and restore of this host goes \
+             through the one ClickHouse collection bb_backup, and another target in it would move a backup that runs \
+             now",
+            "leave out --from: restore reads BIGBROTR_BACKUP_URL; to restore from another target, set \
+             BIGBROTR_BACKUP_URL to it in .env, then bigbrotr config env",
+        )),
+        None if url.starts_with("file://") => Err(refused(
+            "--from takes an s3:// target: a file:// target is the folder that bigbrotr config env mounts at /backups \
+             from BIGBROTR_BACKUP_URL",
+            "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env (docs/spec/deploy.md#backup)",
+        )),
+        None => Ok(url),
     }
 }
 

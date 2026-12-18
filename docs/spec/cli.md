@@ -1200,7 +1200,7 @@ Events after 2027-05-16 09:11 are fetched again from the relays; their first_see
 NIP-66 publishing stays off until you turn it on again.
 ```
 
-With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
+With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: every `BACKUP` and `RESTORE` of a host names the one collection `bb_backup`, and another target written into it moves the next `BACKUP` of a backup that runs. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
 
 Release: v0.3
 

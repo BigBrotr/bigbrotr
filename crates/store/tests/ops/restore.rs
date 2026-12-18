@@ -3,6 +3,7 @@
 //! `count()` on B with SQL written here, `doctor` of B, and the login of a SQL user with the password of its secret file.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
@@ -707,8 +708,8 @@ async fn tables(db: &TempDb) -> (u64, i64) {
 // Property (#1691, docs/spec/deploy.md#restore step 6, on a new host): through the command as the binary parses and
 // runs it, `restore --list --from URL` on empty engines prints the document of `backup list`; a restore without
 // `--confirm`, with the tag or another id as the confirmation, with an id or a URL that names no backup, with bytes that
-// are no id or tag, with no target, with a `--from` that is no target, or with `--list` beside an id or `--confirm`,
-// fails and writes nothing into the engines, exit 2 and the flag `--confirm=<id>` where the confirmation is missing or
+// are no id or tag, with no target, with a `--from` that is no target or is `file://`, or with `--list` beside an id or
+// `--confirm`, fails and writes nothing into the engines, exit 2 and the flag `--confirm=<id>` where the confirmation is missing or
 // wrong (docs/spec/cli.md#backup: the id also when the command names the backup by its tag); then `restore <tag>
 // --confirm=<id>` restores that backup, prints `bigbrotr.restore/1` with the keys of its schema, and a second restore by
 // BIGBROTR_BACKUP_URL into the filled engines is refused, exit 2. Source of truth: the manifest at the target, `backup
@@ -755,7 +756,7 @@ async fn restore_command_on_a_new_host() {
     );
     // (arguments, exit code, words of the text); the exit of an id or URL that names no backup is 4 by
     // docs/spec/cli.md#exit-codes and needs a not-found error of the store (#678): here only "not 0".
-    let cases: [(Vec<&str>, Option<u8>, String); 13] = [
+    let cases: [(Vec<&str>, Option<u8>, String); 14] = [
         (
             vec!["restore", id, "--from", &url],
             Some(2),
@@ -807,6 +808,12 @@ async fn restore_command_on_a_new_host() {
             vec!["restore", id, &confirm, "--from", "s3://Bad_Bucket/x"],
             Some(2),
             "--from: the bucket name".to_owned(),
+        ),
+        // A file:// target is the folder that config env mounts from BIGBROTR_BACKUP_URL, never one of a flag.
+        (
+            vec!["restore", id, &confirm, "--from", "file:///mnt/elsewhere"],
+            Some(2),
+            "--from takes an s3:// target".to_owned(),
         ),
         (
             vec!["restore", "x\u{1b}[2J", "--from", &url],
@@ -882,6 +889,84 @@ async fn restore_command_on_a_new_host() {
     };
     assert_eq!(code, 2, "{text}");
     assert!(text.contains("is not empty"), "{text}");
+    clean(&target).await;
+}
+
+// Property (review of PR #1721, must-fix 1): every BACKUP and RESTORE of a host names the one collection bb_backup, so
+// while a `backup run` of the host is paused between two partitions, `restore --list` and `restore <id>` with a
+// `--from` other than its BIGBROTR_BACKUP_URL (another bucket, or a file:// target) are refused with exit 2, and the
+// paused backup then ends with every partition of A in its manifest (with the refusal gone, the reviewer measured
+// BACKUP_NOT_FOUND on the paused run); a `--from` equal to BIGBROTR_BACKUP_URL lists in the pause. Source of truth: the backup's own result and manifest, the rows of A, and
+// the list read again at the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn from_another_target_leaves_a_running_backup() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let t0 = start();
+    let first = run(a.store(), &target, plan(t0)).await.unwrap();
+    let url = target_url(&a);
+    let other = url.replacen("bigbrotr-test", "bigbrotr-other", 1);
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", a.name())),
+        Folder::new(&format!("{}_out", a.name())),
+    );
+    let user = User::new(&a, &secrets);
+    let host = facts(Some(url.clone()), &out, &secrets, &user);
+    // New rows in 2024-12, so the second backup writes a piece of events and reaches the pause.
+    super::backup::insert(&a, DEC, 3, 500).await;
+    let probed = AtomicBool::new(false);
+    let probe = async {
+        for args in [
+            vec!["restore", "--list", "--from", &other],
+            vec!["restore", &first.id, "--from", &other],
+            vec!["restore", "--list", "--from", "file:///backups"],
+        ] {
+            let Err((code, text)) = command(a.store(), &args, &host).await else {
+                panic!("{args:?} passed while a backup runs")
+            };
+            assert_eq!(code, 2, "{args:?}: {text}");
+            assert!(text.contains("another target"), "{args:?}: {text}");
+        }
+        let same = command(a.store(), &["restore", "--list", "--from", &url], &host)
+            .await
+            .unwrap();
+        let OpsReport::Backup(backup::Report::List(doc)) = same else {
+            panic!("{same:?}")
+        };
+        assert_eq!(doc.items.len(), 1);
+        probed.store(true, Ordering::SeqCst);
+    };
+    let second = run_awaiting_at(
+        a.store(),
+        &target,
+        plan(t0 + 60),
+        Point::Copied("events"),
+        probe,
+    )
+    .await
+    .unwrap();
+    assert!(probed.load(Ordering::SeqCst), "the backup never paused");
+    let m = manifest(&target, &second.id).await;
+    let parts: Vec<(String, String)> = a
+        .clickhouse()
+        .query(
+            "SELECT DISTINCT table, partition_id FROM system.parts WHERE database = currentDatabase() AND active \
+             AND table IN ('events', 'sightings') ORDER BY table, partition_id",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    for (table, partition) in &parts {
+        assert!(
+            m.tables
+                .iter()
+                .any(|e| &e.table == table && &e.partition == partition),
+            "{table} {partition} is not in the manifest"
+        );
+    }
+    let listed = list::run(a.store(), &target).await.unwrap();
+    let ids: Vec<&str> = listed.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, [second.id.as_str(), first.id.as_str()]);
     clean(&target).await;
 }
 
