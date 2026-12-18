@@ -9,7 +9,6 @@ use std::time::Duration;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk};
-use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::Report;
 use bigbrotr_store::ops::backup::list;
 use bigbrotr_store::ops::backup::manifest::Manifest;
@@ -18,6 +17,7 @@ use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{
     self, Ended, Point, SAMPLE, Scope, Verify, VerifyDoc, Wait,
 };
+use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
@@ -232,14 +232,13 @@ async fn verify_restores_one_partition_at_a_time() {
             tx.send(sizes(name).await).unwrap();
         }
     };
-    let ended = verify::run_awaiting_at(
+    let ended = verify::run_with(
         db.store(),
         &target,
         None,
         Scope::Next,
         &v(),
-        Point::Restored,
-        measure,
+        Hooks::awaiting(Point::Restored, measure),
     )
     .await
     .unwrap();
@@ -288,17 +287,16 @@ async fn verify_cleans_first() {
     go_ahead(&db).await;
     let (tx, rx) = oneshot::channel();
     let v = v();
-    let killed = verify::run_awaiting_at(
+    let killed = verify::run_with(
         db.store(),
         &target,
         None,
         Scope::Next,
         &v,
-        Point::Restored,
-        async move {
+        Hooks::awaiting(Point::Restored, async move {
             tx.send(()).unwrap();
             std::future::pending::<()>().await;
-        },
+        }),
     );
     tokio::select! {
         ended = killed => panic!("the step ended: {ended:?}"),
@@ -611,17 +609,16 @@ async fn backup_waits_while_verify_runs() {
     let (reached, at_pause) = oneshot::channel();
     let (release, released) = oneshot::channel::<()>();
     let v = v();
-    let step = verify::run_awaiting_at(
+    let step = verify::run_with(
         db.store(),
         &target,
         None,
         Scope::Next,
         &v,
-        Point::Restored,
-        async move {
+        Hooks::awaiting(Point::Restored, async move {
             reached.send(()).unwrap();
             let _ = released.await;
-        },
+        }),
     );
     let during = async {
         at_pause.await.unwrap();
@@ -679,7 +676,7 @@ async fn role_user_cannot_verify() {
 // Source of truth: the manifests at the target, the byte flipped here, and crates/store/schemas/doctor-1.json.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_reports_the_cycle() {
-    use bigbrotr_store::ops::doctor::{DoctorDoc, Severity, run_with};
+    use bigbrotr_store::ops::doctor::{Args, DoctorDoc, Severity, run_with};
     let db = TempDb::new().await;
     let target = target(&db).await;
     seed(&db).await;
@@ -698,9 +695,15 @@ async fn doctor_reports_the_cycle() {
     let doctor = |t: Option<Result<Target, bigbrotr_store::Error>>| {
         let (db, schema) = (&db, &schema);
         async move {
-            let doc: DoctorDoc = run_with(db.store(), Duration::ZERO, Some(DiskFreeMin::Auto), t)
-                .await
-                .unwrap();
+            let doc: DoctorDoc = run_with(
+                db.store(),
+                Args {
+                    target: t,
+                    ..Args::waiting(Duration::ZERO)
+                },
+            )
+            .await
+            .unwrap();
             let report = OpsReport::Doctor(Box::new(doc.clone()));
             let value: serde_json::Value = serde_json::from_str(&super::json(&report)).unwrap();
             assert_eq!(

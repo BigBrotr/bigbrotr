@@ -5,12 +5,12 @@
 //! lookup time. When to run it (the hour for heavy jobs) and its cancel are maintain's.
 
 use std::cmp::Ordering;
-use std::future::Future;
-use std::pin::Pin;
 use std::time::SystemTime;
 
+use super::Hooks;
 use crate::disk::{self, DiskFreeMin};
 use crate::governor::{self, Bulk};
+use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::part_snapshot::{self, Part};
 use crate::pg::rows::repeats::Table;
 use crate::{Error, Store, ch_error, pg_error};
@@ -30,6 +30,8 @@ const TABLES: [Table; 3] = [Table::Events, Table::Sightings, Table::Transitions]
 pub const QUERY_ID_PREFIX: &str = "compact_";
 /// The start of the engine's answer to an `OPTIMIZE` that merged nothing: `CANNOT_ASSIGN_OPTIMIZE`.
 const NOOP: &str = "Code: 388.";
+const PROVE: &str =
+    "prove the job lock compact: its session ended, so another run can rewrite; this one stopped";
 
 /// The active parts of one partition of a record table, summed. The current month is never one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,34 +178,19 @@ pub struct Report {
 /// The daily compaction, with `disk_free_min` = `min` for the history guard. A second run while one holds the job
 /// lock returns `busy`. The part snapshot is written at the end, also when the governor stopped the rewrites.
 pub async fn run(store: &Store, min: DiskFreeMin) -> Result<Report, Error> {
-    act(store, min, None).await
+    run_with(store, min, Hooks::default()).await
 }
 
-/// `run`, which awaits `then` once the first `OPTIMIZE` returned, before its reset, and then goes on.
-#[cfg(feature = "testkit")]
-pub async fn run_awaiting(
+/// `run` with the hooks of a test at its one point, once the first `OPTIMIZE` returned and before its reset: a kill
+/// there leaves the lock to its session.
+pub async fn run_with(
     store: &Store,
     min: DiskFreeMin,
-    then: impl Future<Output = ()> + Send,
+    mut hooks: Hooks<'_, ()>,
 ) -> Result<Report, Error> {
-    act(store, min, Some(Halt::Await(Box::pin(then)))).await
-}
-
-/// `run`, stopped as by a kill once the first `OPTIMIZE` returned, before its reset: the lock goes with its session.
-#[cfg(feature = "testkit")]
-pub async fn run_killed_after_optimize(store: &Store, min: DiskFreeMin) -> Result<Report, Error> {
-    act(store, min, Some(Halt::Kill)).await
-}
-
-/// What the run does after its first `OPTIMIZE`; only the testkit sets one, so a release build constructs no variant.
-#[cfg_attr(not(feature = "testkit"), allow(dead_code))]
-enum Halt<'a> {
-    Kill,
-    Await(Pin<Box<dyn Future<Output = ()> + Send + 'a>>),
-}
-
-async fn act(store: &Store, min: DiskFreeMin, mut halt: Option<Halt<'_>>) -> Result<Report, Error> {
-    let Some(lock) = Lock::take(store).await? else {
+    // One run at a time (docs/spec/data.md#postgresql). Before each rewrite the run proves that it still holds the
+    // lock: a PostgreSQL restart frees it, and a second run could start.
+    let Some(lock) = JobLock::try_take(store, Key::COMPACT).await? else {
         return Ok(Report {
             busy: true,
             ..Report::default()
@@ -239,21 +226,19 @@ async fn act(store: &Store, min: DiskFreeMin, mut halt: Option<Halt<'_>>) -> Res
             report.waiting = std::iter::once(target).chain(targets).collect();
             break;
         }
-        lock.prove().await?;
+        lock.prove(PROVE).await?;
         if !optimize(store, &database, &target).await? {
             report.held.push(target);
             continue;
         }
-        match halt.take() {
-            Some(Halt::Kill) => return Ok(report),
-            Some(Halt::Await(then)) => then.await,
-            None => {}
+        if hooks.halted(|()| true).await {
+            return Ok(report);
         }
         reset(store, &target).await?;
         report.done.push(target);
     }
     report.snapshot = snapshot(store).await?;
-    lock.release().await?;
+    lock.release("free the job lock compact").await?;
     Ok(report)
 }
 
@@ -416,37 +401,4 @@ pub async fn snapshot(store: &Store) -> Result<u64, Error> {
         })
         .collect();
     part_snapshot::replace(store.postgres(), SystemTime::now(), &parts).await
-}
-
-/// The job lock `compact` (docs/spec/data.md#postgresql) on a session of its own: one run at a time. Before each
-/// rewrite the run proves that it still holds it: a PostgreSQL restart frees the lock, and a second run could start.
-struct Lock(tokio_postgres::Client);
-
-impl Lock {
-    /// `None` while another process holds it.
-    async fn take(store: &Store) -> Result<Option<Lock>, Error> {
-        let client = super::lock_session(store, "compact").await?;
-        let got: bool = client
-            .query_one("SELECT pg_try_advisory_lock(hashtext('compact'))", &[])
-            .await
-            .map_err(pg_error("take the job lock compact"))?
-            .get(0);
-        Ok(got.then_some(Lock(client)))
-    }
-
-    /// An answer on the session of the lock proves that it held the lock since `take`: the client never connects again.
-    async fn prove(&self) -> Result<(), Error> {
-        self.0.query_one("SELECT 1", &[]).await.map_err(pg_error(
-            "prove the job lock compact: its session ended, so another run can rewrite; this one stopped",
-        ))?;
-        Ok(())
-    }
-
-    async fn release(self) -> Result<(), Error> {
-        self.0
-            .query_one("SELECT pg_advisory_unlock(hashtext('compact'))", &[])
-            .await
-            .map_err(pg_error("free the job lock compact"))?;
-        Ok(())
-    }
 }

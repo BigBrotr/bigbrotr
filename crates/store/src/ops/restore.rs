@@ -150,7 +150,7 @@ async fn restore(
             },
             UserError::Engine(e) => e,
         })?;
-    let (postgres_tables, postgres_rows) = load_postgres(&lock.pg, target, m).await?;
+    let (postgres_tables, postgres_rows) = load_postgres(lock.pg(), target, m).await?;
     let tables = restore_clickhouse(store, target, m).await?;
     let reconcile = reconcile::run(store).await?;
     let scrub = scrub::check(

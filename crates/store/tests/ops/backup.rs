@@ -1257,16 +1257,22 @@ async fn pruned_partition_leaves_the_manifest() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_while_a_prune_runs() {
     use super::prune::{M, month, prune_m, setup};
-    use bigbrotr_store::ops::prune::{History, before_awaiting_after};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::prune::{History, before_with};
 
     let (db, _, _) = setup().await;
     let target = target(&db).await;
     let other = super::another_store(&db).await;
     let t0 = start();
     let mut between = None;
-    before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
-        between = Some(run(&other, &target, plan(t0)).await.unwrap());
-    })
+    before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::awaiting(2, async {
+            between = Some(run(&other, &target, plan(t0)).await.unwrap());
+        }),
+    )
     .await
     .unwrap();
     let m1 = manifest(&target, &between.unwrap().id).await;
@@ -1355,7 +1361,8 @@ async fn chain_bad(db: &TempDb, partition: &str) -> bool {
 // holds (no clock), and ClickHouse's RESTORE of each piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partition_dropped_under_the_run() {
-    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
 
     let db = TempDb::new().await;
     let target = target(&db).await;
@@ -1378,20 +1385,25 @@ async fn partition_dropped_under_the_run() {
 
     let other = super::another_store(&db).await;
     let at = Point::Counted("events");
-    let second = run_awaiting_at(&other, &target, plan(t0 + 60), at, async {
-        let refused = db
-            .clickhouse_as("collect")
-            .query("ALTER TABLE events DROP PARTITION ID '202502'")
-            .execute()
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("ACCESS_DENIED"), "{refused}");
-        for partition in ["202411", "202412", "202501"] {
-            drop_events(&db, partition).await;
-        }
-        insert(&db, DEC, 1, 200).await;
-    })
+    let second = run_with(
+        &other,
+        &target,
+        plan(t0 + 60),
+        Hooks::awaiting(at, async {
+            let refused = db
+                .clickhouse_as("collect")
+                .query("ALTER TABLE events DROP PARTITION ID '202502'")
+                .execute()
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("ACCESS_DENIED"), "{refused}");
+            for partition in ["202411", "202412", "202501"] {
+                drop_events(&db, partition).await;
+            }
+            insert(&db, DEC, 1, 200).await;
+        }),
+    )
     .await
     .unwrap();
     let m2 = manifest(&target, &second.id).await;
@@ -1445,7 +1457,8 @@ async fn partition_dropped_under_the_run() {
 // ClickHouse's RESTORE of the piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partition_dropped_after_the_second_read() {
-    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
 
     let db = TempDb::new().await;
     let target = target(&db).await;
@@ -1456,10 +1469,15 @@ async fn partition_dropped_after_the_second_read() {
     insert(&db, NOV, 3, 100).await;
 
     let other = super::another_store(&db).await;
-    let second = run_awaiting_at(&other, &target, plan(t0 + 60), Point::Checked, async {
-        drop_events(&db, "202411").await;
-        drop_events(&db, "202412").await;
-    })
+    let second = run_with(
+        &other,
+        &target,
+        plan(t0 + 60),
+        Hooks::awaiting(Point::Checked, async {
+            drop_events(&db, "202411").await;
+            drop_events(&db, "202412").await;
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(rows(&db, "202411").await + rows(&db, "202412").await, 0);
@@ -1500,7 +1518,8 @@ async fn sightings(db: &TempDb, partition: &str) -> u64 {
 // chain into a table whose merges are stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_are_the_rows_of_the_piece() {
-    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
 
     let db = TempDb::new().await;
     let target = target(&db).await;
@@ -1511,15 +1530,20 @@ async fn rows_are_the_rows_of_the_piece() {
     let other = super::another_store(&db).await;
     let t0 = start();
     let at = Point::Counted("sightings");
-    let first = run_awaiting_at(&other, &target, plan(t0), at, async {
-        assert_eq!(sightings(&db, "202411").await, 10);
-        sightings_do(&db, "OPTIMIZE TABLE sightings PARTITION ID '202411' FINAL").await;
-        sightings_do(
-            &db,
-            &format!("DELETE FROM sightings WHERE created_at >= {DEC}"),
-        )
-        .await;
-    })
+    let first = run_with(
+        &other,
+        &target,
+        plan(t0),
+        Hooks::awaiting(at, async {
+            assert_eq!(sightings(&db, "202411").await, 10);
+            sightings_do(&db, "OPTIMIZE TABLE sightings PARTITION ID '202411' FINAL").await;
+            sightings_do(
+                &db,
+                &format!("DELETE FROM sightings WHERE created_at >= {DEC}"),
+            )
+            .await;
+        }),
+    )
     .await
     .unwrap();
     let m1 = manifest(&target, &first.id).await;
@@ -1528,14 +1552,19 @@ async fn rows_are_the_rows_of_the_piece() {
     restores_to_its_rows(&db, &m1, "a").await;
 
     insert(&db, DEC, 4, 100).await;
-    let second = run_awaiting_at(&other, &target, plan(t0 + 60), at, async {
-        assert_eq!(sightings(&db, "202412").await, 4);
-        sightings_do(
-            &db,
-            &format!("DELETE FROM sightings WHERE created_at = {DEC} + 100"),
-        )
-        .await;
-    })
+    let second = run_with(
+        &other,
+        &target,
+        plan(t0 + 60),
+        Hooks::awaiting(at, async {
+            assert_eq!(sightings(&db, "202412").await, 4);
+            sightings_do(
+                &db,
+                &format!("DELETE FROM sightings WHERE created_at = {DEC} + 100"),
+            )
+            .await;
+        }),
+    )
     .await
     .unwrap();
     let m2 = manifest(&target, &second.id).await;
@@ -1556,7 +1585,8 @@ async fn rows_are_the_rows_of_the_piece() {
 // a point of the run that the test holds (no clock), and ClickHouse's RESTORE of each piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_after_the_piece_is_written() {
-    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
 
     let db = TempDb::new().await;
     let target = target(&db).await;
@@ -1564,13 +1594,18 @@ async fn delete_after_the_piece_is_written() {
     let other = super::another_store(&db).await;
     let t0 = start();
     let at = Point::Copied("sightings");
-    let first = run_awaiting_at(&other, &target, plan(t0), at, async {
-        sightings_do(
-            &db,
-            &format!("DELETE FROM sightings WHERE created_at >= {DEC} + 2"),
-        )
-        .await;
-    })
+    let first = run_with(
+        &other,
+        &target,
+        plan(t0),
+        Hooks::awaiting(at, async {
+            sightings_do(
+                &db,
+                &format!("DELETE FROM sightings WHERE created_at >= {DEC} + 2"),
+            )
+            .await;
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(sightings(&db, "202412").await, 2);

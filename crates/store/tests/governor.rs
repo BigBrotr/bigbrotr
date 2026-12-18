@@ -15,7 +15,7 @@ use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::transfer::{Month, Received};
+use bigbrotr_store::transfer::{MonthCount, Received};
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, watch};
 
@@ -998,7 +998,7 @@ fn day_spent_cuts_the_credit() {
 const DEC_13_NOON: u64 = 20_800 * 86_400 + 43_200;
 
 /// The `transfer` object of the governor row.
-async fn month_of_row(db: &TempDb) -> Month {
+async fn month_of_row(db: &TempDb) -> MonthCount {
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     serde_json::from_value(r.stages["transfer"].clone()).unwrap()
 }
