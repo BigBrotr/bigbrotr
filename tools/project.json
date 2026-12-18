@@ -16,12 +16,12 @@
   "models": {
     "coordinator": "opus/high",
     "coordinator_fallback": "fable/high",
-    "deep": "opus/high",
-    "review": "opus/high",
-    "workers": "opus/medium",
-    "light": "opus/medium",
-    "critical": "opus/high",
-    "sweeper": "opus/high",
+    "deep": "opus/xhigh",
+    "review": "opus/xhigh",
+    "workers": "opus/xhigh",
+    "light": "opus/high",
+    "critical": "opus/xhigh",
+    "sweeper": "opus/xhigh",
     "escalation": "fable/high"
   },
   "review": "every",
