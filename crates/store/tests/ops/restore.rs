@@ -426,7 +426,8 @@ async fn refuses_non_empty() {
 // Property (test `restore::removes_events_without_sighting`, docs/spec/data.md#write-chain "After a restore"): an
 // event written after `sightings` was copied and before `events` is in the backup with no sighting; restore removes
 // it, counts it in `orphans_removed`, and marks its insert day for each of the four locators; an event without a
-// sighting on a later insert day whose provenance was `off` stays. Source of truth: the two events planted here in the pause of the backup, and the cut
+// sighting on a later insert day whose provenance was `off` stays; without that one, `events_without_sighting` of
+// `doctor` is 0. Source of truth: the two events planted here in the pause of the backup, and the cut
 // (`epoch.ins` of the manifest).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removes_events_without_sighting() {
@@ -514,17 +515,20 @@ async fn removes_events_without_sighting() {
         assert!(marks.contains(&(locator.to_owned(), cut)), "{marks:?}");
         assert!(!marks.contains(&(locator.to_owned(), cut + 1)), "{marks:?}");
     }
-    // No event of an insert day at or after the cut with provenance `all` is left without a restored sighting.
-    let without: u64 = b
-        .clickhouse()
-        .query(&format!(
-            "SELECT count() FROM events WHERE ins = {cut} \
-             AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE ins >= {cut})"
-        ))
-        .fetch_one()
+    // `doctor` of v0.3 counts every event without a sighting, the day of provenance `off` too: the one it counts is the
+    // event kept on that day. Without it the invariant is 0: the restore left no other.
+    let doctor = |b: &TempDb| {
+        let store = b.store();
+        async move { run_waiting(store, Duration::ZERO).await.unwrap().invariants.unwrap().events_without_sighting }
+    };
+    assert_eq!(doctor(&b).await, 1);
+    b.clickhouse()
+        .query("DELETE FROM events WHERE id = unhex(?)")
+        .bind(hex::encode(later.id.0))
+        .execute()
         .await
         .unwrap();
-    assert_eq!(without, 0);
+    assert_eq!(doctor(&b).await, 0);
     clean(&target).await;
 }
 

@@ -1676,3 +1676,116 @@ async fn piece_database_is_this_commands_only() {
     assert_eq!(before, after);
     clean(&target).await;
 }
+
+/// Every complete manifest at the target, oldest first.
+async fn all_manifests(target: &Target) -> Vec<Manifest> {
+    let mut out = Vec::new();
+    for id in target.children("backups").await.unwrap() {
+        if target
+            .get(&format!("backups/{id}/BACKUP.json"))
+            .await
+            .unwrap()
+            .is_some()
+        {
+            out.push(manifest(target, &id).await);
+        }
+    }
+    out
+}
+
+/// Every partition of every manifest at the target restores to the rows its manifest names. A piece restored with
+/// its chain is the same rows for each manifest that names it, so each distinct piece is restored once and checked
+/// against every entry that names it.
+async fn every_kept_backup_restores(db: &TempDb, target: &Target, n: &mut u32) -> usize {
+    let all = all_manifests(target).await;
+    let mut rows: std::collections::BTreeMap<(String, String), u64> =
+        std::collections::BTreeMap::new();
+    for m in &all {
+        for e in &m.tables {
+            let key = (e.table.clone(), e.piece.clone());
+            if !rows.contains_key(&key) {
+                *n += 1;
+                let name = format!("r_expiry_{n}");
+                let count = restored_of(db, &e.table, &e.piece, &name).await;
+                db.clickhouse()
+                    .query(&format!("DROP TABLE {name} SYNC"))
+                    .execute()
+                    .await
+                    .unwrap();
+                rows.insert(key.clone(), count);
+            }
+            assert_eq!(
+                rows[&key], e.rows,
+                "backup {}: {}/{} on {}",
+                m.id, e.table, e.partition, e.piece
+            );
+        }
+    }
+    all.len()
+}
+
+// Property (`backup_expiry_keeps_bases`, docs/spec/deploy.md#backup, EXIT v0.3 row 16): 40 simulated days of one
+// backup a day, with rows each day into 2025-01, the month 2025-02 unchanged since day 0, and `prune --before 2025-01`
+// on day 20, which drops 2024-11 and 2024-12. On day 36 and day 40 the target holds the backups of the last 35 days
+// and each of them restores, partition by partition, to the rows of its manifest; the unchanged month keeps its one
+// base piece of day 0 though the backup of day 0 is gone; no manifest after day 20 names a dropped partition. On day
+// 55, once no kept manifest names the dropped partitions, no file of their pieces is left. Source of truth: the
+// record of `prune::setup`, the days written here, ClickHouse's RESTORE of each piece with its chain, and the listing
+// of the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_expiry_keeps_bases() {
+    use super::prune::{M, month, prune_m, setup};
+    let (db, _, _) = setup().await;
+    let target = target(&db).await;
+    let t0 = start();
+    let m_start = month(M).start_s();
+    let mut unchanged = None;
+    let mut restores = 0;
+    for day in 0..=40u64 {
+        if day == 20 {
+            prune_m(db.store()).await.unwrap();
+        }
+        insert(&db, m_start, 2, 100_000 + day * 10).await;
+        let at = t0 + i64::try_from(day * 86_400).unwrap();
+        let done = run(db.store(), &target, plan(at)).await.unwrap();
+        let m = manifest(&target, &done.id).await;
+        let feb = entry(&m, "events", "202502").piece.clone();
+        assert_eq!(
+            unchanged.get_or_insert_with(|| feb.clone()),
+            &feb,
+            "day {day}"
+        );
+        assert_eq!(
+            pruned_entries(&m).is_empty(),
+            day >= 20,
+            "day {day}: {:?}",
+            pruned_entries(&m)
+        );
+        if day == 36 || day == 40 {
+            let kept = every_kept_backup_restores(&db, &target, &mut restores).await;
+            assert_eq!(
+                kept, 36,
+                "day {day}: the backups of the last 35 days and of today"
+            );
+            assert!(
+                !target
+                    .children("backups")
+                    .await
+                    .unwrap()
+                    .contains(&id_of(&db, t0).await),
+                "day {day}"
+            );
+        }
+    }
+    assert!(
+        !pruned_pieces(&target).await.is_empty(),
+        "the kept backups of days 5 to 19 still name them"
+    );
+    let last = run(db.store(), &target, plan(t0 + 55 * 86_400))
+        .await
+        .unwrap();
+    assert!(pruned_entries(&manifest(&target, &last.id).await).is_empty());
+    assert_eq!(pruned_pieces(&target).await, Vec::<String>::new());
+    every_kept_backup_restores(&db, &target, &mut restores).await;
+    clean(&target).await;
+}
