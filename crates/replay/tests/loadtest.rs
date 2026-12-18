@@ -529,6 +529,62 @@ fn host_oom_kills() -> u64 {
         .unwrap()
 }
 
+/// The `die` and `start` events of a container from now on, as a live stream. A test makes it before the step whose
+/// event it waits for, so the event cannot come before the wait: `docker wait` after an exit that a restart policy
+/// follows waits for the next stop, which may never come (#1635). The `--until` of 120 s is the hang guard: the
+/// stream then ends and `next` fails. Drop ends the client.
+struct Events {
+    id: String,
+    child: std::process::Child,
+    lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+impl Events {
+    fn follow(id: &str) -> Events {
+        let since = now_ms();
+        let at = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
+        let mut child = std::process::Command::new("docker")
+            .args([
+                "events",
+                "--since",
+                &at(since),
+                "--until",
+                &at(since + 120_000),
+            ])
+            .args(["--filter", &format!("container={id}")])
+            .args(["--filter", "event=die", "--filter", "event=start"])
+            .args(["--format", "{{.Action}} {{.Actor.Attributes.exitCode}}"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        Events {
+            id: id.to_owned(),
+            child,
+            lines: std::io::BufRead::lines(std::io::BufReader::new(out)),
+        }
+    }
+
+    /// Waits for the next event `action` and skips the others; for `die`, the exit status of the main process.
+    fn next(&mut self, action: &str) -> String {
+        for line in self.lines.by_ref().map_while(Result::ok) {
+            let (name, code) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+            if name == action {
+                return code.trim().to_owned();
+            }
+        }
+        panic!("no {action} of {} within 120 s", self.id);
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// A container of the PostgreSQL 18 image of compose.yaml with no restart policy (as in tests/load/compose.yaml) and
 /// a memory limit of 32 MiB with no swap, that runs `script` in `sh`.
 fn limited_container(script: &str) -> TempContainer {
@@ -555,7 +611,7 @@ fn limited_container(script: &str) -> TempContainer {
 // Property: a service whose main process the OOM killer ends during a step keeps its Id and start time and loses
 // its cgroup; it still counts as a memory error, also when Docker does not report OOMKilled, and also when it is
 // started again after the kill; the same container running and unchanged does not count. Docker sets OOMKilled from
-// an OOM event of containerd that is not ordered with the exit: `docker wait` can return before it, and containerd
+// an OOM event of containerd that is not ordered with the exit: the `die` event can come before it, and containerd
 // 2.2 and older can drop it when the cgroup is empty before its watcher reads memory.events (#1440). Source of truth:
 // the kernel, by the exit status 137 (SIGKILL, which nothing else sends to this container) and a rise of oom_kill of
 // /proc/vmstat across the step; a real container whose process reads /dev/zero as one line under 32 MiB.
@@ -579,10 +635,11 @@ fn an_oom_killed_service_is_a_memory_error() {
         .is_empty()
     );
 
-    // The step: the process takes memory until the kernel kills it; `docker wait` returns when it has ended.
+    // The step: the process takes memory until the kernel kills it; its `die` event says it has ended.
     let kills = host_oom_kills();
+    let mut events = Events::follow(id);
     docker(&["exec", id, "touch", "/dev/shm/go"]);
-    let code = docker(&["wait", id]);
+    let code = events.next("die");
     let end = stack::inspect("collect", id).unwrap();
     assert_eq!(
         (code.as_str(), host_oom_kills() > kills),
@@ -632,8 +689,9 @@ fn a_self_exit_with_137_is_no_oom_kill_and_still_a_stop() {
     let container = limited_container("while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exit 137");
     let id = container.0.as_str();
     let start = stack::inspect("collect", id).unwrap();
+    let mut events = Events::follow(id);
     docker(&["exec", id, "touch", "/dev/shm/go"]);
-    assert_eq!(docker(&["wait", id]), "137");
+    assert_eq!(events.next("die"), "137");
     let end = stack::inspect("collect", id).unwrap();
     assert_eq!(
         (end.status.as_str(), end.oom_killed, end.started_at.as_str()),
@@ -777,43 +835,11 @@ fn restarting_container(script: &str) -> TempContainer {
 }
 
 /// The main process: on its first start it waits for /dev/shm/go, then holds a line of /dev/zero that never ends;
-/// on a later start, and with `TERM`, it ends at once; else it waits.
+/// on a later start it runs on until `TERM`.
 const FIRST_START_ONLY: &str = "trap 'exit 0' TERM; if [ ! -e /first ]; then touch /first; \
     while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exec tail /dev/zero; fi; sleep 1000000 & wait";
 /// A main process that runs on until `TERM`.
 const RUNS_ON: &str = "trap 'exit 0' TERM; sleep 1000000 & wait";
-
-/// Waits for the next `start` event of the container `id` after `since_ms`; the `--until` of 120 s is a hang guard.
-fn next_start(id: &str, since_ms: u64) {
-    let at = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
-    let mut child = std::process::Command::new("docker")
-        .args([
-            "events",
-            "--since",
-            &at(since_ms),
-            "--until",
-            &at(since_ms + 120_000),
-        ])
-        .args([
-            "--filter",
-            &format!("container={id}"),
-            "--filter",
-            "event=start",
-        ])
-        .args(["--format", "{{.TimeNano}}"])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(child.stdout.take().unwrap()),
-        &mut line,
-    )
-    .unwrap();
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(!line.trim().is_empty(), "no start of {id} within 120 s");
-}
 
 // Property: a container whose main process the OOM killer ends on its first start, and that its restart policy
 // starts again, gets oom_kill 1, both at once after the kill (no new start yet or a new one) and after the new start
@@ -828,11 +854,12 @@ fn oom_kill_counts_a_restarted_main_process() {
     let at_once = oom::Watch::start("collect", id, since).unwrap();
     let later = oom::Watch::start("collect", id, since).unwrap();
     let kills = host_oom_kills();
+    let mut events = Events::follow(id);
     docker(&["exec", id, "touch", "/dev/shm/go"]);
-    assert_eq!(docker(&["wait", id]), "137");
+    assert_eq!(events.next("die"), "137");
     assert!(host_oom_kills() > kills, "the kernel's OOM killer ended it");
     assert_eq!(at_once.end(now_ms(), &[]).unwrap(), 1);
-    next_start(id, since);
+    events.next("start");
     let state = stack::inspect("collect", id).unwrap();
     assert_eq!(state.status, "running");
     assert_eq!(later.end(now_ms(), &[]).unwrap(), 1);
@@ -861,7 +888,8 @@ fn oom_kill_counts_a_child_kill() {
     let watch = oom::Watch::start("collect", id, now_ms()).unwrap();
     let kills = host_oom_kills();
     let out = std::process::Command::new("docker")
-        .args(["exec", id, "tail", "/dev/zero"])
+        // `timeout` is the hang guard of a process that the limit does not end.
+        .args(["exec", id, "timeout", "120", "tail", "/dev/zero"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(137));

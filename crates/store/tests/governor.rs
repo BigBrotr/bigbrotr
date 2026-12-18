@@ -2,9 +2,11 @@
 //! (docs/spec/flow.md#governor, docs/spec/flow.md#give-up-order).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
+use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::disk::{DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
     self as gov, Bulk, Disk, EPOCH_MIN, Governor, Limits, Live, Signals, State, step,
@@ -12,7 +14,7 @@ use bigbrotr_store::governor::{
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::transfer::{Month, Received};
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, watch};
@@ -709,6 +711,101 @@ async fn stalled_chain_is_not_calm() {
     run(&mut g, &db, &[t + 30]).await;
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!(r.l, Some(0.1));
+}
+
+// Property: in a disk stall the chain of a real writer feeds the governor its age: while a second session holds
+// `batch`, the epoch transaction waits, `Writer::chain_running` keeps the time of the take, and with the clock 1.5 s
+// past it a tick reads L = 0.75 of the 2 s epoch and halves the credit; after the hold ends the value is `None` at
+// the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the `governor` row read
+// by SQL, and docs/spec/flow.md#governor ("only the age of the stuck chain shows it, at the first tick at which the
+// chain is older than half an epoch"; the hot threshold 0.5 and the credit law).
+#[tokio::test]
+async fn held_epoch_halves_credit() {
+    /// 2026-12-10 00:00:00 UTC.
+    const START_MS: i64 = 1_796_860_800_000;
+    let ms_time = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap());
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let clock = Manual::new(START_MS);
+    let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
+    let writer = db.writer().await.with_inputs(Inputs {
+        epoch,
+        clock: Arc::new(clock.clone()),
+        ..Inputs::default()
+    });
+    let running = writer.chain_running();
+    let (_ended, ended) = mpsc::channel(16);
+    let (_collect, collect) = watch::channel(serde_json::Value::Null);
+    let mut g = Governor::new(
+        pool.credit(),
+        Limits {
+            max: MAX,
+            disk_free_min: DiskFreeMin::Bytes(0),
+            transfer_per_month: 0,
+        },
+        Received::default(),
+        ended,
+        running.clone(),
+        epoch_tx,
+        collect,
+        metrics::StoreMetrics::default(),
+    );
+    // The ticks that raise the credit come before the clock of the chain, and no epoch is in flight in them.
+    raise_credit(
+        &mut g,
+        &pool,
+        &db,
+        u64::try_from(START_MS / 1_000).unwrap() - 400,
+    )
+    .await;
+    let before = pool.credit().get();
+
+    let (tx, rx) = mpsc::channel(1);
+    let (acks_tx, mut acks) = watch::channel(None);
+    let chain = tokio::spawn(chain::run(rx, writer, acks_tx));
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let due = clock
+        .deadline()
+        .wait_for(Option::is_some)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(due, START_MS + 2_000);
+    clock.set(due);
+    let waiting =
+        "SELECT count(*) FROM pg_locks WHERE relation = 'batch'::regclass AND NOT granted";
+    tokio::time::timeout(Duration::from_secs(600), async {
+        while db
+            .postgres()
+            .query_one(waiting, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+        {}
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no epoch transaction waits for batch in 600 s"));
+    assert_eq!(*running.borrow(), Some(ms_time(due)));
+
+    let stalled = due + 1_500;
+    clock.set(stalled);
+    g.tick(db.store(), ms_time(stalled)).await.unwrap();
+    assert_eq!(pool.credit().get(), before / 2);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.l, Some(0.75), "1.5 s in flight / the 2 s epoch");
+    assert_eq!(r.credit, i64::try_from(before / 2).unwrap());
+    assert!(r.reason.contains("chain 0.75 > 0.5"), "{}", r.reason);
+    assert_eq!(*running.borrow(), Some(ms_time(due)));
+
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    let ack = acks.wait_for(Option::is_some).await.unwrap().unwrap();
+    assert_eq!(*running.borrow(), None, "at the ack of epoch {}", ack.epoch);
+    drop(tx);
+    chain.await.unwrap().unwrap();
 }
 
 // Property: a governor that no writer feeds (both chain senders dropped, as for the tick of a job while collect is
