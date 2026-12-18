@@ -19,7 +19,7 @@ use tokio_postgres::Client;
 use crate::writer::{Ack, Epoch, Pinned, Stream};
 use crate::{Error, Store, pg_error};
 use rows::marked_day::{self, Locator};
-use rows::{collect_fence, epoch_journal, relay_status, text_enum, wanted};
+use rows::{collect_fence, collect_stop, epoch_journal, relay_status, text_enum, wanted};
 
 /// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
 const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
@@ -37,11 +37,22 @@ impl Store {
     /// (`Store::collect_writer`). That connection holds the lock while it lives, and each new connection of that writer
     /// takes the lock again before its first request, so the writer of collect writes nothing without the lock.
     /// `Err(CollectLocked)` when another process holds it: collect exits 1 (docs/spec/collect.md#role). The take writes
-    /// a new token of the collect fence, which every later take of this writer compares (docs/spec/collect.md#collect-fence).
+    /// a new token of the collect fence, which every later take of this writer compares (docs/spec/collect.md#collect-fence),
+    /// and then clears the clean-stop mark (docs/spec/statistics.md#clean-stop).
     pub async fn collect_lock(&self) -> Result<CollectLock, Error> {
         let mut pg = Connection::new(self.pg_config.clone(), true);
         pg.client().await?;
         Ok(CollectLock(pg))
+    }
+
+    /// The clean-stop mark of collect: true only after the chain of collect ended normally and before the next writer
+    /// of collect took its lock (docs/spec/statistics.md#clean-stop). A table with no row is an error.
+    pub async fn collect_clean(&self) -> Result<bool, Error> {
+        self.postgres_run(
+            Again::Always,
+            |pg| async move { collect_stop::read(pg).await },
+        )
+        .await
     }
 
     /// Replaces the token of the collect fence: a writer of collect that has no lock session now ends with
@@ -627,6 +638,31 @@ impl Connection {
         }
     }
 
+    /// Sets the clean-stop mark: the chain of collect calls it once it ends normally, after its last acknowledged
+    /// epoch (docs/spec/statistics.md#clean-stop). It runs as every request of the writer, on a session that holds the
+    /// collect lock and has passed the fence, within the 5 s of an epoch transaction. A connection without the collect
+    /// lock (census, an import) writes no mark.
+    pub(crate) async fn mark_clean(&mut self) -> Result<(), Error> {
+        if self.lock.is_none() {
+            return Ok(());
+        }
+        let seen = self.timeouts.seen();
+        self.run(Again::Always, seen, |mut c| async move {
+            let done = async {
+                let at = "set the clean-stop mark";
+                let tx = c.transaction().await.map_err(pg_error(at))?;
+                tx.batch_execute("SET LOCAL statement_timeout = 5000")
+                    .await
+                    .map_err(pg_error(at))?;
+                collect_stop::write(&tx, true).await?;
+                tx.commit().await.map_err(pg_error(at))
+            }
+            .await;
+            (c, done)
+        })
+        .await
+    }
+
     /// Closes the connection after a failed or timed-out request: the next request opens a new one.
     pub(crate) fn reset(&mut self) {
         self.client = None;
@@ -656,7 +692,13 @@ impl Connection {
             // Kept before the fence: after an error below, this backend can still hold the lock while it ends, and the
             // next take waits for it as for its own.
             held.last = Some(take(&client, held.last).await?);
-            match fence(&client, held.token.as_ref()).await {
+            let checked = match fence(&client, held.token.as_ref()).await {
+                // The first take of this writer: a token is kept only after the mark is cleared, so a clear that
+                // failed is tried again, with a new token, at the next take.
+                Ok(token) if held.token.is_none() => clear_mark(&client).await.map(|()| token),
+                checked => checked,
+            };
+            match checked {
                 Ok(token) => held.token = Some(token),
                 Err(e) => {
                     held.fenced = matches!(e, Error::CollectFenced);
@@ -687,17 +729,29 @@ async fn fence(client: &Client, kept: Option<&Option<String>>) -> Result<Option<
     };
     let token = match token {
         Ok(t) => Some(t),
-        Err(Error::Postgres { source, .. })
-            if source.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE) =>
-        {
-            None
-        }
+        Err(e) if undefined_table(&e) => None,
         Err(e) => return Err(e),
     };
     match kept {
         Some(k) if *k != token => Err(Error::CollectFenced),
         _ => Ok(token),
     }
+}
+
+/// Clears the clean-stop mark at the first take of a writer, in a statement of its own after the write of the fence
+/// token and before the request that opened the connection: from now on this writer can write rows, so the day
+/// closure must not take collect as stopped (docs/spec/statistics.md#clean-stop). A database that `migrate` has not
+/// brought to this binary has no table; `migrate` then writes the row with the mark false.
+async fn clear_mark(client: &Client) -> Result<(), Error> {
+    match collect_stop::write(client, false).await {
+        Err(e) if undefined_table(&e) => Ok(()),
+        done => done,
+    }
+}
+
+fn undefined_table(e: &Error) -> bool {
+    matches!(e, Error::Postgres { source, .. }
+        if source.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE))
 }
 
 /// Takes the collect lock on `client`; `last` is the backend that held it for this writer before. That backend can
