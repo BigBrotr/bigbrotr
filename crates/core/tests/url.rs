@@ -13,7 +13,8 @@ mod url {
     use std::path::Path;
 
     use bigbrotr_core::url::{
-        BLOCKS, BY_IPV4, Block, HostError, Network, RelayUrl, Special, UrlError, blocked, canonical,
+        BLOCKS, BY_IPV4, Block, HostError, Network, RelayUrl, Special, UrlError, blocked,
+        canonical, reached,
     };
     use proptest::prelude::*;
 
@@ -430,6 +431,27 @@ mod url {
         ] {
             let u = ok(&format!("wss://{host}"));
             assert_eq!(blocked(u.ip().unwrap()), None, "{host}");
+        }
+    }
+
+    /// `reached` gives the IPv4 address in the last 32 bits of an IPv4-mapped or NAT64 address, and every other
+    /// address as it is: the address that the budgets of a host count (docs/spec/collect.md#limits). Source of
+    /// truth: the two prefixes of RFC 4291 and RFC 6052, written here by hand.
+    #[test]
+    fn reached_is_the_embedded_ipv4() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for (given, want) in [
+            ("::ffff:93.184.215.14", "93.184.215.14"),
+            ("64:ff9b::5db8:d70e", "93.184.215.14"),
+            ("::ffff:10.0.0.1", "10.0.0.1"),
+            ("93.184.215.14", "93.184.215.14"),
+            ("2a01:4f8::1", "2a01:4f8::1"),
+            // One bit beside each prefix: no IPv4 address inside.
+            ("::fffe:93.184.215.14", "::fffe:5db8:d70e"),
+            ("64:ff9b:1::5db8:d70e", "64:ff9b:1::5db8:d70e"),
+            ("::93.184.215.14", "::5db8:d70e"),
+        ] {
+            assert_eq!(reached(ip(given)), ip(want), "{given}");
         }
     }
 

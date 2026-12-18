@@ -76,7 +76,7 @@ the session (C = 1):
   session does not see it);
 - a milestone close.
 
-To reach one, start no agent; after an hour with none, restart anyway.
+Never hold starts to reach one: free workers cost more than a late restart.
 
 ## Handoff
 

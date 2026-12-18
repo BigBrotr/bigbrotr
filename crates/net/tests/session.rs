@@ -11,10 +11,11 @@ mod common;
 
 use std::time::Duration;
 
-use bigbrotr_core::{EventId, Kind, Method};
+use bigbrotr_core::session::Status;
+use bigbrotr_core::{EventId, Kind, Method, Window};
 use bigbrotr_net::actor::{self, Report, SessionEnd};
 use bigbrotr_net::addr::Clock;
-use bigbrotr_net::walk::{CheckResult, Status, Walk, Window};
+use bigbrotr_net::walk::{CheckResult, Walk};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::collection;
 use proptest::option;
@@ -65,31 +66,31 @@ proptest! {
         let out = &run.outcome;
         let failed = run.checks.iter().any(|c| c.1 == CheckResult::Served);
         prop_assert_eq!(failed, out.status == Status::Inconsistent, "{:?}", out);
-        prop_assert_eq!(out.window.to, w.to);
+        prop_assert_eq!(out.window.t_to, w.t_to);
 
         if matches!(
             out.status,
             Status::Inconsistent | Status::Violation | Status::RefusedAuth
         ) {
-            prop_assert_eq!(out.window.from, w.to, "{:?} covers nothing", out.status);
+            prop_assert_eq!(out.window.t_from, w.t_to, "{:?} covers nothing", out.status);
             prop_assert!(out.saturated.is_empty());
             return Ok(());
         }
         // The passed checks tile [from, to) down from the top; the written window is their union.
-        let mut top = w.to;
+        let mut top = w.t_to;
         for (stretch, _) in &run.checks {
-            prop_assert_eq!(stretch.to, top, "checks in sequence");
-            prop_assert!(stretch.from < stretch.to, "an empty check");
-            top = stretch.from;
+            prop_assert_eq!(stretch.t_to, top, "checks in sequence");
+            prop_assert!(stretch.t_from < stretch.t_to, "an empty check");
+            top = stretch.t_from;
         }
-        prop_assert_eq!(out.window.from, top, "{:?}", out);
+        prop_assert_eq!(out.window.t_from, top, "{:?}", out);
         if matches!(out.status, Status::Ok | Status::Saturated) {
-            prop_assert_eq!(out.window.from, w.from.min(w.to));
+            prop_assert_eq!(out.window.t_from, w.t_from.min(w.t_to));
         }
         let gaps: Vec<u64> = out.saturated.iter().map(|g| g.second).collect();
         prop_assert!(
             gaps.iter()
-                .all(|s| (out.window.from..out.window.to).contains(s)),
+                .all(|s| (out.window.t_from..out.window.t_to).contains(s)),
             "a gap outside the window"
         );
         for e in events
@@ -182,7 +183,7 @@ proptest! {
                 prop_assert!(!(from < s && s < to), "{e:?} starts inside the hold {from}..{to}");
                 prop_assert!(!(from < t && t < to), "{e:?} ends inside the hold {from}..{to}");
             }
-            if e.status == bigbrotr_core::session::Status::Interrupted {
+            if e.status == Status::Interrupted {
                 prop_assert!(
                     t == s || spans.iter().any(|&(from, _)| from == t),
                     "{e:?} ends where no hold began; holds {spans:?}"
@@ -206,10 +207,13 @@ fn nothing_covered_by_failed_check() {
             }
         })
         .collect();
-    let w = Window { from: 0, to: 1_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 1_000,
+    };
     let nothing = Window {
-        from: 1_000,
-        to: 1_000,
+        t_from: 1_000,
+        t_to: 1_000,
     };
 
     // A hidden event below the checkpoint: the checkpoint passes, the final check fails, and the whole session

@@ -97,7 +97,13 @@ async fn state(db: &TempDb) -> (Vec<String>, u64, Vec<String>) {
 
 /// `doctor` on the same pair: its exit code and the detail and fix of each of its findings.
 async fn doctor(store: &Store) -> (u8, Vec<(String, Vec<String>)>) {
-    let report = OpsCmd::Doctor { full: false }.run(store).await.unwrap();
+    let report = OpsCmd::Doctor {
+        full: false,
+        facts: Default::default(),
+    }
+    .run(store)
+    .await
+    .unwrap();
     let OpsReport::Doctor(doc) = &report else {
         panic!("not a doctor document: {report:?}");
     };

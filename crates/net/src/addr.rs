@@ -16,10 +16,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::refusal::{Pause, Refusal};
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{RelayUrl, reached};
 use tokio::sync::Notify;
 
-use crate::dial::reached;
 use crate::metrics::{AnswerLabel, NetMetrics};
 
 mod cdn;
@@ -289,8 +288,8 @@ impl State {
 
 /// Why `take_request` gave no request.
 enum NoRequest {
-    /// The refusal pause of the host runs, for this long still.
-    Paused(Pause, Duration),
+    /// The refusal pause of the host runs.
+    Paused(Pause),
     /// The ceiling of the host is full for this long.
     Full(Duration),
 }
@@ -373,12 +372,14 @@ impl Table {
         self.wait(|| self.try_open(ip).map_err(Some)).await;
     }
 
-    /// A socket place on `ip`, or `None` when the address holds its cap of that kind. A shared CDN address has no
-    /// cap.
+    /// `place` alone, for the tests of the caps.
+    #[cfg(feature = "testkit")]
     pub fn socket(&self, ip: IpAddr, kind: Kind) -> Option<SocketSlot> {
         self.place(&mut self.inner.state(), ip, kind)
     }
 
+    /// A socket place on `ip`, or `None` when the address holds its cap of that kind. A shared CDN address has no
+    /// cap.
     fn place(&self, state: &mut State, ip: IpAddr, kind: Kind) -> Option<SocketSlot> {
         let ip = reached(ip);
         if self.cdn(ip).is_some() {
@@ -398,12 +399,8 @@ impl Table {
         })
     }
 
-    /// The places and the new connection of one dial of `relay` to `addrs`, in one step, or the wait. Nothing is
-    /// held or counted while it waits, so a relay or host at its limit makes no other relay or host wait. In order:
-    /// no place on any address for `Kind::Live` gives no places (the relay goes to `revisit`); then the refusal pause
-    /// of the host, the hourly count of the relay, the hourly count of the host; then a place on each address that
-    /// has one (none for `Kind::Other`: the wait for a returned place). A connection that is not live leaves the
-    /// places of the live connections that wait on the host count.
+    /// `step` once, with no wait and no place kept, for the tests of the limits.
+    #[cfg(feature = "testkit")]
     pub fn try_admit(
         &self,
         relay: &RelayUrl,
@@ -413,8 +410,8 @@ impl Table {
         self.step(relay, addrs, kind, &mut Waiter::Not)
     }
 
-    /// Waits until `try_admit` gives its answer. A live connection that waits on the host count alone keeps a place
-    /// of that count from the other connections of its host: it goes before them.
+    /// Waits until `step` gives its answer. A live connection that waits on the host count alone keeps a place of
+    /// that count from the other connections of its host: it goes before them.
     pub async fn admit(
         &self,
         relay: &RelayUrl,
@@ -433,6 +430,12 @@ impl Table {
         self.wait(|| self.step(relay, addrs, kind, &mut role)).await
     }
 
+    /// The places and the new connection of one dial of `relay` to `addrs`, in one step, or the wait. Nothing is
+    /// held or counted while it waits, so a relay or host at its limit makes no other relay or host wait. In order:
+    /// no place on any address for `Kind::Live` gives no places (the relay goes to `revisit`); then the refusal pause
+    /// of the host, the hourly count of the relay, the hourly count of the host; then a place on each address that
+    /// has one (none for `Kind::Other`: the wait for a returned place). A connection that is not live leaves the
+    /// places of the live connections that wait on the host count.
     fn step(
         &self,
         relay: &RelayUrl,
@@ -495,10 +498,15 @@ impl Table {
     // The calls on a host take the `RelayUrl`, never a host text: a name in another spelling would be a second host
     // with a budget of its own, and `admit` would not see its pause.
 
-    /// One request to `relay` now, or the wait: the refusal pause of its host, then the ceiling of its host.
+    /// One request to `relay` now, or the wait, for the tests of the ceiling.
+    #[cfg(feature = "testkit")]
     pub fn try_request(&self, relay: &RelayUrl) -> Result<RequestSlot, Duration> {
         self.take_request(relay).map_err(|no| match no {
-            NoRequest::Paused(_, wait) | NoRequest::Full(wait) => wait,
+            NoRequest::Paused(pause) => {
+                let left = pause.until_ms.saturating_sub(self.inner.clock.unix_ms());
+                Duration::from_millis(u64::try_from(left).unwrap_or(0))
+            }
+            NoRequest::Full(wait) => wait,
         })
     }
 
@@ -509,7 +517,7 @@ impl Table {
     pub async fn request(&self, relay: &RelayUrl) -> Result<RequestSlot, Pause> {
         self.wait(|| match self.take_request(relay) {
             Ok(slot) => Ok(Ok(slot)),
-            Err(NoRequest::Paused(pause, _)) => Ok(Err(pause)),
+            Err(NoRequest::Paused(pause)) => Ok(Err(pause)),
             Err(NoRequest::Full(wait)) => Err(Some(wait)),
         })
         .await
@@ -520,8 +528,8 @@ impl Table {
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
         let host = state.host(relay, unix_ms, &self.inner.metrics);
-        if let (Some(wait), Some(pause)) = (host.paused_for(unix_ms), host.pause) {
-            return Err(NoRequest::Paused(pause, wait));
+        if let (Some(_), Some(pause)) = (host.paused_for(unix_ms), host.pause) {
+            return Err(NoRequest::Paused(pause));
         }
         let cap = usize::try_from(host.ceiling.at(now)).unwrap_or(usize::MAX);
         host.requests
@@ -532,7 +540,8 @@ impl Table {
         Ok(RequestSlot { _given: () })
     }
 
-    /// The request rate of the host of `relay` now, per minute.
+    /// The request rate of the host of `relay` now, per minute, for the tests of the ceiling.
+    #[cfg(feature = "testkit")]
     pub fn ceiling(&self, relay: &RelayUrl) -> u32 {
         let now = self.inner.clock.now();
         self.inner

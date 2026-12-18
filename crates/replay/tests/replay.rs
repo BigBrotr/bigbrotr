@@ -640,6 +640,80 @@ fn from_jsonl_reads_each_line() {
     assert!(err.ends_with(":11: missing_field"), "{err}");
 }
 
+/// Property: a test of another crate makes, with `fixtures::signed` and a key of `fixtures::keys`, a signed event
+/// of the kind, time, tags and content it asks: a kind 30078 event, and events of strings that NIP-01 must escape
+/// (quotes, backslashes, every control byte, U+2028, a 64 KiB content of escapes, an empty tag). Each has the
+/// fields asked and the author of its key, passes `verify::stored` and the parser of core, and is the same on a
+/// second call; one byte more of content is `BadId`, the signature of another event is `BadSig`. Source of truth:
+/// `core::verify`, which `crates/core/tests/differential.rs` checks against the `nostr` crate on JSON escapes and
+/// U+2028, and `serde_json`, which shares no code with core, for the strings that the JSON of the event holds.
+#[test]
+fn signed_makes_the_event_asked() {
+    use bigbrotr_core::verify::{Reject, stored};
+
+    let keys = fixtures::keys();
+    let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    let controls: String = (0u8..0x20).chain([0x7f]).map(char::from).collect();
+    let hostile = format!("\"quoted\" \\ / {controls} \u{2028}\u{2029} e\u{301} \u{1f9ea}");
+    let cases = [
+        (
+            Kind(30078),
+            fixtures::SYNTHETIC_BASE,
+            vec![s(&["d", "bigbrotr/test"]), s(&["p", &"ab".repeat(32)])],
+            "app data".to_owned(),
+        ),
+        (
+            Kind(30078),
+            u64::MAX,
+            vec![
+                s(&["d", &hostile]),
+                s(&[&controls, "\\\""]),
+                s(&[]),
+                s(&[""]),
+            ],
+            hostile.clone(),
+        ),
+        (
+            Kind(u16::MAX),
+            0,
+            Vec::new(),
+            "\"\\\u{0}\u{1f}".repeat(16 << 10),
+        ),
+    ];
+    assert_eq!(cases[2].3.len(), 64 << 10);
+    for (i, (kind, created_at, tags, content)) in cases.into_iter().enumerate() {
+        let key = &keys[i % keys.len()];
+        let e = fixtures::signed(key, created_at, kind, tags.clone(), content.clone());
+        assert_eq!(stored(&e), Ok(()), "case {i}");
+        assert_eq!(
+            (e.kind, e.created_at, &e.tags, &e.content),
+            (kind, created_at, &tags, &content),
+            "case {i}"
+        );
+        assert_eq!(
+            e.pubkey.0,
+            key.x_only_public_key().0.to_byte_array(),
+            "case {i}"
+        );
+        let json = e.to_json();
+        assert_eq!(bigbrotr_core::parse(&json).unwrap().event, e, "case {i}");
+        let v: Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(
+            (&v["tags"], &v["content"]),
+            (&json!(tags), &json!(content)),
+            "case {i}"
+        );
+        assert_eq!(fixtures::signed(key, created_at, kind, tags, content), e);
+
+        let mut longer = e.clone();
+        longer.content.push(' ');
+        assert_eq!(stored(&longer), Err(Reject::BadId), "case {i}");
+        let mut other = e;
+        other.sig = fixtures::signed(&keys[i + 1], 0, kind, Vec::new(), String::new()).sig;
+        assert_eq!(stored(&other), Err(Reject::BadSig), "case {i}");
+    }
+}
+
 /// One masked client frame of at most 125 bytes, as RFC 6455 section 5.2 lays it out.
 fn masked_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
     const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];

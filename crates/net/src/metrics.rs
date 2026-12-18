@@ -40,14 +40,8 @@ pub struct MethodLabel {
 
 impl MethodLabel {
     pub fn of(method: Method) -> Self {
-        let method = match method {
-            Method::Live => "live",
-            Method::Req => "req",
-            Method::Neg => "neg",
-            Method::Import => "import",
-        };
         Self {
-            method: method.to_owned(),
+            method: method.as_str().to_owned(),
         }
     }
 }

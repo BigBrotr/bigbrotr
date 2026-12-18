@@ -8,19 +8,19 @@ mod common;
 
 // The tests sit in `mod net` so that their names are `net::<name>`, the names of the spec and the issue.
 mod net {
-    use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
 
     use bigbrotr_core::EventId;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::USER_AGENT;
     use bigbrotr_net::addr::{Kind, Table, TokioClock};
-    use bigbrotr_net::dial::{Dns, Guard, Resolve, dial};
+    use bigbrotr_net::dial::{Guard, dial};
     use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_net::validate::{Validation, attempt};
     use bigbrotr_replay::fixtures;
 
     use super::common::actor::{config, replay, spawn};
+    use super::common::{At, LOOPBACK};
 
     /// The `User-Agent` lines of docs/spec/collect.md#user-agent.
     fn spec_lines() -> Vec<String> {
@@ -51,14 +51,6 @@ mod net {
         assert!(lines[1].contains("mailto:") && !USER_AGENT.contains("mailto:"));
     }
 
-    struct Loopback;
-
-    impl Resolve for Loopback {
-        async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
-            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
-        }
-    }
-
     /// The headers of a WebSocket upgrade (RFC 6455, section 4.1) and the `User-Agent`: any other one could name the
     /// installation.
     const ALLOWED: [&str; 6] = [
@@ -83,7 +75,7 @@ mod net {
         let dialed = dial(
             &relay,
             &Guard::default(),
-            &Loopback,
+            &At(LOOPBACK),
             &table,
             Kind::Other,
             1 << 20,
@@ -92,7 +84,7 @@ mod net {
         .unwrap();
         drop(dialed);
         assert_eq!(
-            attempt(&relay, &Guard::default(), &Loopback, &table).await,
+            attempt(&relay, &Guard::default(), &At(LOOPBACK), &table).await,
             Validation::Pass
         );
         // The actor: its live socket, then a body fetch on its history socket.

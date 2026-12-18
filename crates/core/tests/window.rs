@@ -46,3 +46,11 @@ fn window_bounds() {
     assert!(reversed.is_empty());
     assert!(!reversed.contains(20));
 }
+
+/// `Window::EMPTY` holds no `created_at`: the window of a session that covers nothing.
+#[test]
+fn empty_window_holds_nothing() {
+    assert!(Window::EMPTY.is_empty());
+    assert!(!Window::EMPTY.contains(0));
+    assert_eq!(Window::EMPTY, Window { t_from: 0, t_to: 0 });
+}

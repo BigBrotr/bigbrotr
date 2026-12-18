@@ -5,6 +5,7 @@
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use bigbrotr_core::Method;
 use bigbrotr_core::session::{Status, UnknownStatus};
 
 fn spec(name: &str) -> String {
@@ -60,6 +61,23 @@ fn status_names_in_documents() {
         );
     }
     assert!(serde_json::from_value::<Status>("refusedauth".into()).is_err());
+}
+
+/// `Method::as_str` is the name that the documents carry and that the `method` `Enum8` of the tables stores
+/// (docs/spec/data.md#sessions). Source of truth: serde, which derives the name of the documents from the variant,
+/// and the four names of the specification, written here by hand.
+#[test]
+fn method_names_in_documents() {
+    let named = [
+        (Method::Live, "live"),
+        (Method::Req, "req"),
+        (Method::Neg, "neg"),
+        (Method::Import, "import"),
+    ];
+    for (method, name) in named {
+        assert_eq!(method.as_str(), name);
+        assert_eq!(serde_json::to_value(method).unwrap(), name);
+    }
 }
 
 #[test]

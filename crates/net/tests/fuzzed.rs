@@ -1,6 +1,6 @@
-//! Property: rule 3 "fuzzed" (docs/spec/code.md#dependency-rules): each public parser of `net`, a `pub fn` that
-//! takes outside bytes (`&[u8]`, `&str`, `Bytes` or a `Received`), is called by a target under
-//! crates/net/fuzz/fuzz_targets/ (docs/spec/code.md#fuzz).
+//! Property: rule 3 "fuzzed" (docs/spec/code.md#dependency-rules): each public parser of `core` and of `net`, a
+//! `pub fn` that takes outside bytes (`&[u8]`, `&str`, `Bytes` or a `Received`), is called by a target under
+//! crates/<crate>/fuzz/fuzz_targets/ (docs/spec/code.md#fuzz). One check for both crates: `net` is the upper one.
 //! Source of truth: the source files and the targets themselves, not a list kept beside them.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
@@ -83,14 +83,23 @@ fn without_target(src: &Path, targets: &Path) -> Vec<String> {
 }
 
 #[test]
-fn each_net_parser_has_a_target() {
-    let net = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let parsers = parsers(&net.join("src"));
-    assert!(parsers.contains(&"parse".to_string()), "{parsers:?}");
-    assert_eq!(
-        without_target(&net.join("src"), &net.join("fuzz/fuzz_targets")),
-        Vec::<String>::new()
-    );
+fn each_parser_has_a_target() {
+    // The crate, and parsers that the check must find in it: a check that finds none checks nothing.
+    for (name, known) in [("core", &["parse", "admit"][..]), ("net", &["parse"])] {
+        let krate = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name);
+        let parsers = parsers(&krate.join("src"));
+        for parser in known {
+            assert!(
+                parsers.contains(&(*parser).to_string()),
+                "{name}: {parsers:?}"
+            );
+        }
+        assert_eq!(
+            without_target(&krate.join("src"), &krate.join("fuzz/fuzz_targets")),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
 
     // A planted parser with no target fails, by name; a function that only shares the end of its name is no call.
     let tree =

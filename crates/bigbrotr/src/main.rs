@@ -83,8 +83,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),
         ))),
+        Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
-        Command::Store(cmd) => store(cmd, out),
+        Command::Store(cmd) => store(with_disk_free_min(cmd, global), out),
         // collect counts into the handles with #1286 (lane collect).
         Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
             collect::role(&global.config, out, handles)
@@ -227,6 +228,29 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
     }
 }
 
+/// `[resources] disk_free_min` of the file of `-c` for the two store commands that compare free space with its guards
+/// (`doctor`, `backup verify`): the value that collect's governor runs with, read by the same check. A file that does not
+/// pass the check gives none: `backup verify` then refuses, `doctor` shows no guards.
+fn with_disk_free_min(mut cmd: StoreCmd, global: &Global) -> StoreCmd {
+    use bigbrotr_store::ops::OpsCmd;
+    use bigbrotr_store::ops::backup::BackupCmd;
+    let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
+    | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
+    else {
+        return cmd;
+    };
+    let checked = config::check(
+        &global.config,
+        date::Date::today(),
+        config::seeds::Seeds::load(),
+    );
+    facts.disk_free_min = checked
+        .valid
+        .or(checked.unbuilt)
+        .map(|(c, _)| c.disk_free_min.of_store());
+    cmd
+}
+
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables).
 fn store(cmd: StoreCmd, out: &Out) -> u8 {
@@ -245,6 +269,23 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             0 => report.exit_code(),
             failed => failed,
         },
+        Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
+    }
+}
+
+/// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`, whose user needs only the
+/// grants of `reader`; `BIGBROTR_POSTGRES_URL` gives the schema lock and the ledger (docs/spec/cli.md#short-commands).
+fn schema_docs(out: &Out) -> u8 {
+    let ((ch, pg), runtime) = match engines(out).and_then(|urls| Ok((urls, runtime(out)?))) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    let text = runtime.block_on(async {
+        let store = Store::connect(&ch, &pg).await?;
+        bigbrotr_store::migrations::schema::docs(&store).await
+    });
+    match text {
+        Ok(text) => out.raw(&text),
         Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
     }
 }

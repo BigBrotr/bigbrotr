@@ -7,17 +7,11 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::mem;
 
 use bigbrotr_core::refusal::Closed;
-use bigbrotr_core::{EventId, Kind, session};
+use bigbrotr_core::session::Status;
+use bigbrotr_core::{EventId, Kind, Window};
 
 /// Pages between two spot checks of the walked stretch (docs/spec/collect.md#spot-checks, start value).
 pub const CHECK_EVERY: u32 = 100;
-
-/// A window of `created_at`, `[from, to)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Window {
-    pub from: u64,
-    pub to: u64,
-}
 
 /// One NIP-01 filter. `since` and `until` are both included; `kinds: None` asks every kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,19 +54,6 @@ pub enum CheckResult {
     Served,
 }
 
-/// The status of the session row (docs/spec/collect.md#sessions) that a walk can end with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    Ok,
-    Interrupted,
-    Saturated,
-    Refused,
-    RefusedAuth,
-    Violation,
-    Budget,
-    Inconsistent,
-}
-
 /// A second with at least a page of events that the walk could not read whole (filter key `saturated`). `kinds`: the
 /// kinds that still filled a page alone. The whole second is a gap: in a walk over every kind, the kinds that were
 /// on no page cannot be asked (NIP-01 has no negation).
@@ -84,6 +65,7 @@ pub struct Gap {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
+    /// `ok`, `interrupted`, `saturated`, `refused`, `refused_auth`, `violation`, `budget` or `inconsistent`.
     pub status: Status,
     /// `[t_from, t_to)` of the session row: the stretch read and checked; `t_from = t_to` when it covers nothing.
     pub window: Window,
@@ -164,8 +146,8 @@ impl Walk {
     pub fn new(window: Window, kinds: Option<Vec<Kind>>, page: usize) -> Self {
         let kinds = kinds.map(|k| k.into_iter().collect::<BTreeSet<_>>().into_iter().collect());
         let page = page.max(1);
-        let mode = match window.to.checked_sub(1) {
-            Some(until) if window.from < window.to => Mode::Walk { until },
+        let mode = match window.t_to.checked_sub(1) {
+            Some(until) if window.t_from < window.t_to => Mode::Walk { until },
             _ => Mode::End(Status::Ok),
         };
         Self {
@@ -177,7 +159,7 @@ impl Walk {
             acc: Acc::default(),
             seen: HashSet::new(),
             short: None,
-            checked: window.to,
+            checked: window.t_to,
             pages_since_check: 0,
             gaps: Vec::new(),
             out_of_filter: 0,
@@ -188,7 +170,7 @@ impl Walk {
     pub fn next(&self) -> Step {
         match &self.mode {
             Mode::Walk { until } => Step::Request(Filter {
-                since: self.window.from,
+                since: self.window.t_from,
                 until: *until,
                 kinds: self.kinds.clone(),
                 limit: self.page,
@@ -205,7 +187,7 @@ impl Walk {
                     .gaps
                     .iter()
                     .map(|g| g.second)
-                    .filter(|s| (stretch.from..stretch.to).contains(s))
+                    .filter(|s| stretch.contains(*s))
                     .collect(),
             },
             Mode::End(status) => Step::Done(self.outcome(*status)),
@@ -272,7 +254,7 @@ impl Walk {
             self.mode = match result {
                 CheckResult::Served => Mode::End(Status::Inconsistent),
                 CheckResult::Passed => {
-                    self.checked = stretch.from;
+                    self.checked = stretch.t_from;
                     match after {
                         After::Walk(until) => Mode::Walk { until },
                         After::End => Mode::End(self.finished()),
@@ -290,11 +272,7 @@ impl Walk {
 
     /// `CLOSED`, by its NIP-01 prefix (`Closed::status`).
     pub fn on_closed(&mut self, closed: Closed) {
-        self.stop(match closed.status() {
-            session::Status::Refused => Status::Refused,
-            session::Status::RefusedAuth => Status::RefusedAuth,
-            _ => Status::Interrupted,
-        });
+        self.stop(closed.status());
     }
 
     /// The host is paused: the next request, or the answer to the request out, is refused
@@ -319,8 +297,8 @@ impl Walk {
         }
         self.mode = Mode::Check {
             stretch: Window {
-                from: walked,
-                to: self.checked,
+                t_from: walked,
+                t_to: self.checked,
             },
             after: After::Budget,
         };
@@ -451,18 +429,20 @@ impl Walk {
     /// The walk goes on at `until`, or ends at `None` or at an `until` below `since`; a spot check comes first at the
     /// end and every `CHECK_EVERY` pages.
     fn advance(&mut self, until: Option<u64>) {
-        let until = until.filter(|u| *u >= self.window.from);
+        let until = until.filter(|u| *u >= self.window.t_from);
         // [walked, to) is read now, but for the gaps.
-        let walked = until.map_or(self.window.from, |u| u + 1);
+        let walked = until.map_or(self.window.t_from, |u| u + 1);
         let stretch = Window {
-            from: walked,
-            to: self.checked,
+            t_from: walked,
+            t_to: self.checked,
         };
         self.mode = match until {
-            Some(until) if self.pages_since_check < CHECK_EVERY || stretch.from >= stretch.to => {
+            Some(until)
+                if self.pages_since_check < CHECK_EVERY || stretch.t_from >= stretch.t_to =>
+            {
                 Mode::Walk { until }
             }
-            _ if stretch.from >= stretch.to => Mode::End(self.finished()),
+            _ if stretch.t_from >= stretch.t_to => Mode::End(self.finished()),
             resume => {
                 self.pages_since_check = 0;
                 Mode::Check {
@@ -482,17 +462,14 @@ impl Walk {
     }
 
     fn outcome(&self, status: Status) -> Outcome {
-        let from = match status {
-            Status::Ok
-            | Status::Saturated
-            | Status::Interrupted
-            | Status::Refused
-            | Status::Budget => self.checked,
-            Status::RefusedAuth | Status::Violation | Status::Inconsistent => self.window.to,
+        let from = if status.covers_nothing() {
+            self.window.t_to
+        } else {
+            self.checked
         };
         let window = Window {
-            from: from.min(self.window.to),
-            to: self.window.to,
+            t_from: from.min(self.window.t_to),
+            t_to: self.window.t_to,
         };
         Outcome {
             status,
@@ -500,7 +477,7 @@ impl Walk {
             saturated: self
                 .gaps
                 .iter()
-                .filter(|g| g.second >= window.from)
+                .filter(|g| g.second >= window.t_from)
                 .cloned()
                 .collect(),
             out_of_filter: self.out_of_filter,

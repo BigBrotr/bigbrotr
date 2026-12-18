@@ -5,6 +5,8 @@
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod common;
+
 // The tests sit in `mod addr` so that their names are `addr::<name>`, the names of the issue.
 mod addr {
     use std::collections::{HashMap, VecDeque};
@@ -21,12 +23,14 @@ mod addr {
         LIVE_SOCKETS, OPENS_PER_SECOND, OTHER_SOCKETS, REQUESTS_FLOOR, REQUESTS_PER_MINUTE,
         RISE_EVERY, SocketSlot, Table,
     };
-    use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
+    use bigbrotr_net::dial::{DialError, Guard, Socket, dial};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
     use proptest::prelude::*;
     use tokio::sync::watch;
     use tokio::task::JoinSet;
     use tokio::time::Instant;
+
+    use crate::common::{At, LOOPBACK};
 
     const SECOND: Duration = Duration::from_secs(1);
     const MINUTE: Duration = Duration::from_secs(60);
@@ -411,15 +415,6 @@ mod addr {
         }
     }
 
-    /// Every name is the loopback address: the relays are replay relays on 127.0.0.1, one port each.
-    struct Loopback;
-
-    impl Resolve for Loopback {
-        async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
-            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
-        }
-    }
-
     #[tokio::test]
     async fn forty_relays_on_one_address() {
         const RELAYS: usize = 40;
@@ -435,7 +430,7 @@ mod addr {
         .unwrap();
         let clock = FakeClock::new();
         let (table, _) = table(&clock);
-        let resolver = Arc::new(Loopback);
+        let resolver = Arc::new(At(LOOPBACK));
         let mut dials = JoinSet::new();
         // The second `n` of the fake clock starts at `marks[n]` of the tokio clock, which the server stamps with.
         let mut marks = vec![Instant::now()];
@@ -501,7 +496,7 @@ mod addr {
         let socket = dial(
             &url,
             &Guard::default(),
-            &Loopback,
+            &At(LOOPBACK),
             &table,
             Kind::Live,
             limits,
@@ -541,7 +536,7 @@ mod addr {
                 dial(
                     &url,
                     &Guard::default(),
-                    &Loopback,
+                    &At(LOOPBACK),
                     &table,
                     Kind::Live,
                     limits,
@@ -637,7 +632,7 @@ mod addr {
         {
             let (table, url) = (table.clone(), on_a(100 + n));
             waiting.spawn(async move {
-                dial(&url, &Guard::default(), &Loopback, &table, kind, limits)
+                dial(&url, &Guard::default(), &At(LOOPBACK), &table, kind, limits)
                     .await
                     .map(drop)
             });
@@ -648,7 +643,15 @@ mod addr {
         let on_b = canonical(&format!("ws://b.test:{port}")).unwrap();
         let mut sockets = Vec::new();
         for kind in [Kind::Live, Kind::Other] {
-            let got = dial(&on_b, &Guard::default(), &Loopback, &table, kind, limits).await;
+            let got = dial(
+                &on_b,
+                &Guard::default(),
+                &At(LOOPBACK),
+                &table,
+                kind,
+                limits,
+            )
+            .await;
             sockets.push(got.unwrap_or_else(|e| panic!("{kind:?}: {e}")));
         }
         assert_eq!(net.counters(0).upgrades.len(), 2);

@@ -33,19 +33,26 @@ impl SchemaLock {
     /// `migrate` that gives up names the role. It waits while a `migrate` applies. `None`: a migration is announced,
     /// and the lock is released again: the role waits for `migrate` (docs/spec/deploy.md#upgrade, the role start table).
     pub async fn shared(store: &Store, role: &str) -> Result<Option<SchemaLock>, Error> {
-        let mut config = store.pg_config.clone();
-        config.application_name(format!("bigbrotr {role}"));
-        let (client, _) = postgres_client(&config).await?;
-        client
-            .execute("SELECT pg_advisory_lock_shared($1)", &[&SCHEMA])
-            .await
-            .map_err(pg_error("take the schema lock in shared mode"))?;
-        let lock = SchemaLock { client };
+        let lock = SchemaLock::read(store, role).await?;
         if lock.announced().await?.is_some() {
             lock.release().await?;
             return Ok(None);
         }
         Ok(Some(lock))
+    }
+
+    /// Takes the lock in shared mode for one short read of the schema (`schema docs`), on a new connection named
+    /// `bigbrotr <command>`. It waits while a `migrate` applies, and an announcement does not make it let go: it holds
+    /// the lock for one read, and a `migrate` that waits tries the lock again each `POLL`.
+    pub async fn read(store: &Store, command: &str) -> Result<SchemaLock, Error> {
+        let mut config = store.pg_config.clone();
+        config.application_name(format!("bigbrotr {command}"));
+        let (client, _) = postgres_client(&config).await?;
+        client
+            .execute("SELECT pg_advisory_lock_shared($1)", &[&SCHEMA])
+            .await
+            .map_err(pg_error("take the schema lock in shared mode"))?;
+        Ok(SchemaLock { client })
     }
 
     /// The announcement of a `migrate` that waits for the lock, read on the connection that holds it, so an error also

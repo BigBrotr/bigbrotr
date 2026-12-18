@@ -10,7 +10,6 @@
 mod common;
 
 mod retry {
-    use std::net::IpAddr;
     use std::time::Duration;
 
     use futures_util::{SinkExt, StreamExt};
@@ -23,11 +22,12 @@ mod retry {
     use bigbrotr_core::{Class, Method, RelayId, SessionId, Window};
     use bigbrotr_net::actor::{Report, Stop};
     use bigbrotr_net::addr::{Kind, REQUESTS_PER_MINUTE};
-    use bigbrotr_net::dial::{self, Dns, Guard, Resolve};
+    use bigbrotr_net::dial::{self, Guard};
     use bigbrotr_net::refused::{Answer, classify, own_wait_s};
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
     use bigbrotr_replay::{Header, Hostile, Refusal as Mode};
 
+    use crate::common::At;
     use crate::common::actor::{BASE_MS, Run, config, limits, replay, spawn, spawn_at, unix_s};
 
     const HOUR: Duration = Duration::from_secs(3_600);
@@ -86,38 +86,32 @@ mod retry {
             .count()
     }
 
-    /// The wait after the failure at `since` from the first failure of the run, which is failure number `n`.
-    fn base(n: u32, since: Duration) -> Duration {
-        if since < HOUR {
-            Duration::from_secs((2u64 << (n - 1).min(20)).min(900))
-        } else if since < 24 * HOUR {
-            HOUR
-        } else {
-            6 * HOUR
-        }
-    }
-
+    /// The actor gives the failure ladder both of its inputs: the number of the failure (2 s, then 4 s) and the time
+    /// since the first failure of the run (1 h from the first hour on, 6 h from 24 h on), each wait within ±20%.
+    /// `failure_ladder_table` of crates/core/tests/retry.rs checks every row of the table. Source of truth: the
+    /// time of each lookup, one per attempt, and those four rows of docs/spec/collect.md#backoff, by hand.
     #[tokio::test(start_paused = true)]
     async fn ladder() {
         let mut run = spawn(None, None);
         let mut at: Vec<Instant> = Vec::new();
-        // Past 24 h and two 6 h waits.
-        while at.last().is_none_or(|t| *t - at[0] < 37 * HOUR) {
+        // Past 24 h and a 6 h wait.
+        while at.len() < 2 || at[at.len() - 2] - at[0] < 24 * HOUR {
             at.push(run.lookups.recv().await.unwrap());
         }
-        let mut seen = [false; 3];
-        for (k, pair) in at.windows(2).enumerate() {
-            let n = u32::try_from(k + 1).unwrap();
-            let since = pair[0] - at[0];
-            let want = base(n, since);
-            let waited = pair[1] - pair[0];
-            assert!(
-                want * 4 / 5 <= waited && waited <= want * 6 / 5,
-                "failure {n} at {since:?}: waited {waited:?}, want {want:?} ± 20%"
-            );
-            seen[usize::from(since >= HOUR) + usize::from(since >= 24 * HOUR)] = true;
+        // Each wait, with the time from the first failure to the failure it follows.
+        let waits: Vec<(Duration, Duration)> = at
+            .windows(2)
+            .map(|pair| (pair[0] - at[0], pair[1] - pair[0]))
+            .collect();
+        let first_from = |since: Duration| waits.iter().find(|(s, _)| *s >= since).unwrap().1;
+        for (row, waited, want_s) in [
+            ("failure 1", waits[0].1, 2),
+            ("failure 2", waits[1].1, 4),
+            ("from 1 h", first_from(HOUR), 3_600),
+            ("from 24 h", first_from(24 * HOUR), 6 * 3_600),
+        ] {
+            assert!(within(waited, want_s), "{row}: waited {waited:?}");
         }
-        assert_eq!(seen, [true; 3]);
         assert!(
             run.reports.try_recv().is_err(),
             "no session without a socket"
@@ -300,16 +294,10 @@ mod retry {
         );
         assert!(run.reports.try_recv().is_err(), "no refusal, no session");
         // The reason the actor gets for that dial.
-        struct To(IpAddr);
-        impl Resolve for To {
-            async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
-                Ok(vec![self.0])
-            }
-        }
         let failed = dial::dial(
             &run.url,
             &Guard::default(),
-            &To(net.addr(0).ip()),
+            &At(net.addr(0).ip()),
             &run.table,
             Kind::Other,
             limits().message_max,
@@ -448,18 +436,16 @@ mod retry {
     }
 
     /// A violating relay gets the violation wait: a relay that sends only wrong signatures ends each live session
-    /// `violation` by the 1% rule, and the next connection waits 15 min, doubling up to 24 h, ±20%, counted from
-    /// the end of the session. Source of truth: the upgrade times of the replay relay and the violation table of
-    /// docs/spec/collect.md#backoff, by hand.
+    /// `violation` by the 1% rule, and the next connection waits 15 min, then 30 min, then 1 h, ±20%, counted from
+    /// the end of the session: the actor counts each violation of the run. `violation_ladder_table` of
+    /// crates/core/tests/retry.rs checks every row of the table, up to 24 h. Source of truth: the upgrade times of
+    /// the replay relay and the first three rows of the violation table of docs/spec/collect.md#backoff, by hand.
     #[tokio::test(start_paused = true)]
     async fn violation_ladder() {
         const MIN: u64 = 60;
         let net = replay(config(Vec::new(), 0, vec![Hostile::BadSigs { per_s: 1 }])).await;
         let mut run = spawn(Some((&net, 0)), None);
-        for (n, want) in [15, 30, 60, 120, 240, 480, 960, 1_440, 1_440]
-            .into_iter()
-            .enumerate()
-        {
+        for (n, want) in [15, 30, 60].into_iter().enumerate() {
             let end = loop {
                 if let Report::SessionEnd(e) = run.next().await
                     && e.status == Status::Violation

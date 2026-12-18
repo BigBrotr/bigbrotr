@@ -229,6 +229,10 @@ async fn want_above_the_relay_cap_keeps_every_id() {
         wanted::count_relay(db.postgres(), key(a)).await.unwrap(),
         i64::from(CAP + 1_000)
     );
+    assert_eq!(
+        db.store().wanted_count(a).await.unwrap(),
+        u64::from(CAP + 1_000)
+    );
 }
 
 // Property: two sessions that name the same ids at once, on two connections, write each pair once: the later call
@@ -354,6 +358,78 @@ async fn want_as_collect_and_refused() {
     assert_eq!(rows(&db, a).await, expected(&ids(0..3), t(DAY_START)));
     db.allow_insert_postgres("wanted").await;
     assert_eq!(collect.want(a, t(DAY_START), &ids(0..6)).await.unwrap(), 3);
+}
+
+/// The `wanted` rows of `relay` by SQL.
+async fn wanted_rows(db: &TempDb, relay: RelayId) -> u64 {
+    let n: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FROM wanted WHERE relay = $1",
+            &[&key(relay)],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    u64::try_from(n).unwrap()
+}
+
+// Property: `Store::wanted_count` is the number of `wanted` rows of the relay, as the store of collect reads it: 0 for
+// a relay with none, for a relay that is not in the registry, and again after its last row left; the rows of another
+// relay never count; an id dropped at its third failed fetch leaves the count. A count while another connection
+// adds or deletes rows in an open transaction reads the committed rows only, and the change after its commit; a
+// relay id outside the key range is refused as no relay. Source of truth: the rows read here with SQL, and the key
+// (id, relay) of docs/spec/data.md#postgresql.
+#[tokio::test]
+async fn wanted_count_counts_the_rows_of_the_relay() {
+    let db = TempDb::new().await;
+    let r = relays(&db, 2).await;
+    let (a, b) = (r[0], r[1]);
+    let collect = db.store_as("collect").await;
+    let check = async |relay: RelayId| {
+        let n = collect.wanted_count(relay).await.unwrap();
+        assert_eq!(n, wanted_rows(&db, relay).await, "relay {relay:?}");
+        n
+    };
+    assert_eq!(check(a).await, 0);
+    assert_eq!(collect.wanted_count(RelayId(999_999)).await.unwrap(), 0);
+    assert!(matches!(
+        collect.wanted_count(RelayId(u32::MAX)).await,
+        Err(Error::NoRelay { .. })
+    ));
+
+    collect.want(a, t(DAY_START), &ids(0..5)).await.unwrap();
+    collect.want(b, t(DAY_START), &ids(3..10)).await.unwrap();
+    assert_eq!((check(a).await, check(b).await), (5, 7));
+
+    // An id of a at its third failed fetch leaves; b keeps its row of the same id.
+    let k = wanted::Key {
+        id: id(3).0,
+        relay: key(a),
+    };
+    for _ in 0..wanted::ATTEMPTS {
+        wanted::attempt(db.postgres(), &[k]).await.unwrap();
+    }
+    assert_eq!((check(a).await, check(b).await), (4, 7));
+
+    // Another writer adds and deletes rows in a transaction that is still open: the count is the committed rows.
+    let other = connect(&db).await;
+    other.batch_execute("BEGIN").await.unwrap();
+    other
+        .execute(
+            "INSERT INTO wanted (id, relay, at) SELECT id, $2, $3 FROM unnest($1::bytea[]) AS u(id)",
+            &[&ids(100..110).iter().map(|i| &i.0[..]).collect::<Vec<_>>(), &key(a), &t(DAY_START)],
+        )
+        .await
+        .unwrap();
+    other
+        .execute("DELETE FROM wanted WHERE relay = $1", &[&key(b)])
+        .await
+        .unwrap();
+    assert_eq!(collect.wanted_count(a).await.unwrap(), 4);
+    assert_eq!(collect.wanted_count(b).await.unwrap(), 7);
+    other.batch_execute("COMMIT").await.unwrap();
+    assert_eq!((check(a).await, check(b).await), (14, 0));
 }
 
 /// A connection of its own to the PostgreSQL database of `db`: another process.

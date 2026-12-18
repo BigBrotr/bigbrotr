@@ -18,6 +18,7 @@ mod common;
 mod actor {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::future::Future;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -40,7 +41,7 @@ mod actor {
     use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Counter, POOL_BYTES, Run, config, limits, most_in_a_minute, replay, spawn,
+        BASE_MS, Counter, Gate, POOL_BYTES, Run, config, limits, most_in_a_minute, replay, spawn,
         spawn_admitting, spawn_at, spawn_limits, spawn_with, spawn_wss, unix_s,
     };
     use crate::common::tap::{Play, Tap, Up};
@@ -2792,6 +2793,59 @@ mod actor {
             .await
             .unwrap();
         assert_eq!(gap_span(&next_text(&mut texts).await).0, until - 120);
+    }
+
+    /// Property (race): the live session after a 24 h renewal takes its id before the session it follows writes its
+    /// end row, and a history window session that opens and ends while that id is awaited is reported before both.
+    /// The end row carries the instant of the renewal, not the instant at which the id came; the next live session
+    /// carries the id taken then, although the recovery request may take the next id before that session starts
+    /// (docs/spec/collect.md#live; docs/spec/collect.md#sessions). Source of truth: the session ids, which the test
+    /// hands out one at a time, the paused clock, and the order of the reports.
+    #[tokio::test(start_paused = true)]
+    async fn renewal_takes_its_id_before_the_end_row() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let gate = Arc::new(Gate::new());
+        gate.open.add_permits(1);
+        let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+        pool.credit().set(POOL_BYTES);
+        let mut run = spawn_with(net.addr(0), pool, gate.clone());
+        let first = run.open().await;
+        assert_eq!((first.method, first.session), (Method::Live, SessionId(1)));
+
+        tokio::time::sleep(Duration::from_secs(24 * 3_600 + 1)).await;
+        assert_eq!(gate.asked.load(Ordering::Relaxed), 2, "no id asked");
+        let w = Window {
+            t_from: 1_000,
+            t_to: 2_000,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        assert_eq!(run.open().await.session, SessionId(101));
+        let Report::Checkpoint { session, .. } = run.next().await else {
+            panic!("want the checkpoint of the empty page");
+        };
+        run.actor.check(session, Vec::new());
+        let walked = run.end().await;
+        assert_eq!(
+            (walked.session, walked.status, walked.window),
+            (SessionId(101), Status::Ok, w)
+        );
+        assert!(run.reports.try_recv().is_err(), "an end row before the id");
+
+        gate.open.add_permits(8);
+        let end = run.end().await;
+        assert_eq!(
+            (end.session, end.status, end.ended_ms),
+            (first.session, Status::Ok, first.started_ms + 24 * 3_600_000)
+        );
+        let next = loop {
+            match run.next().await {
+                Report::SessionOpen(o) if o.method == Method::Live => break o,
+                Report::SessionOpen(_) | Report::SessionEnd(_) => {}
+                other => panic!("want the next live session, got {other:?}"),
+            }
+        };
+        assert_eq!(next.session, SessionId(2));
+        assert!(next.started_ms >= walked.ended_ms);
     }
 
     /// Property (#1409, hostile): a recovery that the relay refuses (`CLOSED`) answers nothing, so the session of the

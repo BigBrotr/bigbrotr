@@ -32,7 +32,11 @@ fuzz_target!(|data: &[u8]| {
             params,
         } => sub.len() + message.len() + params.as_ref().map_or(0, String::len),
         RelayMsg::Notice { message } => message.len(),
+        // `parse` reads no `COUNT` and no `NEG-*` (the target `neg_msg` does): each is `Other`.
         RelayMsg::Other => 0,
+        RelayMsg::Count { .. } | RelayMsg::NegMsg { .. } | RelayMsg::NegErr { .. } => {
+            panic!("a NIP-77 frame from the NIP-01 reading")
+        }
     };
     assert!(kept <= data.len());
 });

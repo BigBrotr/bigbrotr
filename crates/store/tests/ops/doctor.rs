@@ -28,10 +28,13 @@ use serde_json::Value;
 use super::{W_MS, another_store, copy, json, record, schema_errors, session};
 
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
-    let report = OpsCmd::Doctor { full: false }
-        .run(db.store())
-        .await
-        .unwrap();
+    let report = OpsCmd::Doctor {
+        full: false,
+        facts: Default::default(),
+    }
+    .run(db.store())
+    .await
+    .unwrap();
     let doc = match &report {
         OpsReport::Doctor(d) => (**d).clone(),
         other => panic!("not a doctor document: {other:?}"),
@@ -263,8 +266,14 @@ async fn epoch_during_the_run_is_no_fault() {
         .batch_execute("BEGIN; LOCK TABLE cursor IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let mut run =
-        tokio::spawn(async move { OpsCmd::Doctor { full: false }.run(&doctor_store).await });
+    let mut run = tokio::spawn(async move {
+        OpsCmd::Doctor {
+            full: false,
+            facts: Default::default(),
+        }
+        .run(&doctor_store)
+        .await
+    });
     tokio::select! {
         () = waiting(&db) => {}
         r = &mut run => panic!("doctor ended before it read the cursors: {r:?}"),
@@ -1847,10 +1856,13 @@ async fn journal_row_hides_only_its_cut_bodies() {
         .execute("UPDATE epoch_journal SET n = n + 1", &[])
         .await
         .unwrap();
-    let e = OpsCmd::Doctor { full: false }
-        .run(db.store())
-        .await
-        .unwrap_err();
+    let e = OpsCmd::Doctor {
+        full: false,
+        facts: Default::default(),
+    }
+    .run(db.store())
+    .await
+    .unwrap_err();
     assert!(
         e.to_string()
             .contains(&format!("read the journal row of epoch {acknowledged}")),
@@ -2191,4 +2203,83 @@ async fn no_processes_read_is_an_error() {
     assert!(denied(&e, "system.detached_parts"), "{e}");
     assert!(!format!("{e:?}").contains("system.processes"), "{e:?}");
     drop(collect);
+}
+
+// Property (#1530, docs/spec/flow.md#disk): `disk` of doctor gives the three guards of `disk_free_min`: inserts
+// refused at the value, collection stopped at 4/3 of it, history at 5/3; with `"auto"` on a new install the value is
+// the floor of 10 GB; the document validates against the committed schema, has no `backup` section with no target,
+// and the text names the three guards; with no value from the app the three keys are absent, never guessed. Source of
+// truth: the ratios of docs/spec/flow.md#disk, computed here by hand.
+#[tokio::test]
+async fn disk_guards() {
+    use bigbrotr_store::disk::DiskFreeMin;
+    use bigbrotr_store::ops::doctor::run_with;
+    let db = TempDb::new().await;
+    for (min, refuse, collection, history) in [
+        (
+            DiskFreeMin::Bytes(30_000_000_000),
+            30_000_000_000,
+            40_000_000_000,
+            50_000_000_000,
+        ),
+        (
+            DiskFreeMin::Auto,
+            10_000_000_000,
+            13_333_333_333,
+            16_666_666_666,
+        ),
+    ] {
+        let doc = run_with(db.store(), Duration::ZERO, Some(min), None)
+            .await
+            .unwrap();
+        let d = &doc.disk;
+        assert_eq!(
+            (
+                d.refuse_bytes,
+                d.collection_stop_bytes,
+                d.history_stop_bytes
+            ),
+            (Some(refuse), Some(collection), Some(history)),
+            "{min:?}"
+        );
+        assert!(doc.backup.is_none());
+        let report = OpsReport::Doctor(Box::new(doc));
+        let value: Value = serde_json::from_str(&json(&report)).unwrap();
+        let schema = committed_schema();
+        assert_eq!(
+            schema_errors(&schema, &schema, &value, "doctor"),
+            Vec::<String>::new()
+        );
+        assert!(value.get("backup").is_none());
+        let text = report.render(Marks::PIPE);
+        let line = text.lines().find(|l| l.starts_with("disk ")).unwrap();
+        assert!(
+            line.contains("history stops at") && line.contains("inserts refused at"),
+            "{line}"
+        );
+    }
+
+    // No value from the app (a configuration file that was not read): no guard is guessed. The three keys are absent,
+    // the document still validates and exits 0, and the text says why.
+    let doc = run_with(db.store(), Duration::ZERO, None, None)
+        .await
+        .unwrap();
+    let report = OpsReport::Doctor(Box::new(doc));
+    let value: Value = serde_json::from_str(&json(&report)).unwrap();
+    let schema = committed_schema();
+    assert_eq!(
+        schema_errors(&schema, &schema, &value, "doctor"),
+        Vec::<String>::new()
+    );
+    let disk = value["disk"].as_object().unwrap();
+    assert_eq!(
+        disk.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["free_bytes", "free_ratio"]
+    );
+    assert_eq!(report.exit_code(), 0);
+    let text = report.render(Marks::PIPE);
+    assert!(
+        text.contains("guards not shown: the configuration file was not read"),
+        "{text}"
+    );
 }

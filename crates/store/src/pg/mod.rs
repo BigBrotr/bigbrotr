@@ -285,6 +285,19 @@ impl Store {
         .await
     }
 
+    /// The number of `wanted` rows of `relay`, one count in the engine: the history runner reads it at each plan step,
+    /// where the rows themselves, up to 1,000,000 a relay, would be read only to be counted (docs/spec/collect.md#nip77).
+    pub async fn wanted_count(&self, relay: RelayId) -> Result<u64, Error> {
+        let relay = relay_key(relay)?;
+        let n = self
+            .postgres_run(Again::Always, |pg| async move {
+                wanted::count_relay(pg, relay).await
+            })
+            .await?;
+        // `count(*)` is never negative.
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// The relays that announced each id of `ids` and still want its body, in (id, relay) order: the body fetch
     /// chooses among them (docs/spec/collect.md#nip77).
     pub async fn announcers(&self, ids: &[EventId]) -> Result<Vec<(EventId, RelayId)>, Error> {

@@ -64,16 +64,22 @@ pub fn sized_at(bytes: usize, created_at: u64) -> Event {
     signed(key, created_at, Kind(1), Vec::new(), "x".repeat(pad))
 }
 
-/// The test keys: the secret key of key `k - 1` is `[k; 32]`.
-pub(crate) fn keys() -> Vec<Keypair> {
+/// The test keys, `SYNTHETIC_AUTHORS` of them: the secret key of key `k - 1` is `[k; 32]`. They are test data,
+/// written in this source, so a signature by one proves nothing about who made the event. Only test builds reach
+/// them: `bigbrotr-replay` is a dev-dependency of the other crates, never a normal one (`has_no_net_edge` in
+/// `crates/replay/tests/replay.rs`, `crate_edges_point_down` in `crates/bigbrotr/tests/layers.rs`).
+pub fn keys() -> Vec<Keypair> {
     // [k; 32] for k in 1..=8 is below the group order, so each is a valid secret key.
     (1..=SYNTHETIC_AUTHORS)
         .flat_map(|k| Keypair::from_secret_bytes([k; 32]))
         .collect()
 }
 
-/// An event with its id and Schnorr signature by `key`.
-pub(crate) fn signed(
+/// An event of the `created_at`, `kind`, `tags` and `content` asked, with its id and Schnorr signature by `key`,
+/// one of `keys()`: for a test that needs a kind or tags that `synthetic_at` does not make. Every `String` can be
+/// signed: the id is over the NIP-01 serialization of `Event::computed_id`, which escapes quotes and control
+/// bytes. The same arguments give the same event: the signature has no random part.
+pub fn signed(
     key: &Keypair,
     created_at: u64,
     kind: Kind,
