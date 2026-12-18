@@ -473,6 +473,15 @@
           ],
           "format": "double"
         },
+        "delayed_inserts": {
+          "description": "The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the\nfirst tick of a governor, or a tick that could not read the counter (docs/spec/flow.md#status).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "merge_pool_ratio": {
           "type": [
             "number",
@@ -499,6 +508,7 @@
       "required": [
         "wanted",
         "credit_ratio",
+        "delayed_inserts",
         "merge_pool_ratio",
         "parts_max"
       ]

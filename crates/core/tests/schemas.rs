@@ -109,7 +109,7 @@ fn property_maps(node: &Value, at: &str, out: &mut Vec<String>) {
 #[test]
 fn a_removed_or_retyped_key_fails() {
     // Every property entry of each file, counted in the file: at the top, and in the definitions of its objects.
-    let entries = [("event-1.json", 13 + 54), ("status-1.json", 18 + 107)];
+    let entries = [("event-1.json", 13 + 54), ("status-1.json", 18 + 108)];
     for (file, schema) in committed() {
         let want = entries
             .iter()

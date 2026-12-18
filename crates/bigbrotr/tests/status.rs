@@ -582,6 +582,7 @@ async fn not_read_is_null() {
             "/roles/collect/governor/credit_ratio",
             "/roles/collect/governor/parts_max",
             "/roles/collect/governor/merge_pool_ratio",
+            "/roles/collect/governor/delayed_inserts",
             "/lag/chain_s",
         ],
     );
@@ -744,8 +745,10 @@ async fn schema_and_memory_keys() {
 
 // Property: the delayed inserts of the last governor tick are null when `stages.store` has no `delayed_inserts` key
 // (the first tick of a governor, a tick that could not read the counter) and when the value is no count, never a
-// false 0: `--stages` prints `delayed inserts —`, `--why credit` "not read", and the bottleneck of `--json` is not
-// `engine` for them. The key 0 prints 0, and the key 3 prints 3 and makes the engine the bottleneck. The rows are
+// false 0: `--stages` prints `delayed inserts —`, `--why credit` "not read", `--json` has
+// `roles.collect.governor.delayed_inserts` null (the key stays: the committed schema refuses the document without it),
+// and its bottleneck is not `engine` for them. The key 0 prints 0, and the key 3 prints 3, is 3 in `--json` and makes
+// the engine the bottleneck. The rows are
 // changed by SQL on the table, not by the governor code. Source of truth: docs/spec/flow.md#status (`delayed_inserts`:
 // "no key at the first tick ... so no reader takes an unmeasured 0"; the engine is hot at "a delayed insert in the last
 // tick") and docs/spec/api.md#res-status ("Not read is null").
@@ -763,11 +766,25 @@ async fn delayed_inserts_not_read_without_key() {
             .unwrap_or_else(|| panic!("no line {start}: {text}"))
             .to_owned()
     };
-    let bottleneck = || -> Value {
+    // The bottleneck and `delayed_inserts` of the governor that `--json` prints.
+    let json = || -> (Value, Value) {
         let doc: Value =
             serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
         assert_valid(&doc);
-        doc["roles"]["collect"]["bottleneck"].clone()
+        let mut without = doc.clone();
+        let governor = without["roles"]["collect"]["governor"]
+            .as_object_mut()
+            .unwrap();
+        assert!(governor.remove("delayed_inserts").is_some(), "{doc:#}");
+        assert!(
+            !schema_errors(&without).is_empty(),
+            "the schema requires delayed_inserts"
+        );
+        let collect = &doc["roles"]["collect"];
+        (
+            collect["bottleneck"].clone(),
+            collect["governor"]["delayed_inserts"].clone(),
+        )
     };
     let pg_client = db.postgres();
     let set = |value: Option<&'static str>| async move {
@@ -786,16 +803,16 @@ async fn delayed_inserts_not_read_without_key() {
         assert!(engine.ends_with("delayed inserts —"), "{value:?}: {engine}");
         let why = line(&["status", "--why", "credit"], "delayed");
         assert!(why.contains("not read inserts"), "{value:?}: {why}");
-        assert_eq!(bottleneck(), "sockets", "{value:?}");
+        assert_eq!(json(), (json!("sockets"), Value::Null), "{value:?}");
     }
 
     set(Some("0")).await;
     assert!(line(&["status", "--stages"], "engine").ends_with("delayed inserts 0"));
     assert!(line(&["status", "--why", "credit"], "delayed").contains("0 inserts in the last tick"));
-    assert_eq!(bottleneck(), "sockets");
+    assert_eq!(json(), (json!("sockets"), json!(0)));
 
     set(Some("3")).await;
     assert!(line(&["status", "--stages"], "engine").ends_with("delayed inserts 3"));
     assert!(line(&["status", "--why", "credit"], "delayed").contains("3 inserts in the last tick"));
-    assert_eq!(bottleneck(), "engine");
+    assert_eq!(json(), (json!("engine"), json!(3)));
 }

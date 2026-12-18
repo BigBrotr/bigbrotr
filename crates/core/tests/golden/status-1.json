@@ -58,7 +58,8 @@
         "credit_ratio": 1.0,
         "parts_max": 7,
         "merge_pool_ratio": 0.03,
-        "wanted": 1204
+        "wanted": 1204,
+        "delayed_inserts": 0
       },
       "bottleneck": "none"
     },
