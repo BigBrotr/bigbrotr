@@ -82,6 +82,10 @@ pub enum Error {
     /// Another process holds the collect lock of this database (docs/spec/collect.md#role), or held it after this writer
     /// opened and left a journal row with the number of an epoch of this writer.
     CollectLocked,
+    /// The writer of collect took its lock again on a new session and found another token of the collect fence: a
+    /// prune or the start of another collect replaced it while this writer had no session
+    /// (docs/spec/collect.md#collect-fence). The writer writes nothing more; collect exits 1.
+    CollectFenced,
     /// A row of an epoch cites a relay id that the registry does not hold, so its `relays` copy cannot be written.
     NoRelay { relay: u32 },
     /// PostgreSQL did not answer a step in `after_s` seconds: the transaction of an epoch (5 s,
@@ -122,6 +126,7 @@ impl Error {
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
             | Error::CollectLocked
+            | Error::CollectFenced
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
@@ -156,6 +161,9 @@ impl fmt::Display for Error {
                 "schema is newer than this binary: {engine} {ledger:04}; this binary knows up to {engine} {known:04}"
             ),
             Error::CollectLocked => f.write_str("another collect holds this database"),
+            Error::CollectFenced => f.write_str(
+                "a prune or another collect changed this database while this collect had lost its lock session",
+            ),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
             Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
             Error::EpochInFlight { after, waited_s } => write!(
@@ -185,6 +193,7 @@ impl std::error::Error for Error {
             | Error::Changed { .. }
             | Error::Newer { .. }
             | Error::CollectLocked
+            | Error::CollectFenced
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }

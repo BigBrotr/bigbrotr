@@ -557,10 +557,11 @@ async fn tables_match_data_md() {
 
 /// The PostgreSQL tables of v0.3 and the two `relay_status` columns that v0.3 reads. Source of truth: the release
 /// line of docs/spec/data.md#postgresql.
-const V03_PG: [&str; 13] = [
+const V03_PG: [&str; 14] = [
     "alert_state",
     "backup_proof",
     "candidate",
+    "collect_fence",
     "derived",
     "endpoint",
     "invariant_day",

@@ -273,6 +273,14 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "docker compose ps collect",
         ),
+        // Compose starts collect again, and that start loads a new dedupe map (docs/spec/collect.md#collect-fence).
+        Error::CollectFenced => (
+            "collect-fenced",
+            "collect lost its lock session while a prune or another collect changed the database"
+                .into(),
+            503,
+            "docker compose ps collect",
+        ),
         Error::EpochInFlight { .. } => (
             "epoch-in-flight",
             "an epoch of collect is still in flight".into(),

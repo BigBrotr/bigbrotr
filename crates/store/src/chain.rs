@@ -102,8 +102,8 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// returns. A failed commit is sent again with growing waits: collect waits, because no row of the next epoch is read
 /// while that one is due. Each epoch opens with the length on the governor's channel at that moment. The writer
 /// publishes the seal time of the epoch in flight from its take to its acknowledgement (`Writer::chain_running`).
-/// `Err(CollectLocked)` at once when another process holds the collect lock: collect exits 1
-/// (docs/spec/collect.md#role).
+/// `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)` when a take of
+/// the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role, #collect-fence).
 pub async fn run(
     mut items: mpsc::Receiver<Item>,
     writer: Writer,
@@ -187,13 +187,13 @@ fn epoch_ms(length: Duration) -> i64 {
     i64::try_from(length.max(EPOCH_MIN).as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The ack of `epoch`, or `CollectLocked`: the one error that a retry cannot clear.
+/// The ack of `epoch`, or `CollectLocked` or `CollectFenced`: the errors that a retry cannot clear.
 async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
     loop {
         match w.commit(epoch).await {
             Ok(ack) => return Ok(ack),
-            Err(Error::CollectLocked) => return Err(Error::CollectLocked),
+            Err(e @ (Error::CollectLocked | Error::CollectFenced)) => return Err(e),
             Err(e) => {
                 tracing::warn!(epoch = epoch.number(), error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
                 tokio::time::sleep(wait).await;
