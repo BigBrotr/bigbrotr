@@ -7,13 +7,13 @@
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_replay::loadtest::ch::Ch;
 use bigbrotr_replay::loadtest::pass::{self, Item, Op, ROW5_PARTS, ROWS, Verdict};
 use bigbrotr_replay::loadtest::report::Measure;
 use bigbrotr_replay::loadtest::stack::Container;
-use bigbrotr_replay::loadtest::{row0, row4, stack};
+use bigbrotr_replay::loadtest::{oom, row0, row4, stack};
 use serde_json::json;
 
 const EXIT: &str = include_str!("../../../docs/EXIT.md");
@@ -640,6 +640,261 @@ fn a_self_exit_with_137_is_no_oom_kill_and_still_a_stop() {
         ("exited", false, start.started_at.as_str())
     );
     assert_eq!(stack::memory_errors(&[start], &[end], &[]), vec!["collect"]);
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+fn probe(oom_kill: Option<u64>, started_at: &str, status: &str) -> oom::Probe {
+    oom::Probe {
+        oom_kill,
+        state: Some(oom::State {
+            started_at: started_at.into(),
+            status: status.into(),
+        }),
+    }
+}
+
+fn end(first: oom::Probe, again: Option<u64>) -> oom::End {
+    oom::End {
+        probe: first,
+        again,
+    }
+}
+
+// Property: the count of docs/spec/code.md#load-report counts each OOM kill once: a main kill that a policy start
+// follows is 1 whether a sample read the killed cgroup's oom_kill 1 or not; a kill in the last seconds that only the
+// sample of ended_ms sees (no cgroup, or the state `restarting`) is 1; a failed cgroup read at ended_ms whose state
+// names a new running start is the gap before that start, and only the second read decides for it; a child kill and
+// then a main kill in one start are 2 by the stream; a start that a step made ends no start as a kill. Source of
+// truth: the samples written here, in the order that Docker 29.10.1 gives them (#1368, PR #1369).
+#[test]
+fn oom_kill_counts_one_kill_once() {
+    let (s1, s2, s3) = (
+        "2026-12-15T00:00:00.1Z",
+        "2026-12-15T00:05:00.2Z",
+        "2026-12-15T00:09:00.3Z",
+    );
+    let running = |at| end(probe(Some(0), at, "running"), Some(0));
+    // A container that runs on.
+    let on = [probe(Some(0), s1, "running"), probe(Some(0), s1, "running")];
+    assert_eq!(oom::count(&on, &running(s1), &[], 0), 0);
+    // A main kill and a policy start: without and with a sample of the killed cgroup's oom_kill 1, the gap, then the
+    // new start's cgroup of 0; with and without its event on the stream.
+    let unseen = [
+        probe(Some(0), s1, "running"),
+        probe(None, s1, "restarting"),
+        probe(Some(0), s2, "running"),
+    ];
+    let seen = [
+        probe(Some(0), s1, "running"),
+        probe(Some(1), s1, "running"),
+        probe(None, s2, "running"),
+        probe(Some(0), s2, "running"),
+    ];
+    for probes in [&unseen[..], &seen[..]] {
+        for events in [0, 1] {
+            assert_eq!(oom::count(probes, &running(s2), &[], events), 1);
+        }
+    }
+    // The kill in the last seconds: no event, no next start, and at ended_ms no cgroup or the state `restarting`.
+    assert_eq!(
+        oom::count(&on, &end(probe(None, s1, "running"), None), &[], 0),
+        1
+    );
+    assert_eq!(
+        oom::count(&on, &end(probe(Some(0), s1, "restarting"), Some(0)), &[], 0),
+        1
+    );
+    assert_eq!(
+        oom::count(&on, &end(probe(None, s1, "exited"), None), &[], 0),
+        1
+    );
+    // At ended_ms no cgroup, then a new policy start `running`: the second read of 0 is the new start, running on;
+    // a second read that fails is a kill of the new start too.
+    let gap = probe(None, s2, "running");
+    assert_eq!(oom::count(&on, &end(gap.clone(), Some(0)), &[], 0), 1);
+    assert_eq!(oom::count(&on, &end(gap.clone(), None), &[], 0), 2);
+    // A failed read of a start that a sample before named needs no second read: its cgroup is gone.
+    assert_eq!(
+        oom::count(&unseen, &end(probe(None, s2, "running"), Some(0)), &[], 0),
+        2
+    );
+    // A child kill, then a main kill in one start: both on the stream; the cgroup read the first one only.
+    let child = [probe(Some(0), s1, "running"), probe(Some(1), s1, "running")];
+    assert_eq!(oom::count(&child, &running(s2), &[], 2), 2);
+    assert_eq!(oom::count(&child, &running(s1), &[], 1), 1);
+    // A start that a step made ends the start before it as no kill; a start after it that no step made does.
+    let made = [
+        probe(Some(0), s1, "running"),
+        probe(Some(0), s2, "running"),
+        probe(Some(0), s3, "running"),
+    ];
+    assert_eq!(oom::count(&made[..2], &running(s2), &[s2], 0), 0);
+    assert_eq!(oom::count(&made, &running(s3), &[s2], 0), 1);
+    assert_eq!(oom::count(&made, &running(s3), &[s2, s3], 0), 0);
+    // A child kill before a made stop that only the stream saw.
+    assert_eq!(oom::count(&made[..2], &running(s2), &[s2], 1), 1);
+    // Docker does not answer at ended_ms: the last start counts as ended.
+    let gone = end(
+        oom::Probe {
+            oom_kill: None,
+            state: None,
+        },
+        None,
+    );
+    assert_eq!(oom::count(&on, &gone, &[], 0), 1);
+}
+
+/// A container of the PostgreSQL 18 image of compose.yaml with the restart policy `on-failure`, a memory limit of
+/// 32 MiB with no swap, that runs `script` in `sh`.
+fn restarting_container(script: &str) -> TempContainer {
+    let name = fresh_name();
+    TempContainer(docker(&[
+        "run",
+        "-d",
+        "--name",
+        &name,
+        "--restart",
+        "on-failure",
+        "--memory",
+        "32m",
+        "--memory-swap",
+        "32m",
+        "--entrypoint",
+        "sh",
+        "postgres:18",
+        "-c",
+        script,
+    ]))
+}
+
+/// The main process: on its first start it waits for /dev/shm/go, then holds a line of /dev/zero that never ends;
+/// on a later start, and with `TERM`, it ends at once; else it waits.
+const FIRST_START_ONLY: &str = "trap 'exit 0' TERM; if [ ! -e /first ]; then touch /first; \
+    while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exec tail /dev/zero; fi; sleep 1000000 & wait";
+/// A main process that runs on until `TERM`.
+const RUNS_ON: &str = "trap 'exit 0' TERM; sleep 1000000 & wait";
+
+/// Waits for the next `start` event of the container `id` after `since_ms`; the `--until` of 120 s is a hang guard.
+fn next_start(id: &str, since_ms: u64) {
+    let at = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
+    let mut child = std::process::Command::new("docker")
+        .args([
+            "events",
+            "--since",
+            &at(since_ms),
+            "--until",
+            &at(since_ms + 120_000),
+        ])
+        .args([
+            "--filter",
+            &format!("container={id}"),
+            "--filter",
+            "event=start",
+        ])
+        .args(["--format", "{{.TimeNano}}"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(!line.trim().is_empty(), "no start of {id} within 120 s");
+}
+
+// Property: a container whose main process the OOM killer ends on its first start, and that its restart policy
+// starts again, gets oom_kill 1, both at once after the kill (no new start yet or a new one) and after the new start
+// runs; so do a `docker restart` and a stop and start that no step made, which the count cannot tell from a kill;
+// a container that runs on gets 0. Source of truth: the kernel, by the exit status 137 of the kill and a rise of
+// oom_kill of /proc/vmstat across it; a real container with a restart policy under 32 MiB.
+#[test]
+fn oom_kill_counts_a_restarted_main_process() {
+    let container = restarting_container(FIRST_START_ONLY);
+    let id = container.0.as_str();
+    let since = now_ms();
+    let at_once = oom::Watch::start("collect", id, since).unwrap();
+    let later = oom::Watch::start("collect", id, since).unwrap();
+    let kills = host_oom_kills();
+    docker(&["exec", id, "touch", "/dev/shm/go"]);
+    assert_eq!(docker(&["wait", id]), "137");
+    assert!(host_oom_kills() > kills, "the kernel's OOM killer ended it");
+    assert_eq!(at_once.end(now_ms(), &[]).unwrap(), 1);
+    next_start(id, since);
+    let state = stack::inspect("collect", id).unwrap();
+    assert_eq!(state.status, "running");
+    assert_eq!(later.end(now_ms(), &[]).unwrap(), 1);
+
+    let runs_on = restarting_container(RUNS_ON);
+    let id = runs_on.0.as_str();
+    let watch = oom::Watch::start("collect", id, now_ms()).unwrap();
+    assert_eq!(watch.end(now_ms(), &[]).unwrap(), 0);
+    let watch = oom::Watch::start("collect", id, now_ms()).unwrap();
+    docker(&["restart", id]);
+    assert_eq!(watch.end(now_ms(), &[]).unwrap(), 1);
+    let watch = oom::Watch::start("collect", id, now_ms()).unwrap();
+    docker(&["stop", id]);
+    docker(&["start", id]);
+    assert_eq!(watch.end(now_ms(), &[]).unwrap(), 1);
+}
+
+// Property: an OOM kill of a process that is not the main one gets oom_kill 1 with no new start: the cgroup reads it
+// and the stream has its event. Source of truth: the kernel, by the exit status 137 of that process under 32 MiB
+// and a rise of oom_kill of /proc/vmstat across it; the StartedAt of the container, unchanged.
+#[test]
+fn oom_kill_counts_a_child_kill() {
+    let container = restarting_container(RUNS_ON);
+    let id = container.0.as_str();
+    let start = stack::inspect("collect", id).unwrap();
+    let watch = oom::Watch::start("collect", id, now_ms()).unwrap();
+    let kills = host_oom_kills();
+    let out = std::process::Command::new("docker")
+        .args(["exec", id, "tail", "/dev/zero"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(137));
+    assert!(host_oom_kills() > kills, "the kernel's OOM killer ended it");
+    let after = stack::inspect("collect", id).unwrap();
+    assert_eq!(
+        (after.started_at.as_str(), after.status.as_str()),
+        (start.started_at.as_str(), "running")
+    );
+    assert_eq!(watch.end(now_ms(), &[]).unwrap(), 1);
+}
+
+// Property: a stop and a start of a container through `stack::stop_start`, the function of row 4, give oom_kill 0;
+// the same stop and start outside it give 1. Source of truth: the StartedAt that the function records and the
+// state of the container, running, after each.
+#[test]
+fn oom_kill_skips_a_start_the_harness_made() {
+    let container = restarting_container(RUNS_ON);
+    let id = container.0.as_str();
+    let watch = oom::Watch::start("clickhouse", id, now_ms()).unwrap();
+    let made = stack::stop_start("clickhouse", id, Duration::ZERO).unwrap();
+    assert_ne!(made.started_at, made.before.started_at);
+    assert_eq!(stack::inspect("clickhouse", id).unwrap().status, "running");
+    assert_eq!(watch.end(now_ms(), std::slice::from_ref(&made)).unwrap(), 0);
+    // The start of another service is no start of this one.
+    let other = stack::Restart {
+        service: "collect",
+        ..made.clone()
+    };
+    let watch = oom::Watch::start("clickhouse", id, now_ms()).unwrap();
+    docker(&["stop", id]);
+    docker(&["start", id]);
+    assert_eq!(watch.end(now_ms(), &[made, other]).unwrap(), 1);
 }
 
 /// A live session row of `relay` with key `id`, written as collect writes its final row (ReplacingMergeTree by
