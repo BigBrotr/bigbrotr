@@ -553,7 +553,6 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         row5,
         restarts,
         idle,
-        idle_during,
         ..
     } = measured;
     let errors = stack::memory_errors(first, last, restarts);
@@ -636,7 +635,15 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
             measures.push(Measure::new(5, None, name, json!(round(*v, 3))));
         }
     }
-    measures.extend(idle_measures(start, idle, *idle_during));
+    // The last row of the run; the steps carry rows 1 and 2.
+    let last_row = if row5.is_some() {
+        Some(5)
+    } else if row4.is_some() {
+        Some(4)
+    } else {
+        (!steps_done.is_empty()).then_some(2)
+    };
+    measures.extend(idle_measures(start, idle, last_row));
 
     let mut md = String::new();
     let _ = writeln!(
@@ -1076,9 +1083,8 @@ struct Measured {
     row5: Option<Row5>,
     /// The stops and starts of services that rows made.
     restarts: Vec<stack::Restart>,
-    /// The idle reading after the last row, and that row.
+    /// The idle reading after the last row.
     idle: idle::Idle,
-    idle_during: Option<u8>,
 }
 
 /// The measures of row 4 and its row 0.
@@ -1261,20 +1267,10 @@ async fn measure(
         Some(r5) => Some(row5_run(&mut run, source, r5, plan.step_s).await?),
         None => None,
     };
-    // The row `idle` after the last row (docs/spec/flow.md#idle-pools): no relay can send, then the reading. The
-    // steps carry rows 1 and 2.
+    // The row `idle` after the last row (docs/spec/flow.md#idle-pools): no relay can send, then the reading.
     net.stop().await;
     hostiles.stop().await;
     let idle = idle::read(stack).await?;
-    let idle_during = if row5.is_some() {
-        Some(5)
-    } else if row4.is_some() {
-        Some(4)
-    } else if done.is_empty() {
-        None
-    } else {
-        Some(2)
-    };
     // Row 3 needs both: collect walks no history before its history issue (it asks only the gap of its live
     // sessions), and the fed relays of this harness hold none (`Handle::feed` keeps no copy).
     let row3_missing =
@@ -1299,7 +1295,6 @@ async fn measure(
         row5,
         restarts,
         idle,
-        idle_during,
     })
 }
 
@@ -1680,7 +1675,6 @@ mod tests {
                 pools: [0, 4096, 0],
                 collect: START.clone(),
             },
-            idle_during: (!steps.is_empty()).then_some(2),
         };
         let report = Report {
             args: &args,
