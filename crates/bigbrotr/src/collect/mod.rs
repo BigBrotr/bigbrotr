@@ -5,16 +5,18 @@
 //! loaded at the start, and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
-//! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`).
+//! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
+//! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`).
 
 mod admit;
 mod flow;
 mod health;
 mod history;
 pub(crate) mod metrics;
+mod rows;
 mod scheduler;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -26,9 +28,12 @@ use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, Level, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Ids, Limits, Shared};
+use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
+use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
+use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
@@ -148,7 +153,12 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Err(code) => return code,
     };
     let admitting = (limits, policy);
-    let pools = (pool, limits_of_governor, derived.collect.cold_total);
+    let pools = (
+        pool,
+        limits_of_governor,
+        derived.bandwidth,
+        derived.collect.cold_total,
+    );
     let setup = history::Setup {
         listed: urls
             .iter()
@@ -205,13 +215,14 @@ struct Started {
 }
 
 /// `admitting`: what each actor admits its copies with beside the map, the limits and the kind policy. `pools`: the
-/// byte pools of the actors, the limits of the governor that sets their credit, and the total cold quota of the chain.
+/// byte pools of the actors, the limits of the governor that sets their credit, `bandwidth`, and the total cold quota of
+/// the chain.
 async fn run(
     ch: &str,
     pg: &str,
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
-    (pool, governed, cold_quota): (Pool, governor::Limits, u64),
+    (pool, governed, bandwidth, cold_quota): (Pool, governor::Limits, Option<u64>, u64),
     setup: history::Setup,
     handles: &Handles,
 ) -> Result<Stopped, Failure> {
@@ -221,12 +232,13 @@ async fn run(
     let resolver = Resolver::new().map_err(|e| Failure::Host("the DNS resolver", e))?;
     let begun = async {
         let started = start(ch, pg, urls, provenance, &handles.store).await?;
-        // The governor has a store of its own, so its row never waits behind an epoch transaction.
-        let of_governor = connect(ch, pg).await?;
+        // The governor and the relay status rows have connections of their own, so a row never waits behind an epoch
+        // transaction.
+        let of_governor = (connect(ch, pg).await?, Coordination::connect(pg).await?);
         // After `start`: the engines answered, so a name of the Compose network has its address now.
         Ok::<_, Failure>((started, of_governor, engines(ch, pg, &resolver).await?))
     };
-    let (started, of_governor, engines) = tokio::select! {
+    let (started, (of_governor, of_rows), engines) = tokio::select! {
         begun = begun => begun?,
         how = signals.next() => return Ok(how),
     };
@@ -241,20 +253,17 @@ async fn run(
     let store = Arc::new(store);
     let map: admit::SharedMap = Arc::new(RwLock::new(map));
     let map_of_runner = Arc::clone(&map);
-    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-    let shared = Shared {
-        guard: Guard::default().with_engines(engines),
-        resolver: Arc::new(resolver),
-        table: Table::new(Arc::clone(&clock), &handles.net),
-        clock,
-        ids: Arc::new(StoreIds {
+    let shared = shared(
+        Arc::new(resolver),
+        Guard::default().with_engines(engines),
+        Arc::new(StoreIds {
             block: Mutex::new(writer.session_ids()),
         }),
-        limits,
-        policy: Arc::new(policy),
-        fingerprints: admit::fingerprints(&map),
-        bandwidth: None,
-    };
+        (limits, Arc::new(policy)),
+        admit::fingerprints(&map),
+        bandwidth,
+        &handles.net,
+    );
 
     let (reports, reports_rx) = mpsc::channel(QUEUE);
     let (items, items_rx) = mpsc::channel(QUEUE);
@@ -270,12 +279,17 @@ async fn run(
         cold_quota,
         clock: Arc::new(chain::Wall),
     });
-    let cold = writer.cold();
+    let chain_out = flow::ChainOut {
+        cold: writer.cold(),
+        acks: acks_rx.clone(),
+        running: writer.chain_running(),
+    };
     let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
     // No endpoint serves this registry: the admission metrics count on it until the served registry registers them
     // (#1329, then #1396).
     let mut registry = Registry::default();
     let shares = flow::Shares::default();
+    let (refused, refused_rx) = mpsc::unbounded_channel();
     let (hub, toward) = admit::Hub::new();
     let admission = admit::Admission {
         read: admit::read_of(Arc::clone(&store)),
@@ -287,39 +301,53 @@ async fn run(
         loaded: Some(loaded),
         shares: shares.clone(),
         hub: Some(hub.clone()),
+        refused: Some(refused),
     };
     let unserved = admission.metrics.unserved_ids.clone();
     let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
     tracing::info!(relays = relays.len(), "collect starts");
-    let urls: BTreeMap<RelayId, RelayUrl> = relays.iter().cloned().collect();
-    let actors: flow::Actors = Arc::new(RwLock::new(
-        relays
-            .into_iter()
-            .map(|(id, url)| {
-                let a = actor::spawn(
-                    id,
-                    url,
-                    gap_from_ms,
-                    shared.clone(),
-                    pool.clone(),
-                    reports.clone(),
-                );
-                (id, a)
-            })
-            .collect(),
-    ));
+    let board = rows::Board::default();
+    for (id, url) in &relays {
+        board.add(*id, url.clone());
+    }
+    let actors: flow::Actors = Arc::default();
+    // Before any actor dials: a host that a refusal paused stays paused across the restart.
+    let rows = rows::Rows::start(
+        of_rows,
+        shared.table.clone(),
+        board.clone(),
+        Arc::clone(&actors),
+        shares.clone(),
+        chain_out.cold.clone(),
+    )
+    .await;
+    *actors.write().unwrap_or_else(PoisonError::into_inner) = relays
+        .into_iter()
+        .map(|(id, url)| {
+            let a = actor::spawn(
+                id,
+                url,
+                gap_from_ms,
+                shared.clone(),
+                pool.clone(),
+                reports.clone(),
+            );
+            (id, a)
+        })
+        .collect();
+    let (flow_stop, flow_stopped) = oneshot::channel();
     let flow = tokio::spawn(
         governed_flow(
-            (ch, pg),
             governed,
             &pool,
             Arc::clone(&actors),
             shares,
-            (cold, acks_rx.clone()),
+            chain_out,
             epoch,
-            handles,
+            (rows, refused_rx),
+            &handles.store,
         )
-        .run(of_governor, governor::Every::new()),
+        .run(of_governor, Until(governor::Every::new(), flow_stopped)),
     );
     let runner = history::Runner::new(
         history::Parts {
@@ -328,7 +356,7 @@ async fn run(
             toward,
             stage: reports.clone(),
             actors: Arc::clone(&actors),
-            urls,
+            board,
             spawn: {
                 let (shared, pool, reports) = (shared.clone(), pool.clone(), reports.clone());
                 // A relay that becomes `active` starts from its probe, with no gap of its own
@@ -369,8 +397,12 @@ async fn run(
     // The stage ends when the last actor has sent its last row; the chain ends after it commits the last epoch.
     let _ = stopping.send(());
     // The governor stops first: a state that it set after this would open a live subscription again.
-    flow.abort();
-    let _ = flow.await;
+    let _ = flow_stop.send(());
+    let rows = match flow.await {
+        Ok(rows) => Some(rows),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => None,
+    };
     // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
     let _ = runner_stop.send(());
     joined(runner).await;
@@ -379,36 +411,67 @@ async fn run(
         a.stop(actor::Stop::Clean);
     }
     let stopped = async {
-        for a in actors.into_values() {
-            a.join().await;
+        let mut last = Vec::with_capacity(actors.len());
+        for (relay, a) in actors {
+            last.push((relay, a.join().await));
         }
         joined(stage).await;
+        last
     };
-    tokio::select! {
-        () = stopped => {}
+    // Nothing else awaits here: the chain ends soon after the stage, and a chain that ends first reads as a lost lock.
+    let last = tokio::select! {
+        last = stopped => last,
         ended = &mut chain => return Err(lost(ended)),
+    };
+    let ended = chain.await;
+    // The row of each relay shows how its actor ended.
+    if let Some(rows) = &rows {
+        rows.last(std::time::SystemTime::now(), last).await;
     }
-    chain_ended(chain.await)?;
+    chain_ended(ended)?;
     tracing::info!("collect stopped: the last epoch is acknowledged");
     Ok(how)
 }
 
-/// The governor of the role over the credit of `pool`, with its inputs: the cold bytes and the acknowledgements of the
-/// chain. Its credit starts at 0 (docs/spec/flow.md#permits). No writer publishes the chain in flight yet, so L has
-/// the times of the acknowledged epochs only. It sends the epoch length on `epoch`, which the chain reads; the
-/// `collect` part of the row has no reader yet.
+/// What the actors of the role share (`net::actor::Shared`), with the bandwidth budget of `bandwidth`, bytes a second,
+/// `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start, on the
+/// clock of the table. The role and the tests build it here.
+pub(super) fn shared<R>(
+    resolver: Arc<R>,
+    guard: Guard,
+    ids: Arc<dyn Ids>,
+    (limits, policy): (Limits, Arc<KindPolicy>),
+    fingerprints: Fingerprints,
+    bandwidth: Option<u64>,
+    net: &NetMetrics,
+) -> Shared<R> {
+    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+    Shared {
+        guard,
+        resolver,
+        table: Table::new(Arc::clone(&clock), net),
+        bandwidth: bandwidth.and_then(|b| Bandwidth::new(b, Arc::clone(&clock))),
+        clock,
+        ids,
+        limits,
+        policy,
+        fingerprints,
+    }
+}
+
+/// The governor of the role over the credit of `pool`, with its inputs: the cold bytes, the acknowledgements and the
+/// chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits). `rows` writes the relay
+/// status rows at its tick and the pause of each relay that `refused` names. It sends the epoch length on `epoch`, which
+/// the chain reads; the `collect` part of the row has no reader yet.
 fn governed_flow(
-    (ch, pg): (&str, &str),
     limits: governor::Limits,
     pool: &Pool,
     actors: flow::Actors,
     shares: flow::Shares,
-    (cold, acks): (
-        watch::Receiver<bigbrotr_store::writer::ColdBytes>,
-        watch::Receiver<Option<bigbrotr_store::writer::Ack>>,
-    ),
+    chain: flow::ChainOut,
     epoch: watch::Sender<Duration>,
-    handles: &Handles,
+    (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
+    metrics: &StoreMetrics,
 ) -> flow::Flow {
     let wanted = Pool::new(0, limits.max, 0).credit();
     let (chain_times, chain_times_rx) = flow::chain_times();
@@ -417,22 +480,31 @@ fn governed_flow(
         limits,
         Received::default(),
         chain_times_rx,
-        watch::channel(None).1,
+        chain.running,
         epoch,
         watch::channel(serde_json::Value::Null).1,
-        handles.store.clone(),
+        metrics.clone(),
     );
-    let (ch, pg) = (ch.to_owned(), pg.to_owned());
     flow::Flow {
         governor,
         steer: flow::Steer::new(pool.credit(), wanted, actors, shares),
-        cold,
-        acks,
+        cold: chain.cold,
+        acks: chain.acks,
         chain_times,
-        connect: Box::new(move || {
-            let (ch, pg) = (ch.clone(), pg.clone());
-            Box::pin(async move { Store::connect(&ch, &pg).await })
-        }),
+        rows,
+        refused,
+    }
+}
+
+/// The clock of the governor of the role: every 10 s, until the stop.
+struct Until(governor::Every, oneshot::Receiver<()>);
+
+impl governor::Clock for Until {
+    async fn tick(&mut self) -> Option<std::time::SystemTime> {
+        tokio::select! {
+            _ = &mut self.1 => None,
+            at = self.0.tick() => at,
+        }
     }
 }
 

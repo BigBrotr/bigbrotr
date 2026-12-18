@@ -16,7 +16,7 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::verify;
 use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
+use bigbrotr_net::actor::{self, Ids, Limits, Report, Stop};
 use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -300,6 +300,7 @@ impl Role {
             loaded: None,
             shares: flow::Shares::default(),
             hub: Some(hub.clone()),
+            refused: None,
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);
@@ -419,28 +420,30 @@ impl Role {
         let ids: Arc<dyn Ids> = Arc::new(StoreIds {
             block: tokio::sync::Mutex::new(writer_ids.session_ids()),
         });
-        let net_clock = |table| -> Arc<dyn NetClock> {
-            if !wiring.plan_net {
-                return Arc::new(TokioClock::default());
-            }
-            Arc::new(PlanNet {
-                tokio: TokioClock::default(),
-                steps: Arc::clone(&steps),
-                step_s: wiring.step_s,
-                table,
-            })
-        };
-        let shared = Shared {
-            guard: Guard::default(),
-            resolver: Arc::new(Loopback { down: wiring.down }),
-            table: Table::new(net_clock(true), &NetMetrics::default()),
-            clock: net_clock(false),
-            ids: Arc::clone(&ids),
-            limits: Limits::start(512 << 10),
-            policy: Arc::new(KindPolicy::all(Level::Full)),
-            fingerprints: admit::fingerprints(&map),
-            bandwidth: None,
-        };
+        let mut shared = super::super::shared(
+            Arc::new(Loopback { down: wiring.down }),
+            Guard::default(),
+            Arc::clone(&ids),
+            (
+                Limits::start(512 << 10),
+                Arc::new(KindPolicy::all(Level::Full)),
+            ),
+            admit::fingerprints(&map),
+            None,
+            &NetMetrics::default(),
+        );
+        if wiring.plan_net {
+            let clock = |table| -> Arc<dyn NetClock> {
+                Arc::new(PlanNet {
+                    tokio: TokioClock::default(),
+                    steps: Arc::clone(&steps),
+                    step_s: wiring.step_s,
+                    table,
+                })
+            };
+            shared.table = Table::new(clock(true), &NetMetrics::default());
+            shared.clock = clock(false);
+        }
         let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
         pool.credit().set(64 << 20);
         let actors: Actors = Arc::new(RwLock::new(
@@ -513,7 +516,13 @@ impl Role {
                 toward,
                 stage: finals,
                 actors: Arc::clone(&actors),
-                urls: relays.iter().cloned().collect(),
+                board: {
+                    let board = Board::default();
+                    for (id, url) in relays {
+                        board.add(*id, url.clone());
+                    }
+                    board
+                },
                 spawn: {
                     let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
                     Box::new(move |id, url| {
