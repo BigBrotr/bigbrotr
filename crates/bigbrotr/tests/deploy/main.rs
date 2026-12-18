@@ -13,6 +13,7 @@ use std::process::Command;
 
 use bigbrotr_core::url::canonical;
 
+mod config_env;
 mod image;
 mod install;
 mod release;

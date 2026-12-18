@@ -20,7 +20,7 @@ use bigbrotr_store::pg::rows::relay_status::RelayStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{Global, Out, StatusArgs, StatusCmd, Why};
+use crate::cli::{Failure, Global, Out, StatusArgs, StatusCmd, Why};
 use crate::config::{self, COLD_PER_RELAY, Derived, Free};
 use crate::date::Date;
 use stages::{Collect, Inputs};
@@ -512,7 +512,7 @@ pub(crate) fn now_ms() -> i64 {
 /// `bigbrotr status`: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows; never ClickHouse.
 pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
     if args.watch {
-        return crate::unbuilt("status --watch", out);
+        return crate::ended(crate::unbuilt("status --watch"), out);
     }
     let variant = match (args.stages, args.why) {
         (_, Some(Why::Credit)) => Variant::Credit,
@@ -605,15 +605,13 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
             ),
             1,
         ),
-        Err(Failed::NoRelay(url)) => out.problem(
-            &ProblemDoc::new(
-                "not-found",
+        Err(Failed::NoRelay(url)) => crate::ended(
+            Err(Failure::not_found(
                 "no relay has this URL".into(),
-                404,
                 format!("{}: no relay of the registry has this URL", text::visible(&url)),
                 vec!["bigbrotr relay list".into()],
-            ),
-            4,
+            )),
+            out,
         ),
         Err(Failed::NoRelayRow(url)) => out.problem(
             &ProblemDoc::new(

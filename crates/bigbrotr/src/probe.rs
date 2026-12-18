@@ -14,7 +14,7 @@ use std::time::Duration;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
-use bigbrotr_core::url::{Network, RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
@@ -96,20 +96,9 @@ pub(crate) enum NoClass {
 /// The command: exit 0 with a class; 2 for a URL that a retry cannot probe; 1 when the relay gave no class now; 130
 /// after Ctrl-C (docs/spec/cli.md#exit-codes).
 pub(crate) fn command(input: &str, out: &Out) -> u8 {
-    let url = match canonical(input) {
+    let url = match crate::cli::relay_url(input) {
         Ok(url) => url,
-        Err(e) => {
-            return out.problem(
-                &ProblemDoc::new(
-                    "relay-url",
-                    "the relay URL is not valid".into(),
-                    400,
-                    format!("URL rules v1: {e}"),
-                    vec!["write the URL as ws://host or wss://host of a public host".into()],
-                ),
-                2,
-            );
-        }
+        Err(failure) => return crate::ended(Err(failure), out),
     };
     if url.network() != Network::Clearnet {
         return out.problem(

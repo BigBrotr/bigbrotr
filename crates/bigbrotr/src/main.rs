@@ -4,6 +4,7 @@ mod cli;
 mod collect;
 mod config;
 mod date;
+mod deploy;
 mod doc;
 mod logs;
 mod metrics;
@@ -19,7 +20,10 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
 
-use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, Role, SchemaCmd};
+use cli::{
+    Class, Cli, Command, ConfigCmd, Failure, Global, KeyCmd, MaintainCmd, Out, RelayCmd, Role,
+    SchemaCmd,
+};
 use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
@@ -87,23 +91,104 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         } => collect::health(out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
         Command::Status(args) => status::command(&args, global, out),
-        // `relay sync` goes to the collect scheduler (#1439). Until it is built, the command says so and does nothing.
-        Command::Relay(RelayCmd::Sync { .. }) => unbuilt("relay sync", out),
+        Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),
+        Command::Completions { shell } => ended(deploy::completions(shell), out),
+        // The commands below read their arguments, refuse what no retry can change, and say that this build does not
+        // run them yet; the work of each is the issue named on its line.
+        // `relay sync` goes to the collect scheduler (#1439).
+        Command::Relay(RelayCmd::Sync { .. }) => ended(unbuilt("relay sync"), out),
+        // #636: event and the relay commands.
+        Command::Event(args) => ended(
+            event_reference(&args.reference).and_then(|_| unbuilt("event")),
+            out,
+        ),
+        Command::Relay(RelayCmd::List(_)) => ended(unbuilt("relay list"), out),
+        Command::Relay(RelayCmd::Show(args)) => ended(
+            cli::relay_url(&args.url).and_then(|_| unbuilt("relay show")),
+            out,
+        ),
+        Command::Relay(RelayCmd::Add(_)) => ended(unbuilt("relay add"), out),
+        Command::Relay(RelayCmd::Block { url, confirm }) => ended(
+            cli::relay_url(&url)
+                .and_then(|url| {
+                    cli::confirm(
+                        "relay block",
+                        "changes what is collected",
+                        url.host(),
+                        confirm.as_deref(),
+                    )
+                })
+                .and_then(|()| unbuilt("relay block")),
+            out,
+        ),
+        Command::Relay(RelayCmd::Unblock { url }) => ended(
+            cli::relay_url(&url).and_then(|_| unbuilt("relay unblock")),
+            out,
+        ),
+        Command::Relay(RelayCmd::Normalize { .. }) => ended(unbuilt("relay normalize"), out),
+        // #614: the identity key.
+        Command::Key(KeyCmd::Show) => ended(unbuilt("key show"), out),
+        Command::Key(KeyCmd::New { confirm, .. }) => ended(
+            cli::confirm(
+                "key new identity",
+                "replaces the identity of this installation",
+                "identity",
+                confirm.as_deref(),
+            )
+            .and_then(|()| unbuilt("key new identity")),
+            out,
+        ),
+        Command::Key(KeyCmd::Import { .. }) => ended(unbuilt("key import identity"), out),
+        // #638: upgrade.
+        Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
+        // #625: the maintain role; #620: the rebuild of one table.
+        Command::Maintain { cmd: None } => ended(unbuilt("maintain"), out),
+        Command::Maintain {
+            cmd: Some(MaintainCmd::Rebuild { .. }),
+        } => ended(unbuilt("maintain rebuild"), out),
     }
 }
 
-/// A command whose arguments this build reads but whose work is not in it yet: exit 1, nothing done.
-fn unbuilt(command: &str, out: &Out) -> u8 {
-    out.problem(
-        &ProblemDoc::new(
-            "unbuilt",
-            format!("bigbrotr {command} is not in this build"),
-            501,
-            format!("this build reads the arguments of {command} but does not run it yet; nothing was done"),
-            vec!["bigbrotr --version".into()],
-        ),
-        1,
-    )
+fn unbuilt(command: &str) -> Result<u8, Failure> {
+    Err(Failure::unbuilt(command))
+}
+
+/// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
+/// input: it can be a secret key (docs/spec/security.md#output).
+fn event_reference(text: &str) -> Result<bigbrotr_core::nip19::Input, Failure> {
+    use bigbrotr_core::nip19::{Input, decode};
+    let refuse = |reason: String| {
+        Failure::usage(
+            "the event reference is not valid".into(),
+            reason,
+            vec!["write the event as hex, note1…, nevent1…, naddr1… or kind:pubkey:d".into()],
+        )
+    };
+    match decode(text.trim()) {
+        Ok(Input::Author(_)) => Err(refuse(
+            "an author reference names no event: bigbrotr author takes it (v0.4)".into(),
+        )),
+        Ok(input) => Ok(input),
+        Err(bad) => Err(refuse(format!("the reference is refused: {bad}"))),
+    }
+}
+
+/// The one mapping from the class of a failure to the exit code (docs/spec/cli.md#exit-codes).
+fn exit_code(class: Class) -> u8 {
+    match class {
+        Class::Runtime => 1,
+        Class::Usage => 2,
+        Class::Check => 3,
+        Class::NotFound => 4,
+    }
+}
+
+/// The exit of a command that returns a failure: its problem printed, its code from its class.
+fn ended(result: Result<u8, Failure>, out: &Out) -> u8 {
+    match result {
+        Ok(code) => code,
+        Err(failure) => out.problem(&failure.problem, exit_code(failure.class)),
+    }
 }
 
 fn schema_json(words: &[String], out: &Out) -> u8 {
@@ -359,4 +444,31 @@ fn clickhouse_denied(text: &str) -> bool {
 /// The ClickHouse error names of a refused login: `AUTHENTICATION_FAILED` (516), `REQUIRED_PASSWORD` (194).
 fn clickhouse_refused(text: &str) -> bool {
     text.contains("(AUTHENTICATION_FAILED)") || text.contains("(REQUIRED_PASSWORD)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: each class of failure exits with its code, and "cannot answer" is never "not found": an
+    // `index-incomplete` problem exits 1, a `not-found` problem 4. Source of truth: the table of
+    // docs/spec/cli.md#exit-codes and its line "with an incomplete id index a command never says not found";
+    // docs/spec/api.md#errors for the types and statuses.
+    #[test]
+    fn failure_classes() {
+        let incomplete = Failure::index_incomplete("id_index 62 %".into(), Vec::new());
+        assert_eq!(exit_code(incomplete.class), 1);
+        assert_eq!(incomplete.problem.kind, "/docs/problems#index-incomplete");
+        assert_eq!(incomplete.problem.status, 503);
+        let missing = Failure::not_found("no event".into(), String::new(), Vec::new());
+        assert_eq!(exit_code(missing.class), 4);
+        assert_eq!(missing.problem.kind, "/docs/problems#not-found");
+        assert_eq!(missing.problem.status, 404);
+        assert_eq!(exit_code(Failure::unbuilt("x").class), 1);
+        assert_eq!(
+            exit_code(Failure::usage(String::new(), String::new(), Vec::new()).class),
+            2
+        );
+        assert_eq!(exit_code(Class::Check), 3);
+    }
 }

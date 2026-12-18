@@ -1,0 +1,416 @@
+//! The arguments of the v0.3 commands of lane app and deploy (docs/spec/cli.md#command-tree). Each handler is the
+//! work of its own issue; this file fixes only what each command reads.
+
+use std::path::PathBuf;
+
+use clap::{ArgGroup, Subcommand, ValueEnum};
+
+use crate::date::Date;
+
+/// `event <ref> [--at T] [--raw] [--absence] [--scan --since D]` (docs/spec/cli.md#event).
+#[derive(clap::Args, Debug)]
+pub(crate) struct EventArgs {
+    /// hex, note1…, nevent1…, naddr1… or kind:pubkey:d
+    // Text, not a parsed value: clap repeats a refused value in its error, and the input can be an nsec1… key. The
+    // handler decodes it with core::nip19, whose reason never holds the input.
+    #[arg(value_name = "REF")]
+    pub(crate) reference: String,
+    /// The presence at an earlier instant: a day, a month or an RFC 3339 time (UTC); default: now
+    #[arg(long, value_name = "T", value_parser = parse_at)]
+    pub(crate) at: Option<Time>,
+    /// Print the signed event as one JSON line
+    #[arg(long, conflicts_with = "absence")]
+    pub(crate) raw: bool,
+    /// List the collected relays where the event is absent, each with its proof
+    #[arg(long)]
+    pub(crate) absence: bool,
+    /// Search the record directly, not the id index (slow)
+    #[arg(long, requires = "since")]
+    pub(crate) scan: bool,
+    /// The oldest created_at that --scan reads: a day, a month or a duration (24h, 180d)
+    #[arg(long, value_name = "D", value_parser = parse_since, requires = "scan")]
+    pub(crate) since: Option<Time>,
+}
+
+/// `relay list` (docs/spec/cli.md#relay): the filters and the order of `GET /v1/relays` (docs/spec/api.md).
+#[derive(clap::Args, Debug)]
+pub(crate) struct RelayListArgs {
+    /// collected: the relays that collect reads; known: every relay of the registry
+    #[arg(long, value_enum)]
+    pub(crate) scope: Option<Scope>,
+    /// State words, comma-separated
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub(crate) state: Vec<State>,
+    /// Health words, comma-separated
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub(crate) health: Vec<Health>,
+    /// Socket states of collect, comma-separated; shows the socket columns
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub(crate) socket: Vec<Socket>,
+    /// Networks, comma-separated
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub(crate) network: Vec<Network>,
+    /// A NIP: the tested value where a test exists, else the declared one
+    #[arg(long, value_name = "N")]
+    pub(crate) nip: Option<u16>,
+    /// The software of NIP-11
+    #[arg(long)]
+    pub(crate) software: Option<String>,
+    /// Relays that require it
+    #[arg(long, value_enum)]
+    pub(crate) requires: Option<Requires>,
+    /// The order
+    #[arg(long, value_enum)]
+    pub(crate) sort: Option<Sort>,
+    #[command(flatten)]
+    pub(crate) page: Page,
+    /// List the candidates instead
+    #[arg(long, conflicts_with = "aliases")]
+    pub(crate) candidates: bool,
+    /// List the aliases instead
+    #[arg(long)]
+    pub(crate) aliases: bool,
+}
+
+/// `--limit` and `--cursor` of a page (docs/spec/api.md#conventions: default 100, at most 500).
+#[derive(clap::Args, Debug)]
+pub(crate) struct Page {
+    /// Rows of one page, 1 to 500
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=500))]
+    pub(crate) limit: Option<u16>,
+    /// The next value of the page before
+    #[arg(long)]
+    pub(crate) cursor: Option<String>,
+}
+
+/// `relay show <url> [--sessions] [--checks [--type T] [--since D] [--until D]]`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RelayShowArgs {
+    /// The relay URL
+    pub(crate) url: String,
+    /// List the sessions of the relay, newest first
+    #[arg(long, conflicts_with = "checks")]
+    pub(crate) sessions: bool,
+    /// List the checks of the relay, newest first
+    #[arg(long)]
+    pub(crate) checks: bool,
+    /// The check type
+    #[arg(long = "type", value_enum, value_name = "T", requires = "checks")]
+    pub(crate) check_type: Option<CheckType>,
+    /// The oldest check: a day, a month or a duration (24h, 30d)
+    #[arg(long, value_name = "D", value_parser = parse_since, requires = "checks")]
+    pub(crate) since: Option<Time>,
+    /// The newest check: a day or a month
+    #[arg(long, value_name = "D", value_parser = parse_until, requires = "checks")]
+    pub(crate) until: Option<Time>,
+    #[command(flatten)]
+    pub(crate) page: Page,
+}
+
+/// `relay add <url>… [--file F|-]`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RelayAddArgs {
+    /// The relay URLs
+    #[arg(required_unless_present = "file")]
+    pub(crate) urls: Vec<String>,
+    /// A file of URLs, one per line; - reads stdin
+    #[arg(long, value_name = "F")]
+    pub(crate) file: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Scope {
+    Collected,
+    Known,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum State {
+    Active,
+    Dormant,
+    Alias,
+    Blocked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Health {
+    Up,
+    Flaky,
+    Down,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Socket {
+    Probe,
+    Connected,
+    Backoff,
+    Refused,
+    Revisit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Network {
+    Clearnet,
+    Tor,
+    I2p,
+    Loki,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Requires {
+    Auth,
+    Payment,
+}
+
+/// The orders of v0.3; `unexplained_share` is v0.5, `availability` v0.10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(crate) enum Sort {
+    // snake_case would write `events30d`.
+    #[value(name = "events_30d")]
+    Events30d,
+    Url,
+    OpenMsP50,
+    LastCheck,
+}
+
+/// The check types of v0.3: `open` and `read`; the others are v0.5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum CheckType {
+    Open,
+    Read,
+}
+
+/// `key show` · `key new identity` · `key import identity <file>` (docs/spec/cli.md#key).
+#[derive(Subcommand, Debug)]
+pub(crate) enum KeyCmd {
+    /// The keys of this installation: npubs and files, never a secret
+    Show,
+    /// Make a new key; the old file stays beside it
+    New {
+        /// The key
+        #[arg(value_enum)]
+        key: KeyName,
+        /// The key name, in a script: --confirm=identity
+        #[arg(long, value_name = "KEY")]
+        confirm: Option<String>,
+    },
+    /// Import a key from a file: nsec1… or 64 hex characters, one line
+    Import {
+        /// The key
+        #[arg(value_enum)]
+        key: KeyName,
+        /// The key file
+        file: PathBuf,
+    },
+}
+
+/// The keys of v0.3: `probe` is v0.5, `nip85` v0.10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum KeyName {
+    Identity,
+}
+
+/// `upgrade <version> | --from <dir> [--confirm=<version>]` (docs/spec/cli.md#upgrade).
+#[derive(clap::Args, Debug)]
+#[command(group(ArgGroup::new("target").required(true).args(["version", "from"])))]
+pub(crate) struct UpgradeArgs {
+    /// The next release, as 0.5.0
+    #[arg(value_parser = parse_version)]
+    pub(crate) version: Option<String>,
+    /// A folder with the compose.yaml and SHA256SUMS of a candidate build
+    #[arg(long, value_name = "DIR")]
+    pub(crate) from: Option<PathBuf>,
+    /// The version, in a script without a backup target
+    #[arg(long, value_name = "VERSION")]
+    pub(crate) confirm: Option<String>,
+}
+
+/// `maintain rebuild <table> [--drop-removed]` (docs/spec/cli.md#rebuild).
+#[derive(Subcommand, Debug)]
+pub(crate) enum MaintainCmd {
+    /// Rebuild one derived table from the record now
+    Rebuild {
+        /// A locator (id_index, tags, by_time, by_author) or a statistics table
+        table: String,
+        /// Leave out the months whose record rows prune or keep removed
+        #[arg(long)]
+        drop_removed: bool,
+    },
+}
+
+/// The shells of `completions` (docs/spec/cli.md#short-commands).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+/// A time argument (docs/spec/cli.md#grammar). A month means its first day for a start and its end for an end; the
+/// handler that reads it resolves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Time {
+    Day(Date),
+    Month(Date),
+    /// A duration back from now, in hours: `24h`, `180d`.
+    Back {
+        hours: u32,
+    },
+    /// An RFC 3339 time in UTC, in milliseconds since 1970.
+    Instant {
+        ms: i64,
+    },
+}
+
+/// `--since`: a day, a month or a duration back from now.
+pub(crate) fn parse_since(text: &str) -> Result<Time, String> {
+    day_or_month(text).or_else(|| back(text)).ok_or_else(|| {
+        format!("\"{text}\" is not a day YYYY-MM-DD, a month YYYY-MM or a duration as 24h or 180d")
+    })
+}
+
+/// `--until`: a day or a month.
+pub(crate) fn parse_until(text: &str) -> Result<Time, String> {
+    day_or_month(text)
+        .ok_or_else(|| format!("\"{text}\" is not a day YYYY-MM-DD or a month YYYY-MM"))
+}
+
+/// `--at`: a day, a month or an RFC 3339 time in UTC.
+pub(crate) fn parse_at(text: &str) -> Result<Time, String> {
+    day_or_month(text).or_else(|| instant(text)).ok_or_else(|| {
+        format!("\"{text}\" is not a day YYYY-MM-DD, a month YYYY-MM or a UTC time as 2027-05-14T09:41:12Z")
+    })
+}
+
+fn day_or_month(text: &str) -> Option<Time> {
+    Date::parse_day(text)
+        .map(Time::Day)
+        .or_else(|| Date::parse_month(text).map(Time::Month))
+}
+
+/// A whole number and a unit, `h` or `d`; never 0, which would be no window.
+fn back(text: &str) -> Option<Time> {
+    let (number, hours_per_unit) = match text.split_at_checked(text.len().checked_sub(1)?)? {
+        (n, "h") => (n, 1),
+        (n, "d") => (n, 24),
+        _ => return None,
+    };
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hours = number.parse::<u32>().ok()?.checked_mul(hours_per_unit)?;
+    (hours > 0).then_some(Time::Back { hours })
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.fraction]Z`: UTC only, as every time of the CLI (docs/spec/cli.md#output).
+fn instant(text: &str) -> Option<Time> {
+    let (day, rest) = text.split_once('T')?;
+    let clock = rest.strip_suffix('Z')?;
+    let (hms, fraction) = clock.split_once('.').unwrap_or((clock, ""));
+    let fields: Vec<&str> = hms.split(':').collect();
+    let [h, m, s] = fields[..] else {
+        return None;
+    };
+    let field = |t: &str, max: i64| -> Option<i64> {
+        (t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| t.parse().ok())
+            .flatten()
+            .filter(|v| *v <= max)
+    };
+    let seconds = field(h, 23)? * 3600 + field(m, 59)? * 60 + field(s, 59)?;
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) || (clock.contains('.') && fraction.is_empty())
+    {
+        return None;
+    }
+    // Whole milliseconds, as the sighting times (docs/spec/cli.md#output): later digits are cut.
+    let ms: i64 = format!("{:0<3}", fraction.get(..3).unwrap_or(fraction))
+        .parse()
+        .ok()?;
+    let days = Date::parse_day(day)?.days();
+    Some(Time::Instant {
+        ms: (days * 86_400 + seconds) * 1000 + ms,
+    })
+}
+
+/// `X.Y.Z`, three decimal numbers: a release (docs/spec/cli.md#upgrade).
+fn parse_version(text: &str) -> Result<String, String> {
+    let parts: Vec<&str> = text.split('.').collect();
+    let decimal = |p: &&str| {
+        !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && (p.len() == 1 || !p.starts_with('0'))
+    };
+    if parts.len() == 3 && parts.iter().all(decimal) {
+        Ok(text.to_owned())
+    } else {
+        Err(format!("\"{text}\" is not a release version as 0.5.0"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: each time form of the grammar parses to its value, and every other text is refused. Source of truth:
+    // docs/spec/cli.md#grammar and #event (`--at`); the instant 2027-05-14T09:41:12.104Z is 1810287672104 ms, from
+    // `date -u -d 2027-05-14T09:41:12Z +%s` = 1810287672 of GNU coreutils.
+    #[test]
+    fn time_forms() {
+        let day = |t| Date::parse_day(t).map(Time::Day);
+        assert_eq!(parse_since("2026-11-03").ok(), day("2026-11-03"));
+        assert_eq!(
+            parse_since("2026-11").ok(),
+            Date::parse_month("2026-11").map(Time::Month)
+        );
+        assert_eq!(parse_since("24h"), Ok(Time::Back { hours: 24 }));
+        assert_eq!(parse_since("30d"), Ok(Time::Back { hours: 720 }));
+        for bad in [
+            "0d",
+            "d",
+            "-3d",
+            "3w",
+            "1.5d",
+            "180 days",
+            "all",
+            "",
+            "99999999999d",
+        ] {
+            assert!(parse_since(bad).is_err(), "{bad}");
+        }
+        assert!(parse_until("30d").is_err());
+        assert_eq!(
+            parse_at("2027-05-14T09:41:12.104Z"),
+            Ok(Time::Instant {
+                ms: 1_810_287_672_104
+            })
+        );
+        assert_eq!(
+            parse_at("2027-05-14T09:41:12Z"),
+            Ok(Time::Instant {
+                ms: 1_810_287_672_000
+            })
+        );
+        assert_eq!(
+            parse_at("2027-05-14T09:41:12.1049Z"),
+            Ok(Time::Instant {
+                ms: 1_810_287_672_104
+            })
+        );
+        for bad in [
+            "2027-05-14T09:41:12+02:00",
+            "2027-05-14T24:00:00Z",
+            "2027-05-14T09:41Z",
+            "2027-05-14T09:41:12.Z",
+            "2027-05-14 09:41:12Z",
+            "24h",
+        ] {
+            assert!(parse_at(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_version("0.5.0"), Ok("0.5.0".to_owned()));
+        for bad in ["v0.5.0", "0.5", "0.05.0", "0.5.0-rc1", "0..0"] {
+            assert!(parse_version(bad).is_err(), "{bad}");
+        }
+    }
+}
