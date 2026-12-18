@@ -178,6 +178,9 @@ impl Watch {
     /// The OOM kills from the start of the watch to `ended_ms`, now: the sample of `ended_ms`, the second cgroup
     /// read, and the count with the starts of `made` of this service. A follower that has ended is an error.
     pub fn end(mut self, ended_ms: u64, made: &[Restart]) -> io::Result<u64> {
+        // The sample of `ended_ms` comes after every other: a sample taken while it runs can name the start that its
+        // failed cgroup read was the gap before, and that start would count as killed a second time (#1635).
+        self.stop_sampler();
         let first = probe(self.service, &self.id, &self.cgroup);
         let again = read_oom_kill(&self.cgroup);
         let end = End {
@@ -215,14 +218,19 @@ impl Watch {
         ))
     }
 
-    /// Stops the sampler and the follower.
-    fn halt(&mut self) {
+    /// Stops the sampler and waits for its last sample.
+    fn stop_sampler(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = self.follower.kill();
-        let _ = self.follower.wait();
         if let Some(t) = self.sampler.take() {
             let _ = t.join();
         }
+    }
+
+    /// Stops the sampler and the follower.
+    fn halt(&mut self) {
+        self.stop_sampler();
+        let _ = self.follower.kill();
+        let _ = self.follower.wait();
         if let Some(t) = self.reader.take() {
             let _ = t.join();
         }

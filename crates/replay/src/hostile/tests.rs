@@ -2042,3 +2042,311 @@ fn oversized_two_forms_on_concurrent_reqs() {
         assert_eq!(got, for_sub("c"));
     }
 }
+
+/// Sends a ping and reads its pong as the next message: the relay sent nothing more for the requests before it.
+fn nothing_more(ws: &mut Ws) {
+    ws.send(Message::Ping(vec![9].into())).unwrap();
+    match ws.read().unwrap() {
+        Message::Pong(_) => {}
+        other => panic!("a message before the pong: {other:.200}"),
+    }
+}
+
+/// The frames of a `REQ` up to and with its `EOSE`, as the relay wrote them.
+fn answer(ws: &mut Ws, sub: &str, filters: &[Value]) -> Vec<String> {
+    let mut msg = vec![json!("REQ"), json!(sub)];
+    msg.extend(filters.iter().cloned());
+    send(ws, &Value::Array(msg));
+    until_eose(ws, sub)
+}
+
+/// Sends a `REQ` and checks that its one answer is the `CLOSED` of `RefuseOld`.
+fn refused_old(ws: &mut Ws, sub: &str, filters: &[Value]) {
+    let mut msg = vec![json!("REQ"), json!(sub)];
+    msg.extend(filters.iter().cloned());
+    send(ws, &Value::Array(msg));
+    let closed = json(ws);
+    assert_eq!(closed.as_array().unwrap().len(), 3, "{closed}");
+    assert_eq!((&closed[0], &closed[1]), (&json!("CLOSED"), &json!(sub)));
+    assert!(closed[2].as_str().unwrap().starts_with("restricted:"));
+    nothing_more(ws);
+}
+
+/// The corpus of the `RefuseOld` tests and its `before`: half of the events are older.
+fn refuse_old_corpus() -> (Vec<Event>, u64) {
+    (fixtures::synthetic(60), SYNTHETIC_BASE + 30)
+}
+
+/// Property: `RefuseOld` answers a `REQ` with an `until` below `before` with one `CLOSED restricted:` and no
+/// `EVENT` or `EOSE`; the subscription is not open after it, also when its id was open before, so a live event it
+/// would match does not reach it; the request is counted. Source of truth: the design of #1414 and a live
+/// subscription beside it that gets the event.
+#[test]
+fn refuse_old_closes_restricted() {
+    let rt = running();
+    let (corpus, before) = refuse_old_corpus();
+    let handle = spawn(&rt, corpus, vec![Hostile::RefuseOld { before }]);
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "live", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "live").is_empty());
+    // "again" is open before its id is refused: the refusal ends it.
+    send(&mut ws, &json!(["REQ", "again", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "again").is_empty());
+    refused_old(&mut ws, "o", &[json!({"until": before - 1})]);
+    refused_old(&mut ws, "again", &[json!({"until": before - 1})]);
+    // Old enough for both refused filters: it reaches only the live subscription.
+    let old = fixtures::signed(
+        &fixtures::keys()[1],
+        before - 10,
+        Kind(1),
+        Vec::new(),
+        "late old event".to_owned(),
+    );
+    handle.publish(0, old.clone());
+    let got = verdict(raw_event(&text(&mut ws), "live"), &[]).unwrap();
+    assert_eq!(got.event(), &old);
+    nothing_more(&mut ws);
+    let counters = handle.counters(0);
+    let subs: Vec<&str> = counters.reqs.iter().map(|r| r.sub.as_str()).collect();
+    assert_eq!(subs, ["live", "again", "o", "again"]);
+    assert_eq!(counters.reqs[2].filters[0].until, Some(before - 1));
+    assert_eq!(counters.requests.len(), 4);
+}
+
+/// Property: a `REQ` with `until` = `before`, one with no `until`, and one by `ids` of events older than `before`
+/// get from `RefuseOld` the frames that a normal relay with the same corpus sends; `COUNT` and `NEG-OPEN` below
+/// `before` are answered as there. Source of truth: the normal relay beside it.
+#[test]
+fn refuse_old_serves_the_rest() {
+    let rt = running();
+    let (corpus, before) = refuse_old_corpus();
+    let older: Vec<&EventId> = corpus
+        .iter()
+        .filter(|e| e.created_at < before)
+        .map(|e| &e.id)
+        .collect();
+    assert!(older.len() > 10);
+    let handle = spawn_beside(&rt, corpus.clone(), 1, vec![Hostile::RefuseOld { before }]);
+    let (mut normal, mut refusing) = (connect(&handle, 0), connect(&handle, 1));
+    for filter in [
+        json!({"until": before}),
+        json!({"until": before, "limit": 5}),
+        json!({}),
+        ids_filter(older.iter().copied()),
+    ] {
+        let want = answer(&mut normal, "s", std::slice::from_ref(&filter));
+        assert!(!want.is_empty(), "{filter}");
+        assert_eq!(
+            answer(&mut refusing, "s", std::slice::from_ref(&filter)),
+            want,
+            "{filter}"
+        );
+    }
+    let below = json!({"until": before - 1});
+    for ws in [&mut normal, &mut refusing] {
+        send(ws, &json!(["COUNT", "c", below]));
+        assert_eq!(json(ws), json!(["COUNT", "c", {"count": older.len()}]));
+    }
+    let want = set_of(&mut normal, "n", &below);
+    assert_eq!(want.len(), older.len());
+    assert_eq!(set_of(&mut refusing, "n", &below), want);
+}
+
+/// Property: one filter with an `until` below `before` refuses its whole `REQ`; `until` 0 is refused, `until` with
+/// `ids` is served, a `since` above its `until` is refused below `before` and served (empty) at it; the connection
+/// serves the next request after each refusal. Source of truth: the rule of #1414 and the normal relay beside it.
+#[test]
+fn refuse_old_any_filter() {
+    let rt = running();
+    let (corpus, before) = refuse_old_corpus();
+    let old = corpus.iter().find(|e| e.created_at < before - 1).unwrap();
+    let handle = spawn_beside(&rt, corpus.clone(), 1, vec![Hostile::RefuseOld { before }]);
+    let (mut normal, mut ws) = (connect(&handle, 0), connect(&handle, 1));
+    let next = |ws: &mut Ws, normal: &mut Ws| {
+        let f = [json!({"limit": 3})];
+        assert_eq!(answer(ws, "next", &f), answer(normal, "next", &f));
+    };
+    for filters in [
+        vec![json!({"until": before}), json!({"until": before - 1})],
+        vec![json!({"until": before - 1, "kinds": [1]}), json!({})],
+        vec![json!({"until": 0})],
+        vec![json!({"since": before + 5, "until": before - 1})],
+    ] {
+        refused_old(&mut ws, "r", &filters);
+        next(&mut ws, &mut normal);
+    }
+    for filters in [
+        vec![json!({"until": before - 1, "ids": [wire::hex(&old.id.0)]})],
+        vec![json!({"until": 0, "ids": [wire::hex(&old.id.0)]})],
+        vec![json!({"since": before + 5, "until": before})],
+    ] {
+        let want = answer(&mut normal, "s", &filters);
+        assert_eq!(answer(&mut ws, "s", &filters), want, "{filters:?}");
+        next(&mut ws, &mut normal);
+    }
+    let served = answer(
+        &mut ws,
+        "i",
+        &[json!({"until": before - 1, "ids": [wire::hex(&old.id.0)]})],
+    );
+    assert_eq!(served.len(), 1);
+    assert_eq!(handle.counters(1).reqs.len(), 4 + 3 + 7 + 1);
+}
+
+/// The corpus in the order NIP-01 gives a `REQ` answer, computed here: `created_at` descending, then id ascending.
+fn newest_order(corpus: &[Event]) -> Vec<Event> {
+    let mut sorted = corpus.to_vec();
+    sorted.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+    sorted
+}
+
+/// Property: `PageCap { events: 500 }` gives a broad `REQ` the newest 500 events then `EOSE`, with no `limit` and
+/// with `limit` 5,000, and the newest 100 for `limit` 100. Source of truth: the corpus sorted here.
+#[test]
+fn page_cap_cuts_broad_answers() {
+    let rt = running();
+    let corpus = fixtures::synthetic(2_000);
+    let sorted = newest_order(&corpus);
+    let handle = spawn(&rt, corpus, vec![Hostile::PageCap { events: 500 }]);
+    let mut ws = connect(&handle, 0);
+    assert_eq!(req(&mut ws, "a", &json!({})), sorted[..500]);
+    assert_eq!(req(&mut ws, "b", &json!({"limit": 5_000})), sorted[..500]);
+    assert_eq!(req(&mut ws, "c", &json!({"limit": 100})), sorted[..100]);
+    let kind1: Vec<Event> = sorted
+        .iter()
+        .filter(|e| e.kind == Kind(1))
+        .cloned()
+        .collect();
+    assert!(kind1.len() > 500);
+    assert_eq!(req(&mut ws, "k", &json!({"kinds": [1]})), kind1[..500]);
+}
+
+/// Property: on the same relay a filter with 600 `ids` gets all 600, `COUNT` gives 2,000, and the NIP-77 set has
+/// all 2,000 ids. Source of truth: the corpus.
+#[test]
+fn page_cap_leaves_ids_count_and_set() {
+    let rt = running();
+    let corpus = fixtures::synthetic(2_000);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::PageCap { events: 500 }]);
+    let mut ws = connect(&handle, 0);
+    let wanted: Vec<&EventId> = corpus.iter().step_by(3).take(600).map(|e| &e.id).collect();
+    assert_eq!(wanted.len(), 600);
+    let got = req(&mut ws, "i", &ids_filter(wanted.iter().copied()));
+    assert_eq!(got.len(), 600);
+    assert_eq!(ids_of(&got), wanted.into_iter().copied().collect());
+    send(&mut ws, &json!(["COUNT", "c", {}]));
+    assert_eq!(json(&mut ws), json!(["COUNT", "c", {"count": 2_000}]));
+    assert_eq!(set_of(&mut ws, "n", &json!({})), ids_of(&corpus));
+}
+
+/// Property: `events` 0 gives a broad filter an immediate `EOSE` and still lets every live event through; two
+/// overlapping broad filters of one `REQ` are each cut at N and the answer has each event once; two subscriptions
+/// of one connection are each cut on their own. Source of truth: the corpus sorted here.
+#[test]
+fn page_cap_hostile_edges() {
+    let rt = running();
+    let corpus = fixtures::synthetic(1_000);
+    let sorted = newest_order(&corpus);
+    let modes = vec![
+        Hostile::PageCap { events: 0 },
+        Hostile::PageCap { events: 100 },
+    ];
+    let handle = spawn(&rt, corpus, modes);
+
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "live", {}]));
+    assert!(until_eose(&mut ws, "live").is_empty());
+    for e in fixtures::synthetic_at(3, SYNTHETIC_BASE + 10_000) {
+        handle.publish(0, e.clone());
+        let got = verdict(raw_event(&text(&mut ws), "live"), &[]).unwrap();
+        assert_eq!(got.event(), &e);
+    }
+
+    let mut ws = connect(&handle, 1);
+    let kind1: Vec<&Event> = sorted.iter().filter(|e| e.kind == Kind(1)).collect();
+    let tagged: Vec<&Event> = sorted.iter().filter(|e| !e.tags.is_empty()).collect();
+    let mut want: BTreeSet<EventId> = kind1[..100].iter().map(|e| e.id).collect();
+    want.extend(tagged[..100].iter().map(|e| e.id));
+    assert!(want.len() < 200, "the two filters overlap");
+    send(
+        &mut ws,
+        &json!(["REQ", "two", {"kinds": [1]}, {"#t": ["replay"]}]),
+    );
+    let got: Vec<EventId> = until_eose(&mut ws, "two")
+        .iter()
+        .map(|m| verdict(raw_event(m, "two"), &[]).unwrap().event().id)
+        .collect();
+    assert_eq!(got.len(), want.len());
+    assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), want);
+
+    send(&mut ws, &json!(["REQ", "a", {}]));
+    send(&mut ws, &json!(["REQ", "b", {"kinds": [1]}]));
+    let a: Vec<Event> = until_eose(&mut ws, "a")
+        .iter()
+        .map(|m| verdict(raw_event(m, "a"), &[]).unwrap().event().clone())
+        .collect();
+    let b: Vec<Event> = until_eose(&mut ws, "b")
+        .iter()
+        .map(|m| verdict(raw_event(m, "b"), &[]).unwrap().event().clone())
+        .collect();
+    assert_eq!(a, sorted[..100]);
+    let kind1: Vec<Event> = kind1[..100].iter().map(|e| (*e).clone()).collect();
+    assert_eq!(b, kind1);
+}
+
+/// Property: `RateLimitedIds` refuses each `REQ` whose filters all have `ids` with `CLOSED rate-limited:` and the
+/// wait as a fourth element, or with 3 elements without one, and keeps the refused `REQ` in its log; a `REQ`
+/// without `ids` or with one broad filter beside an `ids` one, `COUNT` and `NEG-OPEN` get on the same connection
+/// the answers of a normal relay. Source of truth: the normal relay beside it and the design of #1608.
+#[test]
+fn refuse_ids_only() {
+    let rt = running();
+    let corpus = fixtures::synthetic(40);
+    let modes = vec![
+        Hostile::Refuse(Refusal::RateLimitedIds {
+            retry_ms: Some(3_600_000),
+        }),
+        Hostile::Refuse(Refusal::RateLimitedIds { retry_ms: None }),
+    ];
+    let handle = spawn_beside(&rt, corpus.clone(), 1, modes);
+    let mut normal = connect(&handle, 0);
+    let by_ids = ids_filter([&corpus[3].id, &corpus[7].id]);
+    for (relay, wait) in [(1, Some("3600000")), (2, None)] {
+        let mut ws = connect(&handle, relay);
+        for (sub, filters) in [
+            ("i", vec![by_ids.clone()]),
+            ("i", vec![by_ids.clone()]),
+            ("e", vec![json!({"ids": []})]),
+            (
+                "two",
+                vec![by_ids.clone(), json!({"ids": [], "kinds": [1]})],
+            ),
+        ] {
+            let mut msg = vec![json!("REQ"), json!(sub)];
+            msg.extend(filters);
+            send(&mut ws, &Value::Array(msg));
+            let closed = json(&mut ws);
+            let mut want = vec![json!("CLOSED"), json!(sub)];
+            want.push(closed[2].clone());
+            want.extend(wait.map(|w| json!(w)));
+            assert_eq!(closed, Value::Array(want), "relay {relay}");
+            assert!(closed[2].as_str().unwrap().starts_with("rate-limited:"));
+            nothing_more(&mut ws);
+        }
+        for filters in [
+            vec![json!({"limit": 5})],
+            vec![by_ids.clone(), json!({"kinds": [7]})],
+        ] {
+            let want = answer(&mut normal, "s", &filters);
+            assert!(!want.is_empty());
+            assert_eq!(answer(&mut ws, "s", &filters), want, "relay {relay}");
+        }
+        send(&mut ws, &json!(["COUNT", "c", {}]));
+        assert_eq!(json(&mut ws), json!(["COUNT", "c", {"count": 40}]));
+        assert_eq!(set_of(&mut ws, "n", &json!({})), ids_of(&corpus));
+        let counters = handle.counters(relay);
+        let subs: Vec<&str> = counters.reqs.iter().map(|r| r.sub.as_str()).collect();
+        assert_eq!(subs, ["i", "i", "e", "two", "s", "s"]);
+        assert_eq!(counters.requests.len(), 8);
+    }
+}
