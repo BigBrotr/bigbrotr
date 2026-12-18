@@ -162,7 +162,8 @@ configs:
   # The system logs of this shared test server. On 2026-12-18 they held 78 GiB (text_log 63 GiB, query_log 8 GiB,
   # processors_profile_log 4 GiB), and their writes and merges kept the one disk busy beside every gate. The tests
   # read query_log, part_log and text_log (every level, for leaked secrets): they stay, with their level, and keep 24
-  # hours by event_time (event_date + 1 day kept 0 to 24 hours: a row of the day before went at
+  # hours (text_log 3 hours: at trace level it wrote 23 GiB in 5 hours, and the dev server hit its 7 GiB memory
+  # limit at 22:55Z on 2026-12-18, failing 34 tests of a gate; each test reads the text_log of its own minutes) by event_time (event_date + 1 day kept 0 to 24 hours: a row of the day before went at
   # midnight UTC). The logs no test reads are off. Staging and installations use the release settings (deploy/),
   # never this file; the measurement stacks of gates/ set their own.
   # After a recreate the old tables stay as <name>_0, ...: drop them once (DROP TABLE system.text_log_0 ...).
@@ -171,7 +172,7 @@ configs:
       <clickhouse>
         <query_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></query_log>
         <part_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></part_log>
-        <text_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></text_log>
+        <text_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></text_log>
         <processors_profile_log remove="1"/>
         <trace_log remove="1"/>
         <metric_log remove="1"/>
