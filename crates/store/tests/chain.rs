@@ -5015,6 +5015,41 @@ mod chain {
         (store, writer)
     }
 
+    /// The token of the collect fence, read with SQL.
+    async fn fence_token(db: &TempDb) -> String {
+        db.postgres()
+            .query_one("SELECT token::text FROM collect_fence", &[])
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// The answer of a stale writer A's commit after other writers took the lock and wrote a journal row of its epoch
+    /// number. Each start wrote a new fence token, so A is `CollectFenced` and frees the lock on its new session
+    /// (docs/spec/collect.md#collect-fence). With `token` (A's token, written back here, as no start had written
+    /// one) the fence lets A through, and the journal row of the other writer is what refuses it: `CollectLocked`.
+    async fn stale_refused(
+        db: &TempDb,
+        a: &mut Writer,
+        epoch: &bigbrotr_store::writer::Epoch,
+        token: Option<&str>,
+    ) {
+        if let Some(t) = token {
+            db.postgres()
+                .execute("UPDATE collect_fence SET token = $1::text::uuid", &[&t])
+                .await
+                .unwrap();
+        }
+        let e = a.commit(epoch).await.unwrap_err();
+        if token.is_some() {
+            assert!(matches!(e, bigbrotr_store::Error::CollectLocked), "{e}");
+        } else {
+            assert!(matches!(e, bigbrotr_store::Error::CollectFenced), "{e}");
+            // A took the lock again and freed it when it found the new token.
+            assert_eq!(lock_holders(db).await, 0);
+        }
+    }
+
     /// Ends the process of `writer`, and returns when its backend has left the collect lock.
     async fn end_process(db: &TempDb, process: (bigbrotr_store::Store, Writer)) {
         drop(process);
@@ -5070,17 +5105,21 @@ mod chain {
     // Property: a writer that opened before another writer journaled an epoch of the number it is about to write never
     // replaces or deletes that row, whether its own epoch has a journal row, is the empty epoch of an idle writer, or
     // has bodies with no sighting: once the other writer has ended and the lock is free again, its commit of that
-    // epoch is `CollectLocked` with the lock in its hand, no body of its epoch sent and no `batch` row, the foreign row
-    // stays whole, and the completion writes the sightings of its bodies. Source of truth: `pg_terminate_backend`,
-    // the lock taken by a second store, and `events`, `sightings`, `batch`, `epoch_journal` and `pg_locks` read with
-    // SQL.
+    // epoch is refused (`stale_refused`: by the fence, or by the foreign row when the fence lets it through), no body
+    // of its epoch sent and no `batch` row, the foreign row stays whole, and the completion writes the sightings of
+    // its bodies. Source of truth: `pg_terminate_backend`, the lock taken by a second store, and `events`,
+    // `sightings`, `batch`, `epoch_journal` and `pg_locks` read with SQL.
     #[tokio::test]
     async fn stale_writer_keeps_a_foreign_journal_row() {
-        for stale in [Stale::Bodies, Stale::Idle, Stale::ProvenanceOff] {
+        for (stale, kept) in [Stale::Bodies, Stale::Idle, Stale::ProvenanceOff]
+            .into_iter()
+            .flat_map(|s| [(s, false), (s, true)])
+        {
             let db = TempDb::new().await;
             let relays = relays(&db, 1).await;
             let events = synthetic(10);
             let mut a = collect_process(&db).await;
+            let token = kept.then_some(fence_token(&db).await);
             a.1.commit(&walk(1, &events[..3], &relays, 1_000))
                 .await
                 .unwrap();
@@ -5109,16 +5148,17 @@ mod chain {
             );
             end_process(&db, b).await;
 
-            let e =
-                a.1.commit(&stale.epoch(&events[7..], &relays))
-                    .await
-                    .unwrap_err();
-            assert!(
-                matches!(e, bigbrotr_store::Error::CollectLocked),
-                "{stale:?}: {e}"
-            );
-            // A took the lock again: the refusal is the journal row, not the lock.
-            assert_eq!(lock_holders(&db).await, 1, "{stale:?}");
+            stale_refused(
+                &db,
+                &mut a.1,
+                &stale.epoch(&events[7..], &relays),
+                token.as_deref(),
+            )
+            .await;
+            if kept {
+                // A took the lock again: the refusal is the journal row, not the lock.
+                assert_eq!(lock_holders(&db).await, 1, "{stale:?}");
+            }
             assert_eq!(
                 ch_count(&db, "SELECT uniqExact(id) FROM events").await,
                 7,
@@ -5150,18 +5190,22 @@ mod chain {
 
     // Property: a writer whose epoch transaction failed, and that sends only the transaction again, never deletes a
     // journal row of that epoch number that another writer wrote between its two tries, and does not acknowledge the
-    // epoch: its retry is `CollectLocked`, there is no `batch` row of the epoch, the foreign row stays whole, and the
-    // completion writes the sightings of its bodies. A's epoch has a journal row of its own, which the completion of
+    // epoch: its retry is refused (`stale_refused`), there is no `batch` row of the epoch, the foreign row stays whole,
+    // and the completion writes the sightings of its bodies. A's epoch has a journal row of its own, which the completion of
     // B took before C wrote a row of that number, or has none (the idle epoch, and bodies with no sighting). Source of
     // truth: the `batch` INSERT refused here, the processes B and C that take the lock after A's connection closed,
     // and `events`, `sightings`, `batch` and `epoch_journal` read with SQL.
     #[tokio::test]
     async fn transaction_retry_keeps_a_foreign_journal_row() {
-        for stale in [Stale::Bodies, Stale::Idle, Stale::ProvenanceOff] {
+        for (stale, kept) in [Stale::Bodies, Stale::Idle, Stale::ProvenanceOff]
+            .into_iter()
+            .flat_map(|s| [(s, false), (s, true)])
+        {
             let db = TempDb::new().await;
             let relays = relays(&db, 1).await;
             let events = synthetic(10);
             let mut a = collect_process(&db).await;
+            let token = kept.then_some(fence_token(&db).await);
             a.1.commit(&walk(1, &events[..3], &relays, 1_000))
                 .await
                 .unwrap();
@@ -5201,11 +5245,7 @@ mod chain {
             );
             end_process(&db, c).await;
 
-            let e = a.1.commit(&second).await.unwrap_err();
-            assert!(
-                matches!(e, bigbrotr_store::Error::CollectLocked),
-                "{stale:?}: {e}"
-            );
+            stale_refused(&db, &mut a.1, &second, token.as_deref()).await;
             assert_eq!(
                 pg_count(&db, "SELECT max(epoch) FROM batch").await,
                 1,
