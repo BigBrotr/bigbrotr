@@ -318,6 +318,24 @@ fn month(t: u64) -> Window {
     }
 }
 
+/// 2040-01-01 00:00 UTC: every second from it on is in partition 1 (docs/spec/data.md#partitions).
+const PARTITION_1_START: u64 = 2_208_988_800;
+
+/// The partition of `events` that holds `t`, as the chain names a month (`Hot::History`): 0 before 2020, 1 from 2040,
+/// else `YYYYMM` of its UTC month (docs/spec/data.md#partitions).
+pub(crate) fn partition(t: u64) -> u32 {
+    if t < PARTITION_0_END {
+        return 0;
+    }
+    if t >= PARTITION_1_START {
+        return 1;
+    }
+    // `YYYY-MM-DD`: four digits of year from 2020 to 2039.
+    let day = Date::from_days(i64::try_from(t / DAY_S).unwrap_or(i64::MAX)).to_string();
+    let number = |range: std::ops::Range<usize>| day[range].parse::<u32>().unwrap_or(0);
+    number(0..4) * 100 + number(5..7)
+}
+
 fn seconds(d: Date) -> u64 {
     u64::try_from(d.days()).unwrap_or(0).saturating_mul(DAY_S)
 }
@@ -598,6 +616,18 @@ mod tests {
             hot.insert(plan_month(o.t_from));
         }
         hot
+    }
+
+    proptest! {
+        // Property: the partition that the plan gives the chain for a second is the partition of `events` for it
+        // (docs/spec/data.md#partitions), at the month edges too. Source of truth: `partition` of this module, the
+        // rule written again on the day count of `calendar`.
+        #[test]
+        fn partition_is_the_month_of_the_record(t in 1_500_000_000_u64..2_300_000_000, edge in any::<bool>()) {
+            let t = if edge { month_start(t) } else { t };
+            prop_assert_eq!(super::partition(t), partition(t));
+            prop_assert_eq!(super::partition(t.saturating_sub(1)), partition(t.saturating_sub(1)));
+        }
     }
 
     proptest! {

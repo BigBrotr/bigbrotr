@@ -18,6 +18,10 @@
 //!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
+//!
+//! The months of the open windows go to the chain as its hot months of history (`Hot::History`,
+//! docs/spec/flow.md#epoch, "Hot and cold months"): a window's month is hot before its first session starts and stays
+//! hot until the window closes, so the rows of its sessions never wait in a cold buffer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -34,9 +38,9 @@ use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::{self, WindowId};
 use bigbrotr_store::pg::{self, Probe};
-use bigbrotr_store::writer::{CursorMove, Pinned, Stream};
+use bigbrotr_store::writer::{CursorMove, Hot, Pinned, Stream};
 use prometheus_client::metrics::counter::Counter;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
 use super::admit::{Body, Hub, SharedMap, Toward};
@@ -98,6 +102,8 @@ pub(super) struct Parts {
     pub(super) table: Table,
     /// `bb_bigbrotr_unserved_ids_total`.
     pub(super) unserved: Counter,
+    /// The hot months of the chain: the months of the open windows.
+    pub(super) hot: watch::Sender<Hot>,
 }
 
 /// A window that the dedupe map holds for the plan.
@@ -141,6 +147,7 @@ pub(super) struct Runner {
     credit: Credit,
     table: Table,
     unserved: Counter,
+    hot: watch::Sender<Hot>,
     setup: Setup,
     windows: Vec<Win>,
     runs: BTreeMap<SessionId, Run>,
@@ -180,6 +187,7 @@ impl Runner {
             credit: parts.credit,
             table: parts.table,
             unserved: parts.unserved,
+            hot: parts.hot,
             setup,
             windows: Vec::new(),
             runs: BTreeMap::new(),
@@ -524,6 +532,7 @@ impl Runner {
                         relays: BTreeSet::new(),
                         idle_since: clock,
                     });
+                    self.publish_hot();
                 }
                 Assign::History {
                     relay,
@@ -539,7 +548,23 @@ impl Runner {
         if let Some(at) = self.windows.iter().position(|o| o.window == w) {
             let o = self.windows.remove(at);
             super::admit::write_map(&self.map).close_window(o.map);
+            self.publish_hot();
         }
+    }
+
+    /// The months of the open windows to the chain, when they changed. Each window lies in one month.
+    fn publish_hot(&self) {
+        let months = self
+            .windows
+            .iter()
+            .map(|w| plan::partition(w.window.t_from))
+            .collect();
+        let hot = Hot::History(months);
+        self.hot.send_if_modified(|now| {
+            let changed = *now != hot;
+            *now = hot;
+            changed
+        });
     }
 
     /// Starts a history session of `relay` on `window`, by the method of `class`.
