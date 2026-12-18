@@ -36,7 +36,7 @@ use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::ops::reconcile;
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::transfer::Received;
-use bigbrotr_store::writer::Writer;
+use bigbrotr_store::writer::{Hot, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use prometheus_client::registry::Registry;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -148,7 +148,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Err(code) => return code,
     };
     let admitting = (limits, policy);
-    let pools = (pool, limits_of_governor);
+    let pools = (pool, limits_of_governor, derived.collect.cold_total);
     let setup = history::Setup {
         listed: urls
             .iter()
@@ -205,13 +205,13 @@ struct Started {
 }
 
 /// `admitting`: what each actor admits its copies with beside the map, the limits and the kind policy. `pools`: the
-/// byte pools of the actors and the limits of the governor that sets their credit.
+/// byte pools of the actors, the limits of the governor that sets their credit, and the total cold quota of the chain.
 async fn run(
     ch: &str,
     pg: &str,
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
-    (pool, governed): (Pool, governor::Limits),
+    (pool, governed, cold_quota): (Pool, governor::Limits, u64),
     setup: history::Setup,
     handles: &Handles,
 ) -> Result<Stopped, Failure> {
@@ -260,6 +260,16 @@ async fn run(
     let (items, items_rx) = mpsc::channel(QUEUE);
     // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
     let (acks, acks_rx) = watch::channel(None);
+    // The inputs of the chain (docs/spec/flow.md#epoch): the epoch length of the governor, the hot months of the
+    // history windows, the cold quota of the collector share and the wall clock.
+    let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
+    let (hot, hot_rx) = watch::channel(Hot::History(BTreeSet::new()));
+    let writer = writer.with_inputs(chain::Inputs {
+        epoch: epoch_rx,
+        hot: hot_rx,
+        cold_quota,
+        clock: Arc::new(chain::Wall),
+    });
     let cold = writer.cold();
     let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
     // No endpoint serves this registry: the admission metrics count on it until the served registry registers them
@@ -306,6 +316,7 @@ async fn run(
             Arc::clone(&actors),
             shares,
             (cold, acks_rx.clone()),
+            epoch,
             handles,
         )
         .run(of_governor, governor::Every::new()),
@@ -331,6 +342,7 @@ async fn run(
             credit: pool.credit(),
             table: shared.table.clone(),
             unserved,
+            hot,
         },
         setup,
     );
@@ -383,7 +395,8 @@ async fn run(
 
 /// The governor of the role over the credit of `pool`, with its inputs: the cold bytes and the acknowledgements of the
 /// chain. Its credit starts at 0 (docs/spec/flow.md#permits). No writer publishes the chain in flight yet, so L has
-/// the times of the acknowledged epochs only; the epoch length and the `collect` part of the row have no reader yet.
+/// the times of the acknowledged epochs only. It sends the epoch length on `epoch`, which the chain reads; the
+/// `collect` part of the row has no reader yet.
 fn governed_flow(
     (ch, pg): (&str, &str),
     limits: governor::Limits,
@@ -394,6 +407,7 @@ fn governed_flow(
         watch::Receiver<bigbrotr_store::writer::ColdBytes>,
         watch::Receiver<Option<bigbrotr_store::writer::Ack>>,
     ),
+    epoch: watch::Sender<Duration>,
     handles: &Handles,
 ) -> flow::Flow {
     let wanted = Pool::new(0, limits.max, 0).credit();
@@ -404,7 +418,7 @@ fn governed_flow(
         Received::default(),
         chain_times_rx,
         watch::channel(None).1,
-        watch::channel(governor::EPOCH_MIN).0,
+        epoch,
         watch::channel(serde_json::Value::Null).1,
         handles.store.clone(),
     );
