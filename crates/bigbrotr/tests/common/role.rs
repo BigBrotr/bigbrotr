@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::Event;
 use bigbrotr_core::url::canonical;
+use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Config, Paths, Rate};
 use bigbrotr_store::testkit::TempDb;
 
@@ -25,6 +26,16 @@ pub(crate) const RELAYS_AT: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 /// A clean stop ends within 30 s (docs/spec/collect.md#start-stop-crash).
 pub(crate) const CLEAN_STOP: Duration = Duration::from_secs(30);
+
+/// `n` events of the `n` seconds before now. Their months are the current and the previous one, which are always hot
+/// (docs/spec/flow.md#epoch, "Hot and cold months"): no row of them waits 300 s in a cold buffer of collect.
+pub(crate) fn recent(n: usize) -> Vec<Event> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    synthetic_at(n, now - u64::try_from(n).unwrap())
+}
 
 /// One `bigbrotr collect` process with the lines of its stderr.
 pub(crate) struct Collect {

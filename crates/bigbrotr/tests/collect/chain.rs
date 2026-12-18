@@ -17,6 +17,38 @@ use bigbrotr_store::writer::{SessionMethod, SessionRow};
 use super::common::role::{Collect, RELAYS_AT, live_open, urls, wait_until};
 
 const DAY_S: u64 = 86_400;
+/// `since` of the test, in days: H's history ends there.
+const SINCE_DAYS: u64 = 200;
+/// Month W, of H's history window, holds the second this many days before now; month T, of L's live events, this one.
+const W_DAYS: u64 = 100;
+const T_DAYS: u64 = 400;
+
+/// The months W and T for `now`, by ClickHouse: (W's first second, W's end, T's first second, T's end).
+async fn months(db: &TempDb, now: u64) -> (u64, u64, u64, u64) {
+    let (w_from, w_to) = month(db, now - W_DAYS * DAY_S).await;
+    let (t_from, t_to) = month(db, now - T_DAYS * DAY_S).await;
+    (w_from, w_to, t_from, t_to)
+}
+
+// Property: the months of `window_month_hot_other_months_cold` hold its premises on every day of a year: W is neither
+// the current nor the previous month and lies inside `since`, so H's history asks it; T ends before `since`, so no
+// history window of H is ever in T, and T stays cold. Source of truth: the months by ClickHouse (`toStartOfMonth`).
+#[tokio::test]
+async fn window_and_live_months_hold_every_day() {
+    let db = TempDb::new().await;
+    let first = 1_798_761_600; // 2027-01-01
+    for day in 0..366 {
+        let now = first + day * DAY_S + 43_200;
+        let (w_from, w_to, _, t_to) = months(&db, now).await;
+        let (current, _) = month(&db, now).await;
+        let (previous, _) = month(&db, current - 1).await;
+        let since = now - SINCE_DAYS * DAY_S;
+        assert!(
+            w_to <= previous && w_from > since && t_to <= since,
+            "day {day}"
+        );
+    }
+}
 
 fn now_s() -> u64 {
     SystemTime::now()
@@ -107,10 +139,10 @@ async fn relay(
 // windows as hot and keeps every other old month cold (docs/spec/flow.md#epoch, "Hot and cold months"; #cold-wait):
 // the rows of a window's month go out in the next epoch, the rows of another old month that a live relay sends wait in
 // a cold buffer while that relay's live cursor holds `pinned`, and the clean stop writes them and clears `pinned`
-// (docs/spec/collect.md#start-stop-crash). Relay H (`paged`) holds 5 events of month W, about 100 days ago; a session
+// (docs/spec/collect.md#start-stop-crash). Relay H (`paged`) holds 5 events of month W, about 100 days ago, inside `since` (200 days); a session
 // row of the test covers H from the month after W up to tomorrow, so its first plan step asks W. Relay L (class
-// `live`: no history) holds nothing and, once its live session is open, pushes 4 events of month T, about 160 days
-// ago. Neither W nor T is the current or the previous month. Race: the window of W opens while L's rows of T come.
+// `live`: no history) holds nothing and, once its live session is open, pushes 4 events of month T, about 400 days
+// ago, before `since`, so no history window of H is ever in T (`window_and_live_months_hold_every_day`). Race: the window of W opens while L's rows of T come.
 // Restricted: a cold row waits up to 300 s, longer than any wait of this test, so the W rows in the record went out
 // hot. Oracles: the months by ClickHouse (`toStartOfMonth`), the ids given to the replay relays, `events` and the
 // `cursor` row by SQL.
@@ -118,8 +150,7 @@ async fn relay(
 async fn window_month_hot_other_months_cold() {
     let db = TempDb::new().await;
     let now = now_s();
-    let (w_from, w_to) = month(&db, now - 100 * DAY_S).await;
-    let (t_from, _) = month(&db, now - 160 * DAY_S).await;
+    let (w_from, w_to, t_from, _) = months(&db, now).await;
     let window = synthetic_at(5, w_from + 10 * DAY_S);
     let old = synthetic_at(4, t_from + 10 * DAY_S + 7);
     let (h_net, h_url, h) = relay(&db, "h", window.clone(), Class::Paged).await;
@@ -161,7 +192,11 @@ async fn window_month_hot_other_months_cold() {
             let path = value.replace(".toml", "-chain.toml");
             std::fs::write(
                 &path,
-                file.replacen("[collect]\n", "[collect]\nsince = \"200 days\"\n", 1),
+                file.replacen(
+                    "[collect]\n",
+                    &format!("[collect]\nsince = \"{SINCE_DAYS} days\"\n"),
+                    1,
+                ),
             )
             .unwrap();
             *value = path;

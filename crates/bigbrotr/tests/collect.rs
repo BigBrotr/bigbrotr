@@ -32,7 +32,7 @@ mod start;
 
 use common::role::{
     Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, epochs, hosts, live_open,
-    postgres_url, replay, urls, wait_until,
+    postgres_url, recent, replay, urls, wait_until,
 };
 
 /// The environment of `common::role::env` with `since = "none"` in its file. These tests check the live part of
@@ -53,16 +53,6 @@ fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
         }
     }
     env
-}
-
-/// `n` events of the `n` seconds before now. Their months are the current and the previous one, which are always hot
-/// (docs/spec/flow.md#epoch, "Hot and cold months"): no row of them waits 300 s in a cold buffer.
-fn recent(n: usize) -> Vec<Event> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    synthetic_at(n, now - u64::try_from(n).unwrap())
 }
 
 /// collect on the relays `urls` with the environment of `env`, stdout to null.

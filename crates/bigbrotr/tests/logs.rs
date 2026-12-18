@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::{Event, Kind};
-use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_replay::{At, Rate};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
@@ -19,7 +18,7 @@ use serde_json::Value;
 mod common;
 
 use common::role::{
-    CLEAN_STOP, Collect, count, env, epochs, live_open, replay, replay_at, urls, wait_until,
+    CLEAN_STOP, Collect, count, env, epochs, live_open, recent, replay, replay_at, urls, wait_until,
 };
 
 /// A marker no log line holds by chance: 16 random hex digits after a prefix.
@@ -92,7 +91,7 @@ async fn logs_hold_no_relay_bytes() {
     let c = Collect::start_with(&db, &relay_urls, &["-vv"], Stdio::null());
     live_open(&db, &c, RELAYS_U64).await;
 
-    let valid = synthetic(100);
+    let valid = recent(100);
     // Under the 10 refused copies after which a session ends as a violation: the session goes on.
     let fakes: Vec<Event> = (0..5)
         .map(|i| {
@@ -248,7 +247,7 @@ async fn roles_write_json_lines() {
     let out = std::fs::File::create(stdout_file(&db)).unwrap();
     let c = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::from(out));
     live_open(&db, &c, 1).await;
-    for e in synthetic(50) {
+    for e in recent(50) {
         net.publish(0, e);
     }
     wait_until("the copies are in the record", &c, || async {
@@ -298,7 +297,7 @@ async fn epoch_line_is_debug() {
     let net = replay(1, Vec::new(), Rate::off()).await;
     let c = Collect::start(&db, &urls(&net));
     live_open(&db, &c, 1).await;
-    for e in synthetic(20) {
+    for e in recent(20) {
         net.publish(0, e);
     }
     wait_until("the copies are in the record", &c, || async {
@@ -326,7 +325,7 @@ async fn epoch_line_once_across_a_kill() {
     let net = replay(1, Vec::new(), Rate::off()).await;
     let first = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::null());
     live_open(&db, &first, 1).await;
-    for e in synthetic(50) {
+    for e in recent(50) {
         net.publish(0, e);
     }
     wait_until(
@@ -652,7 +651,7 @@ async fn one_line_per_status_event() {
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::null());
     live_open(&db, &c, 2).await;
-    for (i, e) in synthetic(EVENTS).into_iter().enumerate() {
+    for (i, e) in recent(EVENTS).into_iter().enumerate() {
         net.publish(i % 2, e);
     }
     wait_until("the copies are in the record", &c, || async {

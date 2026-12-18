@@ -9,8 +9,9 @@ use bigbrotr_store::testkit::TempDb;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use super::common::role::recent;
 use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
-use super::{live_only, recent};
+use super::live_only;
 
 /// One GET of `/metrics`: the samples by their name with labels, or `None` when the port does not answer. A whole
 /// answer only: the body has the bytes of its `Content-Length` and ends with `# EOF`.
