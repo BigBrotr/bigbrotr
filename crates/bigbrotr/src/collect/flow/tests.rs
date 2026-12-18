@@ -19,7 +19,7 @@ use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Refusal};
-use bigbrotr_store::chain;
+use bigbrotr_store::chain as store_chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Live};
@@ -43,9 +43,18 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 struct Loopback;
 
+/// `Loopback` resolves `r<i>.own.test` to `relay_ip(i)`: one address per relay, as on the network, so that the
+/// socket caps of one address hold no relay back when a test runs many.
+const OWN_ADDRESS: &str = ".own.test";
+
 impl Resolve for Loopback {
-    async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
-        Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        let own = host
+            .strip_suffix(OWN_ADDRESS)
+            .and_then(|h| h.strip_prefix('r'))
+            .and_then(|i| i.parse().ok())
+            .map(relay_ip);
+        Ok(vec![IpAddr::V4(own.unwrap_or(Ipv4Addr::LOCALHOST))])
     }
 }
 
@@ -156,7 +165,7 @@ async fn guard_closes_subscriptions() {
     });
     let (items, items_rx) = mpsc::channel(512);
     let (acks_tx, mut acks) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
+    let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
     let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
     let shares = Shares::new(Sample {
@@ -593,9 +602,12 @@ where
     }
 }
 
-/// The tap of the actors: every report goes on to the stage; the session reports are told to the test too.
+/// The tap of the actors: every report goes on to the stage; the session reports are told to the test too. With
+/// `checks`, the tap answers each spot check step of a REQ walk with no ids, so the walk goes on: the runner of the
+/// role asks ids, and this harness has no runner.
 fn tap(
     stage: mpsc::Sender<Report>,
+    checks: Option<Actors>,
 ) -> (
     mpsc::Sender<Report>,
     mpsc::UnboundedReceiver<Saw>,
@@ -604,7 +616,23 @@ fn tap(
     let (tap, mut tapped) = mpsc::channel::<Report>(512);
     let (saw_tx, saw) = mpsc::unbounded_channel();
     let forward = tokio::spawn(async move {
+        let mut relay_of = HashMap::new();
         while let Some(r) = tapped.recv().await {
+            if let Some(actors) = &checks {
+                match &r {
+                    Report::SessionOpen(o) => {
+                        relay_of.insert(o.session, o.relay);
+                    }
+                    Report::Checkpoint { session, .. } => {
+                        if let Some(r) = relay_of.get(session)
+                            && let Some(a) = read_actors(actors).get(r)
+                        {
+                            a.check(*session, Vec::new());
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let s = match &r {
                 Report::SessionOpen(o) => Some(Saw {
                     relay: o.relay,
@@ -655,15 +683,42 @@ struct Role {
     chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
 }
 
+/// What a test sets in the chain of `Role::start_with`; the epoch length is the governor's, as in the role.
+struct Wiring {
+    /// The hot months of the chain; the other months wait as cold rows.
+    hot: Hot,
+    cold_quota: u64,
+    clock: Arc<dyn store_chain::Clock>,
+    /// The tap answers each spot check step with no ids (`tap`).
+    checks: bool,
+}
+
 impl Role {
-    /// `hot`: the hot months of the chain; the other months wait as cold rows.
+    /// `hot`: the hot months of the chain; the other months wait as cold rows. The chain has the largest cold quota
+    /// and the wall clock.
     async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits, hot: Hot) -> Role {
+        let wiring = Wiring {
+            hot,
+            cold_quota: store_chain::COLD_QUOTA_MAX,
+            clock: Arc::new(store_chain::Wall),
+            checks: false,
+        };
+        Role::start_with(db, ids, limits, wiring).await
+    }
+
+    async fn start_with(
+        db: &TempDb,
+        ids: Arc<dyn Ids>,
+        limits: governor::Limits,
+        wiring: Wiring,
+    ) -> Role {
         // The epoch length of the governor goes to the chain, as in the role.
         let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
-        let writer = db.writer().await.with_inputs(chain::Inputs {
+        let writer = db.writer().await.with_inputs(store_chain::Inputs {
             epoch: epoch_rx,
-            hot: watch::channel(hot).1,
-            ..chain::Inputs::default()
+            hot: watch::channel(wiring.hot).1,
+            cold_quota: wiring.cold_quota,
+            clock: wiring.clock,
         });
         let (items, items_rx) = mpsc::channel(512);
         let (acks_tx, acks) = watch::channel(None);
@@ -674,7 +729,7 @@ impl Role {
             acks: acks.clone(),
             running: writer.chain_running(),
         };
-        let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
+        let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
         let store = Arc::new(db.store_as("collect").await);
         let map = admit::SharedMap::default();
         let shares = Shares::default();
@@ -703,10 +758,10 @@ impl Role {
             admission,
             stopping_rx,
         ));
-        let (tap, saw, forward) = tap(stage_tx);
+        let actors: Actors = Arc::default();
+        let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
         let shared = shared(ids, &NetMetrics::default(), &map);
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
-        let actors: Actors = Arc::default();
         let board = Board::default();
         let rows = Rows::start(
             Coordination::connect(&db.postgres_url()).await.unwrap(),
@@ -1724,7 +1779,7 @@ async fn bandwidth_caps_history() {
     );
 }
 
-/// The loopback address of relay `i` of `bandwidth_caps_history`.
+/// The loopback address of relay `i` when each relay has its own (`bandwidth_caps_history`, `OWN_ADDRESS`).
 fn relay_ip(i: usize) -> Ipv4Addr {
     Ipv4Addr::new(127, 0, 1, u8::try_from(i + 1).unwrap())
 }
@@ -1778,3 +1833,5 @@ fn bandwidth_config(bandwidth: &str) -> config::Derived {
     std::fs::remove_file(&path).unwrap();
     checked.valid.unwrap().1
 }
+
+mod chain;
