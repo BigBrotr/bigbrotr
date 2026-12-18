@@ -428,8 +428,7 @@ async fn cold_relay_quota_ends_only_its_live() {
     // Only the hostile relay ever had cold bytes.
     let seen = seen.lock().unwrap().clone();
     assert!(
-        seen.iter()
-            .all(|s| s.relays.keys().all(|r| *r == hostile)),
+        seen.iter().all(|s| s.relays.keys().all(|r| *r == hostile)),
         "another relay had cold rows"
     );
     // The replay log: the old-month bytes each relay sent.
