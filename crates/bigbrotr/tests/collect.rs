@@ -1348,8 +1348,9 @@ async fn gap_rows(db: &TempDb) -> Vec<GapRow> {
 
 // Property: the `req` session of a recovery claims no window. After a restart every gap session of each relay ends
 // `interrupted` with `t_from` = `t_to` = `until` + 1; its filter has `since` = W − 120 s, W read by SQL before the
-// restart, and `until` = the second of its `started`; no `req` session is `ok`, no cursor moves, and after a clean stop
-// every invariant of doctor/1 is 0. The relays hold 600 events of the gap, more than the page of strfry (500), and 50
+// restart, and `until` = the second of its `started`; no `req` session is `ok`, no history cursor moves and no `pinned`
+// is set; the live `pos` of each relay whose recovery got its `EOSE` is NULL, and of relay 3, whose recoveries got
+// none, stays W, the start of its gap (from v0.2, #1309); after a clean stop every invariant of doctor/1 is 0. The relays hold 600 events of the gap, more than the page of strfry (500), and 50
 // events after it, and answer: relay 0 the 600 and `EOSE`; relay 1 also the 50 after `until` (`IgnoreUntil`), which
 // admission drops as `out_of_filter`; relay 2 none and `EOSE` (`EmptyAnswer`: an answer cut before the events of the
 // window); relay 3 no `EOSE` (`NoEose`). While relay 3 has no answer, a second collect exits 1, then relay 3 drops its
@@ -1478,13 +1479,15 @@ async fn gap_session_claims_no_window() {
     let moved: i64 = db
         .postgres()
         .query_one(
-            "SELECT count(*) FROM cursor WHERE pos IS NOT NULL OR pinned IS NOT NULL",
+            "SELECT count(*) FROM cursor WHERE stream = 'history' OR pinned IS NOT NULL",
             &[],
         )
         .await
         .unwrap()
         .get(0);
     assert_eq!(moved, 0);
+    let ids = relay_ids(&db, &net).await;
+    assert_eq!(live_pos(&db, &ids).await, [None, None, None, Some(w)]);
     assert_invariants_zero(&invariants(&db).await, &log);
     assert_doctor_zero(&db);
 }
