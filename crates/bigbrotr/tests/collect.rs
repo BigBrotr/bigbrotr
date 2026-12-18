@@ -18,6 +18,8 @@ use bigbrotr_store::testkit::TempDb;
 
 #[path = "collect/admit.rs"]
 mod admit;
+#[path = "collect/chain.rs"]
+mod chain;
 mod common;
 #[path = "collect/flow.rs"]
 mod flow;
@@ -51,6 +53,16 @@ fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
         }
     }
     env
+}
+
+/// `n` events of the `n` seconds before now. Their months are the current and the previous one, which are always hot
+/// (docs/spec/flow.md#epoch, "Hot and cold months"): no row of them waits 300 s in a cold buffer.
+fn recent(n: usize) -> Vec<Event> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    synthetic_at(n, now - u64::try_from(n).unwrap())
 }
 
 /// collect on the relays `urls` with the environment of `env`, stdout to null.
@@ -430,7 +442,7 @@ async fn backends_ended_lock_taken_again() {
     net.restart(1).await.unwrap();
     live_open(&db, &c, 2).await;
     assert_eq!(session_blocks(&db).await, 1);
-    let event = synthetic(1).remove(0);
+    let event = recent(1).remove(0);
     net.publish(0, event.clone());
     wait_until("the pushed copy is a live sighting", &c, || async {
         count(&db, "SELECT count() FROM sightings WHERE method = 'live'").await >= 1
@@ -1464,7 +1476,7 @@ async fn full_channel_stops_reads() {
     let net = replay(RELAYS, Vec::new(), Rate::off()).await;
     // 10 events before the stall, then one burst for each relay; the 10 are read seconds before, and the bucket
     // gains 500 tokens a second.
-    let events = synthetic(10 + RELAYS * BURST);
+    let events = recent(10 + RELAYS * BURST);
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, u64::try_from(RELAYS).unwrap()).await;
     let start_kb = c.rss_kb();

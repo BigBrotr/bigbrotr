@@ -5,13 +5,12 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use bigbrotr_replay::Rate;
-use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::testkit::TempDb;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
-use super::live_only;
+use super::{live_only, recent};
 
 /// One GET of `/metrics`: the samples by their name with labels, or `None` when the port does not answer. A whole
 /// answer only: the body has the bytes of its `Content-Length` and ends with `# EOF`.
@@ -97,7 +96,7 @@ async fn role_counts_in_served_metrics() {
     assert!(first.contains_key(CONNECTIONS), "{first:?}");
     live_open(&db, &c, 2).await;
 
-    let events = synthetic(100);
+    let events = recent(100);
     for e in &events {
         net.publish(0, e.clone());
         net.publish(1, e.clone());
