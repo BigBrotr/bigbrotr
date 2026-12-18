@@ -204,40 +204,38 @@ prune() {
 # The units come from cargo metadata of the checkout when the gate runs, never from a list of binaries: a test binary
 # added later is in a share at once, and full fails if cargo test ran a binary that is in no unit.
 # The split: the units by weight, heaviest first (ties by name), each into the share with the least weight so far
-# (ties: the lower share). Greedy on weights, not round robin: a few binaries hold most of the time (chain, ops, migrate,
-# collect and schema: 66 % of the test seconds on 2026-12-17), and round robin by name can put two in one share. No state and no clock: every runner computes the same
+# (ties: the lower share). Greedy on weights, not round robin: a few binaries hold most of the time (collect, ops and
+# chain: 40 % of the test seconds on 2026-12-18), and round robin by name can put two in one share. No state and no clock: every runner computes the same
 # shares from the same commit. A stale weight costs balance, never coverage.
-# WEIGHTS: seconds per unit on 4 cores as a hosted runner has (the 4 shares of 2026-12-17, cores 20-23, a busy host),
+# WEIGHTS: seconds per unit on 4 cores as a hosted runner has (the 4 share jobs of the hosted push run of e0424120, 2026-12-18),
 # those of 5 s or more; tools/gate weights prints them from a log (cat the share logs into one). A unit not listed
-# weighs 1. A 16-core log is no source: there the heavy binaries weigh less, and the shares came out 1.5 x apart.
+# weighs 1. Take them from a hosted run: the weights of 2026-12-17 came from a busy local host and put chain at 659 s
+# against 74 s hosted, so share 4 took 484 s and share 1 145 s.
 WEIGHTS='
---test chain 659
---test ops 492
---test migrate 262
---test collect 171
---test schema 154
---test testkit 101
---test dedupe 100
---test deploy 81
---bin bigbrotr 72
---test census_epoch 68
---test neg 48
---test coverage 45
---test pg 44
---test dedupe_memory 44
---test governor 33
---test config 33
---lib 31
---test live_pause 21
---test cli 19
---test collect_lock 18
---test logs 14
---test disk 10
---test metrics 10
---test url 8
---test live 7
---test differential 6
---test walk 5
+--test collect 102
+--test ops 101
+--test chain 74
+--bin bigbrotr 46
+--test neg 41
+--test config 40
+--test dedupe_memory 37
+--lib 32
+--test schema 30
+--test migrate 28
+--test live_pause 20
+--test pg 17
+--test bandwidth 15
+--test census_epoch 14
+--test deploy 13
+--test dedupe 10
+--test collect_lock 10
+--test walk 9
+--test status 9
+--test testkit 9
+--test logs 8
+--test loadtest 6
+--test url 6
+--test metrics 5
 '
 
 # $1: list N | part I N | covered FILE (the JSON of cargo test --no-run) | weights LOG. In the root of a checkout.
