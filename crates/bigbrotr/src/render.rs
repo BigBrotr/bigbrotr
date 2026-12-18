@@ -4,8 +4,10 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::MigrateDoc;
-use bigbrotr_store::ops::doctor::DoctorDoc;
+use bigbrotr_store::ops::doctor::{DoctorDoc, Severity};
+use bigbrotr_store::ops::prune::PruneDoc;
 use bigbrotr_store::ops::scrub::ScrubDoc;
+use bigbrotr_store::ops::{Marks, OpsReport};
 use serde_json::Value;
 
 use crate::cli::Style;
@@ -363,6 +365,26 @@ fn bare(value: &Value) -> String {
     }
 }
 
+/// The document of an operations command.
+pub(crate) fn ops(report: &OpsReport, style: &Style) -> String {
+    match report {
+        OpsReport::Doctor(doc) => doctor(doc, style),
+        OpsReport::Scrub(doc) => scrub(doc, style),
+        OpsReport::Prune(doc) => prune(doc, style),
+        OpsReport::Reconcile(doc) => doc.text(),
+        OpsReport::Backup(doc) => doc.render(Marks::PIPE),
+    }
+}
+
+/// `prune` (docs/spec/cli.md#prune): the text of the store, with `✓` and `✗` on a terminal and words in a pipe.
+pub(crate) fn prune(doc: &PruneDoc, style: &Style) -> String {
+    let (ok, error) = (style.ok(), style.fail());
+    doc.render(Marks {
+        ok: &ok,
+        error: &error,
+    })
+}
+
 /// `migrate`: one line per migration applied, then the schema of each engine.
 pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
     let mut s = String::new();
@@ -438,7 +460,13 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
                 "invariants",
                 inv.list()
                     .into_iter()
-                    .map(|(key, n)| Item::count(key, n, Some(n == 0)))
+                    .map(|(key, n)| {
+                        if doc.prune.is_some() && WRITE_CHAIN.contains(&key) {
+                            Item::noted(key, n, "prune in progress")
+                        } else {
+                            Item::count(key, n, Some(n == 0))
+                        }
+                    })
                     .collect(),
             ));
         }
@@ -494,24 +522,42 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
         );
     }
     for f in &doc.findings {
-        if style.tty {
-            // The spec names an invariant by itself: "cursors beyond acknowledged", not "invariants cursors ...".
-            let name = f.key.replace(['.', '_'], " ");
-            let name = name.strip_prefix("invariants ").unwrap_or(&name);
-            let _ = writeln!(s, "{name}: {}", f.detail);
-            let _ = writeln!(s, "Fix it without deleting anything:");
-            for fix in &f.fix {
-                let _ = writeln!(s, "  {fix}");
+        match (f.severity, style.tty) {
+            // A warning goes on: its detail says what it is ("prune in progress: …"), and its fix is no repair.
+            (Severity::Warning, true) => {
+                let _ = writeln!(s, "{} {}", style.warning(), f.detail);
+                for fix in &f.fix {
+                    let _ = writeln!(s, "  {fix}");
+                }
             }
-        } else {
-            let _ = writeln!(s, "{}\t{}\t{}", style.fail(), f.key, f.detail);
-            for fix in &f.fix {
-                let _ = writeln!(s, "fix\t{}\t{fix}", f.key);
+            (Severity::Problem, true) => {
+                // The spec names an invariant by itself: "cursors beyond acknowledged", not "invariants cursors ...".
+                let name = f.key.replace(['.', '_'], " ");
+                let name = name.strip_prefix("invariants ").unwrap_or(&name);
+                let _ = writeln!(s, "{name}: {}", f.detail);
+                let _ = writeln!(s, "Fix it without deleting anything:");
+                for fix in &f.fix {
+                    let _ = writeln!(s, "  {fix}");
+                }
+            }
+            (severity, false) => {
+                let mark = match severity {
+                    Severity::Problem => style.fail(),
+                    Severity::Warning => style.warning(),
+                };
+                let _ = writeln!(s, "{mark}\t{}\t{}", f.key, f.detail);
+                for fix in &f.fix {
+                    let _ = writeln!(s, "fix\t{}\t{fix}", f.key);
+                }
             }
         }
     }
     s
 }
+
+/// The two invariants of the write chain: a prune between its steps raises them, so while one is `running` they are
+/// shown with their note and no mark (docs/spec/data.md#prune-restart).
+const WRITE_CHAIN: [&str; 2] = ["sightings_without_event", "events_without_sighting"];
 
 /// One item of a `doctor` section: its key, its value for people and for a pipe, and its check when it has one.
 struct Item {
@@ -551,6 +597,16 @@ impl Item {
             text: thousands(n),
             bare: n.to_string(),
             good,
+        }
+    }
+
+    /// A count that is not judged now, with the reason: `events without sighting 5 (prune in progress)`.
+    fn noted(key: &'static str, n: u64, note: &str) -> Item {
+        Item {
+            key,
+            text: format!("{} ({note})", thousands(n)),
+            bare: format!("{n}\t{note}"),
+            good: None,
         }
     }
 
@@ -643,11 +699,12 @@ pub(crate) fn thousands(n: u64) -> String {
 mod tests {
     use bigbrotr_store::ops::doctor::{
         Data, DiskFree, DoctorDoc, DoctorFormat, EngineState, Engines, Finding, Invariants,
-        SchemaState, Schemas, Severity, Summary,
+        PruneInProgress, SchemaState, Schemas, Severity, Summary,
     };
+    use bigbrotr_store::ops::prune::{PruneDoc, PruneFormat};
     use bigbrotr_store::ops::scrub::{ScrubDoc, ScrubFormat};
 
-    use super::{doctor, scrub, thousands};
+    use super::{doctor, prune, scrub, thousands};
     use crate::cli::Style;
 
     const TERMINAL: Style = Style {
@@ -824,6 +881,116 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             text.ends_with("\x1b[32m✓\x1b[0m 10 ok · 0 warnings · 0 problems\n"),
             "{text}"
         );
+    }
+
+    /// The `doctor/1` of a database with a prune stopped after step 2: the events of its months have no sighting.
+    fn stopped_prune() -> DoctorDoc {
+        let mut doc = doctor_doc(0);
+        doc.invariants = Some(Invariants {
+            events_without_sighting: 6,
+            ..Invariants::default()
+        });
+        doc.prune = Some(PruneInProgress {
+            id: 1,
+            what: "months".into(),
+            months: vec![202_411, 202_412],
+            step: 2,
+        });
+        doc.findings = vec![Finding {
+            key: "prune".into(),
+            severity: Severity::Warning,
+            detail: "prune in progress: months 2024-11 → 2024-12, step 2 of 3".into(),
+            fix: vec!["the next start of maintain finishes it".into()],
+        }];
+        doc.summary = Summary {
+            ok: 10,
+            warn: 1,
+            fail: 0,
+        };
+        doc
+    }
+
+    // Property: while a prune runs, the two invariants of the write chain carry the note "prune in progress" and no
+    // mark, the other four keep theirs, and the warning is printed as a warning with its fix, never under "Fix it
+    // without deleting anything"; in a pipe the note is the fourth cell and the warning row starts with `warning:`.
+    // Source of truth: docs/spec/cli.md#doctor ("warns `prune in progress: <what> <arg>, step <n> of 3` and does not
+    // count events_without_sighting and sightings_without_event") and docs/spec/data.md#prune-restart.
+    #[test]
+    fn doctor_prune_in_progress() {
+        let doc = stopped_prune();
+        let text = doctor(&doc, &TERMINAL);
+        assert!(
+            text.contains(
+                "invariants  sightings without event 0 (prune in progress) · events without sighting 6 (prune in \
+                 progress)\n            sessions beyond data 0 ✓ · cursors beyond acknowledged 0 ✓\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "✓ 10 ok · 1 warning · 0 problems\nwarning: prune in progress: months 2024-11 → 2024-12, step 2 of \
+                 3\n  the next start of maintain finishes it\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Fix it without deleting anything"), "{text}");
+        let pipe = doctor(&doc, &PIPE);
+        assert!(
+            pipe.contains("invariants\tevents_without_sighting\t6\tprune in progress\n"),
+            "{pipe}"
+        );
+        assert!(
+            pipe.ends_with(
+                "warning:\tprune\tprune in progress: months 2024-11 → 2024-12, step 2 of 3\nfix\tprune\tthe next \
+                 start of maintain finishes it\n"
+            ),
+            "{pipe}"
+        );
+        // With no prune running the same values are judged.
+        let judged = doctor(
+            &DoctorDoc {
+                prune: None,
+                ..stopped_prune()
+            },
+            &TERMINAL,
+        );
+        assert!(judged.contains("events without sighting 6 ✗"), "{judged}");
+    }
+
+    // Property: the result line of a prune has `✓` on a terminal and `ok` in a pipe. Source of truth: the example of
+    // docs/spec/cli.md#prune ("✓ dropped 49 months · … · marker removed for 2020-11 → 2024-12") and the "Pipe or file"
+    // row of docs/spec/cli.md#output.
+    #[test]
+    fn prune_marks_of_the_terminal() {
+        let doc = PruneDoc {
+            format: PruneFormat::V1,
+            ok: true,
+            before: "2025-01".into(),
+            dry_run: false,
+            months: vec![202_011, 202_412],
+            samples_months: Vec::new(),
+            rows: 1_000,
+            bytes: 412_000_000_000,
+            id: Some(1),
+            finished: Vec::new(),
+            rebuilds: Vec::new(),
+            free_bytes: Some(412_000_000_000),
+        };
+        let terminal = prune(&doc, &TERMINAL);
+        let last = terminal.lines().last().unwrap();
+        assert!(last.starts_with("✓ dropped 2 months"), "{terminal}");
+        assert!(
+            last.ends_with(
+                "marker removed for 2020-11 → 2024-12 (presence there: unknown, removed)"
+            ),
+            "{terminal}"
+        );
+        let pipe = prune(&doc, &PIPE);
+        assert!(
+            pipe.lines().last().unwrap().starts_with("ok dropped"),
+            "{pipe}"
+        );
+        assert!(!pipe.contains('✓'), "{pipe}");
     }
 
     fn scrub_doc(bad_ids: &[&str]) -> ScrubDoc {

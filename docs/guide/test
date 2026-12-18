@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""docs/guide/test: the tests of docs/guide/build and docs/guide/check, on the real binary and the real mdBook.
+
+Needs the bigbrotr binary of this tree (--bin, $BIGBROTR_BIN or bigbrotr on PATH), mdBook ($MDBOOK or mdbook on PATH)
+and unshare with --map-current-user (the build runs with no network). Scratch files go to $TMPDIR."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+GUIDE = Path(__file__).resolve().parent
+sys.path.insert(0, str(GUIDE))
+sys.dont_write_bytecode = True
+import guide  # noqa: E402
+
+ROOT = guide.ROOT
+BIN = guide.find("bigbrotr", None, "BIGBROTR_BIN")
+MDBOOK = str(guide.find("mdbook", None, "MDBOOK"))
+
+# A binary that runs the real one, except: --version prints the version of fake.json, a help text gets the line
+# "help" of fake.json, schema metrics gets one more row, and the words of "refuse" fail as clap fails. It reads
+# fake.json beside itself: the build gives the binary no variable of its caller.
+FAKE = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+here = os.path.dirname(os.path.abspath(__file__))
+cfg = json.load(open(os.path.join(here, "fake.json")))
+a = sys.argv[1:]
+if a == ["--version"]:
+    print("bigbrotr " + cfg["version"]); sys.exit(0)
+for words in cfg["refuse"]:
+    if a[:len(words)] == words:
+        print("error: unrecognized subcommand", file=sys.stderr); sys.exit(2)
+r = subprocess.run([cfg["real"], *a], capture_output=True, text=True)
+out = r.stdout
+if a and a[-1] == "--help":
+    out += cfg["help"] + "\n"
+if a == ["schema", "metrics"]:
+    out += cfg["metric"] + "\n"
+sys.stdout.write(out); sys.stderr.write(r.stderr); sys.exit(r.returncode)
+'''
+
+
+# The text of each file of the root of the check tests. Every file holds the command of the marker test, so only its
+# name decides whether it is a test script.
+HELD = """#!/bin/sh
+# bigbrotr serve snapshot --out <dir> --event <id>
+./bigbrotr config check > /dev/null
+bigbrotr --version
+"""
+
+
+def check(path, *args, root=ROOT):
+    """docs/guide/check of a root, on a guide folder."""
+    return subprocess.run([str(root / "docs/guide/check"), str(path), *args], capture_output=True, text=True)
+
+
+def html_files(folder):
+    return sorted(p for p in folder.rglob("*.html") if "design" not in p.relative_to(folder).parts)
+
+
+class Check(unittest.TestCase):
+    """docs/guide/check: each command shown is tied to a test (docs/spec/product.md#smaller-outputs)."""
+
+    @classmethod
+    def setUpClass(cls):
+        # A root of its own, with a copy of the check and scripts written here: no fixture reads the text or the
+        # mode of a held-out script of the repository, so a change there never fails these tests.
+        cls.root = Path(tempfile.mkdtemp(prefix="guide-check-"))
+        own = cls.root / "docs/guide"
+        shutil.copytree(GUIDE / "tests", own / "tests")
+        for name in ("check", "guide.py"):
+            shutil.copy2(GUIDE / name, own / name)
+        cls.fixtures = own / "tests/fixtures"
+        cls.held = cls.root / "tests/acceptance/v9.9-held.sh"
+        files = {"tests/acceptance/v9.9-held.sh": 0o644, "tests/acceptance/lib.sh": 0o755,
+                 "tests/acceptance/run": 0o755, "tests/acceptance/sub/v9.9-held.sh": 0o755,
+                 "tests/acceptance/v9.9-dir.sh/held.sh": 0o755, "tests/load/v9.9-load.sh": 0o755,
+                 "docs/guide/index.md": 0o644}
+        for name, mode in files.items():
+            path = cls.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(HELD)
+            path.chmod(mode)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.root)
+
+    def fixture(self, name, *args):
+        return check(self.fixtures / name, *args, root=self.root)
+
+    def page(self, marker):
+        """A guide folder with one page: the command bigbrotr --version under this marker."""
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        (folder / "SUMMARY.md").write_text("# Summary\n\n- [Page](page.md)\n")
+        (folder / "page.md").write_text("# Page\n\n<!-- test: %s -->\n```sh\nbigbrotr --version\n```\n" % marker)
+        return check(folder, "--bin", str(BIN), root=self.root)
+
+    def test_the_guide_passes_with_its_binary_and_its_docs_blocks_run(self):
+        r = check(GUIDE, "--bin", str(BIN), "--run-bin", str(BIN))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_page_with_each_kind_of_tied_command_passes(self):
+        r = self.fixture("ok", "--bin", str(BIN), "--run-bin", str(BIN))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_each_broken_page_exits_1_and_names_its_reason(self):
+        # The source of truth: the rule each fixture breaks, written here, not read from the check.
+        cases = {
+            "no-test": "names no test",
+            "script-lacks": "the test script v9.9-held.sh does not hold the command: ./bigbrotr config check --strict",
+            "script-comment": "the test script v9.9-held.sh does not hold the command: bigbrotr serve snapshot",
+            "hidden": "a \"$ \" line in a text block",
+            "unsafe": "unsafe markup",
+            "include": "unsafe markup '{{#'",
+            "unlisted": "other.md: the page is not in SUMMARY.md",
+            "unknown-command": "bigbrotr does not take 'bigbrotr nosuchcommand'",
+            "unknown-flag": "bigbrotr does not take 'bigbrotr status --nosuchflag'",
+        }
+        for name, reason in cases.items():
+            with self.subTest(name):
+                r = self.fixture(name, "--bin", str(BIN))
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(reason, r.stderr)
+
+    def test_a_held_out_script_is_a_test_script_whatever_its_mode(self):
+        # The source of truth: tests/acceptance/run runs sh "$check", so a script needs no executable bit.
+        for mode in (0o755, 0o644):
+            with self.subTest(oct(mode)):
+                self.held.chmod(mode)
+                r = self.page("v9.9-held.sh")
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_file_that_the_runner_does_not_run_is_no_test_script(self):
+        # The source of truth: tests/acceptance/run takes "$1/$2"-*.sh, the files vX.Y-*.sh of its own folder, and
+        # no other. Each name but the last three is a file of the root that holds the command, and each script
+        # is executable: only the name refuses it.
+        markers = ("lib.sh", "run", "sub/v9.9-held.sh", "tests/load/v9.9-load.sh", "../load/v9.9-load.sh",
+                   "docs/guide/index.md", "../../docs/guide/index.md", "docs/guide/tests/fixtures/ok/page.md",
+                   "v9.9-dir.sh", "v0.0-no-such-script.sh", "../../etc/passwd")
+        for marker in markers:
+            with self.subTest(marker):
+                r = self.page(marker)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn("the test script %s is no held-out script" % marker, r.stderr)
+        # One name for each script: its file name, never a path.
+        self.assertEqual(self.page("tests/acceptance/v9.9-held.sh").returncode, 1)
+
+    def test_unsafe_markup_names_the_script_and_the_event_attribute(self):
+        r = self.fixture("unsafe")
+        self.assertIn("'<script'", r.stderr)
+        self.assertIn("'onerror='", r.stderr)
+
+    def test_a_command_that_does_not_exist_fails_only_with_the_binary(self):
+        self.assertEqual(self.fixture("unknown-command").returncode, 0)
+        self.assertEqual(self.fixture("unknown-command", "--bin", str(BIN)).returncode, 1)
+
+    def test_a_docs_block_that_fails_fails_the_run(self):
+        folder = Path(tempfile.mkdtemp(dir=self.root)) / "g"
+        shutil.copytree(self.fixtures / "ok", folder)
+        page = folder / "page.md"
+        page.write_text(page.read_text().replace("bigbrotr --version", "bigbrotr --version\nfalse"))
+        r = check(folder, "--run-bin", str(BIN), root=self.root)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("page.md:6: the block exited 1", r.stderr)
+
+
+class Build(unittest.TestCase):
+    """docs/guide/build: the site, the references from the binary, every version from its own tree and binary."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="guide-test-"))
+        cls.site = guide.build(cls.tmp / "site", BIN, [], MDBOOK)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def fake(self, **cfg):
+        folder = Path(tempfile.mkdtemp(dir=self.tmp))
+        base = {"version": guide.workspace_version(ROOT), "refuse": [], "help": "", "metric": "", "real": str(BIN)}
+        (folder / "fake.json").write_text(json.dumps(dict(base, **cfg)))
+        (folder / "bigbrotr").write_text(FAKE)
+        (folder / "bigbrotr").chmod(0o755)
+        return folder / "bigbrotr"
+
+    def test_the_site_has_its_pages(self):
+        # design/study/tools/build.py --check renders design/ in two browsers: pages.yml runs it before the build.
+        for page in ("index.html", "operators/index.html", "docs/dev/index.html", "design/study/index.html"):
+            self.assertTrue((self.site / page).is_file(), page)
+
+    def test_the_command_reference_has_a_section_per_command_of_help(self):
+        top = subprocess.run([str(BIN), "--help"], capture_output=True, text=True, check=True).stdout
+        names = re.findall(r"^  ([a-z][a-z0-9-]*)  ", top.split("Commands:")[1].split("\n\n")[0], re.M)
+        names.remove("help")
+        page = (self.site / "docs/dev/reference/commands.html").read_text()
+        self.assertGreater(len(names), 10)
+        for name in names:
+            self.assertIn('<h2 id="bigbrotr-%s">' % name, page)
+        self.assertEqual(len(re.findall(r"<h2 id=", page)), len(names))
+
+    def test_the_configuration_reference_has_a_row_per_key_of_config_check(self):
+        env = {"PATH": os.environ["PATH"], "BIGBROTR_SEEDS": str(ROOT / "config/tracer-seeds.txt")}
+        doc = json.loads(subprocess.run([str(BIN), "--json", "config", "check", str(ROOT / "config/example.toml")],
+                                        capture_output=True, text=True, env=env).stdout)
+        page = (self.site / "docs/dev/reference/configuration.html").read_text()
+        keys = [v["key"] for v in doc["values"]]
+        self.assertGreater(len(keys), 5)
+        self.assertEqual(len(re.findall(r"<tr id=", page)), len(keys))
+        for key in keys:
+            self.assertIn("<td>%s</td>" % key, page)
+
+    def test_metrics_and_schemas_come_from_the_binary(self):
+        metrics = subprocess.run([str(BIN), "schema", "metrics"], capture_output=True, text=True).stdout
+        page = (self.site / "docs/dev/reference/metrics.html").read_text()
+        for name in re.findall(r"^\| `([a-z_]+)`", metrics, re.M):
+            self.assertIn('<tr id="%s">' % name, page)
+        status = json.loads((self.site / "docs/dev/reference/schemas/status.json").read_text())
+        real = json.loads(subprocess.run([str(BIN), "schema", "json", "status"], capture_output=True, text=True).stdout)
+        self.assertEqual(status, real)
+
+    def test_the_pages_hold_no_script_and_no_link_to_a_missing_file(self):
+        for page in html_files(self.site):
+            text = page.read_text()
+            self.assertNotRegex(text, r"(?i)<script", page)
+            for href in re.findall(r'(?:href|src)="([^"#]+)"', text):
+                if not href.startswith("https://"):
+                    self.assertTrue((page.parent / href).resolve().exists(), "%s links %s" % (page, href))
+
+    def test_hostile_help_text_and_metric_help_are_escaped(self):
+        fake = self.fake(help='<script>alert("help")</script>', metric="| `bb_x` | gauge | - | <img src=x onerror=alert(1)> |")
+        site = guide.build(self.tmp / "hostile", fake, [], MDBOOK)
+        for page in html_files(site):
+            self.assertNotRegex(page.read_text(), r"(?i)<script|<img src=x", page)
+        self.assertIn("&lt;script&gt;alert(",
+                      (site / "docs/dev/reference/commands.html").read_text())
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", (site / "docs/dev/reference/metrics.html").read_text())
+
+    def test_a_changed_help_text_shows_at_the_next_build(self):
+        site = guide.build(self.tmp / "stale", self.fake(help="HELP-ONE"), [], MDBOOK)
+        site = guide.build(site, self.fake(help="HELP-TWO"), [], MDBOOK)
+        page = (site / "docs/dev/reference/commands.html").read_text()
+        self.assertIn("HELP-TWO", page)
+        self.assertNotIn("HELP-ONE", page)
+
+    def test_a_binary_of_another_version_or_without_a_command_of_the_guide_fails(self):
+        earlier = guide.build(self.tmp / "race-version", BIN, [], MDBOOK)
+        with self.assertRaises(SystemExit) as e:
+            guide.build(earlier, self.fake(version="9.9.9"), [], MDBOOK)
+        self.assertIn("build both from one commit", str(e.exception))
+        self.assertTrue((earlier / "docs/dev/reference/commands.html").is_file(), "a failed build left the earlier site")
+        with self.assertRaises(SystemExit) as e:
+            guide.build(self.tmp / "race-command", self.fake(refuse=[["schema", "json", "status"]]), [], MDBOOK)
+        self.assertIn("index.md", str(e.exception))
+        self.assertIn("bigbrotr schema json status", str(e.exception))
+
+    def test_a_folder_that_is_no_site_is_never_replaced(self):
+        keep = self.tmp / "keep"
+        keep.mkdir()
+        (keep / "file").write_text("mine")
+        for out in (keep, ROOT, ROOT.parent):
+            with self.assertRaises(SystemExit):
+                guide.build(out, BIN, [], MDBOOK)
+        self.assertEqual((keep / "file").read_text(), "mine")
+
+    def test_a_tag_builds_its_version_beside_dev_from_its_own_tree(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        for path in ("Cargo.toml", "config", "design", "docs/guide", "tests/acceptance"):
+            src, dst = ROOT / path, repo / path
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__")) if src.is_dir() else shutil.copy2(src, dst)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        # v0.2.0: a tag from before the site, with no docs/guide/: no /docs/0.2/, and the site still builds.
+        subprocess.run(git + ["add", "Cargo.toml", "config"], check=True)
+        subprocess.run(git + ["commit", "-qm", "before the site"], check=True)
+        subprocess.run(git + ["tag", "v0.2.0"], check=True)
+        # v0.3.0: its page ties a command to a held-out script that the head removes after the tag.
+        index, held = repo / "docs/guide/index.md", repo / "tests/acceptance/v9.9-held.sh"
+        head = index.read_text().replace("# Documents", "# Documents of the head")
+        index.write_text(index.read_text() + "\nHeld at the tag:\n\n<!-- test: v9.9-held.sh -->\n```sh\nbigbrotr --version\n```\n")
+        held.write_text(HELD)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "tag"], check=True)
+        subprocess.run(git + ["tag", "v0.3.0"], check=True)
+        index.write_text(head)
+        held.unlink()
+        subprocess.run(git + ["commit", "-qam", "head"], check=True)
+        site = guide.build(self.tmp / "tagged", BIN, [("v0.2.0", BIN), ("v0.3.0", BIN)], MDBOOK, root=repo)
+        self.assertFalse((site / "docs/0.2").exists())
+        dev, tagged = (site / "docs/dev/index.html").read_text(), (site / "docs/0.3/index.html").read_text()
+        self.assertIn("Documents of the head", dev)
+        self.assertNotIn("Documents of the head", tagged)
+        # The check of a tag reads the scripts of the tag: the script that the head removed still ties the command.
+        self.assertIn("Held at the tag", tagged)
+        self.assertNotIn("Held at the tag", dev)
+        self.assertIn("documents for 0.3", tagged)
+        self.assertTrue((site / "docs/0.3/reference/commands.html").is_file())
+
+    def test_the_build_needs_no_network_no_secret_and_no_root(self):
+        self.assertNotEqual(os.getuid(), 0)
+        env = dict(os.environ, BIGBROTR_CONFIG="/run/secrets/SECRET-MARKER", BIGBROTR_BIN=str(BIN), MDBOOK=MDBOOK)
+        out = self.tmp / "offline"
+        r = subprocess.run(["unshare", "--net", "--map-current-user", str(GUIDE / "build"), str(out)], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for page in html_files(out):
+            self.assertNotIn("SECRET-MARKER", page.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

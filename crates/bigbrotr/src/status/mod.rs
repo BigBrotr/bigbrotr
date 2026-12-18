@@ -21,8 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Failure, Global, Out, StatusArgs, StatusCmd, Why};
-use crate::config::{self, COLD_PER_RELAY, Derived, Free};
-use crate::date::Date;
+use crate::config::{COLD_PER_RELAY, Derived, Free};
 use stages::{Collect, Inputs};
 
 /// A collect whose tick is older than 3 ticks is `stale` (docs/spec/flow.md#status).
@@ -559,7 +558,8 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 .map(|doc| out.document(&doc, |style| text::relay(&doc, style)))
         }
         None => {
-            let derived = match limits_of(global, out) {
+            let derived = match crate::derived(global, out, "status has no limits to compare with")
+            {
                 Ok(d) => d,
                 Err(code) => return code,
             };
@@ -626,33 +626,6 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
             ),
             1,
         ),
-    }
-}
-
-/// The limits of the file of `-c`: the ones that `config check` derives. `Err` is the exit code after the problem.
-fn limits_of(global: &Global, out: &Out) -> Result<Derived, u8> {
-    let checked = config::check(&global.config, Date::today(), config::seeds::Seeds::load());
-    match checked.valid.or(checked.unbuilt) {
-        Some((_, derived)) => Ok(derived),
-        None => Err(out.problem(
-            &ProblemDoc::new(
-                "config",
-                format!(
-                    "{} has an error, so status has no limits to compare with",
-                    global.config.display()
-                ),
-                400,
-                checked
-                    .errors
-                    .first()
-                    .map_or_else(String::new, |f| f.message.clone()),
-                vec![format!(
-                    "bigbrotr config check -c {}",
-                    global.config.display()
-                )],
-            ),
-            2,
-        )),
     }
 }
 
