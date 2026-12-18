@@ -250,6 +250,22 @@ pub const ROWS: [Row; 6] = [
     },
 ];
 
+/// Row 17 of docs/EXIT.md#v0.3, the read load: the numbers of its pass cell in their order, on the `read` measures
+/// of docs/spec/code.md#load-report (`loadtest::read_pass_values_match_exit_md`). `judge_as("read", …)` judges it.
+pub const READ: Row = Row {
+    row: 17,
+    stage: "v0.3",
+    test: "read load",
+    items: &[
+        pass(&["chain_p50_s"], None, Op::Below, 2.0),
+        pass(&["point_p99_ms"], None, Op::AtMost, 200.0),
+        pass(&["relays_of_event_p99_ms"], None, Op::AtMost, 500.0),
+        pass(&["writer_sightings_per_s"], None, Op::AtLeast, 300_000.0),
+        pass(&["writer_events_per_s"], None, Op::AtLeast, 20_000.0),
+    ],
+    named: &[],
+};
+
 /// The measures of a row, in the order of its items.
 pub fn measures_of(row: &Row) -> Vec<&'static str> {
     row.items
@@ -275,6 +291,11 @@ pub enum Verdict {
 /// Judges `row` on the measures of the run. A measure of the row with no value makes the row `not run`, unless
 /// `missing` names why first.
 pub fn judge(row: &Row, measures: &[Measure], missing: Option<&str>) -> Verdict {
+    judge_as(&row.row.to_string(), row, measures, missing)
+}
+
+/// `judge` on the measures whose `row` is `key`: `read` for `READ`.
+pub fn judge_as(key: &str, row: &Row, measures: &[Measure], missing: Option<&str>) -> Verdict {
     if let Some(why) = missing {
         return Verdict::NotRun(why.to_owned());
     }
@@ -298,7 +319,7 @@ pub fn judge(row: &Row, measures: &[Measure], missing: Option<&str>) -> Verdict 
         for name in names {
             let found: Vec<&Measure> = measures
                 .iter()
-                .filter(|m| m.row == row.row.to_string() && m.name == *name)
+                .filter(|m| m.row == key && m.name == *name)
                 .filter(|m| step.is_none() || m.step == step)
                 .collect();
             if found.is_empty() {
@@ -330,7 +351,7 @@ pub fn judge(row: &Row, measures: &[Measure], missing: Option<&str>) -> Verdict 
     for name in row.named {
         let named = measures
             .iter()
-            .any(|m| m.row == row.row.to_string() && m.name == *name && m.text().is_some());
+            .any(|m| m.row == key && m.name == *name && m.text().is_some());
         if !named {
             return Verdict::NotRun(format!("no {name}"));
         }

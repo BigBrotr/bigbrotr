@@ -29,8 +29,13 @@ impl Measure {
 
     /// A measure of the row `idle` (docs/spec/code.md#load-report).
     pub fn idle(name: &str, value: Value) -> Measure {
+        Measure::of("idle", name, value)
+    }
+
+    /// A measure of a row that has a name, not a number: `idle`, `scale`, `read`.
+    pub fn of(row: &str, name: &str, value: Value) -> Measure {
         Measure {
-            row: "idle".to_owned(),
+            row: row.to_owned(),
             ..Measure::new(0, None, name, value)
         }
     }
