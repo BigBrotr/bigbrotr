@@ -15,7 +15,7 @@ use bigbrotr_store::ops::doctor::{DoctorDoc, Severity, run_waiting};
 use bigbrotr_store::ops::prune::{self, Args, History, Month, PruneDoc};
 use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{SessionMethod, SessionRow, Writer};
+use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
 
 use super::doctor::within;
@@ -558,8 +558,9 @@ async fn last_version(db: &TempDb, id: u64) -> i64 {
 // more and exits 1, and the row stays as logged. Hostile: the backend of the lock ends after step 2; the run stops
 // before step 3: the events of 2024-11 and 2024-12 are still there, the row is `running` at step 2, `doctor` warns, and
 // maintain's start finishes it to the record of a prune without the loss. Race: a second action takes the free lock
-// and finishes the run to `done`, and collect then writes a body of 2024-12 again with its sighting (a re-added row of a
-// removed month); the first run resumes and neither drops that body nor writes a version of the row. Restricted:
+// and waits for the pause, which the first run still holds; the first run resumes, exits 1 at its next proof and frees
+// the pause with its session; the second finishes the run to `done`, and collect then writes a body of 2024-12 again
+// with its sighting (a re-added row of a removed month), which stays. Restricted:
 // another session of the same PostgreSQL user can neither free the lock (`pg_advisory_unlock` answers false) nor start
 // a second prune beside it, and the run ends `done`. Source of truth: docs/spec/data.md#prune-restart (one action at a
 // time; "the action proves its lock"), docs/spec/data.md#prune ("Re-added rows of a removed month"), `pg_locks` and
@@ -589,17 +590,26 @@ async fn lock_session_lost() {
     let (db, _, relays) = setup().await;
     let new = &synthetic_at(1, month("2024-12").start_s() + 50_000)[0];
     let second = another_store(&db).await;
-    let mut done_at = 0;
+    let mut finish = None;
     let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
         end_prune_holder(&db).await;
-        assert_eq!(prune::finish_running(&second).await.unwrap(), vec![1]);
-        let mut writer = db.writer().await;
-        commit(&mut writer, 2, &[(new, relays[0], Seen::New)]).await;
-        done_at = last_version(&db, 1).await;
+        finish = Some(tokio::spawn(
+            async move { prune::finish_running(&second).await },
+        ));
+        within("the second action takes the lock prune", async {
+            while prune_holder(&db).await.is_none() {}
+        })
+        .await;
+        assert!(prune::pause_held(db.store()).await.unwrap());
     })
     .await
     .unwrap_err();
-    assert_eq!(e.exit_code(), 1, "{e}");
+    assert_lock_lost(&e);
+    let finished = within("the second action finishes the run", finish.unwrap()).await;
+    assert_eq!(finished.unwrap().unwrap(), vec![1]);
+    let done_at = last_version(&db, 1).await;
+    let mut writer = db.writer().await;
+    commit(&mut writer, 2, &[(new, relays[0], Seen::New)]).await;
     assert_eq!(before_m(&db).await, (1, 1));
     assert_eq!(last_version(&db, 1).await, done_at);
     let row = &log(&db).await[0];
@@ -757,15 +767,20 @@ async fn lock_lost_at_the_end() {
     assert_eq!(jobs(&db).await.len(), 4);
 }
 
-/// An epoch of `writer` with the copies `(event, relay, seen)`, sealed after the record.
-async fn commit(writer: &mut Writer, number: u64, copies: &[(&Event, RelayId, Seen)]) {
+/// The epoch `number` with the copies `(event, relay, seen)`, sealed after the record.
+fn epoch(number: u64, copies: &[(&Event, RelayId, Seen)]) -> Epoch {
     let mut epoch = testkit::epoch(number);
     for (e, relay, seen) in copies {
         epoch.push(copy(e, *relay, W_MS + 2_000), *seen);
     }
     let n = i64::try_from(number).unwrap();
     testkit::seal(&mut epoch, SEAL_MS + 1_000 * n, W_MS + 1_000 * n);
-    writer.commit(&epoch).await.unwrap();
+    epoch
+}
+
+/// Commits the epoch `number` of `writer` with the copies `(event, relay, seen)`.
+async fn commit(writer: &mut Writer, number: u64, copies: &[(&Event, RelayId, Seen)]) {
+    writer.commit(&epoch(number, copies)).await.unwrap();
 }
 
 /// The rows of `events` and `sightings` with a `created_at` before `M`.
@@ -829,55 +844,6 @@ async fn collect_writes_between_steps() {
         (inv.sightings_without_event, inv.events_without_sighting),
         (0, 0)
     );
-}
-
-// Property: collect holds its lock and has an epoch in flight when step 3 drops the events: the sightings step of that
-// epoch comes after the drop, for a body that the drop removed. The run waits until collect acknowledges the epoch,
-// then removes that sighting; the record ends with no row before the month and the row `done`. Source of truth:
-// the write order of docs/spec/data.md#write-chain (the sightings of an epoch before its `batch` row), the epochs
-// committed here while the run waits.
-#[tokio::test]
-async fn epoch_in_flight_at_the_drop() {
-    let (db, events, relays) = setup().await;
-    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
-        .await
-        .unwrap();
-    let collect = another_store(&db).await;
-    let collect = collect.collect_lock().await.unwrap();
-    let mut writer = db.writer().await;
-    commit(&mut writer, 2, &[]).await;
-
-    let store = another_store(&db).await;
-    let run = tokio::spawn(async move { prune::finish_running(&store).await });
-    within("step 3 drops the events of 2024-11", async {
-        while partitions(&db)
-            .await
-            .contains(&("events".to_owned(), "202411".to_owned()))
-        {}
-    })
-    .await;
-    // The sightings step of an epoch whose events step came before the drop: a known id, only its sighting.
-    commit(
-        &mut writer,
-        3,
-        &[(&events[0], relays[1], Seen::Known { sig8: None })],
-    )
-    .await;
-    let mut next = 4;
-    within(
-        "the run ends beside a collect that acknowledges one epoch after the other",
-        async {
-            while !run.is_finished() {
-                commit(&mut writer, next, &[]).await;
-                next += 1;
-            }
-        },
-    )
-    .await;
-    assert_eq!(run.await.unwrap().unwrap(), vec![1]);
-    drop(collect);
-    assert_eq!(before_m(&db).await, (0, 0));
-    assert_eq!(log(&db).await[0].3, "done");
 }
 
 // Property: a restart drops again only the partitions of a step whose log the kill came before. Killed between the
@@ -951,7 +917,7 @@ async fn copy_sightings_before_m(ch: &clickhouse::Client) -> Result<(), clickhou
 // every stored copy. Hostile: the one sighting of a dropped body is stored 3 times in unmerged parts (merges are
 // stopped until the count is read back), so a plain count gives 3. Race: a writer adds copies of that key the whole
 // time the end runs, between its count and its delete too, and `rows` is the same. Restricted: as `collect` or
-// `census` the end is refused by the engine (ACCESS_DENIED), the row stays `running` and every copy stays. Source of
+// `census` the end is refused (exit 2: the user may not drop), the row stays `running` and every copy stays. Source of
 // truth: the exact forms of docs/spec/data.md#exact-counts, the one key written here, the plain and exact counts
 // written in the test, the grants of the migrations.
 #[tokio::test]
@@ -986,7 +952,7 @@ async fn end_counts_each_sighting_once() {
         for user in ["collect", "census"] {
             let store = db.store_as(user).await;
             let e = prune::finish_running(&store).await.unwrap_err();
-            assert!(e.to_string().contains("ACCESS_DENIED"), "{user}: {e}");
+            assert_may_not_drop(&e, user);
         }
         assert_eq!(sightings_before_m(&db).await, (3, 1));
         assert_eq!(log(&db).await[0].3, "running");
@@ -1083,13 +1049,18 @@ async fn samples_need_no_marker() {
 
 // Property: the SQL users `collect` and `census` may not drop: the engine refuses their `DROP PARTITION` (code 497,
 // ACCESS_DENIED), `prune` as either is exit 2 before it writes a `prune_log` row, and a `running` row that maintain's
-// start would finish as either stays `running`; the record is unchanged. Source of truth: the grants of the
+// start would finish as either stays `running`; the record is unchanged. Restricted: both exits come before the take
+// of `prune_pause`, which the test's session holds meanwhile (a take would wait for it), and before the token of the
+// collect fence, which stays. Source of truth: the grants of the
 // migrations (`SELECT, INSERT` for collect; `SELECT` and a few `INSERT` for census), docs/spec/code.md#isolation,
 // read from the engine's own refusal.
 #[tokio::test]
 async fn restricted_users_cannot_drop() {
     let (db, _, _) = setup().await;
     let all = partitions(&db).await;
+    let token = fence_token(&db).await;
+    // A prune that took the pause would wait here for the test's session, which holds it.
+    db.postgres().query_one(PAUSE, &[]).await.unwrap();
     for user in ["collect", "census"] {
         let refused = db
             .clickhouse_as(user)
@@ -1100,25 +1071,30 @@ async fn restricted_users_cannot_drop() {
             .to_string();
         assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
         let store = db.store_as(user).await;
-        let e = prune_m(&store).await.unwrap_err();
-        assert_eq!(e.exit_code(), 2, "{user}: {e}");
-        assert!(
-            e.to_string()
-                .contains(&format!("the ClickHouse user {user} may not drop")),
-            "{e}"
-        );
+        let e = within("a restricted prune exits", prune_m(&store))
+            .await
+            .unwrap_err();
+        assert_may_not_drop(&e, user);
     }
     assert_eq!(partitions(&db).await, all);
     assert!(log(&db).await.is_empty());
+    assert_eq!(fence_token(&db).await, token);
+    db.postgres().query_one(PAUSE_FREE, &[]).await.unwrap();
 
     prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
         .await
         .unwrap();
+    let token = fence_token(&db).await;
+    db.postgres().query_one(PAUSE, &[]).await.unwrap();
     for user in ["collect", "census"] {
         let store = db.store_as(user).await;
-        let e = prune::finish_running(&store).await.unwrap_err();
-        assert!(e.to_string().contains("ACCESS_DENIED"), "{user}: {e}");
+        let e = within("a restricted finish exits", prune::finish_running(&store))
+            .await
+            .unwrap_err();
+        assert_may_not_drop(&e, user);
     }
+    assert_eq!(fence_token(&db).await, token);
+    db.postgres().query_one(PAUSE_FREE, &[]).await.unwrap();
     assert_eq!(log(&db).await[0].3, "running");
     assert_eq!(log(&db).await[0].4, 2);
     assert!(
@@ -1223,4 +1199,411 @@ async fn overflow_partitions() {
     let marker = &log(&db).await[0].1;
     assert!(marker.starts_with("[0,202001,202002,"), "{marker}");
     assert!(marker.ends_with(",202412]"), "{marker}");
+}
+
+/// The lock `prune_pause` of docs/spec/collect.md#prune-pause, taken and freed by a session of the test.
+const PAUSE: &str = "SELECT pg_advisory_lock(hashtext('prune_pause'))";
+const PAUSE_FREE: &str = "SELECT pg_advisory_unlock(hashtext('prune_pause'))";
+/// The key of the collect lock, "bbcollec", as docs/spec/collect.md#role writes it.
+const COLLECT_KEY: i64 = 0x6262_636f_6c6c_6563;
+
+/// The token of the collect fence now.
+async fn fence_token(db: &TempDb) -> String {
+    db.postgres()
+        .query_one("SELECT token::text FROM collect_fence", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The refusal of a user that may not drop: exit 2, and it names the user.
+fn assert_may_not_drop(e: &Error, user: &str) {
+    assert_eq!(e.exit_code(), 2, "{user}: {e}");
+    assert!(
+        e.to_string()
+            .contains(&format!("the ClickHouse user {user} may not drop")),
+        "{e}"
+    );
+}
+
+/// The give-up of the wait for the writer of collect: exit 1, and it names collect.
+fn assert_collect_not_stopped(e: &Error) {
+    assert!(matches!(e, Error::CollectLocked), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(e.to_string().contains("collect"), "{e}");
+}
+
+/// Returns once the prune holds `prune_pause` and has written a new token of the collect fence over `token`: from
+/// then on it reads the collect lock.
+async fn until_paused(db: &TempDb, token: &str) {
+    within("the prune holds prune_pause and wrote a new token", async {
+        while !(prune::pause_held(db.store()).await.unwrap() && fence_token(db).await != token) {}
+    })
+    .await;
+}
+
+/// Ends the backend that holds the collect lock, as a PostgreSQL restart or an operator would, and returns once the
+/// lock is free: a key of one `bigint` is `classid`, its high half, and `objid`, its low half, with `objsubid` 1.
+async fn end_collect_holder(db: &TempDb) {
+    let held = "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid";
+    let pid: i32 = db
+        .postgres()
+        .query_one(held, &[&COLLECT_KEY])
+        .await
+        .unwrap()
+        .get(0);
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    within("the collect lock is free", async {
+        while db
+            .postgres()
+            .query_opt(held, &[&COLLECT_KEY])
+            .await
+            .unwrap()
+            .is_some()
+        {}
+    })
+    .await;
+}
+
+/// The result of `w.commit(epoch)` after the backend of the writer ended: the first try can still go to the ended
+/// connection (a PostgreSQL error, as the chain sees it); the second opens a new one.
+async fn commit_after_end(w: &mut Writer, epoch: &Epoch) -> Result<(), Error> {
+    match w.commit(epoch).await {
+        Err(Error::Postgres { .. }) => w.commit(epoch).await.map(drop),
+        r => r.map(drop),
+    }
+}
+
+/// The sightings of `relay`, every month.
+async fn sightings_of(db: &TempDb, relay: RelayId) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM sightings WHERE relay = ?")
+        .bind(relay.0)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The `batch` rows of collect.
+async fn batches(db: &TempDb) -> i64 {
+    db.postgres()
+        .query_one("SELECT count(*) FROM batch WHERE writer = 'collect'", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property: a prune pauses collect before it changes anything. A writer of collect holds its lock and an epoch that it
+// has not acknowledged, with a `Known` copy of an id of 2024-11 from a third relay: `prune --before 2025-01` holds
+// `prune_pause`, writes a new token of the collect fence, and while the lock is held writes no `prune_log` row and
+// drops no partition, also after the writer acknowledged the epoch. Once the writer frees the lock the prune ends
+// `done`: the sighting that the epoch wrote went with its month, `doctor` exits 0 with both invariants 0, and
+// `prune_pause` is free. Source of truth: docs/spec/collect.md#prune-pause (steps 1 and 3), `system.parts`,
+// `prune_log`, `collect_fence` and `pg_locks` read with SQL here.
+#[tokio::test]
+async fn pauses_collect() {
+    let (db, events, _) = setup().await;
+    let third = super::relays(&db, 3).await[2];
+    let all = partitions(&db).await;
+    let token = fence_token(&db).await;
+    let collect = another_store(&db).await;
+    let lock = collect.collect_lock().await.unwrap();
+    let mut writer = collect.collect_writer(lock).await.unwrap();
+    let token = {
+        // The take of the writer wrote a token of its own.
+        let taken = fence_token(&db).await;
+        assert_ne!(taken, token);
+        taken
+    };
+
+    let store = another_store(&db).await;
+    let mut run = tokio::spawn(async move { prune_m(&store).await });
+    tokio::select! {
+        () = until_paused(&db, &token) => {}
+        r = &mut run => panic!("the prune ended beside a writer that holds its lock: {r:?}"),
+    }
+    assert!(log(&db).await.is_empty());
+    assert_eq!(partitions(&db).await, all);
+    let known = Seen::Known { sig8: None };
+    commit(&mut writer, 2, &[(&events[0], third, known)]).await;
+    assert_eq!(sightings_of(&db, third).await, 1);
+    assert!(log(&db).await.is_empty());
+    assert_eq!(partitions(&db).await, all);
+    assert!(!run.is_finished());
+
+    drop(writer);
+    let doc = within("the prune ends once the writer freed its lock", run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.id, Some(1));
+    assert_eq!(partitions(&db).await, expect(&["202501", "202502"]));
+    assert_eq!(sightings_of(&db, third).await, 0);
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("done", 3));
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    let inv = doc.invariants.unwrap();
+    assert_eq!(
+        (inv.sightings_without_event, inv.events_without_sighting),
+        (0, 0)
+    );
+}
+
+// Property (race): with the collect lock free, a `sightings` INSERT of 2024-11 with the chain id that still runs after
+// its client died (the last insert of a killed collect) holds the prune before its row: the prune reads the processes
+// at least twice while the insert runs and writes no row and drops nothing; the engine ends the insert before the
+// prune's first drop of `sightings` starts, and the rows that the insert wrote go with their month. Source of truth:
+// docs/spec/data.md#writer-stopped, the insert sent here as `collect` with the id built from the token read by SQL,
+// and `system.processes` and `system.query_log` (the engine's own times) read as the admin user. The insert is the
+// one of `doctor::waits_for_a_running_chain_insert`: 5 rows land at once, then empty blocks keep it running until
+// the test stops it.
+#[tokio::test]
+async fn waits_for_a_killed_insert() {
+    use super::doctor::{chain_id, kill, processes_reads, running, token, until_running};
+
+    let (db, _, _) = setup().await;
+    let all = partitions(&db).await;
+    let id = chain_id(&db, "sightings", &token(&db).await);
+    let ch = db.clickhouse_as("collect");
+    let nov = month("2024-11").start_s() + 100_000;
+    let insert = tokio::spawn({
+        let id = id.clone();
+        async move {
+            ch.query(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(12000) \
+                 WHERE number < 10 OR sleepEachRow(0.01) != 0",
+            )
+            .bind(nov)
+            .with_setting("query_id", id)
+            .with_setting("max_threads", "1")
+            .with_setting("max_block_size", "5")
+            .with_setting("min_insert_block_size_rows", "1")
+            .with_setting("min_insert_block_size_bytes", "1")
+            .execute()
+            .await
+        }
+    });
+    until_running(&db, &id).await;
+    within("the first block of the insert lands", async {
+        while sightings_of(&db, RelayId(99)).await < 5 {}
+    })
+    .await;
+    // The client dies: the engine goes on with an insert (docs/spec/data.md#writer-stopped).
+    insert.abort();
+    assert!(insert.await.unwrap_err().is_cancelled());
+    assert_eq!(running(&db, &id).await, 1);
+
+    let admin = "bigbrotr";
+    let before = processes_reads(&db, admin).await;
+    let store = another_store(&db).await;
+    let mut run = tokio::spawn(async move { prune_m(&store).await });
+    tokio::select! {
+        () = within("the prune reads the processes twice", async {
+            while processes_reads(&db, admin).await < before + 2 {}
+        }) => {}
+        r = &mut run => panic!("the prune ended while the chain insert ran: {r:?}"),
+    }
+    assert_eq!(running(&db, &id).await, 1);
+    assert!(log(&db).await.is_empty());
+    assert_eq!(partitions(&db).await, all);
+    kill(&db, &id).await;
+    let doc = within("the prune ends after the insert", run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.id, Some(1));
+    assert_eq!(sightings_of(&db, RelayId(99)).await, 0);
+    db.clickhouse()
+        .query("SYSTEM FLUSH LOGS query_log")
+        .execute()
+        .await
+        .unwrap();
+    let (ended, dropped): (i64, i64) = db
+        .clickhouse()
+        .query(
+            "SELECT assumeNotNull((SELECT max(toUnixTimestamp64Micro(event_time_microseconds)) FROM system.query_log \
+               WHERE query_id = ? AND type != 'QueryStart')), \
+             assumeNotNull((SELECT min(toUnixTimestamp64Micro(query_start_time_microseconds)) FROM system.query_log \
+               WHERE current_database = ? AND type = 'QueryStart' \
+               AND startsWith(query, 'ALTER TABLE `sightings` DROP PARTITION')))",
+        )
+        .bind(&id)
+        .bind(db.name())
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(ended > 0 && dropped > ended, "insert ended {ended}, drop started {dropped}");
+}
+
+// Property (hostile): a writer of collect that lost its lock session while a prune held the pause writes nothing
+// more. The test ends the backend of the writer's lock once `pause_held` is true; the prune runs to `done`; the writer,
+// which asked nothing meanwhile, then commits a `Known` copy of a removed id of 2024-11: `CollectFenced` (exit 1), no
+// sighting and no `batch` row. The same with a prune killed after step 2 (its pause freed with it) before
+// `finish_running`: the writer's commit of a `Known` copy of an id of 2024-11, whose body step 3 has not dropped yet,
+// is `CollectFenced`; `finish_running` then ends the row `done` and `doctor` exits 0. Source of truth:
+// docs/spec/collect.md#collect-fence ("the prune writes the token before it reads the lock"), `pg_terminate_backend`
+// called here, and the rows read with SQL.
+#[tokio::test]
+async fn fences_a_writer_without_its_session() {
+    for killed in [false, true] {
+        let (db, events, _) = setup().await;
+        let third = super::relays(&db, 3).await[2];
+        let collect = another_store(&db).await;
+        let lock = collect.collect_lock().await.unwrap();
+        let mut writer = collect.collect_writer(lock).await.unwrap();
+        commit(&mut writer, 2, &[]).await;
+        let token = fence_token(&db).await;
+        let acked = batches(&db).await;
+
+        let store = another_store(&db).await;
+        let run = tokio::spawn(async move {
+            if killed {
+                prune::before_killed_after(&store, month(M), History::LiveOnly, 2)
+                    .await
+                    .map(|d| d.id)
+            } else {
+                prune_m(&store).await.map(|d| d.id)
+            }
+        });
+        until_paused(&db, &token).await;
+        end_collect_holder(&db).await;
+        let id = within("the prune runs once the lock is free", run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, Some(1), "killed {killed}");
+        let step = if killed { ("running", 2) } else { ("done", 3) };
+        let row = &log(&db).await[0];
+        assert_eq!((row.3.as_str(), row.4), step, "killed {killed}");
+
+        let known = Seen::Known { sig8: None };
+        let late = epoch(3, &[(&events[0], third, known)]);
+        let e = commit_after_end(&mut writer, &late).await.unwrap_err();
+        assert!(matches!(e, Error::CollectFenced), "killed {killed}: {e}");
+        assert_eq!(e.exit_code(), 1);
+        assert_eq!(sightings_of(&db, third).await, 0, "killed {killed}");
+        assert_eq!(batches(&db).await, acked, "killed {killed}");
+
+        if killed {
+            assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+            assert_eq!(log(&db).await[0].3, "done");
+        }
+        let (code, doc) = doctor(&db).await;
+        assert_eq!(code, 0, "killed {killed}: {doc:?}");
+        let inv = doc.invariants.unwrap();
+        assert_eq!(
+            (inv.sightings_without_event, inv.events_without_sighting),
+            (0, 0),
+            "killed {killed}"
+        );
+        assert_eq!(before_m(&db).await, (0, 0), "killed {killed}");
+    }
+}
+
+// Property (fault injection): a holder of the collect lock that never frees it. With a bound of 0 s the prune exits 1
+// and names collect; `prune_pause` is free, no `prune_log` row is written, every partition is kept, and `doctor` exits
+// 0 and counts both invariants (no `prune in progress`). A prune killed while it waits frees `prune_pause` with its
+// session, long before the bound of 300 s. With a `running` row at step 2 and the same holder, `finish_running` with a
+// bound of 0 s returns the same error and leaves the row and the partitions as they were; with the lock free it ends
+// the row `done`. Source of truth: docs/spec/collect.md#prune-pause (step 3: "the prune gave up before the row of step
+// 0"; "A `finish_running` that gives up leaves its row as it found it"), `system.parts`, `prune_log` and `pg_locks`.
+#[tokio::test]
+async fn give_up_writes_no_row() {
+    let (db, _, _) = setup().await;
+    let all = partitions(&db).await;
+    let holder = another_store(&db).await;
+    let lock = holder.collect_lock().await.unwrap();
+
+    let e = prune::before_bounded(db.store(), month(M), History::LiveOnly, Duration::ZERO)
+        .await
+        .unwrap_err();
+    assert_collect_not_stopped(&e);
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    assert!(log(&db).await.is_empty());
+    assert_eq!(partitions(&db).await, all);
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert!(doc.prune.is_none());
+    assert!(doc.findings.is_empty(), "{:?}", doc.findings);
+    let inv = doc.invariants.unwrap();
+    assert_eq!(
+        (inv.sightings_without_event, inv.events_without_sighting),
+        (0, 0)
+    );
+
+    let token = fence_token(&db).await;
+    let store = another_store(&db).await;
+    let mut run = tokio::spawn(async move { prune_m(&store).await });
+    tokio::select! {
+        () = until_paused(&db, &token) => {}
+        r = &mut run => panic!("the prune ended beside a holder of the collect lock: {r:?}"),
+    }
+    run.abort();
+    assert!(run.await.unwrap_err().is_cancelled());
+    within("a killed prune frees prune_pause with its session", async {
+        while prune::pause_held(db.store()).await.unwrap() {}
+    })
+    .await;
+    assert!(log(&db).await.is_empty());
+    assert_eq!(partitions(&db).await, all);
+    drop(lock);
+
+    let (db, _, _) = setup().await;
+    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+        .await
+        .unwrap();
+    let logged = log(&db).await;
+    let parts = partitions(&db).await;
+    let holder = another_store(&db).await;
+    let lock = holder.collect_lock().await.unwrap();
+    let e = prune::finish_running_bounded(db.store(), Duration::ZERO)
+        .await
+        .unwrap_err();
+    assert_collect_not_stopped(&e);
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    assert_eq!(log(&db).await, logged);
+    assert_eq!(partitions(&db).await, parts);
+    drop(lock);
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(log(&db).await[0].3, "done");
+}
+
+// Property (restricted): `pause_held` reads only the key of `prune_pause`. A session of the test that holds the lock
+// `prune`, the key of another name, and the two-key form with the hash of `prune_pause` reads as not held; the same
+// session with `prune_pause` reads as held, and as not held again once it frees it. Source of truth: the locks taken
+// here with SQL, and the PostgreSQL manual ("Advisory locks": a one-key lock has `objsubid` 1, a two-key lock 2).
+#[tokio::test]
+async fn pause_held_reads_its_key_only() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    for (take, free) in [
+        (
+            "SELECT pg_advisory_lock(hashtext('prune'))",
+            "SELECT pg_advisory_unlock(hashtext('prune'))",
+        ),
+        (
+            "SELECT pg_advisory_lock(hashtext('prune_pause2'))",
+            "SELECT pg_advisory_unlock(hashtext('prune_pause2'))",
+        ),
+        (
+            "SELECT pg_advisory_lock(0, hashtext('prune_pause'))",
+            "SELECT pg_advisory_unlock(0, hashtext('prune_pause'))",
+        ),
+    ] {
+        pg.query_one(take, &[]).await.unwrap();
+        assert!(!prune::pause_held(db.store()).await.unwrap(), "{take}");
+        pg.query_one(free, &[]).await.unwrap();
+    }
+    pg.query_one(PAUSE, &[]).await.unwrap();
+    assert!(prune::pause_held(db.store()).await.unwrap());
+    pg.query_one(PAUSE_FREE, &[]).await.unwrap();
+    assert!(!prune::pause_held(db.store()).await.unwrap());
 }

@@ -944,7 +944,7 @@ async fn still(
 
 /// How the wait for the epoch in flight ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Ended {
+enum Ended {
     /// Collect acknowledged an epoch after the one that was newest at the call.
     Acknowledged,
     /// The writer of collect has stopped: nothing of it can still land, and what it left is in the record.
@@ -963,7 +963,7 @@ fn read_at(check: Invariant) -> String {
 /// `Error::EpochInFlight` when `wait` ends first: a count taken then would hold the bodies of that epoch, and a 0 in
 /// its place would hide a real fault. The read of the chain inserts needs the column `query_id` of
 /// `system.processes`; its error is the error of the call, never a stopped writer.
-pub(super) async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
+async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     let pg = store.postgres();
     let (acked, live) = epoch_state(pg).await?;
     let called = tokio::time::Instant::now();

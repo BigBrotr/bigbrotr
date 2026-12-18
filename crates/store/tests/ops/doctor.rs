@@ -1622,7 +1622,7 @@ async fn start_between_the_reads_is_no_fault() {
 }
 
 /// The token of `chain_token`, read here with SQL.
-async fn token(db: &TempDb) -> String {
+pub(crate) async fn token(db: &TempDb) -> String {
     db.postgres()
         .query_one("SELECT token::text FROM chain_token", &[])
         .await
@@ -1631,12 +1631,12 @@ async fn token(db: &TempDb) -> String {
 }
 
 /// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
-fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
+pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
     format!("chain:{}:{table}:{token}", db.name())
 }
 
 /// The queries with the id `id` that run, as the admin user reads `system.processes`.
-async fn running(db: &TempDb, id: &str) -> u64 {
+pub(crate) async fn running(db: &TempDb, id: &str) -> u64 {
     db.clickhouse()
         .query("SELECT count() FROM system.processes WHERE query_id = ?")
         .bind(id)
@@ -1646,16 +1646,16 @@ async fn running(db: &TempDb, id: &str) -> u64 {
 }
 
 /// Returns when a query with the id `id` runs: the server lists a query some time after its client sent it.
-async fn until_running(db: &TempDb, id: &str) {
+pub(crate) async fn until_running(db: &TempDb, id: &str) {
     within("the held query runs", async {
         while running(db, id).await == 0 {}
     })
     .await;
 }
 
-/// The reads of `system.processes` that doctor as `collect` has made in this database, as the admin user reads
-/// `system.query_log` after it flushed the logs.
-async fn processes_reads(db: &TempDb) -> u64 {
+/// The reads of the chain inserts in `system.processes` that `user` has made in this database (doctor as `collect`,
+/// the prune as the admin user), as the admin user reads `system.query_log` after it flushed the logs.
+pub(crate) async fn processes_reads(db: &TempDb, user: &str) -> u64 {
     db.clickhouse()
         .query("SYSTEM FLUSH LOGS query_log")
         .execute()
@@ -1664,16 +1664,17 @@ async fn processes_reads(db: &TempDb) -> u64 {
     db.clickhouse()
         .query(
             "SELECT count() FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND user = 'collect' AND startsWith(query, 'SELECT count() FROM system.processes')",
+             AND user = ? AND startsWith(query, 'SELECT count() FROM system.processes WHERE startsWith(query_id')",
         )
         .bind(db.name())
+        .bind(user)
         .fetch_one()
         .await
         .unwrap()
 }
 
 /// Stops the query `id` that this test started, as the admin user, and waits for it to end.
-async fn kill(db: &TempDb, id: &str) {
+pub(crate) async fn kill(db: &TempDb, id: &str) {
     db.clickhouse()
         .query("KILL QUERY WHERE query_id = ? SYNC")
         .bind(id)
@@ -1752,7 +1753,7 @@ async fn waits_for_a_running_chain_insert() {
     );
     // Doctor reads the processes at the call and at each poll. Two reads by this run, both while the insert runs,
     // and the run still going: the wait has seen the insert at a poll and goes on.
-    let before = processes_reads(&db).await;
+    let before = processes_reads(&db, "collect").await;
     let mut run = tokio::spawn(async move {
         run_waiting(&collect, NO_BOUND)
             .await
@@ -1760,7 +1761,7 @@ async fn waits_for_a_running_chain_insert() {
     });
     tokio::select! {
         () = within("doctor polls the processes", async {
-            while processes_reads(&db).await < before + 2 {}
+            while processes_reads(&db, "collect").await < before + 2 {}
         }) => {}
         r = &mut run => panic!("doctor ended while the chain insert ran: {r:?}"),
     }
