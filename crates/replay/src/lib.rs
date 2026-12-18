@@ -1370,9 +1370,14 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32,
 async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
     // Each message goes out at once: Nagle and a delayed ACK would hold small answers for 40 ms.
     let _ = tcp.set_nodelay(true);
-    let Ok(local) = tcp.local_addr() else {
+    let (Ok(local), Ok(peer)) = (tcp.local_addr(), tcp.peer_addr()) else {
         return;
     };
+    // Logs `close` when this task ends, however it ends.
+    let _logged = shared.served_log.as_ref().map(|log| {
+        log.connection(local, peer, served::Conn::Open);
+        Logged { log, local, peer }
+    });
     let (relay, port, routed) = match to {
         To::Relay(relay, port) => (relay, port, None),
         To::Paths(paths) => {
@@ -1508,10 +1513,29 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
     let (read_side, mut wr) = ws.into_inner().into_inner();
     let (_, rd) = read_side.into_inner();
     let read = async {
+        // The connection log names a connection live once, at its first live subscription.
+        let mut logged_live = false;
         let mut frames = FrameReader::new(BufReader::new(rd));
         loop {
             match frames.next().await {
-                Ok(Incoming::Text(text)) => lock(&shared.relays[relay]).on_text(id, &text),
+                Ok(Incoming::Text(text)) => {
+                    let mut r = lock(&shared.relays[relay]);
+                    let live = |r: &Relay| {
+                        r.conns
+                            .get(&id)
+                            .is_some_and(|c| c.subs.values().any(|f| live_only(f)))
+                    };
+                    let before = live(&r);
+                    r.on_text(id, &text);
+                    if !before
+                        && live(&r)
+                        && !logged_live
+                        && let Some(log) = &shared.served_log
+                    {
+                        logged_live = true;
+                        log.connection(local, peer, served::Conn::Live);
+                    }
+                }
                 Ok(Incoming::Ping(payload)) => {
                     lock(&shared.relays[relay]).counters.pings += 1;
                     if mode != Some(Hostile::NoPong) {
@@ -1586,6 +1610,20 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
         () = write => {}
     }
     lock(&shared.relays[relay]).conns.remove(&id);
+}
+
+/// A connection in the connection log: dropping it logs its `close`.
+struct Logged<'a> {
+    log: &'a ServedLog,
+    local: SocketAddr,
+    peer: SocketAddr,
+}
+
+impl Drop for Logged<'_> {
+    fn drop(&mut self) {
+        self.log
+            .connection(self.local, self.peer, served::Conn::Close);
+    }
 }
 
 /// One connection that a `Hostile::LimitConn` limit let through; dropping it gives its place back.

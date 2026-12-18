@@ -3,6 +3,8 @@
 # of tests/load/compose.yaml and the test corpus, with the flags of this command; it prints rows_passed <n> last.
 # tools/longrun job loadtest runs it. The test corpus is read only: BB_CORPUS, default the archive of the dev host.
 #   tests/load/run [--rows 0-5] [--steps 1,10,50,100] [--minutes 20] [--memory 24GB] [--quick]
+#   tests/load/run --scale [--minutes 20] [--quick]       one step of the scale test (5,000 relays)
+#   tests/load/run --read-load [--minutes 20] [--quick]   the read load, three phases
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 corpus=${BB_CORPUS:-/work/archive/bigbrotr-python-2026}

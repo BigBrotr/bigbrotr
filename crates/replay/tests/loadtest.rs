@@ -1709,3 +1709,395 @@ fn every_start_of_a_service_changes_its_reading() {
     let err = reading(s, "collect").unwrap_err().to_string();
     assert!(err.contains("no container of collect"), "{err}");
 }
+
+/// The cells of row `row` of the table of docs/EXIT.md under the anchor `stage` (`v0.3`): the check and the pass
+/// value.
+fn stage_row(stage: &str, row: u8) -> (String, String) {
+    let table = EXIT
+        .split(&format!("<a id=\"{stage}\"></a>"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("docs/EXIT.md has the anchor {stage}"));
+    let head = format!("| {row} |");
+    let line = table
+        .lines()
+        .find(|l| l.starts_with(&head))
+        .unwrap_or_else(|| panic!("row {row} of {stage}"));
+    let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+    (cells[1].to_owned(), cells[2].to_owned())
+}
+
+mod readload {
+    use std::sync::Arc;
+
+    use bigbrotr_replay::loadtest::ch::Ch;
+    use bigbrotr_replay::loadtest::pass::{self, Item, READ, Verdict};
+    use bigbrotr_replay::loadtest::readload::{
+        COPIES, Clients, FED_EVENTS_PER_S, POINT_CLIENTS, PhaseMeasures, Read, SCAN_CLIENTS,
+        measures_of,
+    };
+    use bigbrotr_replay::loadtest::stack;
+
+    use super::{code_md_measures, fresh_name, numbers, stage_row};
+
+    // Property: the pass values of the read load are the numbers of the pass cell of row 17 of docs/EXIT.md#v0.3
+    // in their order, its setup (300,000 sightings/s and 20,000 events/s fed, 128 and 32 clients) the numbers of
+    // its check cell, and the names the harness writes those of the row `read` of docs/spec/code.md#load-report.
+    // Source of truth: the two documents, read by the parser of `pass_values_match_exit_md`, which shares no code
+    // with the harness.
+    #[test]
+    fn read_pass_values_match_exit_md() {
+        let (check, passes) = stage_row("v0.3", 17);
+        assert_eq!(READ.stage, "v0.3");
+        let ours: Vec<f64> = READ
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Pass { exit, .. } => Some(*exit),
+                Item::Setup(n) => Some(*n),
+                Item::Check { .. } => None,
+            })
+            .collect();
+        assert_eq!(ours, numbers(&passes), "{passes}");
+        let setup = numbers(&check);
+        let fed = FED_EVENTS_PER_S * f64::from(u32::try_from(COPIES).unwrap());
+        assert_eq!(setup[..2], [fed, FED_EVENTS_PER_S], "{check}");
+        let clients = [POINT_CLIENTS, SCAN_CLIENTS].map(|c| f64::from(u32::try_from(c).unwrap()));
+        assert_eq!(setup[setup.len() - 2..], clients, "{check}");
+
+        let names: Vec<String> = measures_of(&vec![phase(300_000.0, 20_000.0); 3])
+            .iter()
+            .filter(|m| m.keys.is_empty())
+            .map(|m| m.name.clone())
+            .collect();
+        let mut spec: Vec<String> = code_md_measures("read")
+            .into_iter()
+            .filter(|n| !n.starts_with("phase_"))
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        spec.sort();
+        assert_eq!(sorted, spec);
+        for name in pass::measures_of(&READ) {
+            assert!(names.iter().any(|n| n == name), "{name} is written");
+        }
+    }
+
+    fn phase(sightings: f64, events: f64) -> PhaseMeasures {
+        PhaseMeasures {
+            fed_events_per_s: 20_000.0,
+            fed_sightings_per_s: 300_000.0,
+            events_per_s: events,
+            sightings_per_s: sightings,
+            chain_p50_s: 0.6,
+            point_p99_ms: Some(150.0),
+            relays_of_event_p99_ms: Some(400.0),
+            scan_p99_ms: Some(4000.0),
+            reads: 1000,
+            refused: 0,
+            failed: 0,
+        }
+    }
+
+    // Property: the judge of row 17 passes a run whose writer keeps its rate in phase 3 and fails one whose phase 3
+    // writer rate falls below phase 1, in sightings or in events, naming that measure; a run without phase 3 (no
+    // scans ran) is not run, never passed; a lookup p99 in phase 2 over its limit fails though phase 3 is fast.
+    // Source of truth: the pass values of docs/EXIT.md#v0.3 row 17 and rates planted here.
+    #[test]
+    fn judge_fails_a_planted_drop() {
+        let judge = |p: &[PhaseMeasures]| pass::judge_as("read", &READ, &measures_of(p), None);
+        let kept = phase(300_000.0, 20_000.0);
+        assert_eq!(
+            judge(&[kept.clone(), kept.clone(), kept.clone()]),
+            Verdict::Pass
+        );
+        for (dropped, name) in [
+            (phase(299_000.0, 20_000.0), "writer_sightings_per_s"),
+            (phase(300_000.0, 19_900.0), "writer_events_per_s"),
+        ] {
+            let Verdict::Fail(why) = judge(&[kept.clone(), kept.clone(), dropped]) else {
+                panic!("a drop of phase 3 passes");
+            };
+            assert_eq!(why.len(), 1, "{why:?}");
+            assert!(why[0].starts_with(name), "{why:?}");
+        }
+        assert!(matches!(
+            judge(&[kept.clone(), kept.clone()]),
+            Verdict::NotRun(_)
+        ));
+        let mut slow = kept.clone();
+        slow.point_p99_ms = Some(201.0);
+        let Verdict::Fail(why) = judge(&[kept.clone(), slow, kept.clone()]) else {
+            panic!("a slow phase 2 passes");
+        };
+        assert!(why[0].starts_with("point_p99_ms"), "{why:?}");
+    }
+
+    /// A ClickHouse 26.8 of the test's own Compose project, removed at the end: the user `reader` is global, so the
+    /// test makes it on an engine that no other test shares.
+    struct OwnEngine {
+        stack: stack::Stack,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for OwnEngine {
+        fn drop(&mut self) {
+            let _ = self.stack.run(&["down", "-v", "--timeout", "5"]);
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const ENGINE: &str = "services:\n  clickhouse:\n    image: clickhouse/clickhouse-server:26.8\n    \
+        ports: [\"127.0.0.1:${BB_LOAD_CH_PORT:?}:8123\"]\n    environment: {CLICKHOUSE_USER: bigbrotr, \
+        CLICKHOUSE_PASSWORD: bigbrotr, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: \"1\"}\n    healthcheck: {test: \
+        [\"CMD-SHELL\", \"clickhouse-client --host \\\"$$(hostname -i)\\\" --user bigbrotr --password bigbrotr -q \
+        'SELECT 1'\"], interval: 1s, retries: 120}\n";
+
+    // Property: every query of the read load clients reaches ClickHouse as `reader`, none as the admin user of the
+    // stack: the query log holds exactly the queries the clients asked, each with the user `reader`. The reads fail
+    // here (the engine has no `bb` views), and a failed query is logged with its user too. Source of truth:
+    // `system.query_log` of the engine, against the reads the clients counted.
+    #[test]
+    fn clients_are_reader() {
+        let name = fresh_name();
+        let dir = std::env::temp_dir().join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let compose = dir.join("compose.yaml");
+        std::fs::write(&compose, ENGINE).unwrap();
+        let engine = OwnEngine {
+            stack: stack::Stack::prepare(&compose, &dir, &[], &[], "24GB", 0.0)
+                .unwrap()
+                .in_project(&name),
+            dir,
+        };
+        engine
+            .stack
+            .run(&["up", "-d", "--wait", "--wait-timeout", "120"])
+            .unwrap();
+        let admin = Ch::parse(&engine.stack.ch_url()).unwrap();
+        admin
+            .query("CREATE USER reader IDENTIFIED WITH sha256_password BY 'bigbrotr'")
+            .unwrap();
+        admin.query("GRANT SELECT ON *.* TO reader").unwrap();
+        let reader = Ch::parse(&engine.stack.reader_url()).unwrap();
+
+        let ids = Arc::new(vec!["ab".repeat(32)]);
+        let clients = Clients::start(&reader, 2, 1, ids, Arc::new(vec![1]));
+        // Each sample names its own read: harness queries in the log contain `FROM bb.`, this test's own do not.
+        let harness = "position(query, concat('FROM ', 'bb.')) > 0";
+        let count = |filter: &str| {
+            admin.query("SYSTEM FLUSH LOGS").unwrap();
+            admin
+                .number(&format!(
+                    "SELECT uniqExact(query_id) FROM system.query_log WHERE {harness} AND {filter}"
+                ))
+                .unwrap()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while count("1") < 30.0 {
+            assert!(std::time::Instant::now() < deadline, "no 30 reads in 120 s");
+        }
+        let samples = clients.stop();
+        let asked: u32 = samples.iter().map(|s| 1 + s.refused).sum();
+        assert!(samples.iter().any(|s| s.read == Read::EventById));
+        assert!(samples.iter().any(|s| Read::SCANS.contains(&s.read)));
+        assert_eq!(
+            count("1"),
+            f64::from(asked),
+            "every read is in the log once"
+        );
+        assert_eq!(count("user = 'reader'"), f64::from(asked));
+        assert_eq!(count("user = 'bigbrotr'"), 0.0, "no read as the admin user");
+    }
+}
+
+mod scale {
+    use std::net::TcpStream;
+
+    use bigbrotr_replay::loadtest::limits::{self, LIVE_SOCKETS, OPENS_PER_SECOND, OTHER_SOCKETS};
+    use bigbrotr_replay::{Config, Rate, ServedLog, Server};
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::{self, Message};
+
+    use super::fresh_name;
+
+    fn ask(ws: &mut tungstenite::WebSocket<TcpStream>, sub: &str, limit: u32) {
+        let req = json!(["REQ", sub, { "limit": limit }]).to_string();
+        ws.send(Message::text(req)).unwrap();
+        loop {
+            if let Message::Text(t) = ws.read().unwrap()
+                && t.as_str().contains("EOSE")
+            {
+                return;
+            }
+        }
+    }
+
+    fn line(server: &str, client: u32, what: &str, ms: u64) -> String {
+        format!("{server}:4000\t127.0.0.1:{client}\t{what}\t{ms}\n")
+    }
+
+    /// `n` connections of `server`, each open from `at + gap × i`, live or not, and open to the end of the log.
+    fn opened(server: &str, n: u32, at: u64, gap: u64, live: bool) -> String {
+        let mut log = String::new();
+        for i in 0..n {
+            let ms = at + gap * u64::from(i);
+            log.push_str(&line(server, 50_000 + i, "open", ms));
+            if live {
+                log.push_str(&line(server, 50_000 + i, "live", ms));
+            }
+        }
+        log
+    }
+
+    // Property: the connection log of the replay server names each connection with its server and client address,
+    // its open, its first live subscription and its close, and the check reads one live socket, one other socket and
+    // two opens from it with no breach. A planted log over each limit of docs/spec/collect.md#limits (33 live
+    // sockets, 17 other sockets, 5 opens inside one second on one address) fails the check by that limit alone; the
+    // limits themselves pass; 5 opens a second apart pass; a line the check cannot place is a breach. Source of
+    // truth: the two connections the test made, and the lines it planted.
+    #[test]
+    fn address_limits_from_replay_log() {
+        let dir = std::env::temp_dir().join(fresh_name());
+        std::fs::create_dir_all(&dir).unwrap();
+        let conns = dir.join("connections.log");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = ServedLog::create(&dir.join("served.log"))
+            .unwrap()
+            .with_connections(&conns)
+            .unwrap();
+        let server = rt
+            .block_on(Server::spawn(Config {
+                corpus: Vec::new(),
+                relays: 2,
+                rate: Rate::off(),
+                hostile: Vec::new(),
+                classes: Vec::new(),
+                served_log: Some(log),
+            }))
+            .unwrap();
+        for (relay, limit) in [(0, 0), (1, 10)] {
+            let tcp = TcpStream::connect(server.addr(relay)).unwrap();
+            let (mut ws, _) = tungstenite::client(server.url(relay), tcp).unwrap();
+            ask(&mut ws, "s", limit);
+            ws.close(None).unwrap();
+            while ws.read().is_ok() {}
+        }
+        // The server logs a close when the task of the connection ends, after the client saw its close.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let text = loop {
+            let text = std::fs::read_to_string(&conns).unwrap();
+            if text.matches("\tclose\t").count() == 2 {
+                break text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no close lines: {text}"
+            );
+            std::thread::yield_now();
+        };
+        std::fs::remove_dir_all(&dir).unwrap();
+        let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+        assert_eq!(lines.len(), 5, "{text}");
+        let of = |relay: usize| {
+            let server = server.addr(relay).to_string();
+            lines
+                .iter()
+                .filter(|l| l[0] == server)
+                .map(|l| l[2])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(0), ["open", "live", "close"]);
+        assert_eq!(of(1), ["open", "close"]);
+        assert!(
+            lines
+                .iter()
+                .all(|l| l[1].parse::<std::net::SocketAddr>().is_ok())
+        );
+        // The two connections lasted a few ms, less than the slack of a close: no socket count, two opens.
+        let checked = limits::check(&text);
+        assert!(
+            checked.live_max <= 1 && checked.other_max <= 1,
+            "{checked:?}"
+        );
+        assert_eq!(checked.opens_max, 2);
+        assert!(checked.breaches.is_empty(), "{:?}", checked.breaches);
+        // The same log with the closes 1 s later: one live socket and one other socket, each counted.
+        let later: String = lines
+            .iter()
+            .map(|l| {
+                let ms: u64 = l[3].parse().unwrap();
+                let ms = if l[2] == "close" { ms + 1000 } else { ms };
+                format!("{}\t{}\t{}\t{ms}\n", l[0], l[1], l[2])
+            })
+            .collect();
+        let checked = limits::check(&later);
+        assert_eq!((checked.live_max, checked.other_max), (1, 1), "{checked:?}");
+
+        let at = 1_800_000_000_000;
+        let cap = |n: usize| u32::try_from(n).unwrap();
+        // Opens one second apart, so only the socket limits are reached.
+        for (log, live, limit) in [
+            (
+                opened("127.0.2.9", cap(LIVE_SOCKETS) + 1, at, 1000, true),
+                true,
+                "live sockets",
+            ),
+            (
+                opened("127.0.2.9", cap(OTHER_SOCKETS) + 1, at, 1000, false),
+                false,
+                "other sockets",
+            ),
+        ] {
+            let checked = limits::check(&log);
+            assert_eq!(checked.breaches.len(), 1, "{:?}", checked.breaches);
+            assert!(
+                checked.breaches[0].contains(limit),
+                "{:?}",
+                checked.breaches
+            );
+            let max = if live {
+                checked.live_max
+            } else {
+                checked.other_max
+            };
+            assert_eq!(
+                max,
+                if live {
+                    LIVE_SOCKETS + 1
+                } else {
+                    OTHER_SOCKETS + 1
+                }
+            );
+            let at_cap = opened("127.0.2.9", u32::try_from(max - 1).unwrap(), at, 1000, live);
+            assert!(limits::check(&at_cap).breaches.is_empty());
+        }
+        let burst = opened("127.0.2.9", cap(OPENS_PER_SECOND) + 1, at, 200, false);
+        let checked = limits::check(&burst);
+        assert_eq!(checked.breaches.len(), 1, "{:?}", checked.breaches);
+        assert!(
+            checked.breaches[0].contains("opens"),
+            "{:?}",
+            checked.breaches
+        );
+        let paced = opened("127.0.2.9", cap(OPENS_PER_SECOND) + 1, at, 1000, false);
+        assert!(limits::check(&paced).breaches.is_empty());
+        // Two addresses at the cap each are no breach: the limits are per address.
+        let two = opened("127.0.2.9", cap(LIVE_SOCKETS), at, 1000, true)
+            + &opened("127.0.2.10", cap(LIVE_SOCKETS), at, 1000, true);
+        assert!(limits::check(&two).breaches.is_empty());
+        // A close frees its place: 40 live sockets one after the other never hold more than one.
+        let mut serial = String::new();
+        for i in 0..40u32 {
+            let ms = at + 2000 * u64::from(i);
+            serial.push_str(&line("127.0.2.9", 60_000, "open", ms));
+            serial.push_str(&line("127.0.2.9", 60_000, "live", ms));
+            serial.push_str(&line("127.0.2.9", 60_000, "close", ms + 1500));
+        }
+        assert_eq!(limits::check(&serial).live_max, 1);
+        // Lines the check cannot place: a close with no open, a cut line.
+        let mut bad = line("127.0.2.9", 1, "close", at);
+        bad.push_str("127.0.2.9:4000\t127.0.0.1:2\topen\n");
+        let checked = limits::check(&bad);
+        assert_eq!(checked.breaches.len(), 2, "{:?}", checked.breaches);
+    }
+}
