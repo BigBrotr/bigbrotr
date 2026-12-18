@@ -18,6 +18,7 @@ mod fetch {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::refusal::{Pause, Refusal as Refused};
     use bigbrotr_core::{Event, EventId, Method, RelayId, SessionId};
     use bigbrotr_net::actor::{Limits, Report, Stop};
@@ -130,6 +131,112 @@ mod fetch {
         assert!(chatter >= 5, "{chatter}");
     }
 
+    /// A relay that answers the first history `REQ` with the texts `answers` makes of its subscription id, each at
+    /// its time after the request; every other frame passes. The run of an actor in front of it, its live session
+    /// open, and the tap.
+    async fn timed(
+        corpus: &[Event],
+        answers: impl Fn(&str) -> Vec<(Duration, String)> + Send + Sync + 'static,
+    ) -> (Run, bigbrotr_replay::Handle, Tap) {
+        let net = replay(config(corpus.to_vec(), 1, Vec::new())).await;
+        let asked = AtomicUsize::new(0);
+        let play = Play {
+            up: Box::new(move |text| {
+                let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+                if history && asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Up::Later(answers(text.split('"').nth(3).unwrap()))
+                } else {
+                    Up::Pass(text.to_owned())
+                }
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        (run, net, tap)
+    }
+
+    /// Slow (docs/spec/collect.md#req-walk, rule 8): each `EVENT` of the request starts its 30 s of silence again. The
+    /// relay sends the 3 asked bodies 20 s apart and its `EOSE` 20 s after the last, 80 s after the request: no gap
+    /// between two answers reaches 30 s, so every id comes and none is `missed`. Source of truth: the times the test
+    /// gives the tap, on the tokio clock.
+    #[tokio::test(start_paused = true)]
+    async fn each_event_restarts_the_silence() {
+        let corpus = fixtures::synthetic(3);
+        let bodies: Vec<String> = corpus
+            .iter()
+            .map(|e| String::from_utf8(e.to_json()).unwrap())
+            .collect();
+        let (mut run, _net, _tap) = timed(&corpus, move |sub| {
+            let mut answers: Vec<(Duration, String)> = bodies
+                .iter()
+                .zip(1..)
+                .map(|(body, i)| {
+                    (
+                        Duration::from_secs(20 * i),
+                        format!(r#"["EVENT","{sub}",{body}]"#),
+                    )
+                })
+                .collect();
+            answers.push((Duration::from_secs(80), format!(r#"["EOSE","{sub}"]"#)));
+            answers
+        })
+        .await;
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, ids(&corpus));
+        assert_eq!(
+            got,
+            Fetched {
+                missed: Vec::new(),
+                unsent: Vec::new(),
+                refused: false
+            }
+        );
+    }
+
+    /// Restricted (docs/spec/collect.md#req-walk, rule 7): the wait for the permit of a frame is our own brake, not
+    /// silence, also for a frame that answers nothing. The relay sends a `NOTICE` of 4,000 B, more than the 2,500 B
+    /// that the fetch of one id reserved, 1 s after the request, and the body with its `EOSE` 45 s after it. The test
+    /// holds the rest of the history pool for 40 s from the request, so the `NOTICE` waits 39 s for its permit: its
+    /// 1 s and the 5 s after the wait stay under 30 s of silence, and the body comes. Source of truth: the times the
+    /// test gives the tap and the pool, on the tokio clock.
+    #[tokio::test(start_paused = true)]
+    async fn permit_wait_is_no_silence() {
+        let corpus = fixtures::synthetic(1);
+        let body = String::from_utf8(corpus[0].to_json()).unwrap();
+        let notice = format!(r#"["NOTICE","{}"]"#, "x".repeat(4_000));
+        let (mut run, _net, tap) = timed(&corpus, move |sub| {
+            vec![
+                (Duration::from_secs(1), notice.clone()),
+                (
+                    Duration::from_secs(45),
+                    format!(r#"["EVENT","{sub}",{body}]"#),
+                ),
+                (Duration::from_secs(45), format!(r#"["EOSE","{sub}"]"#)),
+            ]
+        })
+        .await;
+        run.actor.fetch(ids(&corpus), SESSION);
+        // With the clock held: the request reaches the tap, then the test takes the rest of the pool.
+        for _ in 0..1_000 {
+            if tap.history().iter().any(|f| f.out && f.head().0 == "REQ") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let reserved = run.pool.in_use(PoolKind::History);
+        assert_eq!(reserved, 2_500);
+        let rest = run.pool.size(PoolKind::History) - reserved;
+        let held = run.pool.try_take(PoolKind::History, rest).unwrap();
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        drop(held);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, ids(&corpus));
+        assert!(got.missed.is_empty() && got.unsent.is_empty());
+    }
+
     /// Property: a relay that serves 1 of 3 asked ids: the 2 others are `missed`, none `unsent`, no refusal; the one
     /// served is the one copy. Oracle: the served log of the replay relay, one line per copy it sent.
     #[tokio::test(start_paused = true)]
@@ -200,7 +307,8 @@ mod fetch {
     /// - a copy with a bad signature, or of an id not asked: it answers nothing, so its asked id is `missed`;
     /// - restricted: `CLOSED auth-required:` on the first of two requests: its ids `missed`, and the second still
     ///   goes out and is served;
-    /// - 1,200 ids whose second request is refused for rate: the ids of requests 2 and 3 `unsent`, `refused`.
+    /// - 1,200 ids whose second request is refused for rate: the ids of requests 2 and 3 `unsent`, `refused`;
+    /// - an id asked twice and served: asked once, one copy, in no list.
     #[tokio::test(start_paused = true)]
     async fn hostile_answers_split() {
         // A host pause before the fetch.
@@ -299,6 +407,29 @@ mod fetch {
         not_an_answer().await;
         restricted().await;
         second_request_refused().await;
+        asked_twice().await;
+    }
+
+    /// An id asked twice and served: each id is asked once, so the one copy answers it and it is in neither list. The
+    /// relay's log of the `REQ`s shows each id once.
+    async fn asked_twice() {
+        let (mut run, net, corpus) = case(Vec::new(), limits()).await;
+        let (a, b) = (corpus[0].id, corpus[1].id);
+        run.actor.fetch(vec![a, a, b, a], SESSION);
+        let (mut copies, got) = fetched(&mut run).await;
+        copies.sort_unstable();
+        let mut want = vec![a, b];
+        want.sort_unstable();
+        assert_eq!(copies, want);
+        assert_eq!(
+            got,
+            Fetched {
+                missed: Vec::new(),
+                unsent: Vec::new(),
+                refused: false
+            }
+        );
+        assert_eq!(history_reqs(&net), [vec![a, b]]);
     }
 
     /// An `EOSE` before the bodies: the tap answers the first history `REQ` itself with its `EOSE`, then a body of
@@ -392,7 +523,7 @@ mod fetch {
     }
 
     /// Restricted: the tap answers the first of two requests with `CLOSED auth-required:`, which refuses nothing:
-    /// its 500 ids are `missed`, and the second request of 100 goes to the relay, which serves them.
+    /// its 500 ids are `missed`, and the second request of 100 goes to the relay on a new id, which serves them.
     async fn restricted() {
         let corpus = fixtures::synthetic(600);
         let net = replay(config(corpus.clone(), 1, Vec::new())).await;
@@ -432,6 +563,16 @@ mod fetch {
         );
         assert_eq!(history_reqs(&net), [asked[500..].to_vec()]);
         assert!(run.table.paused(&run.url).is_none());
+        // The second request has an id of its own, also after the `CLOSED` of the first
+        // (docs/spec/collect.md#req-walk, rule 5).
+        let subs: Vec<String> = tap
+            .history()
+            .iter()
+            .filter(|f| f.out && f.head().0 == "REQ")
+            .map(|f| f.head().1.to_owned())
+            .collect();
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_ne!(subs[0], subs[1]);
     }
 
     /// 1,200 ids, and a relay that takes 2 requests a minute: the live `REQ` and the first 500 ids. The second
