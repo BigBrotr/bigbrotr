@@ -1,9 +1,9 @@
 //! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
 //! of a month outside the hot set wait here, one buffer per month, until 8,192 rows or 300 s, and then go out at most
 //! 4 parts per epoch, the buffer that waited longest first. While a relay has cold rows, its live cursor holds
-//! `pinned`, the receive time of its oldest unwritten one; the final row of a session waits for the cold rows of its
-//! relay received before it ended, and a cursor move that deletes `wanted` rows for the cold rows of its relay sent
-//! before it (docs/spec/flow.md#cold-wait).
+//! `pinned`, the receive time of its oldest unwritten one; the final row of a session, with its change of the live
+//! `pos`, waits for the cold rows of its relay received before it ended, and a cursor move that deletes `wanted` rows
+//! for the cold rows of its relay sent before it (docs/spec/flow.md#cold-wait).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -13,7 +13,7 @@ use bigbrotr_core::{Access, RelayId};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
-use super::{CursorMove, Epoch, Pinned, SIGHTING_BYTES, SessionRow, Stream, Writer, partition};
+use super::{Change, CursorMove, Epoch, SIGHTING_BYTES, SessionRow, Stream, Writer, partition};
 use crate::dedupe::{KnownId, Seen};
 
 /// A cold month goes out at this many rows in its larger table.
@@ -115,10 +115,31 @@ struct Share {
 }
 
 enum Held {
-    Final(SessionRow),
+    /// A final row, and the change of its relay's live `pos` that rides with it.
+    Final(SessionRow, Change),
     /// A cursor move, and the number of cold rows sent before it that it waits for: 0 for a move without `wanted`
     /// deletes, which waits only for the held rows before it.
     Move(CursorMove, u64),
+}
+
+/// A final row and the change of its relay's live `pos` into one epoch: the change commits in the transaction that
+/// acknowledges the row (docs/spec/collect.md#live).
+fn push_final(open: &mut Epoch, s: SessionRow, pos: Change) {
+    if pos != Change::Keep {
+        open.push_cursor(live(s.relay, pos, Change::Keep));
+    }
+    open.push_session(s);
+}
+
+/// A move of the live cursor of `relay`.
+fn live(relay: RelayId, pos: Change, pinned: Change) -> CursorMove {
+    CursorMove {
+        relay,
+        stream: Stream::Live,
+        pos,
+        pinned,
+        wanted: Vec::new(),
+    }
 }
 
 impl Cold {
@@ -181,9 +202,10 @@ impl Cold {
         self.add(month, relay, SIGHTING_BYTES, recv_ms);
     }
 
-    /// A session row. A final row waits while its relay has a cold row received at or before its `ended`, or an
-    /// earlier held row: a final row is coverage evidence, so it never goes out before the rows it covers.
-    pub fn session(&mut self, open: &mut Epoch, s: SessionRow) {
+    /// A session row, and the change of its relay's live `pos` that goes into the same epoch. A final row waits while
+    /// its relay has a cold row received at or before its `ended`, or an earlier held row: a final row is coverage
+    /// evidence, so it never goes out before the rows it covers.
+    pub fn session(&mut self, open: &mut Epoch, s: SessionRow, pos: Change) {
         let wait = s.status != Status::Open
             && (self.held.contains_key(&s.relay)
                 || self.oldest(s.relay).is_some_and(|p| p <= s.ended_ms));
@@ -191,9 +213,9 @@ impl Cold {
             self.held
                 .entry(s.relay)
                 .or_default()
-                .push_back(Held::Final(s));
+                .push_back(Held::Final(s, pos));
         } else {
-            open.push_session(s);
+            push_final(open, s, pos);
         }
     }
 
@@ -255,35 +277,28 @@ impl Cold {
         self.held.retain(|relay, queue| {
             while let Some(next) = queue.front() {
                 let wait = match next {
-                    Held::Final(s) => pinned.get(relay).is_some_and(|&p| p <= s.ended_ms),
+                    Held::Final(s, _) => pinned.get(relay).is_some_and(|&p| p <= s.ended_ms),
                     Held::Move(_, before) => first.get(relay).is_some_and(|n| n < before),
                 };
                 if wait {
                     break;
                 }
                 match queue.pop_front() {
-                    Some(Held::Final(s)) => open.push_session(s),
+                    Some(Held::Final(s, pos)) => push_final(open, s, pos),
                     Some(Held::Move(c, _)) => open.push_cursor(c),
                     None => {}
                 }
             }
             !queue.is_empty()
         });
-        let live = |relay, pinned| CursorMove {
-            relay,
-            stream: Stream::Live,
-            pos: None,
-            pinned,
-            wanted: Vec::new(),
-        };
         for (&relay, &p) in &pinned {
             if self.pinned.get(&relay) != Some(&p) {
-                open.push_cursor(live(relay, Pinned::Set(p)));
+                open.push_cursor(live(relay, Change::Keep, Change::Set(p)));
             }
         }
         for &relay in self.pinned.keys() {
             if !pinned.contains_key(&relay) {
-                open.push_cursor(live(relay, Pinned::Clear));
+                open.push_cursor(live(relay, Change::Keep, Change::Clear));
             }
         }
         self.pinned = pinned;

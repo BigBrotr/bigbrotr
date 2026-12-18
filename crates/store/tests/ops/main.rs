@@ -24,7 +24,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{CursorMove, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow, Stream};
 use serde_json::Value;
 
 /// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `record`.
@@ -112,8 +112,8 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
         epoch.push_cursor(CursorMove {
             relay: r,
             stream: Stream::History,
-            pos: Some(i64::try_from(t_from).unwrap()),
-            pinned: bigbrotr_store::writer::Pinned::Keep,
+            pos: Change::Set(i64::try_from(t_from).unwrap()),
+            pinned: Change::Keep,
             wanted: Vec::new(),
         });
     }

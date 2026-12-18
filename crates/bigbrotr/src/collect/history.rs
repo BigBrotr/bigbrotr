@@ -38,7 +38,7 @@ use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::{self, WindowId};
 use bigbrotr_store::pg::{self, Probe};
-use bigbrotr_store::writer::{CursorMove, Hot, Pinned, Stream};
+use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
@@ -854,8 +854,8 @@ impl Runner {
                 moves.push(CursorMove {
                     relay: run.relay,
                     stream: Stream::History,
-                    pos: Some(i64::try_from(e.window.t_from).unwrap_or(i64::MAX)),
-                    pinned: Pinned::Keep,
+                    pos: Change::Set(i64::try_from(e.window.t_from).unwrap_or(i64::MAX)),
+                    pinned: Change::Keep,
                     wanted: Vec::new(),
                 });
             }

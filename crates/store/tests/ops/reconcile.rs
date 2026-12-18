@@ -15,7 +15,7 @@ use bigbrotr_core::{Access, RelayId};
 use bigbrotr_store::ops::doctor::Invariants;
 use bigbrotr_store::ops::{OpsCmd, OpsReport, reconcile};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{CursorMove, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow, Stream};
 use bigbrotr_store::{Store, StoreCmd};
 
 /// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `commit`.
@@ -84,8 +84,8 @@ fn history(relay: RelayId, pos: i64) -> CursorMove {
     CursorMove {
         relay,
         stream: Stream::History,
-        pos: Some(pos),
-        pinned: bigbrotr_store::writer::Pinned::Keep,
+        pos: Change::Set(pos),
+        pinned: Change::Keep,
         wanted: Vec::new(),
     }
 }

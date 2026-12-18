@@ -518,7 +518,7 @@ async fn measure(
                 moved.dedup();
                 for r in moved {
                     let pos = i64::try_from(history_min[&r]).unwrap_or(i64::MAX);
-                    open.push_cursor(CursorMove { relay: RelayId(r), stream: Stream::History, pos: Some(pos), pinned: bigbrotr_store::writer::Pinned::Keep, wanted: Vec::new() });
+                    open.push_cursor(CursorMove { relay: RelayId(r), stream: Stream::History, pos: bigbrotr_store::writer::Change::Set(pos), pinned: bigbrotr_store::writer::Change::Keep, wanted: Vec::new() });
                 }
                 if j % TICKS_PER_S == 0 && j > 0 {
                     for k in 0..SESSIONS_ENDED_PER_S {

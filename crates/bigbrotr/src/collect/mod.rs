@@ -203,13 +203,13 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the relays with their ids, the
-/// start of the live gap that every relay asks first, and the dedupe map with the window of its load and the time at
-/// which that window closes.
+/// start of the live gap that each relay asks first (its live `pos`), and the dedupe map with the window of its load
+/// and the time at which that window closes.
 struct Started {
     store: Store,
     writer: Writer,
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
-    gap_from_ms: Option<i64>,
+    gaps: HashMap<bigbrotr_core::RelayId, i64>,
     map: Map,
     loaded: (WindowId, i64),
 }
@@ -246,7 +246,7 @@ async fn run(
         store,
         writer,
         relays,
-        gap_from_ms,
+        gaps,
         map,
         loaded,
     } = started;
@@ -327,7 +327,7 @@ async fn run(
             let a = actor::spawn(
                 id,
                 url,
-                gap_from_ms,
+                gaps.get(&id).copied(),
                 shared.clone(),
                 pool.clone(),
                 reports.clone(),
@@ -508,8 +508,8 @@ impl governor::Clock for Until {
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
 /// checks the versions of both engines and takes no schema lock (v0.3); step 3 is `repair`; step 4 loads the dedupe
-/// map; the actors dial at 4 opens per second per address in `net::addr` (step 5); step 6 reads W, from which each
-/// actor asks its gap.
+/// map; the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 the `pos` statement
+/// (`Writer::live_gaps`) gives each relay the live `pos` from which its actor asks its gap.
 async fn start(
     ch: &str,
     pg: &str,
@@ -526,20 +526,21 @@ async fn start(
         .with_metrics(metrics.clone());
     repair(&store, &mut writer).await?;
     let (map, loaded) = load_map(&store, admit::now_ms(), provenance).await?;
-    // After the repair, which closes the open sessions at this W. No `batch` row of collect, or a W of 0, is a first
-    // start: an epoch sealed before the admission stage sent a W has `w` 0 (`chain::run`), so no live row was ever
-    // confirmed, and a gap from 0 would ask every relay for its whole history.
-    let gap_from_ms = store.w_ms().await?.filter(|&w| w > 0);
     let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
         relays.push((store.relay_id(&url, "operator").await?, url));
     }
+    // After the repair, which closes the open sessions at this W, and before the first epoch. No `batch` row of
+    // collect, or a W of 0, is a first start: an epoch sealed before the admission stage sent a W has `w` 0
+    // (`chain::run`), so no live row was ever confirmed, and a gap from 0 would ask every relay for its whole history.
+    let ids: Vec<_> = relays.iter().map(|(id, _)| *id).collect();
+    let gaps = writer.live_gaps(&ids).await?;
     Ok(Started {
         store,
         writer,
         relays,
-        gap_from_ms,
+        gaps,
         map,
         loaded,
     })

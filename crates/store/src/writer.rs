@@ -84,8 +84,8 @@ struct Body {
 /// The merged moves of one cursor: the last `pos`, the last `pinned` change, every `wanted` id.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Move {
-    pub(crate) pos: Option<i64>,
-    pub(crate) pinned: Pinned,
+    pub(crate) pos: Change,
+    pub(crate) pinned: Change,
     pub(crate) wanted: BTreeSet<EventId>,
 }
 
@@ -226,14 +226,14 @@ impl Epoch {
         self.sessions.push(SessionRecord::from(s));
     }
 
-    /// A cursor move. Moves of one cursor in this epoch merge: the later `pos` and the later `pinned` change win,
-    /// a `Pinned::Keep` changes nothing, and the `wanted` ids add up.
+    /// A cursor move. Moves of one cursor in this epoch merge per column: the later `pos` change and the later
+    /// `pinned` change win, a `Change::Keep` changes nothing, and the `wanted` ids add up.
     pub fn push_cursor(&mut self, c: CursorMove) {
         let m = self.cursors.entry((c.relay, c.stream)).or_default();
-        if c.pos.is_some() {
+        if c.pos != Change::Keep {
             m.pos = c.pos;
         }
-        if c.pinned != Pinned::Keep {
+        if c.pinned != Change::Keep {
             m.pinned = c.pinned;
         }
         m.wanted.extend(c.wanted);
@@ -391,21 +391,23 @@ impl Stream {
 pub struct CursorMove {
     pub relay: RelayId,
     pub stream: Stream,
-    /// The new position; `None` keeps it.
-    pub pos: Option<i64>,
-    pub pinned: Pinned,
+    /// The position. Only a live `pos` is cleared: the relay has no gap that no recovery answered
+    /// (docs/spec/collect.md#live).
+    pub pos: Change,
+    pub pinned: Change,
     /// The ids of the `wanted` rows `(id, relay)` to delete.
     pub wanted: Vec<EventId>,
 }
 
-/// A change of `pinned`, the receive time of the oldest unacknowledged row of a cold partition of the relay
-/// (docs/spec/data.md#postgresql).
+/// A change of one column of a cursor (docs/spec/data.md#postgresql): `pos`, or `pinned`, the receive time of the
+/// oldest unacknowledged row of a cold partition of the relay.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Pinned {
+pub enum Change {
+    /// The stored value stays.
     #[default]
     Keep,
     Set(i64),
-    /// The cold rows are written: `pinned` becomes NULL.
+    /// The column becomes NULL.
     Clear,
 }
 
@@ -829,6 +831,42 @@ impl Writer {
             .await
             .map_err(ch_error("close the open sessions"))?;
         Ok(open)
+    }
+
+    /// The `pos` statement of a start (docs/spec/collect.md#live): sets the live `pos` of each relay of `relays`, and
+    /// of each relay with a live cursor, to the earliest of W, its `pinned` time and its `pos`, in one statement that
+    /// also reads W. The gap of the stop starts where it ended the live coverage of the relay: at W, or at `pinned`
+    /// when the stop lost its cold rows; an older gap that no recovery answered keeps its start. With no `batch` row
+    /// of collect, or a W of 0, it writes nothing: no live row was confirmed, and no gap is asked. Runs between
+    /// epochs, on the connection of the collect lock. Returns the `pos` of each relay of `relays` that has one.
+    pub async fn live_gaps(&mut self, relays: &[RelayId]) -> Result<HashMap<RelayId, i64>, Error> {
+        let keys = relays
+            .iter()
+            .map(|&r| pg::relay_key(r))
+            .collect::<Result<Vec<i32>, Error>>()?;
+        let mut connection = self.pg.lock().await;
+        let rows = connection
+            .client()
+            .await?
+            .query(
+                "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch \
+                            WHERE writer = 'collect') \
+                 INSERT INTO cursor (relay, stream, pos) \
+                 SELECT r, 'live', w.ms \
+                 FROM w, (SELECT unnest($1::integer[]) UNION SELECT relay FROM cursor WHERE stream = 'live') AS run(r) \
+                 WHERE w.ms > 0 \
+                 ON CONFLICT (relay, stream) DO UPDATE SET pos = LEAST(EXCLUDED.pos, cursor.pinned, cursor.pos) \
+                 RETURNING relay, pos",
+                &[&keys],
+            )
+            .await
+            .map_err(pg_error("set the live gap starts"))?;
+        let pos: HashMap<i32, i64> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        Ok(relays
+            .iter()
+            .zip(&keys)
+            .filter_map(|(&relay, key)| Some((relay, *pos.get(key)?)))
+            .collect())
     }
 
     /// The number of `open` sessions, with no write: the sign of an unclean stop (docs/spec/collect.md#start-stop-crash,

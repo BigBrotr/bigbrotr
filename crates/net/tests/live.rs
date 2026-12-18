@@ -255,7 +255,9 @@ mod live {
     /// After a live session ends (the relay restarts), the next live subscription comes with one recovery `REQ`:
     /// `since` = the end of the session − 120 s, `until` = the time of the request. Its copies are `req` copies of
     /// their own session, which covers nothing at v0.1 (no spot check). After a restart of collect the gap starts
-    /// at the `gap_from_ms` it gets (W).
+    /// at the `gap_from_ms` it gets (W). The final row of the live session reports the gap start that its end
+    /// leaves (its own end), and the row of the recovery, whose `EOSE` came after the new live session started,
+    /// reports no gap (docs/spec/collect.md#live, "the kept start of a gap").
     #[tokio::test(start_paused = true)]
     async fn recovery_from_gap() {
         // Events of the gap: `created_at` in the minute before the session ends (`BASE_MS`).
@@ -266,6 +268,7 @@ mod live {
         net.kill(0).await;
         let end = run.end().await;
         assert_eq!(end.method, Method::Live);
+        assert_eq!(end.gap_from_ms, Some(Some(end.ended_ms)));
         net.restart(0).await.unwrap();
 
         let gap = run.open().await;
@@ -315,6 +318,7 @@ mod live {
                 t_to: until + 1
             }
         );
+        assert_eq!(gap_end.gap_from_ms, Some(None));
 
         // After a restart of collect: the first subscription asks from W − 120 s.
         let net = replay(config(Vec::new(), 1, Vec::new())).await;
@@ -324,6 +328,7 @@ mod live {
         assert_eq!(gap.method, Method::Req);
         let (_, gap_end) = run.until_end().await;
         assert_eq!(gap_end.session, gap.session);
+        assert_eq!(gap_end.gap_from_ms, Some(None));
         let c = net.counters(0);
         assert_eq!(c.reqs[1].sub, "gap");
         assert_eq!(c.reqs[1].filters[0].since, Some(unix_s(w) - 120));

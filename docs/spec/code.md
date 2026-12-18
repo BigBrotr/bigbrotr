@@ -289,7 +289,8 @@ pub enum Report {
     Checkpoint { session: SessionId, stretch: Window, saturated: Vec<u64> },  // REQ walk at a spot check step: it
                                   // waits for Handle::check; the check leaves out the ids of the saturated seconds
     SessionOpen(SessionOpen),     // the row at open: relay, method, filter, started (collect.md#sessions)
-    SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions)
+    SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions);
+                                  // a live session or recovery: the gap start its end leaves (collect.md#live)
 }
 pub type Sink = tokio::sync::mpsc::Sender<Report>;
 /// v0.2; at v0.1 `dial::Limits { max_event_size }` and the constants of the actor. `max_event_size` is what `admit`
@@ -348,11 +349,11 @@ impl Epoch {
     pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back`, from an `ok` audit session (v0.5)
     pub fn push_session(&mut self, s: SessionRow);                            // the open row or the final row; a final row that
                                                                               // covers nothing gets `t_from = t_to`
-    pub fn push_cursor(&mut self, c: CursorMove);                             // history position, `pinned`, wanted rows deleted
+    pub fn push_cursor(&mut self, c: CursorMove);                             // `pos`, `pinned`, wanted rows deleted
 }
-pub struct CursorMove { pub relay: RelayId, pub stream: Stream, pub pos: Option<i64>, pub pinned: Pinned,
-                        pub wanted: Vec<EventId> }   // None and Pinned::Keep keep the stored value
-pub enum Pinned { Keep, Set(i64), Clear }
+pub struct CursorMove { pub relay: RelayId, pub stream: Stream, pub pos: Change, pub pinned: Change,
+                        pub wanted: Vec<EventId> }   // Change::Keep keeps the stored value; only a live `pos` is cleared
+pub enum Change { Keep, Set(i64), Clear }           // a change of one column of a cursor (collect.md#live)
 impl Writer {
     /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.

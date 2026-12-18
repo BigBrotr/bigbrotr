@@ -16,7 +16,7 @@ use bigbrotr_core::{Class, EventId, RelayId, SessionId};
 use tokio::sync::Mutex;
 use tokio_postgres::Client;
 
-use crate::writer::{Ack, Epoch, Pinned, Stream};
+use crate::writer::{Ack, Change, Epoch, Stream};
 use crate::{Error, Store, pg_error};
 use rows::marked_day::{self, Locator};
 use rows::{collect_fence, collect_stop, epoch_journal, relay_status, text_enum, wanted};
@@ -854,13 +854,12 @@ pub(crate) async fn commit_epoch(
     let (mut pos, mut pinned, mut wanted) = (Moves::default(), Moves::default(), Vec::new());
     for (relay, stream, m) in epoch.cursors() {
         let key = relay_key(relay)?;
-        if let Some(p) = m.pos {
-            pos.push(key, stream, Some(p));
-        }
-        match m.pinned {
-            Pinned::Keep => {}
-            Pinned::Set(t) => pinned.push(key, stream, Some(t)),
-            Pinned::Clear => pinned.push(key, stream, None),
+        for (column, change) in [(&mut pos, m.pos), (&mut pinned, m.pinned)] {
+            match change {
+                Change::Keep => {}
+                Change::Set(t) => column.push(key, stream, Some(t)),
+                Change::Clear => column.push(key, stream, None),
+            }
         }
         wanted.extend(m.wanted.iter().map(|id| wanted::Key {
             id: id.0,

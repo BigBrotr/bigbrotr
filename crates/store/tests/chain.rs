@@ -2,7 +2,7 @@
 //! The checks are SQL written here from the rules of docs/spec/data.md, never read from the writer.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
@@ -17,7 +17,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, CursorMove, Epoch, Pinned, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{Ack, Change, CursorMove, Epoch, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
 
 /// 2026-12-09 23:59:59.900 UTC, the last 100 ms of day 20796: every commit of these tests runs on a later day.
@@ -119,8 +119,8 @@ fn walk_of(
         epoch.push_cursor(CursorMove {
             relay: r,
             stream: Stream::History,
-            pos: Some(i64::try_from(t_from).unwrap()),
-            pinned: Pinned::Keep,
+            pos: Change::Set(i64::try_from(t_from).unwrap()),
+            pinned: Change::Keep,
             wanted: Vec::new(),
         });
     }
@@ -687,20 +687,17 @@ async fn run_commits_every_item() {
     })
     .await
     .unwrap();
-    tx.send(bigbrotr_store::chain::Item::Session(session(
-        7_000,
-        relays[0],
-        1,
-        2,
-        Status::Ok,
-    )))
+    tx.send(bigbrotr_store::chain::Item::Session(
+        session(7_000, relays[0], 1, 2, Status::Ok),
+        Change::Keep,
+    ))
     .await
     .unwrap();
     tx.send(bigbrotr_store::chain::Item::Cursor(CursorMove {
         relay: relays[1],
         stream: Stream::Live,
-        pos: Some(42),
-        pinned: Pinned::Keep,
+        pos: Change::Set(42),
+        pinned: Change::Keep,
         wanted: Vec::new(),
     }))
     .await
@@ -957,7 +954,7 @@ async fn run_takes_w_from_the_producer() {
         // No watermark yet: W is 0.
         (
             vec![
-                Item::Session(live),
+                Item::Session(live, Change::Keep),
                 Item::Copy(copy(&events[0], relay, START + 100), Seen::New),
             ],
             0,
@@ -1031,11 +1028,14 @@ async fn w_never_ahead_of_queued_rows() {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let (acks, mut ack) = tokio::sync::watch::channel(None);
     let chain = tokio::spawn(run(rx, db.writer().await, acks));
-    tx.send(Item::Session(SessionRow {
-        method: SessionMethod::Live,
-        started_ms: START,
-        ..session(1, relay, 0, 0, Status::Open)
-    }))
+    tx.send(Item::Session(
+        SessionRow {
+            method: SessionMethod::Live,
+            started_ms: START,
+            ..session(1, relay, 0, 0, Status::Open)
+        },
+        Change::Keep,
+    ))
     .await
     .unwrap();
     tx.send(Item::Copy(live(&events[0], START + 100), Seen::New))
@@ -1154,8 +1154,8 @@ fn history(relay: RelayId, pos: u64) -> CursorMove {
     CursorMove {
         relay,
         stream: Stream::History,
-        pos: Some(i64::try_from(pos).unwrap()),
-        pinned: Pinned::Keep,
+        pos: Change::Set(i64::try_from(pos).unwrap()),
+        pinned: Change::Keep,
         wanted: Vec::new(),
     }
 }
@@ -1339,6 +1339,81 @@ async fn lean_row_replaced_by_full() {
 
 mod writer {
     use super::*;
+
+    // Property: the `pos` statement of a start sets the live `pos` of each relay to the earliest of W, its `pinned`
+    // time and its `pos`: a relay with no cursor row or no position gets W, an older gap keeps its start, a `pinned`
+    // time before W wins and stays. A relay outside the run with a live cursor gets the same, and is not returned.
+    // With no `batch` row of collect, or with only rows of `w` 0, nothing is written. Source of truth:
+    // docs/spec/collect.md#live (the `pos` statement), the `cursor` rows read by SQL against the values the test set.
+    #[tokio::test]
+    async fn live_gaps_take_the_earliest() {
+        let db = TempDb::new().await;
+        let r = relays(&db, 6).await;
+        let key = |r: RelayId| i32::try_from(r.0).unwrap();
+        let pg = db.postgres();
+        // r[0] no position; r[1] a gap 100 ms before W; r[2] `pinned` before W; r[3] `pinned` after W; r[4] no row;
+        // r[5] outside the run, with no position.
+        for (relay, pos, pinned) in [
+            (r[0], None, None),
+            (r[1], Some(W_MS - 100), None),
+            (r[2], Some(W_MS - 100), Some(W_MS - 200)),
+            (r[3], None, Some(W_MS + 1)),
+            (r[5], None, None),
+        ] {
+            pg.execute(
+                "INSERT INTO cursor (relay, stream, pos, pinned) VALUES ($1, 'live', $2, $3)",
+                &[&key(relay), &pos, &pinned],
+            )
+            .await
+            .unwrap();
+        }
+        let run = &r[..5];
+        let before = live_cursors(&db).await;
+        let mut w = db.writer().await;
+        assert_eq!(w.live_gaps(run).await.unwrap(), HashMap::new());
+        let mut zero = testkit::epoch(1);
+        testkit::seal(&mut zero, SEAL_MS, 0);
+        w.commit(&zero).await.unwrap();
+        assert_eq!(w.live_gaps(run).await.unwrap(), HashMap::new());
+        assert_eq!(live_cursors(&db).await, before);
+
+        let mut epoch = testkit::epoch(2);
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        w.commit(&epoch).await.unwrap();
+        let want = HashMap::from([
+            (r[0], W_MS),
+            (r[1], W_MS - 100),
+            (r[2], W_MS - 200),
+            (r[3], W_MS),
+            (r[4], W_MS),
+        ]);
+        assert_eq!(w.live_gaps(run).await.unwrap(), want);
+        assert_eq!(
+            live_cursors(&db).await,
+            vec![
+                (key(r[0]), Some(W_MS), None),
+                (key(r[1]), Some(W_MS - 100), None),
+                (key(r[2]), Some(W_MS - 200), Some(W_MS - 200)),
+                (key(r[3]), Some(W_MS), Some(W_MS + 1)),
+                (key(r[4]), Some(W_MS), None),
+                (key(r[5]), Some(W_MS), None),
+            ]
+        );
+    }
+
+    /// The live cursors: relay, `pos`, `pinned`, by relay.
+    async fn live_cursors(db: &TempDb) -> Vec<(i32, Option<i64>, Option<i64>)> {
+        db.postgres()
+            .query(
+                "SELECT relay, pos, pinned FROM cursor WHERE stream = 'live' ORDER BY relay",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect()
+    }
 
     // Property: an epoch sealed at 23:59:59.900 UTC and committed on a later day carries the day of the seal in
     // `ins` on every row and in its `batch` row, also when its rows were pushed before the seal. Source of truth:
@@ -2012,8 +2087,8 @@ mod pg {
             e.push_cursor(CursorMove {
                 relay,
                 stream,
-                pos: Some(42),
-                pinned: Pinned::Keep,
+                pos: Change::Set(42),
+                pinned: Change::Keep,
                 wanted: Vec::new(),
             });
             testkit::seal(&mut e, SEAL_MS, w_ms);
@@ -2327,7 +2402,10 @@ mod chain {
             ..session(1, relay, 0, 0, Status::Open)
         };
         let runs = [
-            vec![Item::Session(live), Item::Watermark(START + 500)],
+            vec![
+                Item::Session(live, Change::Keep),
+                Item::Watermark(START + 500),
+            ],
             // The restart: no watermark before the seal of its first epoch.
             Vec::new(),
         ];
@@ -2515,11 +2593,11 @@ mod chain {
         (batch, cursors, wanted)
     }
 
-    fn live(relay: RelayId, pinned: Pinned, wanted: Vec<EventId>) -> CursorMove {
+    fn live(relay: RelayId, pinned: Change, wanted: Vec<EventId>) -> CursorMove {
         CursorMove {
             relay,
             stream: Stream::Live,
-            pos: None,
+            pos: Change::Keep,
             pinned,
             wanted,
         }
@@ -2540,7 +2618,7 @@ mod chain {
             let ids: Vec<EventId> = synthetic(4).iter().map(|e| e.id).collect();
             let mut w = db.writer().await;
             let mut first = testkit::epoch(1);
-            first.push_cursor(live(r[2], Pinned::Set(1_000), Vec::new()));
+            first.push_cursor(live(r[2], Change::Set(1_000), Vec::new()));
             testkit::seal(&mut first, SEAL_MS, W_MS);
             w.commit(&first).await.unwrap();
             let at = std::time::SystemTime::UNIX_EPOCH;
@@ -2559,10 +2637,10 @@ mod chain {
                 wanted: vec![ids[0], ids[1]],
                 ..history(r[0], 1_700_000_000)
             });
-            second.push_cursor(live(r[1], Pinned::Set(2_000), vec![ids[2]]));
+            second.push_cursor(live(r[1], Change::Set(2_000), vec![ids[2]]));
             // A second move of the same cursor that changes nothing keeps the first.
-            second.push_cursor(live(r[1], Pinned::Keep, vec![ids[2]]));
-            second.push_cursor(live(r[2], Pinned::Clear, Vec::new()));
+            second.push_cursor(live(r[1], Change::Keep, vec![ids[2]]));
+            second.push_cursor(live(r[2], Change::Clear, Vec::new()));
             testkit::seal(&mut second, SEAL_MS, W_MS);
 
             db.postgres()
@@ -2615,7 +2693,7 @@ mod chain {
 
             // A lost COMMIT answer: the transaction committed while the writer stopped waiting for it.
             let mut third = testkit::epoch(3);
-            third.push_cursor(live(r[1], Pinned::Clear, Vec::new()));
+            third.push_cursor(live(r[1], Change::Clear, Vec::new()));
             third.push_cursor(CursorMove {
                 wanted: vec![ids[3]],
                 ..history(r[0], 1_690_000_000)
@@ -2651,14 +2729,17 @@ mod chain {
         }
     }
 
-    // Property: two moves of one cursor in one epoch, one with a `pos` and one without, merge per column in either
-    // order: the `pos` of the move that has one and the `pinned` change of the move that has one are both committed,
-    // and the move without a `pos` does not undo the other. Source of truth: the `cursor` rows read by SQL, against
-    // the values the test moved (code.md#interfaces: "the later `pos` and the later `pinned` change win").
+    // Property: the moves of one cursor in one epoch merge per column, and a `pos` clear writes NULL. A live `pos`
+    // change (a set or a clear) and a `pinned` clear of one relay commit both, in either order; a move that changes
+    // only `pinned` keeps `pos`; of two changes of one column the later one is written, also a set after a clear; a
+    // clear of a relay with no cursor row writes a row with no position. Then doctor finds no cursor beyond the
+    // acknowledged data. Source of truth: the `cursor` rows read by SQL, against the values the test moved
+    // (docs/spec/flow.md#epoch, step 5: "a `pos` change and a `pinned` change of one cursor in one epoch both commit; of
+    // two changes of one column, the later one is written"); the invariants of `bigbrotr doctor` (lane store-ops).
     #[tokio::test]
-    async fn one_cursor_moved_twice_in_one_epoch() {
+    async fn cursor_move_to_null() {
         let db = TempDb::new().await;
-        let r = relays(&db, 2).await;
+        let r = relays(&db, 7).await;
         let key = |r: RelayId| i32::try_from(r.0).unwrap();
         let mut w = db.writer().await;
         let at = |relay, pos, pinned| CursorMove {
@@ -2666,28 +2747,51 @@ mod chain {
             ..live(relay, pinned, Vec::new())
         };
         let mut first = testkit::epoch(1);
-        first.push_cursor(at(r[0], Some(1_000), Pinned::Set(500)));
-        first.push_cursor(at(r[1], Some(1_000), Pinned::Keep));
+        for &relay in &r[..6] {
+            first.push_cursor(at(relay, Change::Set(1_000), Change::Set(500)));
+        }
         testkit::seal(&mut first, SEAL_MS, W_MS);
         w.commit(&first).await.unwrap();
 
         let mut second = testkit::epoch(2);
-        // A `pos` move, then a `pinned` clear without a `pos`.
-        second.push_cursor(at(r[0], Some(2_000), Pinned::Keep));
-        second.push_cursor(at(r[0], None, Pinned::Clear));
-        // A `pinned` set without a `pos`, then a `pos` move.
-        second.push_cursor(at(r[1], None, Pinned::Set(1_500)));
-        second.push_cursor(at(r[1], Some(3_000), Pinned::Keep));
+        // A `pos` clear, then a `pinned` clear; and the other order.
+        second.push_cursor(at(r[0], Change::Clear, Change::Keep));
+        second.push_cursor(at(r[0], Change::Keep, Change::Clear));
+        second.push_cursor(at(r[1], Change::Keep, Change::Clear));
+        second.push_cursor(at(r[1], Change::Clear, Change::Keep));
+        // A `pos` set, then a `pinned` clear; and the other order.
+        second.push_cursor(at(r[2], Change::Set(2_000), Change::Keep));
+        second.push_cursor(at(r[2], Change::Keep, Change::Clear));
+        second.push_cursor(at(r[3], Change::Keep, Change::Clear));
+        second.push_cursor(at(r[3], Change::Set(2_000), Change::Keep));
+        // Only `pinned` moves.
+        second.push_cursor(at(r[4], Change::Keep, Change::Set(800)));
+        // A clear, then a set of `pos`.
+        second.push_cursor(at(r[5], Change::Clear, Change::Keep));
+        second.push_cursor(at(r[5], Change::Set(3_000), Change::Keep));
+        // No row yet.
+        second.push_cursor(at(r[6], Change::Clear, Change::Keep));
         testkit::seal(&mut second, SEAL_MS, W_MS);
         w.commit(&second).await.unwrap();
 
         let (_, cursors, _) = coordination(&db).await;
+        let row = |relay, pos, pinned| (key(relay), "live".to_owned(), pos, pinned);
         assert_eq!(
             cursors,
             vec![
-                (key(r[0]), "live".to_owned(), Some(2_000), None),
-                (key(r[1]), "live".to_owned(), Some(3_000), Some(1_500)),
+                row(r[0], None, None),
+                row(r[1], None, None),
+                row(r[2], Some(2_000), None),
+                row(r[3], Some(2_000), None),
+                row(r[4], Some(1_000), Some(800)),
+                row(r[5], Some(3_000), Some(500)),
+                row(r[6], None, None),
             ]
+        );
+        let invariants = invariants(&db).await;
+        assert!(
+            invariants.contains(&("cursors_beyond_acknowledged", 0)),
+            "{invariants:?}"
         );
     }
 
@@ -3092,8 +3196,11 @@ mod chain {
             assert_eq!(run.deadline().await, due, "the open epoch keeps its length");
             run.clock.set(due - 1);
             let id = 900 + u64::try_from(k).unwrap();
-            run.send(Item::Session(session(id, relay, 0, 1, Status::Ok)))
-                .await;
+            run.send(Item::Session(
+                session(id, relay, 0, 1, Status::Ok),
+                Change::Keep,
+            ))
+            .await;
             run.epoch_at(due).await;
             assert_eq!(status_of(&db, id).await.0, "ok");
             let next = run.deadline().await;
@@ -3221,11 +3328,14 @@ mod chain {
         let starts = month_starts(&db, &months).await;
         let base = synthetic(1).remove(0);
         let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
-        run.send(Item::Session(SessionRow {
-            method: SessionMethod::Live,
-            started_ms: RECV0 - 1_000,
-            ..session(1, relay, 0, 0, Status::Open)
-        }))
+        run.send(Item::Session(
+            SessionRow {
+                method: SessionMethod::Live,
+                started_ms: RECV0 - 1_000,
+                ..session(1, relay, 0, 0, Status::Open)
+            },
+            Change::Keep,
+        ))
         .await;
 
         // (event, receive time, month)
@@ -3642,8 +3752,9 @@ mod chain {
     }
 
     // Property: a cold month goes out at 8,192 rows or 300 s after its first row, and not 1 ms before; at most 4 a
-    // epoch, the one that waited longest first. A final session row and its cursor move wait while the relay has a
-    // cold row received before the end of the session, and land in the epoch that writes those rows; a final row of
+    // epoch, the one that waited longest first. A final session row, the change of the live `pos` that rides with it
+    // and its cursor move wait while the relay has a cold row received before the end of the session, and land in the
+    // epoch that writes those rows; a final row of
     // a relay without such rows goes at once. A crash before that leaves the open row, which the restart closes at
     // the relay's `pinned`. Over 200 random epochs of hot and cold rows, known copies and `neg` announcements of
     // earlier events, sessions and moves, with a hot month that turns on and off inside an epoch, a refused step or
@@ -3718,14 +3829,17 @@ mod chain {
         assert_eq!(new_parts(&db, &mut seen).await, second);
 
         // r[2]: three cold rows inside its `req` session, then its final row and history move. r[3]: a final row with
-        // no cold row. r[4]: cold rows received after its session ended come before its final row.
+        // no cold row. r[4]: cold rows received after its session ended come before its final row. Each final row
+        // carries a change of its relay's live `pos`, which goes into the epoch of the row: with the row of r[2] it
+        // waits.
         let t_from = 1_700_000_000;
         let open = |id, relay, started_ms| SessionRow {
             started_ms,
             ..session(id, relay, t_from, t_from + 10, Status::Open)
         };
         for (id, relay) in [(201, r[2]), (203, r[3]), (204, r[4])] {
-            run.send(Item::Session(open(id, relay, f.recv))).await;
+            run.send(Item::Session(open(id, relay, f.recv), Change::Keep))
+                .await;
         }
         let mut held = Vec::new();
         for _ in 0..3 {
@@ -3738,11 +3852,14 @@ mod chain {
         let (late, late_at) = f.copy(r[4], 202_212, 10);
         run.send(late).await;
         for (id, relay) in [(201, r[2]), (203, r[3]), (204, r[4])] {
-            run.send(Item::Session(SessionRow {
-                started_ms: RECV0,
-                ended_ms: ended,
-                ..session(id, relay, t_from, t_from + 10, Status::Ok)
-            }))
+            run.send(Item::Session(
+                SessionRow {
+                    started_ms: RECV0,
+                    ended_ms: ended,
+                    ..session(id, relay, t_from, t_from + 10, Status::Ok)
+                },
+                Change::Set(ended),
+            ))
             .await;
             run.send(Item::Cursor(history(relay, t_from))).await;
         }
@@ -3753,12 +3870,17 @@ mod chain {
             db.store().cursor(r[2], Stream::History).await.unwrap(),
             None
         );
+        assert_eq!(db.store().cursor(r[2], Stream::Live).await.unwrap(), None);
         assert_eq!(pinned_of(&db, r[2]).await, Some(held[0]));
         for (id, relay) in [(203, r[3]), (204, r[4])] {
             assert_eq!(status_of(&db, id).await, ("ok".to_owned(), ended));
             assert_eq!(
                 db.store().cursor(relay, Stream::History).await.unwrap(),
                 Some(i64::try_from(t_from).unwrap())
+            );
+            assert_eq!(
+                db.store().cursor(relay, Stream::Live).await.unwrap(),
+                Some(ended)
             );
         }
         assert_eq!(pinned_of(&db, r[4]).await, Some(late_at));
@@ -3769,6 +3891,10 @@ mod chain {
             db.store().cursor(r[2], Stream::History).await.unwrap(),
             Some(i64::try_from(t_from).unwrap())
         );
+        assert_eq!(
+            db.store().cursor(r[2], Stream::Live).await.unwrap(),
+            Some(ended)
+        );
         assert_eq!(present(&db, r[2]).await.len(), 3);
         assert_eq!(
             (pinned_of(&db, r[2]).await, pinned_of(&db, r[4]).await),
@@ -3776,14 +3902,18 @@ mod chain {
         );
 
         // The crash while a final row waits: the restart closes the open row at `pinned`, before W.
-        run.send(Item::Session(open(205, r[2], f.recv))).await;
+        run.send(Item::Session(open(205, r[2], f.recv), Change::Keep))
+            .await;
         let (item, pinned) = f.copy(r[2], 202_212, 10);
         run.send(item).await;
-        run.send(Item::Session(SessionRow {
-            started_ms: pinned - 1,
-            ended_ms: pinned + 5,
-            ..session(205, r[2], t_from, t_from + 10, Status::Ok)
-        }))
+        run.send(Item::Session(
+            SessionRow {
+                started_ms: pinned - 1,
+                ended_ms: pinned + 5,
+                ..session(205, r[2], t_from, t_from + 10, Status::Ok)
+            },
+            Change::Keep,
+        ))
         .await;
         run.send(Item::Watermark(pinned + 10)).await;
         run.epoch().await;
@@ -3985,8 +4115,8 @@ mod chain {
         let delete = |relay: RelayId, e: &Event| CursorMove {
             relay,
             stream: Stream::History,
-            pos: None,
-            pinned: Pinned::Keep,
+            pos: Change::Keep,
+            pinned: Change::Keep,
             wanted: vec![e.id],
         };
         // S serves `e` (then `plain` goes), A and B announced it: their rows, then what collect sends at the final row
@@ -4045,6 +4175,7 @@ mod chain {
                 ended_ms: RECV0 - 1,
                 ..session(900, s, t_from, t_from + 1, Status::Ok)
             },
+            Change::Keep,
         );
         let plain = Some(history(s, t_from));
         announce(
@@ -4391,8 +4522,8 @@ mod chain {
                         CursorMove {
                             relay,
                             stream: Stream::History,
-                            pos: None,
-                            pinned: Pinned::Keep,
+                            pos: Change::Keep,
+                            pinned: Change::Keep,
                             wanted: vec![e.id],
                         },
                     );
@@ -4421,6 +4552,7 @@ mod chain {
                                 started_ms: recv,
                                 ..session(next_session, relays[k], 0, 1, Status::Open)
                             },
+                            Change::Keep,
                         );
                     }
                     (2, Some((id, started))) => {
@@ -4433,6 +4565,7 @@ mod chain {
                                 ended_ms: recv,
                                 ..session(id, relays[k], t_from, t_from + 1, Status::Ok)
                             },
+                            Change::Keep,
                         );
                         cold.cursor(&mut epoch, history(relays[k], t_from));
                         open[k] = None;

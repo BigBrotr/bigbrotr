@@ -17,7 +17,7 @@ use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor::{Invariants, run_waiting};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{Ack, Epoch, SessionMethod, SessionRow, Writer};
+use bigbrotr_store::writer::{Ack, Change, Epoch, SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
 
 /// "bbcollec", as docs/spec/collect.md#role writes it.
@@ -880,27 +880,30 @@ async fn lost_session_keeps_the_mark_false() {
     }
     chain
         .tx
-        .send(Item::Session(SessionRow {
-            id: SessionId(1),
-            relay,
-            access: Access::Anon,
-            method: SessionMethod::Req,
-            filter: "{}".to_owned(),
-            t_from: 0,
-            t_to: 1,
-            started_ms: 1_000,
-            ended_ms: 2_000,
-            found: 5,
-            missing: 0,
-            remote_ids: 0,
-            bytes: 0,
-            messages: 0,
-            pages: 1,
-            rejected: Vec::new(),
-            unserved: Vec::new(),
-            tls: true,
-            status: Status::Ok,
-        }))
+        .send(Item::Session(
+            SessionRow {
+                id: SessionId(1),
+                relay,
+                access: Access::Anon,
+                method: SessionMethod::Req,
+                filter: "{}".to_owned(),
+                t_from: 0,
+                t_to: 1,
+                started_ms: 1_000,
+                ended_ms: 2_000,
+                found: 5,
+                missing: 0,
+                remote_ids: 0,
+                bytes: 0,
+                messages: 0,
+                pages: 1,
+                rejected: Vec::new(),
+                unserved: Vec::new(),
+                tls: true,
+                status: Status::Ok,
+            },
+            Change::Keep,
+        ))
         .await
         .unwrap();
     let before = sessions_steps();

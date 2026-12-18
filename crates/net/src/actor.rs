@@ -175,6 +175,10 @@ pub struct SessionEnd {
     /// `neg`: up to 100 ids announced and never served.
     pub unserved: Vec<EventId>,
     pub status: Status,
+    /// The start of the relay's oldest live gap that no recovery answered, as this end leaves it: `Some` for a live
+    /// session or a live recovery, with `None` inside when the relay has no such gap; `None` for every other session,
+    /// which changes no gap (docs/spec/collect.md#live, "the kept start of a gap").
+    pub gap_from_ms: Option<Option<i64>>,
 }
 
 /// What an actor sends to collect: copies, the NIP-77 lists, refusals, and the open and end of each session.
@@ -410,8 +414,9 @@ fn snapshot(board: &watch::Sender<status::Status>, clock: &dyn Clock) -> status:
     s
 }
 
-/// Starts the actor of `relay`. `gap_from_ms`: the end of the live coverage of the relay before this actor (W after a
-/// restart); its first live subscription asks the gap from there (docs/spec/collect.md#live, "Recovery after a gap").
+/// Starts the actor of `relay`. `gap_from_ms`: the start of the relay's oldest live gap that no recovery answered (its
+/// live `pos` after a restart); its first live subscription asks the gap from there, and the final row of each live
+/// session and recovery reports the start that it leaves (docs/spec/collect.md#live, "Recovery after a gap").
 /// `pool`: the byte permits of the process; each message read takes one before it is parsed.
 pub fn spawn<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
@@ -1573,9 +1578,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// `Ctx::end` through `emit`.
+    /// `Ctx::end` through `emit`, for a session of the live socket. The row of the live session and of a recovery
+    /// carries the gap start that this end leaves; the `req` row of the early events (its window is empty, a
+    /// recovery's is after its `until`) changes no gap.
     async fn end(&mut self, c: &mut Conn, s: Running, status: Status, at: i64) {
-        let report = self.ctx.ended(s, status, at);
+        let gap = (s.method == Method::Live || s.window.t_to > 0).then_some(self.gap_from_ms);
+        let report = self.ctx.ended(s, status, at, gap);
         self.emit(c, report).await;
     }
 
@@ -2274,11 +2282,17 @@ impl<R> Ctx<R> {
     }
 
     async fn end(&self, s: Running, status: Status, at: i64) {
-        self.report(self.ended(s, status, at)).await;
+        self.report(self.ended(s, status, at, None)).await;
     }
 
-    /// The final row of `s`.
-    fn ended(&self, s: Running, status: Status, at: i64) -> Report {
+    /// The final row of `s`, with the gap start `gap_from_ms` (`SessionEnd::gap_from_ms`).
+    fn ended(
+        &self,
+        s: Running,
+        status: Status,
+        at: i64,
+        gap_from_ms: Option<Option<i64>>,
+    ) -> Report {
         s.span.in_scope(|| {
             tracing::debug!(
                 status = status.as_str(),
@@ -2309,6 +2323,7 @@ impl<R> Ctx<R> {
             rejected: s.rejected,
             unserved: Vec::new(),
             status,
+            gap_from_ms,
         })
     }
 

@@ -848,8 +848,9 @@ async fn kill_9_then_restart() {
 }
 
 // Property: a first start asks no gap. On a new database, and on one whose `batch` rows of collect all have `w` 0
-// beside an import's row with a recent `w`, each relay gets the live `REQ` (`limit` 0) and no `REQ` with `since`, and
-// the record holds no `req` session; after a clean stop every invariant of doctor/1 is 0.
+// beside an import's row with a recent `w`, each relay gets the live `REQ` (`limit` 0) and no `REQ` with `since`, the
+// record holds no `req` session, and each live `pos` is missing or NULL by SQL while the live sessions run and after
+// they end at the clean stop; after it every invariant of doctor/1 is 0.
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 6: the gap starts at W − 120 s) and #live; W is the
 // receive time up to which every live row of collect is confirmed, so `w` 0 confirms none (an epoch sealed before
 // the first watermark), and `batch.writer` names the writer (docs/spec/data.md, `batch`); the `REQ` log of the replay
@@ -871,8 +872,11 @@ async fn first_start_asks_no_gap() {
         let net = replay(2, Vec::new(), Rate::off()).await;
         let c = live_only(&db, &urls(&net));
         live_open(&db, &c, 2).await;
+        let ids = relay_ids(&db, &net).await;
+        assert_eq!(live_pos(&db, &ids).await, [None, None], "zero_w {zero_w}");
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
+        assert_eq!(live_pos(&db, &ids).await, [None, None], "zero_w {zero_w}");
 
         // The clean stop wrote the open row of every session that the process started.
         assert_eq!(
@@ -979,12 +983,60 @@ async fn restart_asks_gap_from_w() {
     assert_doctor_zero(&db);
 }
 
-// Property: a kill while the gap `REQ` of a restart has no answer (the relays send no `EOSE`) leaves its `req`
-// session open while W moves on; the next start closes it `interrupted` at W (at its start, if it started after W)
-// with an empty window, so it claims no second, and asks a new gap from the W it reads. After a clean stop every
-// invariant of doctor/1 is 0.
-// Source of truth: docs/spec/collect.md#start-stop-crash (steps 3.1 and 6) and #sessions (a session never claims a
-// window it did not read); the `batch` rows after the killed process's last request ended; the `REQ` log.
+/// The `since` of each recovery `REQ` that replay relay `r` got, over every connection, in order: the subscriptions
+/// `gap` and `gap-<n>` (docs/spec/collect.md#live, "Recovery after a gap"). A live `REQ` that replaces one whose relay
+/// ignored `limit` 0 has a `since` too, and is no recovery.
+fn recovery_since(net: &bigbrotr_replay::Handle, r: usize) -> Vec<Option<u64>> {
+    net.counters(r)
+        .reqs
+        .into_iter()
+        .filter(|q| q.sub.starts_with("gap"))
+        .map(|q| q.filters[0].since)
+        .collect()
+}
+
+/// The live `pos` of each relay of `ids` by SQL, in their order: `None` for no position, also for no cursor row.
+async fn live_pos(db: &TempDb, ids: &[u32]) -> Vec<Option<i64>> {
+    let rows = db
+        .postgres()
+        .query("SELECT relay, pos FROM cursor WHERE stream = 'live'", &[])
+        .await
+        .unwrap();
+    let pos: HashMap<i32, Option<i64>> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    ids.iter()
+        .map(|&id| pos.get(&i32::try_from(id).unwrap()).copied().flatten())
+        .collect()
+}
+
+/// The relays of `ids` that have a live cursor row with no position, in their order.
+async fn live_pos_null(db: &TempDb, ids: &[u32]) -> Vec<u32> {
+    let rows = db
+        .postgres()
+        .query(
+            "SELECT relay FROM cursor WHERE stream = 'live' AND pos IS NULL",
+            &[],
+        )
+        .await
+        .unwrap();
+    let null: Vec<i32> = rows.iter().map(|r| r.get(0)).collect();
+    ids.iter()
+        .copied()
+        .filter(|&id| null.contains(&i32::try_from(id).unwrap()))
+        .collect()
+}
+
+// Property: a stop while each relay has a gap that no recovery answered loses no part of it (from v0.2). A clean stop
+// with no gap leaves each live `pos` NULL. The next start sets each `pos` to W1, the W of that stop, and while its
+// recovery `REQ`s get no `EOSE` (`Hostile::NoEose`) each stays W1, also after W has moved on by 2 s; a kill then
+// loses nothing: the third start asks each relay again from W1 − 120 s, not from the W of the kill, and the relay
+// whose `pinned` the test set to p = W1 − 30 s asks from p − 120 s and gets `pos` = p. Each event with a second in
+// the asked span, published while collect was stopped or while the first recovery waited, has a `req` sighting of
+// each relay that asked its second after the third start, and an event before the span of a relay has none of it.
+// The repair of the third start closes the recoveries that the kill left open `interrupted` with an empty window, at
+// W of the kill or at p, never before their start. After a clean stop every invariant of doctor/1 is 0.
+// Source of truth: docs/spec/collect.md#live ("the kept start of a gap": the `pos` statement, step 6 asks from `pos`
+// − 120 s) and #start-stop-crash (steps 3.3 and 6); NIP-01 (`since` includes its second); the live cursors and the
+// `batch` rows read by SQL; the events the test published to the replay relays and their `REQ` log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_during_gap() {
     let db = TempDb::new().await;
@@ -993,69 +1045,253 @@ async fn kill_during_gap() {
     live_open(&db, &first, 2).await;
     let (status, log) = first.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let ids = relay_ids(&db, &net).await;
+    assert_eq!(
+        live_pos_null(&db, &ids).await,
+        ids,
+        "a clean stop opens no gap"
+    );
     let w1 = w_ms(&db).await;
+    assert!(w1 > 0);
+    let gs = gap_since(w1);
+    // The relay of index 0 gets `pinned` p before the third start: its span starts 30 s before the others'.
+    let p = w1 - 30_000;
 
+    // Each set has seconds of its own, so no two events share an id.
+    let stopped = synthetic_at(10, gs + 10);
+    let outside_one = synthetic_at(1, gs - 1);
+    let outside_both = synthetic_at(1, gap_since(p) - 1);
+    for e in stopped.iter().chain(&outside_one).chain(&outside_both) {
+        net.publish(0, e.clone());
+        net.publish(1, e.clone());
+    }
     for r in 0..2 {
         net.set_hostile(r, Some(Hostile::NoEose)).unwrap();
     }
     let second = live_only(&db, &urls(&net));
-    wait_until("every gap is open and W has moved", &second, || async {
+    wait_until("every recovery is open", &second, || async {
         count(
             &db,
             "SELECT count() FROM sessions FINAL WHERE method = 'req' AND status = 'open'",
         )
         .await
             == 2
-            && w_ms(&db).await > w1
     })
     .await;
+    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
+    let waited = synthetic_at(10, gs + 30);
+    for e in &waited {
+        net.publish(0, e.clone());
+        net.publish(1, e.clone());
+    }
+    // 2 s: the W of the kill gives another second to `since`.
+    wait_until("W has moved on by 2 s", &second, || async {
+        w_ms(&db).await >= w1 + 2_000
+    })
+    .await;
+    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
     second.kill();
     engines_quiet(&db).await;
     let w2 = w_ms(&db).await;
-    let open: Vec<(String, i64)> = db
+    let open: Vec<(u32, String, i64)> = db
         .clickhouse()
         .query(
-            "SELECT filter, toUnixTimestamp64Milli(started) FROM sessions FINAL \
+            "SELECT relay, filter, toUnixTimestamp64Milli(started) FROM sessions FINAL \
              WHERE method = 'req' AND status = 'open'",
         )
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(open.len(), 2, "{open:?}");
-
-    for r in 0..2 {
-        net.set_hostile(r, None).unwrap();
+    // The recoveries, and the `req` sessions of the events that the live subscriptions got before an `EOSE`.
+    assert!(open.len() >= 2, "{open:?}");
+    // The first two seconds of the span, which a start from W2 − 120 s would not ask.
+    let killed = synthetic_at(2, gs);
+    assert!(gap_since(w2) >= gs + 2);
+    for e in &killed {
+        net.publish(0, e.clone());
+        net.publish(1, e.clone());
     }
+    db.postgres()
+        .execute(
+            "UPDATE cursor SET pinned = $1 WHERE relay = $2 AND stream = 'live'",
+            &[&p, &i32::try_from(ids[0]).unwrap()],
+        )
+        .await
+        .unwrap();
+
+    // The recoveries of the third start wait too: each cursor holds the start that the statement wrote.
     let third = live_only(&db, &urls(&net));
+    let mut inside: Vec<Event> = stopped;
+    inside.extend(waited);
+    inside.extend(killed);
+    let mut want = copies(&inside, &ids);
+    want.extend(copies(&outside_one, &ids[..1]));
     wait_until(
-        "every relay has answered its second gap",
+        "every event of each span has its sighting",
         &third,
-        || async { closed_req_sessions(&db).await.len() == 4 },
+        || async {
+            (0..2).all(|r| recovery_since(&net, r).len() == 2)
+                && pairs(&db, "req").await.is_superset(&want)
+        },
     )
     .await;
+    assert_eq!(live_pos(&db, &ids).await, [Some(p), Some(w1)]);
     let (status, log) = third.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 
-    for r in 0..2 {
-        let since: Vec<Option<u64>> = gap_reqs(&net, r).iter().map(|f| f.since).collect();
-        // The span [W1 − 120 s, W2 − 120 s) gets no answered request again: a v0.1 limit (docs/spec/collect.md#live,
-        // "Limits at v0.1"). From v0.2 the live cursor keeps the start of the unanswered gap, and the third start asks
-        // from W1 − 120 s (#1309).
-        assert_eq!(
-            since,
-            [Some(gap_since(w1)), Some(gap_since(w2))],
-            "relay {r}"
-        );
-    }
+    assert_eq!(
+        recovery_since(&net, 0),
+        [Some(gs), Some(gap_since(p))],
+        "relay 0"
+    );
+    assert_eq!(recovery_since(&net, 1), [Some(gs), Some(gs)], "relay 1");
+    assert_eq!(pairs(&db, "req").await, want);
     let sessions = closed_req_sessions(&db).await;
-    for (filter, started) in open {
+    for (relay, filter, started) in open {
         let s = sessions
             .iter()
-            .find(|s| s.1 == filter && s.2 == started)
+            .find(|s| s.0 == relay && s.1 == filter && s.2 == started)
             .unwrap_or_else(|| panic!("{filter} {started}: {sessions:?}"));
+        let closed_at = if relay == ids[0] { w2.min(p) } else { w2 };
         assert_eq!(s.4, "interrupted", "{s:?}");
-        assert_eq!(s.3, started.max(w2), "{s:?}");
+        assert_eq!(s.3, started.max(closed_at), "{s:?}");
         assert_eq!(s.5, s.6, "{s:?}");
+    }
+    assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
+}
+
+// Property: a gap that a dropped socket opened survives a stop while its recoveries get no answer. Two cuts of every
+// relay (`cut_all`), the relays sending no `EOSE` (`Hostile::NoEose`) after the first: the first ends each live
+// session `interrupted`, and its final row writes the live `pos` = its `ended`; the second ends the recovery that
+// asked from it with no answer, and its final row keeps that `pos`. Once each `pos` is that `ended`, collect is killed
+// (on a second database: stopped by SIGTERM); after the restart each relay asks its gap again from that `ended` −
+// 120 s, as every recovery before it did. After a clean stop every invariant of doctor/1 is 0.
+// Source of truth: docs/spec/collect.md#live ("the kept start of a gap": the start of the oldest gap that no recovery
+// answered; "Recovery after a gap": every recovery of a relay asks from that start); the `ended` of the first
+// `interrupted` live session of each relay and the live cursors, read by SQL; the `REQ` log of the replay relays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kill_after_live_drop() {
+    for clean in [false, true] {
+        let db = TempDb::new().await;
+        let net = replay(2, Vec::new(), Rate::off()).await;
+        let first = live_only(&db, &urls(&net));
+        live_open(&db, &first, 2).await;
+        let ids = relay_ids(&db, &net).await;
+        for r in 0..2 {
+            net.set_hostile(r, Some(Hostile::NoEose)).unwrap();
+        }
+        let recoveries = |n: usize| {
+            let net = &net;
+            move || async move { (0..2).all(|r| recovery_since(net, r).len() == n) }
+        };
+        net.cut_all().await;
+        net.restore_all().await.unwrap();
+        wait_until(
+            "each live pos is the end of the cut session",
+            &first,
+            || async {
+                let ended = first_drop(&db, &ids).await;
+                ended.iter().all(Option::is_some) && live_pos(&db, &ids).await == ended
+            },
+        )
+        .await;
+        let ended = first_drop(&db, &ids).await;
+        wait_until("every relay asks its gap", &first, recoveries(1)).await;
+        net.cut_all().await;
+        net.restore_all().await.unwrap();
+        wait_until("every relay asks its gap again", &first, recoveries(2)).await;
+        wait_until("the first recoveries are closed", &first, || async {
+            closed_req_sessions(&db).await.len() == 2
+        })
+        .await;
+        assert_eq!(live_pos(&db, &ids).await, ended, "clean {clean}");
+        if clean {
+            let (status, log) = first.term().await;
+            assert_eq!(status.code(), Some(0), "log:\n{log}");
+        } else {
+            first.kill();
+            engines_quiet(&db).await;
+        }
+        assert_eq!(live_pos(&db, &ids).await, ended, "clean {clean}");
+
+        let second = live_only(&db, &urls(&net));
+        wait_until(
+            "every relay asks its gap after the restart",
+            &second,
+            recoveries(3),
+        )
+        .await;
+        let (status, log) = second.term().await;
+        assert_eq!(status.code(), Some(0), "log:\n{log}");
+        for (r, end) in ended.iter().enumerate() {
+            let since = Some(gap_since(end.unwrap()));
+            assert_eq!(
+                recovery_since(&net, r),
+                [since; 3],
+                "clean {clean}, relay {r}"
+            );
+        }
+        assert_invariants_zero(&invariants(&db).await, &log);
+        assert_doctor_zero(&db);
+    }
+}
+
+/// The `ended` in ms of the first `interrupted` live session of each relay of `ids`, in their order.
+async fn first_drop(db: &TempDb, ids: &[u32]) -> Vec<Option<i64>> {
+    let rows: Vec<(u32, i64)> = db
+        .clickhouse()
+        .query(
+            "SELECT relay, min(toUnixTimestamp64Milli(ended)) FROM sessions FINAL \
+             WHERE method = 'live' AND status = 'interrupted' GROUP BY relay",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    ids.iter()
+        .map(|id| rows.iter().find(|r| r.0 == *id).map(|r| r.1))
+        .collect()
+}
+
+// Property: a recovery that the relay answers clears the kept gap start. After a cut of every relay, the recovery of
+// each one gets its `EOSE`, and once its final row is in each live `pos` is NULL by SQL; a clean stop then and a
+// start ask each relay its gap from the new W − 120 s, W of that stop.
+// Source of truth: docs/spec/collect.md#live ("the kept start of a gap": NULL once the recovery that answered the gap
+// is acknowledged; the `pos` statement) and #start-stop-crash (step 6); the live cursors and the `batch` rows read by
+// SQL; the `REQ` log of the replay relays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn answered_gap_clears_pos() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let first = live_only(&db, &urls(&net));
+    live_open(&db, &first, 2).await;
+    let ids = relay_ids(&db, &net).await;
+    net.cut_all().await;
+    net.restore_all().await.unwrap();
+    // The `pos` of a drop goes NULL only when the final row of the recovery commits, after its ClickHouse step.
+    wait_until("every recovery is answered", &first, || async {
+        closed_req_sessions(&db).await.len() == 2 && live_pos_null(&db, &ids).await == ids
+    })
+    .await;
+    assert!(first_drop(&db, &ids).await.iter().all(Option::is_some));
+    let (status, log) = first.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let w = w_ms(&db).await;
+
+    let second = live_only(&db, &urls(&net));
+    wait_until("every relay asks its gap", &second, || async {
+        (0..2).all(|r| recovery_since(&net, r).len() == 2)
+    })
+    .await;
+    let (status, log) = second.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    for (r, &id) in ids.iter().enumerate() {
+        let first_since = gap_since(first_drop(&db, &[id]).await[0].unwrap());
+        assert_eq!(
+            recovery_since(&net, r),
+            [Some(first_since), Some(gap_since(w))],
+            "relay {r}"
+        );
     }
     assert_invariants_zero(&invariants(&db).await, &log);
     assert_doctor_zero(&db);
@@ -1112,8 +1348,9 @@ async fn gap_rows(db: &TempDb) -> Vec<GapRow> {
 
 // Property: the `req` session of a recovery claims no window. After a restart every gap session of each relay ends
 // `interrupted` with `t_from` = `t_to` = `until` + 1; its filter has `since` = W − 120 s, W read by SQL before the
-// restart, and `until` = the second of its `started`; no `req` session is `ok`, no cursor moves, and after a clean stop
-// every invariant of doctor/1 is 0. The relays hold 600 events of the gap, more than the page of strfry (500), and 50
+// restart, and `until` = the second of its `started`; no `req` session is `ok`, no history cursor moves and no `pinned`
+// is set; the live `pos` of each relay whose recovery got its `EOSE` is NULL, and of relay 3, whose recoveries got
+// none, stays W, the start of its gap (from v0.2, #1309); after a clean stop every invariant of doctor/1 is 0. The relays hold 600 events of the gap, more than the page of strfry (500), and 50
 // events after it, and answer: relay 0 the 600 and `EOSE`; relay 1 also the 50 after `until` (`IgnoreUntil`), which
 // admission drops as `out_of_filter`; relay 2 none and `EOSE` (`EmptyAnswer`: an answer cut before the events of the
 // window); relay 3 no `EOSE` (`NoEose`). While relay 3 has no answer, a second collect exits 1, then relay 3 drops its
@@ -1242,13 +1479,15 @@ async fn gap_session_claims_no_window() {
     let moved: i64 = db
         .postgres()
         .query_one(
-            "SELECT count(*) FROM cursor WHERE pos IS NOT NULL OR pinned IS NOT NULL",
+            "SELECT count(*) FROM cursor WHERE stream = 'history' OR pinned IS NOT NULL",
             &[],
         )
         .await
         .unwrap()
         .get(0);
     assert_eq!(moved, 0);
+    let ids = relay_ids(&db, &net).await;
+    assert_eq!(live_pos(&db, &ids).await, [None, None, None, Some(w)]);
     assert_invariants_zero(&invariants(&db).await, &log);
     assert_doctor_zero(&db);
 }
