@@ -364,7 +364,10 @@ async fn want_as_collect_and_refused() {
 async fn wanted_rows(db: &TempDb, relay: RelayId) -> u64 {
     let n: i64 = db
         .postgres()
-        .query_one("SELECT count(*) FROM wanted WHERE relay = $1", &[&key(relay)])
+        .query_one(
+            "SELECT count(*) FROM wanted WHERE relay = $1",
+            &[&key(relay)],
+        )
         .await
         .unwrap()
         .get(0);
