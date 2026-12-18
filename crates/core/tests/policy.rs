@@ -190,7 +190,13 @@ fn precedence_table() {
             "encrypted at skip, and full for every kind of the group",
             vec![(Selector::Encrypted, Skip), (r(1000, 1999), Full)],
             Meta,
-            vec![(4, Skip), (1059, Full), (1234, Full), (30024, Skip), (1, Meta)],
+            vec![
+                (4, Skip),
+                (1059, Full),
+                (1234, Full),
+                (30024, Skip),
+                (1, Meta),
+            ],
         ),
         (
             "ranges that touch without sharing a kind",

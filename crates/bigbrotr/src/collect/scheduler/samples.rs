@@ -254,7 +254,12 @@ mod tests {
             .chain([Kind(78), Kind(30078), Kind(1)])
             .collect();
         let stored_full = |k: &Kind| policy.level(*k) == Level::Full;
-        assert!(kinds.iter().filter(|k| k.0 != 78 && k.0 != 30078 && k.0 != 1).all(stored_full));
+        assert!(
+            kinds
+                .iter()
+                .filter(|k| k.0 != 78 && k.0 != 30078 && k.0 != 1)
+                .all(stored_full)
+        );
         let ids: Vec<Known> = (0_u64..)
             .zip(&kinds)
             .map(|(n, &kind)| Known { id: id(n), kind })

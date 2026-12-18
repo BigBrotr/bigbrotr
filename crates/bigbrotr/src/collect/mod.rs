@@ -28,8 +28,8 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
-use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::policy::{PolicyError, Selector};
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, KindPolicy, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
@@ -523,7 +523,9 @@ async fn gone(ch: &str, pg: &str) {
         match free.await {
             Ok(true) => return,
             Ok(false) => {}
-            Err(e) => tracing::warn!(error = %e, "the announcement is not read; read again at the next tick"),
+            Err(e) => {
+                tracing::warn!(error = %e, "the announcement is not read; read again at the next tick")
+            }
         }
     }
 }

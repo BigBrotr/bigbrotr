@@ -24,11 +24,11 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Live};
 use bigbrotr_store::metrics::StoreMetrics;
-use bigbrotr_store::pg::Probe;
-use bigbrotr_store::pg::rows::{self, relay_status};
 use bigbrotr_store::migrations::{
     self as store_migrations, CLICKHOUSE, Files, Migration, Options, POSTGRES,
 };
+use bigbrotr_store::pg::Probe;
+use bigbrotr_store::pg::rows::{self, relay_status};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Ack, ColdBytes, Hot};
 use prometheus_client::registry::Registry;
@@ -1132,8 +1132,9 @@ async fn terminate(db: &TempDb, pid: i32) {
 // Property: the flow holds the schema lock in shared mode on a connection that `pg_stat_activity` names
 // `bigbrotr collect`, reads the announcement at each governor tick, and asks the role to pause at the first tick that
 // finds a live one; it keeps the lock, and `migrate` applies only once the role released it after its last epoch.
-// Hostile: a row that a killed `migrate` left (written by SQL, no `migrate` holds its lock) pauses nothing. Restricted:
-// the governor's store is the ClickHouse user `collect`; PostgreSQL has its one role (docs/spec/code.md#isolation).
+// Hostile: a row that a killed `migrate` left (written by SQL, no `migrate` holds its lock) pauses nothing, nor does an
+// announcement that comes and goes between two ticks (a `migrate` that gives up). Restricted: the governor's store is
+// the ClickHouse user `collect`; PostgreSQL has its one role (docs/spec/code.md#isolation).
 // Sources of truth: pg_locks and pg_stat_activity; the `migrate` of the store with one file more than this binary,
 // which writes the row and waits for the lock in exclusive mode (docs/spec/deploy.md#upgrade); the ticks of the test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1155,6 +1156,25 @@ async fn announcement_read_at_the_tick() {
         .unwrap();
     role.tick(at(10)).await;
     assert_eq!(role.paused.try_recv(), Err(TryRecvError::Empty));
+    // An announcement that comes and goes between two ticks: `migrate` gives up, and the role never saw it.
+    {
+        let (files, clock) = (ahead(), Manual::new(0));
+        let o = ahead_options(&files, &clock);
+        let mut run = std::pin::pin!(store_migrations::run(db.store(), &o));
+        tokio::select! {
+            r = &mut run => panic!("migrate ended with the lock held: {r:?}"),
+            () = announced(&clock) => {}
+        }
+        clock.set(300_000);
+        let e = tokio::time::timeout(DEADLINE, run)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 1, "{e}");
+    }
+    role.tick(at(15)).await;
+    assert_eq!(role.paused.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(shared_holders(&db).await, holders);
     let (files, clock) = (ahead(), Manual::new(0));
     let o = ahead_options(&files, &clock);
     let mut run = std::pin::pin!(store_migrations::run(db.store(), &o));
@@ -1162,11 +1182,19 @@ async fn announcement_read_at_the_tick() {
         r = &mut run => panic!("migrate ended with the lock held: {r:?}"),
         () = announced(&clock) => {}
     }
-    assert_eq!(role.paused.try_recv(), Err(TryRecvError::Empty), "before the tick");
+    assert_eq!(
+        role.paused.try_recv(),
+        Err(TryRecvError::Empty),
+        "before the tick"
+    );
     role.tick(at(20)).await;
     assert_eq!(role.paused.try_recv(), Ok(()));
     role.tick(at(30)).await;
-    assert_eq!(shared_holders(&db).await, holders, "the lock stays until the stop");
+    assert_eq!(
+        shared_holders(&db).await,
+        holders,
+        "the lock stays until the stop"
+    );
     role.stop().await;
     let doc = tokio::time::timeout(DEADLINE, run).await.unwrap().unwrap();
     assert_eq!(doc.applied.len(), 1);
@@ -1229,7 +1257,10 @@ async fn lost_schema_lock_taken_again() {
     role.tick(at(10)).await;
     assert_eq!(role.paused.try_recv(), Ok(()));
     db.postgres()
-        .execute("SELECT pg_advisory_unlock($1)", &[&0x6262_7363_6865_6d61_i64])
+        .execute(
+            "SELECT pg_advisory_unlock($1)",
+            &[&0x6262_7363_6865_6d61_i64],
+        )
         .await
         .unwrap();
     role.stop().await;

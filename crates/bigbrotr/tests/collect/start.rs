@@ -1153,7 +1153,10 @@ async fn announcement_pauses_and_resumes() {
     let written = record(&db).await;
     let paused = ago(5, 50);
     publish(&net, &paused);
-    assert!(!run.is_finished(), "migrate waits for the role that holds on");
+    assert!(
+        !run.is_finished(),
+        "migrate waits for the role that holds on"
+    );
     assert_eq!(record(&db).await, written, "nothing written while paused");
 
     let held = give_up(run, &clock).await;
@@ -1226,7 +1229,11 @@ async fn schema_states() {
     announced(&clock).await;
     let c = live_only(&db, &urls(&net));
     logged(&c, "a migration is announced", 1).await;
-    assert_eq!(record(&db).await, (0, 0, 0, 0), "announced: nothing written");
+    assert_eq!(
+        record(&db).await,
+        (0, 0, 0, 0),
+        "announced: nothing written"
+    );
     give_up(run, &clock).await;
     live_open(&db, &c, 1).await;
     census.release().await.unwrap();
@@ -1365,10 +1372,14 @@ async fn announcement_during_gap_keeps_its_start() {
     let paused = ago(4, 20);
     publish(&net, &paused);
     give_up(run, &clock).await;
-    wait_until("each relay asked again and gave the events of the pause", &c, || async {
-        (0..2).all(|r| recovery_since(&net, r).len() == 2)
-            && pairs(&db, "req").await.is_superset(&copies(&paused, &ids))
-    })
+    wait_until(
+        "each relay asked again and gave the events of the pause",
+        &c,
+        || async {
+            (0..2).all(|r| recovery_since(&net, r).len() == 2)
+                && pairs(&db, "req").await.is_superset(&copies(&paused, &ids))
+        },
+    )
     .await;
     for r in 0..2 {
         assert_eq!(

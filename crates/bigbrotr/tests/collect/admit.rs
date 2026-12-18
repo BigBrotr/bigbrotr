@@ -206,7 +206,11 @@ async fn bodies(db: &TempDb, ids: &[EventId]) -> Vec<(u16, String, String, Strin
 /// What admission keeps of `e` at `level` (docs/spec/collect.md#levels): all of it at `full`; all but the content at
 /// `lean`, so tags and signature stay.
 fn kept(e: &Event, level: &str) -> (u16, String, String, String) {
-    let content = if level == "full" { e.content.clone() } else { String::new() };
+    let content = if level == "full" {
+        e.content.clone()
+    } else {
+        String::new()
+    };
     (e.kind.0, level.to_owned(), content, hex::encode(e.sig))
 }
 
@@ -233,7 +237,12 @@ async fn encrypted_group() {
         .into_iter()
         .filter(|e| restricted.restricted.contains(&e.id))
     {
-        if e.kind == Kind(4) { &mut fours } else { &mut wraps }.push(e);
+        if e.kind == Kind(4) {
+            &mut fours
+        } else {
+            &mut wraps
+        }
+        .push(e);
     }
     assert!(fours.len() >= 2 && wraps.len() >= 2);
     let open = synthetic_at(4, now_s);
