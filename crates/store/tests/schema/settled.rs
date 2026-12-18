@@ -776,7 +776,7 @@ async fn logical_differs(db: &TempDb) -> Option<String> {
 /// out (additive), and so are the comments, the storage policy, the indexes and the settings that change at run time.
 async fn physical_text(ch: &clickhouse::Client, database: &str) -> String {
     let tables = tables(ch, database).await;
-    let groups: [(&[&str], fn(&str, &Table, &mut Vec<String>)); 4] = [
+    let groups: [(&[&str], Lines); 4] = [
         (&PARTITION_TABLES, |name, t, lines| {
             lines.push(format!("{name} partition_key {}", t.partition_key));
         }),
@@ -824,6 +824,9 @@ async fn physical_text(ch: &clickhouse::Client, database: &str) -> String {
     lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
+/// Adds the lines of one table of a group of `physical_text`.
+type Lines = fn(&str, &Table, &mut Vec<String>);
+
 /// The value of the setting `name` of `t`, or `unset`.
 fn setting<'a>(t: &'a Table, name: &str) -> &'a str {
     t.settings.get(name).map_or("unset", String::as_str)
@@ -848,6 +851,10 @@ fn settled_columns<'a>(
 
 /// `None` when the physical items of `db` hash to `PHYSICAL_SHA256`, or while it is not pinned: then it prints the
 /// value. Else the failure, which names the set `physical`.
+#[allow(
+    clippy::print_stdout,
+    reason = "until the v0.3 close pins it, the value is read from the test output (#673)"
+)]
 async fn physical_differs(db: &TempDb) -> Option<String> {
     let text = physical_text(db.clickhouse(), db.name()).await;
     let hash = hex::encode(Sha256::digest(text.as_bytes()));
@@ -874,17 +881,6 @@ async fn frozen_ddl_hash() {
         .flatten()
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// A ClickHouse file of a test, after the files of this binary and the `earlier` files of the test.
-fn scratch(earlier: &[Migration], sql: String) -> Migration {
-    Migration {
-        version: list(Engine::ClickHouse).last().unwrap().version
-            + 1
-            + u32::try_from(earlier.len()).unwrap(),
-        name: "scratch",
-        sql: Box::leak(format!("-- online\n{sql}").into_boxed_str()),
-    }
 }
 
 // Property: the physical text moves on each physical item, made in a scratch migration through migrate: the codec of
@@ -946,12 +942,14 @@ async fn physical_hash_moves_on_physical_items_only() {
         ),
     ];
     let mut files: Vec<Migration> = list(Engine::ClickHouse).to_vec();
-    let mut earlier: Vec<Migration> = Vec::new();
     for (moves, sql) in plants {
         let before = text().await;
-        let m = scratch(&earlier, sql.clone());
-        earlier.push(m);
-        files.push(m);
+        // A ClickHouse file of the test after the files before it.
+        files.push(Migration {
+            version: files.last().unwrap().version + 1,
+            name: "scratch",
+            sql: Box::leak(format!("-- online\n{sql}").into_boxed_str()),
+        });
         let o = Options {
             files: Files {
                 clickhouse: &files,
