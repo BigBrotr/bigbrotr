@@ -2,7 +2,7 @@
 //! event (a report of an actor, an acknowledged epoch, the end of a governor tick), never on a sleep.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
@@ -12,22 +12,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, KindPolicy, Level, Method, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
-use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
+use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, status as net_status};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
-use bigbrotr_replay::{Config, Hostile, Rate};
+use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
+use bigbrotr_replay::{Config, Hostile, Rate, Refusal};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
-use bigbrotr_store::governor::{self, Governor, Live};
+use bigbrotr_store::governor::{self, Live};
 use bigbrotr_store::metrics::StoreMetrics;
-use bigbrotr_store::pg::rows;
+use bigbrotr_store::pg::Probe;
+use bigbrotr_store::pg::rows::{self, relay_status};
 use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Ack, ColdBytes};
 use prometheus_client::registry::Registry;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -35,7 +34,9 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use super::super::StoreIds;
 use super::super::admit::{self, Admission};
 use super::super::metrics;
+use super::super::rows::Board;
 use super::*;
+use crate::config;
 
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -90,19 +91,20 @@ async fn until(
     }
 }
 
+/// The `Shared` of the role on a resolver that answers loopback, with no bandwidth budget.
 fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared<Loopback> {
-    let clock: Arc<dyn NetClock> = Arc::new(TokioClock::default());
-    Shared {
-        guard: Guard::default(),
-        resolver: Arc::new(Loopback),
-        table: Table::new(Arc::clone(&clock), net),
-        clock,
+    super::super::shared(
+        Arc::new(Loopback),
+        Guard::default(),
         ids,
-        limits: Limits::start(512 << 10),
-        policy: Arc::new(KindPolicy::all(Level::Full)),
-        fingerprints: admit::fingerprints(map),
-        bandwidth: None,
-    }
+        (
+            Limits::start(512 << 10),
+            Arc::new(KindPolicy::all(Level::Full)),
+        ),
+        admit::fingerprints(map),
+        None,
+        net,
+    )
 }
 
 /// The relay of each replay relay, one host each.
@@ -172,6 +174,7 @@ async fn guard_closes_subscriptions() {
         loaded: None,
         shares: shares.clone(),
         hub: None,
+        refused: None,
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -538,8 +541,15 @@ fn sole_source_of_the_last_24_hours() {
     assert!(Shares::default().above(SOLE_SOURCE_HIGH, start).is_empty());
 }
 
-/// Session ids from a counter: no PostgreSQL connection but the governor's.
+/// Session ids from a counter: no PostgreSQL connection, so an actor opens its sessions while PostgreSQL refuses
+/// connections. Two roles of one test count from other values.
 struct Counter(AtomicU64);
+
+impl Counter {
+    fn from(first: u64) -> Arc<dyn Ids> {
+        Arc::new(Counter(AtomicU64::new(first)))
+    }
+}
 
 impl Ids for Counter {
     fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>> {
@@ -567,15 +577,355 @@ impl governor::Clock for Steps {
     }
 }
 
+/// How often a wait on a fact that sends no event (a row, a snapshot, a lock) reads it again.
+const POLL: Duration = Duration::from_millis(20);
+
+/// Reads `probe` until it holds; a fact that does not come within `DEADLINE` fails the test.
+async fn reached<F, Fut>(what: &str, mut probe: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let first = tokio::time::Instant::now();
+    while !probe().await {
+        assert!(first.elapsed() < DEADLINE, "not reached: {what}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// The tap of the actors: every report goes on to the stage; the session reports are told to the test too.
+fn tap(
+    stage: mpsc::Sender<Report>,
+) -> (
+    mpsc::Sender<Report>,
+    mpsc::UnboundedReceiver<Saw>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (tap, mut tapped) = mpsc::channel::<Report>(512);
+    let (saw_tx, saw) = mpsc::unbounded_channel();
+    let forward = tokio::spawn(async move {
+        while let Some(r) = tapped.recv().await {
+            let s = match &r {
+                Report::SessionOpen(o) => Some(Saw {
+                    relay: o.relay,
+                    method: o.method,
+                    status: Status::Open,
+                    filter: o.filter.clone(),
+                }),
+                Report::SessionEnd(e) => Some(Saw {
+                    relay: e.relay,
+                    method: e.method,
+                    status: e.status,
+                    filter: e.filter.clone(),
+                }),
+                _ => None,
+            };
+            if let Some(s) = s {
+                let _ = saw_tx.send(s);
+            }
+            if stage.send(r).await.is_err() {
+                return;
+            }
+        }
+    });
+    (tap, saw, forward)
+}
+
+/// The parts of the role that the governor and the relay status rows need, wired as `collect::run` wires them: the
+/// chain of the writer, the admission stage as the SQL user `collect`, actors on one `Shared` of `collect::shared`
+/// behind the tap, and the flow of `governed_flow` with its rows, on the ticks of the test.
+struct Role {
+    shared: Shared<Loopback>,
+    pool: Pool,
+    actors: Actors,
+    board: Board,
+    tap: mpsc::Sender<Report>,
+    saw: mpsc::UnboundedReceiver<Saw>,
+    times: mpsc::Sender<SystemTime>,
+    ticked: mpsc::UnboundedReceiver<()>,
+    flow: tokio::task::JoinHandle<Rows>,
+    /// The chain in flight, as the writer publishes it to the governor.
+    running: watch::Receiver<Option<SystemTime>>,
+    acks: watch::Receiver<Option<Ack>>,
+    stopping: oneshot::Sender<()>,
+    forward: tokio::task::JoinHandle<()>,
+    stage: tokio::task::JoinHandle<()>,
+    chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
+}
+
+impl Role {
+    async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits) -> Role {
+        let writer = db.writer().await;
+        let (items, items_rx) = mpsc::channel(512);
+        let (acks_tx, acks) = watch::channel(None);
+        let running = writer.chain_running();
+        let out = ChainOut {
+            cold: writer.cold(),
+            acks: acks.clone(),
+            running: writer.chain_running(),
+        };
+        let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
+        let store = Arc::new(db.store_as("collect").await);
+        let map = admit::SharedMap::default();
+        let shares = Shares::default();
+        let (refused, refused_rx) = mpsc::unbounded_channel();
+        let mut registry = Registry::default();
+        let admission = Admission {
+            read: admit::read_of(Arc::clone(&store)),
+            want: admit::want_of(Arc::clone(&store)),
+            announcers: admit::announcers_of(Arc::clone(&store)),
+            metrics: metrics::register(&mut registry),
+            queue_max: fallback::BATCH,
+            map: Arc::clone(&map),
+            loaded: None,
+            shares: shares.clone(),
+            hub: None,
+            refused: Some(refused),
+        };
+        let (stage_tx, stage_rx) = mpsc::channel(512);
+        let (stopping, stopping_rx) = oneshot::channel();
+        let stage = tokio::spawn(admit::stage(
+            stage_rx,
+            stage_tx.clone(),
+            HashMap::new(),
+            items,
+            acks.clone(),
+            admission,
+            stopping_rx,
+        ));
+        let (tap, saw, forward) = tap(stage_tx);
+        let shared = shared(ids, &NetMetrics::default(), &map);
+        let pool = Pool::new(64 << 20, limits.max, 64 << 20);
+        let actors: Actors = Arc::default();
+        let board = Board::default();
+        let rows = Rows::start(
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            shared.table.clone(),
+            board.clone(),
+            Arc::clone(&actors),
+            shares.clone(),
+            out.cold.clone(),
+        )
+        .await;
+        let flow = super::super::governed_flow(
+            limits,
+            &pool,
+            Arc::clone(&actors),
+            shares,
+            out,
+            (rows, refused_rx),
+            &StoreMetrics::default(),
+        );
+        let (times, times_rx) = mpsc::channel(1);
+        let (done, ticked) = mpsc::unbounded_channel();
+        let flow = tokio::spawn(flow.run(
+            db.store_as("collect").await,
+            Steps {
+                times: times_rx,
+                done,
+                received: false,
+            },
+        ));
+        Role {
+            shared,
+            pool,
+            actors,
+            board,
+            tap,
+            saw,
+            times,
+            ticked,
+            flow,
+            running,
+            acks,
+            stopping,
+            forward,
+            stage,
+            chain,
+        }
+    }
+
+    /// The actor of `relay`, as the role starts one.
+    fn spawn(&self, relay: RelayId, url: &RelayUrl) {
+        self.board.add(relay, url.clone());
+        let a = actor::spawn(
+            relay,
+            url.clone(),
+            None,
+            self.shared.clone(),
+            self.pool.clone(),
+            self.tap.clone(),
+        );
+        self.actors.write().unwrap().insert(relay, a);
+    }
+
+    fn status(&self, relay: RelayId) -> net_status::Status {
+        read_actors(&self.actors)[&relay].status()
+    }
+
+    fn snapshots(&self) -> BTreeMap<RelayId, net_status::Status> {
+        read_actors(&self.actors)
+            .iter()
+            .map(|(r, a)| (*r, a.status()))
+            .collect()
+    }
+
+    /// One tick at `at`, to its end.
+    async fn tick(&mut self, at: SystemTime) {
+        self.times.send(at).await.unwrap();
+        tokio::time::timeout(DEADLINE, self.ticked.recv())
+            .await
+            .expect("the tick did not end in time")
+            .unwrap();
+    }
+
+    /// Takes session reports until one of a live session of `relay` with `status` comes.
+    async fn live(&mut self, relay: RelayId, status: Status) {
+        until(
+            &mut self.saw,
+            "a live session report",
+            |s| s.relay == relay && s.method == Method::Live && s.status == status,
+            |_| false,
+        )
+        .await;
+    }
+
+    /// The clean stop of the role: the governor first, then the actors, whose last snapshots the rows write, then the
+    /// stage and the chain. Returns those snapshots.
+    async fn stop(self) -> BTreeMap<RelayId, net_status::Status> {
+        let Role {
+            actors,
+            tap,
+            times,
+            flow,
+            stopping,
+            forward,
+            stage,
+            chain,
+            ..
+        } = self;
+        drop(times);
+        let rows = flow.await.unwrap();
+        let _ = stopping.send(());
+        let actors = std::mem::take(&mut *actors.write().unwrap());
+        for a in actors.values() {
+            a.stop(Stop::Clean);
+        }
+        let mut last = BTreeMap::new();
+        for (relay, a) in actors {
+            last.insert(relay, a.join().await);
+        }
+        rows.last(SystemTime::now(), last.clone().into_iter().collect())
+            .await;
+        drop(tap);
+        forward.await.unwrap();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+        last
+    }
+}
+
+/// Governor limits under which every tick of an idle test database is calm: no disk guard, 1 MiB of credit.
+fn calm() -> governor::Limits {
+    governor::Limits {
+        max: 1 << 20,
+        disk_free_min: disk::DiskFreeMin::Bytes(0),
+        transfer_per_month: 0,
+    }
+}
+
+fn wall_s() -> u64 {
+    u64::try_from(now_ms() / 1_000).unwrap()
+}
+
+fn row_of(rows: &[relay_status::Listed], relay: RelayId) -> relay_status::RelayStatus {
+    rows.iter()
+        .find(|l| l.row.tick.relay == i32::try_from(relay.0).unwrap())
+        .unwrap_or_else(|| panic!("no relay_status row of {relay:?}"))
+        .row
+        .clone()
+}
+
+/// The end of the host pause in the row of `relay`; `None` also for a relay with no row.
+fn pause_of(rows: &[relay_status::Listed], relay: RelayId) -> Option<SystemTime> {
+    rows.iter()
+        .find(|l| l.row.tick.relay == i32::try_from(relay.0).unwrap())
+        .and_then(|l| l.row.refused_until)
+}
+
+async fn status_rows(db: &TempDb) -> Vec<relay_status::Listed> {
+    relay_status::list(db.postgres()).await.unwrap()
+}
+
+fn at_ms(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
+}
+
+/// The tick columns that a snapshot gives, mapped by hand from the column meanings of docs/spec/data.md#postgresql
+/// (`relay_status`) and the names of docs/spec/census.md#check-result.
+fn from_snapshot(s: &net_status::Status) -> Vec<String> {
+    let socket = match s.socket {
+        net_status::Socket::Probe => "probe",
+        net_status::Socket::Connected => "connected",
+        net_status::Socket::Backoff => "backoff",
+        net_status::Socket::Refused => "refused",
+        net_status::Socket::Revisit => "revisit",
+    };
+    // Each replay relay of the test answers: the words of a failure and a refusal are a case of `rows::tests`.
+    let outcome = match s.outcome {
+        None => "none".to_owned(),
+        Some(net_status::Outcome::Answered) => "answered".to_owned(),
+        Some(other) => panic!("a replay relay did not answer: {other:?}"),
+    };
+    vec![
+        socket.to_owned(),
+        outcome,
+        format!("{:?}", s.outcome_at_ms.map(at_ms)),
+        s.failed_run.to_string(),
+        s.attempts.to_string(),
+        format!("{:?}", s.next_attempt_ms.map(at_ms)),
+        format!("{:?}", s.live_event_at_ms.map(at_ms)),
+        format!("{:.3}", s.live_rate),
+        format!("{:.3}", s.bucket),
+        s.read_pause.as_millis().to_string(),
+        s.credit_bytes.to_string(),
+        s.served_today.to_string(),
+        s.silence_closes.to_string(),
+    ]
+}
+
+/// The same columns as a row holds them.
+fn from_row(t: &relay_status::Tick) -> Vec<String> {
+    let outcome = match (t.outcome, &t.outcome_reason) {
+        (None, None) => "none".to_owned(),
+        (Some(o), None) => o.as_str().to_owned(),
+        (o, Some(r)) => format!("{o:?} {r}"),
+    };
+    vec![
+        t.socket.as_str().to_owned(),
+        outcome,
+        format!("{:?}", t.outcome_at),
+        t.failed_run.to_string(),
+        t.attempts.to_string(),
+        format!("{:?}", t.next_attempt),
+        format!("{:?}", t.live_event_at),
+        format!("{:.3}", t.live_rate.unwrap()),
+        format!("{:.3}", t.bucket.unwrap()),
+        t.read_pause_ms.unwrap().to_string(),
+        t.credit_bytes.unwrap().to_string(),
+        t.served_today.unwrap().to_string(),
+        t.silence_closes.unwrap().to_string(),
+    ]
+}
+
 // Property: the governor of collect closes every live subscription at the collection guard, reading the engines as
-// the SQL user `collect`; after PostgreSQL ends its connection, the tick that cannot write the row opens a new store,
-// and the next tick writes the row again, while PostgreSQL that takes no connection only delays it. Source of truth:
-// docs/spec/flow.md#governor (the collection guard closes every live subscription; the row every tick), the finding
-// on #1388 (the PostgreSQL connection of `Store` is never opened again); the guard of a free space below
-// `disk_free_min` = 1 EiB by hand. Hostile: PostgreSQL restarts under the governor; restricted: the user `collect`.
+// the SQL user `collect`; after PostgreSQL ends its connections and takes no new one for two ticks, the first tick
+// after writes the row again. Source of truth: docs/spec/flow.md#governor (the collection guard closes every live
+// subscription; the row every tick); the guard of a free space below `disk_free_min` = 1 EiB by hand. Hostile:
+// PostgreSQL ends the connections of the governor; restricted: the user `collect`.
 #[tokio::test]
 async fn governor_closes_live_and_survives_a_postgres_restart() {
-    let db = Arc::new(TempDb::new().await);
+    let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic(3),
         relays: 1,
@@ -587,91 +937,15 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let (sink, mut reports) = mpsc::channel(512);
-    let net_metrics = NetMetrics::default();
-    let pool = Pool::new(64 << 20, 1 << 20, 64 << 20);
-    let map = admit::SharedMap::default();
-    let ids: Arc<dyn Ids> = Arc::new(Counter(AtomicU64::new(0)));
-    let shared = shared(ids, &net_metrics, &map);
-    let (relay, url) = relays[0].clone();
-    let actors: Actors = Arc::new(RwLock::new(
-        [(
-            relay,
-            actor::spawn(relay, url, None, shared, pool.clone(), sink),
-        )]
-        .into(),
-    ));
-    let next_live = async |reports: &mut mpsc::Receiver<Report>| loop {
-        let r = tokio::time::timeout(DEADLINE, reports.recv())
-            .await
-            .expect("no report in time")
-            .expect("the actor ended");
-        match r {
-            Report::SessionOpen(o) if o.method == Method::Live => return Status::Open,
-            Report::SessionEnd(e) if e.method == Method::Live => return e.status,
-            _ => {}
-        }
-    };
-    assert_eq!(next_live(&mut reports).await, Status::Open);
-
-    let wanted = Pool::new(0, 1 << 20, 0).credit();
-    let (chain_times, chain_times_rx) = chain_times();
     let limits = governor::Limits {
         max: 1 << 20,
         disk_free_min: disk::DiskFreeMin::Bytes(1 << 60),
         transfer_per_month: 0,
     };
-    let reconnect = Arc::clone(&db);
-    let flow = Flow {
-        governor: Governor::new(
-            wanted.clone(),
-            limits,
-            Received::default(),
-            chain_times_rx,
-            watch::channel(None).1,
-            watch::channel(governor::EPOCH_MIN).0,
-            watch::channel(serde_json::Value::Null).1,
-            StoreMetrics::default(),
-        ),
-        steer: Steer::new(
-            pool.credit(),
-            wanted,
-            Arc::clone(&actors),
-            Shares::default(),
-        ),
-        cold: watch::channel(ColdBytes::default()).1,
-        acks: watch::channel::<Option<Ack>>(None).1,
-        chain_times,
-        connect: Box::new(move || {
-            let db = Arc::clone(&reconnect);
-            // `store_as` fails the test on an error: a PostgreSQL that takes no connection answers here first.
-            Box::pin(async move {
-                Coordination::connect(&db.postgres_url()).await?;
-                Ok(db.store_as("collect").await)
-            })
-        }),
-    };
-    let (times, times_rx) = mpsc::channel(1);
-    let (done, mut ended) = mpsc::unbounded_channel();
-    let task = tokio::spawn(flow.run(
-        db.store_as("collect").await,
-        Steps {
-            times: times_rx,
-            done,
-            received: false,
-        },
-    ));
-    let tick = async |times: &mpsc::Sender<SystemTime>,
-                      ended: &mut mpsc::UnboundedReceiver<()>,
-                      s: u64| {
-        let at = UNIX_EPOCH + Duration::from_secs(s);
-        times.send(at).await.unwrap();
-        tokio::time::timeout(DEADLINE, ended.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        at
-    };
+    let mut role = Role::start(&db, Counter::from(0), limits).await;
+    let (relay, url) = &relays[0];
+    role.spawn(*relay, url);
+    role.live(*relay, Status::Open).await;
     // The test's own connection: the terminate below spares it.
     let row_at = async || {
         rows::governor::read(db.postgres())
@@ -679,11 +953,12 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
             .unwrap()
             .map(|g| (g.at, g.live))
     };
-    let base = u64::try_from(now_ms() / 1_000).unwrap();
+    let base = wall_s();
+    let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
 
-    let t1 = tick(&times, &mut ended, base).await;
-    assert_eq!(row_at().await, Some((t1, Live::Closed)));
-    assert_eq!(next_live(&mut reports).await, Status::Interrupted);
+    role.tick(at(0)).await;
+    assert_eq!(row_at().await, Some((at(0), Live::Closed)));
+    role.live(*relay, Status::Interrupted).await;
 
     // PostgreSQL ends every connection of the database but the test's, and takes no new one for two ticks.
     db.allow_connections(false).await;
@@ -695,24 +970,683 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
         )
         .await
         .unwrap();
-    tick(&times, &mut ended, base + 10).await;
-    tick(&times, &mut ended, base + 20).await;
+    role.tick(at(10)).await;
+    role.tick(at(20)).await;
     db.allow_connections(true).await;
     assert_eq!(
         row_at().await,
-        Some((t1, Live::Closed)),
+        Some((at(0), Live::Closed)),
         "no row while PostgreSQL takes no connection"
     );
-    // This tick still has the broken store: it opens the new one.
-    tick(&times, &mut ended, base + 30).await;
-    let t5 = tick(&times, &mut ended, base + 40).await;
-    assert_eq!(row_at().await, Some((t5, Live::Closed)));
+    role.tick(at(30)).await;
+    assert_eq!(row_at().await, Some((at(30), Live::Closed)));
+    role.stop().await;
+}
 
-    drop(times);
-    task.await.unwrap();
-    let actors = Arc::into_inner(actors).unwrap().into_inner().unwrap();
-    for a in actors.into_values() {
+// Property: at each tick every relay's `relay_status` row holds the snapshot of its actor and collect's own values
+// (cold bytes 0, no sole-source share under the floor of the sample), and the probe fields that the runner wrote keep
+// their values; a quiet tick changes no row (`at` stays); after PostgreSQL ends collect's connections, the next tick
+// writes the rows and the `governor` row again; at the stop each row holds the last snapshot of its actor. Source of
+// truth: `Handle::status` before and after the tick (equal, so the tick read exactly them), mapped by hand from
+// docs/spec/data.md#postgresql; docs/spec/flow.md#status (upserted at the 10 s tick for the relays whose values
+// changed); docs/spec/flow.md#sole-source (NULL under 1,000 sampled ids). Hostile: PostgreSQL ends every connection of
+// collect. Race: a probe written between two ticks.
+#[tokio::test]
+async fn status_rows_tick() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(3),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 2).await;
+    let mut role = Role::start(&db, Counter::from(0), calm()).await;
+    for (relay, url) in &relays {
+        role.spawn(*relay, url);
+        role.live(*relay, Status::Open).await;
+    }
+    let first = relays[0].0;
+    for e in synthetic_at(5, wall_s()) {
+        net.publish(0, e);
+    }
+    reached("the live events reach the actor", || async {
+        role.status(first).live_event_at_ms.is_some()
+    })
+    .await;
+
+    // A tick between two equal snapshots wrote exactly them.
+    let mut s = wall_s();
+    let (at, quiet) = loop {
+        let before = role.snapshots();
+        s += 10;
+        let at = UNIX_EPOCH + Duration::from_secs(s);
+        role.tick(at).await;
+        if role.snapshots() == before {
+            break (at, before);
+        }
+        assert!(
+            s < wall_s() + 100,
+            "the snapshots never stayed equal over a tick"
+        );
+    };
+    let rows = status_rows(&db).await;
+    for (relay, snapshot) in &quiet {
+        let row = row_of(&rows, *relay);
+        assert_eq!(row.at, at, "relay {relay:?}");
+        assert_eq!(
+            from_row(&row.tick),
+            from_snapshot(snapshot),
+            "relay {relay:?}"
+        );
+        assert_eq!(
+            (row.tick.cold_bytes, row.tick.sole_source, row.tick.class),
+            (Some(0), None, None),
+            "relay {relay:?}"
+        );
+    }
+
+    // A quiet tick writes no row.
+    role.tick(UNIX_EPOCH + Duration::from_secs(s + 10)).await;
+    assert_eq!(role.snapshots(), quiet, "the relays did not stay quiet");
+    for (relay, _) in &relays {
+        assert_eq!(row_of(&status_rows(&db).await, *relay).at, at);
+    }
+
+    // The runner writes a probe under the lock of the rows; the next tick keeps it.
+    let probe = Probe {
+        class: Some(bigbrotr_core::Class::Paged),
+        probed_at: Some(at),
+        page: Some(500),
+        auth_required: Some(false),
+        broad_filters_refused: Some(false),
+    };
+    {
+        let _rows = role.board.write().await;
+        db.store().write_probe(first, at, &probe).await.unwrap();
+    }
+    for e in synthetic_at(2, wall_s() + 1) {
+        net.publish(0, e);
+    }
+    let seen = role.status(first).live_event_at_ms;
+    reached("a new live event", || async {
+        role.status(first).live_event_at_ms != seen
+    })
+    .await;
+    let later = UNIX_EPOCH + Duration::from_secs(s + 20);
+    role.tick(later).await;
+    let row = row_of(&status_rows(&db).await, first);
+    assert_eq!(row.at, later);
+    assert_eq!(
+        (row.tick.class, row.tick.page),
+        (Some(relay_status::Class::Paged), Some(500)),
+        "the tick wrote back a probe field"
+    );
+
+    // PostgreSQL ends every connection of collect; a new live event changes the row of the first relay.
+    db.postgres()
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap();
+    for e in synthetic_at(2, wall_s() + 2) {
+        net.publish(0, e);
+    }
+    let seen = role.status(first).live_event_at_ms;
+    reached("a new live event", || async {
+        role.status(first).live_event_at_ms != seen
+    })
+    .await;
+    let back = UNIX_EPOCH + Duration::from_secs(s + 30);
+    role.tick(back).await;
+    let governor = rows::governor::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(governor.at, back, "the governor row did not come back");
+    let row = row_of(&status_rows(&db).await, first);
+    assert_eq!(row.at, back, "the relay status row did not come back");
+    assert_eq!(
+        row.tick.live_event_at,
+        role.status(first).live_event_at_ms.map(at_ms)
+    );
+
+    // The stop: each row holds the last snapshot of its actor.
+    let last = role.stop().await;
+    let rows = status_rows(&db).await;
+    for (relay, snapshot) in &last {
+        assert_eq!(
+            from_row(&row_of(&rows, *relay).tick),
+            from_snapshot(snapshot),
+            "relay {relay:?}"
+        );
+    }
+}
+
+// Property: a refusal from one relay of a host writes `refused_until` and `refused_wait` into the rows of every relay
+// of that host at once, and no relay of the host gets a new connection or request before it; a collect started again
+// in the pause takes it from the rows and sends that host nothing; a pause taken while PostgreSQL refuses connections
+// is in the rows at the first tick after. Source of truth: docs/spec/collect.md#backoff (rule 1, the pause of the
+// host in the rows of all its relays; rule 2; the first pause is the larger of 60 s and the relay's own value);
+// the request and upgrade logs of the replay relays; `Table::paused` for the end of the pause. Hostile: the relay
+// answers HTTP 429 with `Retry-After: 600`; another one answers its history request with a rate `NOTICE`.
+// Restricted: PostgreSQL takes no connection. Race: a second relay of the host starts after the refusal.
+#[tokio::test]
+async fn host_pause_shared() {
+    const RETRY_AFTER_S: u32 = 600;
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(30),
+        relays: 3,
+        rate: Rate::off(),
+        hostile: vec![Hostile::Refuse(Refusal::Upgrade {
+            status: 429,
+            retry_after_s: Some(RETRY_AFTER_S),
+            headers: Vec::new(),
+        })],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    // Replay relays 3 and 0 are two relays of the host a, 1 is the host b, 2 the host c.
+    let at_host = |host: &str, i: usize| {
+        canonical(&format!("ws://{host}.replay.test:{}", net.addr(i).port())).unwrap()
+    };
+    let urls = [
+        at_host("a", 3),
+        at_host("a", 0),
+        at_host("b", 1),
+        at_host("c", 2),
+    ];
+    let mut ids = Vec::new();
+    for u in &urls {
+        ids.push(db.store().relay_id(u, "operator").await.unwrap());
+    }
+    let [refusing, beside, other, later] = [ids[0], ids[1], ids[2], ids[3]];
+
+    let mut role = Role::start(&db, Counter::from(0), calm()).await;
+    role.spawn(other, &urls[2]);
+    role.live(other, Status::Open).await;
+    role.spawn(refusing, &urls[0]);
+    reached(
+        "the pause in the rows of both relays of the host",
+        || async {
+            let rows = status_rows(&db).await;
+            [refusing, beside]
+                .iter()
+                .all(|r| pause_of(&rows, *r).is_some())
+        },
+    )
+    .await;
+    let pause = role
+        .shared
+        .table
+        .paused(&urls[0])
+        .expect("the host is paused");
+    assert!(pause.wait_s >= RETRY_AFTER_S, "{pause:?}");
+    let rows = status_rows(&db).await;
+    for relay in [refusing, beside] {
+        let row = row_of(&rows, relay);
+        assert_eq!(
+            (row.refused_until, row.refused_wait),
+            (
+                Some(at_ms(pause.until_ms)),
+                Some(i32::try_from(pause.wait_s).unwrap())
+            ),
+            "relay {relay:?}"
+        );
+    }
+    assert_eq!(
+        pause_of(&rows, other),
+        None,
+        "the pause reached the row of another host"
+    );
+
+    // The other relay of the host starts in the pause: no connection, no request.
+    role.spawn(beside, &urls[1]);
+    reached(
+        "the second relay of the host waits for the pause",
+        || async { role.status(beside).socket == net_status::Socket::Refused },
+    )
+    .await;
+    let session = SessionId(1_000);
+    read_actors(&role.actors)[&beside].history(
+        bigbrotr_core::Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 100,
+        },
+        bigbrotr_core::Class::Paged,
+        session,
+        None,
+    );
+    let ended = until(
+        &mut role.saw,
+        "the history session of the paused relay",
+        |s| s.relay == beside && s.method == Method::Req && s.status != Status::Open,
+        |_| false,
+    )
+    .await;
+    assert_eq!(ended.status, Status::Refused);
+    let sent = |i: usize| {
+        let c = net.counters(i);
+        (c.upgrades.len(), c.requests.len())
+    };
+    assert_eq!(
+        sent(0),
+        (0, 0),
+        "the second relay of the host got something"
+    );
+    assert_eq!(
+        sent(3),
+        (1, 0),
+        "the refusing relay got more than its refused upgrade"
+    );
+
+    // A collect started again in the pause: its table gets the pause from the rows before any actor dials.
+    role.stop().await;
+    let mut role = Role::start(&db, Counter::from(10_000), calm()).await;
+    role.spawn(other, &urls[2]);
+    role.spawn(refusing, &urls[0]);
+    role.spawn(beside, &urls[1]);
+    role.live(other, Status::Open).await;
+    for relay in [refusing, beside] {
+        reached("a relay of the host waits for the pause", || async {
+            role.status(relay).socket == net_status::Socket::Refused
+        })
+        .await;
+    }
+    assert_eq!(role.shared.table.paused(&urls[1]), Some(pause));
+    assert_eq!(
+        sent(0),
+        (0, 0),
+        "the restarted collect dialled the paused host"
+    );
+    assert_eq!(
+        sent(3),
+        (1, 0),
+        "the restarted collect dialled the paused host"
+    );
+
+    // PostgreSQL refuses connections and ends collect's: the relay of the host c refuses a history request.
+    role.spawn(later, &urls[3]);
+    role.live(later, Status::Open).await;
+    net.set_hostile(2, Some(Hostile::Refuse(Refusal::Notice)))
+        .unwrap();
+    db.allow_connections(false).await;
+    db.postgres()
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap();
+    // The page goes out on history credit, which no calm tick gave yet.
+    role.pool.credit().set(1 << 20);
+    read_actors(&role.actors)[&later].history(
+        bigbrotr_core::Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 100,
+        },
+        bigbrotr_core::Class::Paged,
+        SessionId(20_000),
+        None,
+    );
+    reached("the refusal pauses the host c", || async {
+        role.shared.table.paused(&urls[3]).is_some()
+    })
+    .await;
+    let s = wall_s();
+    role.tick(UNIX_EPOCH + Duration::from_secs(s)).await;
+    role.tick(UNIX_EPOCH + Duration::from_secs(s + 10)).await;
+    assert_eq!(
+        pause_of(&status_rows(&db).await, later),
+        None,
+        "a write passed while PostgreSQL refused connections"
+    );
+    db.allow_connections(true).await;
+    role.tick(UNIX_EPOCH + Duration::from_secs(s + 20)).await;
+    let paused = role.shared.table.paused(&urls[3]).unwrap();
+    assert_eq!(
+        pause_of(&status_rows(&db).await, later),
+        Some(at_ms(paused.until_ms)),
+        "the pause is not in the row at the first tick after PostgreSQL came back"
+    );
+    role.stop().await;
+}
+
+// Property: a chain that a lock holds shows in the governor: within 2 ticks of the lock the `governor` row has L above
+// 0.5 and the credit halved, and after the lock the credit climbs again. Source of truth: docs/spec/flow.md#governor
+// (L: the age of the chain in flight at the tick / the epoch length; above 0.5 is hot, and a hot tick halves the
+// credit; a calm tick adds 5% of the cap), the epoch of 2 s, the credit counted by hand from 1 MiB; the lock waiter in
+// `pg_locks`, which says that the epoch in flight is held. Hostile: a second session holds `LOCK TABLE batch` while
+// collect writes.
+#[tokio::test]
+async fn governor_sees_a_stalled_chain() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(30),
+        relays: 1,
+        rate: Rate::live(20.0),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 1).await;
+    let mut role = Role::start(&db, Counter::from(0), calm()).await;
+    let (relay, url) = &relays[0];
+    role.spawn(*relay, url);
+    role.live(*relay, Status::Open).await;
+    let max = i64::from(1 << 20);
+    let row = async || rows::governor::read(db.postgres()).await.unwrap().unwrap();
+    // Two calm ticks: 5% of the cap each.
+    role.tick(SystemTime::now()).await;
+    role.tick(SystemTime::now()).await;
+    let before = row().await.credit;
+    assert_eq!(before, 2 * (max / 20), "{:?}", row().await);
+
+    // The test's own session takes the lock; the epoch in flight waits on it. The reads of the test run in the same
+    // transaction, each statement on the newest committed rows.
+    let lock = db.postgres();
+    lock.batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    reached("the chain waits on the lock", || async {
+        let n: i64 = db
+            .postgres()
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE relation = 'batch'::regclass AND NOT granted",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        n > 0
+    })
+    .await;
+    let taken = role.running.borrow().expect("an epoch in flight");
+    // The first tick comes just before the chain is half an epoch old: the dead band, the credit stays.
+    role.tick(taken + governor::EPOCH_MIN / 2 - Duration::from_millis(1))
+        .await;
+    assert_eq!(row().await.credit, before);
+    role.tick(taken + 2 * governor::EPOCH_MIN).await;
+    let hot = row().await;
+    assert!(hot.l.unwrap() > 0.5, "{hot:?}");
+    assert_eq!(hot.credit, before / 2, "{hot:?}");
+
+    // After the lock the epoch commits, and the credit climbs again.
+    let acked = *role.acks.borrow();
+    lock.batch_execute("ROLLBACK").await.unwrap();
+    tokio::time::timeout(
+        DEADLINE,
+        role.acks
+            .wait_for(|a| a.map(|a| a.epoch) != acked.map(|a| a.epoch)),
+    )
+    .await
+    .expect("the epoch was not acknowledged after the lock")
+    .unwrap();
+    let mut credit = hot.credit;
+    for _ in 0..4 {
+        role.tick(SystemTime::now()).await;
+        credit = row().await.credit;
+        if credit > hot.credit {
+            break;
+        }
+    }
+    assert!(
+        credit > hot.credit,
+        "the credit stayed at {credit} after the lock"
+    );
+    role.stop().await;
+}
+
+// Property: under `bandwidth = "2MB/s"` the history of 20 replay relays beside live reads, from the start, no more
+// than 2 MB/s × t up to each instant t; the cap holds it for seconds, and live is not cut. Source of truth: the
+// request log of each replay relay on the paused clock, with its answers from the corpus: a history socket has one
+// request in flight, so each history request that a later one follows on its relay was read whole by then, at least
+// its matching corpus events (each at least the size of the smallest); the rate of the configuration, by hand. Live:
+// no live session ends, and no live socket waits unread. Not the bytes that the relays sent: what the kernel buffers
+// of a socket hold was not read yet.
+#[tokio::test(start_paused = true)]
+async fn bandwidth_caps_history() {
+    const RELAYS: usize = 20;
+    const EVENTS: usize = 2_500;
+    let derived = bandwidth_config("2MB/s");
+    assert_eq!(derived.bandwidth, Some(2_000_000));
+    let rate = derived.bandwidth.unwrap();
+    let corpus = synthetic(EVENTS);
+    let smallest = corpus.iter().map(|e| e.to_json().len()).min().unwrap();
+    // One address per relay, as on the network: the socket caps of an address hold no relay back.
+    let mut net = Vec::new();
+    for i in 0..RELAYS {
+        let config = Config {
+            corpus: corpus.clone(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![bigbrotr_replay::Class::Paged],
+            served_log: None,
+        };
+        net.push(
+            bigbrotr_replay::Server::spawn_on(relay_ip(i), config)
+                .await
+                .unwrap(),
+        );
+    }
+    let net = Arc::new(net);
+    let net_metrics = NetMetrics::default();
+    let map = admit::SharedMap::default();
+    let start = tokio::time::Instant::now();
+    let shared = super::super::shared(
+        Arc::new(ByName),
+        Guard::default(),
+        Counter::from(0),
+        (
+            Limits::start(512 << 10),
+            Arc::new(KindPolicy::all(Level::Full)),
+        ),
+        admit::fingerprints(&map),
+        derived.bandwidth,
+        &net_metrics,
+    );
+    let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
+    pool.credit().set(64 << 20);
+    let (sink, mut reports) = mpsc::channel(512);
+    let window = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + u64::try_from(EVENTS).unwrap(),
+    };
+    let mut actors = Vec::new();
+    for i in 0..RELAYS {
+        let url = canonical(&format!("ws://r{i}.replay.test:{}", net[i].addr(0).port())).unwrap();
+        let relay = RelayId(u32::try_from(i).unwrap() + 1);
+        let a = actor::spawn(relay, url, None, shared.clone(), pool.clone(), sink.clone());
+        a.history(
+            window,
+            bigbrotr_core::Class::Paged,
+            SessionId(1_000 + u64::from(relay.0)),
+            None,
+        );
+        actors.push(a);
+    }
+    drop(sink);
+    // Live: one new event a second on every relay, of seconds far above the history window, so no history page
+    // matches it.
+    let live = synthetic_at(60, SYNTHETIC_BASE + 10_000_000);
+    let publish = {
+        let net = Arc::clone(&net);
+        tokio::spawn(async move {
+            for e in live.iter().cycle() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                for n in net.iter() {
+                    n.publish(0, e.clone());
+                }
+            }
+        })
+    };
+    // The history reports of the actors; copies are counted by method and dropped. The task gives the count of live
+    // session ends.
+    let live_copies = Arc::new(AtomicU64::new(0));
+    let (history_tx, mut history) = mpsc::unbounded_channel();
+    let counted = Arc::clone(&live_copies);
+    let drain = tokio::spawn(async move {
+        let mut live_ends = 0;
+        while let Some(r) = reports.recv().await {
+            match r {
+                Report::Copy { copy, .. } if copy.method() == Method::Live => {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                }
+                Report::SessionEnd(e) if e.method == Method::Live => live_ends += 1,
+                Report::SessionEnd(e) => {
+                    let _ = history_tx.send((e.session, Some(e.status)));
+                }
+                Report::Checkpoint { session, .. } => {
+                    let _ = history_tx.send((session, None));
+                }
+                _ => {}
+            }
+        }
+        live_ends
+    });
+    // The bytes that each relay's request log proves read by now.
+    let read = || -> u64 {
+        let now = tokio::time::Instant::now();
+        (0..RELAYS)
+            .map(|i| {
+                let c = net[i].counters(0);
+                let asked: Vec<&bigbrotr_replay::Req> = c
+                    .reqs
+                    .iter()
+                    .zip(&c.requests)
+                    .filter(|(r, at)| r.filters.iter().any(|f| f.limit != Some(0)) && **at <= now)
+                    .map(|(r, _)| r)
+                    .collect();
+                let answered = asked.len().saturating_sub(1);
+                asked[..answered]
+                    .iter()
+                    .map(|r| answer_events(&corpus, r) * smallest)
+                    .sum::<usize>()
+            })
+            .map(|b| u64::try_from(b).unwrap())
+            .sum()
+    };
+    let mut done = 0;
+    while done < RELAYS {
+        tokio::select! {
+            h = history.recv() => match h.expect("the reports ended") {
+                // A spot check step: no ids to check, so it passes.
+                (session, None) => actors[usize::try_from(session.0 - 1_001).unwrap()].check(session, Vec::new()),
+                (session, Some(status)) => {
+                    assert_eq!(status, Status::Ok, "session {session:?}");
+                    done += 1;
+                }
+            },
+            () = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
+        let elapsed = start.elapsed();
+        let allowed = u64::try_from(u128::from(rate) * elapsed.as_millis() / 1_000).unwrap();
+        let proved = read();
+        assert!(
+            proved <= allowed,
+            "at {elapsed:?}: {proved} B read, more than {allowed} B"
+        );
+        assert!(
+            elapsed < Duration::from_secs(300),
+            "the history did not end in 300 s"
+        );
+    }
+    publish.abort();
+    assert!(
+        live_copies.load(Ordering::Relaxed) >= u64::try_from(RELAYS).unwrap(),
+        "live gave {} copies while history ran",
+        live_copies.load(Ordering::Relaxed)
+    );
+    let total = read();
+    let elapsed = start.elapsed();
+    assert!(
+        u128::from(total) * 1_000 > u128::from(rate) * 2_000,
+        "only {total} B proved read: the test does not reach 2 s of the cap"
+    );
+    assert!(
+        elapsed.as_millis() * u128::from(rate) >= u128::from(total) * 1_000,
+        "the history took {elapsed:?} for {total} B"
+    );
+    assert_eq!(
+        net_metrics.read_pause_seconds.get(),
+        0.0,
+        "a live socket waited unread"
+    );
+    for a in &actors {
         a.stop(Stop::Clean);
+    }
+    for a in actors {
         a.join().await;
     }
+    assert_eq!(
+        drain.await.unwrap(),
+        RELAYS,
+        "a live session ended before the stop"
+    );
+}
+
+/// The loopback address of relay `i` of `bandwidth_caps_history`.
+fn relay_ip(i: usize) -> Ipv4Addr {
+    Ipv4Addr::new(127, 0, 1, u8::try_from(i + 1).unwrap())
+}
+
+/// The address of `r<i>.replay.test` is `relay_ip(i)`.
+struct ByName;
+
+impl Resolve for ByName {
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        let i = host
+            .strip_prefix('r')
+            .and_then(|h| h.split_once('.'))
+            .and_then(|(i, _)| i.parse().ok())
+            .unwrap_or_else(|| panic!("no relay {host}"));
+        Ok(vec![IpAddr::V4(relay_ip(i))])
+    }
+}
+
+/// The events of the corpus that a replay relay answers `req` with, at least: each filter takes its own `limit` of the
+/// matching events, and the answer is their union.
+fn answer_events(corpus: &[bigbrotr_core::Event], req: &bigbrotr_replay::Req) -> usize {
+    req.filters
+        .iter()
+        .map(|f| {
+            let matching = corpus.iter().filter(|e| f.matches(e)).count();
+            f.limit.map_or(matching, |l| matching.min(l))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The limits of a configuration with `bandwidth` and the start values of every other key.
+fn bandwidth_config(bandwidth: &str) -> config::Derived {
+    let seeds = config::seeds::parse(
+        "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.damus.io  # 0.178 1\n",
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!("bigbrotr-flow-{}.toml", std::process::id()));
+    std::fs::write(
+        &path,
+        format!(
+            "[collect]\nrelays = [\"wss://relay.damus.io\"]\n\n[resources]\nmemory = \"6GB\"\nbandwidth = \"{bandwidth}\"\n"
+        ),
+    )
+    .unwrap();
+    let checked = config::check(
+        &path,
+        crate::date::Date::parse_day("2027-01-21").unwrap(),
+        Some(Ok(seeds)),
+    );
+    std::fs::remove_file(&path).unwrap();
+    checked.valid.unwrap().1
 }
