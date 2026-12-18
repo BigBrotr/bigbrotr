@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""docs/guide/check [GUIDE] [--bin BIN] [--run-image IMAGE | --run-bin BIN]: exit 1 when a command shown in the guide
+is tied to no test (docs/spec/product.md#smaller-outputs). The rules: docs/guide/guide.py, check."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+import guide  # noqa: E402
+
+sys.exit(guide.main_check(sys.argv[1:]))

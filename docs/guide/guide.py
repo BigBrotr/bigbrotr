@@ -1,0 +1,579 @@
+"""The documentation site: the code of docs/guide/build and docs/guide/check (docs/spec/product.md#smaller-outputs).
+
+Standard library only, so the build needs no network and no package: mdBook (pinned in .github/workflows/pages.yml)
+renders the Markdown, and the binary of the build writes the references. Nothing it generates is committed.
+"""
+
+import html
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+GUIDE = Path(__file__).resolve().parent
+ROOT = GUIDE.parent.parent
+GITHUB = "https://github.com/BigBrotr/bigbrotr"
+# The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version.
+SITE_PAGES = {"landing.md": "index.md", "operators.md": "operators/index.md"}
+# Not pages: the theme and the fixtures of docs/guide/test.
+NOT_PAGES = ("theme", "tests")
+# A command of the binary takes at most this long to print its help: a hang guard, never a wait.
+HELP_TIMEOUT = 30
+
+# ---------- the check ----------
+
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})\s*([^`\s]*)")
+MARKER = re.compile(r"^\s*<!-- test: (\S+) -->\s*$")
+INLINE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+# Raw HTML that could run a script or change what the page loads, and mdBook directives (an include would bring
+# lines that the check never read). A fenced block is shown as text, so only prose is searched.
+UNSAFE = re.compile(r"(?i)<\s*/?\s*(script|iframe|object|embed|style|link|meta|base|form|svg|math)\b|javascript:|\bon[a-z]+\s*=|\{\{#")
+SHELL_STOP = ("|", "&", ";", ">", "<")
+
+
+def pages(guide):
+    """The Markdown files of a guide folder, sorted, without the theme and the fixtures."""
+    return sorted(p for p in guide.rglob("*.md") if p.relative_to(guide).parts[0] not in NOT_PAGES)
+
+
+def blocks(text):
+    """Each fenced block of a page: (line number of the fence, language, lines, the marker before it or None)."""
+    lines = text.split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        m = FENCE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        fence, lang, start = m.group(1), m.group(2).lower(), i
+        body = []
+        i += 1
+        while i < len(lines) and not lines[i].strip().startswith(fence):
+            body.append(lines[i])
+            i += 1
+        before = [line for line in lines[:start] if line.strip()]
+        marker = MARKER.match(before[-1]) if before else None
+        out.append((start + 1, lang, body, marker.group(1) if marker else None))
+        i += 1
+    return out
+
+
+def prose(text):
+    """The page without its fenced blocks: the text that mdBook renders as Markdown and HTML."""
+    out, inside = [], None
+    for line in text.split("\n"):
+        m = FENCE.match(line)
+        if inside is None and m:
+            inside = m.group(1)
+        elif inside is not None and line.strip().startswith(inside):
+            inside = None
+        elif inside is None:
+            out.append(line)
+    return "\n".join(out)
+
+
+def commands(lang, body):
+    """The command lines of a block: every line of an sh block, the "$ " lines of a console block; a final
+    backslash joins the next line. Other blocks hold none."""
+    if lang == "sh":
+        raw = [line.strip() for line in body]
+    elif lang == "console":
+        raw = [line.strip()[2:] for line in body if line.strip().startswith("$ ")]
+    else:
+        return []
+    out, cur = [], ""
+    for line in raw:
+        if line.endswith("\\"):
+            cur += line[:-1].strip() + " "
+            continue
+        line = (cur + line).strip()
+        cur = ""
+        if line and not line.startswith("#"):
+            out.append(line)
+    return out
+
+
+def squash(text):
+    return " ".join(text.split())
+
+
+def script_lines(path):
+    """The lines of a script with each backslash continuation joined and the spaces squashed."""
+    return [squash(line) for line in path.read_text(encoding="utf-8").replace("\\\n", " ").split("\n")]
+
+
+def bigbrotr_args(line):
+    """The arguments of a bigbrotr command line, up to the first pipe or redirection; None when the line does not
+    run bigbrotr."""
+    try:
+        words = shlex.split(line, comments=True)
+    except ValueError:
+        return None
+    if not words or words[0] not in ("bigbrotr", "./bigbrotr"):
+        return None
+    args = []
+    for w in words[1:]:
+        if w.startswith(SHELL_STOP) or re.match(r"^\d>", w):
+            break
+        args.append(w)
+    return args
+
+
+def clean_env():
+    """The environment of every run of the binary: no BIGBROTR_* variable or secret of the caller, so a value of the
+    caller never shows in a page and the output is the same on every host."""
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "NO_COLOR": "1", "HOME": "/nonexistent"}
+
+
+def parses(binary, args):
+    """None when the binary takes these words and flags (clap parses them, then --help stops it); else the error."""
+    try:
+        r = subprocess.run([str(binary), *args, "--help"], capture_output=True, text=True, env=clean_env(),
+                           timeout=HELP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "no answer within %d s" % HELP_TIMEOUT
+    if r.returncode == 0:
+        return None
+    return (r.stderr.strip().split("\n") or ["exit %d" % r.returncode])[0]
+
+
+def check(guide, root=ROOT, binary=None):
+    """The errors of a guide folder: each "file:line: reason". Rules (docs/spec/product.md#smaller-outputs, every
+    command shown runs in a test):
+    - a block of language sh or console holds commands; the last line before it that is not blank is
+      <!-- test: docs --> (the docs job of pages.yml runs it) or <!-- test: <script> --> (a held-out script,
+      tests/acceptance/<script> or a path from the repository root, that holds each command line of the block);
+    - a block of any other language holds no "$ " line, so no command hides in an output block;
+    - the prose holds no script, frame, style, form or event attribute, and no mdBook directive;
+    - with a binary: each bigbrotr command line, and each inline code span that starts with "bigbrotr ", parses with
+      that binary, so a page that names a command or a flag that does not exist fails;
+    - every page of the book is in SUMMARY.md, so no page is left out of the site."""
+    errors = []
+    for page in pages(guide):
+        rel = page.relative_to(guide)
+        text = page.read_text(encoding="utf-8")
+        lines = []
+        for line_no, lang, body, marker in blocks(text):
+            cmds = commands(lang, body)
+            where = "%s:%d" % (rel, line_no)
+            if lang not in ("sh", "console"):
+                if any(line.strip().startswith("$ ") for line in body):
+                    errors.append("%s: a \"$ \" line in a %s block: a command goes in an sh or console block" % (where, lang or "plain"))
+                continue
+            if not cmds:
+                errors.append("%s: a %s block with no command" % (where, lang))
+                continue
+            lines += [(where, c) for c in cmds]
+            if marker is None:
+                errors.append("%s: a command block that names no test: put <!-- test: docs --> or <!-- test: <script> --> before it" % where)
+            elif marker != "docs":
+                script = (root / "tests/acceptance" / marker) if "/" not in marker else (root / marker)
+                script = script.resolve()
+                if not script.is_relative_to(root.resolve()) or not script.is_file():
+                    errors.append("%s: the test script %s does not exist" % (where, marker))
+                    continue
+                held = script_lines(script)
+                for c in cmds:
+                    if not any(squash(c) in line for line in held):
+                        errors.append("%s: the test script %s does not hold the command: %s" % (where, marker, c))
+        body = prose(text)
+        for m in UNSAFE.finditer(body):
+            errors.append("%s:%d: unsafe markup %r: the site has no script, style or form of a page" % (
+                rel, body[:m.start()].count("\n") + 1, m.group(0)))
+        for m in INLINE.finditer(body):
+            span = m.group(2).strip()
+            if span.startswith(("bigbrotr ", "./bigbrotr ")) and not re.search(r"[<>…]|\.\.\.", span):
+                lines.append(("%s:%d" % (rel, body[:m.start()].count("\n") + 1), span))
+        if binary is not None:
+            for where, c in lines:
+                args = bigbrotr_args(c)
+                if args is not None:
+                    err = parses(binary, args)
+                    if err:
+                        errors.append("%s: bigbrotr does not take %r: %s" % (where, c, err))
+    listed = set(re.findall(r"\]\(\.?/?([^)#\s]+\.md)\)", (guide / "SUMMARY.md").read_text(encoding="utf-8")))
+    for page in pages(guide):
+        rel = page.relative_to(guide).as_posix()
+        if rel not in listed and rel != "SUMMARY.md" and rel not in SITE_PAGES:
+            errors.append("%s: the page is not in SUMMARY.md, so the site leaves it out" % rel)
+    return errors
+
+
+# ---------- the references, generated from the binary ----------
+
+
+def run(binary, *args, env=None, ok=(0,)):
+    r = subprocess.run([str(binary), *args], capture_output=True, text=True, env=env or clean_env(), timeout=HELP_TIMEOUT)
+    if r.returncode not in ok:
+        raise SystemExit("build: bigbrotr %s exited %d: %s" % (" ".join(args), r.returncode, r.stderr.strip()))
+    return r.stdout
+
+
+def help_commands(text):
+    """The commands of the "Commands:" list of a clap help text, in order, without help."""
+    out, inside = [], False
+    for line in text.split("\n"):
+        if line.strip() == "Commands:":
+            inside = True
+        elif inside and not line.strip():
+            break
+        elif inside:
+            m = re.match(r"^  (\S+)(\s|$)", line)
+            if m and m.group(1) != "help":
+                out.append(m.group(1))
+    return out
+
+
+def pre(text):
+    """A block of program output as raw HTML: every character escaped, so no output of the binary becomes markup."""
+    return '<pre class="code">%s</pre>' % html.escape(text.rstrip("\n"))
+
+
+def reference_commands(binary):
+    """One section per command of bigbrotr --help, one subsection per subcommand, each with its help text."""
+    top = run(binary, "--help")
+    out = ["# Command line", "",
+           "Generated from `bigbrotr --help` and the help of each command, by the binary of this version.", "",
+           pre(top), ""]
+
+    def walk(words, level):
+        text = run(binary, *words, "--help")
+        out.extend(["#" * level + " bigbrotr " + " ".join(words), "", pre(text), ""])
+        for sub in help_commands(text):
+            walk(words + [sub], min(level + 1, 4))
+
+    for command in help_commands(top):
+        walk([command], 2)
+    return "\n".join(out)
+
+
+def config_file(root):
+    """The configuration file of the reference and the seed list that config check reads beside it."""
+    seeds = root / "config/seeds.txt"
+    return root / "config/example.toml", seeds if seeds.is_file() else root / "config/tracer-seeds.txt"
+
+
+def reference_configuration(binary, root):
+    """One row per key that config check prints for the example file: the value in force and where it comes from."""
+    path, seeds = config_file(root)
+    env = dict(clean_env(), BIGBROTR_SEEDS=str(seeds))
+    doc = json.loads(run(binary, "--json", "config", "check", str(path), env=env))
+    if not doc.get("ok") or not doc.get("values"):
+        raise SystemExit("build: config check of %s is not ok: %s" % (path.name, doc.get("errors")))
+    rows = []
+    for v in doc["values"]:
+        note = v.get("not_applied")
+        rows.append('<tr id="%s"><td>%s</td><td class="wrap">%s</td><td>%s</td><td class="w">%s</td></tr>' % (
+            html.escape(v["key"].replace(".", "-").replace("_", "-"), quote=True), html.escape(v["key"]),
+            html.escape(json.dumps(v["value"])), html.escape(str(v["origin"])), html.escape(note or "")))
+    return "\n".join([
+        "# Configuration keys", "",
+        "Generated from `bigbrotr config check --json %s` by the binary of this version: one row per key, the value "
+        "in force and where it comes from (a line of the file or the default)." % ("config/" + path.name), "",
+        '<div class="scroll-x"><table class="tbl rows"><thead><tr><th>Key</th><th>Value</th><th>From</th>'
+        "<th>Not applied in this version</th></tr></thead><tbody>", *rows, "</tbody></table></div>", ""])
+
+
+def md_cells(line):
+    cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+    return cells
+
+
+def cell(text):
+    """One cell of the metrics table: escaped, a `name` in code."""
+    return re.sub(r"`([^`]+)`", lambda m: "<code>%s</code>" % m.group(1), html.escape(text, quote=False))
+
+
+def reference_metrics(binary):
+    """The table of bigbrotr schema metrics, read as rows and written again as escaped HTML."""
+    lines = [line for line in run(binary, "schema", "metrics").split("\n") if line.strip()]
+    if len(lines) < 3 or not set(lines[1]) <= set("|-: "):
+        raise SystemExit("build: bigbrotr schema metrics printed no Markdown table")
+    head, rows = md_cells(lines[0]), [md_cells(line) for line in lines[2:]]
+    for r in rows:
+        if len(r) != len(head):
+            raise SystemExit("build: a row of bigbrotr schema metrics has %d cells, not %d: %s" % (len(r), len(head), r))
+    body = "\n".join(
+        '<tr id="%s">%s</tr>' % (html.escape(r[0].strip("`"), quote=True), "".join("<td>%s</td>" % cell(c) for c in r))
+        for r in rows)
+    return "\n".join([
+        "# Metrics", "", "Generated from `bigbrotr schema metrics` by the binary of this version.", "",
+        '<div class="scroll-x"><table class="tbl rows"><thead><tr>%s</tr></thead><tbody>' % "".join(
+            "<th>%s</th>" % html.escape(h) for h in head),
+        body, "</tbody></table></div>", ""])
+
+
+def documents(binary):
+    """The commands that print a JSON document, as the binary names them when asked for one that does not exist."""
+    doc = json.loads(run(binary, "--json", "schema", "json", "_", ok=(2,)))
+    prefix = "the commands with a document: "
+    detail = doc.get("detail", "")
+    if not detail.startswith(prefix):
+        raise SystemExit("build: bigbrotr schema json no longer lists its documents: %r" % detail)
+    return [d.strip() for d in detail[len(prefix):].split(",") if d.strip()]
+
+
+def reference_schemas(binary, out_dir):
+    """One section per document: the JSON Schema of its --json output, also written as a file beside the page."""
+    parts = ["# JSON documents", "",
+             "Generated from `bigbrotr schema json <command>` by the binary of this version. Each schema is also a "
+             "file in `schemas/`.", ""]
+    (out_dir / "schemas").mkdir(parents=True, exist_ok=True)
+    for name in documents(binary):
+        text = run(binary, "schema", "json", *name.split())
+        json.loads(text)
+        file = "schemas/%s.json" % name.replace(" ", ".")
+        (out_dir / file).write_text(text, encoding="utf-8")
+        parts += ["## bigbrotr %s" % name, "", '<p><a href="%s">%s</a></p>' % (file, file), "", pre(text), ""]
+    return "\n".join(parts)
+
+
+# ---------- the build ----------
+
+
+def workspace_version(root):
+    return tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+
+
+def same_build(binary, root):
+    """The binary and the guide come from one version: the version the binary prints is the workspace version of the
+    tree of the guide. A binary of another commit with the same version is caught by the check of every command."""
+    want = "bigbrotr %s" % workspace_version(root)
+    got = run(binary, "--version").strip()
+    if got != want:
+        raise SystemExit("build: the binary prints %r but the guide is of %r: build both from one commit" % (got, want))
+
+
+def text_hbs(text):
+    """Text for the template: HTML escaped, and no brace, so a title is never a Handlebars expression."""
+    return html.escape(text).replace("{", "&#123;").replace("}", "&#125;")
+
+
+def nav(summary):
+    """The list of pages of a book from its SUMMARY.md: a group per part title, a link per chapter. The links start
+    at {{ path_to_root }} and the current page gets aria-current, both per page by mdBook."""
+    groups = [(None, [])]
+    for line in summary.split("\n"):
+        part = re.match(r"^# (.+)$", line.strip())
+        link = re.match(r"^(?:[-*] )?\[(.+?)\]\(\.?/?([^)\s]+\.md)\)$", line.strip())
+        if part and part.group(1) != "Summary":
+            groups.append((part.group(1), []))
+        elif link:
+            name, path = link.groups()
+            groups[-1][1].append('<li><a href="{{ path_to_root }}%s"{{#if (eq path "%s")}} aria-current="page"{{/if}}>%s</a></li>' % (
+                html.escape(path[:-3] + ".html", quote=True), text_hbs(path), text_hbs(name)))
+    out = ["<div>%s<ul>%s</ul></div>" % ('<p class="grp">%s</p>' % text_hbs(title) if title else "", "".join(items))
+           for title, items in groups if items]
+    return '<div class="cols">%s</div>' % "".join(out)
+
+
+def theme(guide, dst, up, label, commit, summary):
+    """The theme of one book, with the path from the book to the site root, the version label, the commit and the
+    list of pages."""
+    dst.mkdir(parents=True)
+    text = (guide / "theme/index.hbs").read_text(encoding="utf-8")
+    for key, value in (("@UP@", up), ("@LABEL@", text_hbs(label)), ("@COMMIT@", text_hbs(commit)),
+                       ("@NAV@", nav(summary))):
+        text = text.replace(key, value)
+    (dst / "index.hbs").write_text(text, encoding="utf-8")
+
+
+def assets(dst, root):
+    """The product stylesheet, its fonts and the mark from design/ of the same tree, and the guide stylesheet."""
+    system = root / "design/study/system"
+    dst.mkdir(parents=True)
+    shutil.copy2(system / "bigbrotr.css", dst / "bigbrotr.css")
+    shutil.copytree(system / "fonts", dst / "fonts", ignore=shutil.ignore_patterns("src"))  # the licence files go with the fonts
+    (dst / "mark").mkdir()
+    for name in ("favicon.svg", "small.svg"):
+        shutil.copy2(system / "mark" / name, dst / "mark" / name)
+    shutil.copy2(root / "docs/guide/theme/guide.css", dst / "guide.css")
+
+
+def mdbook(src, out, title, mdbook_bin):
+    (src.parent / "book.toml").write_text("\n".join([
+        "[book]", "title = %s" % json.dumps(title), 'language = "en"', 'src = "src"', "",
+        # No preprocessor: an include or a playground directive would bring text the check never read.
+        "[build]", "create-missing = false", "use-default-preprocessors = false", "",
+        "[output.html]", 'theme = "theme"', "no-section-label = true", "",
+        "[output.html.print]", "enable = false", "",
+        "[output.html.search]", "enable = false", ""]), encoding="utf-8")
+    r = subprocess.run([mdbook_bin, "build", "--dest-dir", str(out), str(src.parent)], capture_output=True, text=True,
+                       env=dict(os.environ, RUST_LOG="warn"))
+    if r.returncode != 0 or "WARN" in r.stderr or "ERROR" in r.stderr:
+        raise SystemExit("build: mdbook failed in %s:\n%s" % (src.parent, r.stderr))
+    # mdBook writes the scripts, fonts and stylesheets of its own theme too: no page links them.
+    for p in out.iterdir():
+        if p.name in ("css", "fonts", "FontAwesome", "404.html", "toc.html", ".nojekyll") or (
+                p.is_file() and p.suffix in (".js", ".css", ".png") and p.parent == out) or (
+                p.is_file() and p.name.startswith("favicon")):
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+
+
+def build_book(root, binary, out, label, commit, work, mdbook_bin):
+    """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary."""
+    same_build(binary, root)
+    guide = root / "docs/guide"
+    errors = check(guide, root, binary)
+    if errors:
+        raise SystemExit("build: docs/guide/check fails for %s:\n%s" % (label, "\n".join(errors)))
+    src = work / "src"
+    for page in pages(guide):
+        rel = page.relative_to(guide).as_posix()
+        if rel not in SITE_PAGES:
+            (src / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(page, src / rel)
+    ref = src / "reference"
+    ref.mkdir(parents=True, exist_ok=True)
+    (ref / "commands.md").write_text(reference_commands(binary), encoding="utf-8")
+    (ref / "configuration.md").write_text(reference_configuration(binary, root), encoding="utf-8")
+    (ref / "metrics.md").write_text(reference_metrics(binary), encoding="utf-8")
+    (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
+    assets(src / "assets", root)
+    theme(guide, work / "theme", "../../", "documents for " + label, commit,
+          (guide / "SUMMARY.md").read_text(encoding="utf-8"))
+    mdbook(src, out, "BigBrotr %s documents" % label, mdbook_bin)
+
+
+def build_site(root, out, commit, work, mdbook_bin):
+    """The pages that are not versioned: the landing page and the operators page, from the guide of the head."""
+    src = work / "src"
+    for name, dst in SITE_PAGES.items():
+        (src / dst).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / "docs/guide" / name, src / dst)
+    summary = "# Summary\n\n[BigBrotr](index.md)\n[For relay operators](operators/index.md)\n"
+    (src / "SUMMARY.md").write_text(summary, encoding="utf-8")
+    assets(src / "assets", root)
+    theme(root / "docs/guide", work / "theme", "", "the Nostr network observatory", commit, summary)
+    mdbook(src, out, "BigBrotr", mdbook_bin)
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+
+def tree_of(root, tag, dst):
+    """The files of a tag that the build reads: the guide, the design system, the example file and the workspace
+    manifest, from the local repository (no network)."""
+    dst.mkdir(parents=True)
+    paths = ["Cargo.toml", "docs/guide", "design/study/system", "config"]
+    archive = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", tag, *paths], capture_output=True,
+                             check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(dst)], input=archive, check=True)
+    return dst
+
+
+def tag_version(tag):
+    m = re.fullmatch(r"v(\d+)\.(\d+)\.0", tag)
+    if not m:
+        raise SystemExit("build: %s is not a tag vX.Y.0" % tag)
+    return "%s.%s" % m.groups()
+
+
+def build(out, binary, tags, mdbook_bin, root=ROOT):
+    """The whole site in out: /, /operators/, /docs/dev/, /docs/X.Y/ for each tag, /design/."""
+    out = Path(out).resolve()
+    # The folder is replaced: refuse one that holds the repository or that is not a site of an earlier build.
+    if out == root or out in root.parents or (out.exists() and any(out.iterdir()) and not (out / "docs/dev/index.html").is_file()):
+        raise SystemExit("build: %s is not empty and holds no earlier site: give a new folder" % out)
+    if out.exists():
+        shutil.rmtree(out)
+    commit = git(root, "rev-parse", "--short=12", "HEAD").strip()
+    with tempfile.TemporaryDirectory(prefix="guide-", dir=out.parent if out.parent.exists() else None) as tmp:
+        tmp = Path(tmp)
+        build_site(root, out, commit, tmp / "site", mdbook_bin)
+        build_book(root, binary, out / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin)
+        for tag, tag_binary in tags:
+            version = tag_version(tag)
+            tree = tree_of(root, tag, tmp / ("tree-" + version))
+            tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
+            build_book(tree, tag_binary, out / "docs" / version, version, tag_commit, tmp / ("book-" + version),
+                       mdbook_bin)
+        shutil.copytree(root / "design", out / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
+    return out
+
+
+def find(name, given, env):
+    path = given or os.environ.get(env) or shutil.which(name)
+    if not path or not Path(path).is_file():
+        raise SystemExit("%s not found: give --%s PATH, set %s, or put %s on PATH" % (name, name.lower(), env, name))
+    return Path(path).resolve()
+
+
+def main_build(argv):
+    import argparse
+    p = argparse.ArgumentParser(prog="docs/guide/build", description="Build the documentation site into OUT.")
+    p.add_argument("out", help="the output folder, replaced")
+    p.add_argument("--bin", help="the bigbrotr binary of this tree (default: $BIGBROTR_BIN, else bigbrotr on PATH)")
+    p.add_argument("--tag", action="append", default=[], metavar="vX.Y.0=BIN",
+                   help="also build /docs/X.Y/ from the tag's tree and this binary of the tag (repeatable)")
+    p.add_argument("--mdbook", help="the mdBook binary (default: $MDBOOK, else mdbook on PATH)")
+    a = p.parse_args(argv)
+    binary = find("bigbrotr", a.bin, "BIGBROTR_BIN")
+    mdbook_bin = str(find("mdbook", a.mdbook, "MDBOOK"))
+    tags = []
+    for t in a.tag:
+        tag, _, path = t.partition("=")
+        tags.append((tag, find("bigbrotr", path, "-")))
+    out = build(a.out, binary, tags, mdbook_bin)
+    print("site: %s" % out)
+
+
+def main_check(argv):
+    import argparse
+    p = argparse.ArgumentParser(prog="docs/guide/check", description=check.__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("guide", nargs="?", default=str(GUIDE), help="the guide folder (default: docs/guide)")
+    p.add_argument("--bin", help="also parse each bigbrotr command with this binary")
+    p.add_argument("--run-image", metavar="IMAGE",
+                   help="also run each <!-- test: docs --> block, page by page in a fresh folder, with ./bigbrotr "
+                        "the image IMAGE (docker run)")
+    p.add_argument("--run-bin", metavar="BIN", help="the same with ./bigbrotr this binary")
+    a = p.parse_args(argv)
+    guide = Path(a.guide).resolve()
+    errors = check(guide, ROOT, Path(a.bin).resolve() if a.bin else None)
+    if not errors and (a.run_image or a.run_bin):
+        errors = run_docs(guide, a.run_image, Path(a.run_bin).resolve() if a.run_bin else None)
+    for e in errors:
+        print(e, file=sys.stderr)
+    if errors:
+        print("docs/guide/check: %d error(s)" % len(errors), file=sys.stderr)
+        return 1
+    print("docs/guide/check: ok, %d pages" % len(pages(guide)))
+    return 0
+
+
+def run_docs(guide, image, binary):
+    """Run each <!-- test: docs --> block: the blocks of one page in order, in one fresh folder where ./bigbrotr (also
+    on PATH) runs the image or the binary. The first failing block of a page ends that page."""
+    if image:
+        wrapper = ('#!/bin/sh\nexec docker run --rm -i --user "$(id -u):$(id -g)" -v "$PWD:/install" -w /install '
+                   '%s "$@"\n' % shlex.quote(image))
+    else:
+        wrapper = '#!/bin/sh\nexec %s "$@"\n' % shlex.quote(str(binary))
+    errors = []
+    for page in pages(guide):
+        todo = [(n, commands(lang, body)) for n, lang, body, marker in blocks(page.read_text(encoding="utf-8"))
+                if marker == "docs" and lang in ("sh", "console")]
+        if not todo:
+            continue
+        with tempfile.TemporaryDirectory(prefix="guide-run-") as folder:
+            (Path(folder) / "bigbrotr").write_text(wrapper, encoding="utf-8")
+            (Path(folder) / "bigbrotr").chmod(0o755)
+            # HOME stays: docker reads its configuration there.
+            env = dict(clean_env(), PATH=folder + os.pathsep + os.environ.get("PATH", ""),
+                       HOME=os.environ.get("HOME", "/nonexistent"))
+            for n, cmds in todo:
+                r = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", "\n".join(cmds)], cwd=folder, env=env,
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    errors.append("%s:%d: the block exited %d: %s" % (page.relative_to(guide), n, r.returncode,
+                                                                      r.stderr.strip()[-2000:]))
+                    break
+    return errors

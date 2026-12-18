@@ -1,31 +1,179 @@
-name: design site
-# Action tags: the majors that run on Node.js 24 (checked on GitHub on 2026-12-14); the majors before them run on
-# Node.js 20, which GitHub deprecated. upload-pages-artifact leaves dotfiles out since v4: design/ has only .gitignore.
+name: site
+# The one site (docs/spec/product.md#smaller-outputs): docs/guide/build turns docs/guide/, the binary of a green push run
+# of ci.yml and design/ into /, /operators/, /docs/dev/, /docs/X.Y/ for each tag vX.Y.0, and /design/.
+# - After each green push run of ci.yml on dev (workflow_run), from the commit of that run and its artefact
+#   bigbrotr-linux-amd64: the guide and the references come from one commit, never from two.
+# - A tag vX.Y.0: the environment github-pages deploys only from dev, so the job "tag" starts this workflow on dev
+#   by hand (workflow_dispatch), which builds every tag. The binary of a tag: its release file
+#   bigbrotr-X.Y.0-x86_64-linux-musl.tar.gz (#565), else the artefact of the green push run of the tagged commit.
+# - By hand: gh workflow run pages.yml --ref dev [-f test_tag=v0.3.0]. test_tag tags the head in the runner only, builds
+#   /docs/X.Y/ from it beside /docs/dev/, and deploys nothing.
+# mdBook is pinned here, not in the product: a prebuilt binary, not a build from source. Action tags: the majors that
+# run on Node.js 24 (checked on GitHub on 2026-12-14); install-action v2 as in ci.yml.
 on:
-  push:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
     branches: [dev]
-    paths: ["design/**", ".github/workflows/pages.yml"]
+  push:
+    tags: ["v*.*.0"]
   workflow_dispatch:
+    inputs:
+      test_tag:
+        description: "Build the head also as this tag vX.Y.0, and deploy nothing"
+        required: false
+        default: ""
 permissions:
   contents: read
-  pages: write
-  id-token: write
-concurrency:
-  group: pages
-  cancel-in-progress: true
+env:
+  MDBOOK_VERSION: 0.5.4
 jobs:
-  deploy:
+  tag:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Build the site again on dev, with this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run pages.yml --ref dev
+
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    # Job level: a run whose build is skipped (a red or a scheduled ci run) holds no place and cancels nothing. A newer
+    # commit cancels the build of an older one.
+    concurrency:
+      group: pages-build-${{ inputs.test_tag }}
+      cancel-in-progress: true
+    # About 1.5 x an estimate: the design check (two browsers, about 3 min), the tests of docs/guide (about 70 s on the
+    # development host), the image pull and one build per version; no run measured yet.
+    timeout-minutes: 15
+    permissions:
+      actions: read          # the artefacts of ci.yml runs
+      contents: read
+      packages: read         # the image dev-<sha>
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - id: ci
+        name: The green push run of ci.yml that the site is built from
+        run: |
+          if [ "${{ github.event_name }}" = workflow_run ]; then
+            echo "run=${{ github.event.workflow_run.id }}" >> "$GITHUB_OUTPUT"
+            echo "sha=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
+          else
+            gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 \
+              --json databaseId,headSha --jq '.[0] | "run=\(.databaseId)\nsha=\(.headSha)"' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.ci.outputs.sha }}
+          fetch-depth: 0               # the tags, read by git archive
+      - name: The binary of that run
+        run: |
+          gh run download "${{ steps.ci.outputs.run }}" -n bigbrotr-linux-amd64 -D "$RUNNER_TEMP/dev"
+          chmod +x "$RUNNER_TEMP/dev/bigbrotr"
+          "$RUNNER_TEMP/dev/bigbrotr" --version
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@${{ env.MDBOOK_VERSION }}
+      - name: Check the design specimen
+        run: cd design && python3 study/tools/build.py --check
+      - name: The tests of the site build and of docs/guide/check
+        env:
+          BIGBROTR_BIN: ${{ runner.temp }}/dev/bigbrotr
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          # The test of the offline build needs an unprivileged network namespace, which AppArmor of the runner refuses.
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          docs/guide/test
+      - name: Each command of the guide parses, and each docs block runs on a fresh folder with the image dev-<sha>
+        env:
+          IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ steps.ci.outputs.sha }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "$IMAGE"
+          docs/guide/check --bin "$RUNNER_TEMP/dev/bigbrotr" --run-image "$IMAGE"
+      - name: The binary of each tag vX.Y.0
+        id: tags
+        env:
+          TEST_TAG: ${{ inputs.test_tag }}
+        run: |
+          if [ -n "$TEST_TAG" ]; then git tag "$TEST_TAG" HEAD; fi
+          args=()
+          for tag in $(git tag -l 'v*.*.0'); do
+            dir="$RUNNER_TEMP/tags/$tag" && mkdir -p "$dir"
+            if [ "$tag" = "$TEST_TAG" ]; then
+              cp "$RUNNER_TEMP/dev/bigbrotr" "$dir/bigbrotr"
+            elif gh release download "$tag" -p "bigbrotr-${tag#v}-x86_64-linux-musl.tar.gz" -D "$dir" 2>/dev/null; then
+              tar -xzf "$dir"/*.tar.gz -C "$dir"
+            else
+              sha=$(git rev-list -n 1 "$tag")
+              run=$(gh run list --workflow ci.yml --commit "$sha" --event push --status success --limit 1 \
+                --json databaseId --jq '.[0].databaseId // empty')
+              [ -n "$run" ] || { echo "$tag: no release binary and no green push run of $sha"; exit 1; }
+              gh run download "$run" -n bigbrotr-linux-amd64 -D "$dir"
+            fi
+            bin=$(find "$dir" -type f -name bigbrotr | head -n 1)
+            [ -n "$bin" ] || { echo "$tag: no file bigbrotr in its binary"; exit 1; }
+            chmod +x "$bin"
+            args+=(--tag "$tag=$bin")
+          done
+          echo "args=${args[*]}" >> "$GITHUB_OUTPUT"
+      - name: Build the site
+        run: |
+          read -ra args <<< "${{ steps.tags.outputs.args }}"
+          docs/guide/build "$RUNNER_TEMP/site" --bin "$RUNNER_TEMP/dev/bigbrotr" "${args[@]}"
+          ls "$RUNNER_TEMP/site" "$RUNNER_TEMP/site/docs"
+      - uses: actions/configure-pages@v6
+        if: inputs.test_tag == ''
+      # upload-pages-artifact leaves dotfiles out since v4.
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    if: inputs.test_tag == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Check the design specimen
-        run: cd design && python3 study/tools/build.py --check
-      - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: design
       - id: deploy
         uses: actions/deploy-pages@v5
+
+  report:
+    if: failure() && github.event_name == 'workflow_run'
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions:
+      issues: write
+    steps:
+      - name: One reporter issue for a red site build, as ci.yml does for its jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BODY: "Red site run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.event.workflow_run.head_sha }}."
+        run: |
+          title="pages/site failed"
+          n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"; else gh issue create --title "$title" --body "$BODY"; fi
