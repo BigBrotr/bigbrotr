@@ -3,6 +3,10 @@
 # a clean runner, a cold build, the release artefact, the image and the advisories.
 # - Push to dev: every job, no job or path selection. Never on a pull request: a merge needs
 #   the commit status "gate/full", which tools/gate writes on the development host.
+# - The full gate in parallel jobs (docs/spec/code.md#ci): "tests", a matrix of N shares of the test binaries
+#   (tools/gate tests --part I/N, each on its own runner and engines; N is the length of the list part, and lives
+#   only here), and "checks" (tools/gate checks: full without cargo test). The final job "gate" needs every job of
+#   the push run and is green only when each of them is: the one result of the run.
 # - Each push run starts at once, beside the runs before it: no concurrency group. The v0.1 criterion (under
 #   600 s, tests/acceptance/v0.1-ci.sh) counts from the start of the run, so a run that waits for another fails it;
 #   a queue measured 717 s and 824 s for runs of about 400 s.
@@ -52,27 +56,58 @@ jobs:
           green=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
           if [ "${{ github.event_name }}" = schedule ] && [ "$green" = "${{ github.sha }}" ]; then echo run=false; else echo run=true; fi >> "$GITHUB_OUTPUT"
 
-  gate:
+  # Shares 1 to N of the test binaries of tools/gate full, each unit in exactly one share (tools/gate tests --list N).
+  # timeout-minutes: 1.5 x the estimate of the slowest share on a slow runner, about 495 s (PR #1550); no run measured yet.
+  tests:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 13
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    name: tests ${{ matrix.part }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
         with:
-          shared-key: workspace               # release-build restores this entry for the release tests
+          shared-key: workspace               # each share builds the same dependencies; release-build restores them
           cache-on-failure: false
-      - name: The full gate of the development host, on a clean runner, with no status
+      - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           git config --global user.name ci && git config --global user.email ci@example.com
-          tools/gate full --no-status
+          tools/gate tests --part ${{ matrix.part }}/${{ strategy.job-total }}
+      # The gate prints only its last line (and the last 30 lines of a red run); the whole log has the seconds of each
+      # test binary, the input of tools/gate weights.
+      - name: The log of the share
+        if: always()
+        run: if [ -f .git/gate-tests.log ]; then cat .git/gate-tests.log; fi
+
+  # timeout-minutes: 1.5 x the estimate of a slow runner, about 400 s with a cold clippy (PR #1550); no run measured yet.
+  checks:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: checks                  # clippy builds other artefacts than cargo test
+          cache-on-failure: false
+      - name: The full gate without the tests, with no status
+        env:
+          GATE_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          git config --global user.name ci && git config --global user.email ci@example.com
+          tools/gate checks
 
   # One release build: the image, and in the same builder the target binary, the artefact (the release test
   # static_binary holds the two the same bytes). No Docker cache: what this job builds is what a release builds. The
-  # cargo cache of the gate job serves only the test binary of the release tests (docs/spec/code.md#release-build-tests).
+  # cargo cache of the tests jobs serves only the test binary of the release tests (docs/spec/code.md#release-build-tests).
   release-build:
     needs: changed
     if: needs.changed.outputs.run == 'true'
@@ -156,6 +191,19 @@ jobs:
       - name: Known advisories in Cargo.lock (RUSTSEC)
         run: cargo audit
 
+  # The one job result of the run, for a branch rule: green only when each job it needs is green. tools/promote and
+  # tests/acceptance/v0.1-ci.sh read the result of the whole run, never a job name.
+  gate:
+    if: always() && needs.changed.outputs.run == 'true'
+    needs: [changed, tests, checks, release-build, long]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Each share, checks, release-build and long are green
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS" | jq -e 'del(.changed) | all(.[]; .result == "success")'
+
   fuzz-targets:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -207,7 +255,7 @@ jobs:
 
   report:
     if: failure() && github.ref == 'refs/heads/dev'
-    needs: [gate, release-build, long, fuzz-targets, fuzz]
+    needs: [tests, checks, release-build, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
