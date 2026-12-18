@@ -154,6 +154,34 @@ impl Source {
         Source::of(rx, Arc::new(Skipped::default()))
     }
 
+    /// This source with each event on `copies` distinct relays of `0 .. relays` in place of its own, drawn from a
+    /// fixed seed: the read load feeds a set number of sightings per event. `copies` above `relays` is all of them.
+    pub fn with_copies(self, copies: usize, relays: usize) -> Source {
+        let (tx, rx) = sync_channel(AHEAD);
+        let Source {
+            rx: from, skipped, ..
+        } = self;
+        std::thread::spawn(move || {
+            let mut seed = 0x0c0_u64;
+            let n = u16::try_from(relays.min(usize::from(u16::MAX))).unwrap_or(u16::MAX);
+            let want = copies.min(usize::from(n));
+            for mut batch in from {
+                for copy in &mut batch {
+                    let mut chosen = BTreeSet::new();
+                    while chosen.len() < want {
+                        let r = splitmix64(&mut seed) % u64::from(n.max(1));
+                        chosen.insert(u16::try_from(r).unwrap_or(0));
+                    }
+                    copy.relays = chosen.into_iter().collect();
+                }
+                if tx.send(batch).is_err() {
+                    return;
+                }
+            }
+        });
+        Source::of(rx, skipped)
+    }
+
     fn of(rx: Receiver<Vec<Copy>>, skipped: Arc<Skipped>) -> Source {
         Source {
             rx,
@@ -342,6 +370,43 @@ mod tests {
             skipped.counts(),
             vec![("unread", 2), ("too_large", 1), ("no_relay", 1)]
         );
+    }
+
+    // Property: `with_copies` puts each event of the source on exactly that many distinct relays, each one of the
+    // run, keeps every event in its order, and spreads the copies over the relays; asked for more copies than relays
+    // it gives each event every relay. Source of truth: the events of the source before the change, counted here.
+    #[test]
+    fn with_copies_sets_the_copies_of_each_event() {
+        let want: Vec<_> = synthetic_at(3_000, 1_700_000_000)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        let mut source = Source::synthetic(3_000, 1_700_000_000, 2000).with_copies(15, 2000);
+        let mut seen = Vec::new();
+        let mut used = BTreeSet::new();
+        while !source.ended {
+            while let Some(c) = source.next_ready() {
+                let distinct: BTreeSet<u16> = c.relays.iter().copied().collect();
+                assert_eq!((c.relays.len(), distinct.len()), (15, 15));
+                assert!(c.relays.iter().all(|r| *r < 2000));
+                used.extend(distinct);
+                seen.push(c.event.id);
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(seen, want);
+        assert!(used.len() > 1900, "{} relays", used.len());
+
+        let mut few = Source::synthetic(10, 1_700_000_000, 2000).with_copies(15, 3);
+        let mut n = 0;
+        while !few.ended {
+            while let Some(c) = few.next_ready() {
+                assert_eq!(c.relays, vec![0, 1, 2]);
+                n += 1;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(n, 10);
     }
 
     // Property: the restricted kinds 4 and 1059 (and 78, 30078) are fed like any kind, since collect records a live

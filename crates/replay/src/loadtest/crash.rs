@@ -399,7 +399,7 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     let needed =
         f64::from(X_LIVE) * LIVE_EVENTS_PER_S * float(step_s) * f64::from(args.cycles) * 1.05;
     let needed_events = format!("{needed:.0}").parse::<u64>().unwrap_or(0);
-    let net = Relays::spawn(RELAYS, &work.join("served.log"), LIVE_BUDGET).await?;
+    let net = Relays::spawn(RELAYS, &work.join("served.log"), None, LIVE_BUDGET).await?;
     let urls: Vec<String> = (0..RELAYS).map(|i| net.registry_url(i)).collect();
     let ips: Vec<_> = (0..RELAYS).map(|i| net.ip(i)).collect();
     let share = CORPUS_R / float(u64::try_from(RELAYS).unwrap_or(1));

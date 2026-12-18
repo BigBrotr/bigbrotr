@@ -59,6 +59,8 @@ fn free_port() -> io::Result<u16> {
 /// The shape of the stack that `config check` derived from `memory`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
+    /// The computed need of the relays of the file: every relay live and the full history pool.
+    pub need_bytes: u64,
     pub clickhouse_bytes: u64,
     pub collect_bytes: u64,
     pub postgres_bytes: u64,
@@ -198,6 +200,7 @@ impl Stack {
                 .ok_or_else(|| failed("config check --json", format!("no {section}.{key}")))
         };
         Ok(Shape {
+            need_bytes: n("collect", "need_bytes")?,
             clickhouse_bytes: n("memory", "clickhouse_bytes")?,
             collect_bytes: n("memory", "collect_bytes")?,
             postgres_bytes: n("memory", "postgres_bytes")?,
@@ -300,6 +303,12 @@ impl Stack {
     /// The ClickHouse of the stack as its admin user.
     pub fn ch_url(&self) -> String {
         format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", self.ch_port)
+    }
+
+    /// The ClickHouse of the stack as `reader`, whose password migrate sets to the one of its engine URL when no
+    /// secret file names another (migrations/clickhouse/0006_reader.sql).
+    pub fn reader_url(&self) -> String {
+        format!("http://reader:bigbrotr@127.0.0.1:{}", self.ch_port)
     }
 
     /// The address of the metrics endpoints of collect.
