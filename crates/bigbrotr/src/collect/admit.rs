@@ -31,6 +31,7 @@ use tokio::time::MissedTickBehavior;
 
 use super::flow::Shares;
 use super::metrics::AdmitMetrics;
+use super::rows::Board;
 
 /// How often the stage tries to move W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
@@ -44,6 +45,9 @@ const EXPIRE_EVERY_MS: i64 = 60_000;
 /// copies wait, as the epochs do while ClickHouse does not answer.
 const READ_RETRY_FIRST: Duration = Duration::from_millis(100);
 const READ_RETRY_MAX: Duration = Duration::from_secs(5);
+/// The key of the copies that the filter of their session did not ask for: a count of the session rows and a result
+/// of `bb_bigbrotr_admitted_total` (docs/spec/collect.md#verification).
+pub(super) const OUT_OF_FILTER: &str = "out_of_filter";
 
 /// One batched fallback read: the keys of `events` among `keys` that the body store holds. It answers once the
 /// engine answered; the role's read tries again until then.
@@ -269,6 +273,8 @@ pub(super) struct Admission {
     pub(super) hub: Option<Hub>,
     /// Where each `Report::Refused` goes: the relay status rows write the pause of its host (`rows::Rows::refused`).
     pub(super) refused: Option<mpsc::UnboundedSender<RelayId>>,
+    /// The board of the relay status rows: the reject counts of each session end go there (`Board::rejected`).
+    pub(super) board: Board,
 }
 
 /// The fallback read of the role, as the user of the store: sent again until ClickHouse answers.
@@ -471,6 +477,7 @@ struct Stage {
     shares: Shares,
     hub: Option<Hub>,
     refused: Option<mpsc::UnboundedSender<RelayId>>,
+    board: Board,
 }
 
 impl Stage {
@@ -499,6 +506,7 @@ impl Stage {
             shares: admission.shares,
             hub: admission.hub,
             refused: admission.refused,
+            board: admission.board,
         }
     }
 
@@ -569,6 +577,7 @@ impl Stage {
                     let result = reason.split_once(':').map_or(reason.as_str(), |(r, _)| r);
                     self.metrics.count(result, u64::from(n));
                 }
+                self.board.rejected(e.relay, e.ended_ms, &e.rejected);
                 let pos = live_pos(e.gap_from_ms);
                 let Some(row) = self.final_row(e) else {
                     return Ok(());
@@ -593,7 +602,7 @@ impl Stage {
             self.shares
                 .copy(relay, &id, p.copy.method(), false, now_ms());
             open.out_of_filter += 1;
-            self.metrics.count("out_of_filter", 1);
+            self.metrics.count(OUT_OF_FILTER, 1);
             return Ok(());
         }
         self.metrics
@@ -920,7 +929,7 @@ impl Stage {
         let dropped = self.sessions.get(&e.session).map_or(0, |o| o.out_of_filter);
         let mut rejected: BTreeMap<String, u32> = e.rejected;
         if dropped > 0 {
-            *rejected.entry("out_of_filter".to_owned()).or_default() += dropped;
+            *rejected.entry(OUT_OF_FILTER.to_owned()).or_default() += dropped;
         }
         Some(SessionRow {
             id: e.session,
@@ -1193,6 +1202,7 @@ mod tests {
                     shares: Shares::default(),
                     hub: None,
                     refused: None,
+                    board: Board::default(),
                 },
                 stopping_rx,
             ));
@@ -1330,6 +1340,7 @@ mod tests {
                 loaded: None,
                 hub: Some(hub.clone()),
                 refused: None,
+                board: Board::default(),
                 shares: Shares::default(),
             },
             stopping_rx,
@@ -1494,6 +1505,7 @@ mod tests {
             loaded: None,
             hub: None,
             refused: None,
+            board: Board::default(),
             shares: Shares::default(),
         }
     }
@@ -2397,6 +2409,7 @@ mod tests {
                 map: Arc::new(RwLock::new(map)),
                 hub: None,
                 refused: None,
+                board: Board::default(),
                 loaded: Some(loaded),
                 shares: Shares::default(),
             },
