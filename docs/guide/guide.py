@@ -4,6 +4,7 @@ Standard library only, so the build needs no network and no package: mdBook (pin
 renders the Markdown, and the binary of the build writes the references. Nothing it generates is committed.
 """
 
+import argparse
 import html
 import json
 import os
@@ -18,7 +19,6 @@ from pathlib import Path
 
 GUIDE = Path(__file__).resolve().parent
 ROOT = GUIDE.parent.parent
-GITHUB = "https://github.com/BigBrotr/bigbrotr"
 # The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version.
 SITE_PAGES = {"landing.md": "index.md", "operators.md": "operators/index.md"}
 # Not pages: the theme and the fixtures of docs/guide/test.
@@ -65,7 +65,8 @@ def blocks(text):
 
 
 def prose(text):
-    """The page without its fenced blocks: the text that mdBook renders as Markdown and HTML."""
+    """The page with each line of a fenced block blank: the text that mdBook renders as Markdown and HTML, on the
+    lines of the page."""
     out, inside = [], None
     for line in text.split("\n"):
         m = FENCE.match(line)
@@ -75,6 +76,8 @@ def prose(text):
             inside = None
         elif inside is None:
             out.append(line)
+            continue
+        out.append("")
     return "\n".join(out)
 
 
@@ -96,6 +99,8 @@ def commands(lang, body):
         cur = ""
         if line and not line.startswith("#"):
             out.append(line)
+    if cur.strip():
+        out.append(cur.strip())  # a last line that ends with a backslash
     return out
 
 
@@ -244,7 +249,7 @@ def reference_commands(binary):
 
     def walk(words, level):
         text = run(binary, *words, "--help")
-        out.extend(["#" * level + " bigbrotr " + " ".join(words), "", pre(text), ""])
+        out.extend(["#" * level + " bigbrotr " + html.escape(" ".join(words)), "", pre(text), ""])
         for sub in help_commands(text):
             walk(words + [sub], min(level + 1, 4))
 
@@ -270,7 +275,7 @@ def reference_configuration(binary, root):
     for v in doc["values"]:
         note = v.get("not_applied")
         rows.append('<tr id="%s"><td>%s</td><td class="wrap">%s</td><td>%s</td><td class="w">%s</td></tr>' % (
-            html.escape(v["key"].replace(".", "-").replace("_", "-"), quote=True), html.escape(v["key"]),
+            re.sub(r"[^a-z0-9]+", "-", v["key"].lower()), html.escape(v["key"]),
             html.escape(json.dumps(v["value"])), html.escape(str(v["origin"])), html.escape(note or "")))
     return "\n".join([
         "# Configuration keys", "",
@@ -281,8 +286,8 @@ def reference_configuration(binary, root):
 
 
 def md_cells(line):
-    cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-    return cells
+    """The cells of one row of a Markdown table; \\| is a | inside a cell."""
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
 
 
 def cell(text):
@@ -316,7 +321,11 @@ def documents(binary):
     detail = doc.get("detail", "")
     if not detail.startswith(prefix):
         raise SystemExit("build: bigbrotr schema json no longer lists its documents: %r" % detail)
-    return [d.strip() for d in detail[len(prefix):].split(",") if d.strip()]
+    names = [d.strip() for d in detail[len(prefix):].split(",") if d.strip()]
+    for name in names:
+        if not re.fullmatch(r"[a-z0-9]+( [a-z0-9]+)*", name):  # it names a file of the site
+            raise SystemExit("build: bigbrotr schema json names a document %r that is not command words" % name)
+    return names
 
 
 def reference_schemas(binary, out_dir):
@@ -482,20 +491,24 @@ def build(out, binary, tags, mdbook_bin, root=ROOT):
     # The folder is replaced: refuse one that holds the repository or that is not a site of an earlier build.
     if out == root or out in root.parents or (out.exists() and any(out.iterdir()) and not (out / "docs/dev/index.html").is_file()):
         raise SystemExit("build: %s is not empty and holds no earlier site: give a new folder" % out)
-    if out.exists():
-        shutil.rmtree(out)
     commit = git(root, "rev-parse", "--short=12", "HEAD").strip()
-    with tempfile.TemporaryDirectory(prefix="guide-", dir=out.parent if out.parent.exists() else None) as tmp:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="guide-", dir=out.parent) as tmp:
         tmp = Path(tmp)
-        build_site(root, out, commit, tmp / "site", mdbook_bin)
-        build_book(root, binary, out / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin)
+        # Built beside OUT and moved at the end: a failed build leaves the earlier site whole.
+        site = tmp / "out"
+        build_site(root, site, commit, tmp / "site", mdbook_bin)
+        build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin)
         for tag, tag_binary in tags:
             version = tag_version(tag)
             tree = tree_of(root, tag, tmp / ("tree-" + version))
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
-            build_book(tree, tag_binary, out / "docs" / version, version, tag_commit, tmp / ("book-" + version),
+            build_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
                        mdbook_bin)
-        shutil.copytree(root / "design", out / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
+        shutil.copytree(root / "design", site / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
+        if out.exists():
+            shutil.rmtree(out)
+        site.rename(out)
     return out
 
 
@@ -507,7 +520,6 @@ def find(name, given, env):
 
 
 def main_build(argv):
-    import argparse
     p = argparse.ArgumentParser(prog="docs/guide/build", description="Build the documentation site into OUT.")
     p.add_argument("out", help="the output folder, replaced")
     p.add_argument("--bin", help="the bigbrotr binary of this tree (default: $BIGBROTR_BIN, else bigbrotr on PATH)")
@@ -520,13 +532,14 @@ def main_build(argv):
     tags = []
     for t in a.tag:
         tag, _, path = t.partition("=")
-        tags.append((tag, find("bigbrotr", path, "-")))
+        if not path or not Path(path).is_file():
+            raise SystemExit("--tag %s: give the binary of the tag, as vX.Y.0=BIN" % t)
+        tags.append((tag, Path(path).resolve()))
     out = build(a.out, binary, tags, mdbook_bin)
     print("site: %s" % out)
 
 
 def main_check(argv):
-    import argparse
     p = argparse.ArgumentParser(prog="docs/guide/check", description=check.__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("guide", nargs="?", default=str(GUIDE), help="the guide folder (default: docs/guide)")

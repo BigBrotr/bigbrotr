@@ -184,9 +184,11 @@ class Build(unittest.TestCase):
         self.assertNotIn("HELP-ONE", page)
 
     def test_a_binary_of_another_version_or_without_a_command_of_the_guide_fails(self):
+        earlier = guide.build(self.tmp / "race-version", BIN, [], MDBOOK)
         with self.assertRaises(SystemExit) as e:
-            guide.build(self.tmp / "race-version", self.fake(version="9.9.9"), [], MDBOOK)
+            guide.build(earlier, self.fake(version="9.9.9"), [], MDBOOK)
         self.assertIn("build both from one commit", str(e.exception))
+        self.assertTrue((earlier / "docs/dev/reference/commands.html").is_file(), "a failed build left the earlier site")
         with self.assertRaises(SystemExit) as e:
             guide.build(self.tmp / "race-command", self.fake(refuse=[["schema", "json", "status"]]), [], MDBOOK)
         self.assertIn("index.md", str(e.exception))
