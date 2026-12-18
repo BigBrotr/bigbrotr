@@ -57,6 +57,14 @@ type InFlight = Pin<Box<dyn Future<Output = Vec<Found>> + Send>>;
 pub(super) type Want =
     Arc<dyn Fn(RelayId, Vec<EventId>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
+/// One read of the relays with a `wanted` row of each of `ids`, as (id, relay) pairs. It answers once PostgreSQL
+/// answered; the role's read tries again until then.
+pub(super) type Announcers = Arc<
+    dyn Fn(Vec<EventId>) -> Pin<Box<dyn Future<Output = Vec<(EventId, RelayId)>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// The dedupe map of the role. The stage is its only writer; the actors only read it, through `fingerprints`.
 pub(super) type SharedMap = Arc<RwLock<Map>>;
 
@@ -106,14 +114,12 @@ pub(super) enum Toward {
     End(SessionEnd),
 }
 
-/// A body that came for a session of the runner: `server` served it, at `at_ms`, and `holders` had a `wanted` row of
-/// it, the relays that announced it.
+/// A body that came for a session of the runner: `server` served it, at `at_ms`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Body {
     pub(super) id: EventId,
     pub(super) server: RelayId,
     pub(super) at_ms: i64,
-    pub(super) holders: Vec<RelayId>,
 }
 
 /// What the runner attaches to a final row: the stage sends it right after that row.
@@ -239,6 +245,7 @@ fn interrupted(mut e: SessionEnd) -> SessionEnd {
 pub(super) struct Admission {
     pub(super) read: Read,
     pub(super) want: Want,
+    pub(super) announcers: Announcers,
     pub(super) metrics: AdmitMetrics,
     /// The ids that wait for a fallback answer, the read in flight included: `fallback::BATCH` in the role.
     pub(super) queue_max: usize,
@@ -286,6 +293,27 @@ pub(super) fn want_of(store: Arc<Store>) -> Want {
                     "wanted rows not written; written again after the wait");
                 tokio::time::sleep(wait).await;
                 wait = (wait * 2).min(READ_RETRY_MAX);
+            }
+        })
+    })
+}
+
+/// The `wanted` read of the role, on the PostgreSQL connection of the store: sent again until PostgreSQL answers.
+pub(super) fn announcers_of(store: Arc<Store>) -> Announcers {
+    Arc::new(move |ids: Vec<EventId>| {
+        let store = Arc::clone(&store);
+        Box::pin(async move {
+            let mut wait = READ_RETRY_FIRST;
+            loop {
+                match store.announcers(&ids).await {
+                    Ok(pairs) => return pairs,
+                    Err(e) => {
+                        tracing::warn!(error = %e, ids = ids.len(), wait_ms = wait.as_millis(),
+                            "announcers of bodies not read; read again after the wait");
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(READ_RETRY_MAX);
+                    }
+                }
             }
         })
     })
@@ -411,6 +439,7 @@ struct Stage {
     acked: u64,
     read: Read,
     want: Want,
+    announcers: Announcers,
     metrics: AdmitMetrics,
     queue_max: usize,
     /// Copies for the next fallback read.
@@ -442,6 +471,7 @@ impl Stage {
             acked: 0,
             read: admission.read,
             want: admission.want,
+            announcers: admission.announcers,
             metrics: admission.metrics,
             queue_max: admission.queue_max,
             queue: Vec::new(),
@@ -759,7 +789,7 @@ impl Stage {
                 .as_ref()
                 .and_then(|h| h.state().endings.remove(&id))
                 .unwrap_or_default();
-            for item in self.bodies(ending.bodies) {
+            for item in self.bodies(ending.bodies).await {
                 self.send(item).await?;
             }
             for c in ending.cursors {
@@ -774,15 +804,30 @@ impl Stage {
     /// it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
     /// between them leaves an announcer with its sighting and its row, never with neither. A body that the map does not
     /// hold never reached the chain: its rows stay, and are fetched again.
-    fn bodies(&self, bodies: Vec<Body>) -> Vec<Item> {
-        let map = read_map(&self.map);
+    ///
+    /// The announcers are the `wanted` rows read now, not when the runner asked for the body: a NEG session of another
+    /// relay may have written its row of the id since. No row of it comes later: the map knows the body, so `need`
+    /// makes a later announcement a `KnownId` with no row, and `need` runs on this task, so each row that it wrote is
+    /// on disk before this read.
+    async fn bodies(&self, bodies: Vec<Body>) -> Vec<Item> {
+        let known: Vec<(Body, KnownId)> = {
+            let map = read_map(&self.map);
+            bodies
+                .into_iter()
+                .filter_map(|b| map.known_id(&b.id).map(|k| (b, k)))
+                .collect()
+        };
+        if known.is_empty() {
+            return Vec::new();
+        }
+        let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
+        for (id, relay) in (self.announcers)(known.iter().map(|(b, _)| b.id).collect()).await {
+            holders.entry(id).or_default().push(relay);
+        }
         let mut items = Vec::new();
         let mut deletes: BTreeMap<RelayId, Vec<EventId>> = BTreeMap::new();
-        for b in bodies {
-            let Some(known) = map.known_id(&b.id) else {
-                continue;
-            };
-            for &relay in &b.holders {
+        for (b, known) in known {
+            for relay in holders.remove(&b.id).unwrap_or_default() {
                 if relay != b.server {
                     items.push(Item::Announced {
                         id: known,
@@ -1066,7 +1111,7 @@ mod tests {
             first: Vec<Report>,
         ) -> Run {
             let store = Arc::new(db.store_as("collect").await);
-            let (role_read, role_want) = (read_of(Arc::clone(&store)), want_of(store));
+            let (role_read, role_want) = (read_of(Arc::clone(&store)), want_of(Arc::clone(&store)));
             let read_gate = gate.clone();
             let read: Read = Arc::new(move |keys| {
                 let (role, gate) = (Arc::clone(&role_read), read_gate.clone());
@@ -1105,6 +1150,7 @@ mod tests {
                 Admission {
                     read,
                     want,
+                    announcers: announcers_of(Arc::clone(&store)),
                     metrics: metrics.clone(),
                     queue_max,
                     map: Arc::clone(&map),
@@ -1195,7 +1241,8 @@ mod tests {
     // `neg` sighting of each relay that announced a body and did not serve it, then the delete of the body's `wanted`
     // rows of every announcer, then the cursor move. So no cursor and no delete is in an epoch before the row that
     // proves it, and an epoch sealed between them leaves an announcer its row or its sighting, never neither. A body
-    // that the map does not hold never reached the chain: it gets no sighting and its rows stay.
+    // that the map does not hold never reached the chain: it gets no sighting and its rows stay. The announcers are
+    // the `wanted` rows when the final row goes, so a row written after the runner asked for the body counts too.
     // Source of truth: docs/spec/collect.md#nip77 ("When a body arrives, in the same epoch: the relay that served it
     // gets a `req` sighting, every other relay that announced it gets a `neg` sighting, and its wanted rows are
     // deleted"), docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads
@@ -1214,6 +1261,23 @@ mod tests {
         };
         write_map(&map).enter(&known, 1);
         let (hub, mut toward) = Hub::new();
+        let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
+        // The `wanted` rows as the stage reads them when the row goes: C wrote its row of the first body after the
+        // runner asked for it, and the runner's own list of holders is gone from `Body`.
+        let rows = [(events[0].id, vec![a, b, c]), (events[1].id, vec![a, b])];
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let announcers: Announcers = {
+            let asked = Arc::clone(&asked);
+            Arc::new(move |ids: Vec<EventId>| {
+                asked.lock().unwrap().push(ids.clone());
+                let pairs = rows
+                    .iter()
+                    .filter(|(id, _)| ids.contains(id))
+                    .flat_map(|(id, relays)| relays.iter().map(|r| (*id, *r)))
+                    .collect();
+                Box::pin(async move { pairs })
+            })
+        };
         let stage = tokio::spawn(stage(
             reports,
             actor.clone(),
@@ -1223,6 +1287,7 @@ mod tests {
             Admission {
                 read: Arc::new(|_| Box::pin(async { Vec::new() })),
                 want: Arc::new(|_, _| Box::pin(async {})),
+                announcers,
                 metrics: AdmitMetrics::default(),
                 queue_max: 8,
                 map: Arc::clone(&map),
@@ -1232,7 +1297,6 @@ mod tests {
             },
             stopping_rx,
         ));
-        let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
         let now = now_ms();
         hub.run(SessionId(7));
         actor
@@ -1263,13 +1327,11 @@ mod tests {
             id: events[0].id,
             server: b,
             at_ms: now - 4_500,
-            holders: vec![a, b, c],
         };
         let lost = Body {
             id: events[1].id,
             server: b,
             at_ms: now - 4_500,
-            holders: vec![a, b],
         };
         hub.end(SessionId(7), vec![at.clone()], vec![served, lost]);
         actor.send(ended()).await.unwrap();
@@ -1328,6 +1390,8 @@ mod tests {
                 .any(|i| matches!(i, Item::Cursor(_) | Item::Announced { .. })),
             "{seen:?}"
         );
+        // The rows are read once, when the final row goes, and only of the body that the map holds.
+        assert_eq!(*asked.lock().unwrap(), [vec![events[0].id]]);
     }
 
     // Property: a final row goes to the chain only after a W at or past its end, so no acknowledged epoch holds a
@@ -1350,6 +1414,7 @@ mod tests {
             Admission {
                 read,
                 want: Arc::new(|_, _| Box::pin(async {})),
+                announcers: Arc::new(|_| Box::pin(async { Vec::new() })),
                 metrics: AdmitMetrics::default(),
                 queue_max: 8,
                 map: Arc::default(),
@@ -2125,6 +2190,7 @@ mod tests {
             Admission {
                 read: read_of(Arc::clone(&store)),
                 want,
+                announcers: announcers_of(Arc::clone(&store)),
                 metrics: AdmitMetrics::default(),
                 queue_max: 0,
                 map: Arc::new(RwLock::new(map)),

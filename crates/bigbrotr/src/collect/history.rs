@@ -113,8 +113,6 @@ struct Run {
     window: Window,
     tally: Tally,
     wanted: Vec<EventId>,
-    /// The relays with a `wanted` row of each wanted id: the announcers of its body.
-    holders: HashMap<EventId, Vec<RelayId>>,
     /// Each body that came for this session: the relay that served it and when its request ended, in ms.
     arrived: BTreeMap<EventId, (RelayId, i64)>,
     /// The end the actor reported, once it did: the session then waits on its wanted ids.
@@ -602,7 +600,6 @@ impl Runner {
                 window,
                 tally: Tally::default(),
                 wanted: Vec::new(),
-                holders: HashMap::new(),
                 arrived: BTreeMap::new(),
                 ended: None,
                 own_close: false,
@@ -686,9 +683,6 @@ impl Runner {
                 return;
             }
         };
-        if let Some(run) = self.runs.get_mut(&session) {
-            run.holders = wanted.iter().map(|w| (w.id, w.holders.clone())).collect();
-        }
         self.hub.watch(relay, &ids, true);
         self.fetch.add(session, relay, &wanted);
         self.pump();
@@ -809,7 +803,6 @@ impl Runner {
                 id: *id,
                 server,
                 at_ms,
-                holders: run.holders.get(id).cloned().unwrap_or_default(),
             })
             .collect();
         let mut moves = Vec::new();
