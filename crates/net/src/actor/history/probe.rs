@@ -8,13 +8,14 @@
 //! did not go out. The result gives each step that went out, with its answer and its time. The answers are a
 //! measurement: no copy goes to collect and no session row is written.
 
+use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
-use super::{Answer, AtZero, EVENT_BYTES_START, History, IDS_PER_FILTER, prefix};
+use super::{Answer, AtZero, EVENT_BYTES_START, History, IDS_PER_FILTER};
 use crate::actor::Running;
 use crate::dial::Resolve;
 use crate::msg::{ClientMsg, Filter};
@@ -182,7 +183,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Answer::Unsent => return Ok(None),
             Answer::Eose => End::Eose,
             Answer::Closed(text) => End::Closed {
-                access: matches!(prefix(&text), "auth-required" | "restricted"),
+                access: Closed::parse(&text).status() == Status::RefusedAuth,
             },
             Answer::Lost => End::Lost,
             Answer::Violation => End::Violation,

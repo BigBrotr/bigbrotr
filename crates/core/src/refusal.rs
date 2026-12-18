@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
+use crate::relay_state::CheckReason;
 use crate::retry;
+use crate::session::Status;
 
 /// "The relay refused us". Every other close is a failure or a violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -16,9 +18,6 @@ pub enum Refusal {
     /// A `NOTICE` with a rate word and no other answer to the request.
     Notice,
 }
-
-/// The machine-readable prefix of NIP-01 that marks a rate limit.
-const RATE_LIMITED: &str = "rate-limited:";
 
 /// A `NOTICE` that contains one of these, in any ASCII case, is a refusal.
 const NOTICE_WORDS: [&str; 3] = ["rate", "limit", "slow"];
@@ -37,9 +36,7 @@ impl Refusal {
     /// The class of a `CLOSED`, from its message as the relay sent it: a refusal only with the prefix
     /// `rate-limited:`. Every other `CLOSED` is a failure: `None`.
     pub fn from_closed(message: &str) -> Option<Refusal> {
-        message
-            .starts_with(RATE_LIMITED)
-            .then_some(Refusal::ClosedRateLimited)
+        (Closed::parse(message) == Closed::RateLimited).then_some(Refusal::ClosedRateLimited)
     }
 
     /// The class of a `NOTICE`, by its words only: a refusal when the text contains `rate`, `limit` or `slow` and
@@ -64,6 +61,97 @@ impl Refusal {
             }
             Refusal::Notice => 0,
         }
+    }
+}
+
+/// The machine-readable prefix of a `CLOSED` text, read in this one place for a live session, a history walk and a
+/// probe. NIP-01: "a machine-readable single-word prefix followed by a `:`"; the list is the relay-answer row of
+/// docs/spec/census.md#check-result ("NIP-01 `OK` and `CLOSED` prefixes, as written"). So a word counts only as
+/// written, in its case and with its `:`; a word with no `:` after it is no prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Closed {
+    AuthRequired,
+    PaymentRequired,
+    Pow,
+    Restricted,
+    Blocked,
+    RateLimited,
+    Invalid,
+    Unsupported,
+    Duplicate,
+    Mute,
+    Error,
+    /// No prefix of the list: an unknown word, no `:`, another case, or an empty text.
+    Other,
+}
+
+/// Each prefix of `Closed` with its word, as NIP-01 writes it before the `:`.
+const PREFIXES: [(&str, Closed); 11] = [
+    ("auth-required", Closed::AuthRequired),
+    ("payment-required", Closed::PaymentRequired),
+    ("pow", Closed::Pow),
+    ("restricted", Closed::Restricted),
+    ("blocked", Closed::Blocked),
+    ("rate-limited", Closed::RateLimited),
+    ("invalid", Closed::Invalid),
+    ("unsupported", Closed::Unsupported),
+    ("duplicate", Closed::Duplicate),
+    ("mute", Closed::Mute),
+    ("error", Closed::Error),
+];
+
+impl Closed {
+    /// The prefix of `text`, the message of a `CLOSED` as the relay sent it: the word before the first `:`.
+    pub fn parse(text: &str) -> Closed {
+        text.split_once(':')
+            .and_then(|(word, _)| PREFIXES.iter().find(|(p, _)| *p == word))
+            .map_or(Closed::Other, |&(_, closed)| closed)
+    }
+
+    /// The status of a session that the relay ended with this `CLOSED` (docs/spec/collect.md#sessions):
+    /// `rate-limited:` is a refusal, `auth-required:` and `restricted:` are `refused_auth`, every other text ends it
+    /// `interrupted`.
+    pub fn status(self) -> Status {
+        match self {
+            Closed::RateLimited => Status::Refused,
+            Closed::AuthRequired | Closed::Restricted => Status::RefusedAuth,
+            Closed::PaymentRequired
+            | Closed::Pow
+            | Closed::Blocked
+            | Closed::Invalid
+            | Closed::Unsupported
+            | Closed::Duplicate
+            | Closed::Mute
+            | Closed::Error
+            | Closed::Other => Status::Interrupted,
+        }
+    }
+
+    /// The reason of docs/spec/census.md#check-result: the prefix, and `error` for no prefix of the list ("An unknown
+    /// prefix from a relay is stored as `error`").
+    pub fn reason(self) -> CheckReason {
+        match self {
+            Closed::AuthRequired => CheckReason::AuthRequired,
+            Closed::PaymentRequired => CheckReason::PaymentRequired,
+            Closed::Pow => CheckReason::Pow,
+            Closed::Restricted => CheckReason::Restricted,
+            Closed::Blocked => CheckReason::Blocked,
+            Closed::RateLimited => CheckReason::RateLimited,
+            Closed::Invalid => CheckReason::Invalid,
+            Closed::Unsupported => CheckReason::Unsupported,
+            Closed::Duplicate => CheckReason::Duplicate,
+            Closed::Mute => CheckReason::Mute,
+            Closed::Error | Closed::Other => CheckReason::Error,
+        }
+    }
+
+    /// The name of the prefix in a log line: its word, or `other`. The text itself is relay bytes, which never enter a
+    /// log (docs/spec/code.md#logs).
+    pub fn label(self) -> &'static str {
+        PREFIXES
+            .iter()
+            .find(|(_, c)| *c == self)
+            .map_or("other", |(word, _)| word)
     }
 }
 
