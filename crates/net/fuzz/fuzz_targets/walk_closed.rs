@@ -1,21 +1,26 @@
-//! `walk_closed` (docs/spec/code.md#fuzz): no panic on any prefix of a `CLOSED`. The walk ends at once and claims
-//! no second of its window. The status is `refused` exactly for `rate-limited`, `refused_auth` exactly for
-//! `auth-required` and `restricted`, and `interrupted` for every other text (docs/spec/collect.md#sessions).
+//! `walk_closed` (docs/spec/code.md#fuzz): no panic on any text of a `CLOSED`. The walk ends at once and claims no
+//! second of its window. The status is `refused` exactly for a text that starts with `rate-limited:`,
+//! `refused_auth` exactly for `auth-required:` and `restricted:`, and `interrupted` for every other text
+//! (docs/spec/collect.md#sessions).
 #![no_main]
 
+use bigbrotr_core::refusal::Closed;
 use bigbrotr_net::walk::{Status, Step, Walk, Window};
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|prefix: &str| {
+fuzz_target!(|text: &str| {
     let mut walk = Walk::new(Window { from: 0, to: 1_000 }, None, 500);
-    walk.on_closed(prefix);
+    walk.on_closed(Closed::parse(text));
     let Step::Done(outcome) = walk.next() else {
         panic!("the walk goes on after CLOSED")
     };
-    assert_eq!(outcome.status == Status::Refused, prefix == "rate-limited");
+    assert_eq!(
+        outcome.status == Status::Refused,
+        text.starts_with("rate-limited:")
+    );
     assert_eq!(
         outcome.status == Status::RefusedAuth,
-        prefix == "auth-required" || prefix == "restricted"
+        text.starts_with("auth-required:") || text.starts_with("restricted:")
     );
     assert!(matches!(
         outcome.status,
