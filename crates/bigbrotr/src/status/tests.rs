@@ -4,6 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, Live};
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -328,10 +329,18 @@ async fn renders_from_document() {
         relay(&url, &canonical("wss://no.such.example.org").unwrap()).await,
         Err(Failed::NoRelay(_))
     ));
+    let added = canonical("wss://added.example.org").unwrap();
+    db.store().relay_id(&added, "operator").await.unwrap();
+    assert!(matches!(
+        relay(&url, &added).await,
+        Err(Failed::NoRelayRow(u)) if u == added.as_str()
+    ));
 }
 
-// Property: a read while collect writes the governor row again and again sees one tick whole: every number of the
-// view comes from the same write. Source of truth: the version written into each field of the row here.
+// Property: a read while collect commits tick after tick sees one tick whole: every number of the view comes from the
+// same commit, the governor row, the newest epoch, the chain times of the newest 30 epochs and the marked days alike.
+// Source of truth: the version written into each row of one transaction here, and the nearest-rank p95 of the chain
+// times `start..=v` of the epochs that a reader of version `v` sees, worked out by hand (docs/spec/flow.md#status).
 #[tokio::test]
 async fn one_tick_per_read() {
     let db = TempDb::new().await;
@@ -347,9 +356,22 @@ async fn one_tick_per_read() {
     };
     row::upsert(db.postgres(), &write(0)).await.unwrap();
     let pg = db.postgres();
+    // Tick `v`: the governor row, epoch `v` with a chain time of `v` ms, and insert day `v` marked, in one commit.
     let writes = async {
         for v in 1..=300 {
+            pg.batch_execute("BEGIN").await.unwrap();
             row::upsert(pg, &write(v)).await.unwrap();
+            let chain = i32::try_from(v).unwrap();
+            pg.execute(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), 0, 1, $2)",
+                &[&v, &chain],
+            )
+            .await
+            .unwrap();
+            marked_day::mark(pg, Locator::IdIndex, chain, at(NOW))
+                .await
+                .unwrap();
+            pg.batch_execute("COMMIT").await.unwrap();
         }
     };
     let reads = async {
@@ -362,6 +384,17 @@ async fn one_tick_per_read() {
             assert_eq!(v.governor.wanted, unsigned(version));
             assert_eq!(v.doc.memory.collect.used_bytes, Some(unsigned(version)));
             assert_eq!(v.collect.unwrap().at_ms, NOW + version);
+            assert_eq!(v.marked_days, unsigned(version));
+            if version == 0 {
+                assert_eq!((v.epoch, v.doc.lag.chain_s), (None, None));
+            } else {
+                let n = version.min(30);
+                let start = version - n + 1;
+                let rank = (n * 95 + 99) / 100;
+                let p95 = (start + rank - 1) as f64 / 1000.0;
+                assert_eq!(v.epoch, Some(version));
+                assert_eq!(v.doc.lag.chain_s, Some(p95), "{version}");
+            }
             seen.push(version);
         }
         seen
