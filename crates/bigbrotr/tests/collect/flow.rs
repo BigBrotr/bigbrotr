@@ -185,8 +185,7 @@ async fn history_sessions(db: &TempDb, relays: &[u32]) -> (u64, u64) {
         .unwrap()
 }
 
-/// Every relay of `relays` has ended a history session and has none open. Not the `wanted` rows: a NEG session can
-/// end `ok` with rows of ids whose bodies another relay gave, and they stay (finding on #600).
+/// Every relay of `relays` has ended a history session and has none open.
 async fn history_done(db: &TempDb, relays: &[u32]) -> bool {
     for &r in relays {
         let (open, ended) = history_sessions(db, &[r]).await;
@@ -224,7 +223,8 @@ async fn idle_reads_zero(c: &Collect, addr: SocketAddr) {
 // the run, taken while the relays send, has no pool above its size. Restricted: the NIP-77 sets and their wanted
 // rows hold history permits until their checks pass (item 4). Source of truth: the 80 ids given to the replay relays;
 // the session rows of the record; the spec rule that a leaked permit never returns, so one idle reading sees every
-// leak of the run. The live frame above 128 KiB that uses the message pool comes with #1605.
+// leak of the run. The live frame above 128 KiB that uses the message pool comes with #1605. At the end no `wanted` row
+// stays: every body came, and its rows go with it (docs/spec/collect.md#nip77).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pools_return_to_zero_when_idle() {
     let db = TempDb::new().await;
@@ -261,6 +261,14 @@ async fn pools_return_to_zero_when_idle() {
     idle_reads_zero(&c, addr).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
+    // Every body came, so no announcement waits for one (#1614).
+    let wanted: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM wanted", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(wanted, 0);
 }
 
 /// The sizes that `bigbrotr config check --json` plans for the file of `env`: (live, history cap, message pool).

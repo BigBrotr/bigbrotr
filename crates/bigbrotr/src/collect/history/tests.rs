@@ -72,6 +72,17 @@ struct Wiring {
     down: BTreeSet<String>,
     /// `Tapped::hold_fetched` from before the runner starts.
     hold_fetched: Option<(EventId, usize)>,
+    /// `Tapped::hold_from` from before the runner starts.
+    hold_from: Vec<(RelayId, Trigger)>,
+}
+
+/// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    /// A need list of a NEG session.
+    Need,
+    /// A copy of this id.
+    Copy(EventId),
 }
 
 impl Default for Wiring {
@@ -81,6 +92,7 @@ impl Default for Wiring {
             every: Duration::from_millis(200),
             down: BTreeSet::new(),
             hold_fetched: None,
+            hold_from: Vec::new(),
         }
     }
 }
@@ -109,12 +121,56 @@ struct Tapped {
     /// The fetch ends seen so far that missed the id of `hold_fetched`.
     missed: usize,
     held_fetched: Vec<Report>,
+    /// From the report that its trigger names on, the tap holds every report of the relay, in order, until the test
+    /// releases it.
+    hold_from: Vec<(RelayId, Trigger)>,
+    /// The reports that `hold_from` holds, with their relay.
+    held_from: Vec<(RelayId, Report)>,
+    /// The relay of each session that the actors opened.
+    relay_of: HashMap<SessionId, RelayId>,
     /// The history sessions (`req`, `neg`) that the actors opened, each with the plan step at which the tap passed it
     /// (`Role::steps`).
     opened: Vec<(RelayId, u64)>,
     /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
+}
+
+impl Tapped {
+    /// The relay of `r` when the tap holds it by `hold_from`: its trigger is this report or came before it, and the
+    /// test has not released the relay.
+    fn holds(&self, r: &Report, free: &HashSet<RelayId>) -> Option<RelayId> {
+        let relay = relay_of(r, &self.relay_of)?;
+        if free.contains(&relay) {
+            return None;
+        }
+        if self.held_from.iter().any(|(of, _)| *of == relay) {
+            return Some(relay);
+        }
+        let fires = self.hold_from.iter().any(|&(of, trigger)| {
+            of == relay
+                && match (trigger, r) {
+                    (Trigger::Need, Report::Need { .. }) => true,
+                    (Trigger::Copy(id), Report::Copy { copy, .. }) => copy.event().id == id,
+                    _ => false,
+                }
+        });
+        fires.then_some(relay)
+    }
+}
+
+/// The relay of a report: named in it, or the relay of its session.
+fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayId> {
+    match r {
+        Report::Copy { copy, .. } => Some(copy.relay()),
+        Report::Fetched { relay, .. } | Report::Refused { relay, .. } => Some(*relay),
+        Report::SessionOpen(o) => Some(o.relay),
+        Report::SessionEnd(e) => Some(e.relay),
+        Report::Need { session, .. }
+        | Report::Have { session, .. }
+        | Report::Piece { session, .. }
+        | Report::Checkpoint { session, .. } => sessions.get(session).copied(),
+    }
 }
 
 /// collect's history as the role wires it, on the plan clock of the test.
@@ -190,6 +246,7 @@ impl Role {
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
+            announcers: admit::announcers_of(Arc::clone(&store)),
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
@@ -212,6 +269,7 @@ impl Role {
         let (sink, mut tap_rx) = mpsc::channel::<Report>(512);
         let tapped = Arc::new(Mutex::new(Tapped {
             hold_fetched: wiring.hold_fetched,
+            hold_from: wiring.hold_from,
             ..Tapped::default()
         }));
         let (hold_neg_end, hold_end) = watch::channel(false);
@@ -238,7 +296,15 @@ impl Role {
                                     .into_iter()
                                     .partition(|r| matches!(r, Report::Fetched { relay: of, .. } if *of == relay));
                                 t.held_fetched = stay;
-                                go.into_iter().map(Report::SessionEnd).chain::<Vec<Report>>(fetched).collect()
+                                let (from, stay) = std::mem::take(&mut t.held_from)
+                                    .into_iter()
+                                    .partition::<Vec<_>, _>(|(of, _)| *of == relay);
+                                t.held_from = stay;
+                                go.into_iter()
+                                    .map(Report::SessionEnd)
+                                    .chain::<Vec<Report>>(fetched)
+                                    .chain(from.into_iter().map(|(_, r)| r))
+                                    .collect()
                             };
                             for r in reports {
                                 if stage_tx.send(r).await.is_err() {
@@ -249,11 +315,19 @@ impl Role {
                         }
                     };
                     let step = steps.load(Ordering::SeqCst);
-                    match &r {
-                        Report::SessionOpen(o) if matches!(o.method, Method::Req | Method::Neg) => {
-                            tapped.lock().unwrap().opened.push((o.relay, step));
+                    if let Report::SessionOpen(o) = &r {
+                        let mut t = tapped.lock().unwrap();
+                        t.relay_of.insert(o.session, o.relay);
+                        if matches!(o.method, Method::Req | Method::Neg) {
+                            t.opened.push((o.relay, step));
                         }
-                        _ => {}
+                    }
+                    {
+                        let mut t = tapped.lock().unwrap();
+                        if let Some(relay) = t.holds(&r, &free) {
+                            t.held_from.push((relay, r));
+                            continue;
+                        }
                     }
                     match &r {
                         Report::Fetched { missed, .. } => {
@@ -1199,6 +1273,89 @@ async fn body_fetch_order() {
         .await,
         0
     );
+}
+
+// neg::no_wanted_left, the race of docs/spec/collect.md#nip77, "Wanted rows and the body fetch": when a body arrives,
+// every other relay that announced it gets a `neg` sighting and its wanted rows go in the epoch transaction. Property:
+// a relay whose announcement of an id is written after the runner took the holders of that id from the `wanted` rows,
+// and whose session ends while the body request of that id is out, gets its `neg` sighting and keeps no `wanted` row.
+// One normal NIP-77 replay relay A and one B (`Hostile::AdvertisePopular`: it announces the event of 2023-11 and serves
+// none) hold one event. The tap holds every report of B from its need list on, and every report of A from its copy of
+// the body on: A's session ends, the runner reads the holders of the id (A only) and asks A for the body. Then the tap
+// gives the stage B's reports (its `wanted` row, the end of its session), then A's (the body, the end of its request).
+// Hostile: B announces what it never serves. Race: B's row is written between the read of the holders and the body.
+// Oracles: `sightings`, the `wanted` rows and `sessions FINAL`, read with SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_wanted_left() {
+    let db = TempDb::new().await;
+    let events = synthetic(1);
+    let id = events[0].id;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::AdvertisePopular],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let [a, b] = [relays[0].0, relays[1].0];
+    let wiring = Wiring {
+        hold_from: vec![(a, Trigger::Copy(id)), (b, Trigger::Need)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    let held = |relay: RelayId, what: fn(&Report) -> bool| {
+        tapped
+            .lock()
+            .unwrap()
+            .held_from
+            .iter()
+            .any(|(of, r)| *of == relay && what(r))
+    };
+    role.until("A's body and B's session end held", || async {
+        held(a, |r| matches!(r, Report::Copy { .. }))
+            && held(
+                b,
+                |r| matches!(r, Report::SessionEnd(e) if e.method == Method::Neg),
+            )
+    })
+    .await;
+    let rows = "SELECT count(*) FROM wanted WHERE relay = $1";
+    assert_eq!(pg_count(&db, rows, a).await, 1);
+    assert_eq!(pg_count(&db, rows, b).await, 0);
+    assert!(november_neg(&db, a).await.is_none());
+
+    role.release(b);
+    role.release(a);
+    role.until(
+        "both sessions end, no wanted row, B's neg sighting",
+        || async {
+            november_neg(&db, a).await.is_some()
+                && november_neg(&db, b).await.is_some()
+                && pg_count(
+                    &db,
+                    "SELECT count(*) FROM wanted WHERE relay >= $1",
+                    RelayId(0),
+                )
+                .await
+                    == 0
+                && sightings_of(&db, &id).await.len() == 2
+        },
+    )
+    .await;
+    role.stop().await;
+    assert_eq!(
+        sightings_of(&db, &id).await,
+        BTreeSet::from([(a.0, "req".to_owned()), (b.0, "neg".to_owned())])
+    );
+    let (status, found, missing, _) = november_neg(&db, a).await.unwrap();
+    assert_eq!((status.as_str(), found, missing), ("ok", 1, 0));
+    let (status, _, missing, _) = november_neg(&db, b).await.unwrap();
+    assert_eq!((status.as_str(), missing), ("ok", 0));
 }
 
 /// The made-up ids in the need lists that the tap saw: the ids that are not in `corpus`.
