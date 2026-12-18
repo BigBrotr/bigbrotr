@@ -1,14 +1,17 @@
 //! What the history of each relay holds, as collect's scheduler reads it from `sessions FINAL`: the written windows
 //! of its closed history sessions, its history sessions that ended refused, the asked windows of its closed live
 //! recoveries, and the bytes of its sessions of the last 24 h (docs/spec/collect.md#history-asks, #recovery-windows,
-//! #sessions, #scheduler rule 3). Each read is one statement, with the ClickHouse user of the store: `collect` in the
+//! #sessions, #scheduler rule 3), and the newest id that a relay served, which its class probe asks for
+//! (docs/spec/collect.md#class). Each read is one statement, with the ClickHouse user of the store: `collect` in the
 //! role.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Method, RelayId, Window};
+use bigbrotr_core::{EventId, Method, RelayId, Window};
+use serde::Deserialize;
 
 use crate::{Error, Store, ch_error};
 
@@ -35,6 +38,12 @@ pub struct Refused {
     pub t_to: u64,
     pub started_ms: i64,
     pub ended_ms: i64,
+}
+
+/// One id of `sightings`.
+#[derive(clickhouse::Row, Deserialize)]
+struct Id {
+    id: [u8; 32],
 }
 
 impl Store {
@@ -133,6 +142,29 @@ impl Store {
             );
         }
         Ok(out)
+    }
+
+    /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
+    /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
+    /// the class probe, step 4 (docs/spec/collect.md#class). An imported sighting is no proof that the relay served the
+    /// id here, and no probe samples a restricted kind (docs/spec/collect.md#restricted, rule 1). `None`: the relay has
+    /// no such sighting. The statement reads `sightings` backwards on its key order from `until` and stops at
+    /// the first match: it reads the rows of other relays newer than the answer, and for a relay with none the whole
+    /// table below `until`, once per probe.
+    pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
+        let row: Option<Id> = self
+            .clickhouse()
+            .query(
+                "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 AND kind NOT IN ? \
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+            )
+            .bind(until)
+            .bind(relay.0)
+            .bind(RESTRICTED.map(|k| k.0))
+            .fetch_optional()
+            .await
+            .map_err(ch_error("read the newest id of a relay"))?;
+        Ok(row.map(|r| EventId(r.id)))
     }
 
     /// Per relay with one, the `bytes` of its sessions of every method that ended in the 24 h up to `at`, both ends
