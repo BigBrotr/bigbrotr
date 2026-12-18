@@ -54,6 +54,47 @@ impl Play {
     }
 }
 
+/// The time the tap got the history request that `Play::unanswered` keeps from the relay.
+pub(crate) type Asked = Arc<Mutex<Option<tokio::time::Instant>>>;
+
+impl Play {
+    /// A relay that never answers its first history request and sends other frames instead, every `every` for
+    /// `span`: a `NOTICE` that refuses nothing, an `OK`, and an `EVENT` (with `event`, an event's JSON) and an `EOSE`
+    /// of a subscription that is not ours. No frame answers the request (docs/spec/collect.md#req-walk, rule 8). Every
+    /// other frame passes. The time the tap got the request goes to the `Asked`.
+    pub(crate) fn unanswered(event: &str, every: Duration, span: Duration) -> (Self, Asked) {
+        let asked: Asked = Arc::default();
+        let at = asked.clone();
+        let other = [
+            r#"["NOTICE","we keep this socket warm"]"#.to_owned(),
+            format!(r#"["OK","{}",true,""]"#, "0".repeat(64)),
+            format!(r#"["EVENT","other",{event}]"#),
+            r#"["EOSE","other"]"#.to_owned(),
+        ];
+        let play = Self {
+            up: Box::new(move |text| {
+                let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+                let mut at = at.lock().unwrap();
+                if !history || at.is_some() {
+                    return Up::Pass(text.to_owned());
+                }
+                *at = Some(tokio::time::Instant::now());
+                let n = usize::try_from(span.as_nanos() / every.as_nanos()).unwrap();
+                Up::Later(
+                    (1..=n)
+                        .map(|i| {
+                            let wait = every * u32::try_from(i).unwrap();
+                            (wait, other[i % other.len()].clone())
+                        })
+                        .collect(),
+                )
+            }),
+            ..Self::pass()
+        };
+        (play, asked)
+    }
+}
+
 /// The text of a frame that the log keeps: enough for its head and a request, while a NIP-77 message of a million ids
 /// in hex is not kept whole.
 const KEPT: usize = 1_024;

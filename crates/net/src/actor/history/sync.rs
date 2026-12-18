@@ -10,19 +10,14 @@
 //! ends `ok` with the asked window only when every piece completed, and at the first piece that does not, it ends
 //! with that status and covers nothing.
 
-use std::time::Duration;
-
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, Method, SessionId, Window};
-use bytes::Bytes;
-use futures_util::StreamExt;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, AtZero, Carved, History, starving};
-use crate::actor::{LocalSet, Report, Running, request, stop_signal, write};
+use super::{Answer, AtZero, History, Read};
+use crate::actor::{LocalSet, Report, Running, request, write};
 use crate::dial::{Resolve, Socket};
-use crate::limit::Mark;
 use crate::msg::{ClientMsg, RelayMsg};
 use crate::neg::{self, Client, NegError, Step};
 use crate::refused;
@@ -104,19 +99,6 @@ pub(super) enum Reconciled {
     /// `NEG-ERR blocked`, with the largest set the relay serves when it names it.
     Blocked(Option<u64>),
     End(Status),
-}
-
-/// One read of the history socket during the session.
-enum Read {
-    /// A text frame and the permit of its bytes.
-    Text(Bytes, Permit),
-    /// No answer within `silent_s` of the request.
-    Silent,
-    /// The relay closed the socket, or it failed.
-    Closed,
-    /// A message above the limit, or one larger than the whole history pool.
-    Limit,
-    Stopped,
 }
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
@@ -262,7 +244,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if let Err(status) = self.may_ask() {
             return Counted::End(status);
         }
-        let sub = self.sub();
+        let sub = self.sub().id;
         let msg = ClientMsg::Count {
             sub: sub.clone(),
             since: p.from,
@@ -275,15 +257,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut deadline = self.deadline();
         let mut none = None;
         loop {
-            let (text, _permit) = match self.read(&mut socket, None, &mut none, &mut deadline).await
-            {
-                Read::Text(text, permit) => (text, permit),
+            let read = self
+                .read(&mut socket, None, &mut none, AtZero::Wait, &mut deadline)
+                .await;
+            let (text, _permit) = match read {
+                Read::Text(text, permit, _) => (text, permit),
                 Read::Silent => {
                     // The socket is sound: the relay only does not answer `COUNT`.
                     self.keep(socket);
                     return Counted::Unsupported;
                 }
-                Read::Closed | Read::Limit | Read::Stopped => {
+                // `NoCredit` does not come: the read waits for credit.
+                Read::Closed | Read::Limit | Read::NoCredit(_) | Read::Stopped => {
                     return Counted::End(Status::Interrupted);
                 }
             };
@@ -382,10 +367,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut rounds = 0u32;
         loop {
             let (text, _permit) = match self
-                .read(&mut socket, Some(s), &mut reserve, &mut deadline)
+                .read(
+                    &mut socket,
+                    Some(s),
+                    &mut reserve,
+                    AtZero::Wait,
+                    &mut deadline,
+                )
                 .await
             {
-                Read::Text(text, permit) => (text, permit),
+                Read::Text(text, permit, _) => (text, permit),
                 Read::Closed => {
                     if fresh {
                         self.halve();
@@ -396,7 +387,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     self.ctx.silence();
                     return Reconciled::End(Status::Interrupted);
                 }
-                Read::Limit | Read::Stopped => {
+                // `NoCredit` does not come: a round waits for credit.
+                Read::Limit | Read::NoCredit(_) | Read::Stopped => {
                     return Reconciled::End(Status::Interrupted);
                 }
             };
@@ -564,75 +556,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             socket.ws.get_mut().allow(take);
         }
         Ok(socket)
-    }
-
-    /// The clock time by which the answer to the request just sent must come: `silent_s` from now. Frames that are
-    /// not that answer do not move it, so a relay that sends other frames cannot hold the session open.
-    fn deadline(&self) -> Duration {
-        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
-        self.ctx.shared.clock.now() + silent
-    }
-
-    /// The next text frame before `deadline`, with the permit of its bytes out of `reserve`. A dropped message above
-    /// the limit counts in `s`, when given, as in a walk. A wait for the budget moves `deadline` for the caller too, so
-    /// the read after a late frame of an earlier request does not start past it.
-    async fn read(
-        &mut self,
-        socket: &mut Socket,
-        s: Option<&mut Running>,
-        reserve: &mut Option<Permit>,
-        deadline: &mut Duration,
-    ) -> Read {
-        let clock = self.ctx.shared.clock.clone();
-        self.credit(reserve);
-        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
-        let text = loop {
-            let wait = deadline.saturating_sub(clock.now());
-            let starved = socket.ws.get_ref().starved();
-            let frame = tokio::select! {
-                biased;
-                () = stop_signal(&mut self.stopped) => return Read::Stopped,
-                f = socket.ws.next() => Some(f),
-                () = clock.sleep(wait) => None,
-            };
-            // A wait for the budget is not silence: the silence clock starts again after it.
-            if frame.is_none() && starving(socket, starved) {
-                *deadline = clock.now() + silent;
-                continue;
-            }
-            match frame {
-                Some(Some(Ok(Message::Text(text)))) => {
-                    self.ctx.served(text.len());
-                    break Bytes::from(text);
-                }
-                // A mark of `limit::Limit`: the `Head` of a message above the limit.
-                Some(Some(Ok(Message::Binary(_)))) => {
-                    let limit = socket.ws.get_mut();
-                    if let (Some(s), Some(Mark::Head { bytes, .. })) = (s, limit.mark()) {
-                        s.messages += 1;
-                        s.bytes = s
-                            .bytes
-                            .saturating_add(bytes)
-                            .saturating_add(limit.unmarked());
-                        s.message_limit = true;
-                    }
-                    return Read::Limit;
-                }
-                Some(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)))) => {}
-                None => return Read::Silent,
-                Some(None | Some(Ok(Message::Close(_)) | Err(_))) => return Read::Closed,
-            }
-        };
-        let permit = tokio::select! {
-            biased;
-            () = stop_signal(&mut self.stopped) => return Read::Stopped,
-            p = self.ctx.carve(reserve, text.len(), AtZero::Wait) => p,
-        };
-        match permit {
-            Carved::Permit(permit) => Read::Text(text, permit),
-            // `NoCredit` does not come: a round waits for credit.
-            Carved::TooLarge | Carved::NoCredit => Read::Limit,
-        }
     }
 
     /// `NEG-CLOSE` of a reconciliation that the relay still holds; a send that fails drops the socket.

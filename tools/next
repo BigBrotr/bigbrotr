@@ -131,7 +131,7 @@ import argparse, datetime, glob, json, os, re, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
 STALE_HOURS = 6       # a choice, not a measurement
-BUNDLE = 5            # issues of one lane and milestone in one PR (the owner, 2026-12-17): a choice
+BUNDLE = 8            # issues of one lane and milestone in one PR (the owner, 2026-12-17; 8 from 2026-12-18): a choice
 STARTABLE_DAYS = 3    # a choice
 SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
 SOAK_HOURS = 6        # hours between two soak passes: a choice
@@ -1128,12 +1128,12 @@ def self_test():
     print("--- lane_cap: a lane takes up to its cap of bundles at once, store-schema 1, a lock 1; an open PR of a FLIGHT issue counts once")
     cap = {"default": 2, "store-schema": 1}
     lane = lambda n, body, **more: dict({"number": n, "title": "t%d" % n, "body": body, "labels": [], "milestone": M1}, **more)
-    capped = [lane(n, "Lane: app") for n in range(120, 131)] + [
+    capped = [lane(n, "Lane: app") for n in range(120, 137)] + [
               lane(103, "Lane: store-schema"), lane(104, "Lane: store-schema", milestone=M2), lane(105, "Lane: core\nLocks: deps"),
               lane(106, "Lane: io\nLocks: deps"), lane(107, "Lane: web", assignees=[{"login": "a"}]), lane(108, "Lane: web")]
     got = {r[1]["number"]: (r[0], r[2]) for r in plan(capped, set(), "v0.1", [], now, cap=cap, stages=["v0.1", "v0.2"])}
-    assert [got[n] for n in range(120, 131)] == [("READY", "")] + [("READY", "  <- bundle #120")] * 4 + [("READY", "")] + \
-        [("READY", "  <- bundle #125")] * 4 + [("held", "  <- queue lane app: #120 #125")], "11 issues of one lane: two bundles of 5, the cap; one waits"
+    assert [got[n] for n in range(120, 137)] == [("READY", "")] + [("READY", "  <- bundle #120")] * 7 + [("READY", "")] + \
+        [("READY", "  <- bundle #128")] * 7 + [("held", "  <- queue lane app: #120 #128")], "17 issues of one lane: two bundles of 8, the cap; one waits"
     assert [got[n][0] for n in range(103, 109)] == ["READY", "held", "READY", "held", "FLIGHT", "READY"], got
     assert got[104][1] == "  <- queue lane store-schema: #103" and got[106][1] == "  <- queue lock deps: #105", "another milestone, another lane: no bundle"
     assert [r[2] for r in plan(capped, set(), "v0.1", [], now) if r[1]["number"] == 108] == ["  <- lane web: #107"], "no cap: one per lane, the playbook"
@@ -1175,16 +1175,17 @@ def self_test():
     pick = [lane(160, "Lane: app\nLocks: x", labels=[{"name": "critical"}]), lane(161, "Lane: app"), lane(162, "Lane: app"),
             lane(163, "Lane: app"), lane(164, "Lane: app"), lane(165, "Lane: app\nLocks: x"), lane(166, "Lane: app\nDepends on: #160, #167"),
             lane(167, "Lane: app\nDepends on: #160"), lane(168, "Lane: app\nDepends on: #169"), lane(169, "Lane: io"),
-            lane(170, "Lane: app", title="Hardening v0.1: app"), lane(171, "Lane: app", milestone=M2)]
+            lane(170, "Lane: app", title="Hardening v0.1: app"), lane(171, "Lane: app", milestone=M2),
+            lane(172, "Lane: app"), lane(173, "Lane: app"), lane(174, "Lane: app")]
     rows = plan(pick, set(), "v0.1", [], now, cap=cap, stages=["v0.1", "v0.2"])
     got = {r[1]["number"]: (r[0], r[2], r[1].get("team")) for r in rows}
-    assert got[160][2] == [160, 165, 167, 166, 161], "the lock x, then the chain 167, 166, then the order: %s" % got[160][2]
-    assert got[162] == ("READY", "", [162, 163, 164]) and got[163][1] == got[164][1] == "  <- bundle #162", got
+    assert got[160][2] == [160, 165, 167, 166, 161, 162, 163, 164], "the lock x, then the chain 167, 166, then the order: %s" % got[160][2]
+    assert got[172] == ("READY", "", [172, 173, 174]) and got[173][1] == got[174][1] == "  <- bundle #172", got
     assert got[168][:2] == ("blocked", "  <- #169") and got[170][0] == "blocked", "it waits for #169 of no bundle; Hardening at the end"
-    assert got[171][:2] == ("held", "  <- queue lane app: #160 #162"), "another milestone: its own bundle, after the cap"
+    assert got[171][:2] == ("held", "  <- queue lane app: #160 #172"), "another milestone: its own bundle, after the cap"
     models = dict(PROFILE["models"], critical="opus/high", workers="opus/medium")
     assert act(rows, prof={"models": models}, branches={165: "165-x", 161: "161-y"})[0] == \
-        "start   #160+#165+#167+#166+#161 (app) model=opus/high branch=165-x branch=161-y, #169 (io), #162+#163+#164 (app)  <- workers 3, 0 in flight", \
+        "start   #160+#165+#167+#166+#161+#162+#163+#164 (app) model=opus/high branch=165-x branch=161-y, #169 (io), #172+#173+#174 (app)  <- workers 3, 0 in flight", \
         "one worker per bundle; a critical issue sets the model; the pushed branch of each issue of the bundle: none is lost"
     own = [{"number": 200, "closingIssuesReferences": [{"number": 107}]}]
     assert {r[1]["number"]: r[0] for r in plan(capped, set(), "v0.1", own, now, touched={"lane web": ["PR #200"]}, cap=cap)}[108] == "READY", \

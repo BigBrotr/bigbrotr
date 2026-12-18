@@ -8,8 +8,9 @@
 
 mod common;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
@@ -21,7 +22,7 @@ use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Step, Walk
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
 use common::actor::{Counter, Run, most_in_a_minute, replay, spawn, spawn_at, spawn_with};
-use common::tap::{Frame, Play, Tap, Up};
+use common::tap::{Frame, Play, Tap, Up, lower_limit};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::prelude::*;
 
@@ -966,8 +967,9 @@ async fn against_replay() {
 }
 
 /// While the walk waits at its spot check, a fetch and a second window wait in the queue: the tap never sees two
-/// history requests in flight, nor two history subscriptions open, on the relay. The fetch goes out only after the
-/// `CLOSE` of the walk, and the second window after the `CLOSE` of the fetch.
+/// history requests in flight, nor two history subscriptions open, on the relay. Each request has a subscription id
+/// of its own and goes out after the `CLOSE` of the request before (docs/spec/collect.md#req-walk, rule 5): the fetch
+/// goes out only after the `CLOSE` of the walk, and the second window after the `CLOSE` of the fetch.
 #[tokio::test(start_paused = true)]
 async fn one_request_in_flight() {
     let corpus = fixtures::synthetic(2_000);
@@ -1011,30 +1013,44 @@ async fn one_request_in_flight() {
     want.sort_unstable();
     assert_eq!(fetched_copies, want);
     // The `CLOSE` of the second walk follows its end row: a few turns of the runtime.
+    let ended = |history: &[Frame]| {
+        let mut outs = history.iter().filter(|f| f.out).map(Frame::head);
+        let last = outs.next_back();
+        last.is_some_and(|l| {
+            l.0 == "CLOSE" && outs.rev().find(|h| h.0 == "REQ") == Some(("REQ", l.1))
+        })
+    };
     for _ in 0..1_000 {
-        if tap.history().last().map(|f| f.head()) == Some(("CLOSE", "h3")) {
+        if ended(&tap.history()) {
             break;
         }
         tokio::task::yield_now().await;
     }
 
     let history = tap.history();
-    let order: Vec<(&str, &str)> = history
-        .iter()
-        .filter(|f| f.out)
-        .map(|f| f.head())
-        .filter(|h| h.0 == "CLOSE" || h.1 != "h1")
-        .collect();
-    // The walk 101 is h1, the fetch h2, the walk 102 h3; each subscription is closed before the next opens.
-    assert_eq!(order[0], ("CLOSE", "h1"));
-    assert_eq!(order[1], ("REQ", "h2"));
-    assert_eq!(order[2], ("CLOSE", "h2"));
     assert!(
-        order[3..order.len() - 1]
-            .iter()
-            .all(|h| *h == ("REQ", "h3"))
+        ended(&history),
+        "the second walk closed its last subscription"
     );
-    assert_eq!(order[order.len() - 1], ("CLOSE", "h3"));
+    let outs: Vec<&Frame> = history.iter().filter(|f| f.out).collect();
+    let order: Vec<(&str, &str)> = outs.iter().map(|f| f.head()).collect();
+    // Each request has a subscription id of its own, and each subscription is closed before the next opens: every
+    // `REQ` after the first follows the `CLOSE` of the `REQ` before it.
+    let reqs: Vec<usize> = (0..order.len()).filter(|&i| order[i].0 == "REQ").collect();
+    let ids: HashSet<&str> = reqs.iter().map(|&i| order[i].1).collect();
+    assert_eq!(ids.len(), reqs.len(), "{order:?}");
+    for pair in reqs.windows(2) {
+        assert_eq!(order[pair[1] - 1], ("CLOSE", order[pair[0]].1), "{order:?}");
+    }
+    // The walk 101 asks its pages and its check, then the fetch goes out, then the walk 102 asks its pages.
+    let text = |i: usize| outs[reqs[i]].text.as_str();
+    let page = |i: usize| text(i).contains(r#""since""#);
+    let fetch = (0..reqs.len())
+        .find(|&i| asks_ids(text(i), fetched[0]))
+        .expect("the fetch went out");
+    assert!((0..fetch).all(|i| page(i) || asks_ids(text(i), unknown)));
+    assert!((0..fetch).any(|i| asks_ids(text(i), unknown)));
+    assert!(fetch + 1 < reqs.len() && (fetch + 1..reqs.len()).all(page));
     assert_eq!(tap.most_open(), (1, 1));
 }
 
@@ -1164,6 +1180,220 @@ async fn check_served_is_inconsistent() {
     assert_eq!(ids.last(), Some(&held));
 }
 
+/// Hostile and race (#1666): a relay that follows NIP-01 pushes new events on the walk's open subscription after its
+/// `EOSE`, until it reads the next request. The tap publishes them on the replay relay when the actor sends its first
+/// frame after the first page, before the relay reads that frame: 20 events of the stretch that the first page read,
+/// above the boundary second, and 5 events of the boundary second, which the next page asks again. Each request has
+/// its own subscription id, so the pushes are frames of an earlier subscription: the walk ends `ok` over its window
+/// with no event out of filter, and its pages hold every event of the window that the relay held when the page was
+/// asked. Sources of truth: the replay corpus and the published events, the request log of the replay relay, and the
+/// tap's log of the pushes.
+#[tokio::test(start_paused = true)]
+async fn pushed_between_pages() {
+    const CUT: usize = 300;
+    let corpus = fixtures::synthetic(2_000);
+    let net = Arc::new(replay(config_replay(corpus.clone(), Vec::new())).await);
+    // The first page holds the newest `CUT` events; its oldest second is the boundary that the next page asks again.
+    let mut seconds: Vec<u64> = corpus.iter().map(|e| e.created_at).collect();
+    seconds.sort_unstable_by(|a, b| b.cmp(a));
+    let boundary = seconds[CUT - 1];
+    let above = fixtures::synthetic_at(20, boundary + 1);
+    let at: Vec<bigbrotr_core::Event> = (0..5)
+        .map(|n| fixtures::sized_at(200 + n, boundary))
+        .collect();
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 2_000,
+    };
+    assert!(above.iter().all(|e| e.created_at < w.t_to));
+    let held: HashSet<EventId> = corpus.iter().map(|e| e.id).collect();
+    assert!(above.iter().chain(&at).all(|e| !held.contains(&e.id)));
+
+    let frames = AtomicUsize::new(0);
+    let publish = net.clone();
+    let pushed: Vec<bigbrotr_core::Event> = above.iter().chain(&at).cloned().collect();
+    let play = Play {
+        up: Box::new(move |text| {
+            // The first history frame is the first page; the actor sends the next one after its `EOSE`.
+            if !text.contains(r#""live""#) && frames.fetch_add(1, Ordering::SeqCst) == 1 {
+                for e in &pushed {
+                    publish.publish(0, e.clone());
+                }
+            }
+            Up::Pass(lower_limit(text, u64::try_from(CUT).unwrap()))
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!(
+        (end.status, end.window),
+        (Status::Ok, w),
+        "{:?}",
+        end.rejected
+    );
+    assert_eq!(end.rejected.get("out_of_filter"), None);
+    let copies: HashSet<EventId> = reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Copy { copy, .. } if copy.session() == SessionId(101) => Some(copy.event().id),
+            _ => None,
+        })
+        .collect();
+    assert!(held.iter().all(|id| copies.contains(id)));
+    assert!(at.iter().all(|e| copies.contains(&e.id)));
+    // The events above the boundary came after the walk read their stretch: they are no copy of the walk.
+    assert!(above.iter().all(|e| !copies.contains(&e.id)));
+
+    // The relay pushed them on the first page's subscription, after its `EOSE`.
+    let history = tap.history();
+    let first = history.iter().find(|f| f.out).unwrap().head().1.to_owned();
+    let eose = history
+        .iter()
+        .position(|f| !f.out && f.head() == ("EOSE", first.as_str()))
+        .unwrap();
+    let late = history[eose..]
+        .iter()
+        .filter(|f| !f.out && f.head() == ("EVENT", first.as_str()))
+        .count();
+    assert_eq!(late, above.len() + at.len());
+    // Each history request of the relay's log has its own subscription id.
+    let reqs: Vec<String> = net
+        .counters(0)
+        .reqs
+        .into_iter()
+        .map(|r| r.sub)
+        .filter(|s| s != "live")
+        .collect();
+    assert!(reqs.len() > 2);
+    assert_eq!(reqs.iter().collect::<HashSet<_>>().len(), reqs.len());
+}
+
+/// Hostile (#1668): a relay that never answers the page `REQ` and sends other frames every 5 s for 10 minutes, more
+/// often than the 30 s silence limit: a `NOTICE` that refuses nothing, an `OK`, an `EVENT` and an `EOSE` of another
+/// subscription. None answers the request, so none moves its deadline: the request ends 30 s after it went out, as a
+/// NIP-77 session, and the walk ends `interrupted` with nothing covered. Source of truth: the tokio clock when the tap
+/// got the `REQ`, and the tap's log of the frames it sent in that time.
+#[tokio::test(start_paused = true)]
+async fn other_frames_do_not_hold_a_page() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let event = String::from_utf8(corpus[0].to_json()).unwrap();
+    let (play, asked) = Play::unanswered(&event, Duration::from_secs(5), Duration::from_secs(600));
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    let sent = asked.lock().unwrap().expect("the page went out");
+    assert_eq!(end.ended_ms - run.clock.unix_ms_at(sent), 30_000);
+    assert_eq!(
+        (end.status, end.window, end.found),
+        (Status::Interrupted, nothing(TEN), 0)
+    );
+    assert!(reports.iter().all(|r| !matches!(r, Report::Copy { .. })));
+    // The frames at 5 to 25 s came before the end: they kept the socket busy, not the request open.
+    let chatter = tap.history().iter().filter(|f| !f.out).count();
+    assert!(chatter >= 5, "{chatter}");
+}
+
+/// Race: `stop` at a page boundary, while the walk's subscription is open after its `EOSE` and the walk waits at its
+/// checkpoint. Nothing goes out after the stop: no `CLOSE` of the open subscription and no next request
+/// (docs/spec/collect.md#start-stop-crash: the socket closes with no `CLOSE`). Source of truth: the tap's log of the
+/// actor's frames.
+#[tokio::test(start_paused = true)]
+async fn stop_at_a_page_boundary() {
+    let net = replay(config_replay(fixtures::synthetic(10), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    while !matches!(run.next().await, Report::Checkpoint { .. }) {}
+    let before = tap.history().iter().filter(|f| f.out).count();
+    let _ = run.stop(bigbrotr_net::actor::Stop::Clean).await;
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+    let history = tap.history();
+    let outs: Vec<(&str, &str)> = history.iter().filter(|f| f.out).map(Frame::head).collect();
+    assert_eq!(outs.len(), before, "{outs:?}");
+    // The last frame is the last page, whose `EOSE` left its subscription open.
+    let last = outs[outs.len() - 1];
+    assert_eq!(last.0, "REQ");
+    assert!(
+        history
+            .iter()
+            .any(|f| !f.out && f.head() == ("EOSE", last.1))
+    );
+}
+
+/// Restricted (review of #1683, finding 1): collect does not read its reports for 60 s, twice the silence limit, while
+/// the last copy of a page waits for room in the report channel (64 places). The relay sends the page's `EOSE` 70 s
+/// after the `REQ`, 10 s after collect reads again. A wait of our own chain is no silence of the relay
+/// (docs/spec/collect.md#req-walk, rule 7): the page ends with its `EOSE`, and the walk ends `ok` over its window.
+/// Source of truth: the test's own paused clock, which only `advance` moves past the blocked report, and the 64
+/// reports that the channel holds while the copy waits.
+#[tokio::test(start_paused = true)]
+async fn blocked_report_is_no_silence() {
+    // One copy per place of the channel, and one more that waits for room.
+    let corpus = fixtures::synthetic(65);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let events: Vec<String> = corpus
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+    let first = AtomicUsize::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+            if !history || first.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let mut answer: Vec<(Duration, String)> = events
+                .iter()
+                .map(|e| (Duration::ZERO, format!(r#"["EVENT","{sub}",{e}]"#)))
+                .collect();
+            answer.push((Duration::from_secs(70), format!(r#"["EOSE","{sub}"]"#)));
+            Up::Later(answer)
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 65,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    assert_eq!(run.open().await.session, SessionId(101));
+    // The channel fills with 64 copies; the 65th waits for room.
+    for _ in 0..10_000 {
+        if run.reports.len() == 64 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(run.reports.len(), 64);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    let copies: HashSet<EventId> = reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Copy { copy, .. } => Some(copy.event().id),
+            _ => None,
+        })
+        .collect();
+    assert!(corpus.iter().all(|e| copies.contains(&e.id)));
+}
+
 /// Yields until the replay relay has counted `n` `REQ`s: a frame on loopback takes a few turns of the runtime.
 async fn until_reqs(net: &bigbrotr_replay::Handle, n: usize) {
     for _ in 0..1_000 {
@@ -1253,10 +1483,11 @@ async fn check_at_credit_zero() {
         .iter()
         .position(|f| f.out && asks_ids(&f.text, unknown))
         .expect("the check went out");
+    let sub = history[check].head().1;
     assert!(
         history[check..]
             .iter()
-            .any(|f| !f.out && f.head() == ("EOSE", "h1")),
+            .any(|f| !f.out && f.head() == ("EOSE", sub)),
         "its answer came"
     );
     drop(copies);

@@ -31,7 +31,8 @@ Nothing here is installable before v0.3, and no stage before v1.0 keeps data. Ea
 | Release train, lanes, studies | [`ROADMAP.md`](ROADMAP.md) |
 | Exit table of each stage | [`docs/EXIT.md`](docs/EXIT.md) |
 | Decisions and their reasons | [`DECISIONS.md`](DECISIONS.md) |
-| Design system and site | [`design/`](design/README.md), published at https://bigbrotr.github.io/bigbrotr/ |
+| Documents, references and site | [`docs/guide/`](docs/guide/), built with the binary to https://bigbrotr.github.io/bigbrotr/ |
+| Design system | [`design/`](design/README.md), published at https://bigbrotr.github.io/bigbrotr/design/ |
 | Rules for contributors and agents | [`AGENTS.md`](AGENTS.md) |
 
 ## Build
