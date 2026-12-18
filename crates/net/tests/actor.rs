@@ -1184,7 +1184,10 @@ mod actor {
         .map(|(t, s)| (t.to_owned(), s))
         .into();
         // Far above any human-readable text, below the message limit.
-        cases.push((format!("restricted:{}", "x".repeat(100_000)), Status::RefusedAuth));
+        cases.push((
+            format!("restricted:{}", "x".repeat(100_000)),
+            Status::RefusedAuth,
+        ));
         cases
     }
 
@@ -1265,11 +1268,7 @@ mod actor {
         for (i, (text, want)) in closed_cases().iter().enumerate() {
             let live = live_closed(text, false).await;
             let walk = walk_closed(text, false).await;
-            assert_eq!(
-                (live[0].status, walk[0].status),
-                (*want, *want),
-                "case {i}"
-            );
+            assert_eq!((live[0].status, walk[0].status), (*want, *want), "case {i}");
             for ends in [live_closed(text, true).await, walk_closed(text, true).await] {
                 let [end] = ends.as_slice() else {
                     panic!("case {i}: want one end, got {}", ends.len());

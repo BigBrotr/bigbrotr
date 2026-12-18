@@ -55,8 +55,16 @@ fn class_table() {
 fn closed_text_table() {
     let interrupted = Status::Interrupted;
     let table = [
-        ("auth-required", CheckReason::AuthRequired, Status::RefusedAuth),
-        ("payment-required", CheckReason::PaymentRequired, interrupted),
+        (
+            "auth-required",
+            CheckReason::AuthRequired,
+            Status::RefusedAuth,
+        ),
+        (
+            "payment-required",
+            CheckReason::PaymentRequired,
+            interrupted,
+        ),
         ("pow", CheckReason::Pow, interrupted),
         ("restricted", CheckReason::Restricted, Status::RefusedAuth),
         ("blocked", CheckReason::Blocked, interrupted),
@@ -85,7 +93,11 @@ fn closed_text_table() {
         ] {
             let c = Closed::parse(&text);
             assert_ne!(c, Closed::Other, "{text:?}");
-            assert_eq!((c.status(), c.reason(), c.label()), (status, reason, word), "{text:?}");
+            assert_eq!(
+                (c.status(), c.reason(), c.label()),
+                (status, reason, word),
+                "{text:?}"
+            );
         }
         // Without its `:`, in another case, after a space, or as part of a longer word: no prefix.
         other(word);
