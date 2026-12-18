@@ -658,7 +658,10 @@ struct Role {
 impl Role {
     /// `hot`: the hot months of the chain; the other months wait as cold rows.
     async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits, hot: Hot) -> Role {
+        // The epoch length of the governor goes to the chain, as in the role.
+        let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
         let writer = db.writer().await.with_inputs(chain::Inputs {
+            epoch: epoch_rx,
             hot: watch::channel(hot).1,
             ..chain::Inputs::default()
         });
@@ -719,7 +722,7 @@ impl Role {
             &pool,
             Arc::clone(&actors),
             shares,
-            out,
+            (out, epoch),
             (rows, refused_rx),
             &StoreMetrics::default(),
         );

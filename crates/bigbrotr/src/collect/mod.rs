@@ -41,7 +41,7 @@ use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::ops::reconcile;
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::transfer::Received;
-use bigbrotr_store::writer::Writer;
+use bigbrotr_store::writer::{Hot, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use prometheus_client::registry::Registry;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -153,7 +153,12 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Err(code) => return code,
     };
     let admitting = (limits, policy);
-    let pools = (pool, limits_of_governor, derived.bandwidth);
+    let pools = (
+        pool,
+        limits_of_governor,
+        derived.bandwidth,
+        derived.collect.cold_total,
+    );
     let setup = history::Setup {
         listed: urls
             .iter()
@@ -210,13 +215,14 @@ struct Started {
 }
 
 /// `admitting`: what each actor admits its copies with beside the map, the limits and the kind policy. `pools`: the
-/// byte pools of the actors, the limits of the governor that sets their credit, and `bandwidth`.
+/// byte pools of the actors, the limits of the governor that sets their credit, `bandwidth`, and the total cold quota of
+/// the chain.
 async fn run(
     ch: &str,
     pg: &str,
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
-    (pool, governed, bandwidth): (Pool, governor::Limits, Option<u64>),
+    (pool, governed, bandwidth, cold_quota): (Pool, governor::Limits, Option<u64>, u64),
     setup: history::Setup,
     handles: &Handles,
 ) -> Result<Stopped, Failure> {
@@ -263,6 +269,16 @@ async fn run(
     let (items, items_rx) = mpsc::channel(QUEUE);
     // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
     let (acks, acks_rx) = watch::channel(None);
+    // The inputs of the chain (docs/spec/flow.md#epoch): the epoch length of the governor, the hot months of the
+    // history windows, the cold quota of the collector share and the wall clock.
+    let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
+    let (hot, hot_rx) = watch::channel(Hot::History(BTreeSet::new()));
+    let writer = writer.with_inputs(chain::Inputs {
+        epoch: epoch_rx,
+        hot: hot_rx,
+        cold_quota,
+        clock: Arc::new(chain::Wall),
+    });
     let chain_out = flow::ChainOut {
         cold: writer.cold(),
         acks: acks_rx.clone(),
@@ -326,7 +342,7 @@ async fn run(
             &pool,
             Arc::clone(&actors),
             shares,
-            chain_out,
+            (chain_out, epoch),
             (rows, refused_rx),
             &handles.store,
         )
@@ -353,6 +369,7 @@ async fn run(
             credit: pool.credit(),
             table: shared.table.clone(),
             unserved,
+            hot,
         },
         setup,
     );
@@ -443,14 +460,14 @@ pub(super) fn shared<R>(
 
 /// The governor of the role over the credit of `pool`, with its inputs: the cold bytes, the acknowledgements and the
 /// chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits). `rows` writes the relay
-/// status rows at its tick and the pause of each relay that `refused` names. The epoch length and the `collect` part
-/// of the row have no reader yet.
+/// status rows at its tick and the pause of each relay that `refused` names. It sends the epoch length on `epoch`, the
+/// input of the chain; the `collect` part of the row has no reader yet.
 fn governed_flow(
     limits: governor::Limits,
     pool: &Pool,
     actors: flow::Actors,
     shares: flow::Shares,
-    chain: flow::ChainOut,
+    (chain, epoch): (flow::ChainOut, watch::Sender<Duration>),
     (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,
 ) -> flow::Flow {
@@ -462,7 +479,7 @@ fn governed_flow(
         Received::default(),
         chain_times_rx,
         chain.running,
-        watch::channel(governor::EPOCH_MIN).0,
+        epoch,
         watch::channel(serde_json::Value::Null).1,
         metrics.clone(),
     );
