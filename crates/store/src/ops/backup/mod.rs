@@ -115,7 +115,7 @@ impl BackupCmd {
 }
 
 /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, where Compose mounts the secret by default.
-fn credentials() -> Result<String, Error> {
+pub(crate) fn credentials() -> Result<String, Error> {
     let path = std::env::var("BIGBROTR_BACKUP_CREDENTIALS_FILE")
         .unwrap_or_else(|_| "/run/secrets/backup_credentials".to_owned());
     // The error names the file and the kind of failure, never a byte of it.

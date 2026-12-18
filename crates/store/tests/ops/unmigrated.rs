@@ -213,7 +213,7 @@ async fn refused_while_migrate_runs() {
     let reader = super::another_store(&db).await;
     let done = AtomicBool::new(false);
     let migrate = async {
-        let applied = StoreCmd::Migrate.run(db.store()).await;
+        let applied = StoreCmd::Migrate(Default::default()).run(db.store()).await;
         done.store(true, Ordering::SeqCst);
         applied
     };

@@ -411,6 +411,18 @@ fn store_problem(e: &Error) -> ProblemDoc {
             409,
             "bigbrotr doctor",
         ),
+        Error::SchemaHeld { .. } => (
+            "schema-locked",
+            "the old roles still hold the schema lock".into(),
+            503,
+            "docker compose up -d again in a few minutes",
+        ),
+        Error::MigrateRefused { fix, .. } => (
+            "migrate-refused",
+            "migrate refused".into(),
+            400,
+            fix.as_str(),
+        ),
     };
     ProblemDoc::new(name, title, status, e.to_string(), vec![fix.into()])
 }
