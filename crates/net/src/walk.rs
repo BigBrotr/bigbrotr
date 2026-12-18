@@ -6,7 +6,8 @@
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::mem;
 
-use bigbrotr_core::{EventId, Kind};
+use bigbrotr_core::refusal::Closed;
+use bigbrotr_core::{EventId, Kind, session};
 
 /// Pages between two spot checks of the walked stretch (docs/spec/collect.md#spot-checks, start value).
 pub const CHECK_EVERY: u32 = 100;
@@ -287,14 +288,19 @@ impl Walk {
         self.stop(Status::Interrupted);
     }
 
-    /// `CLOSED` with its machine-readable prefix, the text before the first `:`. A host pause that stops the next
-    /// request is a refusal too: the actor passes `rate-limited` (docs/spec/collect.md#backoff).
-    pub fn on_closed(&mut self, prefix: &str) {
-        self.stop(match prefix {
-            "rate-limited" => Status::Refused,
-            "auth-required" | "restricted" => Status::RefusedAuth,
+    /// `CLOSED`, by its NIP-01 prefix (`Closed::status`).
+    pub fn on_closed(&mut self, closed: Closed) {
+        self.stop(match closed.status() {
+            session::Status::Refused => Status::Refused,
+            session::Status::RefusedAuth => Status::RefusedAuth,
             _ => Status::Interrupted,
         });
+    }
+
+    /// The host is paused: the next request, or the answer to the request out, is refused
+    /// (docs/spec/collect.md#backoff, rule 3).
+    pub fn on_refused(&mut self) {
+        self.stop(Status::Refused);
     }
 
     /// The governor removed the credit, or the monthly cap: the next page cannot go out. A stretch walked since the

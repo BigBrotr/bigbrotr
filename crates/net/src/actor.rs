@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::refusal::{Closed, Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
@@ -608,8 +608,8 @@ enum Cause {
     SendFailed,
     /// The probe flagged the relay `broad filters refused` (docs/spec/collect.md#class).
     BroadFiltersRefused,
-    /// A `CLOSED` of the live subscription with no refusal prefix; the prefix from `CLOSED_PREFIXES`, else `other`.
-    Closed(&'static str),
+    /// A `CLOSED` of the live subscription, by its prefix (`Closed::label`).
+    Closed(Closed),
     /// The 1% rule ended another session on the socket.
     Violation,
     /// `Stop::Removed`, or the handle dropped.
@@ -649,7 +649,7 @@ impl std::fmt::Display for Cause {
             Cause::MissedPongs => "missed_pongs",
             Cause::SendFailed => "send_failed",
             Cause::BroadFiltersRefused => "broad_filters_refused",
-            Cause::Closed(prefix) => return write!(f, "closed:{prefix}"),
+            Cause::Closed(closed) => return write!(f, "closed:{}", closed.label()),
             Cause::Violation => "violation",
             Cause::Stop => "stop",
             Cause::PauseLimit => "pause_limit",
@@ -658,11 +658,6 @@ impl std::fmt::Display for Cause {
         f.write_str(name)
     }
 }
-
-/// The machine-readable prefixes of NIP-01 that end a live session `interrupted` (`rate-limited:`, `auth-required:`
-/// and `restricted:` are refusals). A log line names the prefix of a `CLOSED` only from this list: the text itself is
-/// relay bytes, which never enter a log (docs/spec/code.md#logs).
-const CLOSED_PREFIXES: [&str; 6] = ["duplicate", "pow", "blocked", "invalid", "mute", "error"];
 
 /// One session while it runs.
 struct Running {
@@ -1954,7 +1949,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         len: usize,
         at: i64,
     ) -> Option<After> {
-        let status = closed_status(message);
+        let closed = Closed::parse(message);
+        let status = closed.status();
         let answer = Answer::Closed { message, params };
         match sub {
             // Only the `CLOSED` of the live subscription that runs ends it: one of an earlier subscription (the
@@ -1975,10 +1971,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if let Some(early) = c.live.early.take() {
                     self.end(c, early, status, at).await;
                 }
-                let cause = Cause::Closed(closed_prefix(message));
+                let cause = Cause::Closed(closed);
                 self.end_live(c, live, status, at, cause).await;
                 if ends_socket {
-                    let reason = closed_reason(message);
+                    let reason = closed.reason();
                     self.ctx.note(|s| s.last_error = Some(reason));
                     // `refused_auth` (no AUTH before v0.5) and every other `CLOSED` end the socket, and with it the
                     // recovery on it: its gap stays for the next connection.
@@ -2422,48 +2418,6 @@ impl<R> Ctx<R> {
     async fn permit(&self, kind: PoolKind, len: usize) -> Option<Permit> {
         let bytes = u64::try_from(len).unwrap_or(u64::MAX);
         std::future::poll_fn(|cx| self.pool.poll_take(kind, bytes, cx)).await
-    }
-}
-
-/// The status of a session that the relay ended with `CLOSED`, by the machine-readable prefix of NIP-01.
-fn closed_status(message: &str) -> Status {
-    if Refusal::from_closed(message).is_some() {
-        Status::Refused
-    } else if message.starts_with("auth-required:") || message.starts_with("restricted:") {
-        Status::RefusedAuth
-    } else {
-        Status::Interrupted
-    }
-}
-
-/// The NIP-01 prefix of a `CLOSED` text when it is one of `CLOSED_PREFIXES`, else `other`.
-fn closed_prefix(message: &str) -> &'static str {
-    CLOSED_PREFIXES
-        .into_iter()
-        .find(|p| {
-            message
-                .strip_prefix(p)
-                .is_some_and(|rest| rest.starts_with(':'))
-        })
-        .unwrap_or("other")
-}
-
-/// The reason of docs/spec/census.md#check-result of a `CLOSED` text: its NIP-01 prefix when the list has it, else
-/// `error`, as the census stores an unknown prefix.
-fn closed_reason(message: &str) -> CheckReason {
-    let prefix = message.split(':').next().unwrap_or_default();
-    match prefix {
-        "auth-required" => CheckReason::AuthRequired,
-        "payment-required" => CheckReason::PaymentRequired,
-        "pow" => CheckReason::Pow,
-        "restricted" => CheckReason::Restricted,
-        "blocked" => CheckReason::Blocked,
-        "rate-limited" => CheckReason::RateLimited,
-        "invalid" => CheckReason::Invalid,
-        "unsupported" => CheckReason::Unsupported,
-        "duplicate" => CheckReason::Duplicate,
-        "mute" => CheckReason::Mute,
-        _ => CheckReason::Error,
     }
 }
 

@@ -1100,7 +1100,7 @@ mod actor {
     /// any other `CLOSED` cost the socket: a new connection on the failure ladder. `rate-limited:` keeps the socket
     /// and subscribes again after the larger of 60 s and the relay's value (±20%), with the recovery `REQ`.
     #[tokio::test(start_paused = true)]
-    async fn closed_prefix_sets_status() {
+    async fn closed_text_sets_status() {
         for (text, status) in [
             ("auth-required: sign in", Status::RefusedAuth),
             ("restricted: members only", Status::RefusedAuth),
@@ -1160,6 +1160,126 @@ mod actor {
             end.ended_ms,
             run.clock.unix_ms_at(tokio::time::Instant::now())
         );
+    }
+
+    /// The `CLOSED` texts of `live_and_walk_read_closed_alike`, each with the status of the session it ends, by
+    /// docs/spec/collect.md#sessions and the NIP-01 rule "a machine-readable single-word prefix followed by a `:`":
+    /// a word with no `:`, in another case or unknown is no prefix, so the session ends `interrupted`. The texts are
+    /// relay input: a failure names a case by its index, never by its text.
+    fn closed_cases() -> Vec<(String, Status)> {
+        let mut cases: Vec<(String, Status)> = [
+            ("auth-required", Status::Interrupted),
+            ("auth-required: sign in", Status::RefusedAuth),
+            ("restricted:", Status::RefusedAuth),
+            ("Auth-Required: sign in", Status::Interrupted),
+            ("auth-required : sign in", Status::Interrupted),
+            ("restricted", Status::Interrupted),
+            ("", Status::Interrupted),
+            ("bye", Status::Interrupted),
+            ("not-a-prefix: x", Status::Interrupted),
+            ("error: shutting down", Status::Interrupted),
+            ("rate-limited", Status::Interrupted),
+            ("rate-limited: slow down", Status::Refused),
+        ]
+        .map(|(t, s)| (t.to_owned(), s))
+        .into();
+        // Far above any human-readable text, below the message limit.
+        cases.push((
+            format!("restricted:{}", "x".repeat(100_000)),
+            Status::RefusedAuth,
+        ));
+        cases
+    }
+
+    /// `["CLOSED",<sub>,<text>]`: the texts of `closed_cases` need no JSON escape.
+    fn closed_msg(sub: &str, text: &str) -> String {
+        format!(r#"["CLOSED","{sub}","{text}"]"#)
+    }
+
+    /// The live session of a scripted relay that the relay ends with `CLOSED` and `text`; with `stop`, the actor is
+    /// stopped in the same wake. The ends of the live session, one or none, after the actor ended.
+    async fn live_closed(text: &str, stop: bool) -> Vec<SessionEnd> {
+        let (mut run, mut relay, _) = scripted().await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let open = run.open().await;
+        assert_eq!(open.method, Method::Live);
+        write(&mut relay, &closed_msg("live", text)).await;
+        if !stop {
+            let (_, end) = run.until_end().await;
+            assert_eq!(end.session, open.session);
+            return vec![end];
+        }
+        ends_of(open.session, run.stop(Stop::Removed).await)
+    }
+
+    /// The history walk of one window on a history-only actor and a scripted relay, which answers its first `REQ`
+    /// with `CLOSED` and `text`; with `stop`, the actor is stopped in the same wake. Then the relay sends the same
+    /// `CLOSED` again, as to a subscription restarted on the relay: it answers nothing. The ends of the walk.
+    async fn walk_closed(text: &str, stop: bool) -> Vec<SessionEnd> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = crate::common::actor::spawn_probe(listener.local_addr().unwrap());
+        let w = Window {
+            t_from: 1_000,
+            t_to: 2_000,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (tcp, _) = bounded("dial", listener.accept()).await.unwrap();
+        tcp.set_nodelay(true).unwrap();
+        let mut relay = bounded("upgrade", tokio_tungstenite::accept_async(tcp))
+            .await
+            .unwrap();
+        let req = read(&mut relay).await;
+        let sub = req
+            .strip_prefix(r#"["REQ",""#)
+            .and_then(|r| r.split('"').next())
+            .unwrap()
+            .to_owned();
+        write(&mut relay, &closed_msg(&sub, text)).await;
+        if stop {
+            return ends_of(SessionId(101), run.stop(Stop::Removed).await);
+        }
+        let (_, end) = run.until_end().await;
+        assert_eq!((end.session, end.method), (SessionId(101), Method::Req));
+        // The socket may be gone: the second `CLOSED` then never arrives, which answers nothing too.
+        let _ = relay.send(Message::text(closed_msg(&sub, text))).await;
+        let rest = run.stop(Stop::Clean).await;
+        assert!(ends_of(SessionId(101), rest).is_empty());
+        vec![end]
+    }
+
+    /// The ends of `session` among `reports`.
+    fn ends_of(session: SessionId, reports: Vec<Report>) -> Vec<SessionEnd> {
+        reports
+            .into_iter()
+            .filter_map(|r| match r {
+                Report::SessionEnd(e) if e.session == session => Some(e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Property (#1669): a live session and a history walk read one `CLOSED` text the same way, by its NIP-01 prefix
+    /// (`Closed`): the same status for each text of `closed_cases`, also for a bare `auth-required` with no `:`,
+    /// which ended a walk `refused_auth` and a live session `interrupted` before. A stop in the same wake as the
+    /// `CLOSED` ends the session once, with that status or `interrupted`; a `CLOSED` repeated after the end answers
+    /// nothing. Source of truth: the status rows of docs/spec/collect.md#sessions, written by hand in `closed_cases`.
+    #[tokio::test(start_paused = true)]
+    async fn live_and_walk_read_closed_alike() {
+        for (i, (text, want)) in closed_cases().iter().enumerate() {
+            let live = live_closed(text, false).await;
+            let walk = walk_closed(text, false).await;
+            assert_eq!((live[0].status, walk[0].status), (*want, *want), "case {i}");
+            for ends in [live_closed(text, true).await, walk_closed(text, true).await] {
+                let [end] = ends.as_slice() else {
+                    panic!("case {i}: want one end, got {}", ends.len());
+                };
+                assert!(
+                    end.status == *want || end.status == Status::Interrupted,
+                    "case {i}: {:?}",
+                    end.status
+                );
+            }
+        }
     }
 
     /// `n` copies in a live session, the ones at the 1-based positions of `bad` invalid: alternately a broken
