@@ -991,17 +991,15 @@ async fn collection_follows_the_secret_file() {
         fix.contains(&format!("DROP NAMED COLLECTION {}", own.name)),
         "{fix}"
     );
-    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
-    let tries: u64 = ch
-        .query(
+    let tries = logged(ch, 2, || {
+        ch.query(
             "SELECT count() FROM system.query_log WHERE event_time_microseconds >= toDateTime64(?, 6) \
              AND exception_code = 36 AND startsWith(query, ?)",
         )
         .bind(&since)
         .bind(format!("ALTER NAMED COLLECTION {} SET", own.name))
-        .fetch_one()
-        .await
-        .unwrap();
+    })
+    .await;
     assert_eq!(tries, 2, "the ALTER runs twice");
     ch.query(&format!("DROP NAMED COLLECTION {}", own.name))
         .execute()
@@ -1011,23 +1009,47 @@ async fn collection_follows_the_secret_file() {
     // g. `backup run` writes `bb_backup`, with the test values: its ALTER is in the query log of the test database.
     let shared = target(&db).await;
     run(db.store(), &shared, plan(start())).await.unwrap();
-    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
-    let writes: u64 = ch
-        .query(
+    let writes = logged(ch, 1, || {
+        ch.query(
             "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
              AND startsWith(query, 'ALTER NAMED COLLECTION bb_backup SET')",
         )
         .bind(db.name())
-        .fetch_one()
-        .await
-        .unwrap();
+    })
+    .await;
     assert_eq!(writes, 1);
     clean(&shared).await;
 }
 
+/// The count that `query` reads from `system.query_log`, which waits for `n`. ClickHouse sends the answer of a query
+/// before it adds the row of that query to the query log (`finishExecutedQuery`: the answer, then `onFinish`), so a
+/// `SYSTEM FLUSH LOGS` just after the answer can come before that row (#1602): the read is made again until it counts
+/// `n`, at most 100 times; then the caller's assertion shows the count as it is.
+async fn logged(
+    ch: &clickhouse::Client,
+    n: u64,
+    query: impl Fn() -> clickhouse::query::Query,
+) -> u64 {
+    let mut count = 0;
+    for _ in 0..100 {
+        ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+        count = query().fetch_one().await.unwrap();
+        if count >= n {
+            break;
+        }
+    }
+    count
+}
+
 // Property (docs/spec/deploy.md#backup: the collection stays in place at every instant): a write of the collection never
-// takes it away from a BACKUP that runs at the same time. Source of truth: the result of each BACKUP, as ClickHouse
-// gives it. With DROP then CREATE, 40 to 45 % of such BACKUPs failed (measured), so 20 catch that form.
+// takes it away from a BACKUP that runs at the same time, and no BACKUP holds a write back. Source of truth: the result
+// of each BACKUP, as ClickHouse gives it, and `system.processes` of ClickHouse.
+// a. 20 BACKUPs at once beside writes back to back: with DROP then CREATE, 40 to 45 % of such BACKUPs failed
+//    (measured), so 20 catch that form.
+// b. One BACKUP held long by ClickHouse itself (1 MB at `max_backup_bandwidth` 250 KB/s, 3.7 s measured; on 2 cores a
+//    short BACKUP can end before a write does): a write that starts after it is in `system.processes` and ends while it
+//    is still there ran inside it. A write that waits for the BACKUPs to end never finds it still there. One writer at a
+//    time in a and b, so a DROP then CREATE form meets only the BACKUPs, never a second writer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn collection_write_under_backup() {
     let db = TempDb::new().await;
@@ -1036,14 +1058,13 @@ async fn collection_write_under_backup() {
     let target = own.target(&db, SECRET).await;
     let ch = db.clickhouse();
     target.write_collection(ch).await.unwrap();
+
+    // a.
     let stop = std::sync::atomic::AtomicBool::new(false);
     let writes = async {
-        let mut n = 0_u32;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             target.write_collection(ch).await.unwrap();
-            n += 1;
         }
-        n
     };
     let backups = async {
         let results =
@@ -1051,7 +1072,7 @@ async fn collection_write_under_backup() {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         results
     };
-    let (writes, results) = tokio::join!(writes, backups);
+    let ((), results) = tokio::join!(writes, backups);
     let failed: Vec<String> = results
         .into_iter()
         .filter_map(|r| r.err().map(|e| e.to_string()))
@@ -1061,7 +1082,58 @@ async fn collection_write_under_backup() {
         "{} of 20 failed: {failed:?}",
         failed.len()
     );
-    assert!(writes >= 2, "{writes} writes ran beside the BACKUPs");
+
+    // b.
+    ch.query("CREATE TABLE slow (x String) ENGINE = MergeTree ORDER BY tuple()")
+        .execute()
+        .await
+        .unwrap();
+    ch.query("INSERT INTO slow SELECT randomString(1000) FROM numbers(1000)")
+        .execute()
+        .await
+        .unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let slow = async {
+        let result = ch
+            .query(&format!(
+                "BACKUP TABLE slow TO {} SETTINGS max_backup_bandwidth = 250000",
+                target.clickhouse("pieces/probe/slow")
+            ))
+            .execute()
+            .await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        result
+    };
+    let probe = async {
+        let mut inside = false;
+        while !inside && !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let backup: Option<String> = ch
+                .query(
+                    "SELECT query_id FROM system.processes WHERE current_database = ? \
+                     AND startsWith(query, 'BACKUP TABLE slow')",
+                )
+                .bind(db.name())
+                .fetch_optional()
+                .await
+                .unwrap();
+            let Some(backup) = backup else {
+                tokio::task::yield_now().await;
+                continue;
+            };
+            target.write_collection(ch).await.unwrap();
+            let still: u64 = ch
+                .query("SELECT count() FROM system.processes WHERE query_id = ?")
+                .bind(&backup)
+                .fetch_one()
+                .await
+                .unwrap();
+            inside = still == 1;
+        }
+        inside
+    };
+    let (slow, inside) = tokio::join!(slow, probe);
+    slow.unwrap();
+    assert!(inside, "no write ran inside the long BACKUP");
     clean(&target).await;
 }
 

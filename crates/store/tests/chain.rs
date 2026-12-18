@@ -2803,6 +2803,8 @@ mod chain {
         deadline: tokio::sync::watch::Receiver<Option<i64>>,
         cold: tokio::sync::watch::Receiver<ColdBytes>,
         length: tokio::sync::watch::Sender<Duration>,
+        /// `Writer::chain_running` of the chain's writer; a test takes it to drop it.
+        running: Option<tokio::sync::watch::Receiver<Option<std::time::SystemTime>>>,
         chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
         last: u64,
         registry: prometheus_client::registry::Registry,
@@ -2827,6 +2829,7 @@ mod chain {
                 clock: Arc::new(clock.clone()),
             });
             let cold = w.cold();
+            let running = Some(w.chain_running());
             let (tx, rx) = tokio::sync::mpsc::channel(64);
             let (acks_tx, acks) = tokio::sync::watch::channel(None);
             let last =
@@ -2840,6 +2843,7 @@ mod chain {
                 clock,
                 cold,
                 length,
+                running,
                 chain,
                 last,
                 registry,
@@ -2907,6 +2911,158 @@ mod chain {
             self.chain.abort();
             let _ = self.chain.await;
         }
+    }
+
+    /// The time of `ms` on the clock of the chain.
+    fn time_of(ms: i64) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
+    }
+
+    /// Holds `batch` on the test's connection until its `COMMIT`: an epoch transaction waits at its `batch` row, and a
+    /// read of the table goes on.
+    async fn hold_batch(db: &TempDb) {
+        db.postgres()
+            .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+            .await
+            .unwrap();
+    }
+
+    /// The pid of a backend other than `not` that waits for the lock on `batch`: an epoch transaction that the hold
+    /// stopped.
+    async fn batch_waiter(db: &TempDb, not: Option<i32>) -> i32 {
+        let wait = async {
+            loop {
+                let rows = db
+                    .postgres()
+                    .query(
+                        "SELECT pid FROM pg_locks WHERE relation = 'batch'::regclass AND NOT granted",
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+                if let Some(pid) = rows.iter().map(|r| r.get(0)).find(|p| Some(*p) != not) {
+                    return pid;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(600), wait)
+            .await
+            .unwrap_or_else(|_| panic!("no epoch transaction waits for batch in 600 s"))
+    }
+
+    async fn batch_rows(db: &TempDb, epoch: u64) -> i64 {
+        pg_count(
+            db,
+            &format!("SELECT count(*) FROM batch WHERE epoch = {epoch}"),
+        )
+        .await
+    }
+
+    /// Waits for the ack of epoch `want`.
+    async fn ack_of(run: &mut Run, want: u64) -> Ack {
+        let ack = *run
+            .acks
+            .wait_for(|a| a.is_some_and(|a| a.epoch >= want))
+            .await
+            .unwrap();
+        let ack = ack.unwrap();
+        assert_eq!(ack.epoch, want);
+        run.last = want;
+        ack
+    }
+
+    // Property: over 50 epochs, `Writer::chain_running` is the seal time of the epoch from its take until its
+    // acknowledgement, and `None` after each acknowledgement and while the chain is idle; a receiver woken at each
+    // change sees exactly that sequence. The test holds `batch` in each epoch, so the chain is in flight for certain
+    // while the value is read. Source of truth: the clock the test sets, the acknowledgement channel and the `batch`
+    // rows read by SQL, and docs/spec/flow.md#governor ("publishes the time at which the chain took the epoch in
+    // flight (none after the acknowledgement)").
+    #[tokio::test]
+    async fn running_follows_the_chain() {
+        let db = TempDb::new().await;
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut running = run.running.take().unwrap();
+        let mut woken = running.clone();
+        let changes = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while woken.changed().await.is_ok() {
+                seen.push(*woken.borrow_and_update());
+            }
+            seen
+        });
+        let mut taken = Vec::new();
+        for _ in 0..50 {
+            let want = run.last + 1;
+            assert_eq!(*running.borrow(), None, "idle before epoch {want}");
+            assert_eq!(batch_rows(&db, want).await, 0);
+            hold_batch(&db).await;
+            let due = run.deadline().await;
+            run.clock.set(due);
+            let value =
+                *tokio::time::timeout(Duration::from_secs(600), running.wait_for(Option::is_some))
+                    .await
+                    .unwrap_or_else(|_| panic!("no take in 600 s"))
+                    .unwrap();
+            assert_eq!(value, Some(time_of(due)), "epoch {want}");
+            batch_waiter(&db, None).await;
+            assert_eq!(batch_rows(&db, want).await, 0);
+            assert!(run.acks.borrow().is_none_or(|a| a.epoch < want));
+            assert_eq!(*running.borrow(), Some(time_of(due)), "epoch {want}");
+            db.postgres().batch_execute("COMMIT").await.unwrap();
+            ack_of(&mut run, want).await;
+            assert_eq!(*running.borrow(), None, "at the ack of epoch {want}");
+            assert_eq!(batch_rows(&db, want).await, 1);
+            taken.push(time_of(due));
+        }
+        // The clean stop commits one more epoch, sealed at the clock of the last one.
+        taken.push(time_of(run.clock.now()));
+        let last = run.last + 1;
+        run.stop().await;
+        assert_eq!(batch_rows(&db, last).await, 1);
+        let want: Vec<_> = taken.into_iter().flat_map(|t| [Some(t), None]).collect();
+        assert_eq!(changes.await.unwrap(), want);
+    }
+
+    // Property: an epoch whose transaction fails and is sent again keeps the time of its first take, also after the
+    // clock passed the next deadline; a receiver made during the hold reads that time; with every receiver dropped,
+    // the chain acknowledges the epoch and the next one. Source of truth: the clock the test sets, the cancel of the
+    // waiting transaction by PostgreSQL (a new backend waits after it), the acknowledgement channel and the `batch`
+    // rows read by SQL.
+    #[tokio::test]
+    async fn running_keeps_the_first_take() {
+        let db = TempDb::new().await;
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let running = run.running.take().unwrap();
+        hold_batch(&db).await;
+        let due = run.deadline().await;
+        run.clock.set(due);
+        let first = batch_waiter(&db, None).await;
+        assert_eq!(*running.borrow(), Some(time_of(due)));
+
+        run.clock.set(due + 10_000);
+        let cancelled: bool = db
+            .postgres()
+            .query_one("SELECT pg_cancel_backend($1)", &[&first])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(cancelled);
+        // The writer opens a new connection after a failed transaction: a second backend waits.
+        batch_waiter(&db, Some(first)).await;
+        assert_eq!(batch_rows(&db, run.last + 1).await, 0);
+        assert_eq!(*running.borrow(), Some(time_of(due)), "sent again");
+        let late = running.clone();
+        assert_eq!(*late.borrow(), Some(time_of(due)), "made during the hold");
+
+        drop((running, late));
+        db.postgres().batch_execute("COMMIT").await.unwrap();
+        let want = run.last + 1;
+        ack_of(&mut run, want).await;
+        // The clock is past the next deadline, so the next epoch goes at once.
+        ack_of(&mut run, want + 1).await;
+        assert_eq!(batch_rows(&db, want).await, 1);
+        assert_eq!(batch_rows(&db, want + 1).await, 1);
+        run.stop().await;
     }
 
     // Property: a length sent on the governor's channel holds from the next epoch: the open epoch keeps the deadline
