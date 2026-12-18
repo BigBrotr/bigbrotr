@@ -1,11 +1,14 @@
-//! `bigbrotr backup run` (docs/spec/deploy.md#backup, docs/spec/cli.md#backup): under the job lock `backup`, expiry,
+//! `bigbrotr backup run`, `backup verify` (`verify`), `backup list` (`list`) and their target, manifest and lock.
+//! `backup run` (docs/spec/deploy.md#backup, docs/spec/cli.md#backup): under the job lock `backup`, expiry,
 //! then the PostgreSQL tables from one instant, each changed record partition as a ClickHouse `BACKUP` piece chained on
 //! the piece of the newest complete manifest, the config files, `BACKUP.json` last, and expiry again. No step reads or
 //! writes a key: the PostgreSQL tables and the config files hold none, and the S3 credentials go to ClickHouse only
 //! as the named collection.
 
+pub mod list;
 pub mod manifest;
 pub mod target;
+pub mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -17,8 +20,11 @@ use futures_util::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::target::{Target, failed, safe_segment};
+use self::verify::{Scope, Verify, VerifyDoc};
+use super::Facts;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
@@ -30,7 +36,7 @@ const DRAIN_POLL: Duration = Duration::from_secs(1);
 
 /// The record tables in the reverse order of the write chain: a restored backup has no sighting without its event and
 /// no session beyond the data. The other record tables follow in name order.
-const ORDER: [&str; 5] = ["sessions", "samples", "sightings", "transitions", "events"];
+pub(crate) const ORDER: [&str; 5] = ["sessions", "samples", "sightings", "transitions", "events"];
 
 /// The markers of the block of `.env` that `config env` writes; the lines between them are not the operator's.
 const ENV_BLOCK: (&str, &str) = ("# >>> bigbrotr config env", "# <<< bigbrotr config env");
@@ -42,6 +48,23 @@ pub enum BackupCmd {
         /// A name for this backup; the newest backup with a tag is kept apart from the 35 days
         #[arg(long, value_name = "T", value_parser = tag)]
         tag: Option<String>,
+        #[arg(skip)]
+        facts: Facts,
+    },
+    /// Prove a backup now: the next partition of the newest one, or of <ID>; every partition with --all
+    Verify {
+        /// The backup id or its tag; the newest backup when absent
+        id: Option<String>,
+        /// Every partition of the backup, one at a time, in the space of one
+        #[arg(long, requires = "id")]
+        all: bool,
+        #[arg(skip)]
+        facts: Facts,
+    },
+    /// The complete backups at BIGBROTR_BACKUP_URL, newest first
+    List {
+        #[arg(skip)]
+        facts: Facts,
     },
 }
 
@@ -71,46 +94,80 @@ pub struct Run {
 }
 
 impl BackupCmd {
-    /// The command of the binary: the target from `BIGBROTR_BACKUP_URL` and `BIGBROTR_BACKUP_CREDENTIALS_FILE`, the
-    /// config files from `BIGBROTR_CONFIG` and the `.env` of the working folder (the install folder in the `cli`
-    /// container).
-    pub async fn run(self, store: &Store) -> Result<RunDoc, Error> {
-        let BackupCmd::Run { tag } = self;
-        let url = std::env::var("BIGBROTR_BACKUP_URL").map_err(|_| Error::BackupRefused {
-            reason: "no backup target: BIGBROTR_BACKUP_URL is not set".to_owned(),
-            fix: "set BIGBROTR_BACKUP_URL in .env, then bigbrotr config env (docs/spec/deploy.md#backup)"
-                .to_owned(),
-        })?;
-        let target = Target::parse(&url, credentials)?;
-        let mut config = Vec::new();
-        let toml = std::env::var("BIGBROTR_CONFIG")
-            .unwrap_or_else(|_| "/etc/bigbrotr/bigbrotr.toml".to_owned());
-        if let Some(bytes) = read_optional(&toml)? {
-            config.push(ConfigFile {
-                name: "bigbrotr.toml",
-                bytes,
-            });
+    /// The command of the binary: the target of `Facts`; for `run` the config files from `BIGBROTR_CONFIG` and the
+    /// `.env` of the working folder (the install folder in the `cli` container).
+    pub async fn run(self, store: &Store) -> Result<Report, Error> {
+        match self {
+            BackupCmd::Run { tag, facts } => {
+                let target = facts.target()?;
+                let mut config = Vec::new();
+                let toml = std::env::var("BIGBROTR_CONFIG")
+                    .unwrap_or_else(|_| "/etc/bigbrotr/bigbrotr.toml".to_owned());
+                if let Some(bytes) = read_optional(&toml)? {
+                    config.push(ConfigFile {
+                        name: "bigbrotr.toml",
+                        bytes,
+                    });
+                }
+                if let Some(bytes) = read_optional(".env")? {
+                    config.push(ConfigFile {
+                        name: "env",
+                        bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
+                    });
+                }
+                let at = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+                let plan = Run {
+                    at,
+                    tag,
+                    config,
+                    lock_wait: LOCK_WAIT,
+                };
+                run(store, &target, plan).await.map(Report::Run)
+            }
+            BackupCmd::Verify { id, all, facts } => {
+                let scope = if all { Scope::All } else { Scope::Next };
+                let v = Verify {
+                    disk_free_min: facts.disk_free_min,
+                    lock_wait: LOCK_WAIT,
+                    sample: verify::SAMPLE,
+                };
+                verify::run(store, &facts.target()?, id.as_deref(), scope, &v)
+                    .await?
+                    .into_doc()
+                    .map(Report::Verify)
+            }
+            BackupCmd::List { facts } => list::run(store, &facts.target()?).await.map(Report::List),
         }
-        if let Some(bytes) = read_optional(".env")? {
-            config.push(ConfigFile {
-                name: "env",
-                bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
-            });
+    }
+}
+
+/// The document of a backup command.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Report {
+    Run(RunDoc),
+    Verify(VerifyDoc),
+    List(ListDoc),
+}
+
+impl Report {
+    /// The command completed and found no problem: for `verify`, every count and check passed.
+    pub fn ok(&self) -> bool {
+        match self {
+            Report::Run(d) => d.ok,
+            Report::Verify(d) => d.ok,
+            Report::List(d) => d.ok,
         }
-        let at = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        run(
-            store,
-            &target,
-            Run {
-                at,
-                tag,
-                config,
-                lock_wait: LOCK_WAIT,
-            },
-        )
-        .await
+    }
+
+    pub fn render(&self, marks: super::Marks) -> String {
+        match self {
+            Report::Run(d) => d.render(marks),
+            Report::Verify(d) => d.render(marks),
+            Report::List(d) => d.render(marks),
+        }
     }
 }
 
@@ -320,7 +377,7 @@ async fn act(
         refuse_same_file_system(store).await?;
     }
     let (id, cutoff) = ids(store, run.at).await?;
-    let lock = Lock::take(store, run.lock_wait, &id, run.tag.as_deref()).await?;
+    let lock = Lock::take(store, run.lock_wait, "backup run", &id, run.tag.as_deref()).await?;
     let result = backup(store, target, &run, &id, &cutoff, &lock, &mut pause).await;
     let ended = lock.end(result.is_ok()).await;
     let mut doc = result.map_err(|e| match e {
@@ -400,19 +457,47 @@ async fn ids(store: &Store, at: i64) -> Result<(String, String), Error> {
         .map_err(ch_error("the backup id"))
 }
 
-/// The job lock `backup` on a session of its own, and the `job` row of this run.
-struct Lock {
-    pg: tokio_postgres::Client,
-    job: i64,
+/// The job lock `backup` on a session of its own, and the `job` row of the command that holds it: `backup run`,
+/// `backup verify` or `restore` (docs/spec/deploy.md#backup, "One writer at the target").
+pub(crate) struct Lock {
+    pub(crate) pg: tokio_postgres::Client,
+    /// `None` for `restore`: its engines are empty, so there is no `job` table to write the row into yet.
+    job: Option<i64>,
 }
 
 impl Lock {
-    async fn take(
+    /// `by`: the command, as the busy message of another command names it; `id`: the backup it works on.
+    pub(crate) async fn take(
         store: &Store,
         wait: Duration,
+        by: &str,
         id: &str,
         tag: Option<&str>,
     ) -> Result<Lock, Error> {
+        let mut lock = Lock::bare(store, wait).await?;
+        let pg = &lock.pg;
+        // A running row whose lock nobody held belongs to a dead process.
+        pg.execute(
+            "UPDATE job SET state = 'failed', ended = now() WHERE name = 'backup' AND state = 'running'",
+            &[],
+        )
+        .await
+        .map_err(pg_error("end the backup job rows of a dead process"))?;
+        let args = serde_json::json!({ "by": by, "id": id, "tag": tag }).to_string();
+        let row = pg
+            .query_one(
+                "INSERT INTO job (name, args, state, started) VALUES ('backup', $1::text::jsonb, 'running', now()) \
+                 RETURNING id",
+                &[&args],
+            )
+            .await
+            .map_err(pg_error("write the backup job row"))?;
+        lock.job = Some(row.get(0));
+        Ok(lock)
+    }
+
+    /// The lock alone, with no `job` row.
+    pub(crate) async fn bare(store: &Store, wait: Duration) -> Result<Lock, Error> {
         let pg = super::lock_session(store, "backup").await?;
         // lock_timeout 0 waits for ever: at least 1 ms.
         let ms = wait.as_millis().max(1);
@@ -431,35 +516,19 @@ impl Lock {
         pg.batch_execute("RESET lock_timeout")
             .await
             .map_err(pg_error("reset the lock wait"))?;
-        // A running row whose lock nobody held belongs to a dead process.
-        pg.execute(
-            "UPDATE job SET state = 'failed', ended = now() WHERE name = 'backup' AND state = 'running'",
-            &[],
-        )
-        .await
-        .map_err(pg_error("end the backup job rows of a dead process"))?;
-        let args = serde_json::json!({ "by": "backup run", "id": id, "tag": tag }).to_string();
-        let row = pg
-            .query_one(
-                "INSERT INTO job (name, args, state, started) VALUES ('backup', $1::text::jsonb, 'running', now()) \
-                 RETURNING id",
-                &[&args],
-            )
-            .await
-            .map_err(pg_error("write the backup job row"))?;
-        Ok(Lock {
-            job: row.get(0),
-            pg,
-        })
+        Ok(Lock { pg, job: None })
     }
 
     /// The `job` row of the run gets its end; the lock ends with the session.
-    async fn end(self, ok: bool) -> Result<(), Error> {
+    pub(crate) async fn end(self, ok: bool) -> Result<(), Error> {
+        let Some(job) = self.job else {
+            return Ok(());
+        };
         let state = if ok { "done" } else { "failed" };
         self.pg
             .execute(
                 "UPDATE job SET state = $1, ended = now() WHERE id = $2",
-                &[&state, &self.job],
+                &[&state, &job],
             )
             .await
             .map_err(pg_error("end the backup job row"))?;
@@ -500,7 +569,7 @@ async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
 }
 
 /// The manifests at the target: the complete ones, newest last, and the ids of folders with no manifest.
-async fn manifests(target: &Target) -> Result<(Vec<Manifest>, Vec<String>), Error> {
+pub(crate) async fn manifests(target: &Target) -> Result<(Vec<Manifest>, Vec<String>), Error> {
     let mut complete = Vec::new();
     let mut incomplete = Vec::new();
     for id in target.children("backups").await? {
@@ -625,12 +694,18 @@ async fn backup(
     let newest = existing.last();
 
     let (postgres, files, pg_schema, cut) = copy_postgres(&lock.pg, target, id).await?;
-    let (tables, entries, rebased) =
-        copy_clickhouse(store, target, &reader, id, newest, pause).await?;
+    let Copied {
+        tables,
+        entries,
+        rebased,
+        written,
+    } = copy_clickhouse(store, target, &reader, id, newest, pause).await?;
 
     let mut config = Vec::new();
+    let mut config_bytes = 0;
     for file in &run.config {
         let rel = format!("config/{}", file.name);
+        config_bytes += u64::try_from(file.bytes.len()).unwrap_or(u64::MAX);
         target
             .put(&format!("backups/{id}/{rel}"), file.bytes.clone())
             .await?;
@@ -651,6 +726,8 @@ async fn backup(
         id: id.to_owned(),
         tag: run.tag.clone(),
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
+        database: reader.record.clone(),
+        bytes_written: written + postgres.bytes + config_bytes,
         schema: manifest::SchemaVersions {
             clickhouse: ch_schema,
             postgres: pg_schema,
@@ -785,7 +862,16 @@ struct Partition {
     top: i64,
 }
 
-type Copied = (Vec<TableDone>, Vec<TableEntry>, Vec<(String, String)>);
+/// What the copy of the record tables did.
+struct Copied {
+    tables: Vec<TableDone>,
+    /// The manifest entries.
+    entries: Vec<TableEntry>,
+    /// The partitions whose bad chain got a new base.
+    rebased: Vec<(String, String)>,
+    /// The bytes that the `BACKUP`s of this run wrote.
+    written: u64,
+}
 
 /// The active parts by partition of the record tables: those on the storage policy record, and the ledger, so a
 /// restore brings its migrations.
@@ -796,8 +882,7 @@ const RECORD_PARTS: &str = "FROM system.parts \
      GROUP BY table, partition_id ORDER BY table, partition_id";
 
 /// Each partition of each record table: the same piece as the newest complete manifest, or a `BACKUP` as a base or an
-/// increment on that manifest's piece. Returns the tables done, the manifest entries and the partitions that left a
-/// bad chain.
+/// increment on that manifest's piece.
 ///
 /// `rows` of a copied partition is read from its piece after its `BACKUP` (`PieceReader`), never from the table: the
 /// table changes under the run, in both directions. An uncopied partition keeps the `rows` of the entry it names again.
@@ -865,6 +950,7 @@ async fn copy_clickhouse(
     let mut tables = Vec::new();
     let mut entries = Vec::new();
     let mut rebased = Vec::new();
+    let mut written = 0;
     for table in order {
         let parts = by_table.remove(&table).unwrap_or_default();
         let counts = counts(store, &table).await?;
@@ -888,7 +974,7 @@ async fn copy_clickhouse(
             let now = counts.get(&p.partition_id).copied().unwrap_or(0);
             let named = last.get(&key);
             let choice = manifest::choose(named, now, p.changed != 0, chain_bad);
-            let (piece, chain) = match choice {
+            let (piece, chain, sizes) = match choice {
                 // Not copied: the entry of the newest manifest again, with the rows of its piece.
                 Choice::Same => {
                     entries.extend(named.cloned());
@@ -896,37 +982,39 @@ async fn copy_clickhouse(
                 }
                 Choice::Increment { base, chain } => {
                     match backup_piece(store, target, &p, &piece, Some(&base)).await {
-                        Ok(()) => {
+                        Ok(sizes) => {
                             done.increments.push(p.partition_id.clone());
-                            (piece, chain)
+                            (piece, chain, sizes)
                         }
                         // The named base is gone at the target: a piece that cannot chain starts a new base.
                         Err(Error::ClickHouse { source, .. })
                             if source.to_string().contains("BACKUP_NOT_FOUND") =>
                         {
                             target.remove(&piece).await?;
-                            backup_piece(store, target, &p, &piece, None).await?;
+                            let sizes = backup_piece(store, target, &p, &piece, None).await?;
                             done.bases.push(p.partition_id.clone());
-                            (piece, Vec::new())
+                            (piece, Vec::new(), sizes)
                         }
                         Err(e) => return Err(e),
                     }
                 }
                 Choice::Base => {
-                    backup_piece(store, target, &p, &piece, None).await?;
+                    let sizes = backup_piece(store, target, &p, &piece, None).await?;
                     done.bases.push(p.partition_id.clone());
                     if chain_bad {
                         rebased.push(key);
                     }
-                    (piece, Vec::new())
+                    (piece, Vec::new(), sizes)
                 }
             };
+            written += sizes.compressed_size;
             reached(pause, |at| matches!(at, Point::Copied(t) if t == table)).await;
             let rows = reader.rows(store, target, &p.table, &piece).await?;
             entries.push(TableEntry {
                 table: p.table,
                 partition: p.partition_id,
                 rows,
+                bytes: sizes.total_size,
                 piece,
                 chain,
             });
@@ -957,7 +1045,12 @@ async fn copy_clickhouse(
         let named = entries.iter().filter(|e| e.table == done.table).count();
         done.partitions = u64::try_from(named).unwrap_or(u64::MAX);
     }
-    Ok((tables, entries, rebased))
+    Ok(Copied {
+        tables,
+        entries,
+        rebased,
+        written,
+    })
 }
 
 /// `count()` of each partition of `table` now. Only the choice of the piece reads it: a partition with the count of
@@ -1072,30 +1165,49 @@ impl PieceReader {
     }
 }
 
+/// The sizes of one `BACKUP` as `system.backups` gives them.
+#[derive(Clone, Copy, Debug, Default, clickhouse::Row, Deserialize)]
+struct Sizes {
+    /// Every file that a restore of the piece reads, the files of its base included: the bytes of the partition.
+    total_size: u64,
+    /// The bytes that this `BACKUP` wrote at the target.
+    compressed_size: u64,
+}
+
 async fn backup_piece(
     store: &Store,
     target: &Target,
     p: &Partition,
     piece: &str,
     base: Option<&str>,
-) -> Result<(), Error> {
+) -> Result<Sizes, Error> {
     let settings = base.map_or_else(String::new, |b| {
         format!(" SETTINGS base_backup = {}", target.clickhouse(b))
     });
-    store
-        .clickhouse()
-        .query(&format!(
-            "BACKUP TABLE {} PARTITION ID '{}' TO {}{settings}",
-            p.table,
-            p.partition_id,
-            target.clickhouse(piece)
-        ))
-        .execute()
-        .await
-        .map_err(ch_error(format!(
+    let at = || {
+        ch_error(format!(
             "BACKUP of {} partition {}",
             p.table, p.partition_id
-        )))
+        ))
+    };
+    let destination = target.clickhouse(piece);
+    let ch = store.clickhouse();
+    ch.query(&format!(
+        "BACKUP TABLE {} PARTITION ID '{}' TO {destination}{settings}",
+        p.table, p.partition_id
+    ))
+    .execute()
+    .await
+    .map_err(at())?;
+    // The piece folder holds the backup id of this run, so the newest created row of its name is this `BACKUP`.
+    ch.query(
+        "SELECT total_size, compressed_size FROM system.backups WHERE name = ? AND status = 'BACKUP_CREATED' \
+         ORDER BY end_time DESC LIMIT 1",
+    )
+    .bind(&destination)
+    .fetch_one::<Sizes>()
+    .await
+    .map_err(at())
 }
 
 #[cfg(test)]

@@ -7,10 +7,13 @@ mod backup;
 mod compact;
 mod doctor;
 mod governor;
+mod list;
 mod prune;
 mod reconcile;
+mod restore;
 mod scrub;
 mod unmigrated;
+mod verify;
 
 use std::sync::OnceLock;
 

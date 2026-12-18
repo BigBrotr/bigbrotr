@@ -3,6 +3,7 @@
 //! nothing. The two invariants that read the record come from `invariant_day` for the checked days and are read on
 //! the record for the days after them; `--full` reads every day again.
 
+mod backup;
 mod day;
 mod parts;
 
@@ -19,7 +20,7 @@ pub use parts::Parts;
 
 use super::progress::{self, Bar};
 use super::prune::Run;
-use super::{Marks, PER_PARTITION, gigabytes, thousands};
+use super::{Facts, Marks, PER_PARTITION, gigabytes, thousands};
 use crate::migrations::{self, Mode, Step};
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::invariant_day::Invariant;
@@ -53,6 +54,9 @@ pub struct DoctorDoc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parts: Option<Parts>,
     pub disk: DiskFree,
+    /// Absent with no backup target (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupState>,
     /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prune: Option<PruneInProgress>,
@@ -148,12 +152,38 @@ pub struct PruneInProgress {
     pub step: u8,
 }
 
-/// The disk of the record (docs/spec/flow.md#disk). The thresholds need `disk_free_min` of the configuration file,
-/// which a database command does not read at v0.1.
+/// The disk of the record (docs/spec/flow.md#disk), with the thresholds of `disk_free_min` (`Facts`) on the record
+/// now (`disk::thresholds`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct DiskFree {
     pub free_bytes: u64,
     pub free_ratio: f64,
+    /// Below this free space ClickHouse refuses inserts (v0.3).
+    pub refuse_bytes: u64,
+    /// Below it every live subscription closes (v0.3).
+    pub collection_stop_bytes: u64,
+    /// Below it history, rebuilds, compaction and `backup verify` stop (v0.3).
+    pub history_stop_bytes: u64,
+}
+
+/// The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target
+/// (v0.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BackupState {
+    /// The kind of the target, `file` or `s3`: never its path, bucket or credentials.
+    pub target: String,
+    /// The start of the newest complete backup, RFC 3339; `null` with none.
+    pub last_ok_at: Option<String>,
+    pub verify: VerifyState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct VerifyState {
+    /// The partitions of the newest backup proven in the current cycle, and all its partitions.
+    pub cycle_done: u64,
+    pub cycle_total: u64,
+    /// The newest failed proof, RFC 3339; `null` with none.
+    pub last_failure_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -198,14 +228,32 @@ const RECONCILE_AGAIN: &str =
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
 const REPORT: &str = "open an issue and attach: bigbrotr doctor --json";
 
-pub(crate) async fn run(store: &Store, full: bool) -> Result<DoctorDoc, Error> {
-    check(store, ACK_WAIT, day::today(), full).await
+/// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` and the backup target.
+pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, Error> {
+    let target = facts.backup_url.as_ref().map(|_| facts.target());
+    check(
+        store,
+        ACK_WAIT,
+        day::today(),
+        full,
+        facts.disk_free_min,
+        target,
+    )
+    .await
 }
 
 /// `doctor` with `wait` in place of `ACK_WAIT`: a test takes the bound away, or reaches it, with no wall clock.
 #[cfg(feature = "testkit")]
 pub async fn run_waiting(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
-    check(store, wait, day::today(), false).await
+    check(
+        store,
+        wait,
+        day::today(),
+        false,
+        disk::DiskFreeMin::Auto,
+        None,
+    )
+    .await
 }
 
 /// `doctor` on the insert day `today`, with `wait` in place of `ACK_WAIT`, and with `--full` when `full`.
@@ -216,7 +264,18 @@ pub async fn run_at(
     today: Day,
     full: bool,
 ) -> Result<DoctorDoc, Error> {
-    check(store, wait, today, full).await
+    check(store, wait, today, full, disk::DiskFreeMin::Auto, None).await
+}
+
+/// `doctor` with the facts of a test: `disk_free_min`, and the backup target, or the error that reading it gave.
+#[cfg(feature = "testkit")]
+pub async fn run_with(
+    store: &Store,
+    wait: Duration,
+    disk_free_min: disk::DiskFreeMin,
+    target: Option<Result<crate::ops::backup::target::Target, Error>>,
+) -> Result<DoctorDoc, Error> {
+    check(store, wait, day::today(), false, disk_free_min, target).await
 }
 
 /// What a run reads of the record, once the schema is current.
@@ -236,7 +295,14 @@ struct Record {
     unclean: Option<(Day, String)>,
 }
 
-async fn check(store: &Store, wait: Duration, today: Day, full: bool) -> Result<DoctorDoc, Error> {
+async fn check(
+    store: &Store,
+    wait: Duration,
+    today: Day,
+    full: bool,
+    disk_free_min: disk::DiskFreeMin,
+    target: Option<Result<crate::ops::backup::target::Target, Error>>,
+) -> Result<DoctorDoc, Error> {
     let engines = engines(store).await?;
     let pending = migrations::migrate(store, Mode::Check).await?;
     let schema = Schemas::of(&pending);
@@ -266,6 +332,11 @@ async fn check(store: &Store, wait: Duration, today: Day, full: bool) -> Result<
         None
     };
     let volume = disk::volume(store).await?;
+    let guards = disk::thresholds(disk_free_min.value(volume, &disk::partitions(store).await?));
+    let backup = match target {
+        None => None,
+        Some(target) => Some(backup::read(store, target).await),
+    };
     Ok(DoctorDoc::new(
         engines,
         schema,
@@ -273,15 +344,30 @@ async fn check(store: &Store, wait: Duration, today: Day, full: bool) -> Result<
         DiskFree {
             free_bytes: volume.free,
             free_ratio: volume.free_ratio(),
+            refuse_bytes: guards.refuse,
+            collection_stop_bytes: guards.collection,
+            history_stop_bytes: guards.history,
         },
+        backup,
     ))
 }
 
 impl DoctorDoc {
-    fn new(engines: Engines, schema: Schemas, record: Option<Record>, disk: DiskFree) -> DoctorDoc {
+    fn new(
+        engines: Engines,
+        schema: Schemas,
+        record: Option<Record>,
+        disk: DiskFree,
+        backup: Option<backup::Read>,
+    ) -> DoctorDoc {
         let mut findings = schema.findings();
         let mut checks = 4;
         let mut warn = 0;
+        let backup = backup.map(|read| {
+            checks += 1;
+            findings.extend(read.finding);
+            read.state
+        });
         let running = record.as_ref().and_then(|r| r.prune.clone());
         if let Some(run) = &running {
             findings.push(Finding {
@@ -385,6 +471,7 @@ impl DoctorDoc {
             detached_parts,
             parts,
             disk,
+            backup,
             prune: running.map(|r| PruneInProgress {
                 id: r.id,
                 what: "months".to_owned(),
@@ -479,12 +566,29 @@ impl DoctorDoc {
                 mark(p.uncovered == 0)
             );
         }
+        let d = &self.disk;
         let _ = writeln!(
             s,
-            "disk        {} free · {:.1} %",
-            gigabytes(self.disk.free_bytes),
-            self.disk.free_ratio * 100.0
+            "disk        {} free · {:.1} % · history stops at {}, collection at {}, inserts refused at {} {}",
+            gigabytes(d.free_bytes),
+            d.free_ratio * 100.0,
+            gigabytes(d.history_stop_bytes),
+            gigabytes(d.collection_stop_bytes),
+            gigabytes(d.refuse_bytes),
+            mark(d.free_bytes > d.history_stop_bytes)
         );
+        if let Some(b) = &self.backup {
+            let v = &b.verify;
+            let _ = writeln!(
+                s,
+                "backup      {} · last ok {} · verified {} of {} partitions this cycle · last failure {}",
+                b.target,
+                b.last_ok_at.as_deref().unwrap_or("never"),
+                v.cycle_done,
+                v.cycle_total,
+                v.last_failure_at.as_deref().unwrap_or("none")
+            );
+        }
         let _ = writeln!(
             s,
             "{} {} ok · {} warnings · {} problems",

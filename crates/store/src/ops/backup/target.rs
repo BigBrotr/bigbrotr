@@ -584,7 +584,7 @@ fn refused(reason: &str) -> Error {
     }
 }
 
-pub(super) fn failed(detail: String) -> Error {
+pub(crate) fn failed(detail: String) -> Error {
     Error::BackupFailed {
         detail,
         fix: FIX_TARGET.to_owned(),

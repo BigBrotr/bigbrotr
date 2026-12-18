@@ -8,17 +8,50 @@ pub mod doctor;
 pub mod progress;
 pub mod prune;
 pub mod reconcile;
+pub mod restore;
 pub mod scrub;
 
 use bigbrotr_core::doc::Document;
 use serde::Serialize;
 
+use self::backup::target::Target;
+use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
 use crate::{Error, Store};
 
+/// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file and the backup
+/// target `BIGBROTR_BACKUP_URL`. A database command does not read the configuration file: the app that has read it sets
+/// `disk_free_min`. clap fills it with `Default`, the environment of the process and the default of the file, `auto`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub disk_free_min: DiskFreeMin,
+    /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
+    pub backup_url: Option<String>,
+}
+
+impl Default for Facts {
+    fn default() -> Facts {
+        Facts {
+            disk_free_min: DiskFreeMin::Auto,
+            backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
+        }
+    }
+}
+
+impl Facts {
+    /// The target of `backup_url`, with the S3 credentials of `BIGBROTR_BACKUP_CREDENTIALS_FILE`; no target is a refusal.
+    pub fn target(&self) -> Result<Target, Error> {
+        let url = self.backup_url.as_deref().ok_or_else(|| Error::BackupRefused {
+            reason: "no backup target: BIGBROTR_BACKUP_URL is not set".to_owned(),
+            fix: "set BIGBROTR_BACKUP_URL in .env, then bigbrotr config env (docs/spec/deploy.md#backup)".to_owned(),
+        })?;
+        Target::parse(url, backup::credentials)
+    }
+}
+
 #[derive(clap::Subcommand, Debug)]
 pub enum OpsCmd {
-    /// run
+    /// run | verify | list
     #[command(subcommand)]
     Backup(backup::BackupCmd),
     /// Check engines, schema, data and the invariants of the record (docs/spec/cli.md#doctor)
@@ -26,6 +59,8 @@ pub enum OpsCmd {
         /// Read every insert day of the record again, in place of the stored checks of the closed days
         #[arg(long)]
         full: bool,
+        #[arg(skip)]
+        facts: Facts,
     },
     /// Rebuild cursors and identities from the record
     Reconcile,
@@ -44,7 +79,7 @@ pub enum OpsCmd {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum OpsReport {
-    Backup(backup::RunDoc),
+    Backup(backup::Report),
     Doctor(Box<doctor::DoctorDoc>),
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
@@ -58,6 +93,16 @@ impl OpsCmd {
             name: "backup.run",
             major: 1,
             schema: || schemars::schema_for!(backup::RunDoc),
+        },
+        Document {
+            name: "backup.verify",
+            major: 1,
+            schema: || schemars::schema_for!(backup::verify::VerifyDoc),
+        },
+        Document {
+            name: "backup.list",
+            major: 1,
+            schema: || schemars::schema_for!(backup::list::ListDoc),
         },
         Document {
             name: "doctor",
@@ -88,7 +133,7 @@ impl OpsCmd {
         }
         match self {
             OpsCmd::Backup(cmd) => cmd.run(store).await.map(OpsReport::Backup),
-            OpsCmd::Doctor { full } => doctor::run(store, full)
+            OpsCmd::Doctor { full, facts } => doctor::run(store, full, &facts)
                 .await
                 .map(|d| OpsReport::Doctor(Box::new(d))),
             OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
@@ -102,7 +147,7 @@ impl OpsReport {
     /// docs/spec/cli.md#exit-codes: 3 when a check completed and found a problem, else 0.
     pub fn exit_code(&self) -> u8 {
         let ok = match self {
-            OpsReport::Backup(b) => b.ok,
+            OpsReport::Backup(b) => b.ok(),
             OpsReport::Doctor(d) => d.ok,
             // It repairs what the record proves and says what it did: 0 (docs/spec/cli.md#short-commands).
             OpsReport::Reconcile(_) => true,

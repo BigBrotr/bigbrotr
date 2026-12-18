@@ -28,10 +28,13 @@ use serde_json::Value;
 use super::{W_MS, another_store, copy, json, record, schema_errors, session};
 
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
-    let report = OpsCmd::Doctor { full: false }
-        .run(db.store())
-        .await
-        .unwrap();
+    let report = OpsCmd::Doctor {
+        full: false,
+        facts: Default::default(),
+    }
+    .run(db.store())
+    .await
+    .unwrap();
     let doc = match &report {
         OpsReport::Doctor(d) => (**d).clone(),
         other => panic!("not a doctor document: {other:?}"),
@@ -263,8 +266,14 @@ async fn epoch_during_the_run_is_no_fault() {
         .batch_execute("BEGIN; LOCK TABLE cursor IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let mut run =
-        tokio::spawn(async move { OpsCmd::Doctor { full: false }.run(&doctor_store).await });
+    let mut run = tokio::spawn(async move {
+        OpsCmd::Doctor {
+            full: false,
+            facts: Default::default(),
+        }
+        .run(&doctor_store)
+        .await
+    });
     tokio::select! {
         () = waiting(&db) => {}
         r = &mut run => panic!("doctor ended before it read the cursors: {r:?}"),
@@ -1847,10 +1856,13 @@ async fn journal_row_hides_only_its_cut_bodies() {
         .execute("UPDATE epoch_journal SET n = n + 1", &[])
         .await
         .unwrap();
-    let e = OpsCmd::Doctor { full: false }
-        .run(db.store())
-        .await
-        .unwrap_err();
+    let e = OpsCmd::Doctor {
+        full: false,
+        facts: Default::default(),
+    }
+    .run(db.store())
+    .await
+    .unwrap_err();
     assert!(
         e.to_string()
             .contains(&format!("read the journal row of epoch {acknowledged}")),

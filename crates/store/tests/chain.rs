@@ -1101,10 +1101,13 @@ async fn unknown_relay_is_refused() {
 
 /// The invariants that `bigbrotr doctor` finds on `db`: the checks of lane store-ops, apart from the writer.
 async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
-    match (OpsCmd::Doctor { full: false })
-        .run(db.store())
-        .await
-        .unwrap()
+    match (OpsCmd::Doctor {
+        full: false,
+        facts: Default::default(),
+    })
+    .run(db.store())
+    .await
+    .unwrap()
     {
         OpsReport::Doctor(d) => d.invariants.unwrap().list().to_vec(),
         other => panic!("not a doctor document: {other:?}"),

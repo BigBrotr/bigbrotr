@@ -4,6 +4,17 @@
   "description": "`bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a\nlater stage is absent, never `null`.",
   "type": "object",
   "properties": {
+    "backup": {
+      "description": "Absent with no backup target (v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BackupState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "data": {
       "description": "`null` while a migration is pending: the record tables may not exist yet.",
       "anyOf": [
@@ -101,6 +112,30 @@
     "summary"
   ],
   "$defs": {
+    "BackupState": {
+      "description": "The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target\n(v0.3).",
+      "type": "object",
+      "properties": {
+        "last_ok_at": {
+          "description": "The start of the newest complete backup, RFC 3339; `null` with none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "The kind of the target, `file` or `s3`: never its path, bucket or credentials.",
+          "type": "string"
+        },
+        "verify": {
+          "$ref": "#/$defs/VerifyState"
+        }
+      },
+      "required": [
+        "target",
+        "verify"
+      ]
+    },
     "Data": {
       "description": "Exact counts of the record (docs/spec/data.md#exact-counts).",
       "type": "object",
@@ -151,9 +186,15 @@
       ]
     },
     "DiskFree": {
-      "description": "The disk of the record (docs/spec/flow.md#disk). The thresholds need `disk_free_min` of the configuration file,\nwhich a database command does not read at v0.1.",
+      "description": "The disk of the record (docs/spec/flow.md#disk), with the thresholds of `disk_free_min` (`Facts`) on the record\nnow (`disk::thresholds`).",
       "type": "object",
       "properties": {
+        "collection_stop_bytes": {
+          "description": "Below it every live subscription closes (v0.3).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "free_bytes": {
           "type": "integer",
           "format": "uint64",
@@ -162,11 +203,26 @@
         "free_ratio": {
           "type": "number",
           "format": "double"
+        },
+        "history_stop_bytes": {
+          "description": "Below it history, rebuilds, compaction and `backup verify` stop (v0.3).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "refuse_bytes": {
+          "description": "Below this free space ClickHouse refuses inserts (v0.3).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
         "free_bytes",
-        "free_ratio"
+        "free_ratio",
+        "refuse_bytes",
+        "collection_stop_bytes",
+        "history_stop_bytes"
       ]
     },
     "DoctorFormat": {
@@ -417,6 +473,33 @@
         "ok",
         "warn",
         "fail"
+      ]
+    },
+    "VerifyState": {
+      "type": "object",
+      "properties": {
+        "cycle_done": {
+          "description": "The partitions of the newest backup proven in the current cycle, and all its partitions.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cycle_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "last_failure_at": {
+          "description": "The newest failed proof, RFC 3339; `null` with none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cycle_done",
+        "cycle_total"
       ]
     }
   }

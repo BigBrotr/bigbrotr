@@ -28,8 +28,8 @@ const KEY: &str = "bigbrotr-test";
 const SECRET: &str = "bigbrotr-test-secret";
 
 /// 2024-11-01 and 2024-12-01, UTC: two months of `events` and `sightings`.
-const NOV: u64 = 1_730_419_200;
-const DEC: u64 = 1_733_011_200;
+pub(crate) const NOV: u64 = 1_730_419_200;
+pub(crate) const DEC: u64 = 1_733_011_200;
 
 fn endpoint() -> String {
     std::env::var("BB_TEST_S3").unwrap_or_else(|_| "http://127.0.0.1:18333".to_owned())
@@ -139,7 +139,7 @@ async fn reachable(db: &TempDb) -> bool {
 }
 
 /// Deletes the folder of `db` at the target, as `TempDb` drops its database: the test S3 keeps its data in memory.
-async fn clean(target: &Target) {
+pub(crate) async fn clean(target: &Target) {
     for folder in ["backups", "pieces"] {
         target.remove(folder).await.unwrap();
     }
@@ -148,7 +148,7 @@ async fn clean(target: &Target) {
 }
 
 /// The target of `db`: its own folder in the test bucket.
-async fn target(db: &TempDb) -> Target {
+pub(crate) async fn target(db: &TempDb) -> Target {
     s3_up(db).await;
     let url = format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint());
     Target::parse(&url, || Ok(format!("{KEY} {SECRET}\n"))).unwrap()
@@ -251,7 +251,7 @@ async fn backup_through(
 
 /// A start time one hour ahead, so every part written by the test is older than the first backup's minute; each later
 /// backup of a test adds one minute.
-fn start() -> i64 {
+pub(crate) fn start() -> i64 {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -259,7 +259,7 @@ fn start() -> i64 {
     i64::try_from(now).unwrap() + 3_600
 }
 
-fn plan(at: i64) -> Run {
+pub(crate) fn plan(at: i64) -> Run {
     Run {
         at,
         tag: None,
@@ -271,7 +271,7 @@ fn plan(at: i64) -> Run {
     }
 }
 
-async fn insert(db: &TempDb, month: u64, n: u64, from: u64) {
+pub(crate) async fn insert(db: &TempDb, month: u64, n: u64, from: u64) {
     for table in ["events", "sightings"] {
         db.clickhouse()
             .query(&format!(
@@ -283,7 +283,7 @@ async fn insert(db: &TempDb, month: u64, n: u64, from: u64) {
     }
 }
 
-async fn manifest(target: &Target, id: &str) -> Manifest {
+pub(crate) async fn manifest(target: &Target, id: &str) -> Manifest {
     let bytes = target
         .get(&format!("backups/{id}/BACKUP.json"))
         .await
@@ -292,7 +292,7 @@ async fn manifest(target: &Target, id: &str) -> Manifest {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-fn entry<'a>(
+pub(crate) fn entry<'a>(
     m: &'a Manifest,
     table: &str,
     partition: &str,
@@ -347,7 +347,7 @@ async fn rows(db: &TempDb, partition: &str) -> u64 {
 }
 
 /// The backup id of `at`, by the formula of the command.
-async fn id_of(db: &TempDb, at: i64) -> String {
+pub(crate) async fn id_of(db: &TempDb, at: i64) -> String {
     db.clickhouse()
         .query(&format!(
             "SELECT formatDateTime(toDateTime({at}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC')"
@@ -358,7 +358,7 @@ async fn id_of(db: &TempDb, at: i64) -> String {
 }
 
 /// Every file at the target, by path.
-async fn files(target: &Target) -> Vec<(String, Vec<u8>)> {
+pub(crate) async fn files(target: &Target) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut folders = vec![String::new()];
     while let Some(folder) = folders.pop() {

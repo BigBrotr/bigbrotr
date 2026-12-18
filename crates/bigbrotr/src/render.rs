@@ -719,7 +719,11 @@ mod tests {
             disk: DiskFree {
                 free_bytes: 3_190_000_000_000,
                 free_ratio: 0.886,
+                refuse_bytes: 31_000_000_000,
+                collection_stop_bytes: 41_300_000_000,
+                history_stop_bytes: 51_700_000_000,
             },
+            backup: None,
             prune: None,
             findings,
             summary: Summary {
