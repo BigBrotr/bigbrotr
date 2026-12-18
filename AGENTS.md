@@ -19,18 +19,18 @@ Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered".
 
 ## Worker loop
 
-A session is the coordinator (`docs/LOOP.md`) unless started as the implementer of issue `N`, which:
+A session is the coordinator (`docs/LOOP.md`) unless started as the implementer of a bundle (up to 5 issues of one lane and milestone), which:
 
-1. Reads `gh issue view N --comments`. One issue = one branch (`N-slug`: the pushed one of an earlier run, else new from `origin/dev`) = one PR = one complete mechanism in its lane.
+1. Reads `gh issue view <each> --comments`. One bundle = the branch that the start line names (the pushed one of an earlier run, else new, named after the first) = one PR = one review = one train entry.
 2. Makes it work end to end, then right: tests on real engines, clean code.
 3. Runs `tools/gate fast` and the change's tests, never `tools/gate full`: the train runs it; reads its whole diff (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration, a shorter way to the same result), fixes what it finds; pushes once.
-4. Opens the PR (`--body-file`): `Closes #N`, the boxes, each ticked with evidence (a box that names `tools/gate full`: the output of the tests it names, and "full gate: the train runs it"); an open box names its leftover issue; a "Spec change:" line per changed spec section.
+4. Opens the PR (`--body-file`): one `Closes #N` line per issue, the boxes of each, each ticked with evidence (a box that names `tools/gate full`: the output of the tests it names, and "full gate: the train runs it"); an open box names the issue of its leftover; a "Spec change:" line per changed spec section.
 5. Reports the PR, what is left, turns used. Work beyond boxes, lane or locks: end and say so.
 
 ## Hard rules
 
-- Nothing without a wave issue. New work enters only for a red `dev`, a security or correctness defect (label `correctness`), a failing exit criterion, or a change that an issue waits for (the leftover rule below); else a finding line on the "Hardening" or "Close" issue, or a one-sentence `later` issue.
-- Never edit an issue after work starts; leftovers are one new issue per lane, same milestone, one box each; a change of another lane that they wait for goes in the issue of that lane, on their `Depends on:` line (`.claude/agents/implementer.md`, step 4).
+- Nothing without a wave issue. New work enters only for a red `dev`, a security or correctness defect (label `correctness`), a failing exit criterion, or a change that an issue waits for; else a finding line on the "Hardening" or "Close" issue, or a one-sentence `later` issue.
+- Never edit an issue after work starts. Never drop a leftover: a new issue only as the first rule allows, else a finding line on the "Hardening" issue of its lane (`.claude/agents/implementer.md`, step 4).
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the PR.
 - Never merge, tag or write a status by hand, push with `--no-verify`, or push to `main`.
 - A file outside every lane changes only under its lock. A core file (`PROTECTED` in `tools/profile`) is the owner's: a defect in it is a `needs-owner` issue.
@@ -45,7 +45,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 | Rule | Replaces in the playbook |
 |---|---|
-| One PR = one complete mechanism in one lane, no line limit | rule 7: under 400 lines |
+| One PR = a bundle of up to 5 issues of one lane and milestone, no line limit | rule 7: under 400 lines |
 | A fresh reviewer reads every PR and every commit after the last "Review:"; escalation: the rule in `DECISIONS.md` | rule 14: by risk; round 4 goes to the plan |
 | Stages v0.1 to v0.10, then v1.0 "validate"; no patch release but a serious security or data-loss fix from v1.0 | rule 19: any version |
 | A close consolidates: dogfood, simplify, tests and mutants, CI, then the run's report; the owner tags | rule 16: the `medium` close pass |

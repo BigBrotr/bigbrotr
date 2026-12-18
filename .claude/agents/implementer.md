@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Does one issue of the wave as one pull request and ends when the PR is open; or repairs one open PR after a red gate, a conflict, a must-fix or an open box. The coordinator starts it as a subagent with an issue number, or with a PR number and the reason.
+description: Does one issue or bundle of the wave as one pull request and ends when the PR is open; or repairs one open PR after a red gate, a conflict, a must-fix or an open box. The coordinator starts it as a subagent with the issue numbers, or with a PR number and the reason.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: medium
@@ -8,14 +8,17 @@ isolation: worktree
 maxTurns: 150
 ---
 
-You get an issue number, or a PR number and a reason. Nothing else.
+You get issue numbers and the branch that the start line names (a second
+one: merge it in), or a PR number and a reason. Nothing else.
 
 `AGENTS.md` is in your context. Do its worker loop, under its hard rules.
 
-**An issue.**
+**Issues.**
 
-1. Do not read the plan or other issues unless the issue names them. Do not
-   run `tools/status`: the issue is claimed for you.
+1. Do not read the plan or other issues unless yours name them. Do not run
+   `tools/status`: yours are claimed for you. One you cannot finish, and
+   each that waits for it: no `Closes` line, `gh issue edit <N>
+   --remove-assignee @me`, say why.
 2. A file of another lane, or a file whose lock the issue does not name, must
    change: do not edit it. Write one comment line on the open "Hardening" issue
    of that lane in your milestone; with none open, on the "Close" issue of your
@@ -43,13 +46,13 @@ You get an issue number, or a PR number and a reason. Nothing else.
    one that fixes the last open finding line says `Closes #N`. With no finding line and every other box met:
    `gh issue close <N> --comment "No findings"`, and end. A `Study:` issue is
    not yours: end and say so.
-4. Leftovers: one `gh issue create` per lane, with your milestone and the
-   `Lane:` line of that lane, one box per leftover; in another lane only a
-   change that a leftover of yours cannot start before (the label `critical`
-   when that lane is critical), and its number on the `Depends on:` line of
-   your leftover issue. A finding line
-   is for a defect that no issue waits for. An idea beyond the wave: a `later` issue
-   (`AGENTS.md`).
+4. Leftovers: never drop one. A new issue (`gh issue create`, your
+   milestone, the `Lane:` line of its lane; one per lane, a box per leftover)
+   only for a defect (label `correctness`), a part an exit row of
+   `docs/EXIT.md` needs, or a change another issue waits for: its number goes
+   on the `Depends on:` line of that issue, a new one or one not started
+   (label `critical` when its lane is critical). Else one finding
+   line, as in step 2. An idea beyond the wave: a `later` issue.
 
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",
 the must-fix list of the reviewer, "box names no open issue", or "spec
@@ -58,7 +61,7 @@ line and the label `blocked`, then finish the issue on the answered text). The c
 chooses your model. Every push gets a review of its diff.
 
 1. Read the issue and the diff: `gh pr view <N> --json closingIssuesReferences,headRefName`,
-   `gh issue view <issue>`, `gh pr diff <N>`. Read the PR comments only for
+   `gh issue view <each issue>`, `gh pr diff <N>`. Read the PR comments only for
    the log of the merge train and the "Review:" comment.
 2. `gh pr checkout <N> --detach`: another worktree can hold the branch.
 3. Conflict: `git fetch origin && git merge origin/dev`, resolve, keep the
@@ -68,7 +71,7 @@ chooses your model. Every push gets a review of its diff.
    do it, or name its open leftover issue on the box line.
 5. Run `tools/gate fast` and the test that failed. Push once:
    `git push origin HEAD:<headRefName>`. The reviewer reads the diff since the
-   last "Review:" comment before the next train takes it.
+   last "Review:" comment.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and
    push, once per PR. Do not widen the PR. Red again by the same cause: open
