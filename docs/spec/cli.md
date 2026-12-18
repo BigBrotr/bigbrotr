@@ -523,7 +523,7 @@ $ ./bigbrotr status --json
       "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9, "refusing": 3,
                   "history": 1812, "history_done": 1211 },
       "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996, "repeated_bodies_ratio": 0.0002 },
-      "governor": { "credit_ratio": 1.0, "parts_max": 87, "merge_pool_ratio": 0.31, "wanted": 12408 },
+      "governor": { "credit_ratio": 1.0, "parts_max": 87, "merge_pool_ratio": 0.31, "wanted": 12408, "delayed_inserts": 0 },
       "bottleneck": "sockets" },
     "census": { "state": "running", "since_ms": 1809583262000, "heartbeat_age_s": 7,
       "last_check_ms": 1810111323000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,

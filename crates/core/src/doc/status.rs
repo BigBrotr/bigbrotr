@@ -300,6 +300,9 @@ pub struct Governor {
     pub merge_pool_ratio: Option<f64>,
     /// Ids announced by NIP-77 whose body is still missing.
     pub wanted: u64,
+    /// The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the
+    /// first tick of a governor, or a tick that could not read the counter (docs/spec/flow.md#status).
+    pub delayed_inserts: Option<u64>,
 }
 
 /// Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A

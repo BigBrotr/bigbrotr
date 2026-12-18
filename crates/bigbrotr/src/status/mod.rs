@@ -231,6 +231,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             .map(|p| u32::try_from(whole(p)).unwrap_or(u32::MAX)),
         merge_pool_ratio: governor.merges,
         wanted: governor.wanted,
+        delayed_inserts: governor.delayed,
     };
     let mut by_bandwidth = false;
     let role = collect.as_ref().map(|c| {
