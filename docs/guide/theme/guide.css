@@ -1,0 +1,4 @@
+/* The documents site of docs/guide/: what mdBook writes that the product stylesheet has no class for.
+   Tokens only, as in design/study/system/docs.css. */
+.docs .dbody h1 a.header, .docs .dbody h2 a.header, .docs .dbody h3 a.header, .docs .dbody h4 a.header { color: inherit; text-decoration: none; }
+.docs .dbody > pre:not(.code) { background: var(--well); color: var(--ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius); overflow-x: auto; }

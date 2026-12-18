@@ -384,7 +384,6 @@ fn v03_tree() {
         &["key", "import", "identity", &file],
         &["upgrade", "0.5.0", "--confirm=0.5.0"],
         &["upgrade", "--from", &file],
-        &["maintain"],
         &["maintain", "rebuild", "id_index", "--drop-removed"],
         &["config", "env"],
         &["completions", "bash"],
@@ -893,4 +892,185 @@ async fn store_commands_take_disk_free_min_of_the_file() {
     assert_eq!(out.status.code(), Some(2), "{problem}");
     assert!(problem.to_string().contains("disk_free_min"), "{problem}");
     std::fs::remove_file(&file).unwrap();
+}
+
+/// The first second of 2024-12 and of 2025-01: `date -u -d 2024-12-01 +%s` and `date -u -d 2025-01-01 +%s` of GNU
+/// coreutils.
+const DEC_2024: u64 = 1_733_011_200;
+const JAN_2025: u64 = 1_735_689_600;
+
+/// One event and its sighting at the first second of 2024-12 and of 2025-01: one month that `prune --before 2025-01`
+/// drops and one that it keeps.
+async fn two_months(db: &TempDb) {
+    for (n, at) in [(1u8, DEC_2024), (2, JAN_2025)] {
+        let id = format!("{n:064x}");
+        for sql in [
+            "INSERT INTO events (created_at, id, kind, level) SELECT ?, unhex(?), 1, 'full'",
+            "INSERT INTO sightings (created_at, id, relay, method, kind) SELECT ?, unhex(?), 1, 'live', 1",
+        ] {
+            db.clickhouse()
+                .query(sql)
+                .bind(at)
+                .bind(&id)
+                .execute()
+                .await
+                .unwrap();
+        }
+    }
+}
+
+/// The events before 2025-01 and from it, and the state and step of each `prune_log` row.
+async fn pruned(db: &TempDb) -> ((u64, u64), Vec<(String, u8)>) {
+    let events = db
+        .clickhouse()
+        .query("SELECT countIf(created_at < ?), countIf(created_at >= ?) FROM events")
+        .bind(JAN_2025)
+        .bind(JAN_2025)
+        .fetch_one()
+        .await
+        .unwrap();
+    let log = db
+        .clickhouse()
+        .query("SELECT toString(state), step FROM prune_log FINAL ORDER BY id")
+        .fetch_all()
+        .await
+        .unwrap();
+    (events, log)
+}
+
+/// A file of `-c` that differs from a minimal valid one only in `since`.
+fn since_file(name: &str, since: &str) -> String {
+    let path = format!("{}/{name}.toml", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(
+        &path,
+        format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\nsince = \"{since}\"\n[resources]\nmemory = \"6GB\"\n"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// The `type` of the problem that a failed `--json` run printed.
+fn problem_type(out: &Output) -> String {
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    doc["type"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Property: `prune --before 2025-01` reads `since` of the file of `-c`: `since = "all"` refuses with `prune-refused`
+/// and exit 2, a `since` that the file rules refuse is a configuration problem with exit 2, a script without
+/// `--confirm` is refused, and each of them changes nothing; `since = "2025-01-01"` with `--confirm=2025-01` drops the
+/// month before 2025-01, keeps 2025-01 and leaves one `prune_log` row `done` at step 3. Source of truth:
+/// docs/spec/cli.md#prune (the refusal and the confirmation), docs/spec/config.md#prune and #time-window, the
+/// planted rows and the first seconds of the months computed with `date -u`.
+#[tokio::test]
+async fn prune_reads_since_of_the_file() {
+    let db = TempDb::new().await;
+    two_months(&db).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let prune = |file: &str, confirm: bool| {
+        let mut args = vec!["-c", file, "prune", "--before", "2025-01", "--json"];
+        if confirm {
+            args.push("--confirm=2025-01");
+        }
+        bigbrotr(&args, &env)
+    };
+    let untouched = ((1, 1), Vec::new());
+    for (file, confirm, kind) in [
+        (since_file("prune-all", "all"), true, "prune-refused"),
+        (since_file("prune-bad", "yesterday"), true, "config"),
+        (
+            since_file("prune-2024", "2024-12-31"),
+            true,
+            "prune-refused",
+        ),
+        (
+            since_file("prune-script", "2025-01-01"),
+            false,
+            "prune-refused",
+        ),
+    ] {
+        let out = prune(&file, confirm);
+        assert_eq!(out.status.code(), Some(2), "{file}");
+        assert_eq!(
+            problem_type(&out),
+            format!("/docs/problems#{kind}"),
+            "{file}"
+        );
+        assert_eq!(pruned(&db).await, untouched, "{file}");
+    }
+    let out = prune(&since_file("prune-2025", "2025-01-01"), true);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["format"], "bigbrotr.prune/1");
+    assert_eq!(doc["months"], serde_json::json!([202_412]));
+    assert_eq!(pruned(&db).await, ((0, 1), vec![("done".to_owned(), 3)]));
+}
+
+/// Property: a prune killed after step 0, 2 or 3 is finished by the next start of `maintain`: the `prune_log` row is
+/// `done` at step 3 and the month is gone. A prune that still runs in another process (its lock held) is left to it,
+/// and a user that may not drop partitions changes nothing and exits 2. Source of truth:
+/// docs/spec/data.md#prune-restart ("maintain at start ... before its first job"; no lock: the action runs elsewhere),
+/// the grants of docs/spec/code.md#roles, and the rows read here with SQL.
+#[tokio::test]
+async fn maintain_finishes_a_stopped_prune() {
+    let month = bigbrotr_store::ops::prune::Month::parse("2025-01").unwrap();
+    let live = bigbrotr_store::ops::prune::History::LiveOnly;
+    for stop in [0u8, 2, 3] {
+        let db = TempDb::new().await;
+        two_months(&db).await;
+        bigbrotr_store::ops::prune::before_killed_after(db.store(), month, live, stop)
+            .await
+            .unwrap();
+        assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), stop)]);
+        let (ch, pg) = urls(&db);
+        let maintain = |ch: &str| {
+            bigbrotr(
+                &["maintain", "--json"],
+                &[
+                    ("BIGBROTR_CLICKHOUSE_URL", ch),
+                    ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+                ],
+            )
+        };
+        if stop == 2 {
+            // Another process holds the lock of the action: maintain goes on and leaves the row as it is.
+            let holder = db
+                .postgres()
+                .query_one("SELECT pg_try_advisory_lock(hashtext('prune'))", &[])
+                .await
+                .unwrap();
+            assert!(holder.get::<_, bool>(0));
+            let out = maintain(&ch);
+            assert_eq!(problem_type(&out), "/docs/problems#unbuilt");
+            assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), 2)]);
+            db.postgres()
+                .execute("SELECT pg_advisory_unlock(hashtext('prune'))", &[])
+                .await
+                .unwrap();
+            // collect may not drop: refused, the row stays.
+            let out = maintain(&ch.replacen("//bigbrotr:", "//collect:", 1));
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(problem_type(&out), "/docs/problems#prune-refused");
+            assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), 2)]);
+        }
+        let out = maintain(&ch);
+        // The start ran; the jobs are #625.
+        assert_eq!(out.status.code(), Some(1), "step {stop}");
+        assert_eq!(problem_type(&out), "/docs/problems#unbuilt");
+        assert_eq!(
+            pruned(&db).await,
+            ((0, 1), vec![("done".to_owned(), 3)]),
+            "step {stop}"
+        );
+    }
 }

@@ -398,12 +398,13 @@ async fn page_from_short_page() {
     let got = probe(&run, Vec::new()).await.unwrap();
     assert_eq!(got.page, 300);
 
-    // The walks are h1 and h2: the first page of each.
-    let first_limit = |sub: &str| {
+    // The first page of each walk asks the top of its window.
+    let first_limit = |from: u64| {
+        let top = format!(r#""until":{},"#, from + 999);
         let req = tap
             .history()
             .into_iter()
-            .find(|f| f.out && f.head() == ("REQ", sub))
+            .find(|f| f.out && f.head().0 == "REQ" && f.text.contains(&top))
             .unwrap();
         req.text
             .split(r#""limit":"#)
@@ -414,8 +415,8 @@ async fn page_from_short_page() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(first_limit("h1"), PAGE_START.to_string());
-    assert_eq!(first_limit("h2"), "300");
+    assert_eq!(first_limit(SYNTHETIC_BASE), PAGE_START.to_string());
+    assert_eq!(first_limit(SYNTHETIC_BASE + 1_000), "300");
 }
 
 /// Which probe step a text of the actor is: 1 to 4, or `None` for any other frame (the live `REQ`, a `CLOSE`).

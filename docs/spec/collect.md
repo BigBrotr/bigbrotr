@@ -341,10 +341,10 @@ Walk rules:
 2. Page n sets `until` to the oldest `created_at` of page n − 1, **included**. The boundary second is asked twice; ids already seen are dropped, so no event of that second is lost. A page shorter than the page size whose events are all already seen and all at the `until` second means that second is complete: the next page sets `until` to that second − 1.
 3. Only `EOSE` ends a page. A walk ends at an **empty page** or at an `until` below `since`, and only together with its spot check ([#spot-checks](#spot-checks)). A short page with new ids is not the end: some relays cut below their limit.
 4. Page size = the relay's `page` ([#class](#class)): 500 (start value) until a page shows a lower cut. A page that ends with `EOSE` with fewer events than asked, followed by a page with new ids, sets `page` to that count. NIP-11 is not read for it. When that short page was one that rule 2 took as a complete second, the cut shows that the second filled a page: the walk asks it as a saturated second (below), then asks again under it. A cut that no later page shows (no event of the window under that second) stays unseen; the spot check is the guard there.
-5. **One history subscription per relay, pages in sequence.** A relay has at most one history subscription at a time, on its one history socket, with at most one request in flight. The recent revisit, the backlog, the audit and the spot checks of that relay take turns on it. Why: at network scale `bandwidth` is the limit, not the number of walks, so parallel walks on one relay add no throughput; they only put deep scans in parallel on one machine, and a single-relay installation would hit its own relay with several.
-6. **The request ceiling.** Every request (a `REQ`, also one that replaces the subscription for the next page; a `COUNT`; a `NEG-OPEN`; a request by ids) counts in the host's request budget ([#limits](#limits)). A request without room waits. Waiting for room is not silence: the silence clock runs only while a request is out.
+5. **One history subscription per relay, pages in sequence.** A relay has at most one history subscription at a time, on its one history socket, with at most one request in flight. The recent revisit, the backlog, the audit and the spot checks of that relay take turns on it. Each request (a page, a spot check, a request of a body fetch) has a subscription id of its own: when the relay holds the subscription of the request before open (after its `EOSE`), that subscription gets its `CLOSE` first. A frame of an earlier subscription answers nothing: it is counted in the session's bytes and dropped. Why the new id: after an `EOSE`, NIP-01 lets a relay push new events that match the open filter until it reads the next request; with one id they come as events of the next page, out of its filter when they lie above its `until` (rule 9) and moving its boundary when they lie below it (measured on a replay relay, #1652: 242 events published during a walk gave 242 of the 243 events of one page out of filter, and 7 of 40 walks ended `violation`). Why one subscription: at network scale `bandwidth` is the limit, not the number of walks, so parallel walks on one relay add no throughput; they only put deep scans in parallel on one machine, and a single-relay installation would hit its own relay with several.
+6. **The request ceiling.** Every request (a `REQ`, also the one of the next page; a `COUNT`; a `NEG-OPEN`; a request by ids) counts in the host's request budget ([#limits](#limits)). A request without room waits. Waiting for room is not silence: the silence clock runs only while a request is out.
 7. A request goes out only if the actor holds the permit for its expected answer ([flow.md#permits](flow.md#permits)). Without a permit the request does not go out, so the silence rule never fires because of our own brake.
-8. **Silence.** 30 s without bytes inside a request (90 s on Tor) closes it as `interrupted`, with a gap at the point reached. After 3 sessions in a row that end this way, the relay becomes class `live` until the next probe. Silence is never treated as `EOSE`.
+8. **Silence.** 30 s without an answer inside a request (90 s on Tor) closes it as `interrupted`, with a gap at the point reached. The answer of a `REQ` is an `EVENT`, the `EOSE` or a `CLOSED` of its subscription; each `EVENT` starts the 30 s again. Any other frame (a ping, a `NOTICE` that refuses nothing, an `OK`, a frame of another subscription) does not, so a relay that sends only such frames is cut at the limit, as a NIP-77 session is ([#nip77](#nip77)). After 3 sessions in a row that end this way, the relay becomes class `live` until the next probe. Silence is never treated as `EOSE`.
 9. **Out of filter.** An event outside the window or outside the asked kinds is counted and dropped: no row, no boundary moves. Above 1% of a page, the session ends as `violation`.
 10. An event with `created_at` = 2^64 − 1 is read only by `REQ` (it cannot enter a NIP-77 set).
 11. NIP-67 `EOSE` hints are not read (a later row; a session status for them is a new enum value and needs no table rewrite).
@@ -387,20 +387,24 @@ Messages on the wire (window of November 2026, page 500):
 ← ["EVENT","h7",{"id":"9f2c…","created_at":1796083187,"kind":1,…}]
    … 499 events, the oldest with created_at 1796071422
 ← ["EOSE","h7"]
-→ ["REQ","h7",{"since":1793491200,"until":1796071422,"limit":500}]   // same id: replaces the subscription
-← ["EVENT","h7",{"id":"3ab0…","created_at":1796071422,…}]           // already seen: dropped
-   …
-→ ["REQ","h7",{"since":1793491200,"until":1793502011,"limit":500}]
-← ["EVENT","h7",{"id":"c41d…","created_at":1793502011,…}]           // only seen ids of that second
-← ["EOSE","h7"]                                                      // short page: second complete
-→ ["REQ","h7",{"since":1793491200,"until":1793502010,"limit":500}]
-← ["EOSE","h7"]                                                      // empty page: end of the walk
-→ ["REQ","h7",{"ids":["5d0a…","e817…", … 14 ids]}]                   // known ids the walk did not return
-← ["EOSE","h7"]                                                      // none served: the absence holds; ok
 → ["CLOSE","h7"]
+→ ["REQ","h8",{"since":1793491200,"until":1796071422,"limit":500}]   // a new id for each request
+← ["EVENT","h7",{"id":"b712…","created_at":1796080004,…}]           // pushed before the relay read the CLOSE: dropped
+← ["EVENT","h8",{"id":"3ab0…","created_at":1796071422,…}]           // already seen: dropped
+   …
+→ ["REQ","h40",{"since":1793491200,"until":1793502011,"limit":500}]
+← ["EVENT","h40",{"id":"c41d…","created_at":1793502011,…}]         // only seen ids of that second
+← ["EOSE","h40"]                                                     // short page: second complete
+→ ["CLOSE","h40"]
+→ ["REQ","h41",{"since":1793491200,"until":1793502010,"limit":500}]
+← ["EOSE","h41"]                                                     // empty page: end of the walk
+→ ["CLOSE","h41"]
+→ ["REQ","h42",{"ids":["5d0a…","e817…", … 14 ids]}]                  // known ids the walk did not return
+← ["EOSE","h42"]                                                     // none served: the absence holds; ok
+→ ["CLOSE","h42"]
 ```
 
-Tests that fix these rules: `walk::boundary_second_not_lost`, `walk::saturated_second`, `walk::no_infinite_loop`, `walk::short_page_is_not_end`, `walk::out_of_filter_counted`, `walk::one_request_in_flight`, `walk::host_ceiling` (a replay host counts requests per minute: never above the budget; after a `rate-limited:` the rate halves), `walk::refused_ends_at_point_reached`, `walk::budget_checks_the_walked_stretch`, `walk::budget_in_a_split_second`, `walk::check_at_credit_zero` and `walk::page_at_credit_drop` (a check goes out at credit 0, from the reservation), `walk::check_after_spent_reservation`, `walk::budget_check_flooded` and `walk::page_past_reservation_ends_budget` (at credit 0 nothing waits for credit), `walk::page_cut_sends_no_check`, `walk::page_flood_after_events` and `walk::sync_after_page_cut` (a page cut at credit 0 ends the walk with no check, on a socket that drops), `walk::absence_spot_check` ([#spot-checks](#spot-checks)).
+Tests that fix these rules: `walk::boundary_second_not_lost`, `walk::saturated_second`, `walk::no_infinite_loop`, `walk::short_page_is_not_end`, `walk::out_of_filter_counted`, `walk::one_request_in_flight`, `walk::host_ceiling` (a replay host counts requests per minute: never above the budget; after a `rate-limited:` the rate halves), `walk::refused_ends_at_point_reached`, `walk::budget_checks_the_walked_stretch`, `walk::budget_in_a_split_second`, `walk::check_at_credit_zero` and `walk::page_at_credit_drop` (a check goes out at credit 0, from the reservation), `walk::check_after_spent_reservation`, `walk::budget_check_flooded` and `walk::page_past_reservation_ends_budget` (at credit 0 nothing waits for credit), `walk::page_cut_sends_no_check`, `walk::page_flood_after_events` and `walk::sync_after_page_cut` (a page cut at credit 0 ends the walk with no check, on a socket that drops), `walk::absence_spot_check` ([#spot-checks](#spot-checks)), `walk::pushed_between_pages` and `walk::stop_at_a_page_boundary` (rule 5), `walk::other_frames_do_not_hold_a_page` and `fetch::other_frames_do_not_hold_a_fetch` (rule 8), `walk::blocked_report_is_no_silence` (rule 7).
 
 Release: v0.2.
 
