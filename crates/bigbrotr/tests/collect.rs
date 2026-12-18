@@ -264,8 +264,9 @@ impl Draw {
 }
 
 // Property: the record of a run holds each copy that the relays pushed after EOSE as one live sighting of that relay,
-// no other live sighting, and after a clean stop every invariant of doctor/1 is 0, in `doctor --json` and in SQL.
-// Source of truth: the push list of the replay server; the invariant rules of docs/spec/cli.md#doctor in SQL.
+// no other live sighting, and after a clean stop (exit 0, after the stop wrote the last snapshot of each actor, whose
+// live socket ended, into its relay status row) every invariant of doctor/1 is 0, in `doctor --json` and in SQL. Source of truth: the push list of
+// the replay server; the invariant rules of docs/spec/cli.md#doctor in SQL; docs/spec/flow.md#status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replay_record_is_complete() {
     let db = TempDb::new().await;
@@ -305,6 +306,16 @@ async fn replay_record_is_complete() {
 
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
+    // The stop writes the last snapshot of each actor into its relay status row: its live socket ended, rate 0.
+    let rates: Vec<Option<f32>> = db
+        .postgres()
+        .query("SELECT live_rate FROM relay_status", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(rates, vec![Some(0.0); 20], "log:\n{log}");
     assert_eq!(pairs(&db, "live").await, pushed);
     assert_eq!(
         count(

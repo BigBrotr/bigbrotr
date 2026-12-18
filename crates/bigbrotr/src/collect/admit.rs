@@ -257,6 +257,8 @@ pub(super) struct Admission {
     pub(super) shares: Shares,
     /// The history runner, when one runs.
     pub(super) hub: Option<Hub>,
+    /// Where each `Report::Refused` goes: the relay status rows write the pause of its host (`rows::Rows::refused`).
+    pub(super) refused: Option<mpsc::UnboundedSender<RelayId>>,
 }
 
 /// The fallback read of the role, as the user of the store: sent again until ClickHouse answers.
@@ -456,6 +458,7 @@ struct Stage {
     expired_ms: i64,
     shares: Shares,
     hub: Option<Hub>,
+    refused: Option<mpsc::UnboundedSender<RelayId>>,
 }
 
 impl Stage {
@@ -483,6 +486,7 @@ impl Stage {
             expired_ms: now_ms(),
             shares: admission.shares,
             hub: admission.hub,
+            refused: admission.refused,
         }
     }
 
@@ -519,9 +523,15 @@ impl Stage {
                 self.give(session, Toward::Checkpoint { session });
                 Ok(())
             }
-            // The have list is spot-checked from v0.2 (#586) and recorded from v0.5; a refusal paused the host
-            // in the actor's table already.
-            Report::Have { .. } | Report::Refused { .. } => Ok(()),
+            // The have list is spot-checked from v0.2 (#586) and recorded from v0.5.
+            Report::Have { .. } => Ok(()),
+            // The actor paused the host in its table already; the rows share that pause.
+            Report::Refused { relay, .. } => {
+                if let Some(rows) = &self.refused {
+                    let _ = rows.send(relay);
+                }
+                Ok(())
+            }
             Report::SessionOpen(o) => {
                 self.sessions
                     .entry(o.session)
@@ -1157,6 +1167,7 @@ mod tests {
                     loaded: None,
                     shares: Shares::default(),
                     hub: None,
+                    refused: None,
                 },
                 stopping_rx,
             ));
@@ -1293,6 +1304,7 @@ mod tests {
                 map: Arc::clone(&map),
                 loaded: None,
                 hub: Some(hub.clone()),
+                refused: None,
                 shares: Shares::default(),
             },
             stopping_rx,
@@ -1420,6 +1432,7 @@ mod tests {
                 map: Arc::default(),
                 loaded: None,
                 hub: None,
+                refused: None,
                 shares: Shares::default(),
             },
             stopping_rx,
@@ -2195,6 +2208,7 @@ mod tests {
                 queue_max: 0,
                 map: Arc::new(RwLock::new(map)),
                 hub: None,
+                refused: None,
                 loaded: Some(loaded),
                 shares: Shares::default(),
             },
