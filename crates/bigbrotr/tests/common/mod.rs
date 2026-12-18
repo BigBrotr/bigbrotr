@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 pub(crate) mod role;
+pub(crate) mod schema;
 
 /// The relays of `"discovered"` in the worked cases.
 pub(crate) const RELAYS: usize = 1812;

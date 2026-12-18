@@ -172,16 +172,64 @@ async fn every_json_document_starts_with_format_then_ok() {
     assert_eq!(seen, ["config.check", "migrate", "problem"]);
 }
 
-/// Property: one exit code per outcome: usage 2, an engine that does not answer 1, success 0, a missing engine
-/// URL 2. Source of truth: the table of docs/spec/cli.md#exit-codes.
-#[test]
-fn exit_codes() {
+/// Property: one exit code per outcome: usage 2 (an unknown option, a `relay block` with no `--confirm` outside a
+/// terminal, which names `--confirm=<host>`), an engine that does not answer 1, success 0, a missing engine URL 2, a
+/// relay that the registry does not hold 4. Source of truth: the table of docs/spec/cli.md#exit-codes and the
+/// `relay block` example of docs/spec/cli.md#relay; the registry of an empty database. The class of an
+/// `index-incomplete` problem (1, no command builds it yet) is the unit test `main::tests::failure_classes`.
+#[tokio::test]
+async fn exit_codes() {
     let example = example();
     assert_eq!(
         bigbrotr(&["config", "check", &example], &[]).status.code(),
         Some(0)
     );
     assert_eq!(bigbrotr(&["--no-such-flag"], &[]).status.code(), Some(2));
+    assert_eq!(
+        bigbrotr(&["relay", "list", "--no-such-flag"], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+    // Command::output gives the child no terminal on stdin: the script case.
+    for (args, flag) in [
+        (
+            &["relay", "block", "wss://Spam2.Example.net/"][..],
+            "--confirm=spam2.example.net",
+        ),
+        (
+            &[
+                "relay",
+                "block",
+                "wss://spam2.example.net",
+                "--confirm=spam.example.net",
+            ][..],
+            "--confirm=spam2.example.net",
+        ),
+        (&["key", "new", "identity"][..], "--confirm=identity"),
+    ] {
+        let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(flag), "{args:?}: {stderr}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["type"], "/docs/problems#usage", "{args:?}");
+    }
+    let db = TempDb::new().await;
+    let out = bigbrotr(
+        &[
+            "-c",
+            &example,
+            "status",
+            "relay",
+            "wss://no.such.example.org",
+            "--json",
+        ],
+        &[("BIGBROTR_POSTGRES_URL", db.postgres_url().as_str())],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#not-found");
     assert_eq!(bigbrotr(&["nosuch"], &[]).status.code(), Some(2));
     let out = bigbrotr(&["health", "nosuch"], &[]);
     assert_eq!(out.status.code(), Some(2));
@@ -224,6 +272,220 @@ fn exit_codes() {
             .unwrap()
             .contains("BIGBROTR_POSTGRES_URL")
     );
+}
+
+/// One run of a v0.3 command whose work another issue builds: it read its arguments, so it says with an `unbuilt`
+/// problem (exit 1) that this build does not run it, never a usage error (exit 2).
+fn reads_its_arguments(args: &[&str]) {
+    let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#unbuilt", "{args:?}");
+}
+
+/// Property: each v0.3 row of the command tree in lanes app and deploy parses with every flag it names; a flag or a
+/// value of a later stage, a flag without the one it needs, and a v0.4 command (`author`) exit 2; `schema json
+/// event` prints the schema of `bigbrotr.event/1`. Source of truth: the rows of docs/spec/cli.md#command-tree marked
+/// v0.3 with their flags and the release of each value, docs/spec/cli.md#grammar (time arguments and references),
+/// docs/spec/api.md#conventions (`limit` at most 500).
+#[test]
+fn v03_tree() {
+    let url = "wss://relay.example.com";
+    let id = "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18";
+    let note = bigbrotr_core::nip19::encode(&bigbrotr_core::nip19::Input::Event(
+        bigbrotr_core::EventId([7; 32]),
+    ));
+    let coordinate =
+        "30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log";
+    let file = format!("{}/v03-tree", env!("CARGO_TARGET_TMPDIR"));
+    for args in [
+        &["event", id, "--at", "2027-05-14T09:41:12.104Z", "--absence"][..],
+        &["event", id, "--at", "2027-05"],
+        &["event", &note, "--raw"],
+        &["event", coordinate, "--scan", "--since", "180d"],
+        &[
+            "relay",
+            "list",
+            "--scope",
+            "known",
+            "--state",
+            "active,dormant,alias,blocked",
+            "--health",
+            "down,flaky",
+            "--socket",
+            "probe,connected,backoff,refused,revisit",
+            "--network",
+            "clearnet,tor,i2p,loki",
+            "--nip",
+            "77",
+            "--software",
+            "strfry",
+            "--requires",
+            "payment",
+            "--sort",
+            "open_ms_p50",
+            "--limit",
+            "500",
+            "--cursor",
+            "abc",
+            "--candidates",
+        ],
+        &["relay", "list", "--aliases", "--sort", "events_30d"],
+        &[
+            "relay",
+            "list",
+            "--sort",
+            "last_check",
+            "--requires",
+            "auth",
+            "--scope",
+            "collected",
+        ],
+        &["relay", "list", "--sort", "url", "--health", "up,unknown"],
+        &[
+            "relay",
+            "show",
+            url,
+            "--sessions",
+            "--limit",
+            "10",
+            "--cursor",
+            "abc",
+        ],
+        &[
+            "relay", "show", url, "--checks", "--type", "open", "--since", "30d", "--until",
+            "2026-12", "--limit", "2",
+        ],
+        &[
+            "relay",
+            "show",
+            url,
+            "--checks",
+            "--type",
+            "read",
+            "--since",
+            "2026-11-01",
+        ],
+        &[
+            "relay",
+            "add",
+            url,
+            "wss://Relay.Example.org/",
+            "--file",
+            "-",
+        ],
+        &["relay", "add", "--file", &file],
+        &["relay", "block", url, "--confirm=relay.example.com"],
+        &["relay", "unblock", url],
+        &["relay", "normalize", url, "https://relay.example.com"],
+        &["key", "show"],
+        &["key", "new", "identity", "--confirm=identity"],
+        &["key", "import", "identity", &file],
+        &["upgrade", "0.5.0", "--confirm=0.5.0"],
+        &["upgrade", "--from", &file],
+        &["maintain"],
+        &["maintain", "rebuild", "id_index", "--drop-removed"],
+        &["config", "env"],
+        &["completions", "bash"],
+        &["completions", "zsh"],
+        &["completions", "fish"],
+    ] {
+        reads_its_arguments(args);
+    }
+    for args in [
+        &["author", "x"][..],
+        &["relay", "list", "--sort", "unexplained_share"],
+        &["relay", "list", "--limit", "0"],
+        &["relay", "list", "--limit", "501"],
+        &["relay", "list", "--candidates", "--aliases"],
+        &["relay", "show", url, "--type", "open"],
+        &["relay", "show", url, "--checks", "--type", "write"],
+        &["relay", "show", url, "--checks", "--until", "30d"],
+        &["relay", "show", url, "--sessions", "--checks"],
+        &["relay", "add"],
+        &["relay", "normalize"],
+        &["event", id, "--scan"],
+        &["event", id, "--since", "180d"],
+        &["event", id, "--raw", "--absence"],
+        &["event", id, "--at", "2027-05-14T09:41:12+02:00"],
+        &["event", "npub1x"],
+        &["key", "new", "probe", "--confirm=probe"],
+        &["key", "import", "identity"],
+        &["upgrade"],
+        &["upgrade", "0.5"],
+        &["upgrade", "0.5.0", "--from", &file],
+        &["maintain", "rebuild"],
+        &["completions", "tcsh"],
+    ] {
+        let out = bigbrotr(args, &[]);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    let out = bigbrotr(&["schema", "json", "event"], &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let committed: Value = serde_json::from_str(
+        &std::fs::read_to_string(format!(
+            "{}/../core/schemas/event-1.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(schema["title"], committed["title"]);
+    assert!(
+        schema.to_string().contains("\"bigbrotr.event/1\""),
+        "{schema}"
+    );
+}
+
+/// Property: a failed command with `--json` prints one `bigbrotr.problem/1` document on stdout, valid under the
+/// schema that `bigbrotr schema json problem` prints, and its text for people on stderr; a refused reference never
+/// comes back, not even an `nsec1…` key. Source of truth: docs/spec/cli.md#json-contract (the problem on stdout, the
+/// text on stderr), docs/spec/api.md#errors (an error echoes no input it refuses as a secret), and the NIP-19 test
+/// vector of a secret key.
+#[test]
+fn problem_on_stdout() {
+    let schema: Value =
+        serde_json::from_slice(&bigbrotr(&["schema", "json", "problem"], &[]).stdout).unwrap();
+    let nsec = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
+    let npub = bigbrotr_core::nip19::encode(&bigbrotr_core::nip19::Input::Author(
+        bigbrotr_core::PubKey([3; 32]),
+    ));
+    for (args, code) in [
+        (
+            &[
+                "event",
+                "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18",
+            ][..],
+            1,
+        ),
+        (&["relay", "block", "wss://relay.example.com"], 2),
+        (&["relay", "show", "https://relay.example.com"], 2),
+        (&["event", nsec], 2),
+        (&["event", &npub], 2),
+    ] {
+        let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1, "{args:?}: {stdout}");
+        let doc: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(doc["format"], "bigbrotr.problem/1");
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{args:?}: {errors:#?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains(doc["title"].as_str().unwrap()) && !stderr.contains("\"format\""),
+            "{args:?}: {stderr}"
+        );
+        for text in [&stdout, &stderr] {
+            assert!(
+                !text.contains(nsec) && !text.contains(&npub),
+                "{args:?}: {text}"
+            );
+        }
+    }
 }
 
 /// Property: an engine that refuses the login is named as such, with the URL variable to fix, never "does not

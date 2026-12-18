@@ -12,6 +12,14 @@ use serde::Serialize;
 use crate::date::Date;
 use crate::render;
 
+mod args;
+mod fail;
+
+pub(crate) use args::{
+    EventArgs, KeyCmd, MaintainCmd, RelayAddArgs, RelayListArgs, RelayShowArgs, Shell, UpgradeArgs,
+};
+pub(crate) use fail::{Class, Failure, confirm, relay_url};
+
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
 #[derive(Parser, Debug)]
 #[command(name = "bigbrotr", version)]
@@ -60,9 +68,25 @@ pub(crate) enum Command {
     Store(StoreCmd),
     /// Run the role that reads the relays and writes the record, until SIGTERM (docs/spec/collect.md#role)
     Collect,
-    /// check
+    /// Run the role of compaction, backups, verify, alerts and repairs; rebuild one derived table
+    Maintain {
+        #[command(subcommand)]
+        cmd: Option<MaintainCmd>,
+    },
+    /// check | env
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// Move this installation to the next release (docs/spec/cli.md#upgrade)
+    Upgrade(UpgradeArgs),
+    /// show | new | import
+    #[command(subcommand)]
+    Key(KeyCmd),
+    /// Print shell completions
+    Completions {
+        /// The shell
+        #[arg(value_enum)]
+        shell: Shell,
+    },
     /// The verdict and what each role is doing now
     Status(StatusArgs),
     /// Exit 0 when a role is ready: the Compose healthcheck (docs/spec/cli.md#short-commands)
@@ -71,9 +95,11 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         role: Role,
     },
-    /// probe | sync
+    /// list | show | add | block | unblock | normalize | probe | sync
     #[command(subcommand)]
     Relay(RelayCmd),
+    /// One event with its provenance (hex, note, nevent, naddr, kind:pubkey:d)
+    Event(EventArgs),
     /// json | metrics
     #[command(subcommand)]
     Schema(SchemaCmd),
@@ -82,7 +108,7 @@ pub(crate) enum Command {
 impl Command {
     /// A role runs until a signal and logs from `info`; a command logs from `warn` (docs/spec/code.md#roles).
     pub(crate) fn is_role(&self) -> bool {
-        matches!(self, Command::Collect)
+        matches!(self, Command::Collect | Command::Maintain { cmd: None })
     }
 }
 
@@ -124,9 +150,34 @@ pub(crate) enum StatusCmd {
     },
 }
 
-/// The relay commands of v0.2 (docs/spec/cli.md#relay).
+/// The relay commands (docs/spec/cli.md#relay).
 #[derive(Subcommand, Debug)]
 pub(crate) enum RelayCmd {
+    /// The relays of the registry
+    List(RelayListArgs),
+    /// Everything known about one relay
+    Show(RelayShowArgs),
+    /// Add URLs as candidates and run their first validation now
+    Add(RelayAddArgs),
+    /// Stop collecting and checking a relay; its past rows stay
+    Block {
+        /// The relay URL
+        url: String,
+        /// The host of the relay, in a script
+        #[arg(long, value_name = "HOST")]
+        confirm: Option<String>,
+    },
+    /// Make a blocked relay dormant and check it again now
+    Unblock {
+        /// The relay URL
+        url: String,
+    },
+    /// Print the canonical form of URLs under URL rules v1; writes nothing
+    Normalize {
+        /// The relay URLs
+        #[arg(required = true)]
+        urls: Vec<String>,
+    },
     /// Find the relay class: nip77, paged or live (docs/spec/collect.md#class)
     Probe {
         /// The relay URL
@@ -194,6 +245,8 @@ pub(crate) enum ConfigCmd {
         #[arg(long = "kind", value_name = "N")]
         kind: Vec<u16>,
     },
+    /// Write deploy/ and the marked block of .env from bigbrotr.toml (docs/spec/cli.md#short-commands)
+    Env,
 }
 
 #[derive(Subcommand, Debug)]
