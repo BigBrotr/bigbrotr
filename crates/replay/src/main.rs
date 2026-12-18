@@ -1,5 +1,5 @@
-//! `bigbrotr-replay`: the tools of the replay server: `loadtest` (docs/spec/code.md#load-test) and `crash-drill`
-//! (docs/spec/code.md#crash-drill). Never in the product image.
+//! `bigbrotr-replay`: the tools of the replay server: `loadtest` (docs/spec/code.md#load-test), `crash-drill`
+//! (docs/spec/code.md#crash-drill) and `generate` (docs/spec/flow.md#event-generator). Never in the product image.
 
 use std::process::ExitCode;
 
@@ -22,6 +22,20 @@ async fn main() -> ExitCode {
             Ok(false) => ExitCode::FAILURE,
             Err(e) => {
                 eprintln!("bigbrotr-replay crash-drill: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Cli::Generate(args) => match bigbrotr_replay::generate::run(&args) {
+            Ok(bytes) => {
+                eprintln!(
+                    "bigbrotr-replay generate: {} events, {bytes} bytes, {}",
+                    args.events,
+                    args.out.display()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("bigbrotr-replay generate: {e}");
                 ExitCode::FAILURE
             }
         },

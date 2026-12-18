@@ -1,0 +1,32 @@
+#!/bin/sh
+# Builds crates/replay/data/corpus-shape.tsv, the shape of the test corpus that the event generator draws from
+# (docs/spec/flow.md#event-generator): per kind its share, the rate of events whose content holds the string nsec1
+# (case-insensitive, as the reference analyses A02 to A05 match it) and the quantiles of its content size in bytes.
+# Kinds with fewer than 0.01% of the events are left out; the shares are of the kinds kept and sum to 1. The row
+# `all` is the same measures over every kept event: the overall quartiles the generated file is checked against.
+# The top point is p99.9, not the maximum: a draw above it takes p99.9, so one huge event in the corpus cannot set
+# the size of a generated file. Run it once from the repository root on the development host; it only reads the
+# corpus and holds no event content, only counts and sizes.
+#   gates/corpus/kind-sizes [CORPUS_DIR] > crates/replay/data/corpus-shape.tsv
+set -eu
+corpus=${1:-/work/archive/bigbrotr-python-2026}
+command -v duckdb > /dev/null || { echo "kind-sizes: duckdb is not installed" >&2; exit 2; }
+ls "$corpus"/events/*.parquet > /dev/null 2>&1 || { echo "kind-sizes: no events/*.parquet in $corpus" >&2; exit 2; }
+points='0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 0.99, 0.999'
+echo "# the shape of the test corpus for the event generator; built by gates/corpus/kind-sizes, do not edit"
+printf 'kind\tshare\tnsec1'
+for p in p0 p5 p10 p15 p20 p25 p30 p35 p40 p45 p50 p55 p60 p65 p70 p75 p80 p85 p90 p95 p99 p99.9; do printf '\t%s' "$p"; done
+echo
+AI_AGENT='' duckdb -noheader -list -separator '	' -c "
+CREATE TEMP TABLE e AS SELECT kind, strlen(content) AS size, contains(lower(content), 'nsec1') AS nsec
+  FROM '$corpus/events/*.parquet';
+CREATE TEMP TABLE kept AS SELECT kind FROM e GROUP BY kind HAVING count(*) >= 0.0001 * (SELECT count(*) FROM e);
+CREATE TEMP TABLE k AS SELECT * FROM e SEMI JOIN kept USING (kind);
+WITH rows AS (
+  SELECT 0 AS o, CAST(kind AS VARCHAR) AS kind, count(*) AS c, avg(nsec::INT) AS nsec,
+         quantile_disc(size, [$points]) AS q
+  FROM k GROUP BY kind
+  UNION ALL
+  SELECT 1, 'all', count(*), avg(nsec::INT), quantile_disc(size, [$points]) FROM k)
+SELECT kind, printf('%.8f', c / (SELECT count(*) FROM k)), printf('%.8f', nsec), array_to_string(q, '	')
+FROM rows ORDER BY o, c DESC, kind"
