@@ -53,6 +53,17 @@ pub fn synthetic_at(n: usize, base: u64) -> Vec<Event> {
         .collect()
 }
 
+/// A kind 1 event of the first test key at `created_at` whose JSON, the event element of its `EVENT` message, is
+/// `bytes` bytes, or the smallest such event when `bytes` is below its size: its content is `x` repeated. A
+/// message for subscription `sub` adds `["EVENT",`, the JSON string of `sub`, `,` and `]`. The same arguments give
+/// the same event.
+pub fn sized_at(bytes: usize, created_at: u64) -> Event {
+    let key = &keys()[0];
+    let base = signed(key, created_at, Kind(1), Vec::new(), String::new());
+    let pad = bytes.saturating_sub(base.to_json().len());
+    signed(key, created_at, Kind(1), Vec::new(), "x".repeat(pad))
+}
+
 /// The test keys: the secret key of key `k - 1` is `[k; 32]`.
 pub(crate) fn keys() -> Vec<Keypair> {
     // [k; 32] for k in 1..=8 is below the group order, so each is a valid secret key.
@@ -232,6 +243,38 @@ mod tests {
     const ID_AT_ZERO_1: &str = "e1f419add0ed95ffb4628de52a0a40ebe5aa12ea6c1a6ed28e71436a54470140";
     const ID_AT_MAX_0: &str = "3f41a374631c5d26392a48ba792ea08bad0d9e2bc0ebeb16cdad623f4d488d59";
     const ID_AT_MAX_1: &str = "63cb943b9d8161ab8f7c9bfb5d87f5cad2c49e1daccbbfb10fac3ec0505140e7";
+
+    /// Property: `sized_at` gives a validly signed kind 1 event of its `created_at` whose JSON is exactly the bytes
+    /// asked, so its `EVENT` message is those bytes and the frame of the subscription id; below the smallest size
+    /// it gives the smallest event. Source of truth: `core::verify::admit` (id and signature) and the length of
+    /// the message written here by hand from the event's JSON.
+    #[test]
+    fn sized_at_has_the_size_asked() {
+        // The smallest event: its size grows with the digits of its `created_at`.
+        let smallest = |at: u64| sized_at(0, at).to_json().len();
+        for (bytes, created_at) in [
+            (200 << 10, 1_800_000_000),
+            ((128 << 10) + 1, SYNTHETIC_BASE),
+            (smallest(0), 0),
+            (smallest(u64::MAX) + 1, u64::MAX),
+        ] {
+            let e = sized_at(bytes, created_at);
+            assert_eq!(admitted(&e), Ok(()), "{bytes} at {created_at}");
+            assert_eq!((e.kind, e.created_at), (Kind(1), created_at));
+            let json = e.to_json();
+            assert_eq!(json.len(), bytes);
+            let msg = [&b"[\"EVENT\",\"live\","[..], &json, b"]"].concat();
+            assert_eq!(crate::wire::event_msg("live", &e), msg);
+            assert_eq!(msg.len(), bytes + 17);
+            assert_eq!(sized_at(bytes, created_at), e);
+        }
+        assert!(smallest(0) < smallest(SYNTHETIC_BASE));
+        for bytes in [0, smallest(SYNTHETIC_BASE) - 1] {
+            let e = sized_at(bytes, SYNTHETIC_BASE);
+            assert_eq!(e.to_json().len(), smallest(SYNTHETIC_BASE));
+            assert!(e.content.is_empty());
+        }
+    }
 
     /// Property: a fixture event that is changed after signing is refused, so the fixture cannot make a test pass
     /// with bad events: a wrong signature is `BadSig`, a moved second is `BadId`. Source of truth:
