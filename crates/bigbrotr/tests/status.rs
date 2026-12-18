@@ -772,11 +772,19 @@ async fn delayed_inserts_not_read_without_key() {
             serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
         assert_valid(&doc);
         let mut without = doc.clone();
-        let governor = without["roles"]["collect"]["governor"].as_object_mut().unwrap();
+        let governor = without["roles"]["collect"]["governor"]
+            .as_object_mut()
+            .unwrap();
         assert!(governor.remove("delayed_inserts").is_some(), "{doc:#}");
-        assert!(!schema_errors(&without).is_empty(), "the schema requires delayed_inserts");
+        assert!(
+            !schema_errors(&without).is_empty(),
+            "the schema requires delayed_inserts"
+        );
         let collect = &doc["roles"]["collect"];
-        (collect["bottleneck"].clone(), collect["governor"]["delayed_inserts"].clone())
+        (
+            collect["bottleneck"].clone(),
+            collect["governor"]["delayed_inserts"].clone(),
+        )
     };
     let pg_client = db.postgres();
     let set = |value: Option<&'static str>| async move {
