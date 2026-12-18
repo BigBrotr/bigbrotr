@@ -160,11 +160,11 @@ async fn cold_total_holds_history() {
     assert_eq!(partitions.len(), 242);
     // The history of each relay: one event of 7 kB in each partition, stored before any actor connects.
     let mut ids = HashSet::new();
-    for i in 0..RELAYS {
+    for (i, n) in net.iter().enumerate() {
         for first in &partitions {
             let e = sized_at(7_000, first + 86_400 + u64::try_from(i).unwrap());
             ids.insert(e.id);
-            net[i].publish(0, e);
+            n.publish(0, e);
         }
     }
     let clock = Manual::new(now_ms());
