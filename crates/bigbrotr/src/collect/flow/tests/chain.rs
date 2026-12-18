@@ -223,10 +223,17 @@ async fn cold_total_holds_history() {
             })
             .await;
             // Only the seal of an epoch ends a hold, and no epoch seals before the test moves the clock: each read
-            // of the pool here is in the same hold as the read of `hold` before it. A permit taken in the hold
-            // would raise the history bytes in use.
+            // of the pool here is in the same hold as the read of `hold` before it. Two reads of the bytes in use
+            // span one seal; the hold did not end and start again at it: a hold starts at 64 MB or more of the
+            // 72.6 MB that the relays send, so after it at most 8.6 MB more come, and after its end below 48 MB the
+            // total stays under 56.6 MB, below the quota. A permit taken in the hold would raise the bytes in use.
             let mut in_use = role.pool.in_use(PoolKind::History);
             while role.cold.borrow().hold {
+                assert_eq!(
+                    role.pool.credit().get(),
+                    0,
+                    "the history credit in the hold"
+                );
                 let now = role.pool.in_use(PoolKind::History);
                 assert!(
                     now <= in_use,
