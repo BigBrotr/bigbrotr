@@ -441,8 +441,9 @@ struct Stage {
     /// `wss` relays: a session on one ran over a verified chain (the dial refuses any other).
     tls: HashMap<RelayId, bool>,
     w_ms: i64,
-    /// Final rows that wait, each with the change of its relay's live `pos` that rides with it: they end after W, or a
-    /// copy of their session waits for its fallback answer.
+    /// Final rows that wait, in report order, each with the change of its relay's live `pos` that rides with it: they
+    /// end after W, a copy of their session waits for its fallback answer, or an earlier row of one of their cursors
+    /// waits.
     held: Vec<(SessionRow, Change)>,
     last_end_ms: i64,
     map: SharedMap,
@@ -794,16 +795,25 @@ impl Stage {
         self.release().await
     }
 
-    /// Sends each held final row that W covers and whose session has no copy waiting.
+    /// Sends each held final row that W covers, whose session has no copy waiting, and that moves no cursor of an
+    /// earlier held row (`SessionRow::streams`). The last wait keeps the report order of the moves of one cursor: the
+    /// pause limit ends a live session in the past, so a later row can have the earlier `ended`
+    /// (docs/spec/flow.md#move-order).
     async fn release(&mut self) -> Result<(), Closed> {
-        let (ready, held): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.held)
-                .into_iter()
-                .partition(|(row, _)| {
-                    row.ended_ms <= self.w_ms
-                        && self.sessions.get(&row.id).is_none_or(|o| o.pending == 0)
-                });
-        self.held = held;
+        let mut waiting = HashSet::new();
+        let mut ready = Vec::new();
+        for (row, pos) in std::mem::take(&mut self.held) {
+            let cursors: Vec<_> = row.streams(pos).map(|m| (row.relay, m)).collect();
+            if !cursors.iter().any(|c| waiting.contains(c))
+                && row.ended_ms <= self.w_ms
+                && self.sessions.get(&row.id).is_none_or(|o| o.pending == 0)
+            {
+                ready.push((row, pos));
+            } else {
+                waiting.extend(cursors);
+                self.held.push((row, pos));
+            }
+        }
         for (row, pos) in ready {
             self.sessions.remove(&row.id);
             let id = row.id;
@@ -1431,25 +1441,13 @@ mod tests {
         let (items, mut chain) = mpsc::channel(64);
         let (_acks, acks_rx) = watch::channel(None);
         let (stopping, stopping_rx) = oneshot::channel();
-        let read: Read = Arc::new(|_| Box::pin(async { Vec::new() }));
         let stage = tokio::spawn(stage(
             reports,
             actor.clone(),
             HashMap::new(),
             items,
             acks_rx,
-            Admission {
-                read,
-                want: Arc::new(|_, _| Box::pin(async {})),
-                announcers: Arc::new(|_| Box::pin(async { Vec::new() })),
-                metrics: AdmitMetrics::default(),
-                queue_max: 8,
-                map: Arc::default(),
-                loaded: None,
-                hub: None,
-                refused: None,
-                shares: Shares::default(),
-            },
+            bare(),
             stopping_rx,
         ));
         let now = now_ms();
@@ -1482,6 +1480,181 @@ mod tests {
         assert!(f.iter().all(|(w, ended)| w >= ended), "{f:?}");
         assert!(matches!(seen.last(), Some(Item::Session(row, _)) if row.ended_ms == later));
         assert!(matches!(seen[seen.len() - 2], Item::Watermark(w) if w == later));
+    }
+
+    /// The admission of a stage with no engine: every fallback read finds nothing, and no `wanted` row is written.
+    fn bare() -> Admission {
+        Admission {
+            read: Arc::new(|_| Box::pin(async { Vec::new() })),
+            want: Arc::new(|_, _| Box::pin(async {})),
+            announcers: Arc::new(|_| Box::pin(async { Vec::new() })),
+            metrics: AdmitMetrics::default(),
+            queue_max: 8,
+            map: Arc::default(),
+            loaded: None,
+            hub: None,
+            refused: None,
+            shares: Shares::default(),
+        }
+    }
+
+    /// The final row of session `id` of `relay`, ended at `ended`, with the gap start that its end leaves: a live
+    /// session, or with `recovery` a recovery (a `req` row with a window).
+    fn gap_end(id: u64, relay: RelayId, recovery: bool, ended: i64, gap: Option<i64>) -> Report {
+        let method = if recovery { Method::Req } else { Method::Live };
+        let Report::SessionEnd(mut e) = end_with(id, relay, method, (0, ended), 0, BTreeMap::new())
+        else {
+            unreachable!()
+        };
+        e.gap_from_ms = Some(gap);
+        if recovery {
+            e.window = Window { t_from: 1, t_to: 2 };
+        }
+        Report::SessionEnd(e)
+    }
+
+    /// The final rows on the chain channel so far, as (session, change of the live `pos`), and the highest W sent
+    /// before each one is at or after its end.
+    fn sent(chain: &mut mpsc::Receiver<Item>, w: &mut i64) -> Vec<(u64, Change)> {
+        let mut out = Vec::new();
+        while let Ok(item) = chain.try_recv() {
+            match item {
+                Item::Watermark(ms) => *w = (*w).max(ms),
+                Item::Session(row, pos) if row.status != Status::Open => {
+                    assert!(row.ended_ms <= *w, "{row:?} sent before W {w}");
+                    out.push((row.id.0, pos));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    // Property: the stage sends the final rows that move one cursor in the order in which the actor reported them,
+    // also when a later row has the earlier `ended` (the pause limit ends a live session in the past): with W between
+    // the two ends, the later row waits for the earlier one, and both go, in report order, at the advance of W that
+    // covers the first, at the fallback answer that frees the first, and at the drain of a stop. A row of another
+    // relay does not wait for them. Hostile: the relay answers its gap (a clear) after the session that opened it, and
+    // its answer ended first. Race: the drain of a stop comes while both rows are held. Source of truth: the report
+    // order that the test gave (docs/spec/flow.md#move-order, "The two waits"); no row before a W that covers its end
+    // (docs/spec/collect.md#live).
+    #[tokio::test]
+    async fn final_rows_keep_order() {
+        let (a, b) = (RelayId(1), RelayId(2));
+        let (items, mut chain) = mpsc::channel(64);
+        let mut s = Stage::new(items, HashMap::new(), bare());
+        let mut w = 0;
+
+        // At an advance of W: a gap start, then its answer with the earlier end; relay b ends with them.
+        s.report(gap_end(1, a, false, 5_000, Some(4_000)))
+            .await
+            .ok()
+            .unwrap();
+        s.report(gap_end(2, a, true, 3_000, None))
+            .await
+            .ok()
+            .unwrap();
+        s.report(gap_end(3, b, false, 3_000, Some(2_500)))
+            .await
+            .ok()
+            .unwrap();
+        s.advance(4_000).await.ok().unwrap();
+        assert_eq!(sent(&mut chain, &mut w), [(3, Change::Set(2_500))]);
+        s.advance(5_000).await.ok().unwrap();
+        assert_eq!(
+            sent(&mut chain, &mut w),
+            [(1, Change::Set(4_000)), (2, Change::Clear)]
+        );
+
+        // At the fallback answer: the first row has a copy that waits for its answer, W covers both rows.
+        let e = &synthetic(1)[0];
+        s.report(open(4, a, Method::Req, "{}", 5_000))
+            .await
+            .ok()
+            .unwrap();
+        s.report(copy(e, a, 4, Method::Req, 5_100))
+            .await
+            .ok()
+            .unwrap();
+        s.report(gap_end(4, a, true, 7_000, Some(6_000)))
+            .await
+            .ok()
+            .unwrap();
+        s.report(gap_end(5, a, false, 6_500, None))
+            .await
+            .ok()
+            .unwrap();
+        s.report(gap_end(6, b, true, 6_500, None))
+            .await
+            .ok()
+            .unwrap();
+        s.advance(8_000).await.ok().unwrap();
+        assert_eq!(sent(&mut chain, &mut w), [(6, Change::Clear)]);
+        let read = s.next_read();
+        assert!(read.is_some());
+        s.answered(Vec::new()).await.ok().unwrap();
+        assert_eq!(
+            sent(&mut chain, &mut w),
+            [(4, Change::Set(6_000)), (5, Change::Clear)]
+        );
+
+        // At the drain of a stop, through the stage of the role: the first row ends after every W of the run.
+        let (actor, reports) = mpsc::channel(8);
+        let (items, mut chain) = mpsc::channel(64);
+        let (_acks, acks_rx) = watch::channel(None);
+        let (stopping, stopping_rx) = oneshot::channel();
+        let stage = tokio::spawn(stage(
+            reports,
+            actor.clone(),
+            HashMap::new(),
+            items,
+            acks_rx,
+            bare(),
+            stopping_rx,
+        ));
+        let now = now_ms();
+        let later = now + 3_600_000;
+        for r in [
+            gap_end(7, a, false, later, Some(now)),
+            gap_end(8, a, true, now - 60_000, None),
+            gap_end(9, b, false, now - 60_000, Some(now - 70_000)),
+        ] {
+            actor.send(r).await.unwrap();
+        }
+        let mut seen = Vec::new();
+        let waited = tokio::time::timeout(DEADLINE, async {
+            while !matches!(seen.last(), Some(Item::Session(row, _)) if row.id == SessionId(9)) {
+                seen.push(chain.recv().await.unwrap());
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "the row of relay b never went: {seen:?}");
+        assert_eq!(finals(&seen).len(), 1, "{seen:?}");
+        stopping.send(()).unwrap();
+        drop(actor);
+        while let Some(item) = chain.recv().await {
+            seen.push(item);
+        }
+        stage.await.unwrap();
+        let rows: Vec<(u64, Change)> = seen
+            .iter()
+            .filter_map(|i| match i {
+                Item::Session(row, pos) => Some((row.id.0, *pos)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (9, Change::Set(now - 70_000)),
+                (7, Change::Set(now)),
+                (8, Change::Clear)
+            ]
+        );
+        assert!(
+            finals(&seen).iter().all(|(w, ended)| w >= ended),
+            "{seen:?}"
+        );
     }
 
     /// The highest W sent before each final row, with the end of that row.

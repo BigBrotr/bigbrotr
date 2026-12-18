@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""docs/guide/build OUT [--bin BIN] [--tag vX.Y.0=BIN ...] [--mdbook MDBOOK]: the documentation site into OUT.
+
+OUT gets index.html, operators/index.html, docs/dev/ (this tree and its binary), docs/X.Y/ for each --tag (the tree of
+the tag from the local repository and the binary of the tag) and design/ (a copy). No network, no secret. The code:
+docs/guide/guide.py."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+import guide  # noqa: E402
+
+guide.main_build(sys.argv[1:])

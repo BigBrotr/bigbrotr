@@ -360,6 +360,18 @@ pub struct SessionRow {
     pub status: Status,
 }
 
+impl SessionRow {
+    /// The cursors of its relay whose moves keep their report order through this final row
+    /// (docs/spec/flow.md#move-order): the live cursor when the row carries a change of the live `pos` (a live session
+    /// or a recovery), and the history cursor for a `req` or `neg` row, whose history move follows it
+    /// (`chain::Item::Cursor`).
+    pub fn streams(&self, pos: Change) -> impl Iterator<Item = Stream> + use<> {
+        let live = (pos != Change::Keep).then_some(Stream::Live);
+        let history = (self.method != SessionMethod::Live).then_some(Stream::History);
+        live.into_iter().chain(history)
+    }
+}
+
 /// The methods of a session: an import writes no session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SessionMethod {

@@ -41,7 +41,7 @@ pub enum Item {
     /// every other row): the final row and that change wait together for the cold rows of the relay received before
     /// the row ended, and go into one epoch (docs/spec/flow.md#cold-wait).
     Session(SessionRow, Change),
-    /// A cursor move: it waits behind the held final rows of its relay.
+    /// A cursor move: it waits behind the held final rows of its relay that move its cursor (`SessionRow::streams`).
     Cursor(CursorMove),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
     /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer,

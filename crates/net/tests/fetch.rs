@@ -97,6 +97,39 @@ mod fetch {
         (1..=n).map(|b| EventId([0xa0 + b; 32])).collect()
     }
 
+    /// Hostile (#1668): a relay that never answers the `REQ` of a body fetch and sends other frames every 5 s for 10
+    /// minutes, more often than the 30 s silence limit (`Play::unanswered`). None answers the request, so the fetch
+    /// ends 30 s after the request went out, every id `missed`. Source of truth: the tokio clock when the tap got the
+    /// `REQ`, and the tap's log of the frames it sent in that time.
+    #[tokio::test(start_paused = true)]
+    async fn other_frames_do_not_hold_a_fetch() {
+        let corpus = fixtures::synthetic(3);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let event = String::from_utf8(corpus[0].to_json()).unwrap();
+        let (play, asked) =
+            Play::unanswered(&event, Duration::from_secs(5), Duration::from_secs(600));
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        let sent = asked.lock().unwrap().expect("the request went out");
+        assert_eq!(tokio::time::Instant::now() - sent, Duration::from_secs(30));
+        assert!(copies.is_empty());
+        assert_eq!(
+            got,
+            Fetched {
+                missed: ids(&corpus),
+                unsent: Vec::new(),
+                refused: false
+            }
+        );
+        // The frames at 5 to 25 s came before the end: they kept the socket busy, not the request open.
+        let chatter = tap.history().iter().filter(|f| !f.out).count();
+        assert!(chatter >= 5, "{chatter}");
+    }
+
     /// Property: a relay that serves 1 of 3 asked ids: the 2 others are `missed`, none `unsent`, no refusal; the one
     /// served is the one copy. Oracle: the served log of the replay relay, one line per copy it sent.
     #[tokio::test(start_paused = true)]
