@@ -64,7 +64,12 @@ async fn pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
 
 /// One relay of its own replay server on `RELAYS_AT`, named `<name>0.replay.test`, with `corpus`, its class written as
 /// a probe of now: its URL and registry id.
-async fn relay(db: &TempDb, name: &str, corpus: Vec<Event>, class: Class) -> (bigbrotr_replay::Handle, String, RelayId) {
+async fn relay(
+    db: &TempDb,
+    name: &str,
+    corpus: Vec<Event>,
+    class: Class,
+) -> (bigbrotr_replay::Handle, String, RelayId) {
     let net = Server::spawn_on(
         RELAYS_AT,
         Config {

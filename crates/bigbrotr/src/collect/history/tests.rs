@@ -94,7 +94,10 @@ impl NetClock for PlanNet {
         i64::try_from((START_S + self.moved()) * 1000).unwrap()
     }
 
-    fn sleep(&self, wait: Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    fn sleep(
+        &self,
+        wait: Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         self.tokio.sleep(wait)
     }
 }
@@ -1773,10 +1776,7 @@ async fn rate_limited_fetch_ends() {
             auth_required: Some(false),
             broad_filters_refused: Some(false),
         };
-        db.store()
-            .write_probe(relay, probed, &probe)
-            .await
-            .unwrap();
+        db.store().write_probe(relay, probed, &probe).await.unwrap();
         epoch.push_session(SessionRow {
             // Far from the ids that the writer gives the runner's sessions.
             id: SessionId(1 << 40 | u64::try_from(n).unwrap()),
@@ -1836,22 +1836,28 @@ async fn rate_limited_fetch_ends() {
             .filter(|(r, s, _)| *r == relay && *s == Status::Refused)
             .count()
     };
-    role.until("3 refused sessions of A and of B, C's session ended", || async {
-        refused(a) >= PAUSES
-            && refused(b) >= PAUSES
-            && tapped.lock().unwrap().ended.iter().any(|(r, ..)| *r == c)
-    })
+    role.until(
+        "3 refused sessions of A and of B, C's session ended",
+        || async {
+            refused(a) >= PAUSES
+                && refused(b) >= PAUSES
+                && tapped.lock().unwrap().ended.iter().any(|(r, ..)| *r == c)
+        },
+    )
     .await;
     // The step after the last end, whose pauses the test reads.
     let (at, steps) = (role.steps(), Arc::clone(&role.steps));
-    role.until("one more step", || async { steps.load(Ordering::SeqCst) > at + 1 })
-        .await;
+    role.until("one more step", || async {
+        steps.load(Ordering::SeqCst) > at + 1
+    })
+    .await;
     let (opened, ended) = {
         let t = tapped.lock().unwrap();
         (t.opened.clone(), t.ended.clone())
     };
     let paused_at = role.paused_at.lock().unwrap().clone();
-    let paused = |relay: RelayId, step: u64| paused_at[usize::try_from(step - 1).unwrap()].contains(&relay);
+    let paused =
+        |relay: RelayId, step: u64| paused_at[usize::try_from(step - 1).unwrap()].contains(&relay);
     for (relay, i, event) in [(a, 1, &corpus[0]), (b, 2, &corpus[1])] {
         let starts: Vec<u64> = opened
             .iter()
@@ -1871,11 +1877,21 @@ async fn rate_limited_fetch_ends() {
             assert!(end - starts[n] <= 2, "{relay:?}: {starts:?} {ends:?}");
             // None starts in a pause, and the next starts at the first or second step after it: the pause holds
             // the relay back, no history wait after it.
-            assert!(!paused(relay, starts[n]), "{relay:?} starts at step {} in a pause", starts[n]);
-            assert!(paused(relay, end + 1), "{relay:?}: no pause after its end, step {end}");
+            assert!(
+                !paused(relay, starts[n]),
+                "{relay:?} starts at step {} in a pause",
+                starts[n]
+            );
+            assert!(
+                paused(relay, end + 1),
+                "{relay:?}: no pause after its end, step {end}"
+            );
             if let Some(&next) = starts.get(n + 1) {
                 let free = (end + 1..next).find(|&s| !paused(relay, s)).unwrap_or(next);
-                assert!(next - free <= 1, "{relay:?}: pause over at step {free}, next start at {next}");
+                assert!(
+                    next - free <= 1,
+                    "{relay:?}: pause over at step {free}, next start at {next}"
+                );
                 assert!(
                     role.plan_s(next) - role.plan_s(end) >= 3_600,
                     "{relay:?}: {starts:?} {ends:?}"
@@ -1889,7 +1905,10 @@ async fn rate_limited_fetch_ends() {
             asked.len() == ends.len() || asked.len() == ends.len() + 1,
             "{relay:?}: {asked:?} {ends:?}"
         );
-        assert!(asked.iter().all(|ids| *ids == BTreeSet::from([event.id])), "{relay:?}: {asked:?}");
+        assert!(
+            asked.iter().all(|ids| *ids == BTreeSet::from([event.id])),
+            "{relay:?}: {asked:?}"
+        );
         assert_eq!(attempts(&db, relay).await, vec![0], "{relay:?}");
     }
     // Both windows close, then C's month is hot: never 3 months of history at once.
@@ -1905,7 +1924,8 @@ async fn rate_limited_fetch_ends() {
         "{seen:?}"
     );
     assert!(
-        seen.iter().any(|m| !m.contains(&MONTHS[0]) && !m.contains(&MONTHS[1])),
+        seen.iter()
+            .any(|m| !m.contains(&MONTHS[0]) && !m.contains(&MONTHS[1])),
         "{seen:?}"
     );
     assert!(seen.iter().all(|m| m.len() <= 2), "{seen:?}");

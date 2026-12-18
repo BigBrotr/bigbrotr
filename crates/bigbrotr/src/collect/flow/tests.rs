@@ -722,8 +722,7 @@ impl Role {
             &pool,
             Arc::clone(&actors),
             shares,
-            out,
-            epoch,
+            (out, epoch),
             (rows, refused_rx),
             &StoreMetrics::default(),
         );

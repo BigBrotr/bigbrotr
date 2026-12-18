@@ -342,8 +342,7 @@ async fn run(
             &pool,
             Arc::clone(&actors),
             shares,
-            chain_out,
-            epoch,
+            (chain_out, epoch),
             (rows, refused_rx),
             &handles.store,
         )
@@ -461,15 +460,14 @@ pub(super) fn shared<R>(
 
 /// The governor of the role over the credit of `pool`, with its inputs: the cold bytes, the acknowledgements and the
 /// chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits). `rows` writes the relay
-/// status rows at its tick and the pause of each relay that `refused` names. It sends the epoch length on `epoch`, which
-/// the chain reads; the `collect` part of the row has no reader yet.
+/// status rows at its tick and the pause of each relay that `refused` names. It sends the epoch length on `epoch`, the
+/// input of the chain; the `collect` part of the row has no reader yet.
 fn governed_flow(
     limits: governor::Limits,
     pool: &Pool,
     actors: flow::Actors,
     shares: flow::Shares,
-    chain: flow::ChainOut,
-    epoch: watch::Sender<Duration>,
+    (chain, epoch): (flow::ChainOut, watch::Sender<Duration>),
     (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,
 ) -> flow::Flow {

@@ -263,15 +263,11 @@ async fn pools_return_to_zero_when_idle() {
     let big = sized_at(BIG, now_s());
     relays.publish(RELAYS - 1, big.clone());
     // The frame comes at `BIG_PER_S`, so it is read for seconds and scrapes every 100 ms see its bytes.
-    wait_until(
-        "a scrape shows the message pool in use",
-        &c,
-        || async {
-            let now = scrape(addr).await.unwrap();
-            assert_eq!(over(&now), Vec::<String>::new());
-            now.get(&bytes("message")) > Some(&0.0)
-        },
-    )
+    wait_until("a scrape shows the message pool in use", &c, || async {
+        let now = scrape(addr).await.unwrap();
+        assert_eq!(over(&now), Vec::<String>::new());
+        now.get(&bytes("message")) > Some(&0.0)
+    })
     .await;
     let all = u64::try_from(CORPUS + RELAYS + 1).unwrap();
     // The sightings, not the events: an epoch inserts its `events` rows before its `sightings` rows
