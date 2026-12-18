@@ -87,7 +87,12 @@ struct Seen {
 }
 
 /// Records each published cold value until the writer ends.
-fn watch_cold(role: &Role) -> (Arc<std::sync::Mutex<Vec<Seen>>>, tokio::task::JoinHandle<()>) {
+fn watch_cold(
+    role: &Role,
+) -> (
+    Arc<std::sync::Mutex<Vec<Seen>>>,
+    tokio::task::JoinHandle<()>,
+) {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (mut cold, pool, out) = (role.cold.clone(), role.pool.clone(), Arc::clone(&seen));
     let task = tokio::spawn(async move {
@@ -103,7 +108,7 @@ fn watch_cold(role: &Role) -> (Arc<std::sync::Mutex<Vec<Seen>>>, tokio::task::Jo
     (seen, task)
 }
 
-/// Waits until each of `relays` has reported an open live session; another report fails the test when `never` holds.
+/// Waits until each of `relays` has reported an open live session.
 async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
     let mut open = HashSet::new();
     while open.len() < relays.len() {
@@ -144,7 +149,9 @@ async fn cold_total_holds_history() {
             classes: Vec::new(),
             served_log: None,
         };
-        let n = bigbrotr_replay::Server::spawn_on(relay_ip(i), config).await.unwrap();
+        let n = bigbrotr_replay::Server::spawn_on(relay_ip(i), config)
+            .await
+            .unwrap();
         let url = canonical(&format!("ws://r{i}{OWN_ADDRESS}:{}", n.addr(0).port())).unwrap();
         relays.push((db.store().relay_id(&url, "operator").await.unwrap(), url));
         net.push(n);
@@ -183,7 +190,8 @@ async fn cold_total_holds_history() {
     // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 reach it.
     let base = wall_s();
     for k in 0..21 {
-        role.tick(UNIX_EPOCH + Duration::from_secs(base + 10 * k)).await;
+        role.tick(UNIX_EPOCH + Duration::from_secs(base + 10 * k))
+            .await;
     }
     assert_eq!(role.pool.credit().get(), max);
 
@@ -369,7 +377,15 @@ async fn cold_relay_quota_ends_only_its_live() {
     // Its rows go out after their 300 s, 4 months an epoch; then it reads again, opens a new live session after 60 s
     // of reading, and asks its gap as `req`.
     clock.set(clock.now() + COLD_AGE_MS);
-    while role.cold.borrow().relays.get(&hostile).copied().unwrap_or(0) >= config::COLD_PER_RELAY {
+    while role
+        .cold
+        .borrow()
+        .relays
+        .get(&hostile)
+        .copied()
+        .unwrap_or(0)
+        >= config::COLD_PER_RELAY
+    {
         epoch(&mut role, &clock).await;
     }
     let mut since = None;
@@ -396,24 +412,33 @@ async fn cold_relay_quota_ends_only_its_live() {
     // The pause counts once it ends: the relay stopped its reads for more than the 10 s limit.
     assert!(role.status(hostile).read_pause > Duration::from_secs(10));
     for (relay, _) in &relays[1..] {
-        assert_eq!(role.status(*relay).read_pause, Duration::ZERO, "relay {relay:?}");
+        assert_eq!(
+            role.status(*relay).read_pause,
+            Duration::ZERO,
+            "relay {relay:?}"
+        );
     }
     let since = since.unwrap();
     // The replay log: the REQ of the gap reached the relay; it may come after the report that opened its session.
     let asked = || {
-        net.counters(0)
-            .reqs
-            .iter()
-            .any(|r| r.filters.iter().any(|f| f.since == Some(since) && f.limit != Some(0)))
+        net.counters(0).reqs.iter().any(|r| {
+            r.filters
+                .iter()
+                .any(|f| f.since == Some(since) && f.limit != Some(0))
+        })
     };
-    reached("the REQ of the gap on the replay relay", || async { asked() }).await;
+    reached("the REQ of the gap on the replay relay", || async {
+        asked()
+    })
+    .await;
 
     role.stop().await;
     watcher.await.unwrap();
     // Only the hostile relay ever had cold bytes.
     let seen = seen.lock().unwrap().clone();
     assert!(
-        seen.iter().all(|s| s.cold.relays.keys().all(|r| *r == hostile)),
+        seen.iter()
+            .all(|s| s.cold.relays.keys().all(|r| *r == hostile)),
         "another relay had cold rows"
     );
     // The replay log: the old-month bytes each relay sent.
@@ -431,7 +456,12 @@ async fn cold_relay_quota_ends_only_its_live() {
         sent.get(&0).copied().unwrap_or(0) >= usize::try_from(config::COLD_PER_RELAY).unwrap(),
         "{sent:?}"
     );
-    assert_eq!((1..4).map(|i| sent.get(&i).copied().unwrap_or(0)).sum::<usize>(), 0);
+    assert_eq!(
+        (1..4)
+            .map(|i| sent.get(&i).copied().unwrap_or(0))
+            .sum::<usize>(),
+        0
+    );
     // `sessions FINAL`: the hostile relay has its interrupted session and the one of the stop; each other relay one.
     let rows = live_rows(&db).await;
     for (relay, _) in &relays {
