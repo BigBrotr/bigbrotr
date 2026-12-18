@@ -741,3 +741,61 @@ async fn schema_and_memory_keys() {
         "{problem}"
     );
 }
+
+// Property: the delayed inserts of the last governor tick are null when `stages.store` has no `delayed_inserts` key
+// (the first tick of a governor, a tick that could not read the counter) and when the value is no count, never a
+// false 0: `--stages` prints `delayed inserts —`, `--why credit` "not read", and the bottleneck of `--json` is not
+// `engine` for them. The key 0 prints 0, and the key 3 prints 3 and makes the engine the bottleneck. The rows are
+// changed by SQL on the table, not by the governor code. Source of truth: docs/spec/flow.md#status (`delayed_inserts`:
+// "no key at the first tick ... so no reader takes an unmeasured 0"; the engine is hot at "a delayed insert in the last
+// tick") and docs/spec/api.md#res-status ("Not read is null").
+#[tokio::test]
+async fn delayed_inserts_not_read_without_key() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let pg = db.postgres_url();
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    let line = |args: &[&str], start: &str| -> String {
+        let text = stdout(&bigbrotr(args, &env));
+        text.lines()
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no line {start}: {text}"))
+            .to_owned()
+    };
+    let bottleneck = || -> Value {
+        let doc: Value =
+            serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+        assert_valid(&doc);
+        doc["roles"]["collect"]["bottleneck"].clone()
+    };
+    let pg_client = db.postgres();
+    let set = |value: Option<&'static str>| async move {
+        let sql = match value {
+            None => "UPDATE governor SET stages = stages #- '{store,delayed_inserts}'".to_owned(),
+            Some(v) => format!(
+                "UPDATE governor SET stages = jsonb_set(stages, '{{store,delayed_inserts}}', '{v}'::jsonb)"
+            ),
+        };
+        assert_eq!(pg_client.execute(sql.as_str(), &[]).await.unwrap(), 1);
+    };
+
+    for value in [None, Some("\"3\""), Some("-1")] {
+        set(value).await;
+        let engine = line(&["status", "--stages"], "engine");
+        assert!(engine.ends_with("delayed inserts —"), "{value:?}: {engine}");
+        let why = line(&["status", "--why", "credit"], "delayed");
+        assert!(why.contains("not read inserts"), "{value:?}: {why}");
+        assert_eq!(bottleneck(), "sockets", "{value:?}");
+    }
+
+    set(Some("0")).await;
+    assert!(line(&["status", "--stages"], "engine").ends_with("delayed inserts 0"));
+    assert!(line(&["status", "--why", "credit"], "delayed").contains("0 inserts in the last tick"));
+    assert_eq!(bottleneck(), "sockets");
+
+    set(Some("3")).await;
+    assert!(line(&["status", "--stages"], "engine").ends_with("delayed inserts 3"));
+    assert!(line(&["status", "--why", "credit"], "delayed").contains("3 inserts in the last tick"));
+    assert_eq!(bottleneck(), "engine");
+}
