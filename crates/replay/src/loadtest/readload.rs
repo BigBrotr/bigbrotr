@@ -251,7 +251,9 @@ struct Phase {
     step: Step,
     from: u64,
     to: u64,
-    chain_p50_s: f64,
+    /// The epochs of collect sealed in `[from, to)`, and their chain p50 in seconds; `None` with no epoch.
+    epochs: u64,
+    chain_p50_s: Option<f64>,
     samples: Vec<Sample>,
 }
 
@@ -325,11 +327,12 @@ pub(super) async fn run_in(
             }
         }
         md.push_str(&format!(
-            "{:<6} {clients:<14} {:>8}  {:>11}  {:>7.2} s  {:>7}  {:>6}  {}\n",
+            "{:<6} {clients:<14} {:>8}  {:>11}  {:>9}  {:>7}  {:>6}  {}\n",
             n + 1,
             thousands(super::whole(p.step.events_per_s)),
             thousands(super::whole(p.step.sightings_per_s)),
-            p.chain_p50_s,
+            p.chain_p50_s
+                .map_or("no epoch".to_owned(), |v| format!("{v:.2} s")),
             p.samples.iter().map(|s| u64::from(s.refused)).sum::<u64>(),
             p.samples.iter().filter(|s| s.failed).count(),
             reads.trim_end_matches(" · "),
@@ -368,6 +371,8 @@ pub(super) async fn run_in(
 /// The `read` measures of the three phases (docs/spec/code.md#load-report). The names that row 17 judges have no
 /// key: `point_p99_ms` and `relays_of_event_p99_ms` over the reads of phases 2 and 3, `chain_p50_s` the largest of
 /// the three phases, `writer_*_per_s` of phase 3, while the scans run. Each phase has its own with the key `phase`.
+/// A phase in which collect sealed no epoch has no chain p50: then `chain_p50_s` is not written, so row 17 is not
+/// run, never passed. A writer that stalls is no chain of 0 s.
 pub fn measures_of(phases: &[PhaseMeasures]) -> Vec<Measure> {
     let read = |name: &str, v: serde_json::Value| Measure::of("read", name, v);
     let mut out = vec![
@@ -379,7 +384,8 @@ pub fn measures_of(phases: &[PhaseMeasures]) -> Vec<Measure> {
         for (name, v) in [
             ("phase_sightings_per_s", Some(p.sightings_per_s)),
             ("phase_events_per_s", Some(p.events_per_s)),
-            ("phase_chain_p50_s", Some(p.chain_p50_s)),
+            ("phase_epochs", Some(float(p.epochs))),
+            ("phase_chain_p50_s", p.chain_p50_s),
             ("phase_point_p99_ms", p.point_p99_ms),
             ("phase_relays_of_event_p99_ms", p.relays_of_event_p99_ms),
             ("phase_scan_p99_ms", p.scan_p99_ms),
@@ -402,11 +408,8 @@ pub fn measures_of(phases: &[PhaseMeasures]) -> Vec<Measure> {
             json!(round(first.fed_events_per_s, 1)),
         ));
     }
-    let chain = phases
-        .iter()
-        .map(|p| p.chain_p50_s)
-        .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
-    if let Some(v) = chain {
+    let chain: Option<Vec<f64>> = phases.iter().map(|p| p.chain_p50_s).collect();
+    if let Some(v) = chain.and_then(|c| c.into_iter().reduce(f64::max)) {
         out.push(read("chain_p50_s", json!(round(v, 3))));
     }
     let with_reads = phases.get(1..).unwrap_or_default();
@@ -437,7 +440,8 @@ pub struct PhaseMeasures {
     pub fed_sightings_per_s: f64,
     pub events_per_s: f64,
     pub sightings_per_s: f64,
-    pub chain_p50_s: f64,
+    pub epochs: u64,
+    pub chain_p50_s: Option<f64>,
     pub point_p99_ms: Option<f64>,
     pub relays_of_event_p99_ms: Option<f64>,
     pub scan_p99_ms: Option<f64>,
@@ -461,6 +465,7 @@ fn measures(phases: &[Phase]) -> Vec<Measure> {
                 fed_sightings_per_s: float(p.step.fed.copies) / p.step.seconds,
                 events_per_s: p.step.events_per_s,
                 sightings_per_s: p.step.sightings_per_s,
+                epochs: p.epochs,
                 chain_p50_s: p.chain_p50_s,
                 // bb.sightings_of answers "relays of an event"; the other lookups are point reads.
                 point_p99_ms: q(&[Read::EventById, Read::PresenceOf, Read::Relay]),
@@ -473,6 +478,22 @@ fn measures(phases: &[Phase]) -> Vec<Measure> {
         })
         .collect();
     measures_of(&numbers)
+}
+
+/// The count and the chain p50 of a phase from `count TAB p50` (TSV): no p50 when the count is 0 or the p50 is
+/// `\N`; anything else is a harness error, never a 0.
+pub fn chain_of(tsv: &str) -> io::Result<(u64, Option<f64>)> {
+    let bad = || io::Error::other(format!("the epochs of a phase: {tsv:?}"));
+    let (count, p50) = tsv.trim().split_once('\t').ok_or_else(bad)?;
+    let count: u64 = count.parse().map_err(|_| bad())?;
+    if count == 0 || p50 == "\\N" {
+        return Ok((count, None));
+    }
+    let p50: f64 = p50.parse().map_err(|_| bad())?;
+    if !p50.is_finite() {
+        return Err(bad());
+    }
+    Ok((count, Some(p50)))
 }
 
 /// The three phases on the running stack; then the samples of the run as `metrics.parquet`.
@@ -511,15 +532,19 @@ async fn measure(
         let samples = clients.stop();
         let step = step?;
         let to = from + super::whole(step.seconds * 1000.0);
-        let chain_p50_s = run.ch.number(&format!(
-            "SELECT quantile(0.5)(chain_ms) / 1000 FROM {PG_FROM_CH} WHERE writer = 'collect' \
-             AND toUnixTimestamp64Milli(toDateTime64(acked, 3)) >= {from} \
-             AND toUnixTimestamp64Milli(toDateTime64(acked, 3)) < {to}"
+        // The epochs of the phase by their seal (commit less chain time), so an epoch sealed in the phase and
+        // acknowledged after it counts for it: `step_at` waited for an epoch past its last copy.
+        let epochs = run.ch.query(&format!(
+            "SELECT count(), quantileOrNull(0.5)(chain_ms) / 1000 FROM (SELECT chain_ms, \
+             toUnixTimestamp64Milli(toDateTime64(acked, 3)) - chain_ms AS seal FROM {PG_FROM_CH} \
+             WHERE writer = 'collect') WHERE seal >= {from} AND seal < {to}"
         ))?;
+        let (epochs, chain_p50_s) = chain_of(&epochs)?;
         phases.push(Phase {
             step,
             from,
             to,
+            epochs,
             chain_p50_s,
             samples,
         });

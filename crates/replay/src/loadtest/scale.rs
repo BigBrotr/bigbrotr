@@ -5,8 +5,9 @@
 //! so the address cap of 32 live sockets does not decide the live count.
 //!
 //! The report: the `scale` measures, row 0 of the step, and the per-address limits checked from the connection log
-//! of the answering relays (`limits`). The silent relays log no connection: the server cannot tell a live dial that
-//! never got an answer from another socket, so their sockets would be counted against the wrong limit.
+//! (`limits`): every limit on the addresses of the answering relays, the opens on those of the relays that never
+//! answer (the server cannot tell a live dial that got no answer from another socket). An address where nothing
+//! listens has no log: its refused dials are checked nowhere.
 
 use std::io;
 use std::net::IpAddr;
@@ -23,7 +24,7 @@ use super::{
     address, export, float, limits, now_ms, on_stack, pass, report_doc, round, row0, stack, step,
     write_report,
 };
-use crate::{Config, Handle, Hostile, Over, Rate, Server};
+use crate::{Config, Handle, Hostile, Over, Rate, ServedLog, Server};
 
 /// The registered relays and those of them that answer.
 const RELAYS: usize = 5000;
@@ -37,22 +38,31 @@ const MEMORY_PART_S: u64 = 600;
 /// How often the harness reads the socket states of `relay_status`.
 const SOCKETS_EVERY: Duration = Duration::from_secs(10);
 
-/// The silent relays: their registry URLs and addresses, and the servers of those that never answer.
+/// The silent relays: their registry URLs and addresses, the addresses of those that never answer, and their
+/// servers.
 struct Silent {
     urls: Vec<String>,
     ips: Vec<IpAddr>,
+    quiet: Vec<IpAddr>,
     _servers: Vec<Handle>,
 }
 
 impl Silent {
     /// `n` silent relays from registry number `first` on and from loopback address `k` on: the first half on
     /// servers that take each connection and never send a byte (`Hostile::LimitConn` with no place), the second
-    /// half on addresses where nothing listens.
-    async fn spawn(first: usize, k: usize, n: usize) -> io::Result<Silent> {
+    /// half on addresses where nothing listens. The servers write the connection log `connections`.
+    async fn spawn(
+        first: usize,
+        k: usize,
+        n: usize,
+        served_log: &Path,
+        connections: &Path,
+    ) -> io::Result<Silent> {
         let never = n / 2;
         let mut silent = Silent {
             urls: Vec::new(),
             ips: Vec::new(),
+            quiet: Vec::new(),
             _servers: Vec::new(),
         };
         let mut k = k;
@@ -70,7 +80,9 @@ impl Silent {
                     rate: Rate::off(),
                     hostile: vec![quiet; count],
                     classes: Vec::new(),
-                    served_log: None,
+                    served_log: Some(
+                        ServedLog::append_to(served_log)?.with_connections(connections)?,
+                    ),
                 },
             )
             .await?;
@@ -80,6 +92,7 @@ impl Silent {
                     .push(stack::relay_url(first + from + r, server.addr(r).port()));
                 silent.ips.push(server.addr(r).ip());
             }
+            silent.quiet.push(IpAddr::V4(address(k)?));
             silent._servers.push(server);
             k += 1;
         }
@@ -134,6 +147,8 @@ pub(super) async fn run_in(
         answering,
         answering.div_ceil(RELAYS_PER_ADDRESS),
         relays - answering,
+        &served_log,
+        &connections,
     )
     .await?;
     let mut urls: Vec<String> = (0..answering).map(|i| net.registry_url(i)).collect();
@@ -173,7 +188,7 @@ pub(super) async fn run_in(
     .await?;
     let m = &ran.value;
     std::fs::write(folder.join("metrics.parquet"), &m.samples_parquet)?;
-    let checked = limits::check(&std::fs::read_to_string(&connections)?);
+    let checked = limits::check(&std::fs::read_to_string(&connections)?, &silent.quiet);
 
     let s = &m.step;
     let mut measures = vec![
@@ -359,7 +374,16 @@ mod tests {
     // each URL is the registry name of its number. Source of truth: a TCP dial to each, made here.
     #[tokio::test(flavor = "multi_thread")]
     async fn silent_relays_accept_or_refuse() {
-        let silent = Silent::spawn(10, 200, 68).await.unwrap();
+        let dir = std::env::temp_dir().join(format!("silent-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("connections.log");
+        let silent = Silent::spawn(10, 200, 68, &dir.join("served.log"), &log)
+            .await
+            .unwrap();
+        let quiet: Vec<IpAddr> = (200..202)
+            .map(|k| IpAddr::V4(address(k).unwrap()))
+            .collect();
+        assert_eq!(silent.quiet, quiet);
         assert_eq!((silent.urls.len(), silent.ips.len()), (68, 68));
         for (j, (url, ip)) in silent.urls.iter().zip(&silent.ips).enumerate() {
             assert!(
@@ -387,5 +411,25 @@ mod tests {
                 }
             }
         }
+        // The never-answering servers log their connections; the check counts their opens alone: 32 opens at once
+        // on the first address is a breach, 32 sockets there are not.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let text = loop {
+            let text = std::fs::read_to_string(&log).unwrap();
+            if text.matches("\topen\t").count() == 34 {
+                break text;
+            }
+            assert!(std::time::Instant::now() < deadline, "{text}");
+            tokio::task::yield_now().await;
+        };
+        std::fs::remove_dir_all(&dir).unwrap();
+        let checked = limits::check(&text, &silent.quiet);
+        assert_eq!(checked.breaches.len(), 1, "{:?}", checked.breaches);
+        assert!(
+            checked.breaches[0].starts_with(&format!("{}: 32 opens", quiet[0])),
+            "{:?}",
+            checked.breaches
+        );
+        assert_eq!((checked.live_max, checked.other_max), (0, 0));
     }
 }

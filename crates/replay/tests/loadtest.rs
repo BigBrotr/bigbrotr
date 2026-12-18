@@ -1733,7 +1733,7 @@ mod readload {
     use bigbrotr_replay::loadtest::pass::{self, Item, READ, Verdict};
     use bigbrotr_replay::loadtest::readload::{
         COPIES, Clients, FED_EVENTS_PER_S, POINT_CLIENTS, PhaseMeasures, Read, SCAN_CLIENTS,
-        measures_of,
+        chain_of, measures_of,
     };
     use bigbrotr_replay::loadtest::stack;
 
@@ -1788,7 +1788,8 @@ mod readload {
             fed_sightings_per_s: 300_000.0,
             events_per_s: events,
             sightings_per_s: sightings,
-            chain_p50_s: 0.6,
+            epochs: 600,
+            chain_p50_s: Some(0.6),
             point_p99_ms: Some(150.0),
             relays_of_event_p99_ms: Some(400.0),
             scan_p99_ms: Some(4000.0),
@@ -1800,7 +1801,9 @@ mod readload {
 
     // Property: the judge of row 17 passes a run whose writer keeps its rate in phase 3 and fails one whose phase 3
     // writer rate falls below phase 1, in sightings or in events, naming that measure; a run without phase 3 (no
-    // scans ran) is not run, never passed; a lookup p99 in phase 2 over its limit fails though phase 3 is fast.
+    // scans ran) is not run, never passed, and so is a run whose writer sealed no epoch in phase 2; a lookup p99 in
+    // phase 2 over its limit fails though phase 3 is fast; the epochs of a phase read as a count and a p50, a NaN
+    // or a cut answer is a harness error.
     // Source of truth: the pass values of docs/EXIT.md#v0.3 row 17 and rates planted here.
     #[test]
     fn judge_fails_a_planted_drop() {
@@ -1824,6 +1827,19 @@ mod readload {
             judge(&[kept.clone(), kept.clone()]),
             Verdict::NotRun(_)
         ));
+        // A writer that stalls in phase 2 seals no epoch there: no chain p50, so the row is not run, never passed,
+        // though phases 1 and 3 are fast.
+        let mut stalled = kept.clone();
+        (stalled.epochs, stalled.chain_p50_s) = chain_of("0\t\\N\n").unwrap();
+        assert_eq!((stalled.epochs, stalled.chain_p50_s), (0, None));
+        assert!(matches!(
+            judge(&[kept.clone(), stalled, kept.clone()]),
+            Verdict::NotRun(_)
+        ));
+        assert_eq!(chain_of("12\t0.8\n").unwrap(), (12, Some(0.8)));
+        for bad in ["3\tnan", "", "x\t1", "2\t\\N\textra"] {
+            assert!(chain_of(bad).is_err(), "{bad:?}");
+        }
         let mut slow = kept.clone();
         slow.point_p99_ms = Some(201.0);
         let Verdict::Fail(why) = judge(&[kept.clone(), slow, kept.clone()]) else {
@@ -1913,7 +1929,7 @@ mod readload {
 mod scale {
     use std::net::TcpStream;
 
-    use bigbrotr_replay::loadtest::limits::{self, LIVE_SOCKETS, OPENS_PER_SECOND, OTHER_SOCKETS};
+    use bigbrotr_replay::loadtest::limits::{self, LIVE_SOCKETS, OTHER_SOCKETS, SLACK_US};
     use bigbrotr_replay::{Config, Rate, ServedLog, Server};
     use serde_json::json;
     use tokio_tungstenite::tungstenite::{self, Message};
@@ -1932,18 +1948,21 @@ mod scale {
         }
     }
 
-    fn line(server: &str, client: u32, what: &str, ms: u64) -> String {
-        format!("{server}:4000\t127.0.0.1:{client}\t{what}\t{ms}\n")
+    fn line(server: &str, client: u32, what: &str, us: u64) -> String {
+        format!("{server}:4000\t127.0.0.1:{client}\t{what}\t{us}\n")
     }
 
-    /// `n` connections of `server`, each open from `at + gap × i`, live or not, and open to the end of the log.
+    /// One second in the µs of the connection log.
+    const S: u64 = 1_000_000;
+
+    /// `n` connections of `server`, each open from `at + gap × i` (µs), live or not, and open to the end of the log.
     fn opened(server: &str, n: u32, at: u64, gap: u64, live: bool) -> String {
         let mut log = String::new();
         for i in 0..n {
-            let ms = at + gap * u64::from(i);
-            log.push_str(&line(server, 50_000 + i, "open", ms));
+            let us = at + gap * u64::from(i);
+            log.push_str(&line(server, 50_000 + i, "open", us));
             if live {
-                log.push_str(&line(server, 50_000 + i, "live", ms));
+                log.push_str(&line(server, 50_000 + i, "live", us));
             }
         }
         log
@@ -1952,9 +1971,11 @@ mod scale {
     // Property: the connection log of the replay server names each connection with its server and client address,
     // its open, its first live subscription and its close, and the check reads one live socket, one other socket and
     // two opens from it with no breach. A planted log over each limit of docs/spec/collect.md#limits (33 live
-    // sockets, 17 other sockets, 5 opens inside one second on one address) fails the check by that limit alone; the
-    // limits themselves pass; 5 opens a second apart pass; a line the check cannot place is a breach. Source of
-    // truth: the two connections the test made, and the lines it planted.
+    // sockets, 17 other sockets, the 17th of them alive 45 ms, 5 opens in 800 ms or in 952 ms on one address)
+    // fails the check by that limit alone; the limits themselves pass, and so do 5 opens a second apart or short of
+    // a second by the measured slack (`SLACK_US`), one µs more is a breach; on an address of relays that never
+    // answer only the opens count; a line the check cannot place is a breach. Source of truth: the two connections
+    // the test made, and the lines it planted.
     #[test]
     fn address_limits_from_replay_log() {
         let dir = std::env::temp_dir().join(fresh_name());
@@ -2013,42 +2034,23 @@ mod scale {
                 .iter()
                 .all(|l| l[1].parse::<std::net::SocketAddr>().is_ok())
         );
-        // The two connections lasted a few ms, less than the slack of a close: no socket count, two opens.
-        let checked = limits::check(&text);
-        assert!(
-            checked.live_max <= 1 && checked.other_max <= 1,
+        // Each connection counts at its open, however short it lived: one live socket, one other socket, two opens.
+        let checked = limits::check(&text, &[]);
+        assert_eq!(
+            (checked.live_max, checked.other_max, checked.opens_max),
+            (1, 1, 2),
             "{checked:?}"
         );
-        assert_eq!(checked.opens_max, 2);
         assert!(checked.breaches.is_empty(), "{:?}", checked.breaches);
-        // The same log with the closes 1 s later: one live socket and one other socket, each counted.
-        let later: String = lines
-            .iter()
-            .map(|l| {
-                let ms: u64 = l[3].parse().unwrap();
-                let ms = if l[2] == "close" { ms + 1000 } else { ms };
-                format!("{}\t{}\t{}\t{ms}\n", l[0], l[1], l[2])
-            })
-            .collect();
-        let checked = limits::check(&later);
-        assert_eq!((checked.live_max, checked.other_max), (1, 1), "{checked:?}");
 
-        let at = 1_800_000_000_000;
+        let at = 1_800_000_000_000_000;
         let cap = |n: usize| u32::try_from(n).unwrap();
         // Opens one second apart, so only the socket limits are reached.
-        for (log, live, limit) in [
-            (
-                opened("127.0.2.9", cap(LIVE_SOCKETS) + 1, at, 1000, true),
-                true,
-                "live sockets",
-            ),
-            (
-                opened("127.0.2.9", cap(OTHER_SOCKETS) + 1, at, 1000, false),
-                false,
-                "other sockets",
-            ),
+        for (live, limit, cap_n) in [
+            (true, "live sockets", LIVE_SOCKETS),
+            (false, "other sockets", OTHER_SOCKETS),
         ] {
-            let checked = limits::check(&log);
+            let checked = limits::check(&opened("127.0.2.9", cap(cap_n) + 1, at, S, live), &[]);
             assert_eq!(checked.breaches.len(), 1, "{:?}", checked.breaches);
             assert!(
                 checked.breaches[0].contains(limit),
@@ -2060,44 +2062,67 @@ mod scale {
             } else {
                 checked.other_max
             };
-            assert_eq!(
-                max,
-                if live {
-                    LIVE_SOCKETS + 1
-                } else {
-                    OTHER_SOCKETS + 1
-                }
-            );
-            let at_cap = opened("127.0.2.9", u32::try_from(max - 1).unwrap(), at, 1000, live);
-            assert!(limits::check(&at_cap).breaches.is_empty());
+            assert_eq!(max, cap_n + 1);
+            let at_cap = opened("127.0.2.9", cap(cap_n), at, S, live);
+            assert!(limits::check(&at_cap, &[]).breaches.is_empty());
         }
-        let burst = opened("127.0.2.9", cap(OPENS_PER_SECOND) + 1, at, 200, false);
-        let checked = limits::check(&burst);
+        // 16 other sockets open for minutes and a 17th that lives 45 ms: 17 at once.
+        let mut short = opened("127.0.2.9", cap(OTHER_SOCKETS), at, S, false);
+        short.push_str(&line("127.0.2.9", 61_000, "open", at + 20 * S));
+        short.push_str(&line("127.0.2.9", 61_000, "close", at + 20 * S + 45_000));
+        let checked = limits::check(&short, &[]);
+        assert_eq!(checked.other_max, OTHER_SOCKETS + 1);
         assert_eq!(checked.breaches.len(), 1, "{:?}", checked.breaches);
-        assert!(
-            checked.breaches[0].contains("opens"),
-            "{:?}",
-            checked.breaches
+        // A socket that the server logs closed within the slack after the next open is the place given back.
+        let mut handover = opened("127.0.2.9", cap(OTHER_SOCKETS), at, S, false);
+        handover.push_str(&line("127.0.2.9", 50_000, "close", at + 20 * S + SLACK_US));
+        handover.push_str(&line("127.0.2.9", 61_000, "open", at + 20 * S));
+        let checked = limits::check(&handover, &[]);
+        assert!(checked.breaches.is_empty(), "{:?}", checked.breaches);
+        // 5 opens inside one second: 200 ms apart, and 238 ms apart (952 ms), each a breach; 5 opens one second
+        // apart, or whose span is shorter than a second by less than the slack, are not.
+        for gap in [200_000, 238_000] {
+            let checked = limits::check(&opened("127.0.2.9", 5, at, gap, false), &[]);
+            assert_eq!(checked.breaches.len(), 1, "{gap}: {:?}", checked.breaches);
+            assert!(
+                checked.breaches[0].contains("5 opens"),
+                "{:?}",
+                checked.breaches
+            );
+        }
+        for gap in [S, (S - SLACK_US) / 4] {
+            let checked = limits::check(&opened("127.0.2.9", 5, at, gap, false), &[]);
+            assert!(checked.breaches.is_empty(), "{gap}: {:?}", checked.breaches);
+        }
+        let checked = limits::check(
+            &opened("127.0.2.9", 5, at, (S - SLACK_US) / 4 - 1, false),
+            &[],
         );
-        let paced = opened("127.0.2.9", cap(OPENS_PER_SECOND) + 1, at, 1000, false);
-        assert!(limits::check(&paced).breaches.is_empty());
+        assert_eq!(checked.breaches.len(), 1, "{:?}", checked.breaches);
+        // On an address of relays that never answer only the opens count: 40 sockets at once are no breach there.
+        let quiet: std::net::IpAddr = "127.0.2.9".parse().unwrap();
+        let many = opened("127.0.2.9", 40, at, S, false);
+        assert!(limits::check(&many, &[quiet]).breaches.is_empty());
+        assert_eq!(limits::check(&many, &[]).breaches.len(), 1);
+        let burst = opened("127.0.2.9", 5, at, 200_000, false);
+        assert_eq!(limits::check(&burst, &[quiet]).breaches.len(), 1);
         // Two addresses at the cap each are no breach: the limits are per address.
-        let two = opened("127.0.2.9", cap(LIVE_SOCKETS), at, 1000, true)
-            + &opened("127.0.2.10", cap(LIVE_SOCKETS), at, 1000, true);
-        assert!(limits::check(&two).breaches.is_empty());
+        let two = opened("127.0.2.9", cap(LIVE_SOCKETS), at, S, true)
+            + &opened("127.0.2.10", cap(LIVE_SOCKETS), at, S, true);
+        assert!(limits::check(&two, &[]).breaches.is_empty());
         // A close frees its place: 40 live sockets one after the other never hold more than one.
         let mut serial = String::new();
-        for i in 0..40u32 {
-            let ms = at + 2000 * u64::from(i);
-            serial.push_str(&line("127.0.2.9", 60_000, "open", ms));
-            serial.push_str(&line("127.0.2.9", 60_000, "live", ms));
-            serial.push_str(&line("127.0.2.9", 60_000, "close", ms + 1500));
+        for i in 0..40u64 {
+            let us = at + 2 * S * i;
+            serial.push_str(&line("127.0.2.9", 60_000, "open", us));
+            serial.push_str(&line("127.0.2.9", 60_000, "live", us));
+            serial.push_str(&line("127.0.2.9", 60_000, "close", us + S));
         }
-        assert_eq!(limits::check(&serial).live_max, 1);
+        assert_eq!(limits::check(&serial, &[]).live_max, 1);
         // Lines the check cannot place: a close with no open, a cut line.
         let mut bad = line("127.0.2.9", 1, "close", at);
         bad.push_str("127.0.2.9:4000\t127.0.0.1:2\topen\n");
-        let checked = limits::check(&bad);
+        let checked = limits::check(&bad, &[]);
         assert_eq!(checked.breaches.len(), 2, "{:?}", checked.breaches);
     }
 }

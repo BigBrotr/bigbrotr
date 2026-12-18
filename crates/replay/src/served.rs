@@ -67,7 +67,7 @@ impl ServedLog {
     }
 
     /// Logs every connection to `path` too, appended as `append_to` does: lines of
-    /// `<server address> TAB <client address> TAB open|live|close TAB <unix ms>`.
+    /// `<server address> TAB <client address> TAB open|live|close TAB <unix µs>`.
     pub fn with_connections(mut self, path: &Path) -> io::Result<Self> {
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -88,10 +88,10 @@ impl ServedLog {
             Conn::Live => "live",
             Conn::Close => "close",
         };
-        let ms = SystemTime::now()
+        let us = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let _ = lock(file).write_all(format!("{server}\t{client}\t{what}\t{ms}\n").as_bytes());
+            .map_or(0, |d| d.as_micros());
+        let _ = lock(file).write_all(format!("{server}\t{client}\t{what}\t{us}\n").as_bytes());
     }
 
     /// One write per frame: the lines of a frame are never split by another connection's lines. The write blocks
