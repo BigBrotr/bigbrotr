@@ -1033,10 +1033,12 @@ Release: v0.1 (the soak and its watcher); v0.3 (every relay of the registry).
 <a id="mutants"></a>
 ### Mutation tests
 
-No coverage threshold. `cargo mutants` runs daily on the critical crates changed since its last good result (`--in-diff`, `-j 2`, `--timeout 300`). A whole release would take 10 to 30 h (estimate), so only the diff runs. A surviving mutant is a result, not a failure: `cargo mutants` exits 2, and `tools/longrun` records the job as done and posts its `MISSED` lines as one comment on the Close issue of the stage; the sweeper's `tests` target makes each line a box with the test to write, not a percentage to raise.
+No coverage threshold. `cargo mutants` runs daily on the critical crates changed since its last good result (`--in-diff`, `-j 2`). A whole release would take 10 to 30 h (estimate), so only the diff runs. A surviving mutant is a result, not a failure: `cargo mutants` exits 2, and `tools/longrun` records the job as done and posts its `MISSED` lines as one comment on the Close issue of the stage; the sweeper's `tests` target makes each line a box with the test to write, not a percentage to raise. A mutant whose tests run past its timeout is caught by a hang that ended (exit 3), a result too; a baseline that fails (exit 4) is a failure.
+
+The tests of the job run on engines of their own: the engines of `compose.yaml` as the Compose project `bigbrotr-mutants`, on ports of their own, started after the diff and removed with their volumes at the end (`MUTANTS_ENGINES` of `tools/longrun`); never the shared engines, which every gate and worktree loads. No `--timeout`: `cargo mutants` then runs the baseline (the unmutated tests of the crates with mutants) with no limit, and gives each mutant 5 times the baseline test time, so a slow host slows both; the timeout of the job ends a hang of the baseline. A fixed 300 s for the baseline and each mutant is shorter than the tests of the three crates on the development host: on 2026-12-18, at a host load of 40 to 50 with the disk of `/work` busy, `core` and `net` took 224 s and the first two test binaries of `store` 163 s more, and its test binary `chain` alone 822 s (#1713).
 
 ```text
-$ cargo mutants -p bigbrotr-store --in-diff last-ok.diff -j 2 --timeout 300
+$ cargo mutants -p bigbrotr-store --in-diff last-ok.diff -j 2
 MISSED crates/store/src/chain.rs:88:23: replace < with <= in Chain::ready_to_ack
 MISSED crates/store/src/governor.rs:141:12: replace Credit::halve with ()
 214 mutants tested in 41m 12s: 2 missed, 195 caught, 17 unviable

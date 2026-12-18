@@ -41,8 +41,9 @@ counts 1). empty: such an exit and no count, so nothing was proved. failed: any 
 (TIMEOUT, else DEFAULT_TIMEOUT). A job leaves the queue when it starts (a job that waits for memory stays queued; a
 runner that dies loses the job, and the next "start" queues it again when it is due). A result that is not ok opens
 the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
-mutants: exit 2 (a mutant survived) is ok, a result, not a failure; its "MISSED" lines go as one comment "Mutants: N
-survivors" on the open Close issue of the earliest stage, where the sweeper tests makes each a box.
+mutants: exit 2 (a mutant survived) and exit 3 (a mutant ran past its timeout) are ok, results, not failures; its
+"MISSED" lines go as one comment "Mutants: N survivors" on the open Close issue of the earliest stage, where the
+sweeper tests makes each a box. Its tests run on engines of its own (MUTANTS_ENGINES), never on the shared ones.
 A job of a study (STUDY: job -> issue): once its result line is written, the labels needs-time and blocked leave the
 study issue and a comment gives the line; the study is READY again and its next planner run writes the result.
 tools/profile --check: the worker builds, the gate slots, the development engines and staging fit in 90% of RAM, and
@@ -61,19 +62,47 @@ issue calls, so an "add" in those seconds does not queue the job again. Both REA
 the hold file and the TERM handler: a "start" while READY is asked after a failed run does not queue the job again,
 and a TERM to the runner while READY is asked leaves no lock. Where /proc/locks does not exist (macOS) nothing is
 paused.
-Tested: --self-test, with fake jobs, a fake gh, a fake docker, a slot lock it holds and a fake gates/write-path/run
-with the traps of the real one. Not tested: systemd-run, a real long job, a real full gate beside a job, a container
+Tested: --self-test, with fake jobs, a fake gh, a fake docker, a slot lock it holds, a fake gates/write-path/run
+with the traps of the real one, and the command of the job mutants on a fake docker and a fake cargo. Not tested:
+systemd-run, a real long job, a real full gate beside a job, a container
 that docker fails to pause, and a job that names its compose project other than bigbrotr-<job>.
 """
 import argparse, datetime, glob, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
+# The engines of the job mutants: compose.yaml as the project bigbrotr-mutants, with ports of its own (the shared
+# development engines hold those of compose.yaml). No cpuset: a test reads the cores of the host as those of its
+# engine (schema reader::workloads_split_the_cores; with the cores CPUS it failed the baseline). The tests reach s3
+# and tell ClickHouse to reach it at one address, so s3 listens on its published port: its command is the one of
+# compose.yaml with that port (the self-test compares them). The memory is that of compose.yaml: STACK_KB["mutants"].
+MUTANTS_ENGINES = """services:
+  clickhouse: {ports: !override ["127.0.0.1:18523:8123", "127.0.0.1:18533:18533"]}
+  postgres: {ports: !override ["127.0.0.1:15732:5432"]}
+  s3:
+    command: !override ["server", "-s3", "-ip=127.0.0.1", "-ip.bind=0.0.0.0", "-dir=/data", "-s3.port=18533",
+              "-s3.port.iceberg=0", "-s3.port.lance=0", "-s3.config=/etc/seaweedfs/s3.json",
+              "-master.volumeSizeLimitMB=64", "-volume.max=0"]
+    healthcheck: {test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:18533/healthz"]}
+"""
+
 JOBS = {  # name: (command, a regex whose first group counts what ran, hours between two runs). Fill in or delete.
     # BigBrotr: each line is live now; a job is due only once its REQUIRES path is in origin/dev (DECISIONS.md, longrun).
     "density": ("gates/density/run --max-hours 11", r"rows (\d+)", 24 * 365),               # study (gates nothing): a full-density month
-    # Daily, on the critical crates changed since the last ok result ($LONGRUN_BASE); -j 2 keeps it under MEM_KB.
-    "mutants": ('git diff "$LONGRUN_BASE" HEAD -- crates/core crates/net crates/store > ../mutants.diff && '
-                '{ [ -s ../mutants.diff ] || { echo "no mutants to test"; exit 0; }; } && '
-                "cargo mutants --in-diff ../mutants.diff -p bigbrotr-core -p bigbrotr-net -p bigbrotr-store -j 2 --timeout 300",
+    # Daily, on the critical crates changed since the last ok result ($LONGRUN_BASE); -j 2 keeps it under MEM_KB. Its
+    # tests run on engines of its own (MUTANTS_ENGINES), started after the diff and removed with their volumes in the
+    # EXIT trap. No --timeout: cargo mutants then gives the baseline no limit (the TIMEOUT of the job ends a hang there)
+    # and each mutant 5 x the baseline test time, so a slow host slows both. A fixed 300 s timed the whole baseline out
+    # at a host load of 70 to 88 (#1713).
+    "mutants": ('git diff "$LONGRUN_BASE" HEAD -- crates/core crates/net crates/store > ../mutants.diff || exit 1\n'
+                '[ -s ../mutants.diff ] || { echo "no mutants to test"; exit 0; }\n'
+                "cat > ../engines.yaml <<'EOF' || exit 1\n%sEOF\n"
+                'e="docker compose -p bigbrotr-mutants -f compose.yaml -f ../engines.yaml --profile test"\n'
+                "trap '$e down --volumes > /dev/null 2>&1 || true' EXIT\n"
+                "trap 'exit 143' TERM INT\n"
+                "$e down --volumes > /dev/null 2>&1 || true  # a run that was killed left its engines and their data\n"
+                "$e up -d --wait clickhouse postgres s3 || exit 1\n"
+                "BB_TEST_CLICKHOUSE=http://bigbrotr:bigbrotr@127.0.0.1:18523 "
+                "BB_TEST_POSTGRES=postgres://bigbrotr:bigbrotr@127.0.0.1:15732/postgres BB_TEST_S3=http://127.0.0.1:18533 "
+                "cargo mutants --in-diff ../mutants.diff -p bigbrotr-core -p bigbrotr-net -p bigbrotr-store -j 2" % MUTANTS_ENGINES,
                 r"(\d+) mutants tested|[Nn]o mutants", 24),
     "crash": ("tests/load/crash-drill --cycles 20", r"acked_epochs_checked (\d+)", 24),       # v0.2
     "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each stage that touches writes
@@ -134,11 +163,12 @@ PATHS = {"mutants": ["crates/core", "crates/net", "crates/store"], "crash": ["cr
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
 STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multimonth": 24000000, "scale": 11000000,
-            "write-path": 15500000}
+            "write-path": 15500000, "mutants": 11534336}
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
                        # (docs/spec/flow.md), the same bound for density, crash and multimonth; scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
-                       # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml).
+                       # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml);
+                       # mutants: the test engines of compose.yaml, 8g + 2g + 1g as 1024^2 KB each (MUTANTS_ENGINES).
                        # A value rises with the limits of the job's own check (its check SQL, the engines of a study);
                        # the product limits of a path that the job measures never rise (docs/spec/config.md#shares).
 STAGING_KB = 18874368  # the staging reserve of the host-budget row of DECISIONS.md: the largest staging that the rule
@@ -152,7 +182,9 @@ TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one h
            "probe-keep": 4 * 3600,   # its last read starts about 1.6 h after its start; the second tries and the kind 5 come on top
            "alias-no-event": 4 * 3600,  # about 2 h; the second chances and the holds after a local fault come on top
            "write-path": 3 * 3600}  # the owner's window (#526): 9 runs of about 20 minutes
-OK_EXIT = {"mutants": (0, 2)}        # cargo mutants exits 2 when a mutant survives: a result (its docs)
+OK_EXIT = {"mutants": (0, 2, 3)}     # cargo mutants (its docs): 2, a mutant survived; 3, a mutant ran past its
+                                     # timeout, 5 x the baseline, and the tests never passed it: caught by a hang that
+                                     # ended. Results; 4 (the baseline failed) and the rest are failures
 STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526,
          "probe-keep": 1190, "session-bytes": 955}  # the study issue that waits, with the label needs-time, for the job's result
 PAUSE = {"density", "crash", "loadtest", "scale", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
@@ -870,6 +902,76 @@ def self_test():
         assert cleaned() == ["1", "2", "3"], "the run that got TERM ran its EXIT trap: %s" % cleaned()
         assert not os.path.exists(os.path.join(home(), "hold")), "a runner that dies loses its job"
         del os.environ["BB_SCRATCH"]
+        print("--- mutants: the command of JOBS tests on engines of its own, with no --timeout, and its EXIT trap removes them")
+        # A fake docker and a fake cargo, first in PATH, log each call: docker its arguments (and, at "up", a copy of
+        # ../engines.yaml), cargo its arguments and the three BB_TEST_* it got. FAKE_UP_FAIL: "up" exits 1. cargo
+        # prints a count and one MISSED line and exits FAKE_EXIT; with FAKE_HANG it first sleeps 30 s.
+        mbin, m_docker, m_cargo, m_yaml = (os.path.join(ROOT, n) for n in ("mbin", "m.docker", "m.cargo", "m.engines"))
+        os.makedirs(mbin)
+        with open(os.path.join(mbin, "docker"), "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> %s\ncase " $* " in *" up "*) [ -z "$FAKE_UP_FAIL" ] || exit 1; cp ../engines.yaml %s ;; esac\n'
+                    % (m_docker, m_yaml))
+        with open(os.path.join(mbin, "cargo"), "w") as f:
+            f.write('#!/bin/sh\necho "$* | $BB_TEST_CLICKHOUSE $BB_TEST_POSTGRES $BB_TEST_S3" >> %s\n[ -z "$FAKE_HANG" ] || sleep 30\n'
+                    "echo '3 mutants tested in 1s: 1 missed, 2 caught'; echo 'MISSED   crates/core/m.rs:1:1: replace f with ()'\n"
+                    'exit "$FAKE_EXIT"\n' % m_cargo)
+        for tool in ("docker", "cargo"):
+            os.chmod(os.path.join(mbin, tool), 0o755)
+        saved_path, os.environ["PATH"] = os.environ["PATH"], mbin + os.pathsep + os.environ["PATH"]
+        compose = "compose -p bigbrotr-mutants -f compose.yaml -f ../engines.yaml --profile test"
+        engines = [compose + " down --volumes", compose + " up -d --wait clickhouse postgres s3", compose + " down --volumes"]
+        argv = "mutants --in-diff ../mutants.diff -p bigbrotr-core -p bigbrotr-net -p bigbrotr-store -j 2 | "
+
+        def m_run(exit="2", up_fail="", hang=""):
+            for path in (m_docker, m_cargo, m_yaml):
+                os.path.exists(path) and os.remove(path)
+            os.environ.update(FAKE_EXIT=exit, FAKE_UP_FAIL=up_fail, FAKE_HANG=hang)
+            state = run_one("mutants", {"mutants": JOBS["mutants"]}, fake)
+            read = lambda path: open(path).read().splitlines() if os.path.exists(path) else []
+            return state, read(m_docker), read(m_cargo)
+
+        def m_change(name):  # a commit that changes a critical crate after the last ok result
+            os.makedirs(os.path.join(ROOT, "crates", "core"), exist_ok=True)
+            open(os.path.join(ROOT, "crates", "core", name), "w").write("x\n")
+            subprocess.run(["git", "-C", ROOT, "add", "crates"], check=True)
+            subprocess.run(["git", "-C", ROOT, "commit", "-qm", name], check=True)
+        m_change("m1.rs")
+        st, dock, carg = m_run()
+        assert st == "ok" and dock == engines, (st, dock)  # a leftover of a killed run goes first
+        assert len(carg) == 1 and carg[0].startswith(argv) and "--timeout" not in carg[0], carg
+        assert open(m_yaml).read() == MUTANTS_ENGINES and "Mutants: 1 survivors at" in calls(), calls()
+        print("--- mutants: the engines take no port of compose.yaml (the shared engines hold them); s3 has the command of "
+              "compose.yaml on the one port that the tests and ClickHouse both reach")
+        dev = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "compose.yaml")).read()
+        published = lambda text: set(re.findall(r"127\.0\.0\.1:(\d+):", text))
+        s3 = lambda text: json.loads(re.search(r"^  s3:\n(?:    .*\n)*?    command: (?:!override )?(\[[^\]]*\])", text, re.M).group(1))
+        port = [a.split("=")[1] for a in s3(MUTANTS_ENGINES) if a.startswith("-s3.port=")][0]
+        assert published(MUTANTS_ENGINES) and not published(MUTANTS_ENGINES) & published(dev), (published(MUTANTS_ENGINES), published(dev))
+        assert s3(MUTANTS_ENGINES) == ["-s3.port=" + port if a.startswith("-s3.port=") else a for a in s3(dev)], s3(dev)
+        used = re.findall(r"127\.0\.0\.1:(\d+)", carg[0])
+        assert len(used) == 3 and set(used) <= published(MUTANTS_ENGINES) and used[2] == port, used
+        assert "127.0.0.1:%s:%s" % (port, port) in MUTANTS_ENGINES and "127.0.0.1:%s/healthz" % port in MUTANTS_ENGINES
+        print("--- mutants: no diff starts no engines; exit 3 (a mutant ran past its timeout) is a result; exit 4 (the "
+              "baseline failed) is not, and the engines go")
+        st, dock, carg = m_run()
+        assert st == "ok" and dock == [] and carg == [], (st, dock, carg)
+        m_change("m2.rs")
+        st, dock, carg = m_run(exit="3")
+        assert st == "ok" and dock == engines and len(carg) == 1, (st, dock, carg)
+        m_change("m3.rs")
+        st, dock, carg = m_run(exit="4")
+        assert st == "failed" and dock == engines and "longrun/mutants failed" in calls(), (st, dock)
+        print("--- mutants: engines that do not start (a port held by another process) fail the job before cargo runs")
+        st, dock, carg = m_run(up_fail="1")
+        assert st == "failed" and dock == engines and carg == [], (st, dock, carg)
+        print("--- mutants: the timeout of the job ends a hang; TERM to cargo, then the EXIT trap removes the engines")
+        TIMEOUT, GRACE = {"mutants": 1}, 20
+        st, dock, carg = m_run(hang="1")
+        assert st == "failed" and dock == engines and len(carg) == 1, (st, dock, carg)
+        assert "timeout: ran 1 s" in calls().split("--title longrun/mutants failed")[-1], "the issue of this result says timeout"
+        TIMEOUT, os.environ["PATH"] = {}, saved_path
+        for k in ("FAKE_EXIT", "FAKE_UP_FAIL", "FAKE_HANG"):
+            del os.environ[k]
         print("--- READY again at the start and after a failed run: a record reset while queued or while it runs gives no result")
         # The READY file writes to ready.asked whether the hold file is there. When the file block is there, it
         # removes it, touches mark and waits up to 10 s for the file go.
