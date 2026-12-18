@@ -3,7 +3,9 @@
 //! pause starts at max(60 s, the relay's own value up to 24 h) and doubles up to 6 h, within ±20%.
 //! Source of truth: the rows and start values of that table, copied here by hand, one case each.
 
-use bigbrotr_core::refusal::{Pause, Refusal, SPREAD_PERMILLE};
+use bigbrotr_core::refusal::{Closed, Pause, Refusal, SPREAD_PERMILLE};
+use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::session::Status;
 
 #[test]
 fn class_table() {
@@ -42,6 +44,72 @@ fn class_table() {
     // A `NOTICE` counts by its words, and only when nothing else answered the request.
     assert_eq!(Refusal::from_notice("rate limit", true), None);
     assert_eq!(Refusal::from_notice("error: bad filter", false), None);
+}
+
+/// Property: one reading of a `CLOSED` prefix, `Closed`. A prefix is a word of the relay-answer row of
+/// docs/spec/census.md#check-result followed by a `:` (NIP-01: "a machine-readable single-word prefix followed by a
+/// `:`"); a word with no `:`, in another case, unknown, or no text at all is no prefix: `error`, `interrupted`, label
+/// `other`. Status by docs/spec/collect.md#sessions: `rate-limited:` refused, `auth-required:` and `restricted:`
+/// refused_auth. Source of truth: that row and those status rows, copied here by hand, one line per prefix.
+#[test]
+fn closed_text_table() {
+    let interrupted = Status::Interrupted;
+    let table = [
+        ("auth-required", CheckReason::AuthRequired, Status::RefusedAuth),
+        ("payment-required", CheckReason::PaymentRequired, interrupted),
+        ("pow", CheckReason::Pow, interrupted),
+        ("restricted", CheckReason::Restricted, Status::RefusedAuth),
+        ("blocked", CheckReason::Blocked, interrupted),
+        ("rate-limited", CheckReason::RateLimited, Status::Refused),
+        ("invalid", CheckReason::Invalid, interrupted),
+        ("unsupported", CheckReason::Unsupported, interrupted),
+        ("duplicate", CheckReason::Duplicate, interrupted),
+        ("mute", CheckReason::Mute, interrupted),
+        ("error", CheckReason::Error, interrupted),
+    ];
+    let other = |text: &str| {
+        let c = Closed::parse(text);
+        assert_eq!(c, Closed::Other, "{text:?}");
+        assert_eq!(
+            (c.status(), c.reason(), c.label()),
+            (interrupted, CheckReason::Error, "other"),
+            "{text:?}"
+        );
+    };
+    for (word, reason, status) in table {
+        // With its `:`: with a text, with none, and with a second `:` in the text.
+        for text in [
+            format!("{word}: a reason"),
+            format!("{word}:"),
+            format!("{word}:x: y"),
+        ] {
+            let c = Closed::parse(&text);
+            assert_ne!(c, Closed::Other, "{text:?}");
+            assert_eq!((c.status(), c.reason(), c.label()), (status, reason, word), "{text:?}");
+        }
+        // Without its `:`, in another case, after a space, or as part of a longer word: no prefix.
+        other(word);
+        other(&format!("{word} : a reason"));
+        other(&format!(" {word}: a reason"));
+        other(&format!("{}: a reason", word.to_ascii_uppercase()));
+        other(&format!("{word}x: a reason"));
+    }
+    for text in ["", ":", "bye", "closed: by the operator", "notice: x"] {
+        other(text);
+    }
+    // A long text reads the same as a short one: only the word before the first `:` counts.
+    let long = format!("restricted:{}", "x".repeat(1 << 20));
+    assert_eq!(Closed::parse(&long), Closed::Restricted);
+    other(&"x".repeat(1 << 20));
+    // `Refusal::from_closed` is the refusal of this one reading.
+    for (word, _, status) in table {
+        let text = format!("{word}: x");
+        assert_eq!(
+            Refusal::from_closed(&text).is_some(),
+            status == Status::Refused,
+            "{text}"
+        );
+    }
 }
 
 /// `wait_s` without spread, and `until_ms` inside ±20% of it, for the lowest, middle and highest spread. The spread

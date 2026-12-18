@@ -494,14 +494,17 @@ fn refused_ends_at_point_reached() {
     );
 
     let cases = [
-        (Stop::Closed("rate-limited"), Status::Refused, true),
+        (Stop::Refused, Status::Refused, true),
+        (Stop::Closed("rate-limited: slow down"), Status::Refused, true),
         (Stop::Silence, Status::Interrupted, true),
-        (Stop::Closed("error"), Status::Interrupted, true),
+        (Stop::Closed("error: shutting down"), Status::Interrupted, true),
+        // No `:`: no NIP-01 prefix.
+        (Stop::Closed("auth-required"), Status::Interrupted, true),
         // A page of only rejected events: not an empty page, and it moves no `until`.
         (Stop::Rejected(5), Status::Interrupted, true),
         (Stop::Rejected(1), Status::Interrupted, true),
-        (Stop::Closed("auth-required"), Status::RefusedAuth, false),
-        (Stop::Closed("restricted"), Status::RefusedAuth, false),
+        (Stop::Closed("auth-required: sign in"), Status::RefusedAuth, false),
+        (Stop::Closed("restricted:"), Status::RefusedAuth, false),
     ];
     for (stop, status, covers) in cases {
         // Before the first checkpoint nothing is checked; after it the checked stretch is written.

@@ -21,13 +21,15 @@ use proptest::option;
 use proptest::prelude::*;
 use proptest::sample::Index;
 
-const STOPS: [Stop; 7] = [
+const STOPS: [Stop; 9] = [
     Stop::Silence,
     Stop::Budget,
-    Stop::Closed("rate-limited"),
+    Stop::Refused,
+    Stop::Closed("rate-limited: slow down"),
+    Stop::Closed("auth-required: sign in"),
+    Stop::Closed("restricted:"),
+    Stop::Closed("error: shutting down"),
     Stop::Closed("auth-required"),
-    Stop::Closed("restricted"),
-    Stop::Closed("error"),
     Stop::Closed(""),
 ];
 
