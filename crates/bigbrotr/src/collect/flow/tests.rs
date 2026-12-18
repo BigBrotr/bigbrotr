@@ -26,9 +26,13 @@ use bigbrotr_store::governor::{self, Live};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::{self, relay_status};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::migrations::{
+    self as store_migrations, CLICKHOUSE, Files, Migration, Options, POSTGRES,
+};
+use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Ack, ColdBytes, Hot};
 use prometheus_client::registry::Registry;
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use super::super::StoreIds;
@@ -671,7 +675,9 @@ struct Role {
     saw: mpsc::UnboundedReceiver<Saw>,
     times: mpsc::Sender<SystemTime>,
     ticked: mpsc::UnboundedReceiver<()>,
-    flow: tokio::task::JoinHandle<Rows>,
+    flow: tokio::task::JoinHandle<(Rows, Schema)>,
+    /// The pause that the flow asks for when it reads a live announcement.
+    paused: oneshot::Receiver<()>,
     /// The chain in flight, as the writer publishes it to the governor.
     running: watch::Receiver<Option<SystemTime>>,
     /// The cold bytes, as the writer publishes them to the rows.
@@ -763,6 +769,11 @@ impl Role {
         let shared = shared(ids, &NetMetrics::default(), &map);
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
         let board = Board::default();
+        let schema = SchemaLock::shared(db.store(), super::ROLE)
+            .await
+            .unwrap()
+            .unwrap();
+        let (pause, paused) = oneshot::channel();
         let rows = Rows::start(
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             shared.table.clone(),
@@ -778,7 +789,7 @@ impl Role {
             Arc::clone(&actors),
             shares,
             (out, epoch),
-            (rows, refused_rx),
+            (rows, refused_rx, Schema::new(schema, pause)),
             &StoreMetrics::default(),
         );
         let (times, times_rx) = mpsc::channel(1);
@@ -801,6 +812,7 @@ impl Role {
             times,
             ticked,
             flow,
+            paused,
             running,
             cold,
             acks,
@@ -871,7 +883,7 @@ impl Role {
             ..
         } = self;
         drop(times);
-        let rows = flow.await.unwrap();
+        let (rows, schema) = flow.await.unwrap();
         let _ = stopping.send(());
         let actors = std::mem::take(&mut *actors.write().unwrap());
         for a in actors.values() {
@@ -887,6 +899,8 @@ impl Role {
         forward.await.unwrap();
         stage.await.unwrap();
         chain.await.unwrap().unwrap();
+        // As the role: after the last epoch. A lock lost with its connection is released already.
+        let _ = schema.release().await;
         last
     }
 }
@@ -1052,6 +1066,172 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
     );
     role.tick(at(30)).await;
     assert_eq!(row_at().await, Some((at(30), Live::Closed)));
+    role.stop().await;
+}
+
+/// The ClickHouse files of a release one file ahead of this binary: a new table `pause_probe`.
+fn ahead() -> Vec<Migration> {
+    let next = Migration {
+        version: CLICKHOUSE.last().map_or(0, |m| m.version) + 1,
+        name: "pause_probe",
+        sql: "-- online\nCREATE TABLE IF NOT EXISTS pause_probe (x UInt64 CODEC(LZ4)) ENGINE = MergeTree ORDER BY x",
+    };
+    CLICKHOUSE.iter().copied().chain([next]).collect()
+}
+
+/// The options of a `migrate` of `ahead` with its 300 s wait on `clock`: it writes the announcement, then waits for the
+/// schema lock in exclusive mode (docs/spec/deploy.md#upgrade). The clock tells the fact that it waits: the deadline it
+/// asks for.
+fn ahead_options<'a>(clickhouse: &'a [Migration], clock: &'a Manual) -> Options<'a> {
+    Options {
+        files: Files {
+            clickhouse,
+            postgres: POSTGRES,
+        },
+        clock,
+        ..Options::new()
+    }
+}
+
+/// Waits until the `migrate` of `clock` has written its announcement and waits for the lock.
+async fn announced(clock: &Manual) {
+    tokio::time::timeout(DEADLINE, clock.deadline().wait_for(Option::is_some))
+        .await
+        .expect("migrate wrote no announcement in time")
+        .unwrap();
+}
+
+/// The sessions that hold an advisory lock in shared mode in this database, by pid with their application name: only
+/// the schema lock is taken in that mode (docs/spec/deploy.md#upgrade).
+async fn shared_holders(db: &TempDb) -> Vec<(i32, String)> {
+    db.postgres()
+        .query(
+            "SELECT l.pid, coalesce(a.application_name, '') FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted \
+             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY l.pid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+async fn terminate(db: &TempDb, pid: i32) {
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    reached("the backend ended", || async {
+        !shared_holders(db).await.iter().any(|(p, _)| *p == pid)
+    })
+    .await;
+}
+
+// Property: the flow holds the schema lock in shared mode on a connection that `pg_stat_activity` names
+// `bigbrotr collect`, reads the announcement at each governor tick, and asks the role to pause at the first tick that
+// finds a live one; it keeps the lock, and `migrate` applies only once the role released it after its last epoch.
+// Hostile: a row that a killed `migrate` left (written by SQL, no `migrate` holds its lock) pauses nothing. Restricted:
+// the governor's store is the ClickHouse user `collect`; PostgreSQL has its one role (docs/spec/code.md#isolation).
+// Sources of truth: pg_locks and pg_stat_activity; the `migrate` of the store with one file more than this binary,
+// which writes the row and waits for the lock in exclusive mode (docs/spec/deploy.md#upgrade); the ticks of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announcement_read_at_the_tick() {
+    let db = TempDb::new().await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let base = wall_s();
+    let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
+    role.tick(at(0)).await;
+    let holders = shared_holders(&db).await;
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    assert_eq!(holders[0].1, "bigbrotr collect");
+    db.postgres()
+        .execute(
+            "INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_left_by_a_kill', now())",
+            &[],
+        )
+        .await
+        .unwrap();
+    role.tick(at(10)).await;
+    assert_eq!(role.paused.try_recv(), Err(TryRecvError::Empty));
+    let (files, clock) = (ahead(), Manual::new(0));
+    let o = ahead_options(&files, &clock);
+    let mut run = std::pin::pin!(store_migrations::run(db.store(), &o));
+    tokio::select! {
+        r = &mut run => panic!("migrate ended with the lock held: {r:?}"),
+        () = announced(&clock) => {}
+    }
+    assert_eq!(role.paused.try_recv(), Err(TryRecvError::Empty), "before the tick");
+    role.tick(at(20)).await;
+    assert_eq!(role.paused.try_recv(), Ok(()));
+    role.tick(at(30)).await;
+    assert_eq!(shared_holders(&db).await, holders, "the lock stays until the stop");
+    role.stop().await;
+    let doc = tokio::time::timeout(DEADLINE, run).await.unwrap().unwrap();
+    assert_eq!(doc.applied.len(), 1);
+    assert_eq!(doc.applied[0].name, "pause_probe");
+    assert!(shared_holders(&db).await.is_empty());
+    let left: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM migration_announce", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(left, 0);
+}
+
+// Property: a schema lock lost with its connection is taken again at the next tick on a new connection, with no
+// pause; a `migrate` that applied while no hold was there makes that tick pause (the schema is newer); a `migrate` that
+// holds the lock in exclusive mode at that tick makes it pause after `RETAKE`. So the role never writes on beside a
+// `migrate` that it cannot see. Hostile: the backend of the lock ended by `pg_terminate_backend`. Race: the apply and the
+// hold in the gap between two ticks. Sources of truth: pg_locks and pg_stat_activity; the ledger after the `migrate` of
+// the store; the key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lost_schema_lock_taken_again() {
+    let db = TempDb::new().await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let base = wall_s();
+    let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
+    role.tick(at(0)).await;
+    let first = shared_holders(&db).await;
+    terminate(&db, first[0].0).await;
+    role.tick(at(10)).await;
+    assert_eq!(role.paused.try_recv(), Err(TryRecvError::Empty));
+    let again = shared_holders(&db).await;
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_ne!(again[0].0, first[0].0);
+    assert_eq!(again[0].1, "bigbrotr collect");
+
+    terminate(&db, again[0].0).await;
+    let (files, clock) = (ahead(), Manual::new(0));
+    let doc = tokio::time::timeout(
+        DEADLINE,
+        store_migrations::run(db.store(), &ahead_options(&files, &clock)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(doc.applied.len(), 1, "no hold, so migrate applied at once");
+    role.tick(at(20)).await;
+    assert_eq!(role.paused.try_recv(), Ok(()));
+    role.stop().await;
+
+    let db = TempDb::new().await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    role.tick(at(0)).await;
+    let first = shared_holders(&db).await;
+    terminate(&db, first[0].0).await;
+    db.postgres()
+        .execute("SELECT pg_advisory_lock($1)", &[&0x6262_7363_6865_6d61_i64])
+        .await
+        .unwrap();
+    role.tick(at(10)).await;
+    assert_eq!(role.paused.try_recv(), Ok(()));
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&0x6262_7363_6865_6d61_i64])
+        .await
+        .unwrap();
     role.stop().await;
 }
 

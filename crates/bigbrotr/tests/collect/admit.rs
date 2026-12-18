@@ -1,15 +1,17 @@
 //! Admission in the process: real actors, the stage and the chain against replay relays, the hostile ones among
-//! them (docs/spec/collect.md#verification, #dedupe-map). The record is read with the SQL of this file.
+//! them (docs/spec/collect.md#verification, #dedupe-map, #levels). The record is read with the SQL of this file.
 
+use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::Kind;
+use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
+use bigbrotr_replay::loadtest::row5;
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
 
-use super::common::role::{RELAYS_AT, count, live_open, urls, wait_until};
-use super::{assert_invariants_zero, invariants, live_only};
+use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
+use super::{assert_invariants_zero, env, invariants, live_only};
 
 /// The messages that a `Malformed` relay sends first on each `REQ`: one per reject reason of the verification chain
 /// (`bad_json`, `duplicate_key`, `missing_field`, `bad_field`, `too_large`, `bad_id`, `bad_sig`), then one valid copy
@@ -169,4 +171,125 @@ async fn ephemeral_kinds_skipped() {
     );
     assert_eq!(count(&db, "SELECT count() FROM events").await, 2);
     assert_eq!(count(&db, "SELECT count() FROM sightings").await, 2);
+}
+
+/// collect on the relays `urls` with `[collect.kinds]` holding `kinds`, written beside the file of `live_only`.
+fn with_kinds(db: &TempDb, urls: &[String], name: &str, kinds: &str) -> Collect {
+    let mut env = env(db, urls);
+    for (key, value) in &mut env {
+        if *key == "BIGBROTR_CONFIG" {
+            let file = std::fs::read_to_string(&*value).unwrap();
+            let path = value.replace(".toml", &format!("-{name}.toml"));
+            std::fs::write(&path, format!("{file}\n[collect.kinds]\n{kinds}")).unwrap();
+            *value = path;
+        }
+    }
+    Collect::spawn(&env, &[], Stdio::null())
+}
+
+/// `(kind, level, content, signature as hex)` of each body row of `ids`, by kind and id.
+async fn bodies(db: &TempDb, ids: &[EventId]) -> Vec<(u16, String, String, String)> {
+    let list: Vec<String> = ids
+        .iter()
+        .map(|id| format!("unhex('{}')", hex::encode(id.0)))
+        .collect();
+    db.clickhouse()
+        .query(&format!(
+            "SELECT kind, toString(level), content, lower(hex(sig)) FROM events FINAL WHERE id IN ({}) ORDER BY kind, id",
+            list.join(", ")
+        ))
+        .fetch_all::<(u16, String, String, String)>()
+        .await
+        .unwrap()
+}
+
+/// What admission keeps of `e` at `level` (docs/spec/collect.md#levels): all of it at `full`; all but the content at
+/// `lean`, so tags and signature stay.
+fn kept(e: &Event, level: &str) -> (u16, String, String, String) {
+    let content = if level == "full" { e.content.clone() } else { String::new() };
+    (e.kind.0, level.to_owned(), content, hex::encode(e.sig))
+}
+
+// Property: admission stores each copy at the level of its kind in `[collect.kinds]`: kinds 4 and 1059 of the
+// `encrypted` group at `encrypted = "lean"` keep their signature and tags and lose their content; a kind rule
+// `"4" = "full"` beats the group, so kind 4 keeps its content after a restart while kind 1059 stays `lean`; the kinds
+// outside the group take the default. Restricted: the events are `p`-tagged to a key that is no session's, as the
+// restricted events of the load test; collect stores them all the same (the group decides storage only). Sources of
+// truth: docs/spec/config.md#kinds (precedence) and #encrypted, docs/spec/collect.md#levels (what `lean` keeps); the
+// signed events published here; the body rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encrypted_group() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let restricted = row5::corpus(1_800_000_000);
+    let (mut fours, mut wraps) = (Vec::new(), Vec::new());
+    for e in restricted
+        .events
+        .into_iter()
+        .filter(|e| restricted.restricted.contains(&e.id))
+    {
+        if e.kind == Kind(4) { &mut fours } else { &mut wraps }.push(e);
+    }
+    assert!(fours.len() >= 2 && wraps.len() >= 2);
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let open = synthetic_at(4, now_s);
+
+    let mut rounds = Vec::new();
+    for (round, kinds) in [
+        ("lean", "encrypted = \"lean\"\n"),
+        ("four", "encrypted = \"lean\"\n\"4\" = \"full\"\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let events: Vec<Event> = [
+            fours[round].clone(),
+            wraps[round].clone(),
+            open[2 * round].clone(),
+            open[2 * round + 1].clone(),
+        ]
+        .into();
+        let c = with_kinds(&db, &urls(&net), kinds.0, kinds.1);
+        live_open(&db, &c, 1).await;
+        for e in &events {
+            net.publish(0, e.clone());
+        }
+        let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
+        wait_until("the four bodies are written", &c, || async {
+            bodies(&db, &ids).await.len() == 4
+        })
+        .await;
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(0), "log:\n{log}");
+        rounds.push((events, bodies(&db, &ids).await));
+    }
+
+    for (round, (events, got)) in rounds.iter().enumerate() {
+        let four = if round == 0 { "lean" } else { "full" };
+        let mut want = vec![
+            kept(&events[0], four),
+            kept(&events[1], "lean"),
+            kept(&events[2], "full"),
+            kept(&events[3], "full"),
+        ];
+        want.sort_by_key(|w| w.0);
+        let mut got = got.clone();
+        got.sort_by_key(|g| g.0);
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert!(want.contains(g), "round {round}: {g:?} not in {want:?}");
+            assert_eq!(g.0, w.0);
+        }
+        assert!(!events[0].content.is_empty() && !events[1].content.is_empty());
+    }
+    let tags = count(
+        &db,
+        "SELECT count() FROM events FINAL WHERE kind IN (4, 1059) AND length(tags) = 1",
+    )
+    .await;
+    assert_eq!(tags, 4, "lean keeps the tags");
+    assert_invariants_zero(&invariants(&db).await, "");
 }

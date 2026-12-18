@@ -1,7 +1,7 @@
 //! The flow control of collect (docs/spec/flow.md#permits, docs/spec/flow.md#governor,
 //! docs/spec/flow.md#cold-quota): the byte pools that `Derived` sizes, the governor loop on a store of its own, and the
 //! steering of the actors by what it decides and by the cold bytes of the writer. The relay status rows (`rows`) are
-//! written at the tick of the governor. Three rules meet here:
+//! written at the tick of the governor, and the schema lock is read at that tick (`Schema`). Three rules meet here:
 //!
 //! - the history pool gives a permit only up to the governor's credit, and to none while the cold total holds; the
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
@@ -19,9 +19,10 @@ use bigbrotr_core::permit::{Credit, Pool};
 use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_store::governor::{self, Clock, Governor, Live};
+use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::writer::{Ack, ColdBytes};
-use bigbrotr_store::{Store, disk};
-use tokio::sync::{mpsc, watch};
+use bigbrotr_store::{Error, Store, disk};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::rows::Rows;
 use crate::config::{self, Derived};
@@ -351,14 +352,75 @@ pub(super) struct Flow {
     pub(super) rows: Rows,
     /// The relays that the admission stage saw refused (`Report::Refused`).
     pub(super) refused: mpsc::UnboundedReceiver<RelayId>,
+    pub(super) schema: Schema,
+}
+
+/// The name of the role on the connection of its schema lock: `migrate` names the holders (docs/spec/deploy.md#upgrade).
+pub(super) const ROLE: &str = "collect";
+/// The longest wait to take the schema lock again on a new connection. A take that waits has a `migrate` in front of
+/// it, which holds the lock in exclusive mode: the role pauses instead of writing beside it.
+const RETAKE: Duration = Duration::from_secs(2);
+
+/// The schema lock in shared mode while the role writes, and the pause that a live announcement asks for, once
+/// (docs/spec/deploy.md#upgrade, "Two versions never write at the same time").
+pub(super) struct Schema {
+    lock: SchemaLock,
+    pause: Option<oneshot::Sender<()>>,
+}
+
+impl Schema {
+    pub(super) fn new(lock: SchemaLock, pause: oneshot::Sender<()>) -> Schema {
+        Schema {
+            lock,
+            pause: Some(pause),
+        }
+    }
+
+    /// Releases the lock: once the last epoch of the role is acknowledged, so `migrate` never applies beside it.
+    pub(super) async fn release(self) -> Result<(), Error> {
+        self.lock.release().await
+    }
+
+    /// Reads the announcement on the connection of the lock, at a governor tick. A read that fails may have lost the
+    /// lock with its connection: the lock is taken again on a new one. A live announcement, or no lock within `RETAKE`,
+    /// asks the role to pause: no row is written while the role cannot prove its hold.
+    async fn read(&mut self, store: &Store) {
+        let why = match self.lock.announced().await {
+            Ok(None) => return,
+            Ok(Some(_)) => "a migration is announced",
+            Err(e) => {
+                tracing::warn!(error = %e, "the schema lock is not read; it is taken again on a new connection");
+                match tokio::time::timeout(RETAKE, SchemaLock::shared(store, ROLE)).await {
+                    Ok(Ok(Some(lock))) => {
+                        self.lock = lock;
+                        // A `migrate` may have applied while no hold was there.
+                        match migrations::migrate(store, Mode::Check).await {
+                            Ok(pending) if pending.is_empty() => return,
+                            _ => "the schema may have changed while the lock was lost",
+                        }
+                    }
+                    Ok(Ok(None)) => "a migration is announced",
+                    Ok(Err(_)) | Err(_) => "the schema lock is lost",
+                }
+            }
+        };
+        if let Some(pause) = self.pause.take() {
+            tracing::warn!(
+                why,
+                "collect pauses: it stops reading, writes its last epoch and releases the schema lock"
+            );
+            let _ = pause.send(());
+        }
+    }
 }
 
 impl Flow {
-    /// Runs until `clock` ends, then gives back the rows for the last write of the stop. The cold bytes act at once,
+    /// Runs until `clock` ends, then gives back the rows for the last write of the stop and the schema lock, which the
+    /// role releases after its last epoch. The cold bytes act at once,
     /// never at the tick: the quota protects memory (docs/spec/flow.md#cold-quota); so does a refusal, whose host
     /// pause goes into the rows at once (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL
     /// connection again after it ended, so a tick whose row was not written is followed by one that writes it.
-    pub(super) async fn run(mut self, store: Store, mut clock: impl Clock) -> Rows {
+    pub(super) async fn run(mut self, store: Store, mut clock: impl Clock) -> (Rows, Schema) {
         let mut cold_open = true;
         let mut acks_open = true;
         let mut refused_open = true;
@@ -366,7 +428,7 @@ impl Flow {
         loop {
             tokio::select! {
                 at = clock.tick() => {
-                    let Some(at) = at else { return self.rows };
+                    let Some(at) = at else { return (self.rows, self.schema) };
                     self.tick(&store, at).await;
                 }
                 changed = self.cold.changed(), if cold_open => match changed {
@@ -404,7 +466,7 @@ impl Flow {
         self.steer.credit(&cold);
     }
 
-    /// One governor tick at `at`, then the relay status rows of the same instant.
+    /// One governor tick at `at`, then the relay status rows of the same instant and the read of the schema lock.
     async fn tick(&mut self, store: &Store, at: SystemTime) {
         match self.governor.tick(store, at).await {
             Ok(state) => self.steer.live(state.live, unix_ms(at)),
@@ -414,6 +476,7 @@ impl Flow {
         }
         self.steer.credit(&self.cold.borrow());
         self.rows.tick(at).await;
+        self.schema.read(store).await;
     }
 }
 

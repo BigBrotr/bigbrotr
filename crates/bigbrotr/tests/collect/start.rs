@@ -1,20 +1,33 @@
-//! The start path of `bigbrotr collect` as a process (docs/spec/collect.md#start-stop-crash, steps 3 and 4): the
-//! completion of a cut epoch from its `epoch_journal` row, the cursor check and the close of the sessions after an
-//! unclean stop, and the dedupe map loaded before the first dial.
+//! The start path of `bigbrotr collect` as a process (docs/spec/collect.md#start-stop-crash, steps 2 to 4): the schema
+//! lock and the start table of docs/spec/deploy.md#upgrade, the pause for a migration announcement and the resume as
+//! after a start, the completion of a cut epoch from its `epoch_journal` row, the cursor check and the close of the
+//! sessions after an unclean stop, and the dedupe map loaded before the first dial.
 //! The state before a start is written and the record is read with the SQL of this file, from the DDL of
 //! docs/spec/data.md, never with product code.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Event;
-use bigbrotr_replay::Rate;
 use bigbrotr_replay::fixtures::synthetic_at;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_replay::{Hostile, Rate};
+use bigbrotr_store::migrations::{
+    self, CLICKHOUSE, Files, MigrateDoc, Migration, Options, POSTGRES, SchemaLock,
+};
+use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::{Error, Store};
+use tokio::task::JoinHandle;
 
-use super::common::role::{Collect, DEADLINE, count, live_open, replay, urls, wait_until};
-use super::{assert_doctor_zero, doctor, env, live_only};
+use super::common::role::{
+    Collect, DEADLINE, clickhouse_admin_url, count, epochs, live_open, postgres_url, replay, urls,
+    wait_until,
+};
+use super::{
+    assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since, invariants,
+    live_only, live_pos, pairs, recovery_since, relay_ids, w_ms,
+};
 
 fn now_ms() -> i64 {
     i64::try_from(
@@ -977,4 +990,396 @@ async fn map_loaded_before_dial() {
             );
         }
     }
+}
+
+/// The ClickHouse files of a release one file ahead of this binary: a new table `pause_probe`.
+fn ahead() -> Vec<Migration> {
+    let next = Migration {
+        version: CLICKHOUSE.last().map_or(0, |m| m.version) + 1,
+        name: "pause_probe",
+        sql: "-- online\nCREATE TABLE IF NOT EXISTS pause_probe (x UInt64 CODEC(LZ4)) ENGINE = MergeTree ORDER BY x",
+    };
+    CLICKHOUSE.iter().copied().chain([next]).collect()
+}
+
+/// A `migrate` of `ahead` as a task, on a store of its own as the admin user, with its 300 s wait on the returned clock:
+/// it writes the announcement, then waits for the schema lock in exclusive mode until every role released it or 300 s
+/// passed on the clock (docs/spec/deploy.md#upgrade, steps 1, 3 and 4).
+fn migrate_ahead(db: &TempDb) -> (JoinHandle<Result<MigrateDoc, Error>>, Arc<Manual>) {
+    let clock = Arc::new(Manual::new(0));
+    let (ch, pg, of_run) = (
+        clickhouse_admin_url(db),
+        postgres_url(db),
+        Arc::clone(&clock),
+    );
+    let run = tokio::spawn(async move {
+        let store = Store::connect(&ch, &pg).await?;
+        let clickhouse = ahead();
+        let o = Options {
+            files: Files {
+                clickhouse: &clickhouse,
+                postgres: POSTGRES,
+            },
+            clock: &*of_run,
+            ..Options::new()
+        };
+        migrations::run(&store, &o).await
+    });
+    (run, clock)
+}
+
+/// Waits until the `migrate` of `clock` waits for the schema lock: it asks its clock for its deadline once its
+/// announcement is written.
+async fn announced(clock: &Manual) {
+    tokio::time::timeout(DEADLINE, clock.deadline().wait_for(Option::is_some))
+        .await
+        .expect("migrate wrote no announcement in time")
+        .unwrap();
+}
+
+/// Lets that `migrate` give up: 300 s pass on its clock. It deletes the row and exits 1 naming the holders, which this
+/// returns.
+async fn give_up(run: JoinHandle<Result<MigrateDoc, Error>>, clock: &Manual) -> String {
+    clock.set(300_000);
+    let e = tokio::time::timeout(DEADLINE, run)
+        .await
+        .expect("migrate did not give up in time")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    e.to_string()
+}
+
+/// A role that holds the schema lock and never lets it go, as one whose cancel takes longer than the wait of `migrate`:
+/// the `migrate` of the test can only give up (docs/spec/deploy.md#upgrade, step 4).
+async fn stuck(db: &TempDb) -> SchemaLock {
+    SchemaLock::shared(db.store(), "census")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The application names of the sessions that hold an advisory lock in shared mode in this database, sorted: only the
+/// schema lock is taken in that mode (docs/spec/deploy.md#upgrade).
+async fn schema_holders(db: &TempDb) -> Vec<String> {
+    db.postgres()
+        .query(
+            "SELECT coalesce(a.application_name, '') FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted \
+             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// What the record holds: the `batch` rows of collect (each epoch writes one), and `events`, `sightings` and
+/// `sessions` after the merge.
+async fn record(db: &TempDb) -> (i64, u64, u64, u64) {
+    (
+        epochs(db).await,
+        count(db, "SELECT count() FROM events FINAL").await,
+        count(db, "SELECT count() FROM sightings FINAL").await,
+        count(db, "SELECT count() FROM sessions FINAL").await,
+    )
+}
+
+fn publish(net: &bigbrotr_replay::Handle, events: &[Event]) {
+    for r in 0..net.urls().len() {
+        for e in events {
+            net.publish(r, e.clone());
+        }
+    }
+}
+
+/// `n` events at the seconds from `ago` seconds before now on.
+fn ago(n: usize, ago: u64) -> Vec<Event> {
+    synthetic_at(n, u64::try_from(now_ms() / 1000).unwrap() - ago)
+}
+
+/// Waits until the log of `c` holds `text` `n` times.
+async fn logged(c: &Collect, text: &str, n: usize) {
+    wait_until(&format!("{n} lines with {text:?}"), c, || async {
+        c.count(text) >= n
+    })
+    .await;
+}
+
+/// The live sessions after the merge that end after `w_ms`, and the `open` sessions.
+async fn past_w_or_open(db: &TempDb, w_ms: i64) -> u64 {
+    count(
+        db,
+        &format!(
+            "SELECT count() FROM sessions FINAL WHERE status = 'open' OR toUnixTimestamp64Milli(ended) > {w_ms}"
+        ),
+    )
+    .await
+}
+
+// Property: a live migration announcement makes collect pause at a governor tick: it closes every session at W (no
+// `open` row, none ends past W), acknowledges its last epoch, releases the schema lock and writes nothing while the
+// relays keep taking events; when `migrate` gives up and deletes the row, collect resumes as after a start: each relay
+// asks its gap as `req` from W − 120 s, and every event that the relays took during the pause has a `req` sighting of
+// each relay and no `live` one. Hostile: the relays keep taking events across the pause. Restricted: collect reads
+// the engines as the ClickHouse user `collect`; the role that holds on is another role. Sources of truth:
+// docs/spec/collect.md#start-stop-crash ("An upgrade", step 6) and docs/spec/deploy.md#upgrade (steps 1, 2 and 4);
+// pg_locks and pg_stat_activity; the `batch` rows and the record by SQL; the `migrate` of the store with one file more
+// than this binary; the `REQ` log of the replay relays and the events the test published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announcement_pauses_and_resumes() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    let ids = relay_ids(&db, &net).await;
+    let live = ago(3, 100);
+    publish(&net, &live);
+    wait_until("the live copies are written", &c, || async {
+        pairs(&db, "live").await == copies(&live, &ids)
+    })
+    .await;
+    assert_eq!(schema_holders(&db).await, ["bigbrotr collect"]);
+
+    let census = stuck(&db).await;
+    let (run, clock) = migrate_ahead(&db);
+    announced(&clock).await;
+    logged(&c, "collect paused for a migration", 1).await;
+    let w = w_ms(&db).await;
+    assert_eq!(past_w_or_open(&db, w).await, 0);
+    assert_eq!(schema_holders(&db).await, ["bigbrotr census"]);
+    let written = record(&db).await;
+    let paused = ago(5, 50);
+    publish(&net, &paused);
+    assert!(!run.is_finished(), "migrate waits for the role that holds on");
+    assert_eq!(record(&db).await, written, "nothing written while paused");
+
+    let held = give_up(run, &clock).await;
+    assert!(
+        held.contains("bigbrotr census") && !held.contains("bigbrotr collect"),
+        "{held}"
+    );
+    wait_until("each relay gave the events of the pause", &c, || async {
+        (0..2).all(|r| !recovery_since(&net, r).is_empty())
+            && pairs(&db, "req").await.is_superset(&copies(&paused, &ids))
+    })
+    .await;
+    live_open(&db, &c, 2).await;
+    for r in 0..2 {
+        assert_eq!(recovery_since(&net, r), [Some(gap_since(w))], "relay {r}");
+    }
+    assert!(pairs(&db, "live").await.is_disjoint(&copies(&paused, &ids)));
+    assert_eq!(c.count("collect starts"), 2);
+    assert_eq!(
+        schema_holders(&db).await,
+        ["bigbrotr census", "bigbrotr collect"]
+    );
+    census.release().await.unwrap();
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
+}
+
+// Property: start step 2 follows the table of docs/spec/deploy.md#upgrade. An older database (the last row of the
+// PostgreSQL ledger gone) or a live announcement: collect waits for `migrate` and writes nothing, then starts once the
+// ledger is whole or the announcement is gone (equal: it starts). A newer database (a ClickHouse ledger row above the
+// files of this binary): exit 2 with "schema is newer than this binary". A changed fingerprint (a PostgreSQL ledger
+// row with another SHA-256): exit 2 naming the file. Restricted: the ClickHouse user `collect` reads its ledger.
+// Sources of truth: the table of docs/spec/deploy.md#upgrade; the ledgers written by SQL from the DDL of
+// docs/spec/data.md#migrations; the record by SQL; the exit code and stderr of the process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn schema_states() {
+    let net = replay(1, Vec::new(), Rate::off()).await;
+
+    let db = TempDb::new().await;
+    let row = db
+        .postgres()
+        .query_one(
+            "DELETE FROM schema_migrations WHERE version = (SELECT max(version) FROM schema_migrations) \
+             RETURNING version, name, sha256, applied",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (version, name, sha, applied): (i32, String, String, SystemTime) =
+        (row.get(0), row.get(1), row.get(2), row.get(3));
+    let c = live_only(&db, &urls(&net));
+    logged(&c, "the schema is older than this binary", 1).await;
+    assert_eq!(record(&db).await, (0, 0, 0, 0), "older: nothing written");
+    db.postgres()
+        .execute(
+            "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES ($1, $2, $3, $4)",
+            &[&version, &name, &sha, &applied],
+        )
+        .await
+        .unwrap();
+    live_open(&db, &c, 1).await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "older, then equal; log:\n{log}");
+
+    let db = TempDb::new().await;
+    let census = stuck(&db).await;
+    let (run, clock) = migrate_ahead(&db);
+    announced(&clock).await;
+    let c = live_only(&db, &urls(&net));
+    logged(&c, "a migration is announced", 1).await;
+    assert_eq!(record(&db).await, (0, 0, 0, 0), "announced: nothing written");
+    give_up(run, &clock).await;
+    live_open(&db, &c, 1).await;
+    census.release().await.unwrap();
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "announced, then equal; log:\n{log}");
+
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO schema_migrations (version, name, sha256, applied) \
+             VALUES (9999, 'from_a_later_release', repeat('0', 64), now64(3))",
+        )
+        .execute()
+        .await
+        .unwrap();
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
+    assert_eq!(status.code(), Some(2), "newer; log:\n{log}");
+    assert!(log.contains("schema is newer than this binary"), "{log}");
+    assert_eq!(record(&db).await, (0, 0, 0, 0), "newer: nothing written");
+
+    let db = TempDb::new().await;
+    db.postgres()
+        .execute(
+            "UPDATE schema_migrations SET sha256 = repeat('0', 64) WHERE version = 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
+    assert_eq!(status.code(), Some(2), "changed; log:\n{log}");
+    assert!(log.contains("migrations/postgres/0001_"), "{log}");
+    assert_eq!(record(&db).await, (0, 0, 0, 0), "changed: nothing written");
+}
+
+// Property: a pause survives the races around it. (1) `migrate` gives up while collect still commits its last epoch
+// (at the line that asks the pause): collect ends its pause and resumes. (2) Two collect processes against one
+// announcement: the paused one is killed (SIGKILL), a second starts and waits at step 2 holding the collect lock, a
+// third exits 1 at that lock; after `migrate` gives up the second resumes and asks each gap from the W of the pause
+// − 120 s. (3) A SIGTERM during the pause ends collect with exit 0 within the clean stop. Each time nothing is written
+// while paused, and after the last stop every invariant of doctor/1 is 0. Sources of truth:
+// docs/spec/collect.md#role (one collect per database: exit 1) and #start-stop-crash ("An upgrade", "Clean stop");
+// docs/spec/deploy.md#upgrade; the `batch` rows and the record by SQL; the `REQ` log of the replay relays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announcement_races() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let census = stuck(&db).await;
+
+    let a = live_only(&db, &urls(&net));
+    live_open(&db, &a, 2).await;
+    let (run, clock) = migrate_ahead(&db);
+    announced(&clock).await;
+    logged(&a, "collect pauses", 1).await;
+    give_up(run, &clock).await;
+    logged(&a, "collect paused for a migration", 1).await;
+    logged(&a, "collect starts", 2).await;
+    live_open(&db, &a, 2).await;
+
+    let (run, clock) = migrate_ahead(&db);
+    announced(&clock).await;
+    logged(&a, "collect paused for a migration", 2).await;
+    let w = w_ms(&db).await;
+    assert_eq!(past_w_or_open(&db, w).await, 0);
+    a.kill();
+    let written = record(&db).await;
+    let b = live_only(&db, &urls(&net));
+    logged(&b, "a migration is announced", 1).await;
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
+    assert_eq!(status.code(), Some(1), "a third collect; log:\n{log}");
+    assert!(log.contains("another collect holds this database"), "{log}");
+    assert_eq!(record(&db).await, written, "nothing written while paused");
+    let before: Vec<usize> = (0..2).map(|r| recovery_since(&net, r).len()).collect();
+    give_up(run, &clock).await;
+    live_open(&db, &b, 2).await;
+    wait_until("each relay asked its gap", &b, || async {
+        (0..2).all(|r| recovery_since(&net, r).len() > before[r])
+    })
+    .await;
+    for r in 0..2 {
+        assert_eq!(
+            recovery_since(&net, r).last(),
+            Some(&Some(gap_since(w))),
+            "relay {r}"
+        );
+    }
+
+    let (run, clock) = migrate_ahead(&db);
+    announced(&clock).await;
+    logged(&b, "collect paused for a migration", 1).await;
+    let first = Instant::now();
+    let (status, log) = b.term().await;
+    assert_eq!(status.code(), Some(0), "SIGTERM while paused; log:\n{log}");
+    assert!(first.elapsed() < super::common::role::CLEAN_STOP);
+    give_up(run, &clock).await;
+    census.release().await.unwrap();
+    assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
+}
+
+// Property: a pause while each relay has a gap that no recovery answered keeps the gap's start: after a clean stop at
+// W1, a start whose recoveries get no `EOSE` (`Hostile::NoEose`) keeps each live `pos` at W1; an announcement pauses
+// collect, which leaves each `pos` at W1, not at the W of the pause; after `migrate` gives up, each relay asks again
+// from W1 − 120 s, and the events published during the pause have their `req` sightings. Hostile: a recovery in
+// flight at the pause. Sources of truth: docs/spec/collect.md#live ("the kept start of a gap") and #start-stop-crash
+// ("An upgrade": the `pos` statement, then step 6); the live cursors by SQL; the `REQ` log of the replay relays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announcement_during_gap_keeps_its_start() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let first = live_only(&db, &urls(&net));
+    live_open(&db, &first, 2).await;
+    let (status, log) = first.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let ids = relay_ids(&db, &net).await;
+    let w1 = w_ms(&db).await;
+    for r in 0..2 {
+        net.set_hostile(r, Some(Hostile::NoEose)).unwrap();
+    }
+    let census = stuck(&db).await;
+    let c = live_only(&db, &urls(&net));
+    wait_until("every recovery is open", &c, || async {
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE method = 'req' AND status = 'open'",
+        )
+        .await
+            == 2
+    })
+    .await;
+    wait_until("W has moved on", &c, || async { w_ms(&db).await > w1 }).await;
+    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
+    let (run, clock) = migrate_ahead(&db);
+    announced(&clock).await;
+    logged(&c, "collect paused for a migration", 1).await;
+    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
+    let paused = ago(4, 20);
+    publish(&net, &paused);
+    give_up(run, &clock).await;
+    wait_until("each relay asked again and gave the events of the pause", &c, || async {
+        (0..2).all(|r| recovery_since(&net, r).len() == 2)
+            && pairs(&db, "req").await.is_superset(&copies(&paused, &ids))
+    })
+    .await;
+    for r in 0..2 {
+        assert_eq!(
+            recovery_since(&net, r),
+            [Some(gap_since(w1)), Some(gap_since(w1))],
+            "relay {r}"
+        );
+    }
+    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
+    census.release().await.unwrap();
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_invariants_zero(&invariants(&db).await, &log);
 }

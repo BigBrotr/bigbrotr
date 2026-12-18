@@ -168,6 +168,9 @@ mod tests {
     use bigbrotr_core::{Class, EventId, Kind, Method, Window};
     use proptest::prelude::*;
 
+    use bigbrotr_core::policy::{ENCRYPTED, Selector};
+    use bigbrotr_core::{KindPolicy, Level};
+
     use super::{After, Ended, Held, Known, class_after, elsewhere, probe_pool, random};
 
     /// The restricted set as the table of docs/spec/collect.md#restricted lists it, not the constant of `core`.
@@ -236,6 +239,51 @@ mod tests {
             prop_assert_eq!(got.len(), 20, "{}", name);
         }
         Ok(())
+    }
+
+    // Property: the encrypted group decides storage only (docs/spec/config.md#encrypted). With `encrypted = "full"`,
+    // which stores kinds 4 and 1059 with their content, no sample takes an id of either: each sample of a list of every
+    // kind of the group, of the restricted set and kind 1, all stored at `full`, is exactly the ids whose kind is not in
+    // the restricted set. Source of truth: docs/spec/collect.md#restricted (the table, rule 1) and the policy of core
+    // with the group at `full`.
+    #[test]
+    fn encrypted_full_leaves_restricted_unsampled() {
+        let policy = KindPolicy::new(&[(Selector::Encrypted, Level::Full)], Level::Meta).unwrap();
+        let kinds: Vec<Kind> = ENCRYPTED
+            .into_iter()
+            .chain([Kind(78), Kind(30078), Kind(1)])
+            .collect();
+        let stored_full = |k: &Kind| policy.level(*k) == Level::Full;
+        assert!(kinds.iter().filter(|k| k.0 != 78 && k.0 != 30078 && k.0 != 1).all(stored_full));
+        let ids: Vec<Known> = (0_u64..)
+            .zip(&kinds)
+            .map(|(n, &kind)| Known { id: id(n), kind })
+            .collect();
+        let held: Vec<Held> = ids
+            .iter()
+            .map(|k| Held {
+                id: k.id,
+                kind: k.kind,
+                created_at: NOW - 2 * 3_600,
+                copies: 1,
+            })
+            .collect();
+        let want: HashSet<EventId> = ids
+            .iter()
+            .filter(|k| !RESTRICTED.contains(&k.kind.0))
+            .map(|k| k.id)
+            .collect();
+        assert_eq!(want.len(), kinds.len() - 4);
+        let window = Window {
+            t_from: NOW - DAY,
+            t_to: NOW,
+        };
+        for seed in 0..64 {
+            let set = |v: Vec<EventId>| v.into_iter().collect::<HashSet<_>>();
+            assert_eq!(set(random(&ids, seed)), want);
+            assert_eq!(set(elsewhere(&held, window, seed)), want);
+            assert_eq!(set(probe_pool(&held, NOW, seed)), want);
+        }
     }
 
     proptest! {
