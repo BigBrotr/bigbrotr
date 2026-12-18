@@ -408,25 +408,29 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
 }
 
 /// The go-ahead of bulk work now: `bulk` of the `governor` row. maintain and the import call it before each block
-/// (docs/spec/flow.md#give-up-order, step 3). An absent row, a row older than 30 s, or 30 s ahead of this clock, and a
-/// row that cannot be read are no go-ahead: `pause`, as collect may have stopped and nothing guards the disk.
+/// (docs/spec/flow.md#give-up-order, step 3). A row that cannot be read is no go-ahead: `pause`, as collect may have
+/// stopped and nothing guards the disk.
 pub async fn go_ahead(store: &Store) -> Bulk {
     match store.postgres_run(Again::Always, row::read).await {
-        Ok(r) => {
-            let now = SystemTime::now();
-            let age = |at: SystemTime| {
-                now.duration_since(at)
-                    .unwrap_or_else(|ahead| ahead.duration())
-            };
-            match r {
-                Some(r) if age(r.at) <= ROW_FRESH => r.bulk,
-                _ => Bulk::Pause,
-            }
-        }
+        Ok(r) => go_ahead_at(r.as_ref(), SystemTime::now()),
         Err(e) => {
             tracing::warn!(error = %e, "governor row not read: no go-ahead");
             Bulk::Pause
         }
+    }
+}
+
+/// The go-ahead that `row` gives at `now` on the host clock, the clock collect writes `at` with: its `bulk`, but
+/// `pause` for an absent row and for a row more than 30 s older or ahead of `now`. The clock is a parameter so that a
+/// test decides the 30 s edge on a time it holds, not on how long its host takes.
+pub fn go_ahead_at(row: Option<&row::Governor>, now: SystemTime) -> Bulk {
+    let age = |at: SystemTime| {
+        now.duration_since(at)
+            .unwrap_or_else(|ahead| ahead.duration())
+    };
+    match row {
+        Some(r) if age(r.at) <= ROW_FRESH => r.bulk,
+        _ => Bulk::Pause,
     }
 }
 
