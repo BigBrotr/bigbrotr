@@ -100,6 +100,18 @@ pub enum Hostile {
     DepthLimit {
         days: u32,
     },
+    /// Ends the answer to each `REQ` filter without `ids` at its newest `events` matching events, with or without
+    /// `limit`, as strfry ends one at 500. A filter with `ids`, `COUNT`, the NIP-77 set and the live events are not
+    /// cut.
+    PageCap {
+        events: usize,
+    },
+    /// Answers a `REQ` that has a filter without `ids` and with an `until` below `before` with `CLOSED`
+    /// `restricted:`, and no `EVENT` or `EOSE`; the subscription is not open after it. Every other request is
+    /// served as a normal relay serves it.
+    RefuseOld {
+        before: u64,
+    },
     /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
     /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
     /// A place is free before the answer of its GET or the close frame of its socket goes out, so a client that
@@ -212,11 +224,17 @@ pub enum Refusal {
     /// A request (`REQ`, `COUNT`, `NEG-OPEN`) after `per_minute` requests in the last 60 s of the tokio clock gets
     /// `CLOSED` (`NEG-ERR` for `NEG-OPEN`) with `rate-limited:`. Every request counts, the refused ones too.
     RateLimited { per_minute: usize },
+    /// A `REQ` whose filters all have `ids` gets `CLOSED` with `rate-limited:`, and `retry_ms` as the fourth
+    /// element (NIP-01: the wait in milliseconds, a string) when set; the subscription is not open after it. Every
+    /// other request is served.
+    RateLimitedIds { retry_ms: Option<u64> },
     /// Answers every request with a `NOTICE` about its rate, and nothing else.
     Notice,
 }
 
 pub(crate) const RATE_LIMITED: &str = "rate-limited: more than the requests allowed in a minute";
+pub(crate) const RATE_LIMITED_IDS: &str = "rate-limited: too many requests by id";
+pub(crate) const RESTRICTED_OLD: &str = "restricted: old events are for members";
 pub(crate) const RATE_NOTICE: &str = "rate limit: slow down";
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 
@@ -247,6 +265,36 @@ pub(crate) fn upgrade_refusal(
 /// The 503 of `Over::Http503` and of a stopped backend (`Handle::stop_backend`): no `Retry-After`.
 pub(crate) fn unavailable() -> Option<ErrorResponse> {
     upgrade_refusal(503, None, &[])
+}
+
+/// The answer of the relay playing `mode` to a `REQ` of `filters` for `sub` instead of its stored answer, when it
+/// refuses the `REQ`.
+pub(crate) fn refused_req(mode: Option<&Hostile>, sub: &str, filters: &[Filter]) -> Option<Vec<u8>> {
+    match mode {
+        Some(Hostile::RefuseOld { before })
+            if filters
+                .iter()
+                .any(|f| f.ids.is_none() && f.until.is_some_and(|u| u < *before)) =>
+        {
+            Some(wire::closed_msg(sub, RESTRICTED_OLD))
+        }
+        // The parse refuses a `REQ` without a filter, so `all` never holds for an empty list here.
+        Some(Hostile::Refuse(Refusal::RateLimitedIds { retry_ms }))
+            if filters.iter().all(|f| f.ids.is_some()) =>
+        {
+            Some(wire::closed_wait_msg(sub, RATE_LIMITED_IDS, *retry_ms))
+        }
+        _ => None,
+    }
+}
+
+/// The most events the relay playing `mode` sends for filter `f` of a `REQ`.
+pub(crate) fn page(mode: Option<&Hostile>, f: &Filter) -> usize {
+    let limit = f.limit.unwrap_or(usize::MAX);
+    match mode {
+        Some(Hostile::PageCap { events }) if f.ids.is_none() => limit.min(*events),
+        _ => limit,
+    }
 }
 
 /// Why `mode` cannot be played, if it cannot.
@@ -585,16 +633,9 @@ pub(crate) fn streamed(keys: &[Keypair], n: u64, per_s: u32, valid: bool) -> Eve
 /// The signed event of `Huge` whose `EVENT` message for `sub` has `bytes` bytes, or the smallest such message when
 /// `bytes` is below it.
 pub(crate) fn huge(bytes: usize, sub: &str) -> Event {
-    let keys = fixtures::keys();
-    let base = fixtures::signed(&keys[0], SYNTHETIC_BASE, Kind(1), Vec::new(), String::new());
-    let pad = bytes.saturating_sub(wire::event_msg(sub, &base).len());
-    fixtures::signed(
-        &keys[0],
-        SYNTHETIC_BASE,
-        Kind(1),
-        Vec::new(),
-        "x".repeat(pad),
-    )
+    let smallest = fixtures::sized_at(0, SYNTHETIC_BASE);
+    let frame = wire::event_msg(sub, &smallest).len() - smallest.to_json().len();
+    fixtures::sized_at(bytes.saturating_sub(frame), SYNTHETIC_BASE)
 }
 
 /// The start of the content of `OversizedTwoForms`: the characters with a short JSON escape that NIP-01 names,
