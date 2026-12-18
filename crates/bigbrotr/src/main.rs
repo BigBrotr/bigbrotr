@@ -81,6 +81,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),
         ))),
+        Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(cmd) => store(cmd, out),
         // collect counts into the handles with #1286 (lane collect).
         Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
@@ -247,6 +248,23 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             0 => report.exit_code(),
             failed => failed,
         },
+        Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
+    }
+}
+
+/// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`; its user needs only the
+/// grants of `reader` (docs/spec/cli.md#short-commands).
+fn schema_docs(out: &Out) -> u8 {
+    let ((ch, pg), runtime) = match engines(out).and_then(|urls| Ok((urls, runtime(out)?))) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    let text = runtime.block_on(async {
+        let store = Store::connect(&ch, &pg).await?;
+        bigbrotr_store::migrations::schema::docs(&store).await
+    });
+    match text {
+        Ok(text) => out.raw(&text),
         Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
     }
 }

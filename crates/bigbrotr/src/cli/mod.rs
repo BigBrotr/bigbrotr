@@ -259,6 +259,8 @@ pub(crate) enum SchemaCmd {
     },
     /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
     Metrics,
+    /// Print the reference of the bb.* views from their comments, as Markdown: the text of SCHEMA.md
+    Docs,
 }
 
 /// How text for people looks here: a terminal gets aligned columns and symbols, a pipe tab-separated words.

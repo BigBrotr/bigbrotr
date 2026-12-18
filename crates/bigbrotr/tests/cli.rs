@@ -69,6 +69,40 @@ fn files() -> Vec<(String, u64, String)> {
     out
 }
 
+/// Property: `schema docs`, as the user reader with only its grants, prints the committed reference of the `bb.*`
+/// views and exits 0 (docs/spec/cli.md#short-commands). Source of truth: the committed file
+/// migrations/clickhouse/SCHEMA.md, which the store test `schema_md_is_fresh` holds to the view comments.
+#[tokio::test]
+async fn schema_docs_prints_schema_md() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let (scheme, rest) = ch.split_once("://").unwrap();
+    let (_, password_host) = rest.split_once(':').unwrap();
+    let reader = format!("{scheme}://reader:{password_host}");
+    let out = bigbrotr(
+        &["schema", "docs"],
+        &[
+            ("BIGBROTR_CLICKHOUSE_URL", reader.as_str()),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let file = std::fs::read_to_string(format!(
+        "{}/../../migrations/clickhouse/SCHEMA.md",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    assert!(
+        String::from_utf8(out.stdout).unwrap() == file,
+        "schema docs differs from SCHEMA.md"
+    );
+}
+
 /// Property: `migrate` applies every migration of this binary on empty engines and exits 0; a second run applies
 /// nothing; `--json` prints `bigbrotr.migrate/1` with `ok`. Source of truth: the files of migrations/, read here.
 #[tokio::test]
