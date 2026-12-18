@@ -269,7 +269,11 @@ pub(crate) fn unavailable() -> Option<ErrorResponse> {
 
 /// The answer of the relay playing `mode` to a `REQ` of `filters` for `sub` instead of its stored answer, when it
 /// refuses the `REQ`.
-pub(crate) fn refused_req(mode: Option<&Hostile>, sub: &str, filters: &[Filter]) -> Option<Vec<u8>> {
+pub(crate) fn refused_req(
+    mode: Option<&Hostile>,
+    sub: &str,
+    filters: &[Filter],
+) -> Option<Vec<u8>> {
     match mode {
         Some(Hostile::RefuseOld { before })
             if filters

@@ -2212,7 +2212,11 @@ fn page_cap_cuts_broad_answers() {
     assert_eq!(req(&mut ws, "a", &json!({})), sorted[..500]);
     assert_eq!(req(&mut ws, "b", &json!({"limit": 5_000})), sorted[..500]);
     assert_eq!(req(&mut ws, "c", &json!({"limit": 100})), sorted[..100]);
-    let kind1: Vec<Event> = sorted.iter().filter(|e| e.kind == Kind(1)).cloned().collect();
+    let kind1: Vec<Event> = sorted
+        .iter()
+        .filter(|e| e.kind == Kind(1))
+        .cloned()
+        .collect();
     assert!(kind1.len() > 500);
     assert_eq!(req(&mut ws, "k", &json!({"kinds": [1]})), kind1[..500]);
 }
@@ -2264,7 +2268,10 @@ fn page_cap_hostile_edges() {
     let mut want: BTreeSet<EventId> = kind1[..100].iter().map(|e| e.id).collect();
     want.extend(tagged[..100].iter().map(|e| e.id));
     assert!(want.len() < 200, "the two filters overlap");
-    send(&mut ws, &json!(["REQ", "two", {"kinds": [1]}, {"#t": ["replay"]}]));
+    send(
+        &mut ws,
+        &json!(["REQ", "two", {"kinds": [1]}, {"#t": ["replay"]}]),
+    );
     let got: Vec<EventId> = until_eose(&mut ws, "two")
         .iter()
         .map(|m| verdict(raw_event(m, "two"), &[]).unwrap().event().id)
@@ -2310,7 +2317,10 @@ fn refuse_ids_only() {
             ("i", vec![by_ids.clone()]),
             ("i", vec![by_ids.clone()]),
             ("e", vec![json!({"ids": []})]),
-            ("two", vec![by_ids.clone(), json!({"ids": [], "kinds": [1]})]),
+            (
+                "two",
+                vec![by_ids.clone(), json!({"ids": [], "kinds": [1]})],
+            ),
         ] {
             let mut msg = vec![json!("REQ"), json!(sub)];
             msg.extend(filters);
