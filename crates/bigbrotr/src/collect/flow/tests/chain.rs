@@ -295,13 +295,14 @@ async fn cold_total_holds_history() {
 
 // chain::cold_relay_quota_ends_only_its_live. Property: one replay relay sends events of all 242 partitions live
 // beside 3 relays of the current month: only it reaches 32 MB of cold bytes and stops its reads; its live session
-// ends by the pause limit and, once its rows went out and it read again, it asks its gap as `req`; no live session of
-// the other relays ends. Source of truth: docs/spec/flow.md#epoch (32 MB per relay; a pause over 10 s in 60 s ends
-// the live session and the gap returns as `req`), docs/spec/collect.md#live (rules 2 and 4: the restart after 60 s of
-// reading, the gap from the end of live coverage − 120 s); the replay log of the relays (the old-month bytes each
-// sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand: 242 × 10 events of 16 kB are 38.7 MB,
-// over 32 MB. Hostile: the relay of 242 months. Restricted: the total quota is the largest, so only the quota of one
-// relay holds.
+// ends by the pause limit and, once its rows went out and it read again, also after it filled its quota a second time,
+// it asks its gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#epoch (32 MB
+// per relay; a pause over 10 s in 60 s ends the live session and the gap returns as `req`), docs/spec/collect.md#live
+// (rules 2 and 4: the restart after 60 s of reading, the gap from the end of live coverage − 120 s); the replay log of
+// the relays (the old-month bytes each sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand:
+// 242 × 10 events of 16 kB are 38.7 MB, over 32 MB, and 64 more are 1 MB, over the 4 months of 11 events (0.7 MB)
+// that the last epoch of a drain takes. Hostile: the relay of 242 months, which sends more of them once it is read
+// again. Restricted: the total quota is the largest, so only the quota of one relay holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_ends_only_its_live() {
     const SIZE: usize = 16_000;
@@ -373,24 +374,41 @@ async fn cold_relay_quota_ends_only_its_live() {
     }
 
     // Its rows go out after their 300 s, 4 months an epoch; then it reads again, opens a new live session after 60 s
-    // of reading, and asks its gap as `req`.
-    clock.set(clock.now() + COLD_AGE_MS);
-    while role
-        .cold
-        .borrow()
-        .relays
-        .get(&hostile)
-        .copied()
-        .unwrap_or(0)
-        >= config::COLD_PER_RELAY
-    {
-        epoch(&mut role, &clock).await;
-    }
+    // of reading, and asks its gap as `req`. The frames that it sent before its reads stopped come in once they start
+    // again, so they can fill its quota again at any time; and once it reads again, it sends one more event of each of
+    // 64 months, which fills it again for sure. So each time it holds 32 MB the clock moves on by 300 s and epochs go
+    // out until it holds less.
+    let mut cold = role.cold.clone();
+    let mut again = false;
     let mut since = None;
     let mut reopened = false;
     let wait = tokio::time::timeout(3 * DEADLINE, async {
         while since.is_none() || !reopened {
-            let s = role.saw.recv().await.expect("the tap ended");
+            let held = cold
+                .borrow_and_update()
+                .relays
+                .get(&hostile)
+                .is_some_and(|&b| b >= config::COLD_PER_RELAY);
+            if held {
+                clock.set(clock.now() + COLD_AGE_MS);
+                epoch(&mut role, &clock).await;
+                continue;
+            }
+            if !again {
+                again = true;
+                for first in partitions().into_iter().take(64) {
+                    let e = sized_at(SIZE, first + 2 * 86_400);
+                    old.insert(e.id, e.to_json().len());
+                    net.publish(0, e);
+                }
+            }
+            let s = tokio::select! {
+                s = role.saw.recv() => s.expect("the tap ended"),
+                changed = cold.changed() => {
+                    changed.expect("the writer ended");
+                    continue;
+                }
+            };
             assert!(!(live_end(&s) && s.relay != hostile), "{s:?}");
             if s.relay != hostile || s.status != Status::Open {
                 continue;
