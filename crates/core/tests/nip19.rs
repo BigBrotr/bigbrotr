@@ -1,27 +1,33 @@
 //! Property: every event and author reference a person pastes decodes to one `Input`, or to one `Bad` reason
 //! (docs/spec/api.md#conventions, docs/spec/cli.md#grammar, docs/spec/security.md#input-limits,
-//! docs/spec/data.md#current-state).
-//! Sources of truth: the examples of NIP-19 (copied below from nips/19.md), and the `nostr` crate (a dev-dependency
-//! only), its own bech32 and TLV code. The bad inputs that `nostr` cannot write (a TLV of the wrong length, a kind
-//! over 16 bits) are written by `raw_bech32` below, the reference code of BIP-173, which `raw_bech32_is_bip173`
-//! checks against the NIP-19 examples.
+//! docs/spec/data.md#current-state). The `nsec1…` form of a key file decodes to the same 32 bytes that `nsec::encode`
+//! wrote, or to one `Bad` reason that holds no byte of it, and is never a reference (docs/spec/security.md#secrets).
+//! Sources of truth: the examples of NIP-19 (copied below from nips/19.md), the order of the secp256k1 group (SEC 2,
+//! section 2.4.1), and the `nostr` crate (a dev-dependency only), its own bech32, TLV and key code. The bad inputs
+//! that `nostr` cannot write (a TLV of the wrong length, a kind over 16 bits, an `nsec1…` of 31 or 33 bytes or out of
+//! range) are written by `raw_bech32` below, the reference code of BIP-173, which `raw_bech32_is_bip173` checks
+//! against the NIP-19 examples.
 
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 // In `mod nip19`, so that the names are `nip19::<name>`, the names of the issue.
 mod nip19 {
-    use bigbrotr_core::nip19::{Bad, Coordinate, Input, decode, encode};
+    use bigbrotr_core::nip19::{Bad, Coordinate, Input, decode, encode, nsec};
+    use bigbrotr_core::sign::SecretKey;
     use bigbrotr_core::{EventId, Kind, PubKey};
     use nostr::nips::nip01::Coordinate as NostrCoordinate;
     use nostr::nips::nip19::{FromBech32, Nip19Coordinate, Nip19Event, Nip19Profile, ToBech32};
-    use nostr::prelude::{EventId as NostrId, Kind as NostrKind, PublicKey, RelayUrl};
+    use nostr::prelude::{
+        EventId as NostrId, Kind as NostrKind, PublicKey, RelayUrl, SecretKey as NostrSecretKey,
+    };
     use proptest::prelude::*;
 
     // The examples of NIP-19 (nips/19.md, "Examples" and "Bare keys and ids").
     const DOC_NPUB: &str = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
     const DOC_NPUB_HEX: &str = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
     const DOC_NSEC: &str = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
+    const DOC_NSEC_HEX: &str = "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa";
     const DOC_NPROFILE: &str = "nprofile1qqsrhuxx8l9ex335q7he0f09aej04zpazpl0ne2cgukyawd24mayt8gpp4mhxue69uhhytnc9e3k7mgpz4mhxue69uhkg6nzv9ejuumpv34kytnrdaksjlyr9p";
     const DOC_NPROFILE_HEX: &str =
         "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -29,6 +35,12 @@ mod nip19 {
     const DOC_NPUB_2: &str = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
 
     const ID_HEX: &str = "5d1e40aaf2b7ac5c1d8a2e37a4c3f6c2b0e9d8a4f5c6b7d8e9f0a1b2c3d4a77c";
+
+    /// The order n of the secp256k1 group (SEC 2, section 2.4.1): a secret key is a number from 1 to n - 1.
+    const ORDER: &str = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141";
+
+    /// The bech32 alphabet (BIP-173).
+    const CHARSET: &str = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
     fn bytes(hex: &str) -> [u8; 32] {
         let mut out = [0; 32];
@@ -306,6 +318,7 @@ mod nip19 {
             Bad::Hex,
             Bad::Coordinate,
             Bad::SecretKey,
+            Bad::KeyRange,
         ]
         .iter()
         .map(ToString::to_string)
@@ -320,8 +333,112 @@ mod nip19 {
                 "tlv",
                 "hex",
                 "coordinate",
-                "secret_key"
+                "secret_key",
+                "key_range"
             ]
+        );
+    }
+
+    fn key(hex: &str) -> SecretKey {
+        SecretKey::from_bytes(bytes(hex)).unwrap()
+    }
+
+    #[test]
+    fn nsec_vector() {
+        // The example of NIP-19 both ways; the nostr crate reads the same 32 bytes from it.
+        assert_eq!(
+            NostrSecretKey::from_bech32(DOC_NSEC)
+                .unwrap()
+                .to_secret_bytes(),
+            bytes(DOC_NSEC_HEX)
+        );
+        assert_eq!(nsec::decode(DOC_NSEC), Ok(key(DOC_NSEC_HEX)));
+        assert_eq!(nsec::encode(&key(DOC_NSEC_HEX)), DOC_NSEC);
+        // BIP-173 lets a whole string be upper case; encode writes lower case.
+        assert_eq!(
+            nsec::decode(&DOC_NSEC.to_uppercase()),
+            Ok(key(DOC_NSEC_HEX))
+        );
+
+        // As a reference it stays refused, in any case, before its case or its checksum is read.
+        for reference in [
+            DOC_NSEC.to_owned(),
+            DOC_NSEC.to_uppercase(),
+            DOC_NSEC.replacen("nsec", "nSeC", 1),
+            DOC_NSEC.replacen('v', "V", 1),
+            format!("{}x", &DOC_NSEC[..DOC_NSEC.len() - 1]),
+        ] {
+            assert_eq!(decode(&reference), Err(Bad::SecretKey));
+        }
+    }
+
+    #[test]
+    fn nsec_refuses_bad_input() {
+        let doc = bytes(DOC_NSEC_HEX);
+        let last = DOC_NSEC.chars().last().unwrap();
+        let flipped = format!(
+            "{}{}",
+            &DOC_NSEC[..DOC_NSEC.len() - 1],
+            if last == 'q' { 'p' } else { 'q' }
+        );
+        let mut above_order = bytes(ORDER);
+        above_order[31] += 1;
+        let mut below_order = bytes(ORDER);
+        below_order[31] -= 1;
+        let cases = [
+            // Another prefix: an npub of the same bytes, the npub of NIP-19, a note; hex is the other form of a
+            // key file, which the reader of the file parses.
+            (raw_bech32("npub", &doc), Bad::Prefix),
+            (DOC_NPUB.to_owned(), Bad::Prefix),
+            (raw_bech32("note", &doc), Bad::Prefix),
+            (DOC_NSEC_HEX.to_owned(), Bad::Prefix),
+            (String::new(), Bad::Prefix),
+            // A space before it: not trimmed, so the prefix is " nsec".
+            (format!(" {DOC_NSEC}"), Bad::Prefix),
+            // A flipped checksum character; 'b', outside the alphabet; no checksum; a final newline, not trimmed.
+            (flipped, Bad::Checksum),
+            (
+                format!("{}b{}", &DOC_NSEC[..10], &DOC_NSEC[11..]),
+                Bad::Checksum,
+            ),
+            ("nsec1".to_owned(), Bad::Checksum),
+            (format!("{DOC_NSEC}\n"), Bad::Checksum),
+            (DOC_NSEC.replacen('v', "V", 1), Bad::MixedCase),
+            // 31 and 33 bytes.
+            (raw_bech32("nsec", &doc[..31]), Bad::Tlv),
+            (raw_bech32("nsec", &[&doc[..], &[1]].concat()), Bad::Tlv),
+            // Zero, the order n, n + 1, the largest number of 32 bytes: no secret key.
+            (raw_bech32("nsec", &[0; 32]), Bad::KeyRange),
+            (raw_bech32("nsec", &bytes(ORDER)), Bad::KeyRange),
+            (raw_bech32("nsec", &above_order), Bad::KeyRange),
+            (raw_bech32("nsec", &[0xff; 32]), Bad::KeyRange),
+        ];
+        for (i, (input, want)) in cases.iter().enumerate() {
+            // The case number only: an input of a test is no secret, but the rule is one for all output.
+            let refused = nsec::decode(input).err();
+            assert_eq!(refused, Some(*want), "case {i}");
+            // The reason is a constant, so no byte of the input is in its text.
+            let text = format!("{want} {want:?}");
+            assert!(input.len() < 8 || !text.contains(&input[..8]), "case {i}");
+        }
+        // The nostr crate refuses the four numbers out of range as well, and takes n - 1, which decodes.
+        for out in [[0; 32], bytes(ORDER), above_order, [0xff; 32]] {
+            assert!(NostrSecretKey::from_slice(&out).is_err());
+        }
+        assert!(NostrSecretKey::from_slice(&below_order).is_ok());
+        assert_eq!(
+            nsec::decode(&raw_bech32("nsec", &below_order)),
+            Ok(SecretKey::from_bytes(below_order).unwrap())
+        );
+
+        // A valid checksum over padding bits that are not zero: 32 bytes are 52 groups with 4 bits of padding.
+        let mut groups: Vec<u32> = (0..52).map(|i| i % 32).collect();
+        groups[51] = 0b10000;
+        assert!(nsec::decode(&with_checksum("nsec", groups.clone())).is_ok());
+        groups[51] |= 1;
+        assert_eq!(
+            nsec::decode(&with_checksum("nsec", groups)),
+            Err(Bad::Checksum)
         );
     }
 
@@ -377,6 +494,52 @@ mod nip19 {
             prop_assert_eq!(PublicKey::from_bech32(&encode(&Input::Author(PubKey(key)))).unwrap(), pk);
             let text = encode(&Input::Address(ours));
             prop_assert_eq!(NostrCoordinate::from_kpi_format(&text).unwrap(), nostr_coordinate);
+        }
+
+        /// Random 32 bytes are below the order but for a chance of 2^-128 (nsec_refuses_bad_input has the numbers
+        /// at and above it). The messages name no key.
+        #[test]
+        fn nsec_agrees_with_nostr(bytes in any::<[u8; 32]>()) {
+            let theirs = NostrSecretKey::from_slice(&bytes).unwrap().to_bech32().unwrap();
+            let ours = SecretKey::from_bytes(bytes).unwrap();
+
+            // nostr encodes, we decode, in lower and upper case; we encode, nostr decodes the same 32 bytes.
+            prop_assert!(nsec::decode(&theirs) == Ok(SecretKey::from_bytes(bytes).unwrap()), "decode");
+            prop_assert!(
+                nsec::decode(&theirs.to_uppercase()) == Ok(SecretKey::from_bytes(bytes).unwrap()),
+                "decode upper case"
+            );
+            let written = nsec::encode(&ours);
+            prop_assert!(written == theirs, "encode");
+            prop_assert!(
+                NostrSecretKey::from_bech32(&written).unwrap().to_secret_bytes() == bytes,
+                "nostr decode"
+            );
+            // Never a reference.
+            prop_assert_eq!(decode(&theirs), Err(Bad::SecretKey));
+        }
+
+        /// BIP-173 finds each one-character change: in the data part another character of the alphabet is
+        /// `Checksum`; a letter in upper case is `MixedCase`.
+        #[test]
+        fn nsec_one_changed_character_is_refused(
+            bytes in any::<[u8; 32]>(),
+            at in 5usize..63,
+            shift in 1usize..32,
+        ) {
+            let theirs = NostrSecretKey::from_slice(&bytes).unwrap().to_bech32().unwrap();
+            prop_assert_eq!(theirs.len(), 63);
+            let old = CHARSET.find(char::from(theirs.as_bytes()[at])).unwrap();
+            let new = CHARSET.as_bytes()[(old + shift) % 32];
+            let mut changed = theirs.clone().into_bytes();
+            changed[at] = new;
+            prop_assert_eq!(nsec::decode(&String::from_utf8(changed).unwrap()).err(), Some(Bad::Checksum));
+            if theirs.as_bytes()[at].is_ascii_alphabetic() {
+                let mut cased = theirs.into_bytes();
+                cased[at].make_ascii_uppercase();
+                let cased = String::from_utf8(cased).unwrap();
+                prop_assert_eq!(nsec::decode(&cased).err(), Some(Bad::MixedCase));
+            }
         }
     }
 }
