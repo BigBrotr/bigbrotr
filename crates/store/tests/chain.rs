@@ -5692,10 +5692,10 @@ mod chain {
 
     // Property: a `prune --before` beside the completion leaves no sighting without its body and no body without its
     // sighting in the pruned month. Completed between the prune's steps 2 and 3 (the bodies still there), the
-    // completion writes their sightings; the finish of the prune then pauses collect: it holds `prune_pause`, writes a
-    // new fence token and removes nothing while the writer holds its lock; once the writer stopped, step 3 drops the
-    // bodies and the end removes those sightings. Completed after the prune, it finds no body and writes nothing. Source
-    // of truth: docs/spec/data.md#prune-restart and docs/spec/collect.md#prune-pause (the steps run after the writer
+    // completion writes their sightings; the finish of the prune then pauses collect (it holds `prune_pause` and
+    // writes a new fence token; that it removes nothing while the writer holds its lock is the property of
+    // `ops::prune::pauses_collect`); once the writer stopped, step 3 drops the bodies and the end removes those
+    // sightings. Completed after the prune, it finds no body and writes nothing. Source of truth: docs/spec/data.md#prune-restart and docs/spec/collect.md#prune-pause (the steps run after the writer
     // of collect has stopped), and `events`, `sightings`, `collect_fence` and `epoch_journal` read with SQL.
     #[tokio::test]
     async fn prune_beside_the_completion() {
@@ -5743,9 +5743,6 @@ mod chain {
                     r = tokio::time::timeout(Duration::from_secs(600), paused) => r.unwrap(),
                     r = &mut run => panic!("the finish ended beside a writer that holds its lock: {r:?}"),
                 }
-                // The pause holds the steps: the bodies and the sightings that the completion wrote are still there.
-                assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 20);
-                assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 40);
                 // Collect closes its writer at the pause, which frees the lock.
                 drop(w);
                 assert_eq!(run.await.unwrap().unwrap().len(), 1);
