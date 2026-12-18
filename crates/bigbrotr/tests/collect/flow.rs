@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Event;
 use bigbrotr_core::url::canonical;
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_replay::fixtures::{sized_at, synthetic_at};
 use bigbrotr_replay::{Class, Config, Hostile, Nip77, Rate, Server};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
@@ -26,6 +26,10 @@ const PAGE: i32 = 500;
 const CORPUS: usize = 60;
 /// The relays of a run (docs/spec/flow.md#idle-pools: the gate run is 20 replay relays).
 const RELAYS: usize = 20;
+/// The message of the live event above 128 KiB (docs/spec/flow.md#idle-pools, #permits item 5).
+const BIG: usize = 200 * 1024;
+/// The rate of the relay that sends it: its frame comes in over 7 s.
+const BIG_PER_S: usize = 32 * 1024;
 
 fn bytes(pool: &str) -> String {
     format!("bb_core_permits_bytes{{pool=\"{pool}\"}}")
@@ -63,19 +67,22 @@ fn over(samples: &HashMap<String, f64>) -> Vec<String> {
 /// 20 relays would wait 10 min for a socket.
 const SECOND_AT: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
 
-/// `RELAYS` replay relays with the history corpus, half on `RELAYS_AT` (`r<i>.replay.test`) and half on `SECOND_AT`
-/// (`s<i>.replay.test`); on each address the first half `paged`, the rest NIP-77, and `hostile` as the last relays of
-/// the second address. Each has its class written before the start, as a probe of now, so the first plan step asks
-/// its history at once.
+/// `RELAYS` replay relays, half on `RELAYS_AT` (`r<i>.replay.test`) and half on `SECOND_AT` (`s<i>.replay.test`); on
+/// each address the first half `paged`, the rest NIP-77, and `hostile` as the last relays of the second address. Each
+/// holds the history corpus but `alone`: a `paged` relay of a server of its own on `SECOND_AT` (`t0.replay.test`)
+/// with no corpus, in the last place of the second half. Each has its class written before the start, as a probe of
+/// now, so the first plan step asks its history at once.
 struct Relays {
-    nets: [bigbrotr_replay::Handle; 2],
+    nets: Vec<bigbrotr_replay::Handle>,
+    /// The server of each relay and its index there, by its index in `urls`.
+    places: Vec<(usize, usize)>,
     urls: Vec<String>,
     /// The registry id of each relay, by its index in `urls`.
     ids: Vec<u32>,
 }
 
 impl Relays {
-    async fn spawn(db: &TempDb, hostile: Vec<Hostile>) -> Relays {
+    async fn spawn(db: &TempDb, hostile: Vec<Hostile>, alone: Option<Hostile>) -> Relays {
         let half = RELAYS / 2;
         let classes = |normal: usize| -> Vec<Class> {
             (0..half)
@@ -89,32 +96,38 @@ impl Relays {
                 .collect()
         };
         let corpus = synthetic_at(CORPUS, now_s() - 2 * 86_400);
-        let hostiles = hostile.len();
-        let mut nets = Vec::new();
-        for (at, hostile) in [(RELAYS_AT, Vec::new()), (SECOND_AT, hostile)] {
-            let normal = half - hostile.len();
+        // The relays of the second address that are not normal: `hostile`, then `alone`.
+        let others = hostile.len() + usize::from(alone.is_some());
+        let mut servers = vec![
+            (RELAYS_AT, corpus.clone(), half, Vec::new(), "r"),
+            (SECOND_AT, corpus, half - others, hostile, "s"),
+        ];
+        if let Some(alone) = alone {
+            servers.push((SECOND_AT, Vec::new(), 0, vec![alone], "t"));
+        }
+        let (mut nets, mut places, mut all) = (Vec::new(), Vec::new(), Vec::new());
+        for (net, (at, corpus, normal, hostile, prefix)) in servers.into_iter().enumerate() {
+            let relays = normal + hostile.len();
             let config = Config {
-                corpus: corpus.clone(),
+                corpus,
                 relays: normal,
                 rate: Rate::off(),
                 hostile,
                 classes: classes(normal),
                 served_log: None,
             };
-            nets.push(
-                Server::spawn_with_paths_on(at, config, Vec::new())
-                    .await
-                    .unwrap(),
+            let handle = Server::spawn_with_paths_on(at, config, Vec::new())
+                .await
+                .unwrap();
+            all.extend(
+                urls(&handle)
+                    .iter()
+                    .map(|u| u.replacen("ws://r", &format!("ws://{prefix}"), 1)),
             );
+            places.extend((0..relays).map(|i| (net, i)));
+            nets.push(handle);
         }
-        let nets: [bigbrotr_replay::Handle; 2] = nets.try_into().ok().unwrap();
-        let mut all = urls(&nets[0]);
-        all.extend(
-            urls(&nets[1])
-                .iter()
-                .map(|u| u.replacen("ws://r", "ws://s", 1)),
-        );
-        let classes = [classes(half), classes(half - hostiles)].concat();
+        let classes = [classes(half), classes(half - others)].concat();
         let mut ids = Vec::new();
         for (url, class) in all.iter().zip(classes) {
             let relay = db
@@ -140,6 +153,7 @@ impl Relays {
         }
         Relays {
             nets,
+            places,
             urls: all,
             ids,
         }
@@ -147,8 +161,8 @@ impl Relays {
 
     /// Pushes `event` live on relay `i`.
     fn publish(&self, i: usize, event: Event) {
-        let half = RELAYS / 2;
-        self.nets[i / half].publish(i % half, event);
+        let (net, at) = self.places[i];
+        self.nets[net].publish(at, event);
     }
 
     /// collect with history on these relays: each name at the address of its server.
@@ -216,19 +230,29 @@ async fn idle_reads_zero(c: &Collect, addr: SocketAddr) {
 }
 
 // flow::pools_return_to_zero_when_idle. Property: no permit of a collect run outlives its session and its rows
-// (docs/spec/flow.md#idle-pools). 20 replay relays, 10 `paged` and 10 NIP-77, hold 60 events of 2 days ago, which
-// history asks (`since = "3 days"`), and push 20 new events live, one each. Once each relay has ended its history
-// and the record holds a sighting of all 80 events and a `live` one of the 20, the replay `Handle` is dropped: then
-// `bb_store_cold_bytes` reaches 0 and each of `live`, `history` and `message` reads 0 bytes. Race: every scrape of
-// the run, taken while the relays send, has no pool above its size. Restricted: the NIP-77 sets and their wanted
-// rows hold history permits until their checks pass (item 4). Source of truth: the 80 ids given to the replay relays;
-// the session rows of the record; the spec rule that a leaked permit never returns, so one idle reading sees every
-// leak of the run. The live frame above 128 KiB that uses the message pool comes with #1605. At the end no `wanted` row
+// (docs/spec/flow.md#idle-pools). 20 replay relays: 19, 10 `paged` and 9 NIP-77, hold 60 events of 2 days ago, which
+// history asks (`since = "3 days"`); each of the 20 pushes 1 new event live; the last relay, with no corpus and slow
+// (`BIG_PER_S`), also pushes one event of `BIG` bytes of now (a hot month), whose frame takes the bytes above 128 KiB
+// from the message pool before it is read (item 5). A scrape while that slow frame comes in shows the message pool in
+// use: so the idle reading of `message` comes after a use, never at 0 by construction. Once each relay has ended its
+// history and the record holds a sighting of all 81 events and a `live` one of the 21, the replay `Handle` is
+// dropped: then `bb_store_cold_bytes` reaches 0 and each of `live`, `history` and `message` reads 0 bytes. Race: every
+// scrape of the run, taken while the relays send, has no pool above its size. Restricted: the NIP-77 sets and their
+// wanted rows hold history permits until their checks pass (item 4). Hostile: the frame of `BIG` bytes. Source of
+// truth: the 81 ids given to the replay relays, the large one by its id; the session rows of the record; the spec rule
+// that a leaked permit never returns, so one idle reading sees every leak of the run. At the end no `wanted` row
 // stays: every body came, and its rows go with it (docs/spec/collect.md#nip77).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pools_return_to_zero_when_idle() {
     let db = TempDb::new().await;
-    let relays = Relays::spawn(&db, Vec::new()).await;
+    let relays = Relays::spawn(
+        &db,
+        Vec::new(),
+        Some(Hostile::Slow {
+            bytes_per_s: BIG_PER_S,
+        }),
+    )
+    .await;
     let c = relays.collect(&db);
     let addr = listening(&c).await;
     live_open(&db, &c, u64::try_from(RELAYS).unwrap()).await;
@@ -236,9 +260,22 @@ async fn pools_return_to_zero_when_idle() {
     for (i, e) in live.iter().enumerate() {
         relays.publish(i, e.clone());
     }
-    let all = u64::try_from(CORPUS + RELAYS).unwrap();
+    let big = sized_at(BIG, now_s());
+    relays.publish(RELAYS - 1, big.clone());
+    // The frame comes at `BIG_PER_S`, so it is read for seconds and scrapes every 100 ms see its bytes.
+    wait_until(
+        "a scrape shows the message pool in use",
+        &c,
+        || async {
+            let now = scrape(addr).await.unwrap();
+            assert_eq!(over(&now), Vec::<String>::new());
+            now.get(&bytes("message")) > Some(&0.0)
+        },
+    )
+    .await;
+    let all = u64::try_from(CORPUS + RELAYS + 1).unwrap();
     // The sightings, not the events: an epoch inserts its `events` rows before its `sightings` rows
-    // (docs/spec/data.md#write-chain), so a reading between the two finds all 80 events and no sighting of the last
+    // (docs/spec/data.md#write-chain), so a reading between the two finds all 81 events and no sighting of the last
     // ones (#1625). The `live` sightings by name: a later history window asks up to now, so a `req` copy of a live
     // event can come too, and in another epoch. A lost live copy never comes, so it fails at the deadline.
     wait_until(
@@ -253,11 +290,19 @@ async fn pools_return_to_zero_when_idle() {
                     "SELECT uniqExact(id) FROM sightings WHERE method = 'live'",
                 )
                 .await
-                    == u64::try_from(RELAYS).unwrap()
+                    == u64::try_from(RELAYS + 1).unwrap()
                 && history_done(&db, &relays.ids).await
         },
     )
     .await;
+    let stored: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events WHERE hex(id) = ? AND length(content) > 128 * 1024")
+        .bind(hex::encode_upper(big.id.0))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(stored, 1);
 
     drop(relays);
     idle_reads_zero(&c, addr).await;
@@ -359,7 +404,7 @@ async fn pool_gauges_show_derived_sizes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_relay_gives_its_permit_back() {
     let db = TempDb::new().await;
-    let relays = Relays::spawn(&db, vec![Hostile::Slow { bytes_per_s: 4 }]).await;
+    let relays = Relays::spawn(&db, vec![Hostile::Slow { bytes_per_s: 4 }], None).await;
     let (others, slow) = relays.ids.split_at(RELAYS - 1);
     let c = relays.collect(&db);
     let addr = listening(&c).await;
