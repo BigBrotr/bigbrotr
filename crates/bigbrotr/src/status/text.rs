@@ -357,7 +357,7 @@ fn stages(view: &View, style: &Style) -> String {
             &format!(
                 "{PARTS_CALM:.0} / {PARTS_HOT:.0} / {PARTS_STOP:.0}  merges {} · delayed inserts {}",
                 or_dash(g.merges, |m| format!("{:.0}%", m * 100.0)),
-                g.delayed
+                or_dash(g.delayed, |d| d.to_string())
             ),
         ],
     );
@@ -628,8 +628,12 @@ fn credit(view: &View, style: &Style) -> String {
     input(
         &mut s,
         "delayed",
-        format!("{} inserts in the last tick (halves above 0)", g.delayed),
-        g.delayed > 0,
+        format!(
+            "{} inserts in the last tick (halves above 0)",
+            g.delayed
+                .map_or_else(|| NOT_READ.to_owned(), |d| d.to_string())
+        ),
+        g.delayed.is_some_and(|d| d > 0),
     );
     input(
         &mut s,
