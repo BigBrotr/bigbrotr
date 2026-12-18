@@ -50,6 +50,17 @@ pub(crate) enum DiskFreeMin {
     Percent(u8),
 }
 
+impl DiskFreeMin {
+    /// The same value in the type of the store's guards (`disk::thresholds`).
+    pub(crate) fn of_store(self) -> bigbrotr_store::disk::DiskFreeMin {
+        match self {
+            DiskFreeMin::Auto => bigbrotr_store::disk::DiskFreeMin::Auto,
+            DiskFreeMin::Bytes(b) => bigbrotr_store::disk::DiskFreeMin::Bytes(b),
+            DiskFreeMin::Percent(p) => bigbrotr_store::disk::DiskFreeMin::Percent(p),
+        }
+    }
+}
+
 /// The floor of `"auto"`, the value on a new installation.
 pub(crate) const AUTO_FLOOR: u64 = 10 * GB;
 

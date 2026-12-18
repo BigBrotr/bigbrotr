@@ -854,6 +854,8 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
         id: id.to_owned(),
         tag: tag.map(str::to_owned),
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
+        database: "bigbrotr".to_owned(),
+        bytes_written: 0,
         schema: SchemaVersions {
             clickhouse: 1,
             postgres: 1,

@@ -873,6 +873,61 @@ async fn doctor_and_scrub_in_a_pipe() {
     assert_eq!(run(&["scrub", "-q"]), line);
 }
 
+/// Property (#618, #1530): `doctor` and `backup verify` take `disk_free_min` of the file of `-c`, the value that
+/// collect's governor runs with, never `auto` in its place: with `disk_free_min = "200GB"` the guards of `doctor --json`
+/// are 200, 266.67 and 333.33 GB (where `auto` gives 10 to 40 GB). With no file to read, `doctor` shows no guard and
+/// still exits 0, and `backup verify` exits 2 and names the value it lacks, before it reads any target. Source of
+/// truth: the ratios of docs/spec/flow.md#disk (4/3 and 5/3), computed here by hand, and the file written here.
+#[tokio::test]
+async fn store_commands_take_disk_free_min_of_the_file() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let file =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.toml", db.name()));
+    let text = std::fs::read_to_string(example()).unwrap().replacen(
+        "memory = \"6GB\"",
+        "memory = \"6GB\"\ndisk_free_min = \"200GB\"",
+        1,
+    );
+    std::fs::write(&file, text).unwrap();
+    let with_file = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_CONFIG", file.to_str().unwrap()),
+    ];
+    let out = bigbrotr(&["doctor", "--json"], &with_file);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(
+        [
+            &doc["disk"]["refuse_bytes"],
+            &doc["disk"]["collection_stop_bytes"],
+            &doc["disk"]["history_stop_bytes"]
+        ],
+        [200_000_000_000u64, 266_666_666_666, 333_333_333_333]
+            .map(Value::from)
+            .each_ref()
+    );
+
+    let no_file = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        (
+            "BIGBROTR_BACKUP_URL",
+            "s3://bb-none/x?endpoint=http://127.0.0.1:1",
+        ),
+    ];
+    let out = bigbrotr(&["doctor", "--json"], &no_file[..2]);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert!(doc["disk"].get("history_stop_bytes").is_none(), "{doc}");
+    let out = bigbrotr(&["backup", "verify", "--json"], &no_file);
+    let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{problem}");
+    assert!(problem.to_string().contains("disk_free_min"), "{problem}");
+    std::fs::remove_file(&file).unwrap();
+}
+
 /// The first second of 2024-12 and of 2025-01: `date -u -d 2024-12-01 +%s` and `date -u -d 2025-01-01 +%s` of GNU
 /// coreutils.
 const DEC_2024: u64 = 1_733_011_200;

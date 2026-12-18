@@ -85,7 +85,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
-        Command::Store(cmd) => store(cmd, out),
+        Command::Store(cmd) => store(with_disk_free_min(cmd, global), out),
         // collect counts into the handles with #1286 (lane collect).
         Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
             collect::role(&global.config, out, handles)
@@ -226,6 +226,29 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
             )
         }
     }
+}
+
+/// `[resources] disk_free_min` of the file of `-c` for the two store commands that compare free space with its guards
+/// (`doctor`, `backup verify`): the value that collect's governor runs with, read by the same check. A file that does not
+/// pass the check gives none: `backup verify` then refuses, `doctor` shows no guards.
+fn with_disk_free_min(mut cmd: StoreCmd, global: &Global) -> StoreCmd {
+    use bigbrotr_store::ops::OpsCmd;
+    use bigbrotr_store::ops::backup::BackupCmd;
+    let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
+    | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
+    else {
+        return cmd;
+    };
+    let checked = config::check(
+        &global.config,
+        date::Date::today(),
+        config::seeds::Seeds::load(),
+    );
+    facts.disk_free_min = checked
+        .valid
+        .or(checked.unbuilt)
+        .map(|(c, _)| c.disk_free_min.of_store());
+    cmd
 }
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file

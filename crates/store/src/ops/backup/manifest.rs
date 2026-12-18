@@ -23,6 +23,11 @@ pub struct Manifest {
     pub tag: Option<String>,
     /// The version of the binary that wrote it.
     pub bigbrotr: String,
+    /// The ClickHouse database that the pieces were taken from: a `RESTORE` names the tables as the piece holds them.
+    pub database: String,
+    /// The bytes that this backup wrote at the target before its manifest: its own pieces as ClickHouse wrote them
+    /// (`system.backups.compressed_size`, without the files of a base), the PostgreSQL files and the config files.
+    pub bytes_written: u64,
     pub schema: SchemaVersions,
     pub epoch: Cut,
     pub tables: Vec<TableEntry>,
@@ -60,6 +65,9 @@ pub struct TableEntry {
     /// `count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its
     /// chain gives, without the rows that a lightweight `DELETE` hid.
     pub rows: u64,
+    /// The bytes of the partition that a restore of the piece with its chain writes (`system.backups.total_size` of
+    /// its `BACKUP`, base files included): the room that `backup verify` needs for it.
+    pub bytes: u64,
     pub piece: String,
     pub chain: Vec<String>,
 }
@@ -168,6 +176,7 @@ mod tests {
             table: "events".into(),
             partition: "202705".into(),
             rows,
+            bytes: 0,
             piece: piece.into(),
             chain: chain.iter().map(|s| (*s).to_owned()).collect(),
         }
@@ -179,6 +188,8 @@ mod tests {
             id: id.into(),
             tag: tag.map(str::to_owned),
             bigbrotr: "0.3.0".into(),
+            database: "bigbrotr".into(),
+            bytes_written: 0,
             schema: SchemaVersions {
                 clickhouse: 1,
                 postgres: 1,

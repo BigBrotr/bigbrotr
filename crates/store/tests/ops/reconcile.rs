@@ -104,10 +104,13 @@ async fn set_pos(db: &TempDb, relay: RelayId, stream: Stream, pos: i64) {
 
 /// The invariants that `bigbrotr doctor` finds on `db`.
 async fn doctor(db: &TempDb) -> Invariants {
-    match (OpsCmd::Doctor { full: false })
-        .run(db.store())
-        .await
-        .unwrap()
+    match (OpsCmd::Doctor {
+        full: false,
+        facts: Default::default(),
+    })
+    .run(db.store())
+    .await
+    .unwrap()
     {
         OpsReport::Doctor(d) => d.invariants.unwrap(),
         other => panic!("not a doctor document: {other:?}"),
