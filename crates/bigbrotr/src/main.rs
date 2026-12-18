@@ -249,9 +249,9 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
     }
 }
 
-/// What the file of `-c` gives, checked as `config check` checks it. `Err` is the exit code after the problem, which
-/// says that `command` needs the file.
-fn derived(global: &Global, out: &Out, command: &str) -> Result<config::Derived, u8> {
+/// What the file of `-c` gives, checked as `config check` checks it. `Err` is the exit code after the problem, whose
+/// title ends with `without`: what the command cannot do without the file.
+fn derived(global: &Global, out: &Out, without: &str) -> Result<config::Derived, u8> {
     let checked = config::check(
         &global.config,
         date::Date::today(),
@@ -262,7 +262,7 @@ fn derived(global: &Global, out: &Out, command: &str) -> Result<config::Derived,
         None => Err(out.problem(
             &ProblemDoc::new(
                 "config",
-                format!("{} has an error, so {command}", global.config.display()),
+                format!("{} has an error, so {without}", global.config.display()),
                 400,
                 checked
                     .errors
