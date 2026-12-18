@@ -37,6 +37,7 @@ services:
       - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
       - {source: clickhouse-backups, target: /etc/clickhouse-server/config.d/backups.xml}
       - {source: clickhouse-collections, target: /etc/clickhouse-server/users.d/collections.xml}
+      - {source: clickhouse-logs, target: /etc/clickhouse-server/config.d/logs.xml}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     mem_limit: 8g
     # Healthy when the server answers on the address of the container, as migrate and collect reach it. On a new
@@ -55,7 +56,11 @@ services:
       POSTGRES_PASSWORD: bigbrotr     # a development value: never used outside this VM
     volumes: ["postgres:/var/lib/postgresql"]
     # Every worktree and gate shares this server: 500 connections, test pools of at most 2 (docs/spec/code.md#isolation).
-    command: ["postgres", "-c", "max_connections=500"]
+    # No fsync on this test server: its data is test data only, and every agent, gate and the tracer write here at once,
+    # so each commit waited on one shared disk (fsync about 100 ms, the disk 100% busy, 2026-12-18) and slow commits
+    # failed tests at the 5 s epoch transaction limit. The durability of PostgreSQL is proven on staging and in the
+    # crash drill, which run the release settings (deploy/), never this file.
+    command: ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
     mem_limit: 2g
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "bigbrotr"]
@@ -154,6 +159,23 @@ configs:
   clickhouse-collections:
     content: |
       <clickhouse><users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users></clickhouse>
+  # The system logs of this shared test server. On 2026-12-18 they held 78 GiB (text_log 63 GiB, query_log 8 GiB,
+  # processors_profile_log 4 GiB), and their writes and merges kept the one disk busy beside every gate. The tests
+  # read query_log, part_log and text_log (every level, for leaked secrets): they stay, with their level, and keep one
+  # day. The logs no test reads are off. Staging and installations use the release settings (deploy/), never this file.
+  # After a recreate the old tables stay as <name>_0, ...: drop them once (DROP TABLE system.text_log_0 ...).
+  clickhouse-logs:
+    content: |
+      <clickhouse>
+        <query_log><ttl>event_date + INTERVAL 1 DAY DELETE</ttl></query_log>
+        <part_log><ttl>event_date + INTERVAL 1 DAY DELETE</ttl></part_log>
+        <text_log><ttl>event_date + INTERVAL 1 DAY DELETE</ttl></text_log>
+        <processors_profile_log remove="1"/>
+        <trace_log remove="1"/>
+        <metric_log remove="1"/>
+        <asynchronous_metric_log remove="1"/>
+        <query_metric_log remove="1"/>
+      </clickhouse>
   # The one key of the test S3 server: a development value, never used outside this VM.
   s3-identities:
     content: |
