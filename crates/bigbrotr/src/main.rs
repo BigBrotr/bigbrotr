@@ -93,6 +93,17 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
+        // The census role, `census status` and `health census` need the census lock and the reads of the census rows:
+        // doors of lane store that do not exist yet (#563). The role never runs without its lock.
+        Command::Census(cmd) => ended(
+            unbuilt(if cmd.is_role() {
+                "census"
+            } else {
+                "census status"
+            }),
+            out,
+        ),
+        Command::Health { role: Role::Census } => ended(unbuilt("health census"), out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
         Command::Status(args) => status::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),
