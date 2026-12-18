@@ -2,7 +2,8 @@
 //! of a month outside the hot set wait here, one buffer per month, until 8,192 rows or 300 s, and then go out at most
 //! 4 parts per epoch, the buffer that waited longest first. While a relay has cold rows, its live cursor holds
 //! `pinned`, the receive time of its oldest unwritten one; the final row of a session waits for the cold rows of its
-//! relay received before it ended (docs/spec/flow.md#cold-wait).
+//! relay received before it ended, and a cursor move that deletes `wanted` rows for the cold rows of its relay sent
+//! before it (docs/spec/flow.md#cold-wait).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -83,9 +84,11 @@ pub struct Cold {
     total: u64,
     quota: u64,
     hold: bool,
-    /// Per relay, the final rows that wait for its cold rows and the cursor moves sent after one of them, in the
-    /// order they came.
+    /// Per relay, the final rows and the `wanted` deletes that wait for its cold rows and the cursor moves sent after
+    /// one of them, in the order they came.
     held: HashMap<RelayId, VecDeque<Held>>,
+    /// The cold rows sent so far: the number of the next one.
+    sent: u64,
     /// The `pinned` time of each relay as the epochs sealed so far leave it.
     pinned: HashMap<RelayId, i64>,
     published: watch::Sender<ColdBytes>,
@@ -98,13 +101,24 @@ struct Buffer {
     rows: Epoch,
     /// The time its first row came.
     since_ms: i64,
-    /// Per relay: its bytes here, and the receive time of its oldest row here.
-    relays: HashMap<RelayId, (u64, i64)>,
+    /// Per relay: its rows here.
+    relays: HashMap<RelayId, Share>,
+}
+
+/// The rows of one relay in one cold buffer.
+struct Share {
+    bytes: u64,
+    /// The receive time of its oldest row.
+    oldest_ms: i64,
+    /// The number of its first row (`Cold::sent`).
+    first: u64,
 }
 
 enum Held {
     Final(SessionRow),
-    Move(CursorMove),
+    /// A cursor move, and the number of cold rows sent before it that it waits for: 0 for a move without `wanted`
+    /// deletes, which waits only for the held rows before it.
+    Move(CursorMove, u64),
 }
 
 impl Cold {
@@ -119,6 +133,7 @@ impl Cold {
             quota: w.inputs.cold_quota,
             hold: false,
             held: HashMap::new(),
+            sent: 0,
             pinned: w.pinned.iter().copied().collect(),
             published: w.cold.clone(),
             gauge: w.metrics().cold_bytes.clone(),
@@ -183,11 +198,20 @@ impl Cold {
     }
 
     /// A cursor move: it waits behind the held rows of its relay, so it never lands before the final row that it
-    /// follows (docs/spec/flow.md#move-order).
+    /// follows (docs/spec/flow.md#move-order). A move that deletes `wanted` rows also waits for every cold row of its
+    /// relay sent before it: the `neg` sighting that replaces a `wanted` row may be one, so a crash in between would
+    /// lose the announcement (docs/spec/collect.md#nip77).
     pub fn cursor(&mut self, open: &mut Epoch, c: CursorMove) {
-        match self.held.get_mut(&c.relay) {
-            Some(queue) => queue.push_back(Held::Move(c)),
-            None => open.push_cursor(c),
+        // Every cold row in a buffer now was sent before the move.
+        let deletes = !c.wanted.is_empty();
+        let before = if deletes { self.sent } else { 0 };
+        if self.held.contains_key(&c.relay) || (deletes && self.relays.contains_key(&c.relay)) {
+            self.held
+                .entry(c.relay)
+                .or_default()
+                .push_back(Held::Move(c, before));
+        } else {
+            open.push_cursor(c);
         }
     }
 
@@ -225,17 +249,21 @@ impl Cold {
         }
         self.publish_all();
 
-        let pinned = self.pinned_now();
+        // The receive time of the oldest cold row of each relay, and the number of its first.
+        let pinned = self.least(|s| s.oldest_ms);
+        let first = self.least(|s| s.first);
         self.held.retain(|relay, queue| {
             while let Some(next) = queue.front() {
-                if let Held::Final(s) = next
-                    && pinned.get(relay).is_some_and(|&p| p <= s.ended_ms)
-                {
+                let wait = match next {
+                    Held::Final(s) => pinned.get(relay).is_some_and(|&p| p <= s.ended_ms),
+                    Held::Move(_, before) => first.get(relay).is_some_and(|n| n < before),
+                };
+                if wait {
                     break;
                 }
                 match queue.pop_front() {
                     Some(Held::Final(s)) => open.push_session(s),
-                    Some(Held::Move(c)) => open.push_cursor(c),
+                    Some(Held::Move(c, _)) => open.push_cursor(c),
                     None => {}
                 }
             }
@@ -299,9 +327,14 @@ impl Cold {
             }
             return;
         }
-        let share = buffer.relays.entry(relay).or_insert((0, recv_ms));
-        share.0 += bytes;
-        share.1 = share.1.min(recv_ms);
+        let share = buffer.relays.entry(relay).or_insert(Share {
+            bytes: 0,
+            oldest_ms: recv_ms,
+            first: self.sent,
+        });
+        share.bytes += bytes;
+        share.oldest_ms = share.oldest_ms.min(recv_ms);
+        self.sent += 1;
         *self.relays.entry(relay).or_default() += bytes;
         self.total += bytes;
         if self.total >= self.quota {
@@ -321,10 +354,10 @@ impl Cold {
         let Some(buffer) = self.buffers.remove(&month) else {
             return;
         };
-        for (relay, (bytes, _)) in buffer.relays {
-            self.total -= bytes;
+        for (relay, share) in buffer.relays {
+            self.total -= share.bytes;
             if let Some(left) = self.relays.get_mut(&relay) {
-                *left -= bytes;
+                *left -= share.bytes;
                 if *left == 0 {
                     self.relays.remove(&relay);
                 }
@@ -352,18 +385,19 @@ impl Cold {
     fn oldest(&self, relay: RelayId) -> Option<i64> {
         self.buffers
             .values()
-            .filter_map(|b| b.relays.get(&relay).map(|s| s.1))
+            .filter_map(|b| b.relays.get(&relay).map(|s| s.oldest_ms))
             .min()
     }
 
-    /// The receive time of the oldest cold row of each relay that has one.
-    fn pinned_now(&self) -> HashMap<RelayId, i64> {
-        let mut out: HashMap<RelayId, i64> = HashMap::new();
+    /// The least `of` its shares over all buffers, for each relay that has a cold row.
+    fn least<T: Ord + Copy>(&self, of: impl Fn(&Share) -> T) -> HashMap<RelayId, T> {
+        let mut out: HashMap<RelayId, T> = HashMap::new();
         for b in self.buffers.values() {
-            for (&relay, &(_, oldest)) in &b.relays {
+            for (&relay, s) in &b.relays {
+                let v = of(s);
                 out.entry(relay)
-                    .and_modify(|p| *p = (*p).min(oldest))
-                    .or_insert(oldest);
+                    .and_modify(|n| *n = (*n).min(v))
+                    .or_insert(v);
             }
         }
         out

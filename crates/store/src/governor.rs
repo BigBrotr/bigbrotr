@@ -531,6 +531,8 @@ impl Governor {
         }
         let running = *self.chain_running.borrow();
         let chain = chain_ratio(ended, running, at, self.state.epoch);
+        // The first read of the counters is only the base of the next difference.
+        let based = self.counters.is_some();
         let (next, pressed, reason, read) = match read(store).await {
             Ok(r) => {
                 let s = self.signals(&r, chain);
@@ -583,6 +585,11 @@ impl Governor {
         self.state = next;
         self.pressed = pressed;
         let known = read.is_some();
+        // The delayed inserts of this tick: none known when the counters were not read now or had no base.
+        let delayed_tick = read
+            .as_ref()
+            .filter(|_| based)
+            .map(|(s, _)| s.delayed_inserts);
         if known {
             self.last = read;
         }
@@ -600,6 +607,9 @@ impl Governor {
             "transfer": month,
             "store": { "record_bytes": sizes.record, "volume_bytes": sizes.volume },
         });
+        if let Some(n) = delayed_tick {
+            stages["store"]["delayed_inserts"] = n.into();
+        }
         if let Some(part) = self.collect_part() {
             stages["collect"] = part;
         }

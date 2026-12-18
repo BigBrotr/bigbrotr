@@ -1213,3 +1213,120 @@ async fn row_carries_collect_part() {
         "{s}"
     );
 }
+
+/// `DelayedInserts` of the engine now, as `system.events` gives it (a missing row means 0).
+async fn delayed_counter(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SELECT sumIf(value, event = 'DelayedInserts') FROM system.events")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// A tick at `at`, with the counter read by the test just before and just after it; `stages.store` of its row.
+async fn counted_tick(g: &mut Governor, db: &TempDb, at: u64) -> (u64, u64, serde_json::Value) {
+    let before = delayed_counter(db).await;
+    g.tick(db.store(), time(at)).await.unwrap();
+    let after = delayed_counter(db).await;
+    let store = stages_by_sql(db).await.unwrap()["store"].clone();
+    (before, after, store)
+}
+
+// Property: `stages.store.delayed_inserts` of a row is the growth of the engine counter `DelayedInserts` since the
+// tick before, and the column `delayed` is the counter itself. The test delays 3 inserts of its own between two
+// ticks; other tests on the engine can delay inserts too, so the value must lie between the growth seen from just
+// after the tick before to just before this one, and from just before the tick before to just after this one: equal
+// when nothing else moved the counter. A tick with no delayed insert writes 0 (the test ticks until no other test
+// moved the counter across a tick). The first tick, which has only the base of the difference, and a tick that cannot
+// read the engine write no key, so `status` reads no value rather than a false 0.
+// Source of truth: `system.events` read by the test around each tick; ClickHouse delays an insert into a partition
+// with at least `parts_to_delay_insert` active parts; docs/spec/flow.md#status (`delayed_inserts`, the delayed
+// inserts of its tick: the column `delayed` is the engine counter) and #governor (the difference of the last value).
+#[tokio::test]
+async fn store_part_has_delayed_inserts() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    ch.query(
+        "CREATE TABLE slow (x UInt64) ENGINE = MergeTree ORDER BY x PARTITION BY tuple() \
+         SETTINGS parts_to_delay_insert = 1, parts_to_throw_insert = 1000, max_delay_to_insert = 1",
+    )
+    .execute()
+    .await
+    .unwrap();
+    ch.query("SYSTEM STOP MERGES slow").execute().await.unwrap();
+    // The first part: no part was there, so no delay.
+    ch.query("INSERT INTO slow VALUES (0)")
+        .execute()
+        .await
+        .unwrap();
+    let pool = Pool::new(MB, MAX, MB);
+    let (mut g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
+
+    let (mut before, mut after, store) = counted_tick(&mut g, &db, DEC_13_NOON).await;
+    assert!(
+        store.get("delayed_inserts").is_none(),
+        "first tick: {store}"
+    );
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    let column = u64::try_from(r.delayed).unwrap();
+    assert!(
+        (before..=after).contains(&column),
+        "{column} not in {before}..={after}"
+    );
+
+    // 3 inserts, each into a partition with at least 1 active part: 3 delays.
+    for x in 1..=3 {
+        ch.query(&format!("INSERT INTO slow VALUES ({x})"))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let mut t = DEC_13_NOON + 10;
+    let (b, a, store) = counted_tick(&mut g, &db, t).await;
+    let got = store["delayed_inserts"].as_u64().unwrap();
+    assert!(
+        b - after >= 3,
+        "the 3 own delays are not counted: {b} - {after}"
+    );
+    assert!(
+        (b - after..=a - before).contains(&got),
+        "{got} not in {}..={}",
+        b - after,
+        a - before
+    );
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    let column = u64::try_from(r.delayed).unwrap();
+    assert!((b..=a).contains(&column), "{column} not in {b}..={a}");
+    (before, after) = (b, a);
+
+    // Ticks with no delayed insert of this test, until one in which no other test delayed one either.
+    let mut quiet = false;
+    for _ in 0..50 {
+        t += 10;
+        let (b, a, store) = counted_tick(&mut g, &db, t).await;
+        let got = store["delayed_inserts"].as_u64().unwrap();
+        assert!(
+            (b - after..=a - before).contains(&got),
+            "{got} not in {}..={}",
+            b - after,
+            a - before
+        );
+        quiet = a == before;
+        (before, after) = (b, a);
+        if quiet {
+            assert_eq!(got, 0, "{store}");
+            break;
+        }
+    }
+    assert!(quiet, "other tests delayed inserts across 50 ticks");
+
+    // An engine that cannot be read: no key.
+    ch.query(&format!("DROP DATABASE {} SYNC", db.name()))
+        .execute()
+        .await
+        .unwrap();
+    g.tick(db.store(), time(t + 10)).await.unwrap();
+    let store = stages_by_sql(&db).await.unwrap()["store"].clone();
+    assert!(store.get("delayed_inserts").is_none(), "unread: {store}");
+    assert!(store.get("record_bytes").is_some(), "{store}");
+}

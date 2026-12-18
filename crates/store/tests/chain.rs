@@ -3936,6 +3936,191 @@ mod chain {
         assert_eq!(pinned_of(&db, r[0]).await, None);
     }
 
+    /// The `wanted` keys `(id, relay)` of `db`, the id as upper hex.
+    async fn wanted_keys(db: &TempDb) -> BTreeSet<(String, u32)> {
+        db.postgres()
+            .query("SELECT id, relay FROM wanted", &[])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                let id: Vec<u8> = r.get(0);
+                let relay: i32 = r.get(1);
+                (hex::encode_upper(id), u32::try_from(relay).unwrap())
+            })
+            .collect()
+    }
+
+    /// The pairs `(id, relay)` of the sightings of `db`.
+    async fn sighting_keys(db: &TempDb) -> HashSet<(String, u32)> {
+        db.clickhouse()
+            .query("SELECT DISTINCT hex(id), relay FROM sightings")
+            .fetch_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .collect()
+    }
+
+    // Property: a cursor move that deletes `wanted` rows commits only after every cold row of its relay sent before
+    // it, so each announcer of a body keeps its `wanted` row or has its sighting, at every acknowledgement and after a
+    // crash. The body of a cold month comes from S, A and B announced it: S's copy, the `neg` sightings of A and B,
+    // then the moves that delete the three `wanted` rows, as collect sends them at the final row (docs/spec/
+    // collect.md#nip77). The epoch acknowledged before the month goes out keeps all three rows; the epoch that writes
+    // the month deletes them. A cold row of A sent after its move does not hold the move (else a relay that keeps
+    // sending cold rows would hold its deletes for ever), and a move without `wanted` ids does not wait for cold rows.
+    // A kill while the sightings wait in the cold buffer leaves all three rows. Source of truth: the `wanted` and
+    // `sightings` rows read by SQL against the ids the test announced; the invariants of `bigbrotr doctor`.
+    #[tokio::test]
+    async fn wanted_delete_waits_for_cold_sightings() {
+        let db = TempDb::new().await;
+        let r = relays(&db, 3).await;
+        let (s, a, b) = (r[0], r[1], r[2]);
+        let months = [202_305, 202_304, 202_303];
+        let starts = month_starts(&db, &months).await;
+        let base = synthetic(1).remove(0);
+        let (mut w, mut cold) = random_writer(&db).await;
+        let mut map = Map::new();
+        let at = std::time::SystemTime::UNIX_EPOCH;
+        let delete = |relay: RelayId, e: &Event| CursorMove {
+            relay,
+            stream: Stream::History,
+            pos: None,
+            pinned: Pinned::Keep,
+            wanted: vec![e.id],
+        };
+        // S serves `e` (then `plain` goes), A and B announced it: their rows, then what collect sends at the final row
+        // of S's session.
+        let announce = |cold: &mut Cold,
+                        epoch: &mut Epoch,
+                        map: &mut Map,
+                        e: &Event,
+                        n: u64,
+                        recv,
+                        now,
+                        plain: Option<CursorMove>| {
+            let copy = known_copy(e, s, recv);
+            let seen = map.enter(&copy, n);
+            cold.copy(epoch, copy, seen, now);
+            if let Some(c) = plain {
+                cold.cursor(epoch, c);
+            }
+            let known = map.known_id(&e.id).unwrap();
+            for relay in [a, b] {
+                cold.announced(epoch, known, relay, Access::Anon, recv, now);
+            }
+            for relay in [s, a, b] {
+                cold.cursor(epoch, delete(relay, e));
+            }
+        };
+        let all = |e: &Event| -> BTreeSet<(String, u32)> {
+            [s, a, b].iter().map(|r| (id_hex(e), r.0)).collect()
+        };
+        let mut number = 0;
+        let commit = async |w: &mut Writer, mut epoch: Epoch, at: i64| {
+            testkit::seal(&mut epoch, at, RECV0 + 100);
+            w.commit(&epoch).await.unwrap();
+        };
+
+        let x = month_event(&base, starts[0], 0, 40);
+        for relay in [s, a, b] {
+            wanted::insert(
+                db.postgres(),
+                i32::try_from(relay.0).unwrap(),
+                at,
+                &[x.id.0],
+            )
+            .await
+            .unwrap();
+        }
+        number += 1;
+        let mut epoch = testkit::epoch(number);
+        // A closed session of S, so its history cursor may move; then that move, without `wanted` ids, sent after S's
+        // cold copy: it goes at once.
+        let t_from = 1_700_000_000;
+        cold.session(
+            &mut epoch,
+            SessionRow {
+                started_ms: RECV0 - 10,
+                ended_ms: RECV0 - 1,
+                ..session(900, s, t_from, t_from + 1, Status::Ok)
+            },
+        );
+        let plain = Some(history(s, t_from));
+        announce(
+            &mut cold, &mut epoch, &mut map, &x, number, RECV0, CLOCK0, plain,
+        );
+        // A's cold row of another month, sent after its move, 1 ms later: its buffer is due 1 ms after `x`'s.
+        let late = month_event(&base, starts[1], 1, 40);
+        let copy = known_copy(&late, a, RECV0 + 1);
+        let seen = map.enter(&copy, number);
+        cold.copy(&mut epoch, copy, seen, CLOCK0 + 1);
+        cold.fill(&mut epoch, CLOCK0 + 1, false);
+        commit(&mut w, epoch, CLOCK0 + 1).await;
+        map.confirm(number);
+        assert_eq!(wanted_keys(&db).await, all(&x));
+        assert!(sighting_keys(&db).await.is_empty());
+        assert_eq!(
+            db.store().cursor(s, Stream::History).await.unwrap(),
+            Some(i64::try_from(t_from).unwrap())
+        );
+        number += 1;
+        let mut epoch = testkit::epoch(number);
+        cold.fill(&mut epoch, CLOCK0 + 299_999, false);
+        commit(&mut w, epoch, CLOCK0 + 299_999).await;
+        assert_eq!(wanted_keys(&db).await, all(&x));
+        // `x`'s month goes out; A's later row stays and does not hold A's delete.
+        number += 1;
+        let mut epoch = testkit::epoch(number);
+        cold.fill(&mut epoch, CLOCK0 + 300_000, false);
+        commit(&mut w, epoch, CLOCK0 + 300_000).await;
+        assert_eq!(wanted_keys(&db).await, BTreeSet::new());
+        let seen = sighting_keys(&db).await;
+        for (id, relay) in all(&x) {
+            assert!(seen.contains(&(id, relay)), "{relay}: {seen:?}");
+        }
+        assert_eq!(pinned_of(&db, a).await, Some(RECV0 + 1));
+        assert_eq!(broken(&db).await, []);
+
+        // The kill while the sightings of `y` wait: every announcer keeps its `wanted` row.
+        let y = month_event(&base, starts[2], 2, 40);
+        for relay in [s, a, b] {
+            wanted::insert(
+                db.postgres(),
+                i32::try_from(relay.0).unwrap(),
+                at,
+                &[y.id.0],
+            )
+            .await
+            .unwrap();
+        }
+        number += 1;
+        let mut epoch = testkit::epoch(number);
+        announce(
+            &mut cold,
+            &mut epoch,
+            &mut map,
+            &y,
+            number,
+            RECV0 + 2,
+            CLOCK0 + 300_000,
+            None,
+        );
+        cold.fill(&mut epoch, CLOCK0 + 302_000, false);
+        commit(&mut w, epoch, CLOCK0 + 302_000).await;
+        assert_eq!(wanted_keys(&db).await, all(&y));
+        drop((w, cold, map));
+        let seen = sighting_keys(&db).await;
+        let wanted = wanted_keys(&db).await;
+        for key in all(&y) {
+            assert!(
+                wanted.contains(&key) || seen.contains(&key),
+                "{key:?}: neither its wanted row nor its sighting"
+            );
+        }
+        assert_eq!(broken(&db).await, []);
+    }
+
     /// The copies of `cold_flush_and_session_order`: each of a new event of its month, received 1 ms after the one
     /// before.
     struct Feed {
@@ -4061,10 +4246,18 @@ mod chain {
     }
 
     /// The checks of a random epoch, after a refused commit and after an acknowledged one: no final row before a row
-    /// of its relay received in its window; after an acknowledgement, each `pinned` is the oldest row of its relay
-    /// that is neither in the record nor lost; `doctor` finds no session beyond data, no cursor beyond acknowledged
-    /// data, no sighting without its body.
-    async fn random_checks(db: &TempDb, relays: &[RelayId], sent: &[Sent], acked: bool, at: &str) {
+    /// of its relay received in its window; each `neg` announcement `(id, relay)` keeps its `wanted` row or has its
+    /// sighting; after an acknowledgement, each `pinned` is the oldest row of its relay that is neither in the record
+    /// nor lost; `doctor` finds no session beyond data, no cursor beyond acknowledged data, no sighting without its
+    /// body.
+    async fn random_checks(
+        db: &TempDb,
+        relays: &[RelayId],
+        sent: &[Sent],
+        announced: &[(String, usize)],
+        acked: bool,
+        at: &str,
+    ) {
         let present: HashSet<(String, u32)> = db
             .clickhouse()
             .query("SELECT DISTINCT hex(id), relay FROM sightings")
@@ -4082,6 +4275,14 @@ mod chain {
             .fetch_all()
             .await
             .unwrap();
+        let wanted = wanted_keys(db).await;
+        for (id, k) in announced {
+            let key = (id.clone(), relays[*k].0);
+            assert!(
+                wanted.contains(&key) || present.contains(&key),
+                "{at}: the announcement {key:?} has neither its wanted row nor its sighting"
+            );
+        }
         for (relay, started, ended) in finals {
             for s in sent.iter().filter(|s| relays[s.relay].0 == relay) {
                 if (started..ended).contains(&s.recv) {
@@ -4134,6 +4335,8 @@ mod chain {
         let mut runner = TestRunner::deterministic();
         let strategy = random();
         let mut sent: Vec<Sent> = Vec::new();
+        // Each `neg` announcement `(id, relay)`: its `wanted` row, written first, is deleted by a move after it.
+        let mut announced: Vec<(String, usize)> = Vec::new();
         // Each event sent new, and the relay that brought it.
         let mut bodies: Vec<(Event, usize)> = Vec::new();
         let mut map = Map::new();
@@ -4173,7 +4376,27 @@ mod chain {
                     let Some(known) = map.known_id(&e.id) else {
                         continue;
                     };
-                    cold.announced(&mut epoch, known, relays[k], Access::Anon, recv, now);
+                    let relay = relays[k];
+                    wanted::insert(
+                        db.postgres(),
+                        i32::try_from(relay.0).unwrap(),
+                        std::time::SystemTime::UNIX_EPOCH,
+                        &[e.id.0],
+                    )
+                    .await
+                    .unwrap();
+                    cold.announced(&mut epoch, known, relay, Access::Anon, recv, now);
+                    cold.cursor(
+                        &mut epoch,
+                        CursorMove {
+                            relay,
+                            stream: Stream::History,
+                            pos: None,
+                            pinned: Pinned::Keep,
+                            wanted: vec![e.id],
+                        },
+                    );
+                    announced.push((id.clone(), k));
                 } else {
                     let a = known_copy(&e, relays[k], recv);
                     let seen = map.enter(&a, number);
@@ -4222,7 +4445,7 @@ mod chain {
             if let Some(f) = c.fault {
                 refuse_step(&db, FAULTS[f], true).await;
                 let _ = w.commit(&epoch).await;
-                random_checks(&db, &relays, &sent, false, &at).await;
+                random_checks(&db, &relays, &sent, &announced, false, &at).await;
                 refuse_step(&db, FAULTS[f], false).await;
             }
             if c.crash {
@@ -4243,7 +4466,7 @@ mod chain {
                 map = Map::new();
                 w.close_open_sessions().await.unwrap();
                 open = [None; 3];
-                random_checks(&db, &relays, &sent, false, &at).await;
+                random_checks(&db, &relays, &sent, &announced, false, &at).await;
                 // As the new writer numbers: after the last `batch` and `epoch_journal` row.
                 number = u64::try_from(
                     pg_count(
@@ -4258,7 +4481,7 @@ mod chain {
             }
             w.commit(&epoch).await.unwrap();
             map.confirm(number);
-            random_checks(&db, &relays, &sent, true, &at).await;
+            random_checks(&db, &relays, &sent, &announced, true, &at).await;
         }
         while !cold.is_empty() {
             number += 1;
@@ -4267,9 +4490,10 @@ mod chain {
             testkit::seal(&mut epoch, now, recv);
             w.commit(&epoch).await.unwrap();
         }
-        random_checks(&db, &relays, &sent, true, "drained").await;
+        random_checks(&db, &relays, &sent, &announced, true, "drained").await;
         assert!(sent.iter().any(|s| s.lost), "no crash lost a row");
         assert!(sent.len() > bodies.len(), "no event came again");
+        assert!(!announced.is_empty(), "no neg announcement");
     }
 
     /// The token of `chain_token`, read here with SQL.
