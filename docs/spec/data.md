@@ -1725,7 +1725,7 @@ Release: v0.4; the edge tables v0.10
 | Record tables from v1.0 | Additive only: a new column with a default, a new value at the end of an `Enum8`, a new table. A change of a column type, a key, the meaning of a value or the physical layout (partition granularity, codecs, fsync settings) needs a `DECISIONS.md` row and a heavy migration that keeps every row ([#freeze](#freeze)). |
 | Derived tables | A change is a new definition, then a rebuild with a new epoch ([statistics.md#rebuild](statistics.md#rebuild)). |
 | Views | `CREATE OR REPLACE` in the migration that changes them. |
-| Heavy migration | One that rewrites a record table asks for `--confirm=<migration name>` and prints the estimate first. |
+| Heavy migration | One that rewrites a record table asks for `--confirm=<migration name>` and prints the estimate first. The first line of every file is `-- online` or `-- heavy`. Only a ClickHouse file is heavy: a PostgreSQL file holds coordination tables and runs in its one transaction while every role waits. A heavy file has one line `-- rewrite`: `migrate` applies the statements before it, which rewrite no part, and writes the ledger row; the statements after it are the rewrite. `migrate --confirm=NNNN_<name>` queues the rewrite once, as the `job` row `migrate:clickhouse/NNNN_<name>` with `args` `{"engine", "version", "name"}` and state `queued`, which maintain runs ([deploy.md#upgrade](deploy.md#upgrade)); a second confirm adds no row. |
 
 ```sql
 CREATE TABLE bigbrotr.schema_migrations (    -- one row per applied file of migrations/clickhouse/
