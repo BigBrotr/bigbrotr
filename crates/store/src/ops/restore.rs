@@ -464,7 +464,10 @@ async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
             "ins = {day} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE ins >= {cut})"
         );
         let n: u64 = ch
-            .query(&format!("SELECT count() FROM events WHERE {filter}"))
+            // The events, not their copies: an unmerged repeat row is one event (docs/spec/data.md#exact-counts).
+            .query(&format!(
+                "SELECT count() FROM (SELECT 1 FROM events WHERE {filter} GROUP BY kind, pubkey, created_at, id)"
+            ))
             .fetch_one()
             .await
             .map_err(at())?;
