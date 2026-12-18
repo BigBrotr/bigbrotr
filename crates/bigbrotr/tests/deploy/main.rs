@@ -4,7 +4,8 @@
 //! collect is the release form, staging binds 127.0.0.1 on its own cores, its size is the size rule, its install
 //! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
 //! here; the sources of truth are the spec rules each test names. The image and the static binary that the
-//! Dockerfile builds: image.rs; the guard of its release tests: release.rs.
+//! Dockerfile builds: image.rs; the guard of its release tests: release.rs; the health check of PostgreSQL:
+//! postgres.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -16,6 +17,7 @@ use bigbrotr_core::url::canonical;
 mod config_env;
 mod image;
 mod install;
+mod postgres;
 mod release;
 
 fn root() -> PathBuf {
@@ -593,11 +595,14 @@ impl Project {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
+        // With a count of this process: two threads of one test got the same time, so the same project (measured).
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let name = format!(
-            "t_{}_{}{}",
+            "t_{}_{}{}_{}",
             now.as_secs(),
             std::process::id(),
-            now.subsec_nanos()
+            now.subsec_nanos(),
+            MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
         std::fs::create_dir_all(&dir).unwrap();
