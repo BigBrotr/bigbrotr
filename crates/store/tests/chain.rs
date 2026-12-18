@@ -4533,6 +4533,67 @@ mod chain {
             .unwrap()
     }
 
+    /// Makes the PostgreSQL table `table` (`n integer`) and holds it locked in a session on a thread of its own, until
+    /// the returned sender goes. The thread ends the session then, also when the test panics: the runtime of the test
+    /// polls no task while it drops the database, and that drop waits for every insert that waits on the lock.
+    async fn hold_locked(db: &TempDb, table: &'static str) -> tokio::sync::oneshot::Sender<()> {
+        let url = db.postgres_url();
+        let (locked, is_locked) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let (pg, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                    .await
+                    .unwrap();
+                let connection = tokio::spawn(connection);
+                // Two requests: one with BEGIN would make the CREATE a part of the held transaction.
+                pg.batch_execute(&format!("CREATE TABLE {table} (n integer)"))
+                    .await
+                    .unwrap();
+                pg.batch_execute(&format!(
+                    "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+                ))
+                .await
+                .unwrap();
+                let _ = locked.send(());
+                let _ = released.await;
+                drop(pg);
+                let _ = connection.await;
+            });
+        });
+        is_locked
+            .await
+            .unwrap_or_else(|_| panic!("the lock session ended before its lock"));
+        release
+    }
+
+    /// Waits until `n` `id_index` inserts run (`system.processes`) and `n` sessions of this database wait on a lock
+    /// (`pg_stat_activity`): the held inserts of `skipped_locator_runs_beside_next_epoch`. The server lists an insert,
+    /// and its view reaches the lock, some time after the client sent it; neither count goes down while the lock is
+    /// held, so a count above `n` or a count that never comes fails.
+    async fn until_held(db: &TempDb, n: u8) {
+        let inserts = "SELECT count() FROM system.processes WHERE current_database = currentDatabase() \
+                       AND query_kind = 'Insert' AND startsWith(query, 'INSERT INTO `id_index`')";
+        let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                       AND wait_event_type = 'Lock'";
+        let mut held = (0, 0);
+        for _ in 0..10_000 {
+            held = (ch_count(db, inserts).await, pg_count(db, waiting).await);
+            assert!(
+                held.0 <= n.into() && held.1 <= n.into(),
+                "{held:?} held, not {n}"
+            );
+            if held == (n.into(), n.into()) {
+                return;
+            }
+        }
+        panic!("{held:?} held, not {n}");
+    }
+
     /// Waits until a query with the id `id` runs: the server lists a query some time after its client sent it.
     async fn until_running(db: &TempDb, id: &str) {
         for _ in 0..2_000 {
@@ -4641,56 +4702,56 @@ mod chain {
     // Property: a locator insert has no chain id, so the `id_index` insert of epoch n, skipped at its deadline and
     // still running on the server, does not fail epoch n + 1: its first commit returns `Ok` while both `id_index`
     // inserts run, and `marked_day` holds the day of n. The inserts of relays, events, sightings and sessions carry
-    // the chain id of their table; the locator inserts carry none. Source of truth: a ClickHouse whose table
-    // settings delay each insert into `id_index` by 8 s, `system.processes` and `system.query_log` as the admin user,
-    // the ids built here, and the marks read by SQL.
+    // the chain id of their table; the locator inserts carry none. Source of truth: a materialized view of `id_index`
+    // into a PostgreSQL table that a second session of this test holds locked, so each `id_index` insert waits on
+    // that lock until the test ends the session, never on a clock (an insert delay of the table runs out under load,
+    // and KILL does not end it); `system.processes`, `system.query_log` and `pg_stat_activity` as the admin user, the
+    // ids built here, and the marks read by SQL. The hang guard of each commit fails a writer that waits for the held
+    // insert of the epoch before.
     #[tokio::test]
     async fn skipped_locator_runs_beside_next_epoch() {
         use bigbrotr_store::pg::rows::marked_day::{self, Locator};
         let db = TempDb::new().await;
         let token = token(&db).await;
+        let release = hold_locked(&db, "id_index_hold").await;
+        // The PostgreSQL of the tests as ClickHouse reaches it on the network of compose.yaml, with the user and the
+        // password of BB_TEST_POSTGRES.
+        let pg: tokio_postgres::Config = db.postgres_url().parse().unwrap();
+        let password = String::from_utf8(pg.get_password().unwrap().to_vec()).unwrap();
         let ch = db.clickhouse();
-        ch.query("SYSTEM STOP MERGES id_index")
-            .execute()
-            .await
-            .unwrap();
-        for i in 0..2 {
-            ch.query(&format!(
-                "INSERT INTO id_index (id8, created_at, kind, pk4) VALUES ('{i}bcdefgh', 1, 1, 'abcd')"
-            ))
-            .execute()
-            .await
-            .unwrap();
-        }
-        ch.query(
-            "ALTER TABLE id_index MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
-             max_delay_to_insert = 8, min_delay_to_insert_ms = 8000",
-        )
+        ch.query(&format!(
+            "CREATE TABLE id_index_hold (n Int32) \
+             ENGINE = PostgreSQL('postgres:5432', '{}', 'id_index_hold', '{}', '{password}')",
+            db.name(),
+            pg.get_user().unwrap()
+        ))
         .execute()
         .await
         .unwrap();
+        ch.query("CREATE MATERIALIZED VIEW id_index_held TO id_index_hold AS SELECT 1 AS n FROM id_index")
+            .execute()
+            .await
+            .unwrap();
         let relays = relays(&db, 2).await;
         let events = synthetic(40);
         let mut w = db.writer().await;
-        w.commit(&walk(1, &events[..20], &relays, 1_000))
+        let guard = Duration::from_secs(120);
+        tokio::time::timeout(guard, w.commit(&walk(1, &events[..20], &relays, 1_000)))
             .await
+            .expect("epoch 1 waited for its held locator insert")
             .unwrap();
-        let locators = "SELECT count() FROM system.processes WHERE current_database = currentDatabase() \
-                        AND query_kind = 'Insert' AND startsWith(query, 'INSERT INTO `id_index`')";
-        assert_eq!(ch_count(&db, locators).await, 1);
-        w.commit(&walk(2, &events[20..], &relays, 2_000))
+        until_held(&db, 1).await;
+        tokio::time::timeout(guard, w.commit(&walk(2, &events[20..], &relays, 2_000)))
             .await
+            .expect("epoch 2 waited for the held locator insert of epoch 1")
             .unwrap();
-        assert_eq!(
-            ch_count(&db, locators).await,
-            2,
-            "epoch 1's insert ended first"
-        );
+        until_held(&db, 2).await;
         let marks = marked_day::list(db.postgres()).await.unwrap();
         assert_eq!(
             marks.iter().map(|m| (m.tbl, m.ins)).collect::<Vec<_>>(),
             [(Locator::IdIndex, i32::from(SEAL_DAY))]
         );
+        drop(release);
 
         ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
         let ids: Vec<(String, String)> = ch
