@@ -340,6 +340,7 @@ async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Erro
 }
 
 async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
+    lock::clear(store.postgres()).await?;
     let todo = pending(store, o.files).await?.todo;
     let confirm = o
         .confirm

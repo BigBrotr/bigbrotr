@@ -739,13 +739,20 @@ async fn two_at_once_apply_once() {
 }
 
 // Property (hostile): an announcement that a killed migrate left behind pauses no role: a role reads a row only while a
-// migrate holds its lock. Source of truth: the row and the lock, written here by SQL.
+// migrate holds its lock on a session that began before the row was written, so also not while a later migrate holds
+// its lock; and that later migrate deletes the row, also with nothing pending. Source of truth: the row and the locks,
+// written here by SQL, and pg_stat_activity.backend_start.
 #[tokio::test]
 async fn stale_announcement_pauses_no_role() {
     let db = TempDb::new().await;
+    let micros = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
     let row = Announce {
         version: "9999_gone".to_owned(),
-        at: std::time::SystemTime::UNIX_EPOCH,
+        at: std::time::SystemTime::UNIX_EPOCH
+            + Duration::from_micros(u64::try_from(micros).unwrap()),
     };
     migration_announce::write(db.postgres(), &row)
         .await
@@ -755,12 +762,51 @@ async fn stale_announcement_pauses_no_role() {
         .unwrap()
         .expect("a stale row pauses no role");
     assert_eq!(lock.announced().await.unwrap(), None);
-    // The lock of migrate, "bbmigrat", held as a running migrate holds it: the row is live.
+
+    // The lock of migrate, "bbmigrat", held on the session that wrote the row, as the migrate that writes it holds it:
+    // the row is live.
+    let bbmigrat = 0x6262_6d69_6772_6174_i64;
     db.postgres()
-        .execute("SELECT pg_advisory_lock($1)", &[&0x6262_6d69_6772_6174_i64])
+        .execute("SELECT pg_advisory_lock($1)", &[&bbmigrat])
         .await
         .unwrap();
-    assert_eq!(lock.announced().await.unwrap(), Some(row));
+    assert_eq!(lock.announced().await.unwrap(), Some(row.clone()));
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&bbmigrat])
+        .await
+        .unwrap();
+
+    // A later migrate, on a session that began after the row: while it holds the lock, before it deletes the row, the
+    // row pauses no role.
+    let ch_url = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let later = Store::connect(&format!("{ch_url}/{}", db.name()), &db.postgres_url())
+        .await
+        .unwrap();
+    let holder = new_session(&db).await;
+    holder
+        .execute("SELECT pg_advisory_lock($1)", &[&bbmigrat])
+        .await
+        .unwrap();
+    assert_eq!(lock.announced().await.unwrap(), None);
+    drop(holder);
+
+    // That migrate, with nothing pending, deletes the row.
+    let doc = timeout(HANG, migrations::run(&later, &Options::new()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(doc.applied.is_empty());
+    assert_eq!(announcement(&db).await, None);
+}
+
+/// A PostgreSQL session of its own in the database of a pair, begun now.
+async fn new_session(db: &TempDb) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
 }
 
 /// A folder of the test machine as a `file://` target, removed when the test ends.

@@ -49,20 +49,31 @@ impl SchemaLock {
     }
 
     /// The announcement of a `migrate` that waits for the lock, read on the connection that holds it, so an error also
-    /// says that the lock may be lost. A row is live only while a `migrate` holds its own lock: a row that a killed
-    /// `migrate` left pauses no role.
+    /// says that the lock may be lost. A row is live only while a `migrate` holds its own lock on a session that began
+    /// before the row was written: a row that a killed `migrate` left pauses no role, also while a later `migrate`
+    /// holds the lock before it deletes that row (`clear`).
     pub async fn announced(&self) -> Result<Option<Announce>, Error> {
+        let at = "read the migration announce and the holder of the migrate lock";
+        let table: bool = self
+            .client
+            .query_one("SELECT to_regclass('migration_announce') IS NOT NULL", &[])
+            .await
+            .map_err(pg_error(at))?
+            .get(0);
+        if !table {
+            return Ok(None);
+        }
         let live: bool = self
             .client
             .query_one(
-                "SELECT to_regclass('migration_announce') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_locks \
-                   WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                   AND ((classid::bigint << 32) | objid::bigint) = $1)",
+                "SELECT EXISTS (SELECT 1 FROM migration_announce m, pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                   WHERE m.id = 1 AND l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                   AND ((l.classid::bigint << 32) | l.objid::bigint) = $1 AND a.backend_start <= m.at)",
                 &[&LOCK],
             )
             .await
-            .map_err(pg_error("read the holder of the migrate lock"))?
+            .map_err(pg_error(at))?
             .get(0);
         if !live {
             return Ok(None);
@@ -78,6 +89,20 @@ impl SchemaLock {
             .map_err(pg_error("release the schema lock"))?;
         Ok(())
     }
+}
+
+/// Deletes an announcement that a killed `migrate` left: under the lock of `migrate` no other `migrate` waits, so any
+/// row is old. Every run does it, also with nothing pending.
+pub(super) async fn clear(pg: &Client) -> Result<(), Error> {
+    let table: bool = pg
+        .query_one("SELECT to_regclass('migration_announce') IS NOT NULL", &[])
+        .await
+        .map_err(pg_error("find the table migration_announce"))?
+        .get(0);
+    if table {
+        migration_announce::delete(pg).await?;
+    }
+    Ok(())
 }
 
 /// Writes the announcement of `last`, the full name of the last migration to apply. A database whose ledger is
