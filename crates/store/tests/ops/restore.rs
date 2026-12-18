@@ -423,6 +423,16 @@ async fn refuses_non_empty() {
     clean(&target).await;
 }
 
+/// `events_without_sighting` of `doctor` on `db`.
+async fn without_sighting(db: &TempDb) -> u64 {
+    run_waiting(db.store(), Duration::ZERO)
+        .await
+        .unwrap()
+        .invariants
+        .unwrap()
+        .events_without_sighting
+}
+
 // Property (test `restore::removes_events_without_sighting`, docs/spec/data.md#write-chain "After a restore"): an
 // event written after `sightings` was copied and before `events` is in the backup with no sighting; restore removes
 // it, counts it in `orphans_removed`, and marks its insert day for each of the four locators; an event without a
@@ -517,18 +527,14 @@ async fn removes_events_without_sighting() {
     }
     // `doctor` of v0.3 counts every event without a sighting, the day of provenance `off` too: the one it counts is the
     // event kept on that day. Without it the invariant is 0: the restore left no other.
-    let doctor = |b: &TempDb| {
-        let store = b.store();
-        async move { run_waiting(store, Duration::ZERO).await.unwrap().invariants.unwrap().events_without_sighting }
-    };
-    assert_eq!(doctor(&b).await, 1);
+    assert_eq!(without_sighting(&b).await, 1);
     b.clickhouse()
         .query("DELETE FROM events WHERE id = unhex(?)")
         .bind(hex::encode(later.id.0))
         .execute()
         .await
         .unwrap();
-    assert_eq!(doctor(&b).await, 0);
+    assert_eq!(without_sighting(&b).await, 0);
     clean(&target).await;
 }
 

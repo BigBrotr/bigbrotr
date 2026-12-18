@@ -1767,13 +1767,12 @@ async fn backup_expiry_keeps_bases() {
                 kept, 36,
                 "day {day}: the backups of the last 35 days and of today"
             );
-            assert!(
-                !target
-                    .children("backups")
-                    .await
-                    .unwrap()
-                    .contains(&id_of(&db, t0).await),
-                "day {day}"
+            let oldest = all_manifests(&target).await.first().map(|m| m.id.clone());
+            let cutoff = id_of(&db, t0 + i64::try_from((day - 35) * 86_400).unwrap()).await;
+            assert_eq!(
+                oldest,
+                Some(cutoff),
+                "day {day}: the oldest kept backup is that of 35 days ago"
             );
         }
     }

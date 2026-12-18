@@ -29,7 +29,8 @@ use crate::{Engine, Error, Store, ch_error, pg_error};
 pub const SAMPLE: u64 = 100_000;
 
 /// The PostgreSQL tables that `migrate` itself fills, each with its one row; with the ledger they are no sign of a
-/// running record. The test `restore::migrated_engines_are_empty` fails when a migration seeds another table.
+/// running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when a
+/// migration seeds another table.
 const SEEDED: [&str; 4] = [
     "schema_migrations",
     "chain_token",

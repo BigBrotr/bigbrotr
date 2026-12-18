@@ -569,13 +569,12 @@ impl DoctorDoc {
         let d = &self.disk;
         let _ = writeln!(
             s,
-            "disk        {} free · {:.1} % · history stops at {}, collection at {}, inserts refused at {} {}",
+            "disk        {} free · {:.1} % · history stops at {}, collection at {}, inserts refused at {}",
             gigabytes(d.free_bytes),
             d.free_ratio * 100.0,
             gigabytes(d.history_stop_bytes),
             gigabytes(d.collection_stop_bytes),
-            gigabytes(d.refuse_bytes),
-            mark(d.free_bytes > d.history_stop_bytes)
+            gigabytes(d.refuse_bytes)
         );
         if let Some(b) = &self.backup {
             let v = &b.verify;
