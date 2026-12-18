@@ -231,6 +231,9 @@ struct Record {
     detached: u64,
     parts: Option<Parts>,
     prune: Option<Run>,
+    /// Collect stopped without a clean stop and has not started since: the first insert day that it keeps open and
+    /// the time of its last batch.
+    unclean: Option<(Day, String)>,
 }
 
 async fn check(store: &Store, wait: Duration, today: Day, full: bool) -> Result<DoctorDoc, Error> {
@@ -247,6 +250,7 @@ async fn check(store: &Store, wait: Duration, today: Day, full: bool) -> Result<
         let detached = parts::detached(store).await?;
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
+        let unclean = day::unclean_stop(store.postgres(), today).await?;
         Some(Record {
             data,
             invariants,
@@ -256,6 +260,7 @@ async fn check(store: &Store, wait: Duration, today: Day, full: bool) -> Result<
             detached,
             parts,
             prune: after.or(before),
+            unclean,
         })
     } else {
         None
@@ -303,6 +308,21 @@ impl DoctorDoc {
             }
             for cut in &r.cuts {
                 findings.push(cut.finding());
+                warn += 1;
+            }
+            if let Some((d, at)) = &r.unclean {
+                // `collect-unclean-stop` (docs/spec/cli.md#doctor): every later day stays open, so no check of them is
+                // stored (docs/spec/statistics.md#clean-stop).
+                findings.push(Finding {
+                    key: "invariants_checked_to".to_owned(),
+                    severity: Severity::Warning,
+                    detail: format!(
+                        "insert days from {} are open: collect stopped without a clean stop after its batch of {at} \
+                         and has not started since; its next start closes them",
+                        day::date(*d)
+                    ),
+                    fix: vec!["docker compose start collect".to_owned()],
+                });
                 warn += 1;
             }
             if r.detached > 0 {
@@ -696,7 +716,7 @@ async fn invariants(
     // ahead, could hide rows that the day still gets. The closure reads `batch` only when a day is stored. `--full`
     // reads no stored check.
     let checked_to = match day::last_checked(pg, Day::MAX).await? {
-        Some(_) if !full => day::last_checked(pg, day::last_closed(pg, today).await?).await?,
+        Some(_) if !full => day::last_checked(pg, day::last_closed(store, today).await?).await?,
         _ => None,
     };
     let stored = match checked_to {

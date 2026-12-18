@@ -99,26 +99,57 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 }
 
 /// The newest insert day that is closed at `today` (docs/spec/statistics.md#day-job): day *d* is closed when it has
-/// ended and each writer that holds its lock has a `batch` row with `ins` > *d*. A writer that holds no lock has
-/// stopped, and its rows of *d* are all written. The writers are collect, with the collect lock, and each running
-/// import, with its job lock `import:<id>`. A writer that holds its lock with no `batch` row keeps every day open.
-/// The locks and the rows are read in one statement, so in one snapshot.
-pub(super) async fn last_closed(pg: &tokio_postgres::Client, today: Day) -> Result<Day, Error> {
-    let row = pg
+/// ended and each writer that has not stopped has a `batch` row with `ins` > *d*. A writer that has stopped has
+/// written all its rows of *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
+/// (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
+/// session and then write an epoch that it sealed on *d*. A running import has stopped when no session holds its job
+/// lock `import:<id>`. A writer that has not stopped and has no `batch` row keeps every day open. A read error is the
+/// error of the call and closes no day.
+///
+/// The mark is read before the `batch` rows: a writer that starts after a true mark writes rows of its own seal days
+/// only, which are after every closed day, and a `batch` row read later is only newer.
+pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
+    let clean = store.collect_clean().await?;
+    let row = store
+        .postgres()
         .query_one(
-            "SELECT least($1::integer - 1, min(held.top) - 1)::integer FROM ( \
-               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = w.name) AS top \
-               FROM (SELECT 'collect' AS name, $2::bigint AS k \
-                     UNION ALL SELECT name, hashtext(name)::bigint FROM job \
-                       WHERE name LIKE 'import:%' AND state = 'running') AS w \
-               WHERE EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                 AND classid = ((w.k >> 32) & 4294967295)::oid AND objid = (w.k & 4294967295)::oid)) AS held",
-            &[&today, &(i64::from(COLLECT_LOCK.0) << 32 | i64::from(COLLECT_LOCK.1))],
+            "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
+               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
+               UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = j.name) FROM job AS j \
+               WHERE j.name LIKE 'import:%' AND j.state = 'running' \
+                 AND EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                   AND classid = ((hashtext(j.name)::bigint >> 32) & 4294967295)::oid \
+                   AND objid = (hashtext(j.name)::bigint & 4294967295)::oid)) AS open",
+            &[&today, &clean],
         )
         .await
         .map_err(pg_error("read the writers of the open days"))?;
     Ok(row.get(0))
+}
+
+/// Collect stopped without a clean stop and has not started since (docs/spec/cli.md#doctor, `collect-unclean-stop`):
+/// the first insert day that it keeps open, which is before `today`, and the W of its last `batch` row,
+/// `YYYY-MM-DD HH:MM:SS UTC`. `None` while the mark is set, while a session holds the collect lock, with no `batch`
+/// row of collect (nothing of collect was acknowledged; a cut first epoch is the warning `epoch-cut`), or when its
+/// last batch is of today. One statement, so one snapshot of the mark, the lock and the rows.
+pub(super) async fn unclean_stop(
+    pg: &tokio_postgres::Client,
+    today: Day,
+) -> Result<Option<(Day, String)>, Error> {
+    let row = pg
+        .query_opt(
+            "SELECT ins, to_char(w AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS \"UTC\"') FROM \
+               (SELECT ins, w FROM batch WHERE writer = 'collect' ORDER BY epoch DESC LIMIT 1) AS last \
+             WHERE ins < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) \
+               AND NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND classid = $2 AND objid = $3)",
+            &[&today, &COLLECT_LOCK.0, &COLLECT_LOCK.1],
+        )
+        .await
+        .map_err(pg_error("read the clean-stop mark of collect"))?;
+    Ok(row.map(|r| (r.get(0), r.get(1))))
 }
 
 /// The newest insert day up to `up_to` with both checks in `invariant_day`; `None` with none.
@@ -156,7 +187,7 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
             }
         }
     };
-    Ok((from..=last_closed(pg, today).await?).collect())
+    Ok((from..=last_closed(store, today).await?).collect())
 }
 
 /// Runs the two checks of the closed day `d` and writes one `invariant_day` row each, with the time it took; a check

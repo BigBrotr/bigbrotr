@@ -86,9 +86,10 @@ pub fn session(id: SessionId, relay: RelayId, method: SessionMethod) -> SessionR
     }
 }
 
-/// A record with no fault, as collect writes it: one epoch in which two relays serve every event of `events`, each
-/// relay's final `req` session over the window closes at W, and its history cursor stands at the window's oldest
-/// `created_at`. Session ids come from the sequence. Returns the relays and the id source.
+/// A record with no fault, as collect writes it and then stops cleanly: one epoch in which two relays serve every event
+/// of `events`, each relay's final `req` session over the window closes at W, and its history cursor stands at the
+/// window's oldest `created_at`; then the clean-stop mark (`clean_stop`). Session ids come from the sequence. Returns
+/// the relays and the id source.
 pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds) {
     let relays = relays(db, 2).await;
     let mut ids = db.writer().await.session_ids();
@@ -118,7 +119,17 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
     }
     testkit::seal(&mut epoch, SEAL_MS, W_MS);
     db.writer().await.commit(&epoch).await.unwrap();
+    clean_stop(db).await;
     (relays, ids)
+}
+
+/// Sets the clean-stop mark, as the chain of collect does when it ends normally after its last acknowledged epoch
+/// (docs/spec/statistics.md#clean-stop); the next take of the collect lock clears it.
+pub async fn clean_stop(db: &TempDb) {
+    db.postgres()
+        .execute("UPDATE collect_stop SET clean = true", &[])
+        .await
+        .unwrap();
 }
 
 /// A second store on the database pair of `db`, with a PostgreSQL connection of its own.

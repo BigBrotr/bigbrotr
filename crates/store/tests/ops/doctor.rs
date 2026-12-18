@@ -7,9 +7,11 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::Store;
+use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::ops::doctor::{
     Day, DoctorDoc, Invariants, RECONCILE, Severity, check_day, closed_days, run_at, run_waiting,
 };
@@ -19,7 +21,7 @@ use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
 use serde_json::Value;
 
@@ -561,6 +563,11 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
     assert_eq!(counts(&report), only("events_without_sighting", 1));
     assert_eq!(cut_warnings(&report), truth(&db).await.1);
     assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
+    // The kill was no clean stop: the day of its last batch stays open.
+    assert_eq!(
+        unclean_warnings(&report),
+        [unclean_text("2026-12-09", "2026-12-09 23:54:59")]
+    );
     assert_eq!(report.exit_code(), 3);
 
     let (text, doc) = (report.text(), json(&report));
@@ -803,12 +810,39 @@ async fn batch_on(writer: &mut Writer, number: u64, ins: Day) {
     writer.commit(&epoch).await.unwrap();
 }
 
-// Property: day d stays open while collect holds its lock and has no `batch` row with `ins` > d, also when it holds
-// the lock with no `batch` row at all; it closes at such a row, or when the lock is free; a day that has not ended is
-// never closed. A running import holds its own job lock and keeps the day open the same way. The days come oldest
-// first, from the first insert day of the record, and a checked day is not given again. Source of truth: the rule of
-// docs/spec/statistics.md#day-job ("When a day is closed", the batch row and the lock as the issue gives them), the
-// `batch` rows and the locks taken here, and the insert day of the record (`D`).
+/// Runs a chain of collect on a new writer of `store` whose input is closed at once, with its clock at second 1 of
+/// the insert day `ins`: it seals one empty epoch on `ins`, acknowledges it and ends normally, which sets the
+/// clean-stop mark.
+async fn clean_end_on(store: &Store, ins: Day) {
+    let lock = store.collect_lock().await.unwrap();
+    let clock = Manual::new(i64::from(ins) * DAY_MS + 1_000);
+    let writer = store
+        .collect_writer(lock)
+        .await
+        .unwrap()
+        .with_inputs(Inputs {
+            clock: Arc::new(clock),
+            ..Inputs::default()
+        });
+    let (items, rx) = tokio::sync::mpsc::channel(1);
+    drop(items);
+    let (acks, _) = tokio::sync::watch::channel(None);
+    within(
+        "the chain ends",
+        bigbrotr_store::chain::run(rx, writer, acks),
+    )
+    .await
+    .unwrap();
+}
+
+// Property: for collect, day d closes only at a `batch` row of collect with `ins` > d or while the clean-stop mark is
+// set: with the mark false, d stays open while collect has no such row, with the collect lock held and with it free
+// (a writer dropped without its clean end), also with no `batch` row at all; it closes at such a row, and a day that
+// no row closes closes once a chain ends normally; the next take of the lock clears the mark, and the day is open
+// again. A day that has not ended is never closed. A running import holds its own job lock and keeps the day open the
+// same way. The days come oldest first, from the first insert day of the record, and a checked day is not given
+// again. Source of truth: the rule of docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here
+// on chosen insert days, the mark read with `Store::collect_clean`, and the locks taken here.
 #[tokio::test]
 async fn day_closure() {
     let db = TempDb::new().await;
@@ -816,34 +850,46 @@ async fn day_closure() {
         closed_days(db.store(), D + 5).await.unwrap(),
         Vec::<Day>::new()
     );
-    let collect = another_store(&db).await;
-    let lock = collect.collect_lock().await.unwrap();
-    // The lock held with no batch row: nothing is closed, though the record has rows of day D.
+    // The mark false (migrate writes it so), the lock free and no batch row: nothing is closed, though the record has
+    // rows of day D.
     body(&db, D, 0x0a).await;
+    assert!(!db.store().collect_clean().await.unwrap());
     assert_eq!(
         closed_days(db.store(), D + 2).await.unwrap(),
         Vec::<Day>::new()
     );
-
-    record(&db, &synthetic(3)).await;
-    let mut writer = db.writer().await;
+    let collect = another_store(&db).await;
+    let mut writer = collect
+        .collect_writer(collect.collect_lock().await.unwrap())
+        .await
+        .unwrap();
     assert_eq!(
         closed_days(db.store(), D + 2).await.unwrap(),
         Vec::<Day>::new()
     );
-    batch_on(&mut writer, 2, D + 1).await;
+    batch_on(&mut writer, 1, D + 1).await;
     assert_eq!(closed_days(db.store(), D + 2).await.unwrap(), vec![D]);
     // D + 1 has ended, and collect has no batch after it.
     assert_eq!(closed_days(db.store(), D + 3).await.unwrap(), vec![D]);
     // Day D + 2 has not ended at D + 2.
-    batch_on(&mut writer, 3, D + 2).await;
+    batch_on(&mut writer, 2, D + 2).await;
     assert_eq!(
         closed_days(db.store(), D + 2).await.unwrap(),
         vec![D, D + 1]
     );
 
-    drop(lock);
+    // The writer goes with no clean end: the lock is free and the mark false, so D + 2 and D + 3 stay open.
+    drop(writer);
     collect_gone(&db).await;
+    assert!(!db.store().collect_clean().await.unwrap());
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1]
+    );
+    // A chain that ends normally after a batch of D + 3: its row closes D + 2, the mark closes D + 3.
+    clean_end_on(&collect, D + 3).await;
+    collect_gone(&db).await;
+    assert!(db.store().collect_clean().await.unwrap());
     assert_eq!(
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1, D + 2, D + 3]
@@ -874,6 +920,19 @@ async fn day_closure() {
     })
     .await;
 
+    // The next take clears the mark: D + 3 is open again, and its first batch of a later day closes it.
+    let lock = collect.collect_lock().await.unwrap();
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1, D + 2]
+    );
+    let mut writer = collect.collect_writer(lock).await.unwrap();
+    batch_on(&mut writer, 101, D + 4).await;
+    assert_eq!(
+        closed_days(db.store(), D + 5).await.unwrap(),
+        vec![D, D + 1, D + 2, D + 3]
+    );
+
     // Day D checked: the next call starts after it.
     assert!(
         check_day(db.store(), D, SystemTime::now())
@@ -882,9 +941,274 @@ async fn day_closure() {
             .is_some()
     );
     assert_eq!(
-        closed_days(db.store(), D + 4).await.unwrap(),
+        closed_days(db.store(), D + 5).await.unwrap(),
         vec![D + 1, D + 2, D + 3]
     );
+}
+
+/// Epoch `number` with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `ins`.
+fn epoch_on(number: u64, events: &[Event], relay: RelayId, ins: Day) -> Epoch {
+    let mut epoch = bigbrotr_store::testkit::epoch(number);
+    let at = i64::from(ins) * DAY_MS + 1_000;
+    for (i, e) in events.iter().enumerate() {
+        epoch.push(
+            copy(e, relay, at - 500 + i64::try_from(i).unwrap()),
+            Seen::New,
+        );
+    }
+    bigbrotr_store::testkit::seal(&mut epoch, at, at - 1_000);
+    epoch
+}
+
+/// The pid of the session that holds the collect lock, if one does.
+async fn collect_holder(db: &TempDb) -> Option<i32> {
+    db.postgres()
+        .query_opt(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND classid = x'6262636f'::bigint::oid AND objid = x'6c6c6563'::bigint::oid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .map(|r| r.get(0))
+}
+
+// Property (fault injection): a live collect without its lock session keeps the day of its sealed epoch open. The
+// writer acknowledged an epoch of day D; it seals one more on D; its backend ends and PostgreSQL refuses its
+// connections, so that epoch fails and the lock is free: D stays open. Connections allowed again, the same writer
+// takes the lock again and writes that epoch with `ins` D, then one of D + 1: D closes, its check is stored, and the
+// stored check equals `doctor --full`. Under the rule of a free lock D would close before the epoch landed. Source of
+// truth: docs/spec/statistics.md#clean-stop, `pg_terminate_backend` and `ALLOW_CONNECTIONS` set here, the rows
+// counted with SQL.
+#[tokio::test]
+async fn lost_session_keeps_day_open() {
+    let db = TempDb::new().await;
+    let relay = super::relays(&db, 1).await[0];
+    let events = synthetic(10);
+    let collect = another_store(&db).await;
+    let mut writer = collect
+        .collect_writer(collect.collect_lock().await.unwrap())
+        .await
+        .unwrap();
+    writer
+        .commit(&epoch_on(1, &events[..5], relay, D))
+        .await
+        .unwrap();
+    let sealed = epoch_on(2, &events[5..], relay, D);
+
+    db.allow_connections(false).await;
+    let pid = collect_holder(&db).await.unwrap();
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    within("the collect lock is free", async {
+        while collect_holder(&db).await.is_some() {}
+    })
+    .await;
+    // The retry of the chain: no new connection, so no lock and no row of the epoch.
+    for _ in 0..2 {
+        assert!(matches!(
+            writer.commit(&sealed).await,
+            Err(bigbrotr_store::Error::Postgres { .. } | bigbrotr_store::Error::Timeout { .. })
+        ));
+    }
+    assert_eq!(data_counts(&db).await, (5, 5));
+    assert!(collect_holder(&db).await.is_none());
+    assert!(!db.store().collect_clean().await.unwrap());
+    assert_eq!(
+        closed_days(db.store(), D + 1).await.unwrap(),
+        Vec::<Day>::new()
+    );
+    assert_eq!(
+        closed_days(db.store(), D + 3).await.unwrap(),
+        Vec::<Day>::new()
+    );
+
+    db.allow_connections(true).await;
+    writer.commit(&sealed).await.unwrap();
+    assert_eq!(data_counts(&db).await, (10, 10));
+    assert!(collect_holder(&db).await.is_some());
+    batch_on(&mut writer, 3, D + 1).await;
+    assert_eq!(check_closed(&db, D + 3).await, vec![D]);
+    assert_eq!(
+        stored_rows(&db).await,
+        vec![
+            (D, "events_without_sighting".to_owned(), 0),
+            (D, "sightings_without_event".to_owned(), 0),
+        ]
+    );
+    let (exit, stored) = doctor_on(&db, D + 3, false).await;
+    assert_eq!(stored.invariants_checked_to.as_deref(), Some("2026-12-09"));
+    let (full_exit, full) = doctor_on(&db, D + 3, true).await;
+    assert_eq!((exit, full_exit), (0, 0));
+    assert_eq!(stored.invariants, full.invariants);
+}
+
+// Property: a cut epoch keeps its day open. A writer of collect wrote the `events` step of an epoch of D and was
+// dropped before its `sightings` step (a constraint refuses them): its journal row stays, the lock is free and D stays
+// open. A new writer completes the journal and commits a batch of D + 1: D closes, and its stored check has
+// `events_without_sighting` 0. Source of truth: docs/spec/statistics.md#clean-stop ("after an unclean stop the first
+// batch of the next start, which first writes the journaled sightings"), the `epoch_journal` rows and the record
+// counted with SQL.
+#[tokio::test]
+async fn journal_keeps_day_open() {
+    let db = TempDb::new().await;
+    let relay = super::relays(&db, 1).await[0];
+    let events = synthetic(5);
+    let collect = another_store(&db).await;
+    let mut writer = collect
+        .collect_writer(collect.collect_lock().await.unwrap())
+        .await
+        .unwrap();
+    batch_on(&mut writer, 1, D).await;
+    db.clickhouse()
+        .query("ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0")
+        .execute()
+        .await
+        .unwrap();
+    writer
+        .commit(&epoch_on(2, &events, relay, D))
+        .await
+        .unwrap_err();
+    drop(writer);
+    collect_gone(&db).await;
+    release(&db).await;
+    assert_eq!(journal_rows(&db).await.len(), 1);
+    assert_eq!(data_counts(&db).await, (5, 0));
+    assert_eq!(
+        closed_days(db.store(), D + 2).await.unwrap(),
+        Vec::<Day>::new()
+    );
+
+    let mut writer = collect
+        .collect_writer(collect.collect_lock().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(writer.complete_journal().await.unwrap().len(), 1);
+    assert!(journal_rows(&db).await.is_empty());
+    assert_eq!(
+        closed_days(db.store(), D + 2).await.unwrap(),
+        Vec::<Day>::new()
+    );
+    batch_on(&mut writer, 3, D + 1).await;
+    assert_eq!(check_closed(&db, D + 2).await, vec![D]);
+    assert_eq!(data_counts(&db).await, (5, 5));
+    assert_eq!(
+        stored_rows(&db).await,
+        vec![
+            (D, "events_without_sighting".to_owned(), 0),
+            (D, "sightings_without_event".to_owned(), 0),
+        ]
+    );
+}
+
+// Property: doctor checks every open day on the record, not only today. With D - 1 and D open (collect stopped with
+// no clean end after a batch of D - 1) and a sighting with no event seeded on D - 1, doctor on day D finds it by the
+// direct check: exit 3, `sightings_without_event` 1, no stored check and no stored day in the finding. Source of truth:
+// docs/spec/statistics.md#clean-stop ("`doctor` checks them directly"), the fault seeded here with SQL on D - 1.
+#[tokio::test]
+async fn open_days_checked() {
+    let db = TempDb::new().await;
+    batch_on(&mut db.writer().await, 1, D - 1).await;
+    lone_sighting(&db, D - 1, 0xa3).await;
+    assert_eq!(closed_days(db.store(), D).await.unwrap(), Vec::<Day>::new());
+    let (exit, doc) = doctor_on(&db, D, false).await;
+    assert_eq!((exit, record_checks(&doc)), (3, (1, 0)));
+    assert_eq!(doc.invariants_checked_to, None);
+    assert!(stored_rows(&db).await.is_empty());
+    let finding = doc
+        .findings
+        .iter()
+        .find(|f| f.key == "invariants.sightings_without_event")
+        .unwrap();
+    assert!(!finding.detail.contains("stored"), "{finding:?}");
+}
+
+// Property (restricted): the day closure reads no system table of ClickHouse. As the user `census`, which has no grant
+// on `system.processes` (its read is ACCESS_DENIED), `closed_days` closes D and D + 1 after a clean stop of collect.
+// Source of truth: the grants of migrations/clickhouse, the mark set by a chain that ends normally here.
+#[tokio::test]
+async fn closure_as_census() {
+    let db = TempDb::new().await;
+    let census = db.store_as("census").await;
+    let e = census.chain_inserts_running().await.unwrap_err();
+    assert!(e.to_string().contains("ACCESS_DENIED"), "{e}");
+    body(&db, D, 0x0b).await;
+    assert_eq!(
+        closed_days(&census, D + 2).await.unwrap(),
+        Vec::<Day>::new()
+    );
+    clean_end_on(db.store(), D + 1).await;
+    assert_eq!(closed_days(&census, D + 2).await.unwrap(), vec![D, D + 1]);
+}
+
+/// The key of the warning `collect-unclean-stop`: the open days start after `invariants_checked_to`.
+const UNCLEAN_KEY: &str = "invariants_checked_to";
+
+/// The `collect-unclean-stop` text of docs/spec/cli.md#doctor: the first open day and the time of the last batch.
+fn unclean_text(day: &str, batch_at: &str) -> String {
+    format!(
+        "insert days from {day} are open: collect stopped without a clean stop after its batch of {batch_at} UTC and \
+         has not started since; its next start closes them"
+    )
+}
+
+/// The details of the `collect-unclean-stop` warnings of a doctor report.
+fn unclean_warnings(report: &OpsReport) -> Vec<String> {
+    let OpsReport::Doctor(doc) = report else {
+        panic!("not a doctor document: {report:?}")
+    };
+    doc.findings
+        .iter()
+        .filter(|f| f.key == UNCLEAN_KEY)
+        .map(|f| {
+            assert_eq!(f.severity, Severity::Warning, "{f:?}");
+            assert_eq!(f.fix, ["docker compose start collect"], "{f:?}");
+            f.detail.clone()
+        })
+        .collect()
+}
+
+// Property: doctor names an unclean stop. The mark false, the collect lock free and the last batch of collect on
+// D - 1 (W at 00:00:00 of D - 1): one warning that names D - 1, the time of that batch and the fix `docker compose
+// start collect`, exit 0, and D - 1 is open. With the lock held, or with the mark set, no such warning; nor with the
+// last batch of today, nor with no batch row of collect (docs/spec/cli.md#doctor). Source of truth: docs/spec/cli.md#doctor (`collect-unclean-stop`), the `batch` rows written
+// here, the lock and the mark set here.
+#[tokio::test]
+async fn unclean_stop_named() {
+    let db = TempDb::new().await;
+    let doctor_at = async |today: Day| {
+        let doc = run_at(db.store(), NO_BOUND, today, false).await.unwrap();
+        OpsReport::Doctor(Box::new(doc))
+    };
+    // No batch row of collect: nothing to name.
+    assert!(unclean_warnings(&doctor_at(D).await).is_empty());
+    batch_on(&mut db.writer().await, 1, D - 2).await;
+    batch_on(&mut db.writer().await, 2, D - 1).await;
+    let report = doctor_at(D).await;
+    assert_eq!(
+        unclean_warnings(&report),
+        [unclean_text("2026-12-08", "2026-12-08 00:00:00")]
+    );
+    assert_eq!(report.exit_code(), 0);
+    assert!(report.text().contains("docker compose start collect"));
+    assert_eq!(closed_days(db.store(), D).await.unwrap(), Vec::<Day>::new());
+
+    let collect = another_store(&db).await;
+    let lock = collect.collect_lock().await.unwrap();
+    assert!(unclean_warnings(&doctor_at(D).await).is_empty());
+    drop(lock);
+    collect_gone(&db).await;
+    assert_eq!(unclean_warnings(&doctor_at(D).await).len(), 1);
+    // The last batch of today: no day before today waits for collect.
+    assert!(unclean_warnings(&doctor_at(D - 1).await).is_empty());
+
+    super::clean_stop(&db).await;
+    let report = doctor_at(D).await;
+    assert!(unclean_warnings(&report).is_empty());
+    assert_eq!(report.exit_code(), 0);
 }
 
 /// A PostgreSQL session of its own on the database of `db`; dropping it ends the session.
@@ -1303,14 +1627,15 @@ fn cut_text(epoch: i64, k: u64) -> String {
     )
 }
 
-/// The details of the `epoch-cut` warnings of a doctor report, in their order.
+/// The details of the `epoch-cut` warnings of a doctor report, in their order: every warning but
+/// `collect-unclean-stop`.
 fn cut_warnings(report: &OpsReport) -> Vec<String> {
     let OpsReport::Doctor(doc) = report else {
         panic!("not a doctor document: {report:?}")
     };
     doc.findings
         .iter()
-        .filter(|f| f.severity == Severity::Warning)
+        .filter(|f| f.severity == Severity::Warning && f.key != UNCLEAN_KEY)
         .map(|f| {
             assert_eq!(f.key, "invariants.events_without_sighting", "{f:?}");
             assert_eq!(f.fix, ["docker compose start collect"], "{f:?}");
