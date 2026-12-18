@@ -81,7 +81,7 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
     lines = ["dev    %s  %s%s" % (head[:7] or "unknown", verdict, late),
              "main   %s  dev is %d ahead%s" % (verified[0][:7], verified[1], last) if verified else "main   none: tools/promote creates it at the first green run",
              "loop   " + loop]
-    lines += [] if hooks == "tools/hooks" else ["loop   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks"]
+    lines += [] if hooks.rstrip("/").endswith("tools/hooks") else ["loop   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks"]
     if prof:
         lines.append("profile %s/%s/%s  workers %d (%d while READY issues wait); signals: %s" % (
             prof["scale"], prof["budget"], prof["stakes"], prof["workers"], prof["workers_raised"], ", ".join(prof["signals"]) or "none"))
