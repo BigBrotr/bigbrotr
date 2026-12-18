@@ -199,7 +199,7 @@ pub async fn run(
                 w.taken.send_replace(None);
                 idle = Some(w);
                 let ack = ack?;
-                // Before the ack too: a reader that sees the ack sees the `pinned` times that its epoch wrote.
+                // The `pinned` times that the epoch wrote are now in the cursor rows.
                 cold.acknowledged();
                 acks.send_replace(Some(ack));
             }

@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, Method, RelayId, Window};
 use serde::Deserialize;
@@ -144,20 +145,22 @@ impl Store {
     }
 
     /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
-    /// `until`, the largest id on a tie: the "newest known id of that relay" of the class probe, step 4
-    /// (docs/spec/collect.md#class). An imported sighting is no proof that the relay served the id here. `None`: the
-    /// relay has no such sighting. The statement reads `sightings` backwards on its key order from `until` and stops at
+    /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
+    /// the class probe, step 4 (docs/spec/collect.md#class). An imported sighting is no proof that the relay served the
+    /// id here, and no probe samples a restricted kind (docs/spec/collect.md#restricted, rule 1). `None`: the relay has
+    /// no such sighting. The statement reads `sightings` backwards on its key order from `until` and stops at
     /// the first match: it reads the rows of other relays newer than the answer, and for a relay with none the whole
     /// table below `until`, once per probe.
     pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
         let row: Option<Id> = self
             .clickhouse()
             .query(
-                "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 \
+                "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 AND kind NOT IN ? \
                  ORDER BY created_at DESC, id DESC LIMIT 1",
             )
             .bind(until)
             .bind(relay.0)
+            .bind(RESTRICTED.map(|k| k.0))
             .fetch_optional()
             .await
             .map_err(ch_error("read the newest id of a relay"))?;
