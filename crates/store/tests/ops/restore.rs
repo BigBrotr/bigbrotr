@@ -611,7 +611,10 @@ async fn role_user_cannot_restore() {
     assert!(restore::run(&collect, &target, &r).await.is_err());
     let rows: u64 = b
         .clickhouse()
-        .query("SELECT sum(total_rows) FROM system.tables WHERE database = currentDatabase()")
+        .query(
+            "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
+             WHERE database = currentDatabase() AND name != 'schema_migrations'",
+        )
         .fetch_one()
         .await
         .unwrap();

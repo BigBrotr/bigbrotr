@@ -2204,3 +2204,57 @@ async fn no_processes_read_is_an_error() {
     assert!(!format!("{e:?}").contains("system.processes"), "{e:?}");
     drop(collect);
 }
+
+// Property (#1530, docs/spec/flow.md#disk): `disk` of doctor gives the three guards of `disk_free_min`: inserts
+// refused at the value, collection stopped at 4/3 of it, history at 5/3; with `"auto"` on a new install the value is
+// the floor of 10 GB; the document validates against the committed schema, has no `backup` section with no target,
+// and the text names the three guards. Source of truth: the ratios of docs/spec/flow.md#disk, computed here by hand.
+#[tokio::test]
+async fn disk_guards() {
+    use bigbrotr_store::disk::DiskFreeMin;
+    use bigbrotr_store::ops::doctor::run_with;
+    let db = TempDb::new().await;
+    for (min, refuse, collection, history) in [
+        (
+            DiskFreeMin::Bytes(30_000_000_000),
+            30_000_000_000,
+            40_000_000_000,
+            50_000_000_000,
+        ),
+        (
+            DiskFreeMin::Auto,
+            10_000_000_000,
+            13_333_333_333,
+            16_666_666_666,
+        ),
+    ] {
+        let doc = run_with(db.store(), Duration::ZERO, min, None)
+            .await
+            .unwrap();
+        let d = &doc.disk;
+        assert_eq!(
+            (
+                d.refuse_bytes,
+                d.collection_stop_bytes,
+                d.history_stop_bytes
+            ),
+            (refuse, collection, history),
+            "{min:?}"
+        );
+        assert!(doc.backup.is_none());
+        let report = OpsReport::Doctor(Box::new(doc));
+        let value: Value = serde_json::from_str(&json(&report)).unwrap();
+        let schema = committed_schema();
+        assert_eq!(
+            schema_errors(&schema, &schema, &value, "doctor"),
+            Vec::<String>::new()
+        );
+        assert!(value.get("backup").is_none());
+        let text = report.render(Marks::PIPE);
+        let line = text.lines().find(|l| l.starts_with("disk ")).unwrap();
+        assert!(
+            line.contains("history stops at") && line.contains("inserts refused at"),
+            "{line}"
+        );
+    }
+}

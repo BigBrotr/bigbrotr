@@ -294,6 +294,7 @@ struct LastProof {
     piece: String,
     at: SystemTime,
     cycle: i32,
+    ok: bool,
 }
 
 async fn proofs(
@@ -301,7 +302,7 @@ async fn proofs(
 ) -> Result<BTreeMap<(String, String), LastProof>, Error> {
     let rows = pg
         .query(
-            "SELECT tbl, partition, piece, proven_at, cycle FROM backup_proof WHERE tbl NOT LIKE 'pg:%'",
+            "SELECT tbl, partition, piece, proven_at, cycle, result = 'ok' FROM backup_proof WHERE tbl NOT LIKE 'pg:%'",
             &[],
         )
         .await
@@ -315,6 +316,7 @@ async fn proofs(
                     piece: r.get(2),
                     at: r.get(3),
                     cycle: r.get(4),
+                    ok: r.get(5),
                 },
             )
         })
@@ -354,7 +356,8 @@ async fn next_cycle(pg: &tokio_postgres::Client, m: &Manifest) -> Result<u32, Er
     })
 }
 
-/// The newest cycle of the proofs of record partitions (0 with none), and how many partitions of `m` it proved.
+/// The newest cycle of the proofs of record partitions (0 with none), and how many partitions of `m` it verified: a
+/// passed proof of the piece that `m` names. A failed partition holds the cycle open until a new base of it passes.
 pub(crate) async fn cycle_of(
     pg: &tokio_postgres::Client,
     m: &Manifest,
@@ -367,7 +370,7 @@ pub(crate) async fn cycle_of(
         .filter(|e| {
             proofs
                 .get(&(e.table.clone(), e.partition.clone()))
-                .is_some_and(|p| p.cycle == current)
+                .is_some_and(|p| p.cycle == current && p.ok && p.piece == e.piece)
         })
         .count();
     Ok((

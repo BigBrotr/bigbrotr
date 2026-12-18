@@ -670,3 +670,114 @@ async fn role_user_cannot_verify() {
     assert_eq!(proofs(&db).await, 0);
     clean(&target).await;
 }
+
+// Property (#1530, docs/spec/cli.md#doctor): with a backup target, `doctor` has a `backup` section: the kind of the
+// target and never its URL, `last_ok_at` of the newest manifest, and the cycle of `backup verify`; a failed proof of a
+// piece that the newest backup names is a problem `backup.verify` whose fix is `backup run`, exit 3; once the next
+// backup starts a new base for it the problem is gone and `last_failure_at` stays. A target that cannot be read is a
+// problem `backup`, and the rest of the document still comes. Each document validates against the committed schema.
+// Source of truth: the manifests at the target, the byte flipped here, and crates/store/schemas/doctor-1.json.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_reports_the_cycle() {
+    use bigbrotr_store::ops::doctor::{DoctorDoc, Severity, run_with};
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    seed(&db).await;
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    let n = u64::try_from(m1.tables.len()).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!(
+            "{}/schemas/doctor-1.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let doctor = |t: Option<Result<Target, bigbrotr_store::Error>>| {
+        let (db, schema) = (&db, &schema);
+        async move {
+            let doc: DoctorDoc = run_with(db.store(), Duration::ZERO, DiskFreeMin::Auto, t)
+                .await
+                .unwrap();
+            let report = OpsReport::Doctor(Box::new(doc.clone()));
+            let value: serde_json::Value = serde_json::from_str(&super::json(&report)).unwrap();
+            assert_eq!(
+                super::schema_errors(schema, schema, &value, "doctor"),
+                Vec::<String>::new()
+            );
+            assert!(
+                !super::json(&report).contains(db.name()),
+                "the URL of the target is never shown"
+            );
+            (report.exit_code(), doc)
+        }
+    };
+
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    let b = doc.backup.clone().unwrap();
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(b.target, "s3");
+    assert_eq!(
+        b.last_ok_at.unwrap(),
+        format!("{}:{}:00Z", &first.id[..13], &first.id[13..15])
+    );
+    assert_eq!(
+        (
+            b.verify.cycle_done,
+            b.verify.cycle_total,
+            b.verify.last_failure_at
+        ),
+        (0, n, None)
+    );
+
+    let piece = entry(&m1, "events", "202412").piece.clone();
+    let file = data_file(&target, &piece).await;
+    damage(&target, &file, |b| {
+        let at = b.len() / 2;
+        b[at] ^= 0xFF;
+    })
+    .await;
+    let all = done(&db, &target, None, Scope::All).await;
+    assert!(!all.ok);
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    let b = doc.backup.clone().unwrap();
+    assert_eq!(code, 3, "{doc:?}");
+    assert_eq!((b.verify.cycle_done, b.verify.cycle_total), (n - 1, n));
+    assert!(b.verify.last_failure_at.is_some());
+    let f = doc
+        .findings
+        .iter()
+        .find(|f| f.key == "backup.verify")
+        .unwrap();
+    assert_eq!(f.severity, Severity::Problem);
+    assert!(f.detail.contains("events/202412 (checksum: "), "{f:?}");
+    assert!(f.fix[0].starts_with("bigbrotr backup run"), "{f:?}");
+
+    run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert!(
+        doc.findings.iter().all(|f| !f.key.starts_with("backup")),
+        "{doc:?}"
+    );
+    assert!(doc.backup.unwrap().verify.last_failure_at.is_some());
+
+    let unreadable = Target::parse("s3://bb/x?endpoint=http://127.0.0.1:1", || {
+        Err(bigbrotr_store::Error::BackupFailed {
+            detail: "the credentials file cannot be read".to_owned(),
+            fix: String::new(),
+        })
+    });
+    let (code, doc) = doctor(Some(unreadable)).await;
+    assert_eq!(code, 3, "{doc:?}");
+    assert_eq!(doc.backup.unwrap().target, "unknown");
+    let f = doc.findings.iter().find(|f| f.key == "backup").unwrap();
+    assert!(
+        f.detail.starts_with("the backup target cannot be read"),
+        "{f:?}"
+    );
+    assert!(doc.invariants.is_some());
+    clean(&target).await;
+}
