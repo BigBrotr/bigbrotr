@@ -1,4 +1,5 @@
 Closes #<N>
+<!-- A bundle: one "Closes #N" line per issue, and the boxes of each issue. -->
 
 ## Acceptance
 
