@@ -109,8 +109,20 @@ def squash(text):
 
 
 def script_lines(path):
-    """The lines of a script with each backslash continuation joined and the spaces squashed."""
-    return [squash(line) for line in path.read_text(encoding="utf-8").replace("\\\n", " ").split("\n")]
+    """The lines of a script with each backslash continuation joined, the spaces squashed and no comment line: a
+    command in a comment runs in no test."""
+    lines = (squash(line) for line in path.read_text(encoding="utf-8").replace("\\\n", " ").split("\n"))
+    return [line for line in lines if not line.startswith("#")]
+
+
+def test_script(root, marker):
+    """The held-out script that a marker names, or None: an executable file under tests/ that is not a page. A
+    name with no slash is in tests/acceptance/; a name with a slash is a path from the repository root."""
+    path = ((root / "tests/acceptance" / marker) if "/" not in marker else (root / marker)).resolve()
+    tests = (root / "tests").resolve()
+    if path.is_relative_to(tests) and path.suffix != ".md" and path.is_file() and os.access(path, os.X_OK):
+        return path
+    return None
 
 
 def bigbrotr_args(line):
@@ -152,8 +164,8 @@ def check(guide, root=ROOT, binary=None):
     """The errors of a guide folder: each "file:line: reason". Rules (docs/spec/product.md#smaller-outputs, every
     command shown runs in a test):
     - a block of language sh or console holds commands; the last line before it that is not blank is
-      <!-- test: docs --> (the docs job of pages.yml runs it) or <!-- test: <script> --> (a held-out script,
-      tests/acceptance/<script> or a path from the repository root, that holds each command line of the block);
+      <!-- test: docs --> (the docs job of pages.yml runs it) or <!-- test: <script> --> (a held-out script: an
+      executable file under tests/, not a page, that holds each command line of the block outside a comment);
     - a block of any other language holds no "$ " line, so no command hides in an output block;
     - the prose holds no script, frame, style, form or event attribute, and no mdBook directive;
     - with a binary: each bigbrotr command line, and each inline code span that starts with "bigbrotr ", parses with
@@ -178,10 +190,9 @@ def check(guide, root=ROOT, binary=None):
             if marker is None:
                 errors.append("%s: a command block that names no test: put <!-- test: docs --> or <!-- test: <script> --> before it" % where)
             elif marker != "docs":
-                script = (root / "tests/acceptance" / marker) if "/" not in marker else (root / marker)
-                script = script.resolve()
-                if not script.is_relative_to(root.resolve()) or not script.is_file():
-                    errors.append("%s: the test script %s does not exist" % (where, marker))
+                script = test_script(root, marker)
+                if script is None:
+                    errors.append("%s: the test script %s is no executable file under tests/" % (where, marker))
                     continue
                 held = script_lines(script)
                 for c in cmds:
@@ -259,9 +270,9 @@ def reference_commands(binary):
 
 
 def config_file(root):
-    """The configuration file of the reference and the seed list that config check reads beside it."""
-    seeds = root / "config/seeds.txt"
-    return root / "config/example.toml", seeds if seeds.is_file() else root / "config/tracer-seeds.txt"
+    """The configuration file of the reference and the seed list that config check reads beside it (the binary
+    ships no seed list before v0.3)."""
+    return root / "config/example.toml", root / "config/tracer-seeds.txt"
 
 
 def reference_configuration(binary, root):
@@ -468,14 +479,20 @@ def git(root, *args):
 
 
 def tree_of(root, tag, dst):
-    """The files of a tag that the build reads: the guide, the design system, the example file and the workspace
-    manifest, from the local repository (no network)."""
+    """The files of a tag that the build reads: the guide, the design system, the example file, the held-out scripts
+    that its markers name and the workspace manifest, from the local repository (no network)."""
     dst.mkdir(parents=True)
-    paths = ["Cargo.toml", "docs/guide", "design/study/system", "config"]
+    paths = ["Cargo.toml", "docs/guide", "design/study/system", "config", "tests/acceptance"]
     archive = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", tag, *paths], capture_output=True,
                              check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dst)], input=archive, check=True)
     return dst
+
+
+def has_guide(root, tag):
+    """The tree of the tag has docs/guide/: the tags before the site (v0.1.0, v0.2.0) have no documents to build."""
+    return subprocess.run(["git", "-C", str(root), "cat-file", "-e", tag + ":docs/guide"],
+                          capture_output=True).returncode == 0
 
 
 def tag_version(tag):
@@ -501,6 +518,9 @@ def build(out, binary, tags, mdbook_bin, root=ROOT):
         build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin)
         for tag, tag_binary in tags:
             version = tag_version(tag)
+            if not has_guide(root, tag):
+                print("build: %s has no docs/guide/: no /docs/%s/" % (tag, version))
+                continue
             tree = tree_of(root, tag, tmp / ("tree-" + version))
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
             build_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),

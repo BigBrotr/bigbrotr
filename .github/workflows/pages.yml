@@ -104,14 +104,23 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker pull "$IMAGE"
           docs/guide/check --bin "$RUNNER_TEMP/dev/bigbrotr" --run-image "$IMAGE"
+      # A tag gets /docs/X.Y/ only when its name is vX.Y.0 (the regex of tag_version in docs/guide/guide.py) and its
+      # tree has docs/guide/: the tags before the site have none. A tag whose binary is gone (no release file, and
+      # the artefact of its push run is older than the 90 days that the repository keeps) gets a warning and no
+      # folder; the rest of the site still builds. Tag names go to the build through a file, never into a script.
       - name: The binary of each tag vX.Y.0
-        id: tags
         env:
           TEST_TAG: ${{ inputs.test_tag }}
         run: |
-          if [ -n "$TEST_TAG" ]; then git tag "$TEST_TAG" HEAD; fi
-          args=()
+          re='^v[0-9]+\.[0-9]+\.0$'
+          if [ -n "$TEST_TAG" ]; then
+            [[ $TEST_TAG =~ $re ]] || { echo "test_tag must be vX.Y.0"; exit 1; }
+            git tag "$TEST_TAG" HEAD
+          fi
+          : > "$RUNNER_TEMP/tag-args"
           for tag in $(git tag -l 'v*.*.0'); do
+            [[ $tag =~ $re ]] || continue
+            git cat-file -e "$tag:docs/guide" 2>/dev/null || { echo "$tag: no docs/guide/, no folder"; continue; }
             dir="$RUNNER_TEMP/tags/$tag" && mkdir -p "$dir"
             if [ "$tag" = "$TEST_TAG" ]; then
               cp "$RUNNER_TEMP/dev/bigbrotr" "$dir/bigbrotr"
@@ -121,18 +130,19 @@ jobs:
               sha=$(git rev-list -n 1 "$tag")
               run=$(gh run list --workflow ci.yml --commit "$sha" --event push --status success --limit 1 \
                 --json databaseId --jq '.[0].databaseId // empty')
-              [ -n "$run" ] || { echo "$tag: no release binary and no green push run of $sha"; exit 1; }
-              gh run download "$run" -n bigbrotr-linux-amd64 -D "$dir"
+              if [ -z "$run" ] || ! gh run download "$run" -n bigbrotr-linux-amd64 -D "$dir"; then
+                echo "::warning::$tag: no release binary and no artefact of a green push run of $sha: no /docs/ folder"
+                continue
+              fi
             fi
             bin=$(find "$dir" -type f -name bigbrotr | head -n 1)
-            [ -n "$bin" ] || { echo "$tag: no file bigbrotr in its binary"; exit 1; }
+            [ -n "$bin" ] || { echo "::warning::$tag: no file bigbrotr in its binary: no /docs/ folder"; continue; }
             chmod +x "$bin"
-            args+=(--tag "$tag=$bin")
+            printf '%s\n' --tag "$tag=$bin" >> "$RUNNER_TEMP/tag-args"
           done
-          echo "args=${args[*]}" >> "$GITHUB_OUTPUT"
       - name: Build the site
         run: |
-          read -ra args <<< "${{ steps.tags.outputs.args }}"
+          mapfile -t args < "$RUNNER_TEMP/tag-args"
           docs/guide/build "$RUNNER_TEMP/site" --bin "$RUNNER_TEMP/dev/bigbrotr" "${args[@]}"
           ls "$RUNNER_TEMP/site" "$RUNNER_TEMP/site/docs"
       - uses: actions/configure-pages@v6

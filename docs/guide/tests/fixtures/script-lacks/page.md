@@ -1,6 +1,6 @@
 # Page
 
-<!-- test: docs/guide/tests/fixtures/held.sh -->
+<!-- test: v1.0-restore.sh -->
 ```sh
-bigbrotr relay normalize wss://other.example.com
+./bigbrotr config check --strict
 ```

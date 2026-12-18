@@ -69,9 +69,13 @@ class Check(unittest.TestCase):
         # The source of truth: the rule each fixture breaks, written here, not read from the check.
         cases = {
             "no-test": "names no test",
-            "script-missing": "does not exist",
-            "script-outside": "does not exist",
-            "script-lacks": "does not hold the command",
+            "script-missing": "is no executable file under tests/",
+            "script-outside": "is no executable file under tests/",
+            "script-page": "the test script docs/guide/index.md is no executable file under tests/",
+            "script-fixture": "is no executable file under tests/",
+            "script-not-executable": "the test script lib.sh is no executable file under tests/",
+            "script-lacks": "does not hold the command: ./bigbrotr config check --strict",
+            "script-comment": "does not hold the command: bigbrotr serve snapshot",
             "hidden": "a \"$ \" line in a text block",
             "unsafe": "unsafe markup",
             "include": "unsafe markup '{{#'",
@@ -206,18 +210,23 @@ class Build(unittest.TestCase):
     def test_a_tag_builds_its_version_beside_dev_from_its_own_tree(self):
         repo = self.tmp / "repo"
         repo.mkdir()
-        for path in ("Cargo.toml", "config", "design", "docs/guide"):
+        for path in ("Cargo.toml", "config", "design", "docs/guide", "tests/" + "acceptance"):
             src, dst = ROOT / path, repo / path
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__")) if src.is_dir() else shutil.copy2(src, dst)
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        # v0.2.0: a tag from before the site, with no docs/guide/: no /docs/0.2/, and the site still builds.
+        subprocess.run(git + ["add", "Cargo.toml", "config"], check=True)
+        subprocess.run(git + ["commit", "-qm", "before the site"], check=True)
+        subprocess.run(git + ["tag", "v0.2.0"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "tag"], check=True)
         subprocess.run(git + ["tag", "v0.3.0"], check=True)
         index = repo / "docs/guide/index.md"
         index.write_text(index.read_text().replace("# Documents", "# Documents of the head"))
         subprocess.run(git + ["commit", "-qam", "head"], check=True)
-        site = guide.build(self.tmp / "tagged", BIN, [("v0.3.0", BIN)], MDBOOK, root=repo)
+        site = guide.build(self.tmp / "tagged", BIN, [("v0.2.0", BIN), ("v0.3.0", BIN)], MDBOOK, root=repo)
+        self.assertFalse((site / "docs/0.2").exists())
         dev, tagged = (site / "docs/dev/index.html").read_text(), (site / "docs/0.3/index.html").read_text()
         self.assertIn("Documents of the head", dev)
         self.assertNotIn("Documents of the head", tagged)

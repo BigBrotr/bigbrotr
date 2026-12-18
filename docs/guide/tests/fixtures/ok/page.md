@@ -10,11 +10,10 @@ bigbrotr schema json \
   status
 ```
 
-<!-- test: docs/guide/tests/fixtures/held.sh -->
+<!-- test: v1.0-restore.sh -->
 
 ```console
-$ bigbrotr relay normalize wss://Relay.Example.com
-wss://relay.example.com
+$ ./bigbrotr config check > /dev/null
 ```
 
 ```text
