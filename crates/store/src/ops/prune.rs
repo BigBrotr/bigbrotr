@@ -207,6 +207,10 @@ const UNLOCK: &str = "SELECT pg_advisory_unlock(hashtext('prune'))";
 /// session holds it.
 const PAUSE: &str = "SELECT pg_advisory_lock(hashtext('prune_pause'))";
 const PAUSE_UNLOCK: &str = "SELECT pg_advisory_unlock(hashtext('prune_pause'))";
+/// The unlock that proves the pause (docs/spec/collect.md#prune-pause, step 4): the answer false is an error of the
+/// statement, so false and a session error take the same path.
+const PAUSE_PROVE: &str = "DO $$ BEGIN IF NOT pg_advisory_unlock(hashtext('prune_pause')) THEN \
+                           RAISE EXCEPTION 'this session did not hold prune_pause'; END IF; END $$";
 /// The longest wait for the writer of collect to stop inside the pause: doctor's bound (docs/spec/collect.md#prune-pause,
 /// step 3).
 const STOP_WAIT: Duration = Duration::from_secs(300);
@@ -323,17 +327,13 @@ async fn act(
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let mut pause = None;
-    let finished = finish_locked(store, &lock, &mut pause, bound).await?;
+    let finished = finish_locked(store, &lock, bound, &mut None).await?;
     let plan = Plan::read(store, month).await?;
     if plan.months.is_empty() {
         // Only `samples` months, or nothing: a drop of `samples` needs no row, and a run that stops before it is
         // done again whole by the next prune.
         if !halted(0, &mut halt).await {
             drop_partitions(store, &lock, "samples", &plan.samples_months).await?;
-        }
-        if let Some(p) = pause {
-            p.free().await;
         }
         lock.release().await?;
         let free = if plan.samples_months.is_empty() {
@@ -344,13 +344,9 @@ async fn act(
         return Ok(plan.doc(month, false, None, finished, Vec::new(), free));
     }
     // Before the row of step 0: a prune that gives up in the wait has written nothing (docs/spec/collect.md#prune-pause).
-    let pause = match pause {
-        Some(p) => p,
-        None => Pause::take(store, bound).await?,
-    };
+    let pause = Pause::take(store, bound).await?;
     let mut run = Run::start(store, &lock, &plan.months).await?;
-    let rebuilds = steps(store, &lock, &mut run, &mut halt).await?;
-    pause.free().await;
+    let rebuilds = steps(store, &lock, pause, &mut run, &mut halt).await?;
     lock.release().await?;
     let free = crate::disk::volume(store).await?.free;
     Ok(Plan {
@@ -592,51 +588,60 @@ impl Lock {
 /// the action still runs in another process; `Err(CollectLocked)` when the writer of collect has not stopped in 300 s,
 /// with each row as it was.
 pub async fn finish_running(store: &Store) -> Result<Vec<u64>, Error> {
-    finish_running_within(store, STOP_WAIT).await
+    finish_running_within(store, STOP_WAIT, None).await
 }
 
 /// `finish_running` with `bound` in place of the 300 s of the wait for the writer of collect to stop.
 #[cfg(feature = "testkit")]
 pub async fn finish_running_bounded(store: &Store, bound: Duration) -> Result<Vec<u64>, Error> {
-    finish_running_within(store, bound).await
+    finish_running_within(store, bound, None).await
 }
 
-async fn finish_running_within(store: &Store, bound: Duration) -> Result<Vec<u64>, Error> {
+/// `finish_running`, which awaits `then` once step `step` of the first row is logged and then goes on, as
+/// `before_awaiting_after` does.
+#[cfg(feature = "testkit")]
+pub async fn finish_running_awaiting_after(
+    store: &Store,
+    step: u8,
+    then: impl Future<Output = ()> + Send,
+) -> Result<Vec<u64>, Error> {
+    finish_running_within(store, STOP_WAIT, Some(Halt::Await(step, Box::pin(then)))).await
+}
+
+async fn finish_running_within(
+    store: &Store,
+    bound: Duration,
+    mut halt: Option<Halt<'_>>,
+) -> Result<Vec<u64>, Error> {
     if Run::running(store).await?.is_empty() {
         return Ok(Vec::new());
     }
     // A user that may not drop changes nothing, the pause and the fence token included.
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let mut pause = None;
-    let finished = finish_locked(store, &lock, &mut pause, bound).await?;
-    if let Some(p) = pause {
-        p.free().await;
-    }
+    let finished = finish_locked(store, &lock, bound, &mut halt).await?;
     lock.release().await?;
     Ok(finished)
 }
 
-/// Under the lock, the `running` rows are actions that stopped: none runs now. Their steps remove events, so they run
-/// inside the pause, taken before the first of them; at the bound of its wait the error returns with each row as it
-/// was (docs/spec/collect.md#prune-pause, step 3).
+/// Under the lock, the `running` rows are actions that stopped: none runs now. Their steps remove events, so each row
+/// runs inside a pause of its own, which its end proves and frees; at the bound of its wait the error returns with the
+/// row as it was (docs/spec/collect.md#prune-pause, steps 3 and 4).
 async fn finish_locked(
     store: &Store,
     lock: &Lock,
-    pause: &mut Option<Pause>,
     bound: Duration,
+    halt: &mut Option<Halt<'_>>,
 ) -> Result<Vec<u64>, Error> {
     let mut finished = Vec::new();
     for mut run in Run::running(store).await? {
-        if pause.is_none() {
-            *pause = Some(Pause::take(store, bound).await?);
-        }
+        let pause = Pause::take(store, bound).await?;
         tracing::info!(
             id = run.id,
             step = run.step,
             "finishing a prune that stopped in the middle"
         );
-        steps(store, lock, &mut run, &mut None).await?;
+        steps(store, lock, pause, &mut run, halt).await?;
         finished.push(run.id);
     }
     Ok(finished)
@@ -691,7 +696,20 @@ impl Pause {
         }
     }
 
-    /// Frees the lock on its session. An error means that the session has ended, and the lock with it.
+    /// Frees the lock on its session and proves that this session held it from `take` on: PostgreSQL frees a session
+    /// lock only at the unlock or at the end of the session, and this client never connects again. An error (the
+    /// answer false, or a session that ended) means that collect could resume while the steps ran: the caller writes
+    /// no `done`, and the next start finishes the row inside a new pause (docs/spec/collect.md#prune-pause, step 4).
+    async fn prove(self) -> Result<(), Error> {
+        self.0.batch_execute(PAUSE_PROVE).await.map_err(pg_error(
+            "prove the pause of collect: its session did not hold it to the end, so collect could resume during the \
+             steps with a map that holds a removed id; the row stays running and the next prune or start of maintain \
+             finishes it",
+        ))
+    }
+
+    /// Frees the lock on its session where no step ran. An error means that the session has ended, and the lock
+    /// with it.
     async fn free(self) {
         if let Err(e) = self.0.query_one(PAUSE_UNLOCK, &[]).await {
             tracing::warn!(error = %e, "free prune_pause: its session has ended, and the lock with it");
@@ -855,15 +873,19 @@ fn now_ms() -> i64 {
 }
 
 /// The steps after the last one logged, each idempotent: it names its partitions by the months of the row, so a step
-/// that ran in part runs again whole. Returns the rebuild jobs queued.
+/// that ran in part runs again whole. They run inside `pause`, which the end proves before the row `done`. Returns the
+/// rebuild jobs queued.
 async fn steps(
     store: &Store,
     lock: &Lock,
+    pause: Pause,
     run: &mut Run,
     halt: &mut Option<Halt<'_>>,
 ) -> Result<Vec<String>, Error> {
     let kept = kept_from(&run.months).unwrap_or(FIRST);
+    // A kill frees the pause with its session.
     if halted(run.step, halt).await {
+        pause.free().await;
         return Ok(Vec::new());
     }
     if run.step < 2 {
@@ -878,6 +900,7 @@ async fn steps(
         run.step = 2;
         run.log(store, lock, "running").await?;
         if halted(run.step, halt).await {
+            pause.free().await;
             return Ok(Vec::new());
         }
     }
@@ -888,10 +911,13 @@ async fn steps(
         run.step = 3;
         run.log(store, lock, "running").await?;
         if halted(run.step, halt).await {
+            pause.free().await;
             return Ok(Vec::new());
         }
     }
     run.rows += torn(store, lock, run, kept).await?;
+    // The delete of the end is the last change of the record: only a pause held since its take lets the row say `done`.
+    pause.prove().await?;
     let rebuilds = queue_rebuilds(store, lock, run).await?;
     run.log(store, lock, "done").await?;
     Ok(rebuilds)

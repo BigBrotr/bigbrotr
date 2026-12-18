@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Event, RelayId};
 use bigbrotr_replay::fixtures::synthetic_at;
-use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::dedupe::fallback::{Key, resolve};
+use bigbrotr_store::dedupe::{Map, Seen};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::doctor::{DoctorDoc, Severity, run_waiting};
 use bigbrotr_store::ops::prune::{self, Args, History, Month, PruneDoc};
@@ -1608,5 +1610,223 @@ async fn pause_held_reads_its_key_only() {
     pg.query_one(PAUSE, &[]).await.unwrap();
     assert!(prune::pause_held(db.store()).await.unwrap());
     pg.query_one(PAUSE_FREE, &[]).await.unwrap();
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+}
+
+/// Ends the backend that holds `prune_pause`, as a PostgreSQL restart or an operator would, and returns once no
+/// session holds it.
+async fn end_pause_holder(db: &TempDb) {
+    let pid: i32 = db
+        .postgres()
+        .query_one(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((classid::bigint << 32) | objid::bigint) = hashtext('prune_pause')::bigint",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    within("prune_pause is free", async {
+        while prune::pause_held(db.store()).await.unwrap() {}
+    })
+    .await;
+}
+
+/// A copy of `e` from `relay` as collect judges it with `map`: an id that the map knows is `Known`; else the fallback
+/// read on the `events` key decides: a stored body makes the copy a stray, `Known`, and no body lets it enter, `New`
+/// (docs/spec/collect.md#dedupe).
+async fn judge(store: &Store, map: &mut Map, e: &Event, relay: RelayId) -> (Admitted, Seen) {
+    let a = copy(e, relay, W_MS + 3_000);
+    let seen = match map.lookup(&e.id) {
+        Seen::Unsure if resolve(store, &[Key::of(e)]).await.unwrap().is_empty() => map.enter(&a, 1),
+        Seen::Unsure => map.stray(&a, W_MS + 3_000),
+        known => known,
+    };
+    (a, seen)
+}
+
+/// Commits the epoch `number` of `writer` with the one copy `a`, as judged `seen`.
+async fn commit_judged(writer: &mut Writer, number: u64, a: Admitted, seen: Seen) {
+    let mut epoch = testkit::epoch(number);
+    epoch.push(a, seen);
+    let n = i64::try_from(number).unwrap();
+    testkit::seal(&mut epoch, SEAL_MS + 1_000 * n, W_MS + 1_000 * n);
+    writer.commit(&epoch).await.unwrap();
+}
+
+/// The rows of `events` and of `sightings` of the id of `e`.
+async fn rows_of(db: &TempDb, e: &Event) -> (u64, u64) {
+    db.clickhouse()
+        .query(
+            "SELECT assumeNotNull((SELECT count() FROM events WHERE id = unhex(?))), \
+             assumeNotNull((SELECT count() FROM sightings WHERE id = unhex(?)))",
+        )
+        .bind(hex::encode(e.id.0))
+        .bind(hex::encode(e.id.0))
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The error of a prune that could not prove its pause: exit 1, and it names the pause.
+fn assert_pause_lost(e: &Error) {
+    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(e.to_string().contains("prove the pause of collect"), "{e}");
+}
+
+// Property (hostile): a prune whose pause session ended never writes `done`. The test ends the backend of
+// `prune_pause` once step 2 is logged; a writer of collect then takes its lock, and a new real map with the fallback
+// read judges a copy of E (2024-11, its body not dropped yet) `Known`: it commits a sighting only. The prune runs step
+// 3 and the end, exits 1, and its row stays `running` at step 3. The same map judges a second copy of E `Known`: a
+// sighting with no body, which `doctor` does not count while the row is `running` (exit 0, with the warning). Once the
+// writer frees its lock, `finish_running` ends the row `done` and removes that sighting; a map loaded afterwards judges
+// a copy of E `New`, so its body is stored, and `doctor` exits 0 with both invariants 0. Source of truth:
+// docs/spec/collect.md#prune-pause (step 4: "Only the answer true lets it write `done`"), `pg_terminate_backend` called
+// here, and the rows read with SQL.
+#[tokio::test]
+async fn pause_session_lost() {
+    let (db, events, _) = setup().await;
+    let e = &events[0];
+    let [_, second, third] = super::relays(&db, 3).await[..] else {
+        unreachable!()
+    };
+    let collect = another_store(&db).await;
+    let mut map = Map::new();
+    let mut writer = None;
+    let err = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
+        end_pause_holder(&db).await;
+        let mut w = collect
+            .collect_writer(collect.collect_lock().await.unwrap())
+            .await
+            .unwrap();
+        let (a, seen) = judge(&collect, &mut map, e, third).await;
+        assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
+        commit_judged(&mut w, 2, a, seen).await;
+        assert_eq!(rows_of(&db, e).await, (1, 1));
+        writer = Some(w);
+    })
+    .await
+    .unwrap_err();
+    assert_pause_lost(&err);
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("running", 3));
+    assert_eq!(rows_of(&db, e).await, (0, 0));
+
+    let mut writer = writer.unwrap();
+    let (a, seen) = judge(&collect, &mut map, e, second).await;
+    assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
+    commit_judged(&mut writer, 3, a, seen).await;
+    assert_eq!(rows_of(&db, e).await, (0, 1));
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(doc.prune.unwrap().step, 3);
+    assert_eq!(doc.invariants.unwrap().sightings_without_event, 1);
+
+    drop(writer);
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(log(&db).await[0].3, "done");
+    assert_eq!(rows_of(&db, e).await, (0, 0));
+    let mut writer = collect
+        .collect_writer(collect.collect_lock().await.unwrap())
+        .await
+        .unwrap();
+    let (a, seen) = judge(&collect, &mut Map::new(), e, second).await;
+    assert_eq!(seen, Seen::New);
+    commit_judged(&mut writer, 4, a, seen).await;
+    assert_eq!(rows_of(&db, e).await, (1, 1));
+    drop(writer);
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert!(doc.prune.is_none());
+    let inv = doc.invariants.unwrap();
+    assert_eq!(
+        (inv.sightings_without_event, inv.events_without_sighting),
+        (0, 0)
+    );
+}
+
+// Property (race): the pause session ends while the prune waits for the writer of collect. A holder keeps the collect
+// lock; the backend of `prune_pause` ends during the wait, and collect could resume from then on; the holder frees the
+// lock: the steps run (the months before M are gone), the prune exits 1, and the row stays `running` at step 3. Source
+// of truth: docs/spec/collect.md#prune-pause ("one that lost it during its wait has run its steps too, because only the
+// unlock reads the session"), the rows read with SQL.
+#[tokio::test]
+async fn pause_lost_in_the_wait() {
+    let (db, _, _) = setup().await;
+    let holder = another_store(&db).await;
+    let lock = holder.collect_lock().await.unwrap();
+    let token = fence_token(&db).await;
+    let store = another_store(&db).await;
+    let mut run = tokio::spawn(async move { prune_m(&store).await });
+    tokio::select! {
+        () = until_paused(&db, &token) => {}
+        r = &mut run => panic!("the prune ended beside a holder of the collect lock: {r:?}"),
+    }
+    end_pause_holder(&db).await;
+    assert!(log(&db).await.is_empty());
+    assert!(!run.is_finished());
+    drop(lock);
+    let e = within("the prune ends once the lock is free", run)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_pause_lost(&e);
+    assert_eq!(before_m(&db).await, (0, 0));
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("running", 3));
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+}
+
+// Property (fault injection): `finish_running` proves its own pause. With a `running` row at step 2, the backend of
+// the pause of `finish_running` ends once step 3 is logged: it returns the error and the row stays `running` at step
+// 3; the next `finish_running` takes a new pause and ends the row `done`. Source of truth:
+// docs/spec/collect.md#prune-pause ("`finish_running` takes and proves the pause the same way"), `prune_log` read with
+// SQL.
+#[tokio::test]
+async fn finish_loses_its_pause() {
+    let (db, _, _) = setup().await;
+    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+        .await
+        .unwrap();
+    let e = prune::finish_running_awaiting_after(db.store(), 3, end_pause_holder(&db))
+        .await
+        .unwrap_err();
+    assert_pause_lost(&e);
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("running", 3));
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("done", 3));
+    assert_eq!(before_m(&db).await, (0, 0));
+}
+
+// Property (restricted): only the session of the pause frees it. Once step 2 is logged, a session of the test calls
+// `pg_advisory_unlock` on the key of `prune_pause`: the answer is false, `pause_held` stays true, and the prune ends
+// `done` with no grant of its own beyond those of the admin user. Source of truth: the PostgreSQL manual ("Advisory
+// locks": a session can free only a lock it holds) and `prune_log` read with SQL.
+#[tokio::test]
+async fn pause_freed_only_by_its_session() {
+    let (db, _, _) = setup().await;
+    let doc = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
+        let freed: bool = db
+            .postgres()
+            .query_one(PAUSE_FREE, &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(!freed);
+        assert!(prune::pause_held(db.store()).await.unwrap());
+    })
+    .await
+    .unwrap();
+    assert_eq!(doc.id, Some(1));
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4), ("done", 3));
     assert!(!prune::pause_held(db.store()).await.unwrap());
 }
