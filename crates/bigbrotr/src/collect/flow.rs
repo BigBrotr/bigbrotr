@@ -416,9 +416,9 @@ impl Schema {
 
 impl Flow {
     /// Runs until `clock` ends, then gives back the rows for the last write of the stop and the schema lock, which the
-    /// role releases after its last epoch. The cold bytes act at once,
-    /// never at the tick: the quota protects memory (docs/spec/flow.md#cold-quota); so does a refusal, whose host
-    /// pause goes into the rows at once (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL
+    /// role releases after its last epoch. The cold bytes act at once, never at the tick: the quota protects memory
+    /// (docs/spec/flow.md#cold-quota); so does a refusal, whose host pause goes into the rows at once
+    /// (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL
     /// connection again after it ended, so a tick whose row was not written is followed by one that writes it.
     pub(super) async fn run(mut self, store: Store, mut clock: impl Clock) -> (Rows, Schema) {
         let mut cold_open = true;

@@ -187,7 +187,7 @@ fn with_kinds(db: &TempDb, urls: &[String], name: &str, kinds: &str) -> Collect 
     Collect::spawn(&env, &[], Stdio::null())
 }
 
-/// `(kind, level, content, signature as hex)` of each body row of `ids`, by kind and id.
+/// `(kind, level, content, signature as hex)` of each body row of `ids`.
 async fn bodies(db: &TempDb, ids: &[EventId]) -> Vec<(u16, String, String, String)> {
     let list: Vec<String> = ids
         .iter()
@@ -195,7 +195,7 @@ async fn bodies(db: &TempDb, ids: &[EventId]) -> Vec<(u16, String, String, Strin
         .collect();
     db.clickhouse()
         .query(&format!(
-            "SELECT kind, toString(level), content, lower(hex(sig)) FROM events FINAL WHERE id IN ({}) ORDER BY kind, id",
+            "SELECT kind, toString(level), content, lower(hex(sig)) FROM events FINAL WHERE id IN ({})",
             list.join(", ")
         ))
         .fetch_all::<(u16, String, String, String)>()
@@ -221,7 +221,12 @@ fn kept(e: &Event, level: &str) -> (u16, String, String, String) {
 async fn encrypted_group() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let restricted = row5::corpus(1_800_000_000);
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // Kinds 4 and 1059 of the last 24 h, as the load test makes them.
+    let restricted = row5::corpus(now_s);
     let (mut fours, mut wraps) = (Vec::new(), Vec::new());
     for e in restricted
         .events
@@ -231,10 +236,6 @@ async fn encrypted_group() {
         if e.kind == Kind(4) { &mut fours } else { &mut wraps }.push(e);
     }
     assert!(fours.len() >= 2 && wraps.len() >= 2);
-    let now_s = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
     let open = synthetic_at(4, now_s);
 
     let mut rounds = Vec::new();
@@ -268,6 +269,7 @@ async fn encrypted_group() {
     }
 
     for (round, (events, got)) in rounds.iter().enumerate() {
+        assert!(!events[0].content.is_empty() && !events[1].content.is_empty());
         let four = if round == 0 { "lean" } else { "full" };
         let mut want = vec![
             kept(&events[0], four),
@@ -275,15 +277,10 @@ async fn encrypted_group() {
             kept(&events[2], "full"),
             kept(&events[3], "full"),
         ];
-        want.sort_by_key(|w| w.0);
+        want.sort();
         let mut got = got.clone();
-        got.sort_by_key(|g| g.0);
-        assert_eq!(got.len(), want.len());
-        for (g, w) in got.iter().zip(&want) {
-            assert!(want.contains(g), "round {round}: {g:?} not in {want:?}");
-            assert_eq!(g.0, w.0);
-        }
-        assert!(!events[0].content.is_empty() && !events[1].content.is_empty());
+        got.sort();
+        assert_eq!(got, want, "round {round}");
     }
     let tags = count(
         &db,
