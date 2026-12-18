@@ -5,7 +5,7 @@ Milestone: v0.2
 
 **Goal.** The held-out scripts of `docs/EXIT.md#v0.2` rows 3 and 4 judge the new pass values: cold bytes held, relays pinned at the kills, skipped locator inserts in marked days, and cold bytes in the 65 min run.
 
-**Context.** Plan PR "Plan v0.2" adds them to rows 3 and 4 and the fields to `crash-drill/1` (`docs/spec/code.md#load-report`); #crash-drill-cold-months writes the fields. `tests/acceptance/` is the owner's.
+**Context.** Plan PR "Plan v0.2" adds them to rows 3 and 4; #crash-drill-cold-months adds the fields to `crash-drill/1` (`docs/spec/code.md#load-report`) and writes them. `tests/acceptance/` is the owner's.
 
 **Design.** In `tests/acceptance/v0.2-crash.sh`, after the `locator_gaps_outside_marked` check:
 
