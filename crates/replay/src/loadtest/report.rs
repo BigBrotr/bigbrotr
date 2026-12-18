@@ -3,11 +3,13 @@
 
 use serde_json::{Value, json};
 
-/// One measured value: `row`, `name`, `value`, and the `step` (× live) where the row takes one per step.
+/// One measured value: `row`, `name`, `value`, and the `step` (× live) where the row takes one per step, or the row
+/// it ran `during` (row 0 in rows 3 to 7).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Measure {
     pub row: String,
     pub step: Option<u32>,
+    pub during: Option<u8>,
     pub name: String,
     pub value: Value,
 }
@@ -17,9 +19,16 @@ impl Measure {
         Measure {
             row: row.to_string(),
             step,
+            during: None,
             name: name.to_owned(),
             value,
         }
+    }
+
+    /// The measure taken during load test row `row`.
+    pub fn during(mut self, row: u8) -> Measure {
+        self.during = Some(row);
+        self
     }
 
     pub fn number(&self) -> Option<f64> {
@@ -32,8 +41,13 @@ impl Measure {
 
     pub fn to_json(&self) -> Value {
         let mut m = json!({ "row": self.row, "name": self.name, "value": self.value });
-        if let (Some(step), Some(map)) = (self.step, m.as_object_mut()) {
-            map.insert("step".into(), json!(step));
+        if let Some(map) = m.as_object_mut() {
+            if let Some(step) = self.step {
+                map.insert("step".into(), json!(step));
+            }
+            if let Some(row) = self.during {
+                map.insert("during".into(), json!(row));
+            }
         }
         m
     }

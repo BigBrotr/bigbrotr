@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::AsFd;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -146,6 +146,10 @@ pub struct Counters {
     /// Live events the relay did not send: a `Hostile::DropWhenUnread` connection had its buffer full, or the
     /// `LiveBudget` of `Handle::feed` had no room.
     pub skipped: u64,
+    /// The time of each live event that a `Hostile::DropWhenUnread` connection skipped: its buffer was full.
+    pub dropped: Vec<Instant>,
+    /// The time of each `CLOSE` of a live subscription: one whose filters all have `limit` 0.
+    pub live_closes: Vec<Instant>,
     /// Frames that left but whose served-log lines failed to write: each one makes the log short.
     pub served_log_failures: u64,
     /// Every HTTP request, the upgrades too, with its path and headers, on every listener.
@@ -395,6 +399,7 @@ impl Server {
         let shared = Arc::new(Shared {
             relays,
             pushed: Mutex::new(Vec::new()),
+            keep_streamed: AtomicBool::new(true),
             corpus,
             period: rate.period(),
             started: Instant::now(),
@@ -471,6 +476,12 @@ impl Handle {
         lock(&self.shared.relays[relay]).push_live(event, true, Some(budget));
     }
 
+    /// From now on the streamed events of `Flood` and `BadSigs` get no line of `pushed`: the load test streams
+    /// 15,000 of them a second for its row 5, and kept they would grow the harness by gigabytes.
+    pub fn forget_streamed(&self) {
+        self.shared.keep_streamed.store(false, Ordering::Relaxed);
+    }
+
     /// Every live push so far, in order.
     pub fn pushed(&self) -> Vec<Pushed> {
         lock(&self.shared.pushed).clone()
@@ -478,6 +489,16 @@ impl Handle {
 
     pub fn counters(&self, relay: usize) -> Counters {
         lock(&self.shared.relays[relay]).counters.clone()
+    }
+
+    /// The open subscriptions of the relay that ask live events only (every filter with `limit` 0), over its
+    /// connections.
+    pub fn live_subscriptions(&self, relay: usize) -> usize {
+        let r = lock(&self.shared.relays[relay]);
+        r.conns
+            .values()
+            .map(|c| c.subs.values().filter(|f| live_only(f)).count())
+            .sum()
     }
 
     /// Sends `NOTICE` with the text on every connection of the relay.
@@ -636,6 +657,11 @@ impl Handle {
     }
 }
 
+/// A subscription that asks no stored event: every filter has `limit` 0, as a live subscription of collect.
+fn live_only(filters: &[Filter]) -> bool {
+    !filters.is_empty() && filters.iter().all(|f| f.limit == Some(0))
+}
+
 /// The shared listener and the path of each relay, by relay; an error names the first entry of `ports` that cannot
 /// be served.
 fn placed(
@@ -774,6 +800,8 @@ impl Drop for Handle {
 struct Shared {
     relays: Vec<Mutex<Relay>>,
     pushed: Mutex<Vec<Pushed>>,
+    /// The streamed events of `Flood` and `BadSigs` get a line of `pushed` (`Handle::forget_streamed`).
+    keep_streamed: AtomicBool,
     corpus: Vec<Event>,
     period: Option<Duration>,
     started: Instant,
@@ -933,6 +961,7 @@ impl Relay {
                     }
                 } else if conn.queued.load(Ordering::Relaxed) >= buffer {
                     self.counters.skipped += 1;
+                    self.counters.dropped.push(Instant::now());
                 } else if valid {
                     conn.queued.fetch_add(1, Ordering::Relaxed);
                     let msg = wire::event_msg(sub, event);
@@ -1135,7 +1164,9 @@ impl Relay {
                 c.subs.insert(sub, filters);
             }
             Ok(wire::ClientMsg::Close { sub }) => {
-                c.subs.remove(&sub);
+                if c.subs.remove(&sub).is_some_and(|f| live_only(&f)) {
+                    self.counters.live_closes.push(Instant::now());
+                }
                 self.counters.closes += 1;
             }
             Ok(wire::ClientMsg::Count { sub, filters }) => match self.class {
@@ -1317,11 +1348,13 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32,
         // Signed outside the lock: a Flood relay signs thousands of events a second.
         let event = hostile::streamed(&keys, n, per_s, valid);
         lock(&shared.relays[relay]).push_live(&event, valid, None);
-        lock(&shared.pushed).push(Pushed {
-            relay,
-            id: event.id,
-            at,
-        });
+        if shared.keep_streamed.load(Ordering::Relaxed) {
+            lock(&shared.pushed).push(Pushed {
+                relay,
+                id: event.id,
+                at,
+            });
+        }
     }
 }
 

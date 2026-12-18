@@ -10,11 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_replay::loadtest::ch::Ch;
-use bigbrotr_replay::loadtest::pass::{Item, ROWS};
+use bigbrotr_replay::loadtest::pass::{self, Item, Op, ROW5_PARTS, ROWS, Verdict};
+use bigbrotr_replay::loadtest::report::Measure;
 use bigbrotr_replay::loadtest::stack::Container;
-use bigbrotr_replay::loadtest::{row0, stack};
+use bigbrotr_replay::loadtest::{row0, row4, stack};
+use serde_json::json;
 
 const EXIT: &str = include_str!("../../../docs/EXIT.md");
+const CODE: &str = include_str!("../../../docs/spec/code.md");
 const RECORD_DDL: &str = include_str!("../../../migrations/clickhouse/0001_record.sql");
 
 /// The cells of the rows of the table under `<a id="load-test"></a>`: `(row, stage, cell)`.
@@ -73,7 +76,7 @@ fn numbers(cell: &str) -> Vec<f64> {
     out
 }
 
-// Property: every pass value and setup number the harness uses for rows 0 to 3 is the number of the cell of
+// Property: every pass value and setup number the harness uses for rows 0 to 5 is the number of the cell of
 // docs/EXIT.md#load-test at the same place, and the stage is the cell's. Source of truth: the table, read here by a
 // parser that shares no code with the harness.
 #[test]
@@ -93,12 +96,126 @@ fn pass_values_match_exit_md() {
         let ours: Vec<f64> = row
             .items
             .iter()
-            .map(|i| match i {
-                Item::Setup(n) => *n,
-                Item::Pass { exit, .. } => *exit,
+            .filter_map(|i| match i {
+                Item::Setup(n) => Some(*n),
+                Item::Pass { exit, .. } => Some(*exit),
+                // A pass value that the cell writes in words has no number there.
+                Item::Check { .. } => None,
             })
             .collect();
         assert_eq!(ours, numbers(cell), "row {}: {cell}", row.row);
+    }
+}
+
+/// The measure names of row `row` in the table of docs/spec/code.md#load-report: each name in backticks of its cell
+/// in its order (a measure name has an underscore; a value such as `inconsistent` has none).
+fn code_md_measures(row: &str) -> Vec<String> {
+    let table = CODE
+        .split("<a id=\"load-report\"></a>")
+        .nth(1)
+        .expect("docs/spec/code.md has the anchor load-report");
+    let head = format!("| `{row}` |");
+    let line = table
+        .lines()
+        .find(|l| l.starts_with(&head))
+        .unwrap_or_else(|| panic!("row {row} in the measures table"));
+    line[head.len()..]
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|w| {
+            w.contains('_')
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A value of a measure that holds `op` against `limit`, or with `holds` false one that fails it.
+fn value(op: Op, limit: f64, holds: bool) -> f64 {
+    match (op, holds) {
+        (Op::Equal | Op::AtMost | Op::AtLeast, true) => limit,
+        (Op::Below, true) => limit - 1.0,
+        (Op::AbsBelow, true) => -limit / 2.0,
+        (Op::Equal | Op::AtMost | Op::Below, false) => limit + 1.0,
+        (Op::AtLeast, false) => limit - 1.0,
+        (Op::AbsBelow, false) => -limit * 2.0,
+    }
+}
+
+/// The measures of `row`, each at a value that holds its item, but `failing` at one that fails it.
+fn measures(row: u8, failing: &str) -> Vec<Measure> {
+    let r = ROWS.iter().find(|r| r.row == row).unwrap();
+    let mut out = Vec::new();
+    for item in r.items {
+        let (names, op, limit) = match *item {
+            Item::Setup(_) => continue,
+            Item::Pass {
+                measures,
+                op,
+                exit,
+                scale,
+                ..
+            } => (measures, op, exit * scale),
+            Item::Check {
+                measures,
+                op,
+                value,
+            } => (measures, op, value),
+        };
+        for name in names {
+            out.push(Measure::new(
+                row,
+                None,
+                name,
+                json!(value(op, limit, *name != failing)),
+            ));
+        }
+    }
+    out
+}
+
+// Property: the harness holds one named check per part of row 5 of docs/EXIT.md#load-test: the cell, split at `;`,
+// has the parts of `ROW5_PARTS` in their order, their measures are those of the items of row 5 in that order and
+// the names of row 5 of docs/spec/code.md#load-report; each measure at its pass value passes the row, and each one
+// alone at a failing value fails the row with its name and no other. The same for row 4. Source of truth: the two
+// documents, read here by a parser that shares no code with the harness.
+#[test]
+fn row5_checks_every_part() {
+    let (_, _, cell) = exit_rows().into_iter().find(|(r, _, _)| *r == 5).unwrap();
+    let parts: Vec<&str> = cell.split(';').map(str::trim).collect();
+    assert_eq!(parts.len(), ROW5_PARTS.len(), "{cell}");
+    for (part, (phrase, _)) in parts.iter().zip(ROW5_PARTS) {
+        assert!(part.contains(phrase), "{part:?} does not name {phrase:?}");
+    }
+    let by_parts: Vec<&str> = ROW5_PARTS
+        .iter()
+        .flat_map(|(_, m)| m.iter().copied())
+        .collect();
+    for row in [4, 5] {
+        let r = ROWS.iter().find(|r| r.row == row).unwrap();
+        let names = pass::measures_of(r);
+        assert_eq!(names, code_md_measures(&row.to_string()), "row {row}");
+        if row == 5 {
+            assert_eq!(names, by_parts);
+        }
+        assert_eq!(
+            pass::judge(r, &measures(row, ""), None),
+            Verdict::Pass,
+            "row {row}"
+        );
+        for name in &names {
+            let Verdict::Fail(why) = pass::judge(r, &measures(row, name), None) else {
+                panic!("row {row} passes with {name} failing");
+            };
+            assert_eq!(why.len(), 1, "{why:?}");
+            assert!(why[0].starts_with(&format!("{name} ")), "{why:?}");
+        }
+        // A measure that the run could not take leaves the row not run, never passed.
+        let mut short = measures(row, "");
+        short.pop();
+        assert!(matches!(pass::judge(r, &short, None), Verdict::NotRun(_)));
     }
 }
 
@@ -454,7 +571,12 @@ fn an_oom_killed_service_is_a_memory_error() {
         ("running", false)
     );
     assert!(
-        stack::memory_errors(std::slice::from_ref(&start), std::slice::from_ref(&start)).is_empty()
+        stack::memory_errors(
+            std::slice::from_ref(&start),
+            std::slice::from_ref(&start),
+            &[]
+        )
+        .is_empty()
     );
 
     // The step: the process takes memory until the kernel kills it; `docker wait` returns when it has ended.
@@ -481,11 +603,11 @@ fn an_oom_killed_service_is_a_memory_error() {
         ..end.clone()
     };
     assert_eq!(
-        stack::memory_errors(std::slice::from_ref(&start), &[not_reported]),
+        stack::memory_errors(std::slice::from_ref(&start), &[not_reported], &[]),
         vec!["collect"]
     );
     assert_eq!(
-        stack::memory_errors(std::slice::from_ref(&start), &[end]),
+        stack::memory_errors(std::slice::from_ref(&start), &[end], &[]),
         vec!["collect"]
     );
 
@@ -495,7 +617,10 @@ fn an_oom_killed_service_is_a_memory_error() {
     let again = stack::inspect("collect", id).unwrap();
     assert_eq!(again.id, start.id);
     assert_ne!(again.started_at, start.started_at);
-    assert_eq!(stack::memory_errors(&[start], &[again]), vec!["collect"]);
+    assert_eq!(
+        stack::memory_errors(&[start], &[again], &[]),
+        vec!["collect"]
+    );
 }
 
 // Property: a process that ends on its own with status 137 is no OOM kill: Docker does not report OOMKilled for it.
@@ -514,7 +639,347 @@ fn a_self_exit_with_137_is_no_oom_kill_and_still_a_stop() {
         (end.status.as_str(), end.oom_killed, end.started_at.as_str()),
         ("exited", false, start.started_at.as_str())
     );
-    assert_eq!(stack::memory_errors(&[start], &[end]), vec!["collect"]);
+    assert_eq!(stack::memory_errors(&[start], &[end], &[]), vec!["collect"]);
+}
+
+/// A live session row of `relay` with key `id`, written as collect writes its final row (ReplacingMergeTree by
+/// `ended`: a later row of the same key with a later `ended` replaces it).
+fn live_session(db: &str, relay: u32, id: u64, started: u64, ended: u64, status: &str) -> String {
+    format!(
+        "INSERT INTO {db}.sessions (id, relay, access, method, filter, started, ended, status) VALUES \
+         ({id}, {relay}, 'anon', 'live', '{{\"limit\":0}}', fromUnixTimestamp64Milli({started}), \
+         fromUnixTimestamp64Milli({ended}), '{status}')"
+    )
+}
+
+// Property: row 4 counts each live session that ran when ClickHouse stopped and does not end where its socket
+// stopped being read: sessions ended where reading stopped count not; one moved by hand past the resume instant
+// counts and fails the row with that part named, and so does one still open; when every session ends at the instant
+// reading resumed, each counts; a session that started after the resume, or ended before the stop, is not of the
+// stop, and a relay with no session of the stop has nothing to judge. With no pause at all, every session that ran
+// through the whole stop counts. Source of truth: the rows planted here, the instants of the stop, and the rise of
+// the read-pause counter that the two sockets of relay 1 give when they stop at their `ended` and resume at R.
+#[test]
+fn row4_detects_a_late_session_end() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sessions");
+    let stop = T0 + 180_000;
+    let start = stop + 60_000;
+    let r = start + 4_000;
+    let pause = row4::Pause {
+        resumed: r,
+        rise_s: 62.0 + 34.0,
+    };
+    for sql in [
+        // Ended where reading stopped, after the stop.
+        live_session(name, 1, 1, T0, stop + 2_000, "interrupted"),
+        live_session(name, 1, 2, T0 + 1_000, stop + 30_000, "interrupted"),
+        // Ended before the stop; started after the resume (open).
+        live_session(name, 1, 3, T0 - 60_000, T0 - 1_000, "interrupted"),
+        live_session(name, 1, 4, start + 70_000, start + 70_000, "open"),
+        // Relay 2: every session ends at the instant reading resumed.
+        live_session(name, 2, 6, T0, r, "interrupted"),
+        live_session(name, 2, 7, T0 + 1_000, r, "interrupted"),
+    ] {
+        ch.query(&sql).unwrap();
+    }
+    let not_ended = |keep: &str, pause: Option<&row4::Pause>| {
+        row4::not_ended(
+            &row4::stop_sessions(ch, name, stop, keep).unwrap(),
+            stop,
+            start,
+            pause,
+        )
+    };
+    let judged = |n: u64| {
+        let r = ROWS.iter().find(|r| r.row == 4).unwrap();
+        let m = [
+            Measure::new(4, None, "sessions_not_ended_at_stop", json!(n)),
+            Measure::new(4, None, "resume_s", json!(4.0)),
+            Measure::new(4, None, "epochs_lost", json!(0)),
+        ];
+        pass::judge(r, &m, None)
+    };
+    assert_eq!(not_ended("relay = 1", Some(&pause)), Some(0));
+    assert_eq!(judged(0), Verdict::Pass);
+    assert_eq!(not_ended("relay = 2", Some(&pause)), Some(2));
+    assert_eq!(not_ended("relay = 3", Some(&pause)), None);
+
+    // Session 1 moved by hand past the instant reading resumed.
+    ch.query(&live_session(name, 1, 1, T0, start + 5_000, "interrupted"))
+        .unwrap();
+    assert_eq!(not_ended("relay = 1", Some(&pause)), Some(1));
+    assert_eq!(
+        judged(1),
+        Verdict::Fail(vec!["sessions_not_ended_at_stop 1 against 0".to_owned()])
+    );
+    // A session that never ended across the stop.
+    ch.query(&live_session(name, 1, 5, T0 + 2_000, T0 + 2_000, "open"))
+        .unwrap();
+    assert_eq!(not_ended("relay = 1", Some(&pause)), Some(2));
+    // No pause: reading never stopped, so the sessions that ran through the whole stop count: 1 and 5, not 2.
+    assert_eq!(not_ended("relay = 1", None), Some(2));
+}
+
+// Property: an acknowledged epoch whose sightings are fewer after the stop than before it is lost, by the sightings
+// first seen after the W of the epoch before it and up to its own; an epoch acknowledged outside the span and a
+// sighting of an import (`src` 1) count not. Source of truth: the epochs and sightings planted here and one deleted
+// by hand.
+#[test]
+fn row4_finds_a_lost_epoch() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    ch.query(&format!(
+        "CREATE TABLE {name}.batch (epoch UInt64, writer String, w DateTime64(3), acked DateTime64(3)) \
+         ENGINE = MergeTree ORDER BY epoch"
+    ))
+    .unwrap();
+    for (epoch, w) in [(1, 1_000), (2, 2_000), (3, 3_000), (4, 60_000)] {
+        ch.query(&format!(
+            "INSERT INTO {name}.batch VALUES ({epoch}, 'collect', fromUnixTimestamp64Milli({}), \
+             fromUnixTimestamp64Milli({}))",
+            T0 + w,
+            T0 + w + 500
+        ))
+        .unwrap();
+    }
+    for (relay, id, at) in [
+        (1, 1, 500),
+        (1, 2, 1_500),
+        (2, 2, 1_600),
+        (1, 3, 2_500),
+        (1, 4, 59_000),
+    ] {
+        ch.query(&sighting(name, relay, id, "live", T0 + at))
+            .unwrap();
+    }
+    ch.query(&format!(
+        "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         VALUES (1700000000, unhex('{}'), 1, 'req', 1, fromUnixTimestamp64Milli({}), 1, 1)",
+        "05".repeat(32),
+        T0 + 2_600
+    ))
+    .unwrap();
+    let batch = format!("{name}.batch");
+    let counts = || row4::epoch_counts(ch, name, &batch, T0, T0 + 10_000).unwrap();
+    let before = counts();
+    assert_eq!(before, vec![(1, 1), (2, 2), (3, 1)]);
+    assert_eq!(row4::lost(&before, &counts()), 0);
+    ch.query(&format!(
+        "ALTER TABLE {name}.sightings DELETE WHERE relay = 2 SETTINGS mutations_sync = 2"
+    ))
+    .unwrap();
+    let after = counts();
+    assert_eq!(after, vec![(1, 1), (2, 1), (3, 1)]);
+    assert_eq!(row4::lost(&before, &after), 1);
+}
+
+// Property: row 5 reads what it judges from the tables as the migrations make them: each session with the asked
+// window of its filter (no `until`: none), a `relay_status` row with NULL values as not set, the ids recorded on a
+// relay that the harness does not hold (false signatures), the held ids with no sighting (the slow reader's burst),
+// and the pairs recorded that the served log has only as announced (`neg`) or not at all. Source of truth: the rows
+// planted here; the status table is a ClickHouse table of the columns of docs/spec/data.md#postgresql.
+#[test]
+fn row5_reads_the_record() {
+    use bigbrotr_replay::loadtest::row5;
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sessions");
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    row5::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.sessions (id, relay, access, method, filter, started, ended, status) VALUES \
+         (1, 7, 'anon', 'neg', '{{\"since\":100,\"until\":200}}', fromUnixTimestamp64Milli({T0}), \
+          fromUnixTimestamp64Milli({}), 'inconsistent'), \
+         (2, 7, 'anon', 'req', '{{\"kinds\":[1]}}', fromUnixTimestamp64Milli({T0}), \
+          fromUnixTimestamp64Milli({T0}), 'open'), \
+         (3, 8, 'anon', 'live', '{{\"limit\":0}}', fromUnixTimestamp64Milli({T0}), \
+          fromUnixTimestamp64Milli({T0}), 'open')",
+        T0 + 5_000
+    ))
+    .unwrap();
+    let got = row5::sessions(ch, name, &[7]).unwrap();
+    let mut got: Vec<(u64, Option<u64>, String, String, u64)> = got
+        .into_iter()
+        .map(|s| (s.since, s.until, s.method, s.status, s.ended - s.started))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            (0, None, "req".into(), "open".into(), 0),
+            (100, Some(200), "neg".into(), "inconsistent".into(), 5_000),
+        ]
+    );
+
+    ch.query(&format!(
+        "CREATE TABLE {name}.relay_status (relay Int32, class Nullable(String), depth_limit Nullable(Int64), \
+         broad_filters_refused Nullable(Bool)) ENGINE = MergeTree ORDER BY relay"
+    ))
+    .unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_status VALUES (7, 'paged', 1700000000, true), (8, NULL, NULL, NULL), \
+         (9, 'nip77', NULL, false)"
+    ))
+    .unwrap();
+    let table = format!("{name}.relay_status");
+    let st = |relay| row5::status(ch, &table, relay).unwrap();
+    assert_eq!(
+        st(7),
+        row5::Status {
+            class: Some("paged".into()),
+            depth_limit: true,
+            broad_filters_refused: Some(true)
+        }
+    );
+    assert_eq!(st(8), row5::Status::default());
+    assert_eq!(st(9).broad_filters_refused, Some(false));
+    assert_eq!(st(10), row5::Status::default(), "no row");
+
+    // Ids 01 and 02 are held; relay 7 recorded 01 and 03, relay 8 recorded 02 (announced only) and 04 (served).
+    let held = |b: u8| {
+        let mut e = bigbrotr_replay::fixtures::synthetic(1).remove(0);
+        e.id.0 = [b; 32];
+        e
+    };
+    row5::hold(ch, name, "corpus", &[held(1), held(2)]).unwrap();
+    for (relay, id) in [(7, 1), (7, 3), (8, 2), (8, 4)] {
+        ch.query(&sighting(name, relay, id, "req", T0)).unwrap();
+    }
+    assert_eq!(
+        row5::recorded_not_held(ch, name, name, 7, "corpus").unwrap(),
+        1
+    );
+    assert_eq!(
+        row5::held_not_recorded(ch, name, name, 7, "corpus").unwrap(),
+        1
+    );
+    assert_eq!(
+        row5::held_not_recorded(ch, name, name, 9, "corpus").unwrap(),
+        2
+    );
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_map VALUES ('ws://127.0.2.63:4000', 8)"
+    ))
+    .unwrap();
+    let id = |b: u8| format!("{b:02x}").repeat(32);
+    let log = format!(
+        "ws://127.0.2.63:4000\t{}\tneg\t{T0}\nws://127.0.2.63:4000\t{}\treq\t{T0}\n",
+        id(2),
+        id(4)
+    );
+    row0::load(ch, name, 1_000_005, log.as_bytes()).unwrap();
+    assert_eq!(row5::unserved(ch, name, name, &[8]).unwrap(), 1);
+}
+
+const COORDINATION_DDL: &str = include_str!("../../../migrations/postgres/0002_coordination.sql");
+
+/// `sql` in `psql` of the PostgreSQL 18 image of compose.yaml, on the network of the host, against the database `db`
+/// of the PostgreSQL of `BB_TEST_POSTGRES`; the replay crate has no PostgreSQL client of its own.
+fn psql(db: &str, sql: &str) {
+    use std::io::Write as _;
+    let url = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
+    let (server, _) = url.rsplit_once('/').unwrap();
+    let mut child = std::process::Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "-i",
+            "--network",
+            "host",
+            "postgres:18",
+            "psql",
+        ])
+        .arg(format!("{server}/{db}"))
+        .args(["-v", "ON_ERROR_STOP=1", "-q"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(sql.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "psql {db}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A PostgreSQL database of its own, removed at the end.
+struct TempPg(String);
+
+impl Drop for TempPg {
+    fn drop(&mut self) {
+        psql(
+            "postgres",
+            &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.0),
+        );
+    }
+}
+
+// Property: row 5 reads the `relay_status` table of PostgreSQL as the migration makes it, through the `postgresql()`
+// table function of the harness (`stack::RELAY_STATUS`) on ClickHouse 26.8: `class` (text) as the class, a
+// `depth_limit` (bigint) as set, `broad_filters_refused` (boolean) as true or false, and NULL values and a relay with
+// no row as not set. Source of truth: the rows written here by psql into the table of 0002_coordination.sql.
+#[test]
+fn row5_reads_relay_status_from_postgresql() {
+    use bigbrotr_replay::loadtest::row5;
+    let ch = TempCh::new();
+    let name = ch.name.clone();
+    psql("postgres", &format!("CREATE DATABASE {name}"));
+    let _pg = TempPg(name.clone());
+    let code: String = COORDINATION_DDL
+        .lines()
+        .map(|l| l.split("--").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ddl = code
+        .split(';')
+        .find(|s| s.contains("CREATE TABLE relay_status ("))
+        .unwrap();
+    psql(
+        &name,
+        &format!(
+            "CREATE TABLE relay (id integer PRIMARY KEY); INSERT INTO relay VALUES (7), (8), (9);\n{ddl};\n\
+             INSERT INTO relay_status (relay, at, socket, attempts, class, depth_limit, broad_filters_refused) \
+             VALUES (7, now(), 'connected', 0, 'paged', 1700000000, true), \
+             (8, now(), 'probe', 0, NULL, NULL, NULL), (9, now(), 'connected', 0, 'nip77', NULL, false);"
+        ),
+    );
+    let table = stack::RELAY_STATUS.replace(
+        "'bigbrotr', 'relay_status'",
+        &format!("'{name}', 'relay_status'"),
+    );
+    assert_ne!(table, stack::RELAY_STATUS, "the database of the stack");
+    let st = |relay| row5::status(&ch.ch, &table, relay).unwrap();
+    assert_eq!(
+        st(7),
+        row5::Status {
+            class: Some("paged".into()),
+            depth_limit: true,
+            broad_filters_refused: Some(true)
+        }
+    );
+    assert_eq!(st(8), row5::Status::default());
+    assert_eq!(
+        st(9),
+        row5::Status {
+            class: Some("nip77".into()),
+            depth_limit: false,
+            broad_filters_refused: Some(false)
+        }
+    );
+    assert_eq!(st(10), row5::Status::default(), "no row");
 }
 
 /// The crash drill's checks on the record tables of the migrations (docs/spec/code.md#crash-drill).

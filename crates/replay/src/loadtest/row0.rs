@@ -75,6 +75,21 @@ pub fn check(
     from_ms: u64,
     to_ms: u64,
 ) -> io::Result<Completeness> {
+    check_where(ch, record, harness, step, from_ms, to_ms, "1")
+}
+
+/// `check`, with `missing` over the served pairs whose `relay` (the registry id, 0 for a URL with none) holds
+/// the condition `keep`: row 0 during row 5 leaves out the hostile relays, whose announced ids and false signatures
+/// are lines of the served log that no sighting may answer; row 5 judges them by its own parts.
+pub fn check_where(
+    ch: &Ch,
+    record: &str,
+    harness: &str,
+    step: u32,
+    from_ms: u64,
+    to_ms: u64,
+    keep: &str,
+) -> io::Result<Completeness> {
     let served = |filter: &str| {
         format!(
             "SELECT DISTINCT m.relay AS relay, s.id AS id FROM {harness}.served AS s \
@@ -82,7 +97,7 @@ pub fn check(
         )
     };
     let missing = ch.number(&format!(
-        "SELECT count() FROM ({}) AS v LEFT ANTI JOIN \
+        "SELECT count() FROM (SELECT relay, id FROM ({}) WHERE {keep}) AS v LEFT ANTI JOIN \
          (SELECT DISTINCT relay, id FROM {record}.sightings FINAL WHERE src = 0) AS g \
          ON v.relay = g.relay AND v.id = g.id",
         served(&format!("WHERE s.step = {step}"))
