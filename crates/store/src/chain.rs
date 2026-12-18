@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::Error;
 use crate::dedupe::{KnownId, Seen};
-use crate::writer::{Ack, Cold, CursorMove, Epoch, Hot, SessionRow, Writer};
+use crate::writer::{Ack, Change, Cold, CursorMove, Epoch, Hot, SessionRow, Writer};
 
 /// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
 pub const EPOCH_MIN: Duration = Duration::from_secs(2);
@@ -37,8 +37,10 @@ pub enum Item {
         access: Access,
         recv_ms: i64,
     },
-    /// An open row, or a final row: it waits for the cold rows of its relay received before it ended.
-    Session(SessionRow),
+    /// An open row, or a final row with the change of its relay's live `pos` that rides with it (`Change::Keep` for
+    /// every other row): the final row and that change wait together for the cold rows of the relay received before
+    /// the row ended, and go into one epoch (docs/spec/flow.md#cold-wait).
+    Session(SessionRow, Change),
     /// A cursor move: it waits behind the held final rows of its relay.
     Cursor(CursorMove),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
@@ -179,7 +181,7 @@ pub async fn run(
                     Some(Item::Announced { id, relay, access, recv_ms }) => {
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
                     }
-                    Some(Item::Session(s)) => cold.session(&mut open, s),
+                    Some(Item::Session(s, pos)) => cold.session(&mut open, s, pos),
                     Some(Item::Cursor(c)) => cold.cursor(&mut open, c),
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,

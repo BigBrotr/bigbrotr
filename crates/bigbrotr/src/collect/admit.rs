@@ -25,7 +25,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
 use bigbrotr_store::dedupe::{KnownId, Map, Seen, WindowId};
-use bigbrotr_store::writer::{Ack, CursorMove, Pinned, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{Ack, Change, CursorMove, SessionMethod, SessionRow, Stream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
@@ -226,6 +226,16 @@ impl Hub {
             };
         }
         Some(interrupted(e))
+    }
+}
+
+/// The change of the live `pos` that the final row of a session carries: the gap start that its end leaves, NULL when
+/// it leaves none; a session that is no live session and no recovery changes nothing (docs/spec/collect.md#live).
+fn live_pos(gap_from_ms: Option<Option<i64>>) -> Change {
+    match gap_from_ms {
+        None => Change::Keep,
+        Some(Some(t)) => Change::Set(t),
+        Some(None) => Change::Clear,
     }
 }
 
@@ -431,8 +441,9 @@ struct Stage {
     /// `wss` relays: a session on one ran over a verified chain (the dial refuses any other).
     tls: HashMap<RelayId, bool>,
     w_ms: i64,
-    /// Final rows that wait: they end after W, or a copy of their session waits for its fallback answer.
-    held: Vec<SessionRow>,
+    /// Final rows that wait, each with the change of its relay's live `pos` that rides with it: they end after W, or a
+    /// copy of their session waits for its fallback answer.
+    held: Vec<(SessionRow, Change)>,
     last_end_ms: i64,
     map: SharedMap,
     loaded: Option<(WindowId, i64)>,
@@ -538,7 +549,7 @@ impl Stage {
                     .or_insert_with(|| Open::new(o.relay))
                     .asked = Asked::parse(&o.filter);
                 match self.open_row(o) {
-                    Some(row) => self.send(Item::Session(row)).await,
+                    Some(row) => self.send(Item::Session(row, Change::Keep)).await,
                     None => Ok(()),
                 }
             }
@@ -557,10 +568,11 @@ impl Stage {
                     let result = reason.split_once(':').map_or(reason.as_str(), |(r, _)| r);
                     self.metrics.count(result, u64::from(n));
                 }
+                let pos = live_pos(e.gap_from_ms);
                 let Some(row) = self.final_row(e) else {
                     return Ok(());
                 };
-                self.held.push(row);
+                self.held.push((row, pos));
                 self.release().await
             }
         }
@@ -785,15 +797,17 @@ impl Stage {
     /// Sends each held final row that W covers and whose session has no copy waiting.
     async fn release(&mut self) -> Result<(), Closed> {
         let (ready, held): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.held).into_iter().partition(|row| {
-                row.ended_ms <= self.w_ms
-                    && self.sessions.get(&row.id).is_none_or(|o| o.pending == 0)
-            });
+            std::mem::take(&mut self.held)
+                .into_iter()
+                .partition(|(row, _)| {
+                    row.ended_ms <= self.w_ms
+                        && self.sessions.get(&row.id).is_none_or(|o| o.pending == 0)
+                });
         self.held = held;
-        for row in ready {
+        for (row, pos) in ready {
             self.sessions.remove(&row.id);
             let id = row.id;
-            self.send(Item::Session(row)).await?;
+            self.send(Item::Session(row, pos)).await?;
             let ending = self
                 .hub
                 .as_ref()
@@ -853,8 +867,8 @@ impl Stage {
             Item::Cursor(CursorMove {
                 relay,
                 stream: Stream::History,
-                pos: None,
-                pinned: Pinned::Keep,
+                pos: Change::Keep,
+                pinned: Change::Keep,
                 wanted,
             })
         }));
@@ -1059,6 +1073,7 @@ mod tests {
             rejected,
             unserved: Vec::new(),
             status: Status::Ok,
+            gap_from_ms: None,
         })
     }
 
@@ -1331,8 +1346,8 @@ mod tests {
         let at = CursorMove {
             relay: a,
             stream: Stream::History,
-            pos: Some(5),
-            pinned: Pinned::Keep,
+            pos: Change::Set(5),
+            pinned: Change::Keep,
             wanted: Vec::new(),
         };
         let served = Body {
@@ -1357,7 +1372,7 @@ mod tests {
 
         let row = seen
             .iter()
-            .position(|i| matches!(i, Item::Session(r) if r.id == SessionId(7) && r.status != Status::Open))
+            .position(|i| matches!(i, Item::Session(r, _) if r.id == SessionId(7) && r.status != Status::Open))
             .unwrap_or_else(|| panic!("no final row: {seen:?}"));
         let after: Vec<String> = seen[row + 1..]
             .iter()
@@ -1379,7 +1394,7 @@ mod tests {
                         .map(|id| hex::encode(id.0))
                         .collect::<Vec<_>>()
                 )),
-                Item::Copy(..) | Item::Session(_) => Some(format!("{i:?}")),
+                Item::Copy(..) | Item::Session(..) => Some(format!("{i:?}")),
                 Item::Watermark(_) => None,
             })
             .collect();
@@ -1465,7 +1480,7 @@ mod tests {
         let f = finals(&seen);
         assert_eq!(f.len(), 2, "{seen:?}");
         assert!(f.iter().all(|(w, ended)| w >= ended), "{f:?}");
-        assert!(matches!(seen.last(), Some(Item::Session(row)) if row.ended_ms == later));
+        assert!(matches!(seen.last(), Some(Item::Session(row, _)) if row.ended_ms == later));
         assert!(matches!(seen[seen.len() - 2], Item::Watermark(w) if w == later));
     }
 
@@ -1476,7 +1491,7 @@ mod tests {
         for item in items {
             match item {
                 Item::Watermark(ms) => w = w.max(*ms),
-                Item::Session(row) if row.status != Status::Open => out.push((w, row.ended_ms)),
+                Item::Session(row, _) if row.status != Status::Open => out.push((w, row.ended_ms)),
                 _ => {}
             }
         }
