@@ -1,0 +1,427 @@
+//! The command `migrate` and its document `bigbrotr.migrate/1` (docs/spec/cli.md#migrate): `--plan`, the check of the
+//! backup before a migration, and `--confirm` of the rewrite of a heavy migration (docs/spec/deploy.md#upgrade).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{BackupTarget, Done, Files, Kind, Migration, Options, TargetOf, statements};
+use crate::ops::backup::manifest::{Manifest, ManifestFormat};
+use crate::{Engine, Error, Store, ch_error, pg_error};
+
+/// The rate of a rewrite in the estimate of `--plan`, bytes on disk per second (start value: the example of
+/// docs/spec/cli.md#migrate, 0.31 TB in about 50 min).
+const REWRITE_BYTES_PER_S: u64 = 100_000_000;
+
+/// `bigbrotr migrate`: the flags of docs/spec/cli.md#migrate.
+#[derive(clap::Args, Debug, Default)]
+pub struct MigrateCmd {
+    /// Print each pending migration with its type, rows, disk needed and an estimate; apply nothing
+    #[arg(long, conflicts_with = "confirm")]
+    pub plan: bool,
+    /// Consent to the rewrite of a heavy migration, by the full name that --plan prints (NNNN_<name>)
+    #[arg(long, value_name = "MIGRATION")]
+    pub confirm: Option<String>,
+    /// Apply without the backup pre-<version>; a rollback is then impossible
+    #[arg(long)]
+    pub no_backup: bool,
+}
+
+impl MigrateCmd {
+    /// The command of the binary: the backup target from `BIGBROTR_BACKUP_URL` and
+    /// `BIGBROTR_BACKUP_CREDENTIALS_FILE`, as `backup run` reads them; an empty or unset URL is no target.
+    pub async fn run(self, store: &Store) -> Result<MigrateDoc, Error> {
+        let url = std::env::var("BIGBROTR_BACKUP_URL").unwrap_or_default();
+        let target: &TargetOf = &|| BackupTarget::parse(&url, crate::ops::backup::credentials);
+        let o = Options {
+            plan: self.plan,
+            confirm: self.confirm.as_deref(),
+            backup: (!url.is_empty()).then_some(target),
+            no_backup: self.no_backup,
+            ..Options::new()
+        };
+        let doc = super::run(store, &o).await?;
+        for a in &doc.applied {
+            tracing::info!(engine = %a.engine, version = a.version, name = %a.name, "migration applied");
+        }
+        Ok(doc)
+    }
+}
+
+/// `bigbrotr.migrate/1`: what one `migrate` applied, or with `--plan` what it would apply (docs/spec/cli.md#migrate).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MigrateDoc {
+    // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
+    pub format: MigrateFormat,
+    pub ok: bool,
+    /// The migrations this run applied, in order; empty when nothing was pending, and with `--plan`.
+    pub applied: Vec<Applied>,
+    /// With `--plan`: each pending migration, in the order of application; else empty.
+    pub pending: Vec<Planned>,
+    /// The check of the backup before the migrations.
+    pub backup: BackupCheck,
+    /// Each heavy migration in the ledger after the run, with the state of its rewrite.
+    pub rewrites: Vec<Rewrite>,
+    /// The last migration of each engine in the ledger after the run.
+    pub schema: SchemaAfter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum MigrateFormat {
+    #[serde(rename = "bigbrotr.migrate/1")]
+    V1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Applied {
+    /// `clickhouse` or `postgres`.
+    pub engine: String,
+    pub version: u32,
+    /// The name part of the file, `record` of `0001_record.sql`.
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SchemaAfter {
+    pub clickhouse: u32,
+    pub postgres: u32,
+}
+
+/// One pending migration as `--plan` prints it. An online one has no rewrite: every count is 0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Planned {
+    /// `clickhouse` or `postgres`.
+    pub engine: String,
+    /// `NNNN_<name>`, the name that `--confirm` takes.
+    pub name: String,
+    pub kind: Kind,
+    /// The tables that the rewrite changes.
+    pub tables: Vec<String>,
+    /// Their active partitions, rows and bytes on disk now.
+    pub partitions: u64,
+    pub rows: u64,
+    pub bytes: u64,
+    /// The free disk that the rewrite needs at most: it rewrites one partition at a time, so the largest one.
+    pub needs_free_bytes: u64,
+    /// The free bytes now on the disks of those tables, the smallest of them; `null` when none was read.
+    pub free_bytes: Option<u64>,
+    /// The time of the rewrite at `REWRITE_BYTES_PER_S`, in seconds (estimate).
+    pub estimate_s: u64,
+}
+
+/// The backup `pre-<release>` before a migration (docs/spec/deploy.md#upgrade).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BackupCheck {
+    pub result: BackupResult,
+    /// The tag that the check looks for, `pre-<version of this binary>`.
+    pub tag: String,
+    /// The id of the newest complete backup with the tag, when found.
+    pub id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackupResult {
+    /// Nothing is pending: nothing was read.
+    NotNeeded,
+    /// No backup target is set: `upgrade` has asked before.
+    NoTarget,
+    /// The record holds no row: there is nothing to lose.
+    NoRecordRows,
+    /// `--no-backup`: a rollback is then impossible.
+    Skipped,
+    Found,
+    /// Only with `--plan`: a run without the flag exits 2.
+    Missing,
+}
+
+/// The rewrite of one heavy migration in the ledger.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Rewrite {
+    /// `NNNN_<name>`.
+    pub name: String,
+    /// `waiting` for `--confirm`, else the state of its `job` row: `queued`, `running`, `done` or `failed`.
+    pub state: String,
+}
+
+/// `--plan`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
+pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
+    let pending = super::pending(store, o.files).await?;
+    let backup = backup_check(store, o, &pending.todo).await?;
+    let mut planned = Vec::with_capacity(pending.todo.len());
+    for (engine, m) in &pending.todo {
+        planned.push(size(store, *engine, m).await?);
+    }
+    Ok(MigrateDoc {
+        format: MigrateFormat::V1,
+        ok: true,
+        applied: Vec::new(),
+        pending: planned,
+        backup,
+        rewrites: rewrites(store, o.files, &pending.clickhouse).await?,
+        schema: SchemaAfter {
+            clickhouse: pending.last[0],
+            postgres: pending.last[1],
+        },
+    })
+}
+
+/// The document of a run that applied.
+pub(super) async fn doc(
+    store: &Store,
+    o: &Options<'_>,
+    done: &Done<'_>,
+) -> Result<MigrateDoc, Error> {
+    let in_ledger: Vec<u32> = o.files.clickhouse.iter().map(|m| m.version).collect();
+    Ok(MigrateDoc {
+        format: MigrateFormat::V1,
+        ok: true,
+        applied: done
+            .applied
+            .iter()
+            .map(|(engine, m)| Applied {
+                engine: engine.name().to_owned(),
+                version: m.version,
+                name: m.name.to_owned(),
+            })
+            .collect(),
+        pending: Vec::new(),
+        backup: done.backup.clone(),
+        rewrites: rewrites(store, o.files, &in_ledger).await?,
+        schema: SchemaAfter {
+            clickhouse: o.files.last(Engine::ClickHouse),
+            postgres: o.files.last(Engine::Postgres),
+        },
+    })
+}
+
+/// The size of the rewrite of one pending migration, from `system.parts` and `system.disks`.
+async fn size(store: &Store, engine: Engine, m: &Migration) -> Result<Planned, Error> {
+    let mut p = Planned {
+        engine: engine.name().to_owned(),
+        name: m.full_name(),
+        kind: m.kind(),
+        tables: m.parts().1.map(tables).unwrap_or_default(),
+        partitions: 0,
+        rows: 0,
+        bytes: 0,
+        needs_free_bytes: 0,
+        free_bytes: None,
+        estimate_s: 0,
+    };
+    if p.tables.is_empty() {
+        return Ok(p);
+    }
+    let ch = store.clickhouse();
+    let at = format!("read the size of the rewrite of {}", p.name);
+    (p.partitions, p.rows, p.bytes, p.needs_free_bytes) = ch
+        .query(
+            "SELECT count(), sum(rows), sum(bytes), max(bytes) FROM ( \
+               SELECT sum(rows) AS rows, sum(bytes_on_disk) AS bytes FROM system.parts \
+               WHERE database = currentDatabase() AND active AND table IN ? GROUP BY table, partition_id)",
+        )
+        .bind(&p.tables)
+        .fetch_one()
+        .await
+        .map_err(ch_error(at.clone()))?;
+    p.free_bytes = ch
+        .query(
+            "SELECT minOrNull(free_space) FROM system.disks WHERE name IN ( \
+               SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name IN ( \
+                 SELECT storage_policy FROM system.tables WHERE database = currentDatabase() AND name IN ?))",
+        )
+        .bind(&p.tables)
+        .fetch_one()
+        .await
+        .map_err(ch_error(at))?;
+    p.estimate_s = p.bytes.div_ceil(REWRITE_BYTES_PER_S);
+    Ok(p)
+}
+
+/// The tables that the statements of a rewrite name after `ALTER TABLE` or `OPTIMIZE TABLE`, each once, without a
+/// database or quotes.
+fn tables(rewrite: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in statements(rewrite) {
+        let words: Vec<&str> = s
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("--"))
+            .flat_map(str::split_whitespace)
+            .collect();
+        if let [verb, table, name, ..] = words.as_slice()
+            && (verb.eq_ignore_ascii_case("ALTER") || verb.eq_ignore_ascii_case("OPTIMIZE"))
+            && table.eq_ignore_ascii_case("TABLE")
+        {
+            let name = name.rsplit('.').next().unwrap_or(name).trim_matches('`');
+            if !out.iter().any(|t| t == name) {
+                out.push(name.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// The backup check of docs/spec/deploy.md#upgrade, in its order: nothing pending, `--no-backup`, no target, no record
+/// row, then the manifests at the target. No backup with the tag is exit 2, before anything is written; with `--plan`
+/// it is `Missing`.
+pub(super) async fn backup_check(
+    store: &Store,
+    o: &Options<'_>,
+    todo: &[(Engine, &Migration)],
+) -> Result<BackupCheck, Error> {
+    let tag = format!("pre-{}", o.release);
+    let (result, id) = if todo.is_empty() {
+        (BackupResult::NotNeeded, None)
+    } else if o.no_backup {
+        tracing::warn!(tag = %tag, "migrate --no-backup: no backup before the migrations, so a rollback is impossible");
+        (BackupResult::Skipped, None)
+    } else if let Some(target) = o.backup {
+        if record_rows(store).await? == 0 {
+            (BackupResult::NoRecordRows, None)
+        } else {
+            let target = target()?;
+            match tagged(&target, &tag).await? {
+                Some(id) => (BackupResult::Found, Some(id)),
+                None if o.plan => (BackupResult::Missing, None),
+                None => {
+                    let shown = target.shown();
+                    return Err(Error::MigrateRefused {
+                        reason: format!(
+                            "a migration is pending, the record holds rows, and the backup target {shown} holds no \
+                             complete backup tagged {tag}: run bigbrotr backup run --tag {tag} first"
+                        ),
+                        fix: format!(
+                            "bigbrotr backup run --tag {tag}; or bigbrotr migrate --no-backup, and a rollback is \
+                             then impossible"
+                        ),
+                    });
+                }
+            }
+        }
+    } else {
+        (BackupResult::NoTarget, None)
+    };
+    Ok(BackupCheck { result, tag, id })
+}
+
+/// The rows of the record tables: those on the storage policy `record`, as `backup run` copies them.
+async fn record_rows(store: &Store) -> Result<u64, Error> {
+    store
+        .clickhouse()
+        .query(
+            "SELECT toUInt64(sum(ifNull(total_rows, 0))) FROM system.tables \
+             WHERE database = currentDatabase() AND storage_policy = 'record'",
+        )
+        .fetch_one()
+        .await
+        .map_err(ch_error("count the rows of the record tables"))
+}
+
+/// The id of the newest complete backup with `tag`: a manifest `backups/<id>/BACKUP.json` of format 1 whose id is its
+/// folder. A file that is no such manifest is not that backup; `backup verify` judges it.
+async fn tagged(target: &BackupTarget, tag: &str) -> Result<Option<String>, Error> {
+    let mut found = None;
+    for id in target.children("backups").await? {
+        let Some(bytes) = target.get(&format!("backups/{id}/BACKUP.json")).await? else {
+            continue;
+        };
+        let Ok(m) = serde_json::from_slice::<Manifest>(&bytes) else {
+            continue;
+        };
+        if m.format == ManifestFormat::V1 && m.id == id && m.tag.as_deref() == Some(tag) {
+            // `children` is sorted, and an id is a UTC time: the last one is the newest.
+            found = Some(id);
+        }
+    }
+    Ok(found)
+}
+
+/// The heavy ClickHouse migration that `--confirm=<name>` names, by its full name.
+pub(super) fn confirmed<'a>(files: Files<'a>, name: &str) -> Result<&'a Migration, Error> {
+    files
+        .clickhouse
+        .iter()
+        .find(|m| m.kind() == Kind::Heavy && m.full_name() == name)
+        .ok_or_else(|| Error::MigrateRefused {
+            reason: format!("--confirm={name} names no heavy migration of this binary"),
+            fix:
+                "bigbrotr migrate --plan prints each pending migration with its full name and type"
+                    .to_owned(),
+        })
+}
+
+/// The `job` row of the rewrite of `m`, which maintain runs.
+fn job(m: &Migration) -> String {
+    format!("migrate:clickhouse/{}", m.full_name())
+}
+
+/// Queues the rewrite of `m` for maintain, once: a second `--confirm` finds the row and adds none. It runs under the
+/// lock of `migrate`, so two runs never both add one.
+pub(super) async fn queue(store: &Store, m: &Migration) -> Result<(), Error> {
+    let args = serde_json::json!({ "engine": "clickhouse", "version": m.version, "name": m.name })
+        .to_string();
+    store
+        .postgres()
+        .execute(
+            "INSERT INTO job (name, args, state) SELECT $1, $2::text::jsonb, 'queued' \
+             WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1)",
+            &[&job(m), &args],
+        )
+        .await
+        .map_err(pg_error(format!("queue the rewrite of {}", m.full_name())))?;
+    Ok(())
+}
+
+/// The heavy files among `versions` of the ClickHouse ledger, each with the state of its rewrite.
+async fn rewrites(
+    store: &Store,
+    files: Files<'_>,
+    versions: &[u32],
+) -> Result<Vec<Rewrite>, Error> {
+    let heavy: Vec<&Migration> = files
+        .clickhouse
+        .iter()
+        .filter(|m| m.kind() == Kind::Heavy && versions.contains(&m.version))
+        .collect();
+    if heavy.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<String> = heavy.iter().map(|m| job(m)).collect();
+    let rows = store
+        .postgres()
+        .query(
+            "SELECT name, state FROM job WHERE name = ANY($1) ORDER BY id",
+            &[&names],
+        )
+        .await
+        .map_err(pg_error("read the jobs of the rewrites"))?;
+    Ok(heavy
+        .iter()
+        .map(|m| {
+            let name = job(m);
+            let state = rows
+                .iter()
+                .find(|r| r.get::<_, &str>(0) == name)
+                .map_or_else(|| "waiting".to_owned(), |r| r.get(1));
+            Rewrite {
+                name: m.full_name(),
+                state,
+            }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tables;
+
+    // Property: the tables of a rewrite are the names after ALTER TABLE and OPTIMIZE TABLE, each once, without database
+    // or quotes; other statements and comments name none. Source of truth: the statement forms of the ClickHouse
+    // manual (ALTER, OPTIMIZE), read by hand.
+    #[test]
+    fn rewrite_tables_from_alter_and_optimize() {
+        let sql = "-- ALTER TABLE comment\nALTER TABLE bigbrotr.tags MATERIALIZE COLUMN v;\n\
+                   alter table `events` UPDATE x = 1 WHERE 1;\nOPTIMIZE TABLE tags FINAL;\nSELECT 1";
+        assert_eq!(tables(sql), ["tags", "events"]);
+        assert!(tables("").is_empty());
+    }
+}

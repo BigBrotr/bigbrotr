@@ -4,29 +4,89 @@
 //! The binary embeds the files, so an installer needs no source. A file is never edited after it merges: the ledger
 //! keeps the SHA-256 of each applied file, and a ledger that differs from the files of this binary, or that names a
 //! version above the last one it knows, is refused before anything is applied.
+//!
+//! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
+//! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
+//! released its shared hold (`lock`), applies, and deletes the announcement. With nothing pending it writes nothing.
 
+mod cmd;
+mod lock;
 pub mod users;
 
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use self::cmd::{
+    Applied, BackupCheck, BackupResult, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
+    SchemaAfter,
+};
+pub use self::lock::{SCHEMA_WAIT, SchemaLock};
+use crate::chain::{Clock, Wall};
+use crate::ops::backup::target::Target as BackupTarget;
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// One file `migrations/<engine>/NNNN_<name>.sql`.
+#[derive(Clone, Copy, Debug)]
 pub struct Migration {
     pub version: u32,
     pub name: &'static str,
     pub sql: &'static str,
 }
 
+/// What a file declares in its first line, `-- online` or `-- heavy` (docs/spec/data.md#migrations). A heavy file
+/// rewrites old data of ClickHouse: `migrate` applies the part before its line `-- rewrite`, and the statements after it
+/// wait for `migrate --confirm=<its full name>`; maintain runs them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Online,
+    Heavy,
+}
+
+/// The line of a heavy file after which its rewrite starts.
+const REWRITE: &str = "-- rewrite";
+
 impl Migration {
+    /// `NNNN_<name>`: the name that `--plan` prints and `--confirm` takes.
+    pub fn full_name(&self) -> String {
+        format!("{:04}_{}", self.version, self.name)
+    }
+
     /// The file name, `NNNN_<name>.sql`.
     pub fn file(&self) -> String {
-        format!("{:04}_{}.sql", self.version, self.name)
+        format!("{}.sql", self.full_name())
     }
 
     /// The fingerprint of the ledger: the SHA-256 of the file bytes, lower-case hex.
     pub fn sha256(&self) -> String {
         hex::encode(Sha256::digest(self.sql.as_bytes()))
+    }
+
+    /// `Heavy` when the first line is `-- heavy`; any other file is `Online`. The test `rewriting_alter_is_declared_heavy`
+    /// holds each file of this binary to one of the two lines.
+    pub fn kind(&self) -> Kind {
+        match self.sql.lines().next().map(str::trim_end) {
+            Some("-- heavy") => Kind::Heavy,
+            _ => Kind::Online,
+        }
+    }
+
+    /// The part that `migrate` applies, and the rewrite: an online file is all schema; a heavy file is cut at its line
+    /// `-- rewrite`.
+    pub fn parts(&self) -> (&'static str, Option<&'static str>) {
+        if self.kind() == Kind::Online {
+            return (self.sql, None);
+        }
+        let mut at = 0;
+        for line in self.sql.split_inclusive('\n') {
+            if line.trim_end() == REWRITE {
+                return (&self.sql[..at], Some(&self.sql[at + line.len()..]));
+            }
+            at += line.len();
+        }
+        (self.sql, None)
     }
 }
 
@@ -123,15 +183,37 @@ pub const POSTGRES: &[Migration] = &[
     },
 ];
 
-pub fn list(engine: Engine) -> &'static [Migration] {
-    match engine {
-        Engine::ClickHouse => CLICKHOUSE,
-        Engine::Postgres => POSTGRES,
+/// The migrations that one run knows: the files of this binary, or in a test those and a file of the test after them.
+#[derive(Clone, Copy, Debug)]
+pub struct Files<'a> {
+    pub clickhouse: &'a [Migration],
+    pub postgres: &'a [Migration],
+}
+
+impl<'a> Files<'a> {
+    pub const BINARY: Files<'static> = Files {
+        clickhouse: CLICKHOUSE,
+        postgres: POSTGRES,
+    };
+
+    pub fn of(self, engine: Engine) -> &'a [Migration] {
+        match engine {
+            Engine::ClickHouse => self.clickhouse,
+            Engine::Postgres => self.postgres,
+        }
+    }
+
+    fn last(self, engine: Engine) -> u32 {
+        self.of(engine).last().map_or(0, |m| m.version)
     }
 }
 
-/// `Apply` applies what is pending (the command `migrate`); `Check` only reads the ledgers, so a role refuses a
-/// schema it does not know before it starts.
+pub fn list(engine: Engine) -> &'static [Migration] {
+    Files::BINARY.of(engine)
+}
+
+/// `Apply` applies what is pending with the `Options::new` of a run with no backup target (the test kit); `Check` only
+/// reads the ledgers, so a role refuses a schema it does not know before it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Apply,
@@ -162,9 +244,54 @@ const LEDGER_POSTGRES: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
   applied timestamptz NOT NULL
 )";
 
-/// `pg_advisory_lock` key of `migrate`, "bbmigrat": two `migrate` of one installation never interleave. An
-/// advisory lock belongs to one database, so test databases never wait for each other.
+/// `pg_advisory_lock` key of `migrate`, "bbmigrat": two `migrate` of one installation never interleave, and a role
+/// takes an announcement as live only while a `migrate` holds this key (`SchemaLock::announced`). An advisory lock
+/// belongs to one database, so test databases never wait for each other.
 const LOCK: i64 = 0x6262_6d69_6772_6174;
+
+/// How a run reads its backup target.
+pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
+
+/// What one run of `migrate` does besides the engines.
+pub struct Options<'a> {
+    pub files: Files<'a>,
+    /// `--plan`: read what is pending and print it; write nothing.
+    pub plan: bool,
+    /// `--confirm=<migration>`: consent to the rewrite of this heavy migration.
+    pub confirm: Option<&'a str>,
+    /// The target of `BIGBROTR_BACKUP_URL`, read only when the backup check needs it, so a target that cannot be read
+    /// fails no run with nothing pending; `None`: no target, so no backup check.
+    pub backup: Option<&'a TargetOf<'a>>,
+    /// `--no-backup`: apply without the backup `pre-<release>`; a rollback is then impossible.
+    pub no_backup: bool,
+    /// The version of this binary: the backup before its migrations has the tag `pre-<release>`.
+    pub release: &'a str,
+    /// The longest wait for the schema lock in exclusive mode.
+    pub wait: Duration,
+    pub clock: &'a dyn Clock,
+}
+
+impl Options<'static> {
+    /// The files of this binary, no backup target, no flag, `SCHEMA_WAIT` on the wall clock.
+    pub fn new() -> Options<'static> {
+        Options {
+            files: Files::BINARY,
+            plan: false,
+            confirm: None,
+            backup: None,
+            no_backup: false,
+            release: env!("CARGO_PKG_VERSION"),
+            wait: SCHEMA_WAIT,
+            clock: &Wall,
+        }
+    }
+}
+
+impl Default for Options<'static> {
+    fn default() -> Options<'static> {
+        Options::new()
+    }
+}
 
 /// One applied file as the ledger records it.
 struct Row {
@@ -176,34 +303,95 @@ struct Row {
 /// Returns the steps that were pending, in the order of application: ClickHouse first, then PostgreSQL, each by
 /// version. With nothing pending it writes nothing.
 pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
+    let files = Files::BINARY;
     match mode {
-        Mode::Check => Ok(steps(pending(store).await?)),
-        Mode::Apply => {
-            let pg = store.postgres();
-            pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
-                .await
-                .map_err(pg_error("take the migrate lock"))?;
-            let applied = apply(store).await;
-            let unlocked = pg.execute("SELECT pg_advisory_unlock($1)", &[&LOCK]).await;
-            let applied = applied?;
-            unlocked.map_err(pg_error("release the migrate lock"))?;
-            Ok(steps(applied))
-        }
+        Mode::Check => Ok(steps(&pending(store, files).await?.todo)),
+        Mode::Apply => Ok(steps(&run_locked(store, &Options::new()).await?.applied)),
     }
+}
+
+/// One run of `migrate` with its options: the document that the command prints.
+pub async fn run(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
+    if o.plan {
+        return cmd::plan(store, o).await;
+    }
+    let done = run_locked(store, o).await?;
+    cmd::doc(store, o, &done).await
+}
+
+/// What a run that applies did.
+struct Done<'a> {
+    applied: Vec<(Engine, &'a Migration)>,
+    backup: BackupCheck,
+}
+
+/// Under the lock of `migrate`: the ledgers, the backup check, then with a migration pending the announcement, the
+/// schema lock, the files, and the end of the announcement; then the rewrite that `--confirm` names.
+async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
+    let pg = store.postgres();
+    pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
+        .await
+        .map_err(pg_error("take the migrate lock"))?;
+    let done = locked(store, o).await;
+    let unlocked = pg.execute("SELECT pg_advisory_unlock($1)", &[&LOCK]).await;
+    let done = done?;
+    unlocked.map_err(pg_error("release the migrate lock"))?;
+    Ok(done)
+}
+
+async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
+    lock::clear(store.postgres()).await?;
+    let todo = pending(store, o.files).await?.todo;
+    let confirm = o
+        .confirm
+        .map(|name| cmd::confirmed(o.files, name))
+        .transpose()?;
+    let backup = cmd::backup_check(store, o, &todo).await?;
+    if !todo.is_empty() {
+        let pg = store.postgres();
+        let last = todo.last().map(|(_, m)| m.full_name()).unwrap_or_default();
+        let announced = lock::announce(pg, last).await?;
+        let mut held = false;
+        let applied = async {
+            lock::exclusive(pg, o.wait, o.clock).await?;
+            held = true;
+            apply(store, &todo).await
+        }
+        .await;
+        let ended = lock::end(pg, announced, held).await;
+        applied?;
+        ended?;
+    }
+    if let Some(m) = confirm {
+        cmd::queue(store, m).await?;
+    }
+    Ok(Done {
+        applied: todo,
+        backup,
+    })
+}
+
+/// The ledgers as read, and what is pending.
+struct Pending<'a> {
+    todo: Vec<(Engine, &'a Migration)>,
+    /// The last version in the ledger of each engine, ClickHouse then PostgreSQL.
+    last: [u32; 2],
+    /// The versions in the ClickHouse ledger.
+    clickhouse: Vec<u32>,
 }
 
 /// Reads both ledgers and refuses before it applies anything: first a fingerprint that differs, then a newer
 /// schema (docs/spec/deploy.md#upgrade).
-async fn pending(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Error> {
+async fn pending<'a>(store: &Store, files: Files<'a>) -> Result<Pending<'a>, Error> {
     let ledgers = [
         (Engine::ClickHouse, clickhouse_ledger(store).await?),
         (Engine::Postgres, postgres_ledger(store).await?),
     ];
     for (engine, rows) in &ledgers {
-        check_fingerprints(*engine, rows)?;
+        check_fingerprints(files, *engine, rows)?;
     }
     for (engine, rows) in &ledgers {
-        let known = list(*engine).last().map_or(0, |m| m.version);
+        let known = files.last(*engine);
         if let Some(r) = rows.iter().find(|r| r.version > known) {
             return Err(Error::Newer {
                 engine: *engine,
@@ -214,20 +402,26 @@ async fn pending(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Err
     }
     let mut todo = Vec::new();
     for (engine, rows) in &ledgers {
-        for m in list(*engine)
+        for m in files
+            .of(*engine)
             .iter()
             .filter(|m| !rows.iter().any(|r| r.version == m.version))
         {
             todo.push((*engine, m));
         }
     }
-    Ok(todo)
+    let last = |rows: &[Row]| rows.iter().map(|r| r.version).max().unwrap_or(0);
+    Ok(Pending {
+        todo,
+        last: [last(&ledgers[0].1), last(&ledgers[1].1)],
+        clickhouse: ledgers[0].1.iter().map(|r| r.version).collect(),
+    })
 }
 
-fn steps(todo: Vec<(Engine, &'static Migration)>) -> Vec<Step> {
-    todo.into_iter()
+fn steps(todo: &[(Engine, &Migration)]) -> Vec<Step> {
+    todo.iter()
         .map(|(engine, m)| Step {
-            engine,
+            engine: *engine,
             version: m.version,
             name: m.name,
         })
@@ -235,10 +429,10 @@ fn steps(todo: Vec<(Engine, &'static Migration)>) -> Vec<Step> {
 }
 
 /// Every ledger row up to the last known version names a file of this binary, with its name and its SHA-256.
-fn check_fingerprints(engine: Engine, rows: &[Row]) -> Result<(), Error> {
-    let known = list(engine).last().map_or(0, |m| m.version);
+fn check_fingerprints(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<(), Error> {
+    let known = files.last(engine);
     for r in rows.iter().filter(|r| r.version <= known) {
-        match list(engine).iter().find(|m| m.version == r.version) {
+        match files.of(engine).iter().find(|m| m.version == r.version) {
             Some(m) if m.name == r.name && m.sha256() == r.sha256 => {}
             Some(m) => {
                 return Err(Error::Changed {
@@ -257,8 +451,7 @@ fn check_fingerprints(engine: Engine, rows: &[Row]) -> Result<(), Error> {
     Ok(())
 }
 
-async fn apply(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Error> {
-    let todo = pending(store).await?;
+async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Result<(), Error> {
     let mut target = Target {
         database: String::new(),
         reads_threads: 0,
@@ -278,13 +471,13 @@ async fn apply(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Error
             .await
             .map_err(pg_error("create the ledger"))?;
     }
-    for (engine, m) in &todo {
+    for (engine, m) in todo {
         match engine {
             Engine::ClickHouse => apply_clickhouse(store, m, &target).await?,
             Engine::Postgres => apply_postgres(store, m).await?,
         }
     }
-    Ok(todo)
+    Ok(())
 }
 
 /// What a ClickHouse statement needs from the engine that runs it: the database of the engine URL, and the
@@ -358,7 +551,8 @@ impl Target {
 /// `migrate::stopped_file_finishes`).
 async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Result<(), Error> {
     let ch = store.clickhouse();
-    for (i, statement) in statements(m.sql).into_iter().enumerate() {
+    // A heavy file: its schema part only; the rewrite waits for `--confirm` (`Migration::parts`).
+    for (i, statement) in statements(m.parts().0).into_iter().enumerate() {
         ch.query_raw(&target.statement(statement))
             // A user that the file creates takes the password of the engine URL (docs/spec/code.md#isolation).
             .param("password", &store.ch_password)
@@ -398,7 +592,7 @@ async fn apply_postgres(store: &Store, m: &Migration) -> Result<(), Error> {
         .await
         .map_err(pg_error(at.clone()))?;
     let done = async {
-        pg.batch_execute(m.sql).await?;
+        pg.batch_execute(m.parts().0).await?;
         pg.execute(
             "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES ($1, $2, $3, now())",
             &[&version, &m.name, &m.sha256()],

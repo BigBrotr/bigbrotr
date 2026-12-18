@@ -23,9 +23,9 @@ use std::fmt;
 use std::future::Future;
 
 use bigbrotr_core::doc::Document;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use url::ClickHouseUrl;
+
+pub use migrations::MigrateDoc;
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use blake3 as _;
@@ -111,6 +111,12 @@ pub enum Error {
     /// engine did not stop in 60 s, an earlier insert of this writer after a lost connection, or a query of another
     /// user. It holds no engine text, which holds the id and so the token (docs/spec/data.md#writer-stopped).
     ChainHeld { table: &'static str },
+    /// `migrate` waited `waited_s` for the schema lock, and these sessions still held it: it deleted its announcement
+    /// and applied nothing (docs/spec/deploy.md#upgrade).
+    SchemaHeld { waited_s: u64, holders: Vec<String> },
+    /// `migrate` refused before it wrote anything: no backup before a migration, or a `--confirm` that names no heavy
+    /// migration (docs/spec/cli.md#migrate). `fix` is the way on.
+    MigrateRefused { reason: String, fix: String },
 }
 
 impl Error {
@@ -122,7 +128,8 @@ impl Error {
             | Error::Changed { .. }
             | Error::Newer { .. }
             | Error::BackupRefused { .. }
-            | Error::PruneRefused { .. } => 2,
+            | Error::PruneRefused { .. }
+            | Error::MigrateRefused { .. } => 2,
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
             | Error::CollectLocked
@@ -132,7 +139,8 @@ impl Error {
             | Error::EpochInFlight { .. }
             | Error::BackupFailed { .. }
             | Error::PruneRunning { .. }
-            | Error::ChainHeld { .. } => 1,
+            | Error::ChainHeld { .. }
+            | Error::SchemaHeld { .. } => 1,
             Error::Behind { .. } => 3,
         }
     }
@@ -150,7 +158,8 @@ impl fmt::Display for Error {
             Error::Changed { engine, file } => write!(
                 f,
                 "migrations/{engine}/{file}: the SHA-256 in the {engine} ledger differs from the file of this binary; \
-                 a merged migration is never edited"
+                 a merged migration is never edited, so before v1.0 this stage cannot migrate the schema: stop the \
+                 installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
             ),
             Error::Newer {
                 engine,
@@ -180,6 +189,13 @@ impl fmt::Display for Error {
                 f,
                 "clickhouse: a query with the chain id of {table} still runs and was not stopped"
             ),
+            Error::SchemaHeld { waited_s, holders } => write!(
+                f,
+                "the schema lock is still held after {waited_s} s by: {}; the announcement is deleted, nothing was \
+                 applied, and the old roles go on",
+                holders.join("; ")
+            ),
+            Error::MigrateRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
         }
     }
 }
@@ -202,7 +218,9 @@ impl std::error::Error for Error {
             | Error::BackupFailed { .. }
             | Error::PruneRefused { .. }
             | Error::PruneRunning { .. }
-            | Error::ChainHeld { .. } => None,
+            | Error::ChainHeld { .. }
+            | Error::SchemaHeld { .. }
+            | Error::MigrateRefused { .. } => None,
         }
     }
 }
@@ -410,7 +428,7 @@ pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {
 #[derive(clap::Subcommand, Debug)]
 pub enum StoreCmd {
     /// Apply the pending migrations of both engines, then exit (docs/spec/cli.md#migrate)
-    Migrate,
+    Migrate(migrations::MigrateCmd),
     #[command(flatten)]
     Ops(ops::OpsCmd),
 }
@@ -425,13 +443,7 @@ pub enum Report {
 impl StoreCmd {
     pub async fn run(self, store: &Store) -> Result<Report, Error> {
         match self {
-            StoreCmd::Migrate => {
-                let steps = migrations::migrate(store, migrations::Mode::Apply).await?;
-                for step in &steps {
-                    tracing::info!(engine = %step.engine, version = step.version, name = step.name, "migration applied");
-                }
-                Ok(Report::Migrate(MigrateDoc::new(steps)))
-            }
+            StoreCmd::Migrate(cmd) => cmd.run(store).await.map(Report::Migrate),
             StoreCmd::Ops(cmd) => cmd.run(store).await.map(Report::Ops),
         }
     }
@@ -446,61 +458,6 @@ impl StoreCmd {
         std::iter::once(migrate)
             .chain(ops::OpsCmd::DOCUMENTS.iter().copied())
             .collect()
-    }
-}
-
-/// `bigbrotr.migrate/1`: what one `migrate` applied (docs/spec/cli.md#migrate).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct MigrateDoc {
-    // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
-    pub format: MigrateFormat,
-    pub ok: bool,
-    /// The migrations this run applied, in order; empty when nothing was pending.
-    pub applied: Vec<Applied>,
-    /// The last migration of each engine after the run: the last one this binary knows.
-    pub schema: SchemaAfter,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum MigrateFormat {
-    #[serde(rename = "bigbrotr.migrate/1")]
-    V1,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Applied {
-    /// `clickhouse` or `postgres`.
-    pub engine: String,
-    pub version: u32,
-    /// The name part of the file, `record` of `0001_record.sql`.
-    pub name: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SchemaAfter {
-    pub clickhouse: u32,
-    pub postgres: u32,
-}
-
-impl MigrateDoc {
-    fn new(steps: Vec<migrations::Step>) -> MigrateDoc {
-        let last = |engine| migrations::list(engine).last().map_or(0, |m| m.version);
-        MigrateDoc {
-            format: MigrateFormat::V1,
-            ok: true,
-            applied: steps
-                .into_iter()
-                .map(|s| Applied {
-                    engine: s.engine.name().to_owned(),
-                    version: s.version,
-                    name: s.name.to_owned(),
-                })
-                .collect(),
-            schema: SchemaAfter {
-                clickhouse: last(Engine::ClickHouse),
-                postgres: last(Engine::Postgres),
-            },
-        }
     }
 }
 
@@ -838,7 +795,7 @@ mod tests {
         assert_eq!(names::<Cli>(), want);
         assert!(matches!(
             Cli::try_parse_from(["bigbrotr", "migrate"]).unwrap().cmd,
-            super::StoreCmd::Migrate
+            super::StoreCmd::Migrate(_)
         ));
     }
 }
