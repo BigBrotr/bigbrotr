@@ -7,15 +7,17 @@ mod date;
 mod deploy;
 mod doc;
 mod logs;
+mod maintain;
 mod metrics;
 mod probe;
+mod prune;
 mod render;
 mod status;
 
 use std::process::ExitCode;
 
 use bigbrotr_core::doc::ProblemDoc;
-use bigbrotr_store::ops::OpsReport;
+use bigbrotr_store::ops::OpsCmd;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
@@ -82,6 +84,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             &metrics::reference_registry(),
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
+        Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
         Command::Store(cmd) => store(cmd, out),
         // collect counts into the handles with #1286 (lane collect).
         Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
@@ -142,8 +145,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Key(KeyCmd::Import { .. }) => ended(unbuilt("key import identity"), out),
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
-        // #625: the maintain role; #620: the rebuild of one table.
-        Command::Maintain { cmd: None } => ended(unbuilt("maintain"), out),
+        // #625: the jobs of the maintain role; #620: the rebuild of one table.
+        Command::Maintain { cmd: None } => maintain::role(out),
         Command::Maintain {
             cmd: Some(MaintainCmd::Rebuild { .. }),
         } => ended(unbuilt("maintain rebuild"), out),
@@ -238,13 +241,8 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
     });
     match report {
         Ok(Report::Migrate(doc)) => out.document(&doc, |style| render::migrate(&doc, style)),
-        Ok(Report::Ops(report)) => match out.document(&report, |style| match &report {
-            OpsReport::Doctor(doc) => render::doctor(doc, style),
-            OpsReport::Scrub(doc) => render::scrub(doc, style),
-            OpsReport::Reconcile(doc) => doc.text(),
-            OpsReport::Backup(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
-            OpsReport::Prune(doc) => doc.render(bigbrotr_store::ops::Marks::PIPE),
-        }) {
+        Ok(Report::Ops(report)) => match out.document(&report, |style| render::ops(&report, style))
+        {
             0 => report.exit_code(),
             failed => failed,
         },
@@ -266,6 +264,35 @@ fn schema_docs(out: &Out) -> u8 {
     match text {
         Ok(text) => out.raw(&text),
         Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
+    }
+}
+
+/// What the file of `-c` gives, checked as `config check` checks it. `Err` is the exit code after the problem, whose
+/// title ends with `without`: what the command cannot do without the file.
+fn derived(global: &Global, out: &Out, without: &str) -> Result<config::Derived, u8> {
+    let checked = config::check(
+        &global.config,
+        date::Date::today(),
+        config::seeds::Seeds::load(),
+    );
+    match checked.valid.or(checked.unbuilt) {
+        Some((_, derived)) => Ok(derived),
+        None => Err(out.problem(
+            &ProblemDoc::new(
+                "config",
+                format!("{} has an error, so {without}", global.config.display()),
+                400,
+                checked
+                    .errors
+                    .first()
+                    .map_or_else(String::new, |f| f.message.clone()),
+                vec![format!(
+                    "bigbrotr config check -c {}",
+                    global.config.display()
+                )],
+            ),
+            2,
+        )),
     }
 }
 

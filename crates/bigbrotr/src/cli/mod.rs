@@ -1,7 +1,7 @@
 //! The command tree, the global options and the one output type (docs/spec/cli.md#rules, #output): data on stdout,
 //! logs on stderr; with `--json` one document on stdout, a `bigbrotr.problem/1` for a failed command.
 
-use std::io::{IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 
 use bigbrotr_core::doc::ProblemDoc;
@@ -377,6 +377,14 @@ impl Out {
         exit
     }
 
+    /// A question on a terminal (docs/spec/cli.md#rules): `text`, rendered with the marks of stderr, then `prompt` on
+    /// stderr, so stdout keeps only the result; the answer is one line of stdin, `None` at its end.
+    pub(crate) fn ask(&self, text: impl FnOnce(&Style) -> String, prompt: &str) -> Option<String> {
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(text(&self.stderr_style).as_bytes());
+        answer(prompt, &mut std::io::stdin().lock(), &mut err)
+    }
+
     /// One line on stderr and no document: the reason of `health` (docs/spec/cli.md#short-commands).
     pub(crate) fn line(&self, text: &str) {
         self.stderr(&format!("{text}\n"));
@@ -401,6 +409,22 @@ fn stdout(text: &str) -> u8 {
     }
 }
 
+/// The longest answer read: every name that a question asks for (a month, a host, a URL) is shorter.
+const ANSWER_BYTES: u64 = 1024;
+
+/// `prompt` on `output`, then one line of `input` without the spaces around it; `None` at the end of the input, on a
+/// read error or on bytes that are not UTF-8.
+fn answer(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Option<String> {
+    let _ = output
+        .write_all(prompt.as_bytes())
+        .and_then(|()| output.flush());
+    let mut line = String::new();
+    match input.take(ANSWER_BYTES).read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim().to_owned()),
+    }
+}
+
 /// A usage error under `--json`: clap wrote the text on stderr, so only the document goes out, before `Out` exists.
 pub(crate) fn usage_doc(problem: &ProblemDoc) {
     if let Ok(json) = serde_json::to_string(problem) {
@@ -416,6 +440,27 @@ pub(crate) fn no_color() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: the prompt goes out before the read, the answer is the first line without its line end and the spaces
+    // around it, and an empty input or bytes that are not UTF-8 give no answer. Source of truth: the dialog of
+    // docs/spec/cli.md#prune ("Type the month to confirm: 2025-01"), read by hand.
+    #[test]
+    fn answer_reads_one_line() {
+        let mut shown = Vec::new();
+        let got = answer(
+            "Type the month to confirm: ",
+            &mut &b" 2025-01\r\nmore\n"[..],
+            &mut shown,
+        );
+        assert_eq!(got.as_deref(), Some("2025-01"));
+        assert_eq!(shown, b"Type the month to confirm: ");
+        assert_eq!(answer("", &mut &b""[..], &mut Vec::new()), None);
+        assert_eq!(answer("", &mut &b"\xff\xfe\n"[..], &mut Vec::new()), None);
+        // A line longer than any name is cut, never read whole.
+        let long = vec![b'1'; 10_000];
+        let got = answer("", &mut &long[..], &mut Vec::new()).unwrap();
+        assert_eq!(got.len(), 1024);
+    }
 
     // Property: a day is one day, a month its whole month, a range runs from the start of `from` to the end of `to`.
     // Source of truth: docs/spec/cli.md#grammar (a month means its first day for a start and its end for an end).

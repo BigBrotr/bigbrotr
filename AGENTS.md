@@ -19,7 +19,7 @@ Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered".
 
 ## Worker loop
 
-A session is the coordinator (`docs/LOOP.md`) unless started as the implementer of a bundle (up to 5 issues of one lane and milestone), which:
+A session is the coordinator (`docs/LOOP.md`) unless started as the implementer of a bundle (up to 8 issues of one lane and milestone), which:
 
 1. Reads `gh issue view <each> --comments`. One bundle = the branch that the start line names (the pushed one of an earlier run, else new, named after the first) = one PR = one review = one train entry.
 2. Makes it work end to end, then right: tests on real engines, clean code.
@@ -45,7 +45,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 | Rule | Replaces in the playbook |
 |---|---|
-| One PR = a bundle of up to 5 issues of one lane and milestone, no line limit | rule 7: under 400 lines |
+| One PR = a bundle of up to 8 issues of one lane and milestone, no line limit | rule 7: under 400 lines |
 | A fresh reviewer reads every PR and every commit after the last "Review:"; escalation: the rule in `DECISIONS.md` | rule 14: by risk; round 4 goes to the plan |
 | Stages v0.1 to v0.10, then v1.0 "validate"; no patch release but a serious security or data-loss fix from v1.0 | rule 19: any version |
 | A close consolidates: dogfood, simplify, tests and mutants, CI, then the run's report; the owner tags | rule 16: the `medium` close pass |

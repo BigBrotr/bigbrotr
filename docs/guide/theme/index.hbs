@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{!-- The site runs no script: the policy stops any script or foreign resource that a page could bring. --}}
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>{{ title }}</title>
+<link rel="icon" href="{{ path_to_root }}assets/mark/favicon.svg">
+<link rel="stylesheet" href="{{ path_to_root }}assets/bigbrotr.css">
+<link rel="stylesheet" href="{{ path_to_root }}assets/guide.css">
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar"><div class="in">
+  <a class="brand" href="{{ path_to_root }}@UP@index.html"><img src="{{ path_to_root }}assets/mark/small.svg" width="24" height="24" alt="">BigBrotr</a>
+  <nav aria-label="Site"><a href="{{ path_to_root }}@UP@docs/dev/index.html">Documents</a><a href="{{ path_to_root }}@UP@operators/index.html">Operators</a><a href="{{ path_to_root }}@UP@design/index.html">Design</a><a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></nav>
+  <span class="end">@LABEL@</span>
+</div></header>
+
+<main class="wrap dsite">
+<details class="side dnav">
+  <summary><span><b>Pages</b> <span class="where">{{ chapter_title }}</span></span><span class="open"></span></summary>
+  <nav aria-label="Pages">@NAV@</nav>
+</details>
+
+<article class="dbody" id="main">
+{{{ content }}}
+
+<nav class="pn" aria-label="Previous and next page">
+{{#if previous}}<a class="prev" href="{{ path_to_root }}{{ previous.link }}"><span>Previous</span><b>{{ previous.title }}</b></a>{{/if}}
+{{#if next}}<a class="next" href="{{ path_to_root }}{{ next.link }}"><span>Next</span><b>{{ next.title }}</b></a>{{/if}}
+</nav>
+</article>
+</main>
+
+<footer class="foot-web"><div class="wrap">
+  <p>BigBrotr, @LABEL@&nbsp;· built from <code>docs/guide/</code> at <span class="d">@COMMIT@</span>&nbsp;· MIT or Apache-2.0&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></p>
+</div></footer>
+</body>
+</html>
