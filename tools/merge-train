@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Merge the ready PRs as one train: dev plus the PRs, the full gate once on the result, merge in that order.
+"""Merge the ready PRs as one train: dev plus the PRs, one gate on the result (a run of hosted CI), merge in that order.
 
-usage: tools/merge-train [--max N] [--owner N] [--steps] [--self-test]
+usage: tools/merge-train [--max N] [--owner N] [--local] [--steps] [--self-test]
 
 One train at a time: a run holds flock on .git/merge-train.lock for its whole run; a second run prints
 "train: running" and exits 0, but a run with --owner waits for the lock (--steps takes no lock).
@@ -53,17 +53,25 @@ critical issue), "since" (its last review comment or commit, else its creation: 
 (the Lane lines of the issues it closes).
 0. Run tools/promote (main moves to the newest commit of dev with a green hosted run), then "tools/longrun start"
    when that file exists. Their failure stops nothing. Remove the checkouts of trains that died (train-* under
-   $BB_CACHE_DIR, default /work/cache: no train runs beside this one). Once a day (.git/cleanup-day): remove the
+   $BB_CACHE_DIR, default /work/cache: no train runs beside this one) and their branches train/* on origin. Once a
+   day (.git/cleanup-day): remove the
    worktrees under .claude/worktrees of the main checkout, with their target directories and local branches, whose
    branch is the head of a merged or closed PR, or whose HEAD is in one (an ancestor of its head commit).
 1. Fetch. Build the train in a temporary worktree under $BB_CACHE_DIR (else the temporary directory of the system):
    origin/dev, then the squash of each ready PR. A PR that does not apply is dropped: status failure, "conflict in
    the train", and a PR comment.
-2. Run the gate once on the train: tools/gate full --no-status <commit> ($GATE in its place only in the
+2. Run the gate once on the train. The gate of a commit is a run of hosted CI: the commit is pushed as a branch
+   train/<time>-<pid>-<n> (MERGE_TRAIN=1: tools/hooks/pre-push passes it with no fast gate), ci.yml starts on it by
+   workflow_dispatch, and the conclusion of the run is the verdict: success is green, failure is red. Such a run has
+   the test shares, checks and release-build: every test and check of tools/gate full, and the release tests; no
+   cargo audit, no fuzz, no image and no reporter issue (.github/workflows/ci.yml). The branch is deleted after the
+   run. No verdict (ci.yml did not start, no run in START seconds, a run that was cancelled or did not end in LIMIT
+   seconds): the line "gate: no verdict", and the gate of that commit runs on this host.
+   --local: every gate runs on this host: tools/gate full --no-status <commit> ($GATE in its place only in the
    self-test; a real run ignores GATE with a line), with GATE_TRAIN=1: this gate keeps its priority, every other
-   gate runs at a lower one (tools/gate, "Priority"). A train whose tree
-   passed before (.git/green-trees) is not gated again. The gate line logs the seconds and "N tests" when the gate
-   prints them.
+   gate runs at a lower one (tools/gate, "Priority").
+   A train whose tree passed before (.git/green-trees) is not gated again. The gate line logs the seconds, "N tests"
+   when the gate prints them (a hosted run: the sum of its shares) and the hosted run.
 3. Red: run the gate on origin/dev alone. Red: run it once more. Green the second time: the line "flaky", and
    the gate runs on the whole train once more, then halves as below (a flaky test must not stop every merge).
    Red twice: drop nothing, print the log, open the reporter
@@ -71,7 +79,8 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    when that issue was already open for over DEFECT_HOURS; else exit 0.
    Green there: halve. Gate dev plus the first half; green: keep it, then settle the second half on top of it;
    red: settle that half the same way. A single PR that turns the gate red is dropped: status failure, "gate red
-   in the train", and the end of the log as a PR comment. One bad PR in n costs about log2(n) more gates.
+   in the train", and the end of the log as a PR comment (a hosted run: the run and the end of the log of each
+   failed job). One bad PR in n costs about log2(n) more gates.
    No PR red in the end: the line "flaky".
 4. Write the status success on the head of each PR that is left; merge them in order with
    gh pr merge --squash. Then the tree of origin/dev must equal the tree of the train: exit 1 if not.
@@ -81,7 +90,8 @@ Log: the train, gate, dropped, merged, fix, flaky and blocked lines go to .git/l
 tools/status read them. "fix #N <head> round R: <reason>" (round: the comments that started a fix); "dropped #N:
 <reason>; lanes <lane>, ..." (the lanes of the issues the PR closes).
 Tested by --self-test, in a temporary directory: the steps, the trust filter, the git path, halving, the two
-failure paths and the gh calls against a fake gh. Not tested until a project runs it: GitHub itself.
+failure paths and the gh calls against a fake gh, which also plays hosted CI (a run of a branch is the test gate on
+its commit). Not tested until a project runs it: GitHub itself.
 """
 import argparse, datetime, fcntl, functools, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
@@ -95,9 +105,12 @@ PAGE, MAX_PRS = 40, 100   # commits and their authors make GitHub count about 10
 DEFECT_HOURS = 24         # as tools/next: a red dev older than this stops the run
 RED_DEV = "gate/dev failed"  # the reporter issue of a dev that is red twice in a row
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
+BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
+POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a run to appear; for a run to end (its
+                                    # jobs stop themselves after 14 minutes: .github/workflows/ci.yml)
 
-def run(*cmd, cwd=None, check=True):
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+def run(*cmd, cwd=None, check=True, env=None):
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
     if check and p.returncode != 0:
         sys.exit("tools/merge-train: %s failed: %s" % (" ".join(cmd), (p.stderr or p.stdout).strip()))
     return p
@@ -312,7 +325,9 @@ def add(wt, car):
     if run("git", "merge", "--squash", car["head"], cwd=wt, check=False).returncode != 0:
         git("reset", "--hard", cwd=wt)
         return False
-    run("git", "commit", "--quiet", "-m", car["title"], cwd=wt, check=False)  # nothing to commit: already in dev
+    # Nothing to commit: already in dev. No "#" in the message: the commit is pushed for its hosted run, and GitHub
+    # would add a line to the page of each PR and issue that it names. The merge makes the real commit.
+    run("git", "commit", "--quiet", "-m", car["title"].replace("#", "no. "), cwd=wt, check=False)
     return True
 
 def green_trees(repo):
@@ -324,22 +339,91 @@ def gate_command():
         print("merge-train: GATE is ignored outside the self-test")
     return os.environ["GATE"] if os.environ.get("GATE") and SELF_TEST else "tools/gate full --no-status"
 
-def gate(repo, wt, what, reuse=True):
+def push(repo, *refs):
+    """Push branches of hosted gates. MERGE_TRAIN=1: tools/hooks/pre-push passes a branch train/* with no fast gate."""
+    return run("git", "push", "--quiet", "--force", "origin", *refs, cwd=repo, check=False, env=dict(os.environ, MERGE_TRAIN="1"))
+
+def gh_json(*args):
+    """The JSON that a gh call prints, or None when the call fails or prints none."""
+    p = run("gh", *args, check=False)
+    try:
+        return json.loads(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        return None
+
+def run_log(number, jobs):
+    """The failed jobs of a hosted run and the end of the log of each, but the job gate, which only sums the others."""
+    failed, ends = [j["name"] for j in jobs or [] if j.get("conclusion") == "failure" and j["name"] != "gate"], {}
+    for line in run("gh", "run", "view", str(number), "--log-failed", check=False).stdout.splitlines():
+        job, _, text = (line.split("\t", 2) + ["", ""])[:3]
+        if job != "gate":  # no time stamp and no colour: the comment of a drop holds 1,500 characters
+            ends.setdefault(job, []).append(re.sub(r"\x1b\[[0-9;]*m", "", re.sub(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ", "", text)))
+    room = 1200 // max(len(ends), 1)
+    return "failed jobs: %s\n%s" % (", ".join(failed) or "none named", "\n".join("--- %s\n%s" % (j, "\n".join(l)[-room:]) for j, l in ends.items()))
+
+def hosted(repo, commit):
+    """Gate a commit on hosted CI: push it as a branch train/*, start ci.yml on it, wait for the run. Returns (verdict,
+    text, tests, run): verdict True for a run that ends in success, False for failure, None for no verdict (text says
+    why); tests: the tests that its shares passed, None when the log does not say."""
+    branch = "%s%s-%d-%d" % (BRANCH, datetime.datetime.now(datetime.timezone.utc).strftime("%m%dT%H%M%S"), os.getpid(), hosted.n)
+    hosted.n, number, start = hosted.n + 1, None, time.time()
+    try:
+        p = push(repo, "%s:refs/heads/%s" % (commit, branch))
+        if p.returncode:
+            return None, "the push of %s failed: %s" % (branch, (p.stderr or p.stdout).strip()[-300:]), None, None
+        p = run("gh", "workflow", "run", "ci.yml", "--ref", branch, check=False)
+        if p.returncode:
+            return None, "ci.yml did not start: " + (p.stderr or p.stdout).strip()[-300:], None, None
+        found = re.search(r"/actions/runs/(\d+)", p.stdout + p.stderr)  # gh prints the run when GitHub names it
+        number = int(found.group(1)) if found else None
+        while True:
+            if not number:  # an older gh names no run: the one run of this branch
+                seen = gh_json("run", "list", "--workflow", "ci.yml", "--branch", branch, "--event", "workflow_dispatch", "--limit", "1", "--json", "databaseId")
+                number = seen[0]["databaseId"] if seen else None
+                if not number and time.time() - start > START:
+                    return None, "no run of ci.yml on %s in %d s" % (branch, START), None, None
+            state = gh_json("run", "view", str(number), "--json", "status,conclusion,url,jobs") if number else None
+            if state and state.get("status") == "completed":
+                number, done = None, number  # ended: nothing to cancel
+                verdict, where = {"success": True, "failure": False}.get(state.get("conclusion")), "hosted run %s: " % (state.get("url") or done)
+                if verdict is None:
+                    return None, where + "its conclusion is %s" % state.get("conclusion"), None, done
+                if not verdict:
+                    return False, where + run_log(done, state.get("jobs")), None, done
+                # "gate/tests 1/4 success for <commit> in 198s, 194 tests": the last line of each share
+                counts = re.findall(r"gate/\S+(?: \d+/\d+)? success for \w+ in \d+s, (\d+) tests", run("gh", "run", "view", str(done), "--log", check=False).stdout)
+                return True, where + "success", sum(map(int, counts)) if counts else None, done
+            if time.time() - start > LIMIT:
+                return None, "hosted run %s did not end in %d s" % (number, LIMIT), None, number
+            time.sleep(POLL)
+    finally:
+        number and run("gh", "run", "cancel", str(number), check=False)  # no verdict, or this process was stopped
+        push(repo, ":refs/heads/" + branch)
+hosted.n = 0
+
+def gate(repo, wt, what, reuse=True, far=False):
     """(green, the end of the log, seconds). A tree of a train that passed before is green with no run; dev alone
-    always runs, because it asks whether the host or a flaky test turns a green tree red."""
+    always runs, because it asks whether the host or a flaky test turns a green tree red. far: the gate is a run of
+    hosted CI; with no verdict from it, and without far, the gate runs on this host."""
     tree, path = git("rev-parse", "HEAD^{tree}", cwd=wt), green_trees(repo)
     if reuse and os.path.exists(path) and tree in open(path).read().split():
         log(repo, "gate: green, tree seen before (%s)" % what)
         return True, "", 0
-    start = time.time()
-    cmd = "%s %s" % (gate_command(), git("rev-parse", "HEAD", cwd=wt))
-    p = subprocess.run(cmd, shell=True, cwd=repo, capture_output=True, text=True, env=dict(os.environ, GATE_TRAIN="1"))
-    tests = re.search(r" in \d+s, (\d+) tests", p.stdout)  # the last line of tools/gate full
-    log(repo, "gate: %s in %ds%s (%s)" % ("green" if p.returncode == 0 else "red", time.time() - start, ", %s tests" % tests.group(1) if tests else "", what))
-    if p.returncode == 0:
+    start, commit, ok = time.time(), git("rev-parse", "HEAD", cwd=wt), None
+    if far:
+        ok, text, tests, number = hosted(repo, commit)
+        log(repo, "gate: %s in %ds%s (%s)%s%s" % ("no verdict" if ok is None else "green" if ok else "red", time.time() - start, ", %d tests" % tests if tests else "",
+                                                 what, ", run %d" % number if number else "", ": " + text if ok is None else ""))
+    if ok is None:
+        start = time.time()
+        p = subprocess.run("%s %s" % (gate_command(), commit), shell=True, cwd=repo, capture_output=True, text=True, env=dict(os.environ, GATE_TRAIN="1"))
+        tests = re.search(r" in \d+s, (\d+) tests", p.stdout)  # the last line of tools/gate full
+        ok, text = p.returncode == 0, (p.stdout + p.stderr)[-1500:]
+        log(repo, "gate: %s in %ds%s (%s)" % ("green" if ok else "red", time.time() - start, ", %s tests" % tests.group(1) if tests else "", what))
+    if ok:
         with open(path, "a") as f:
             f.write(tree + "\n")
-    return p.returncode == 0, (p.stdout + p.stderr)[-1500:], int(time.time() - start)
+    return ok, text, int(time.time() - start)
 
 def cache():  # the directory of the train's checkouts
     return CACHE if os.path.isdir(CACHE) else tempfile.gettempdir()
@@ -350,6 +434,12 @@ def stale_trains(repo, where=None):
         run("git", "worktree", "remove", "--force", os.path.join(tmp, "train"), cwd=repo, check=False)
         shutil.rmtree(tmp, ignore_errors=True)
     run("git", "worktree", "prune", cwd=repo, check=False)
+
+def stale_branches(repo):
+    """Delete the branches of the hosted gates of trains that died (train/* on origin): the lock says no other train runs."""
+    heads = run("git", "ls-remote", "--heads", "origin", BRANCH + "*", cwd=repo, check=False).stdout.split()[1::2]
+    heads and push(repo, *[":" + h for h in heads])
+    return heads
 
 def locked(repo, wait=False):
     """The open lock file of the train (flock, held until this process ends), or None when another train holds it;
@@ -366,8 +456,9 @@ def locked(repo, wait=False):
         f.close()
         return None
 
-def build(repo, cars, drop):
-    """Return (the cars that stay, the commit of the train, gate seconds), or the log when dev itself is red twice."""
+def build(repo, cars, drop, far=False):
+    """Return (the cars that stay, the commit of the train, gate seconds), or the log when dev itself is red twice.
+    far: each gate is a run of hosted CI."""
     with tempfile.TemporaryDirectory(prefix="train-", dir=cache()) as tmp:
         wt = os.path.join(tmp, "train")
         git("worktree", "add", "--quiet", "--detach", wt, "origin/dev", cwd=repo)
@@ -381,7 +472,7 @@ def build(repo, cars, drop):
         def check(what):
             tree = git("rev-parse", "HEAD^{tree}", cwd=wt)
             if tree not in reds:
-                ok, text, _ = gate(repo, wt, what)
+                ok, text, _ = gate(repo, wt, what, far=far)
                 if ok:
                     return True, ""
                 reds[tree] = text
@@ -406,12 +497,12 @@ def build(repo, cars, drop):
             return left + settle(kept + left, cars[half:])
         try:
             kept = lay(cars)
-            ok, settle.log, secs = gate(repo, wt, "train of %d" % len(kept)) if kept else (True, "", 0)
+            ok, settle.log, secs = gate(repo, wt, "train of %d" % len(kept), far=far) if kept else (True, "", 0)
             if not ok:  # the whole train is not put in reds: a train that is green PR by PR is "flaky"  # the failure path: dev alone, then halving
                 git("reset", "--quiet", "--hard", "origin/dev", cwd=wt)
-                base_ok, base_log, _ = gate(repo, wt, "dev alone", reuse=False)
+                base_ok, base_log, _ = gate(repo, wt, "dev alone", reuse=False, far=far)
                 if not base_ok:  # once more: a flaky test or a host hiccup must not stop the run
-                    base_ok, base_log, _ = gate(repo, wt, "dev alone again", reuse=False)
+                    base_ok, base_log, _ = gate(repo, wt, "dev alone again", reuse=False, far=far)
                     if not base_ok:
                         return base_log
                     log(repo, "flaky: dev alone was red, then green; the train runs once more")
@@ -482,8 +573,9 @@ def sweep(repo, closed, day, mark=None):
         out.write(day + "\n")
     return gone
 
-def train(repo, cars, local=False):
-    """local (the self-test only): the cars are branches of origin, and the train lands with a push."""
+def train(repo, cars, local=False, far=False):
+    """local (the self-test only): the cars are branches of origin, and the train lands with a push. far: each gate
+    is a run of hosted CI."""
     def drop(car, reason, text):
         log(repo, "dropped %s: %s%s" % (car["name"], reason, "; lanes " + ", ".join(car["lanes"]) if car.get("lanes") else ""))
         if not local:
@@ -493,7 +585,7 @@ def train(repo, cars, local=False):
         return print("train: empty") or 0
     stamp(repo)
     log(repo, "train: " + " ".join(c["name"] for c in cars))
-    built = build(repo, cars, drop)
+    built = build(repo, cars, drop, far)
     if isinstance(built, str):
         print("the gate is red on dev itself twice; no PR was dropped\n" + built)
         return 0 if local else red_dev(repo, built)
@@ -518,9 +610,28 @@ def cars_of(rows, limit):
     return cars[:limit] if limit else cars
 
 FAKE_GH = r'''#!/usr/bin/env python3
-import os, subprocess, sys
+import json, os, subprocess, sys
 a, tmp = sys.argv[1:], os.environ["FAKE"]
 open(tmp + "/calls", "a").write(" ".join(a).split("\n")[0] + "\n")
+if a[:2] == ["pr", "comment"]:
+    open(tmp + "/comment", "w").write(a[-1])
+if a[:2] == ["workflow", "run"]:  # hosted CI: a run of the branch; its conclusion is the test gate ($GATE) on the commit
+    if os.environ.get("FAKE_HOSTED") == "down":
+        sys.exit("HTTP 503: no hosted CI")
+    sha = subprocess.run(["git", "ls-remote", "origin", "refs/heads/" + a[-1]], capture_output=True, text=True).stdout.split()[0]
+    p = subprocess.run(os.environ["GATE"] + " " + sha, shell=True, capture_output=True, text=True, env=dict(os.environ, GATE_TRAIN="1"))
+    with open(tmp + "/runs", "a") as f:
+        f.write(json.dumps({"conclusion": os.environ.get("FAKE_HOSTED") or ("failure" if p.returncode else "success"), "log": p.stdout + p.stderr}) + "\n")
+    print("https://github.com/o/r/actions/runs/%d" % len(open(tmp + "/runs").readlines()))
+if a[:2] == ["run", "view"]:
+    r, at = json.loads(open(tmp + "/runs").readlines()[int(a[2]) - 1]), "\t2026-01-01T00:00:00.0000000Z "
+    if "--log-failed" in a:
+        print("".join("tests 1/4\tShare 1/4%s\x1b[36;1m%s\x1b[0m\n" % (at, l) for l in r["log"].splitlines()) + "gate\tEach share" + at + "false")
+    elif "--log" in a:
+        print("".join("%s\tThe gate%sgate/%s success for abc in 3s, %d tests\n" % (j, at, j, n) for j, n in (("tests 1/4", 7), ("tests 2/4", 5), ("checks", 0))))
+    else:
+        print(json.dumps({"status": "completed", "conclusion": r["conclusion"], "url": "https://github.com/o/r/actions/runs/" + a[2],
+                          "jobs": [{"name": n, "conclusion": r["conclusion"]} for n in ("tests 1/4", "gate")]}))
 if a[:2] == ["issue", "list"]:
     print(os.environ.get("FAKE_ISSUES", "[]"))
 if a[:2] == ["api", "--paginate"] and "/files" in a[2]:  # the pages of the files API, joined; FAKE_FILES "fail": an error
@@ -535,7 +646,7 @@ if a[:2] == ["pr", "merge"]:  # what GitHub does: the squash of the head onto de
 STEPS = steps  # the self-test binds the lists of tools/profile to it
 
 def self_test():
-    global SELF_TEST
+    global SELF_TEST, POLL
     here = os.path.dirname(os.path.abspath(__file__))
     import importlib.machinery, importlib.util  # the lists of tools/profile: no copy here
     loader = importlib.machinery.SourceFileLoader("profile_lists", os.path.join(here, "profile"))
@@ -858,12 +969,80 @@ def self_test():
         assert "s1" not in git("branch", cwd=work).split() and "q-open" in git("branch", cwd=work), git("branch", cwd=work)
         assert sweep(work, closed + [{"headRefName": "q-open", "headRefOid": heads[0]}], "2026-02-10", mark) == [], "once a day"
         assert [os.path.basename(g) for g in sweep(work, closed + [{"headRefName": "q-open", "headRefOid": heads[0]}], "2026-02-11", mark)] == ["c"]
+        print("--- 10. hosted CI: the gate of a train is a run of ci.yml on a branch train/*; a green train merges, the branch goes")
+        POLL = 0
+        gate_sh, loop = "sh %s" % os.path.join(tmp, "gate.sh"), os.path.join(work, ".git", "loop.log")
+        on_origin = lambda ref: run("git", "ls-remote", "origin", ref, cwd=work).stdout.split()[:1]
+        def far(*names, gate=gate_sh):  # a hosted train of branches of origin: (the exit code, its log lines, its gh calls)
+            os.environ["GATE"], before = gate, len(calls())
+            code = train(work, [{"name": b, "head": "origin/" + b, "title": b} for b in names], local=True, far=True)
+            return code, open(loop).read().split("train: " + " ".join(names))[-1], calls()[before:]
+        def branches(*specs):
+            for branch, name in specs:
+                commit(branch, name, "x\n")
+            git("switch", "--quiet", "dev", cwd=work)
+        branches(("h1", "h1.txt"), ("h2", "h2.txt"))
+        code, text, made = far("h1", "h2")
+        assert code == 0 and "merged: h1 h2;" in text and re.search(r"gate: green in \d+s, 12 tests \(train of 2\), run \d+\n", text), text
+        assert made[0].startswith("workflow run ci.yml --ref train/") and len(made) == 3 and not on_origin("refs/heads/train/*"), made
+        print("--- 11. hosted CI: a red train: dev alone and each step of the halving is a hosted run; the bad PR is dropped")
+        branches(("i1", "i1.txt"), ("i2", "BAD"), ("i3", "i3.txt"))
+        code, text, made = far("i1", "i2", "i3")
+        assert code == 0 and "merged: i1 i3;" in text and "dropped i2: gate red in the train" in text and text.count("dropped") == 1, text
+        assert sum(c.startswith("workflow run") for c in made) == text.count("), run ") == 6 and re.search(r"gate: green in \d+s, 12 tests \(dev alone\), run \d+\n", text), text
+        print("--- 12. hosted CI: dev alone is red twice: nothing is dropped; red once: the line flaky, the train runs once more")
+        branches(("l1", "l1.txt"))
+        dev, os.environ["GATE"] = on_origin("refs/heads/dev"), "false"
+        assert isinstance(build(work, [{"name": "l1", "head": "origin/l1", "title": "l1"}], lambda *a: 1 / 0, far=True), str), "the log of dev"
+        text = open(loop).read()
+        assert text.count(" (dev alone), run") == 2 and text.count(" (dev alone again), run") == 1 and on_origin("refs/heads/dev") == dev, text[-600:]
+        open(os.path.join(tmp, "n"), "w").write("0")
+        code, text, made = far("l1", gate="sh -c 'n=$(cat %s/n); echo $((n + 1)) > %s/n; [ $n -ge 2 ]'" % (tmp, tmp))  # train red, dev red, then green
+        assert code == 0 and "flaky: dev alone was red, then green; the train runs once more" in text and "merged: l1;" in text, text
+        print("--- 13. hosted CI gives no verdict (ci.yml does not start; a cancelled run): the line, and the gate runs on this host")
+        branches(("m1", "m1.txt"), ("m2", "m2.txt"))
+        for car, state, why in (("m1", "down", r"ci\.yml did not start: HTTP 503: no hosted CI"), ("m2", "cancelled", r"hosted run \S+: its conclusion is cancelled")):
+            os.environ["FAKE_HOSTED"] = state
+            code, text, made = far(car)
+            assert code == 0 and re.search(r"gate: no verdict in \d+s \(train of 1\)(, run \d+)?: %s\ngate: green in \d+s \(train of 1\)\nmerged: %s;" % (why, car), text), text
+        os.environ.pop("FAKE_HOSTED")
+        print("--- 14. hosted CI, PRs through the fake gh: the comment of a drop has the run and the end of the log of its failed jobs")
+        heads = [commit("p%d" % n, name, "%d\n" % n, pull=n) for n, name in ((8, "BAD"), (9, "p9.txt"))]
+        git("switch", "--quiet", "dev", cwd=work)
+        git("fetch", "--quiet", "origin", "dev", "pull/8/head", "pull/9/head", cwd=work)
+        os.environ["GATE"], before = gate_sh, len(calls())
+        code = train(work, [{"number": n, "name": "#%d" % n, "head": h, "title": "p%d (#%d)" % (n, n), "draft": False} for n, h in zip((8, 9), heads)], far=True)
+        made, body = calls()[before:], open(os.path.join(tmp, "comment")).read()
+        assert code == 0 and "pr merge 9 --squash --match-head-commit " + heads[1] in made and not any(c.startswith("pr merge 8") for c in made), made
+        assert "api repos/{owner}/{repo}/statuses/%s -f state=failure -f context=gate/full -f description=gate red in the train" % heads[0] in made, made
+        assert "hosted run https://github.com/o/r/actions/runs/" in body and "failed jobs: tests 1/4\n--- tests 1/4\nBAD is in the tree" in body and "\x1b" not in body, body
+        print("--- 15. the hook passes a branch train/* only from the train; the squash of a car names no PR; the branches of dead trains go")
+        sha = git("rev-parse", "origin/dev", cwd=work)
+        git("config", "core.hooksPath", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"), cwd=work)
+        assert push(work, sha + ":refs/heads/train/dead").returncode == 0, "MERGE_TRAIN=1 passes the hook"
+        assert run("git", "push", "--quiet", "origin", sha + ":refs/heads/train/other", cwd=work, check=False).returncode, "no MERGE_TRAIN: the fast gate, which this clone has not"
+        git("config", "--unset", "core.hooksPath", cwd=work)
+        branches(("n1", "n1.txt"))
+        git("worktree", "add", "--quiet", "--detach", os.path.join(tmp, "wt-add"), "origin/dev", cwd=work)
+        assert add(os.path.join(tmp, "wt-add"), {"head": "origin/n1", "title": "x (#607) (#9)"}), "n1 applies"
+        assert git("log", "-1", "--format=%s", cwd=os.path.join(tmp, "wt-add")) == "x (no. 607) (no. 9)", "GitHub links no pushed commit on a PR page"
+        assert stale_branches(work) == ["refs/heads/train/dead"] and not on_origin("refs/heads/train/*")
+        print("--- 16. ci.yml: a run of a branch train/* has the jobs of the gate, and no long job, fuzz or reporter issue")
+        yml = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".github", "workflows", "ci.yml")).read()
+        job = lambda name: re.search(r"^  %s:\n(.*?)(?=^  [\w-]+:\n|\Z)" % name, yml, re.M | re.S).group(1)
+        when = lambda name: re.search(r"^    if: (.*)$", job(name), re.M).group(1)
+        on_train = "startsWith(github.ref, 'refs/heads/train/')"
+        assert re.search(r"^  workflow_dispatch:", yml, re.M) and re.search(r"^  group: .*github\.ref", yml, re.M), "a run by hand, each branch in its own group"
+        assert "!" + on_train in when("long") and "!" + on_train in when("fuzz-targets"), "no long job and no fuzz on a train branch"
+        assert "github.ref == 'refs/heads/dev'" in when("report"), "a reporter issue only for dev"
+        assert re.search(r"^    needs: \[changed, tests, checks, release-build, long\]$", job("gate"), re.M) and on_train in job("gate"), "the one result of the run"
     print("self-test ok")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--max", type=int, default=0, help="at most N PRs per train (default: all)")
     ap.add_argument("--owner", type=int, action="append", default=[], metavar="N", help="the owner sends PR N, which changes a protected path, to the train")
+    ap.add_argument("--local", action="store_true", help="gate on this host (tools/gate full), not on hosted CI")
     ap.add_argument("--steps", action="store_true", help="print the step of each open PR as JSON; merge nothing")
     ap.add_argument("--self-test", action="store_true", help="run trains against a bare repository and a fake gh in a temporary directory")
     opt = ap.parse_args()
@@ -876,6 +1055,8 @@ def main():
             print("train: running")
             sys.exit(0)
         stale_trains(".")
+        for head in stale_branches("."):
+            print("deleted the branch %s of a train that died" % head.replace("refs/heads/", ""))
         day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
         mark = os.path.join(git("rev-parse", "--git-common-dir", cwd="."), "cleanup-day")
         swept = os.path.exists(mark) and open(mark).read().strip() == day  # the gh call only once a day
@@ -895,7 +1076,7 @@ def main():
     record(".", rows, open_prs.blocked)
     cars = cars_of(rows, opt.max)
     git("fetch", "--quiet", "origin", "dev", *["pull/%d/head" % c["number"] for c in cars], cwd=".")
-    code = train(os.getcwd(), cars)
+    code = train(os.getcwd(), cars, far=not opt.local)
     if run("git", "symbolic-ref", "--short", "HEAD", check=False).stdout.strip() == "dev" and \
             run("git", "merge", "--ff-only", "--quiet", "origin/dev", check=False).returncode:
         print("the checkout cannot follow dev: the run stops (docs/LOOP.md)")

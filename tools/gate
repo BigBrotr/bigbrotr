@@ -6,7 +6,8 @@
 #   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
 #                                    of this checkout), then the commit status "gate/full" on GitHub.
 #   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
-#   tools/gate checks [commit]       full without the tests, with no status: hosted CI runs it beside the shares.
+#   tools/gate checks [commit]       full without the engines and the tests, with no status: hosted CI runs it beside
+#                                    the shares. It builds the test binaries, for the check of the shares.
 #   tools/gate tests --part I/N [commit]   share I of N of the test binaries of full, with its engines, no status.
 #   tools/gate tests --list N        the N shares, from cargo metadata of this checkout (no build).
 #   tools/gate weights [log]         the seconds of each slow test binary in a log of the shares (default
@@ -24,7 +25,8 @@
 # The test runner of full is cargo-nextest (run_tests below): each test in a process of its own, the tests of every
 # binary at once. nextest runs no doc test: cargo test --doc runs them after it. The shares of "tests" run the same
 # tests under cargo test.
-# The train runs full gates; an agent never runs one in a worktree (AGENTS.md).
+# The merge train gates on hosted CI (checks and the shares of tests, tools/merge-train); a full gate on this host is
+# its fallback. An agent never runs one in a worktree (AGENTS.md).
 # The checkout is clean; the build cache is not: one warm target directory per running full gate, so that
 # gate slots do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
 # Slots: slot i is the file $CACHE/gate-slot-i.lock, held with flock by the shell that runs "full" while the gate runs;
@@ -433,13 +435,18 @@ full() {
   prune || echo "tools/gate: prune of old test databases failed" >&2
   run_tests
   cargo test --workspace --locked --doc  # nextest runs no doc test
-  # Every test binary that cargo built, and so nextest ran, is a unit of the shares of "tests": none falls out of
-  # hosted CI. Fresh: no build.
+  covered
+  rest
+}
+
+# Every test binary that cargo test builds, and so nextest runs, is a unit of the shares of "tests": none falls out of
+# hosted CI. After the tests of full it is fresh: no build. In checks it builds the test binaries: a merge train is
+# gated by checks and the shares, with no full, so checks runs this too.
+covered() {
   built=$(mktemp)
   cargo test --workspace --locked --no-run --message-format=json > "$built"
   units covered "$built"
   rm -f "$built"
-  rest
 }
 
 # Share I/N ($1) of the test units: its build while the engines start, then its tests, under cargo test (see
@@ -530,7 +537,9 @@ self_test() {
   if (cd "$ws" && units part 3 2) 2> /dev/null; then fail "6. share 3 of 2"; fi
   echo '{"reason":"compiler-artifact","profile":{"test":true},"executable":"/x","target":{"kind":["test"],"name":"new"}}' > "$ws/built"
   if (cd "$ws" && units covered "$ws/built") 2> /dev/null; then fail "7. a binary in no unit passed"; fi
-  sed -n '/^full() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. full does not run units covered"
+  sed -n '/^full() {/,/^}/p' "$self" | grep -q '^  covered$' || fail "7. full does not run covered"
+  sed -n '/^covered() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. covered does not run units covered"
+  grep -q '^      checks) fast; units config; covered; rest ;;' "$self" || fail "7. checks does not run the nextest file check and covered"
   # A target that opts out of cargo test: full skips it, a selector would run it, so the units refuse it.
   for opt in 'doctest = false' 'test = false'; do
     printf '[lib]\n%s\n' "$opt" >> "$ws/a/Cargo.toml"
@@ -636,7 +645,7 @@ case "$mode" in
     unset CARGO_BUILD_JOBS        # nor their 2 build jobs
     case "$1" in
       full) full ;;
-      checks) fast; rest ;;
+      checks) fast; units config; covered; rest ;;  # full without the engines and the tests
       tests) share "$2" ;;
     esac ;;
   __hold)                      # internal, self-test: take a slot of the repository $1 and hold it
