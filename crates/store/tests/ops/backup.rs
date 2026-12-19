@@ -150,8 +150,17 @@ pub(crate) async fn clean(target: &Target) {
 /// The target of `db`: its own folder in the test bucket.
 pub(crate) async fn target(db: &TempDb) -> Target {
     s3_up(db).await;
-    let url = format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint());
-    Target::parse(&url, || Ok(format!("{KEY} {SECRET}\n"))).unwrap()
+    Target::parse(&target_url(db), || Ok(credentials())).unwrap()
+}
+
+/// `BIGBROTR_BACKUP_URL` of the target of `db`.
+pub(crate) fn target_url(db: &TempDb) -> String {
+    format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint())
+}
+
+/// The text of `secrets/backup_credentials` for the test S3 server.
+pub(crate) fn credentials() -> String {
+    format!("{KEY} {SECRET}\n")
 }
 
 /// The collection of a test of its own, `bb_backup_<its database>`, dropped when the test ends, passed or failed, as

@@ -12,6 +12,7 @@ pub mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
@@ -68,7 +69,7 @@ pub enum BackupCmd {
     },
 }
 
-fn tag(s: &str) -> Result<String, String> {
+pub(crate) fn tag(s: &str) -> Result<String, String> {
     if s.len() <= 64 && safe_segment(s) {
         Ok(s.to_owned())
     } else {
@@ -171,14 +172,26 @@ impl Report {
     }
 }
 
-/// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, where Compose mounts the secret by default.
+/// The text of the S3 credentials file of `credentials_file`.
 pub(crate) fn credentials() -> Result<String, Error> {
-    let path = std::env::var("BIGBROTR_BACKUP_CREDENTIALS_FILE")
-        .unwrap_or_else(|_| "/run/secrets/backup_credentials".to_owned());
+    credentials_in(&credentials_file())
+}
+
+/// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default where Compose mounts the secret.
+pub(crate) fn credentials_file() -> PathBuf {
+    std::env::var_os("BIGBROTR_BACKUP_CREDENTIALS_FILE").map_or_else(
+        || PathBuf::from("/run/secrets/backup_credentials"),
+        PathBuf::from,
+    )
+}
+
+/// The text of the S3 credentials file `path`.
+pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
     // The error names the file and the kind of failure, never a byte of it.
-    std::fs::read_to_string(&path).map_err(|e| Error::BackupRefused {
+    std::fs::read_to_string(path).map_err(|e| Error::BackupRefused {
         reason: format!(
-            "the backup credentials file {path} cannot be read: {}",
+            "the backup credentials file {} cannot be read: {}",
+            path.display(),
             e.kind()
         ),
         fix: "write secrets/backup_credentials: one line <key id> <secret>, mode 0600".to_owned(),

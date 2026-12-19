@@ -12,6 +12,7 @@ pub mod restore;
 pub mod scrub;
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -23,16 +24,27 @@ use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
 use crate::{Error, Store};
 
-/// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file and the backup
-/// target `BIGBROTR_BACKUP_URL`. A database command does not read the configuration file: the app that has read it sets
-/// `disk_free_min`. clap fills it with `Default`: the environment of the process, and no `disk_free_min`, so a command
-/// that needs it and was not given it never guesses one that differs from the file collect runs with.
+/// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file, the backup
+/// target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret files, the SQL users and the
+/// path of `bigbrotr.toml.restored`. A database command does not read the configuration file: the app that has read
+/// it sets `disk_free_min`. clap fills it with `Default`: the environment of the process, and no `disk_free_min`, so a
+/// command that needs it and was not given it never guesses one that differs from the file collect runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     /// `None`: the app did not read it. `backup verify` then refuses; `doctor` shows no guards.
     pub disk_free_min: Option<DiskFreeMin>,
     /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
     pub backup_url: Option<String>,
+    /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default `/run/secrets/backup_credentials`.
+    pub credentials: PathBuf,
+    /// The folder of the secret files `ch_<user>`: `BIGBROTR_SECRETS_DIR`, by default `/run/secrets`
+    /// (docs/spec/deploy.md#secrets).
+    pub secrets: PathBuf,
+    /// The SQL users whose passwords the user step of `restore` sets: `migrations::users::USERS`.
+    pub users: Vec<String>,
+    /// `bigbrotr.toml.restored` in the working folder: the install folder in the `cli` container, beside
+    /// `bigbrotr.toml` (docs/spec/deploy.md#compose, `working_dir`).
+    pub restored: PathBuf,
 }
 
 impl Default for Facts {
@@ -40,18 +52,23 @@ impl Default for Facts {
         Facts {
             disk_free_min: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
+            credentials: backup::credentials_file(),
+            secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
+                .map_or_else(|| PathBuf::from("/run/secrets"), PathBuf::from),
+            users: migrations::users::USERS.map(str::to_owned).to_vec(),
+            restored: PathBuf::from("bigbrotr.toml.restored"),
         }
     }
 }
 
 impl Facts {
-    /// The target of `backup_url`, with the S3 credentials of `BIGBROTR_BACKUP_CREDENTIALS_FILE`; no target is a refusal.
+    /// The target of `backup_url`, with the S3 credentials of `credentials`; no target is a refusal.
     pub fn target(&self) -> Result<Target, Error> {
         let url = self.backup_url.as_deref().ok_or_else(|| Error::BackupRefused {
             reason: "no backup target: BIGBROTR_BACKUP_URL is not set".to_owned(),
             fix: "set BIGBROTR_BACKUP_URL in .env, then bigbrotr config env (docs/spec/deploy.md#backup)".to_owned(),
         })?;
-        Target::parse(url, backup::credentials)
+        Target::parse(url, || backup::credentials_in(&self.credentials))
     }
 
     /// `disk_free_min`, or the refusal of a command that needs it (exit 2).
@@ -91,6 +108,8 @@ pub enum OpsCmd {
     },
     /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
     Prune(prune::Args),
+    /// Restore a backup into empty engines (<id> · --list)
+    Restore(restore::Args),
 }
 
 /// The document of each operations command, one variant per command; it serializes as that document.
@@ -102,6 +121,7 @@ pub enum OpsReport {
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
     Prune(prune::PruneDoc),
+    Restore(Box<restore::RestoreDoc>),
 }
 
 impl OpsCmd {
@@ -142,11 +162,17 @@ impl OpsCmd {
             major: 1,
             schema: || schemars::schema_for!(prune::PruneDoc),
         },
+        Document {
+            name: "restore",
+            major: 1,
+            schema: || schemars::schema_for!(restore::RestoreDoc),
+        },
     ];
 
-    /// Each command but `doctor`, which reports the schema itself, first reads the ledgers.
+    /// Each command but `doctor`, which reports the schema itself, and `restore`, whose engines are empty on a new
+    /// host, first reads the ledgers.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
-        if !matches!(self, OpsCmd::Doctor { .. }) {
+        if !matches!(self, OpsCmd::Doctor { .. } | OpsCmd::Restore(_)) {
             unmigrated(store).await?;
         }
         match self {
@@ -157,6 +183,7 @@ impl OpsCmd {
             OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
             OpsCmd::Scrub { sample } => scrub::run(store, sample).await.map(OpsReport::Scrub),
             OpsCmd::Prune(args) => prune::run(store, args).await.map(OpsReport::Prune),
+            OpsCmd::Restore(args) => args.run(store).await,
         }
     }
 }
@@ -171,6 +198,7 @@ impl OpsReport {
             OpsReport::Reconcile(_) => true,
             OpsReport::Scrub(s) => s.ok,
             OpsReport::Prune(p) => p.ok,
+            OpsReport::Restore(r) => r.ok,
         };
         if ok { 0 } else { 3 }
     }

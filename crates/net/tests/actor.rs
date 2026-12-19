@@ -1762,6 +1762,41 @@ mod actor {
         }
     }
 
+    /// Property (#1029): a copy that fails admission gives its permit back at once. The relay sends A, then B with a
+    /// broken signature, then C; with the copies of A and C held, the live pool holds exactly their bytes, so B's
+    /// permit went back when B was rejected. Source of truth: the event B written here, its signature changed; the
+    /// permits of the copies.
+    #[tokio::test(start_paused = true)]
+    async fn rejected_copy_gives_its_permit_back() {
+        let mut corpus = fixtures::synthetic(3);
+        corpus[1].sig[0] ^= 1;
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        run.open().await;
+        for e in &corpus {
+            net.publish(0, e.clone());
+        }
+        let mut held = Vec::new();
+        for e in [&corpus[0], &corpus[2]] {
+            let Report::Copy { copy, permit } = run.next().await else {
+                panic!("want a copy");
+            };
+            assert_eq!(copy.event().id, e.id);
+            held.push(permit);
+        }
+        let bytes: u64 = held.iter().map(|p| p.bytes()).sum();
+        assert_eq!(run.pool.in_use(PoolKind::Live), bytes);
+        let rest = run.stop(Stop::Clean).await;
+        let end = rest
+            .iter()
+            .find_map(|r| match r {
+                Report::SessionEnd(e) => Some(e),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(end.rejected.get("bad_sig"), Some(&1));
+    }
+
     /// Three windows and one fetch given at once reach the relay one after the other. The relay writes 1 byte a
     /// second, so the n bytes of the `EOSE` of a request take n − 1 s to leave; each next history `REQ` reaches the
     /// relay only after that, and each subscription is closed: the relay never has two history subscriptions of the
@@ -3227,6 +3262,78 @@ mod actor {
                 "{case:?}: {text:?}"
             );
         }
+    }
+
+    /// Renews the live session of a scripted relay that answered its first `REQ` with `EOSE`: the relay reads the
+    /// `CLOSE` of `live` and the `REQ` of `live-1`; the reports up to then are read.
+    async fn renewed(
+        run: &mut Run,
+        tx: &mut futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>,
+        texts: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        assert_eq!(next_text(texts).await, r#"["REQ","live",{"limit":0}]"#);
+        tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(24 * 3_600 + 5)).await;
+        assert_eq!(any_text(texts).await, r#"["CLOSE","live"]"#);
+        assert_eq!(any_text(texts).await, r#"["REQ","live-1",{"limit":0}]"#);
+        drain(run).await;
+    }
+
+    /// Hostile (#1589 review): an event of the subscription that the renewal replaced, after the new one was answered,
+    /// answers nothing, also while the next session waits for its 60 s restart (`Live::owns`). The relay answers the
+    /// new `REQ`; the pause limit ends that session; then the relay sends an event of the old id, and one of the new
+    /// id. Only the second is a copy, in the id of the session that the restart opens. Source of truth: the frames
+    /// written here by hand.
+    #[tokio::test(start_paused = true)]
+    async fn stale_id_after_the_answer_is_no_copy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        renewed(&mut run, &mut tx, &mut texts).await;
+        tx.send(Message::text(r#"["EOSE","live-1"]"#))
+            .await
+            .unwrap();
+        let answered = drain(&mut run).await;
+        assert!(
+            answered
+                .iter()
+                .any(|r| matches!(r, Report::SessionOpen(o) if o.method == Method::Live)),
+            "{answered:?}"
+        );
+        run.actor.hold_reads(true);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        run.actor.hold_reads(false);
+        let ended = drain(&mut run).await;
+        assert!(
+            ended
+                .iter()
+                .any(|r| matches!(r, Report::SessionEnd(e) if e.method == Method::Live)),
+            "the pause limit ends it: {ended:?}"
+        );
+        let events = fixtures::synthetic(2);
+        tx.send(Message::text(event_msg(&events[0]))).await.unwrap();
+        tx.send(Message::text(event_msg(&events[1]).replacen(
+            r#""live""#,
+            r#""live-1""#,
+            1,
+        )))
+        .await
+        .unwrap();
+        let mut reports = drain(&mut run).await;
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        reports.extend(drain(&mut run).await);
+        let restarted = reports
+            .iter()
+            .find_map(|r| match r {
+                Report::SessionOpen(o) if o.method == Method::Live => Some(o.session),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no restart: {reports:?}"));
+        assert_eq!(
+            copies(&reports),
+            [(events[1].id, Method::Live, restarted.0)],
+            "{reports:?}"
+        );
     }
 
     /// Property (#1409): a live subscription asked after a recovery request does not read the time from that request

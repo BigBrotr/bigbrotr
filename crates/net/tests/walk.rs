@@ -1494,6 +1494,37 @@ async fn check_at_credit_zero() {
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
+/// Property (#1029): a copy that the walk drops gives its permit back at once. Rule 2 asks the oldest second of the
+/// first page again, so the relay sends its events twice; each second copy is `Seen` and goes nowhere. With every
+/// copy of the session held, the history pool holds exactly their bytes once the session ends: the reservation went
+/// back, and so did the permit of the dropped copy. Source of truth: the tap's log of the `EVENT`s the relay sent;
+/// the permits of the copies, each the size of its message.
+#[tokio::test(start_paused = true)]
+async fn seen_copy_gives_its_permit_back() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    let (copies, _, end) = walk_101(&mut run, None, &[]).await;
+    assert_eq!((end.status, end.window), (Status::Ok, TEN));
+    assert_eq!(sorted(&copies), ids_of(&corpus));
+    let sent = tap
+        .history()
+        .iter()
+        .filter(|f| !f.out && f.head().0 == "EVENT")
+        .count();
+    let oldest = corpus.iter().map(|e| e.created_at).min().unwrap();
+    let twice = corpus.iter().filter(|e| e.created_at == oldest).count();
+    assert_eq!(sent, corpus.len() + twice, "the oldest second twice");
+    let held: u64 = copies.iter().map(|(_, p)| p.bytes()).sum();
+    assert_eq!(run.pool.in_use(PoolKind::History), held);
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
 /// The review case of #1208: a relay that writes 2,000 B a second, and the credit set to 0 once the page `REQ` is
 /// out. The page is read in full out of its reservation; the next page cannot go out, so the stretch walked gets its
 /// check at credit 0, and the walk ends `budget` with that stretch: every second above the oldest `created_at` of
