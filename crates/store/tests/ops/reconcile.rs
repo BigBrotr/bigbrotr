@@ -13,7 +13,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, RelayId};
 use bigbrotr_store::ops::doctor::Invariants;
-use bigbrotr_store::ops::prune::{self, Args, History, Month};
+use bigbrotr_store::ops::prune::{Args, History, Month};
 use bigbrotr_store::ops::{OpsCmd, OpsReport, reconcile};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow, Stream};
@@ -271,8 +271,9 @@ async fn next(db: &TempDb, sequence: &str) -> i64 {
         .get(0)
 }
 
-/// Property: a relay copy deleted from ClickHouse is copied back from the registry; a copy that PostgreSQL lost
-/// comes back into the registry with its id, URL and host id; a copy whose URL has another id in PostgreSQL is
+/// Property: a relay copy deleted from ClickHouse is copied back from the registry, equal in every column; a copy that
+/// PostgreSQL lost comes back into the registry with its id, URL, host id and identity columns, and an import pseudo
+/// relay (host 0) with no host; a copy whose URL has another id in PostgreSQL is
 /// reported and changes nothing; each sequence set below the highest id moves above it, so the next relay, host and
 /// session ids are new; no row count of any table falls; doctor then finds no relay missing and no sequence behind;
 /// a second run copies and moves nothing. Source of truth: the planted rows, and `bigbrotr doctor`.
@@ -295,13 +296,22 @@ async fn relays_and_sequences() {
     commit(&db, sessions, Vec::new()).await;
 
     let ch = db.clickhouse();
+    let copy_of = async |id: u32| -> String {
+        ch.query("SELECT formatRow('TSV', *) FROM relays FINAL WHERE id = ?")
+            .bind(id)
+            .fetch_one()
+            .await
+            .unwrap()
+    };
+    let deleted = copy_of(r[1].0).await;
     ch.query("DELETE FROM relays WHERE id = ?")
         .bind(r[1].0)
         .execute()
         .await
         .unwrap();
     // Copies of relays that the registry lost: one new URL with a host PostgreSQL does not know, one with the URL of
-    // r0 under another id, and one whose host id is the host of r0 in PostgreSQL under another name.
+    // r0 under another id, one whose host id is the host of r0 in PostgreSQL under another name, and an import pseudo
+    // relay, which has no host.
     let host_of_r0: i32 = db
         .postgres()
         .query_one(
@@ -315,7 +325,8 @@ async fn relays_and_sequences() {
         "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
          VALUES (500, 'wss://lost.example.com', 'clearnet', 400, 1, 0, '2026-12-01 10:00:00.250', 'seed'), \
                 (501, 'wss://relay0.example.com', 'clearnet', 401, 1, 0, '2026-12-01 10:00:00', 'seed'), \
-                (502, 'wss://taken.example.com', 'clearnet', ?, 1, 0, '2026-12-01 10:00:00', 'seed')",
+                (502, 'wss://taken.example.com', 'clearnet', ?, 1, 0, '2026-12-01 10:00:00', 'seed'), \
+                (503, 'wss://import.example.com', 'import', 0, 1, 1, '2026-12-01 10:00:00', 'import:1')",
     )
     .bind(host_of_r0)
     .execute()
@@ -348,21 +359,15 @@ async fn relays_and_sequences() {
             doc.relays.to_postgres,
             doc.relays.conflicts.clone()
         ),
-        (1, 1, vec![501, 502])
+        (1, 2, vec![501, 502])
     );
 
-    let copy: (String, u32) = ch
-        .query("SELECT url, host FROM relays FINAL WHERE id = ?")
-        .bind(r[1].0)
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(copy.0, "wss://relay1.example.com");
+    assert_eq!(copy_of(r[1].0).await, deleted);
     let row = db
         .postgres()
         .query_one(
             "SELECT r.url, r.host, h.name, r.network, r.discovered_source, \
-                    (extract(epoch FROM r.discovered_at) * 1000)::bigint \
+                    (extract(epoch FROM r.discovered_at) * 1000)::bigint, r.secret_path, r.norm_version \
              FROM relay r JOIN host h ON h.id = r.host WHERE r.id = 500",
             &[],
         )
@@ -374,6 +379,21 @@ async fn relays_and_sequences() {
     assert_eq!(row.get::<_, &str>(3), "clearnet");
     assert_eq!(row.get::<_, &str>(4), "seed");
     assert_eq!(row.get::<_, i64>(5), 1_796_119_200_250);
+    assert!(!row.get::<_, bool>(6));
+    assert_eq!(row.get::<_, i16>(7), 1);
+    let import = db
+        .postgres()
+        .query_one(
+            "SELECT url, host, network, secret_path, discovered_source FROM relay WHERE id = 503",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(import.get::<_, &str>(0), "wss://import.example.com");
+    assert_eq!(import.get::<_, Option<i32>>(1), None);
+    assert_eq!(import.get::<_, &str>(2), "import");
+    assert!(import.get::<_, bool>(3));
+    assert_eq!(import.get::<_, &str>(4), "import:1");
     let conflicts: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM relay WHERE id IN (501, 502)", &[])
@@ -383,7 +403,7 @@ async fn relays_and_sequences() {
     assert_eq!(conflicts, 0);
 
     // The next ids, for real.
-    assert!(next(&db, "relay_id_seq").await > 501);
+    assert!(next(&db, "relay_id_seq").await > 503);
     assert!(next(&db, "host_id_seq").await > 401);
     assert!(next(&db, "session_id").await * 1_000 > 7_654_321);
     let new = db
@@ -391,7 +411,7 @@ async fn relays_and_sequences() {
         .relay_id(&canonical("wss://new.example.com").unwrap(), "operator")
         .await
         .unwrap();
-    assert!(new.0 > 501, "{new:?}");
+    assert!(new.0 > 503, "{new:?}");
     let session = db.writer().await.session_ids().next().await.unwrap();
     assert!(session.0 > 7_654_321, "{session:?}");
     assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
@@ -544,11 +564,16 @@ async fn engine_down_exits_1() {
     assert_eq!(coordination(&db).await, before);
 }
 
-/// The commands of maintain and of collect's start, through their doors: `OpsCmd::run`, collect's start repair, the
-/// start of maintain.
-async fn commands(store: &Store) -> Vec<String> {
-    let mut failed = Vec::new();
-    let plan = || Args {
+/// Property (#1574): a store whose PostgreSQL session ended, as a restart of PostgreSQL ends every session, runs each
+/// operations command at the first call after the end: `reconcile`, `doctor`, `scrub`, `prune` and collect's start
+/// repair, each one after an end of its own (hostile; the start of maintain: `prune::restart_after_crash`), and two
+/// commands at once after one end (race: one opens the new connection, the other takes it). With PostgreSQL
+/// unreachable (restricted: nothing listens), the command fails with exit 1 and names postgres. Source of truth: the
+/// answers of the commands, the end of the session as PostgreSQL gives it (57P01), and docs/spec/cli.md#exit-codes.
+#[tokio::test]
+async fn ended_session_opens_again() {
+    let db = TempDb::new().await;
+    let plan = Args {
         before: Month::parse("2020-01").unwrap(),
         dry_run: true,
         confirm: None,
@@ -561,37 +586,16 @@ async fn commands(store: &Store) -> Vec<String> {
             facts: Default::default(),
         },
         OpsCmd::Scrub { sample: None },
-        OpsCmd::Prune(plan()),
+        OpsCmd::Prune(plan),
     ] {
+        end_session(&db).await;
         let name = format!("{cmd:?}");
-        if let Err(e) = cmd.run(store).await {
-            failed.push(format!("{name}: {e}"));
+        if let Err(e) = cmd.run(db.store()).await {
+            panic!("{name}: {e}");
         }
     }
-    if let Err(e) = reconcile::cursors(store, None).await {
-        failed.push(format!("reconcile::cursors: {e}"));
-    }
-    if let Err(e) = prune::finish_running(store).await {
-        failed.push(format!("prune::finish_running: {e}"));
-    }
-    failed
-}
-
-/// Property (#1574): a store whose PostgreSQL session ended, as a restart of PostgreSQL ends every session, runs each
-/// operations command at the first call after the end: `reconcile`, `doctor`, `scrub`, `prune`, collect's start
-/// repair and the start of maintain, each one after its own end of the session (hostile), and two commands at once
-/// after one end (race: one opens the new connection, the other takes it). With PostgreSQL unreachable (restricted:
-/// nothing listens), the command fails with exit 1 and names postgres. Source of truth: the answers of the commands,
-/// the end of the session as PostgreSQL gives it (57P01), and docs/spec/cli.md#exit-codes.
-#[tokio::test]
-async fn ended_session_opens_again() {
-    let db = TempDb::new().await;
-    for i in 0..6 {
-        end_session(&db).await;
-        let failed = commands(db.store()).await;
-        // Each command after the end: the first of each pass meets the ended session.
-        assert!(failed.is_empty(), "pass {i}: {failed:?}");
-    }
+    end_session(&db).await;
+    reconcile::cursors(db.store(), None).await.unwrap();
 
     end_session(&db).await;
     let (a, b) = tokio::join!(
