@@ -953,7 +953,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     async fn connect(&mut self) -> After {
         // A dial in a pause of the host waits for its end in the table (`Table::admit`).
         let paused = self.ctx.shared.table.paused(&self.ctx.url).is_some();
+        // The bucket fills while no socket reads: its level from the start, not 0 up to the first event.
+        let bucket = self.bucket.level(self.ctx.shared.clock.now());
         self.ctx.note(|s| {
+            s.bucket = bucket;
             s.attempts = s.attempts.saturating_add(1);
             if paused {
                 s.socket = SocketState::Refused;
@@ -1835,9 +1838,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// A text message under the limit passes the socket reserve with its next frame: the `bytes` above the reserve
     /// come from the message pool before its payload is read (docs/spec/flow.md#permits, item 5). Without room the
     /// socket waits (`Next::Pooled`), and the pause rule counts the wait as any brake (`braked`). Bytes that the whole
-    /// pool can never hold end the socket as a message above the limit, as the live pool does.
+    /// pool can never hold beside those that the earlier frames of the message hold end the socket as a message above
+    /// the limit, as the live pool does: such a message would wait on itself.
     async fn large(&mut self, c: &mut Conn, bytes: u64, at: i64) -> Option<After> {
-        if bytes > self.ctx.pool.size(PoolKind::Message) {
+        let held: u64 = c.pooled.iter().map(Permit::bytes).sum();
+        if held.saturating_add(bytes) > self.ctx.pool.size(PoolKind::Message) {
             return Some(self.close(c, at, Cause::MessageLimit).await);
         }
         match self.ctx.pool.try_take(PoolKind::Message, bytes) {

@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -14,6 +14,12 @@ use serde_json::Value;
 /// `bigbrotr-loadtest`, the project whose containers a full gate pauses). Its ports are free ports of 127.0.0.1 taken
 /// at each run, so they are never those of the development engines, of staging or of another stack on the host.
 const PROJECT: &str = "bigbrotr-loadtest";
+/// The refusal of the Docker daemon to exec into a paused container.
+const PAUSED_EXEC: &str = "is paused, unpause the container before exec";
+/// The longest wait for the stack to run again after a pause: a hang guard, longer than any full gate.
+const PAUSE_MAX: Duration = Duration::from_secs(6 * 3600);
+/// The time in which no container was paused that a start may take (`WAIT_SECS` of gates/wait-healthy).
+const START_SECS: &str = "600";
 /// The replay relays listen here; the engines are on 127.0.0.1, which the dial guard of collect refuses for a relay.
 pub const RELAYS_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 2, 1);
 /// The `batch` rows with the commit time of each (`acked`), and the table `relay`, of PostgreSQL as ClickHouse reaches
@@ -163,17 +169,90 @@ impl Stack {
         c
     }
 
-    /// `docker compose <args>` on this stack; its standard output, or its standard error as the error.
+    /// `docker compose <args>` on this stack; its standard output, or its standard error as the error. An `exec`
+    /// that the daemon refuses because its container is paused runs again when no container of the stack is paused:
+    /// tools/longrun pauses the containers of the job while a full gate runs, and the refusal comes before anything
+    /// of the exec runs.
     pub fn run(&self, args: &[&str]) -> io::Result<String> {
-        let out = self.command(args).stderr(Stdio::piped()).output()?;
-        if !out.status.success() {
+        let mut deadline = None;
+        loop {
+            let out = self.command(args).stderr(Stdio::piped()).output()?;
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
             let err = String::from_utf8_lossy(&out.stderr);
+            if !err.contains(PAUSED_EXEC) {
+                return Err(failed(
+                    &format!("docker compose {}", args.join(" ")),
+                    err.trim(),
+                ));
+            }
+            self.unpaused(*deadline.get_or_insert_with(|| Instant::now() + PAUSE_MAX))?;
+        }
+    }
+
+    /// Waits until no container of the stack is paused; fails at `deadline`.
+    fn unpaused(&self, deadline: Instant) -> io::Result<()> {
+        loop {
+            let out = self
+                .command(&["ps", "-q", "--status", "paused"])
+                .stderr(Stdio::piped())
+                .output()?;
+            if !out.status.success() {
+                return Err(failed(
+                    "docker compose ps --status paused",
+                    String::from_utf8_lossy(&out.stderr).trim(),
+                ));
+            }
+            if out.stdout.trim_ascii().is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(failed(
+                    "docker compose exec",
+                    format!("the stack stayed paused for {} s", PAUSE_MAX.as_secs()),
+                ));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// Starts `services` with no dependency and waits until the container of each is healthy, with
+    /// gates/wait-healthy: up to `START_SECS` of time in which none was paused. Not `up --wait`: tools/longrun pauses
+    /// the containers of the job while a full gate runs, also while they start; Docker marks a paused container
+    /// unhealthy at once, with no failed check, and `up --wait` and the wait of Compose for a dependency end on that
+    /// mark (#1710). gates/wait-healthy fails only on the failed checks of the container itself.
+    pub fn start(&self, services: &[&str]) -> io::Result<()> {
+        self.run(&[&["up", "-d", "--no-deps", "--no-recreate"], services].concat())?;
+        let ids = self.run(&[&["ps", "-a", "-q"], services].concat())?;
+        let root = super::git(&["rev-parse", "--show-toplevel"])?;
+        let out = Command::new(Path::new(&root).join("gates/wait-healthy"))
+            .args(ids.split_whitespace())
+            .env("WAIT_SECS", START_SECS)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()?;
+        if !out.status.success() {
             return Err(failed(
-                &format!("docker compose {}", args.join(" ")),
-                err.trim(),
+                &format!("gates/wait-healthy {}", services.join(" ")),
+                String::from_utf8_lossy(&out.stderr).trim(),
             ));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(())
+    }
+
+    /// Starts the services in the order of the `depends_on` of tests/load/compose.yaml, each step through any pause:
+    /// the engines until healthy (`start`), then `migrate` until it exits with 0 (`compose wait` waits through a
+    /// pause and exits with the exit code of the container), then `collect` until healthy.
+    pub fn start_all(&self) -> io::Result<()> {
+        self.start(&["clickhouse", "postgres"])?;
+        self.run(&["up", "-d", "--no-deps", "migrate"])?;
+        let waited = self.command(&["wait", "migrate"]).output()?.status;
+        if !waited.success() {
+            return Err(failed("migrate did not exit with 0", waited));
+        }
+        self.start(&["collect"])
     }
 
     /// Builds the collect image and reads the shares of `memory` with `config check` of that build.
@@ -220,13 +299,12 @@ impl Stack {
             .push(("BB_LOAD_COLLECT_MEM", shape.collect_bytes.to_string()));
         self.env
             .push(("BB_LOAD_PG_MEM", shape.postgres_bytes.to_string()));
-        self.run(&["up", "-d", "--wait", "--wait-timeout", "600"])
-            .map_err(|e| {
-                let logs = self
-                    .run(&["logs", "--no-color", "--tail", "20", "migrate", "collect"])
-                    .unwrap_or_default();
-                failed(&e.to_string(), logs)
-            })?;
+        self.start_all().map_err(|e| {
+            let logs = self
+                .run(&["logs", "--no-color", "--tail", "20", "migrate", "collect"])
+                .unwrap_or_default();
+            failed(&e.to_string(), logs)
+        })?;
         self.psql(BATCH_VIEW)
     }
 

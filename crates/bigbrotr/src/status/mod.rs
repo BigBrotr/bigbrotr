@@ -600,7 +600,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 "status-row",
                 "the part of collect in the governor row cannot be read".into(),
                 500,
-                format!("stages.collect: {}", text::visible(&why)),
+                format!("stages.collect: {}", crate::render::inert(&why)),
                 vec!["docker compose logs collect --tail 50".into()],
             ),
             1,
@@ -608,7 +608,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
         Err(Failed::NoRelay(url)) => crate::ended(
             Err(Failure::not_found(
                 "no relay has this URL".into(),
-                format!("{}: no relay of the registry has this URL", text::visible(&url)),
+                format!("{}: no relay of the registry has this URL", crate::render::inert(&url)),
                 vec!["bigbrotr relay list".into()],
             )),
             out,
@@ -620,7 +620,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 503,
                 format!(
                     "{}: the relay is in the registry, and collect has written no row for it yet",
-                    text::visible(&url)
+                    crate::render::inert(&url)
                 ),
                 vec!["docker compose up -d collect".into()],
             ),

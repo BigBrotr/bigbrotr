@@ -289,11 +289,15 @@ struct TempCh {
     name: String,
 }
 
+/// The ClickHouse of compose.yaml, or the one of `BB_TEST_CLICKHOUSE`.
+fn ch_url() -> String {
+    std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned())
+}
+
 impl TempCh {
     fn new() -> TempCh {
-        let url = std::env::var("BB_TEST_CLICKHOUSE")
-            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-        let ch = Ch::parse(&url).unwrap();
+        let ch = Ch::parse(&ch_url()).unwrap();
         let name = fresh_name();
         ch.query(&format!("CREATE DATABASE {name}")).unwrap();
         TempCh { ch, name }
@@ -1413,10 +1417,15 @@ fn row5_reads_relay_status_from_postgresql() {
 /// The crash drill's checks on the record tables of the migrations (docs/spec/code.md#crash-drill).
 mod crash_drill {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
 
+    use bigbrotr_replay::loadtest::ch::Ch;
     use bigbrotr_replay::loadtest::crash::{self, Acked, Cycle};
 
-    use super::{T0, TempCh};
+    use super::{T0, TempCh, ch_url};
 
     /// Insert days: the drill's restart marked `MARKED`, not `UNMARKED`.
     const MARKED: u32 = 20_800;
@@ -1467,13 +1476,28 @@ mod crash_drill {
         .unwrap();
     }
 
+    /// The one part of `sightings` that holds the rows received in `(from, to]`.
+    fn part(db: &TempCh, from: i64, to: i64) -> String {
+        let part = db
+            .ch
+            .query(&format!(
+                "SELECT DISTINCT _part FROM {}.sightings WHERE first_seen > fromUnixTimestamp64Milli({from}) \
+                 AND first_seen <= fromUnixTimestamp64Milli({to})",
+                db.name
+            ))
+            .unwrap();
+        let part = part.trim();
+        assert!(!part.is_empty() && !part.contains('\n'), "one part: {part}");
+        part.to_owned()
+    }
+
     // Property: the drill finds a lost acknowledged epoch and a lost locator row. Three epochs (W at T0 + 1, 2 and
     // 3 s), each its own part; the part of epoch 2 is dropped by hand between the read before the drop and the read
     // after it: the cycle reports `1 lost`. One `id_index` row deleted on the marked day and one on an unmarked day:
-    // 2 locator gaps, `1 locator gaps outside marked days`. What collect writes after the drop does not count: a live
-    // row received after the last W (the start repair writes such rows), and a `req` row in the window of epoch 1
-    // (the recovery after the start). Source of truth: the rows planted and removed by hand in the tables of the
-    // migration; the part names come from ClickHouse's own `_part`.
+    // 2 locator gaps, `1 locator gaps outside marked days`. Rows that no window holds do not count: a live row
+    // received after the last W (a copy of the next collect), and a `req` row in the window of epoch 1 (its
+    // recovery). Source of truth: the rows planted and removed by hand in the tables of the migration; the part names
+    // come from ClickHouse's own `_part`.
     #[test]
     fn detects_a_lost_epoch() {
         let db = TempCh::new();
@@ -1496,19 +1520,10 @@ mod crash_drill {
         crash::windows_hold_epochs(&acked, &before).unwrap();
 
         // The drop: the part of epoch 2's sightings.
-        let part = ch
-            .query(&format!(
-                "SELECT DISTINCT _part FROM {name}.sightings WHERE first_seen > fromUnixTimestamp64Milli({}) \
-                 AND first_seen <= fromUnixTimestamp64Milli({})",
-                w(1),
-                w(2)
-            ))
-            .unwrap();
-        let part = part.trim();
-        assert!(!part.is_empty() && !part.contains('\n'), "one part: {part}");
+        let part = part(&db, w(1), w(2));
         ch.query(&format!("ALTER TABLE {name}.sightings DROP PART '{part}'"))
             .unwrap();
-        // What the next start of collect writes.
+        // Rows of the next collect.
         ch.query(&format!(
             "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
              (1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1), \
@@ -1582,6 +1597,137 @@ mod crash_drill {
         );
         assert_eq!(crash::present(&cut, &after, &after), 2);
     }
+
+    /// Sends `sql` with the query id `id` (`Ch` sends none) from a thread of its own, which returns the answer.
+    fn with_query_id(id: &str, sql: &str) -> JoinHandle<String> {
+        let url = ch_url();
+        let authority = url.trim_start_matches("http://").split('/').next().unwrap();
+        let (auth, addr) = authority.rsplit_once('@').unwrap();
+        let (user, key) = auth.split_once(':').unwrap();
+        let request = format!(
+            "POST /?query_id={id} HTTP/1.0\r\nX-ClickHouse-User: {user}\r\nX-ClickHouse-Key: {key}\r\n\
+             Content-Length: {}\r\n\r\n{sql}",
+            sql.len()
+        );
+        let addr = addr.to_owned();
+        std::thread::spawn(move || {
+            let mut tcp = TcpStream::connect(addr).unwrap();
+            tcp.write_all(request.as_bytes()).unwrap();
+            let mut answer = String::new();
+            tcp.read_to_string(&mut answer).unwrap();
+            answer
+        })
+    }
+
+    /// The queries with the id `id` that run on the server.
+    fn running(ch: &Ch, id: &str) -> f64 {
+        ch.number(&format!(
+            "SELECT count() FROM system.processes WHERE query_id = '{id}'"
+        ))
+        .unwrap()
+    }
+
+    /// At its drop, also when the test fails, stops every query whose id starts with `chain:<name>`: the inserts of
+    /// the test run until they are stopped.
+    struct StopChains<'a>(&'a TempCh);
+
+    impl Drop for StopChains<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.ch.query(&format!(
+                "KILL QUERY WHERE startsWith(query_id, 'chain:{}') SYNC FORMAT Null",
+                self.0.name
+            ));
+        }
+    }
+
+    // Property: the reads around a drop in the order of the drill's cycle (`crash::around_the_drop`) count no
+    // acknowledged epoch lost for a live row that the start of collect writes into the window of an acknowledged
+    // epoch, and still count the epoch whose part the drop took. With cold months the start repair writes such rows:
+    // a cold copy of the epoch in flight, received before the last W, here at W of epoch 1, the edge of its window.
+    // An insert of the killed collect (its chain id) that runs when the reads begin has ended before them, so it lands
+    // nothing between them; one with the chain id of another database (its name starts with this one) runs on. Source
+    // of truth: the rows planted and removed by hand in the tables of the migration, the part names of ClickHouse's
+    // `_part`, and the queries of `system.processes`.
+    #[tokio::test]
+    async fn the_start_repair_loses_no_epoch() {
+        let db = TempCh::new();
+        for table in ["events", "sightings", "id_index"] {
+            db.table(table);
+        }
+        let (ch, name) = (&db.ch, db.name.as_str());
+        ch.query(&format!("SYSTEM STOP MERGES {name}.sightings"))
+            .unwrap();
+        let w = |s: i64| i64::try_from(T0).unwrap() + s * 1000;
+        epoch(&db, MARKED, &[(1, T0 + 100), (2, T0 + 900)]);
+        epoch(&db, MARKED, &[(3, T0 + 1500), (4, T0 + 2000)]);
+        epoch(&db, MARKED, &[(5, T0 + 2001), (6, T0 + 2999)]);
+        let logged = BTreeMap::from([(1, 6), (2, 6), (3, 6)]);
+        let acked = crash::acked(&logged, &[(1, w(1)), (2, w(2)), (3, w(3))]);
+        let dropped = part(&db, w(1), w(2));
+        let sighting = |n: u8| {
+            format!(
+                "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT 1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1",
+                hex(n),
+                w(1)
+            )
+        };
+
+        // Inserts that run until they are stopped; sleepEachRow only paces them, no step of the test waits for it.
+        let stop = StopChains(&db);
+        let ours = format!("chain:{name}:sightings:token");
+        let other = format!("chain:{name}x:sightings:token");
+        let endless = format!(
+            "{} FROM system.numbers WHERE sleepEachRow(0.1) = 0 SETTINGS max_block_size = 1",
+            sighting(8)
+        );
+        let answers = [
+            with_query_id(&ours, &endless),
+            with_query_id(&other, &endless),
+        ];
+        // A hang guard, not a measure.
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while running(ch, &ours) + running(ch, &other) < 2.0 {
+            let ended = answers.iter().any(JoinHandle::is_finished);
+            assert!(
+                !ended && Instant::now() < deadline,
+                "the inserts did not start"
+            );
+        }
+
+        let lose = async {
+            assert_eq!(running(ch, &ours), 0.0, "an insert of the killed collect");
+            assert_eq!(running(ch, &other), 1.0, "the insert of another database");
+            ch.query(&format!(
+                "ALTER TABLE {name}.sightings DROP PART '{dropped}'"
+            ))
+            .map(drop)
+        };
+        // The start repair: the sighting of the cold copy, at W of epoch 1.
+        let start = async { ch.query(&sighting(7)).map(drop) };
+        let (present, ()) = crash::around_the_drop(ch, name, &acked, lose, start)
+            .await
+            .unwrap();
+        assert_eq!(present, 2, "epoch 2 lost, epochs 1 and 3 present");
+        // The row of the start repair is in the window of epoch 1 now: a read after the start would count it lost.
+        let now = crash::prints(ch, name, &crash::windows(&acked)).unwrap();
+        assert_eq!(now.get(&w(1)).map(|p| p.0), Some(5));
+        // Windows that hold more live rows than the epochs logged stop the reads before the drop.
+        let few = crash::acked(
+            &BTreeMap::from([(1, 1), (2, 1), (3, 1)]),
+            &[(1, w(1)), (2, w(2)), (3, w(3))],
+        );
+        let e = crash::around_the_drop(ch, name, &few, async { Ok(()) }, async { Ok(()) })
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("hold 9 live rows"), "{e}");
+
+        drop(stop);
+        let [ours, other] = answers.map(|a| a.join().unwrap());
+        for answer in [ours, other] {
+            assert!(answer.contains("QUERY_WAS_CANCELLED"), "{answer}");
+        }
+    }
 }
 
 // Property: the pool bytes of the row `idle` are the `bb_core_permits_bytes` series of each pool in a `/metrics`
@@ -1628,7 +1774,7 @@ fn idle_pools_from_scrape() {
     );
 }
 
-/// A Compose project of the test with one service `collect` and its folder, removed at the end.
+/// A Compose project of the test and its folder, removed at the end.
 struct TempStack {
     stack: stack::Stack,
     dir: std::path::PathBuf,
@@ -1648,12 +1794,13 @@ const EXITS_ONCE: &str = "services:\n  collect:\n    image: postgres:18\n    res
     entrypoint: [\"sh\", \"-c\"]\n    command: [\"trap 'exit 0' TERM; if [ -e /once ]; then sleep 1000000 & wait; \
     exit 0; fi; while [ ! -e /dev/shm/go ]; do sleep 0.05; done; touch /once; exit 1\"]\n";
 
-fn temp_stack() -> TempStack {
+/// A Compose project of the test, of the compose file `text`, in a folder of its own.
+fn temp_stack(text: &str) -> TempStack {
     let name = fresh_name();
     let dir = std::env::temp_dir().join(&name);
     std::fs::create_dir_all(&dir).unwrap();
     let compose = dir.join("compose.yaml");
-    std::fs::write(&compose, EXITS_ONCE).unwrap();
+    std::fs::write(&compose, text).unwrap();
     let stack = stack::Stack::prepare(&compose, &dir, &[], &[], "24GB", 0.0)
         .unwrap()
         .in_project(&name);
@@ -1668,7 +1815,7 @@ fn temp_stack() -> TempStack {
 fn every_start_of_a_service_changes_its_reading() {
     use bigbrotr_replay::loadtest::idle::reading;
 
-    let t = temp_stack();
+    let t = temp_stack(EXITS_ONCE);
     let s = &t.stack;
     s.run(&["up", "-d", "--wait", "--wait-timeout", "120"])
         .unwrap();
@@ -2124,5 +2271,252 @@ mod scale {
         bad.push_str("127.0.2.9:4000\t127.0.0.1:2\topen\n");
         let checked = limits::check(&bad, &[]);
         assert_eq!(checked.breaches.len(), 2, "{:?}", checked.breaches);
+    }
+}
+
+/// The start of the stack while tools/longrun pauses its containers for a full gate (#1710).
+mod start {
+    use std::time::{Duration, Instant};
+
+    use super::{TempContainer, TempStack, docker, now_ms, temp_stack};
+
+    /// The four services of tests/load/compose.yaml with their order, each a shell in the PostgreSQL 18 image of
+    /// compose.yaml, on the folder of the test (`/shared`). An engine is healthy once the test writes its file;
+    /// `migrate` exits with 1 when it runs before both files are there, else it writes `migrated` and exits with
+    /// `MIGRATE_EXIT`; `collect` exits with 1 when it runs before `migrated` is there, and is healthy once the test
+    /// writes `collect`, after at most `COLLECT_RETRIES` failed checks.
+    const ORDERED: &str = r#"x-step: &step
+  image: postgres:18
+  entrypoint: ["sh", "-c"]
+  command: ["trap 'exit 0' TERM; sleep infinity & wait"]
+  volumes: ["${BB_LOAD_DIR:?}:/shared"]
+services:
+  clickhouse:
+    <<: *step
+    healthcheck: {test: ["CMD", "test", "-e", "/shared/clickhouse"], interval: 1s, retries: 600}
+  postgres:
+    <<: *step
+    healthcheck: {test: ["CMD", "test", "-e", "/shared/postgres"], interval: 1s, retries: 600}
+  migrate:
+    <<: *step
+    command: ["test -e /shared/clickhouse && test -e /shared/postgres && touch /shared/migrated && exit ${MIGRATE_EXIT:-0}"]
+    restart: "no"
+    depends_on:
+      clickhouse: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+  collect:
+    <<: *step
+    command: ["test -e /shared/migrated && { trap 'exit 0' TERM; sleep infinity & wait; }"]
+    healthcheck:
+      test: ["CMD", "test", "-e", "/shared/collect"]
+      interval: 1s
+      retries: ${COLLECT_RETRIES:-600}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+"#;
+
+    /// Writes the file `name` into the folder that every service sees as `/shared`.
+    fn mark(t: &TempStack, name: &str) {
+        std::fs::write(t.dir.join(name), b"").unwrap();
+    }
+
+    /// The ids of the running containers of `services`, once each of them runs; 300 s is the hang guard.
+    fn running(t: &TempStack, services: &[&str]) -> Vec<String> {
+        let guard = Instant::now() + Duration::from_secs(300);
+        loop {
+            let ids = t
+                .stack
+                .run(&[&["ps", "-q", "--status", "running"], services].concat())
+                .unwrap();
+            let ids: Vec<String> = ids.split_whitespace().map(str::to_owned).collect();
+            if ids.len() == services.len() {
+                return ids;
+            }
+            assert!(Instant::now() < guard, "{services:?} not running: {ids:?}");
+        }
+    }
+
+    /// `State.Status`, `State.Health.Status` and `State.Health.FailingStreak` of the container `id`.
+    fn state(id: &str) -> String {
+        docker(&[
+            "inspect",
+            "-f",
+            "{{.State.Status}} {{.State.Health.Status}} {{.State.Health.FailingStreak}}",
+            id,
+        ])
+    }
+
+    /// Returns after Docker ran three failed health checks, 1 s apart, in a container of its own: a span of time
+    /// that Docker counts itself, longer than one poll of gates/wait-healthy (1 s) or of `up --wait`. The event
+    /// stream starts before the container, so the event cannot pass before the read; its `--until` of 120 s is the
+    /// hang guard.
+    fn three_checks(t: &TempStack) {
+        let name = format!("{}_clock", t.dir.file_name().unwrap().to_string_lossy());
+        let since = now_ms();
+        let at = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
+        let _clock = TempContainer(name.clone());
+        docker(&[
+            "run",
+            "-d",
+            "--name",
+            &name,
+            "--health-cmd",
+            "false",
+            "--health-interval",
+            "1s",
+            "--health-retries",
+            "3",
+            "postgres:18",
+            "sleep",
+            "infinity",
+        ]);
+        let mut stream = std::process::Command::new("docker")
+            .args([
+                "events",
+                "--since",
+                &at(since),
+                "--until",
+                &at(since + 120_000),
+            ])
+            .args([
+                "--filter",
+                &format!("container={name}"),
+                "--filter",
+                "event=health_status",
+            ])
+            .args(["--format", "{{.Action}}"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(stream.stdout.take().unwrap()));
+        let unhealthy = lines
+            .map_while(Result::ok)
+            .any(|l| l == "health_status: unhealthy");
+        let _ = stream.kill();
+        let _ = stream.wait();
+        assert!(unhealthy, "no unhealthy mark of {name} in 120 s");
+    }
+
+    // Property: a pause of the engines while the stack starts does not end the start: the start waits while they are
+    // paused (Docker marks them unhealthy at once, with fewer failed checks than their retries, the mark that ended
+    // `up --wait` in #1710), and then starts the services in their order: migrate after both engines are healthy,
+    // collect after migrate exited with 0, then until collect is healthy. Source of truth: the state that `docker
+    // inspect` reports, and the files that the services write and test in the folder of the test.
+    #[test]
+    fn the_start_waits_through_a_pause_of_the_engines() {
+        let t = temp_stack(ORDERED);
+        let s = t.stack.clone();
+        let started = std::thread::spawn(move || s.start_all());
+        let engines = running(&t, &["clickhouse", "postgres"]);
+        docker(
+            &[
+                &["pause"],
+                engines
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+            ]
+            .concat(),
+        );
+        // Unhealthy at once, while the failed checks are far below the 600 retries of the compose file.
+        for id in &engines {
+            let state = state(id);
+            let streak: u32 = state
+                .strip_prefix("paused unhealthy ")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(streak < 600, "{state}");
+        }
+        three_checks(&t);
+        assert!(
+            !started.is_finished(),
+            "the start ended while the engines were paused: {:?}",
+            started.join()
+        );
+        for name in ["clickhouse", "postgres", "collect"] {
+            mark(&t, name);
+        }
+        docker(
+            &[
+                &["unpause"],
+                engines
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+            ]
+            .concat(),
+        );
+        started.join().unwrap().unwrap();
+        assert!(t.dir.join("migrated").exists());
+        let migrate = t.stack.run(&["ps", "-a", "-q", "migrate"]).unwrap();
+        assert_eq!(
+            docker(&[
+                "inspect",
+                "-f",
+                "{{.State.Status}} {{.State.ExitCode}}",
+                migrate.trim()
+            ]),
+            "exited 0"
+        );
+        let collect = t.stack.run(&["ps", "-q", "collect"]).unwrap();
+        assert_eq!(state(collect.trim()), "running healthy 0");
+    }
+
+    // Property: the start ends with an error, and no later step runs, when migrate exits with another code than 0
+    // (collect then has no container), and when collect fails its own health checks `retries` times in a row (the
+    // error names them). Source of truth: the exit code that the compose file gives migrate, the containers that
+    // `docker compose ps` lists, and the retries of the compose file.
+    #[test]
+    fn the_start_ends_on_a_failed_migrate_and_on_failed_checks() {
+        let mut t = temp_stack(ORDERED);
+        mark(&t, "clickhouse");
+        mark(&t, "postgres");
+        t.stack.set_env("MIGRATE_EXIT", "3".to_owned());
+        let err = t.stack.start_all().unwrap_err().to_string();
+        assert!(
+            err.contains("migrate did not exit with 0: exit status: 3"),
+            "{err}"
+        );
+        assert_eq!(t.stack.run(&["ps", "-a", "-q", "collect"]).unwrap(), "");
+
+        t.stack.set_env("MIGRATE_EXIT", "0".to_owned());
+        t.stack.set_env("COLLECT_RETRIES", "2".to_owned());
+        let err = t.stack.start_all().unwrap_err().to_string();
+        assert!(err.contains("2 checks failed in a row"), "{err}");
+    }
+
+    // Property: an exec into a container that a pause holds runs once the container runs again, and not before: the
+    // daemon refuses it while the pause lasts, and nothing of it runs then. An exec that fails for any other reason
+    // ends at once with its error. Source of truth: the file that the exec writes, and its exit code.
+    #[test]
+    fn an_exec_waits_through_a_pause() {
+        let t = temp_stack(ORDERED);
+        mark(&t, "postgres");
+        t.stack.start(&["postgres"]).unwrap();
+        let id = running(&t, &["postgres"]).remove(0);
+        docker(&["pause", &id]);
+        let s = t.stack.clone();
+        let exec =
+            std::thread::spawn(move || s.run(&["exec", "-T", "postgres", "touch", "/shared/exec"]));
+        three_checks(&t);
+        assert!(!exec.is_finished(), "{:?}", exec.join());
+        assert!(!t.dir.join("exec").exists());
+        docker(&["unpause", &id]);
+        exec.join().unwrap().unwrap();
+        assert!(t.dir.join("exec").exists());
+
+        let err = t
+            .stack
+            .run(&["exec", "-T", "postgres", "false"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("docker compose exec -T postgres false"),
+            "{err}"
+        );
     }
 }

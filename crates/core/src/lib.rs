@@ -10,6 +10,7 @@ pub mod refusal;
 pub mod relay_state;
 pub mod retry;
 pub mod session;
+pub mod sign;
 pub mod url;
 pub mod verify;
 
