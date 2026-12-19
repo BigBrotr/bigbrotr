@@ -1448,6 +1448,75 @@ mod actor {
         assert_eq!(end.rejected, want);
     }
 
+    /// Every session row names the kinds that admission drops (docs/spec/collect.md#sessions, the `filter` column;
+    /// docs/spec/data.md#presence, "the kind of E not skipped in its filter"): a `req` walk and a `neg` session ask
+    /// every kind, so a relay serves them a kind at `skip`, and their open and final rows carry the same `skipped` or
+    /// `kept` note as the live row, the kinds as sorted closed runs. A walk whose row had no note proved the absence
+    /// of a kind that it dropped. Two forms: a kind rule at `skip` under an open default, and one kept kind under
+    /// `default = "skip"`. Kind 30024 (long-form content) is not ephemeral, so history covers it. Source of truth:
+    /// the runs of each policy resolved here by hand, the rejected count of the spec, and the events signed by the
+    /// replay fixtures.
+    #[tokio::test(start_paused = true)]
+    async fn history_rows_note_the_skipped_kinds() {
+        let key = &fixtures::keys()[0];
+        let base = fixtures::SYNTHETIC_BASE;
+        let note = fixtures::signed(key, base + 1, Kind(1), Vec::new(), "kept".to_owned());
+        let long = fixtures::signed(
+            key,
+            base + 2,
+            Kind(30_024),
+            vec![vec!["d".to_owned(), "a".to_owned()]],
+            "skipped".to_owned(),
+        );
+        let w = Window {
+            t_from: base,
+            t_to: base + 20,
+        };
+        let cases = [
+            (
+                KindPolicy::new(&[(Selector::Kind(Kind(30_024)), Level::Skip)], Level::Full),
+                r#""skipped":[[20000,29999],[30024,30024]]"#,
+            ),
+            (
+                KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Full)], Level::Skip),
+                r#""kept":[[1,1]]"#,
+            ),
+        ];
+        for (policy, runs) in cases {
+            let net = replay(config(vec![note.clone(), long.clone()], 1, Vec::new())).await;
+            let mut run = spawn_admitting(net.addr(0), policy.unwrap(), Arc::new(|_| None));
+            let live = run.open().await;
+            assert!(live.filter.contains(runs), "{}", live.filter);
+            let want = format!(r#"{{"since":{},"until":{},{runs}}}"#, w.t_from, w.t_to - 1);
+
+            run.actor.history(w, Class::Paged, SessionId(101), None);
+            let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+            let opened: Vec<&str> = before
+                .iter()
+                .filter_map(|r| match r {
+                    Report::SessionOpen(o) if o.session == SessionId(101) => Some(&*o.filter),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(opened, [want.as_str()]);
+            assert_eq!(
+                (end.method, end.status, end.window, &*end.filter),
+                (Method::Req, Status::Ok, w, want.as_str())
+            );
+            // The relay served both events: the kind at `skip` is counted, never a copy.
+            assert_eq!(copies(&before), [(note.id, Method::Req, 101)]);
+            assert_eq!(end.rejected, BTreeMap::from([("skipped".to_owned(), 1)]));
+
+            run.actor.history(w, Class::Nip77, SessionId(102), None);
+            let (_, end) = to_end(&mut run, SessionId(102), &[]).await;
+            assert_eq!(
+                (end.method, end.status, &*end.filter),
+                (Method::Neg, Status::Ok, want.as_str())
+            );
+            run.stop(Stop::Clean).await;
+        }
+    }
+
     /// A message of `max_event_size` + 1 KiB + 1 byte is a message-limit gap of its session, counts no `too_large`,
     /// and costs no new connection. `Huge` sends one before the answer to each `REQ`, so it is an early event: the
     /// early `req` session holds the gap, and the live session starts at the `EOSE` of the subscription with `since`,

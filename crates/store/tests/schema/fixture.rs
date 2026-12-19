@@ -473,13 +473,13 @@ pub(crate) fn sessions() -> Vec<Session> {
             3,
             "refused_auth",
         ),
-        // e: kind 1 skipped
+        // e: kind 1 skipped, the kinds as runs [first, last] (docs/spec/collect.md#sessions)
         s(
             40,
             6,
             "anon",
             "req",
-            asked(C1 - 100, C1 + 99, r#","skipped":[1,7]"#),
+            asked(C1 - 100, C1 + 99, r#","skipped":[[1,1],[7,7]]"#),
             C1 - 100,
             C1 + 100,
             3,
@@ -542,7 +542,7 @@ pub(crate) fn sessions() -> Vec<Session> {
             10,
             "anon",
             "req",
-            asked(C1 - 100, C1 + 99, r#","kept":[0,3]"#),
+            asked(C1 - 100, C1 + 99, r#","kept":[[0,0],[3,3]]"#),
             C1 - 100,
             C1 + 100,
             3,

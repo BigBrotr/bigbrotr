@@ -19,7 +19,7 @@ pub const KEPT_MAX: usize = 64;
 pub const RUNS_MAX: usize = 64;
 
 /// What the live `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the
-/// `filter` column of each live session (docs/spec/collect.md#sessions).
+/// `filter` column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kinds {
     /// At most `KEPT_MAX` kinds are at a level other than `skip`: the `REQ` lists them, so the relay sends nothing

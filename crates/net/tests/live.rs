@@ -212,9 +212,10 @@ mod live {
             read(&mut relay).await,
             format!(r#"["REQ","gap",{{"kinds":[1,7],"since":{since},"until":{until}}}]"#)
         );
+        // The recovery is a `req` row: it carries the note of the kept kinds as the live rows do.
         assert_eq!(
             gap.filter,
-            format!(r#"{{"kinds":[1,7],"since":{since},"until":{until}}}"#)
+            format!(r#"{{"kinds":[1,7],"since":{since},"until":{until},"kept":[[1,1],[7,7]]}}"#)
         );
         run.stop(Stop::Clean).await;
     }
