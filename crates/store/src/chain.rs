@@ -46,7 +46,8 @@ pub enum Item {
     /// A cursor move: it waits behind the held final rows of its relay that move its cursor (`SessionRow::streams`).
     Cursor(CursorMove),
     /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
-    Check(CheckRow),
+    /// Boxed: a row is about ten times the size of the other items.
+    Check(Box<CheckRow>),
     /// A sample of a session, sent before the final row of that session: it goes out with that row, never before it
     /// (docs/spec/data.md#samples). The samples of a session with no final row are never written.
     Sample(SampleRow),
@@ -191,7 +192,7 @@ pub async fn run(
                     Some(Item::Session(s, pos)) => cold.session(&mut open, s, pos),
                     Some(Item::Cursor(c)) => cold.cursor(&mut open, c),
                     // A refused row is a fault of collect: the chain logs it and goes on.
-                    Some(Item::Check(c)) => if let Err(e) = open.push_check(c) {
+                    Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {
                         tracing::error!(error = %e, "a checks row of collect refused");
                     },
                     Some(Item::Sample(s)) => cold.sample(s),

@@ -848,7 +848,8 @@ impl Writer {
         // The ClickHouse steps of earlier attempts of this epoch are in its chain time, so `locators_ms` stays within
         // `chain_ms`.
         let earlier = w.steps;
-        let steps = self.ch_steps(epoch, &mut w, &m).await;
+        // On the heap: the steps hold the futures of every insert at once.
+        let steps = Box::pin(self.ch_steps(epoch, &mut w, &m)).await;
         w.steps += start.elapsed();
         let skipped = w.skipped.clone();
         let repeated = w.repeated(epoch);
