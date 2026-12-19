@@ -4,14 +4,18 @@
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Event, EventId, Kind};
-use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
+use bigbrotr_replay::fixtures::{keys, signed, synthetic, synthetic_at};
 use bigbrotr_replay::loadtest::row5;
-use bigbrotr_replay::{Config, Hostile, Rate, Server};
+use bigbrotr_replay::{Class, Config, Hostile, Rate, Server};
+use bigbrotr_store::migrations::Target;
+use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
 
 use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
-use super::{assert_invariants_zero, env, invariants, live_only};
+use super::history::history_env;
+use super::{assert_doctor_zero, assert_invariants_zero, env, invariants, live_only};
 
 /// The messages that a `Malformed` relay sends first on each `REQ`: one per reject reason of the verification chain
 /// (`bad_json`, `duplicate_key`, `missing_field`, `bad_field`, `too_large`, `bad_id`, `bad_sig`), then one valid copy
@@ -173,12 +177,21 @@ async fn ephemeral_kinds_skipped() {
     assert_eq!(count(&db, "SELECT count() FROM sightings").await, 2);
 }
 
-/// collect on the relays `urls` with `[collect.kinds]` holding `kinds`, written beside the file of `live_only`.
-fn with_kinds(db: &TempDb, urls: &[String], name: &str, kinds: &str) -> Collect {
-    let mut env = env(db, urls);
+/// collect with the environment `env`, whose file gets the lines `collect` in `[collect]` and `[collect.kinds]` holding
+/// `kinds`, written beside it under `name`.
+fn with_kinds(
+    mut env: Vec<(&'static str, String)>,
+    name: &str,
+    collect: &str,
+    kinds: &str,
+) -> Collect {
     for (key, value) in &mut env {
         if *key == "BIGBROTR_CONFIG" {
-            let file = std::fs::read_to_string(&*value).unwrap();
+            let file = std::fs::read_to_string(&*value).unwrap().replacen(
+                "[collect]\n",
+                &format!("[collect]\n{collect}"),
+                1,
+            );
             let path = value.replace(".toml", &format!("-{name}.toml"));
             std::fs::write(&path, format!("{file}\n[collect.kinds]\n{kinds}")).unwrap();
             *value = path;
@@ -217,10 +230,11 @@ fn kept(e: &Event, level: &str) -> (u16, String, String, String) {
 // Property: admission stores each copy at the level of its kind in `[collect.kinds]`: kinds 4 and 1059 of the
 // `encrypted` group at `encrypted = "lean"` keep their signature and tags and lose their content; a kind rule
 // `"4" = "full"` beats the group, so kind 4 keeps its content after a restart while kind 1059 stays `lean`; the kinds
-// outside the group take the default. Restricted: the events are `p`-tagged to a key that is no session's, as the
-// restricted events of the load test; collect stores them all the same (the group decides storage only). Sources of
-// truth: docs/spec/config.md#kinds (precedence) and #encrypted, docs/spec/collect.md#levels (what `lean` keeps); the
-// signed events published here; the body rows by SQL.
+// outside the group take the default, kind 30078 of the restricted set too. Restricted: the events of kinds 4 and 1059
+// are `p`-tagged to a key that is no session's, as the restricted events of the load test; collect stores them all
+// the same (the group decides storage only, the restricted set decides only what a session may sample). Sources of
+// truth: docs/spec/config.md#kinds (precedence) and #encrypted, docs/spec/collect.md#levels (what `lean` keeps) and
+// #restricted (kinds 4, 1059, 78 and 30078); the signed events published here; the body rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn encrypted_group() {
     let db = TempDb::new().await;
@@ -246,6 +260,16 @@ async fn encrypted_group() {
     }
     assert!(fours.len() >= 2 && wraps.len() >= 2);
     let open = synthetic_at(4, now_s);
+    // Kind 30078 (NIP-78 application data): in the restricted set, outside the group.
+    let app = |round: usize| {
+        signed(
+            &keys()[0],
+            now_s,
+            Kind(30_078),
+            vec![vec!["d".to_owned(), format!("app {round}")]],
+            format!("application data {round}"),
+        )
+    };
 
     let mut rounds = Vec::new();
     for (round, kinds) in [
@@ -260,16 +284,17 @@ async fn encrypted_group() {
             wraps[round].clone(),
             open[2 * round].clone(),
             open[2 * round + 1].clone(),
+            app(round),
         ]
         .into();
-        let c = with_kinds(&db, &urls(&net), kinds.0, kinds.1);
+        let c = with_kinds(env(&db, &urls(&net)), kinds.0, "", kinds.1);
         live_open(&db, &c, 1).await;
         for e in &events {
             net.publish(0, e.clone());
         }
         let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
-        wait_until("the four bodies are written", &c, || async {
-            bodies(&db, &ids).await.len() == 4
+        wait_until("the five bodies are written", &c, || async {
+            bodies(&db, &ids).await.len() == 5
         })
         .await;
         let (status, log) = c.term().await;
@@ -278,13 +303,14 @@ async fn encrypted_group() {
     }
 
     for (round, (events, got)) in rounds.iter().enumerate() {
-        assert!(!events[0].content.is_empty() && !events[1].content.is_empty());
+        assert!(events.iter().all(|e| !e.content.is_empty()));
         let four = if round == 0 { "lean" } else { "full" };
         let mut want = vec![
             kept(&events[0], four),
             kept(&events[1], "lean"),
             kept(&events[2], "full"),
             kept(&events[3], "full"),
+            kept(&events[4], "full"),
         ];
         want.sort();
         let mut got = got.clone();
@@ -298,4 +324,246 @@ async fn encrypted_group() {
     .await;
     assert_eq!(tags, 4, "lean keeps the tags");
     assert_invariants_zero(&invariants(&db).await, "");
+}
+
+/// A replay relay `<name>0.replay.test` with a server of its own, so it holds `corpus` and no other event; its class
+/// `paged` is written as a probe of now, so the first plan step of collect walks its history at once. Its URL, its
+/// canonical URL and its registry id.
+async fn paged(
+    db: &TempDb,
+    name: &str,
+    corpus: Vec<Event>,
+) -> (bigbrotr_replay::Handle, String, String, u32) {
+    let net = Server::spawn_with_paths_on(
+        RELAYS_AT,
+        Config {
+            corpus,
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![Class::Paged],
+            served_log: None,
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let url = urls(&net)[0].replacen("ws://r0.", &format!("ws://{name}0."), 1);
+    let canonical = canonical(&url).unwrap();
+    let relay = db.store().relay_id(&canonical, "operator").await.unwrap();
+    let probe = Probe {
+        class: Some(bigbrotr_core::Class::Paged),
+        probed_at: Some(SystemTime::now()),
+        page: Some(500),
+        auth_required: Some(false),
+        broad_filters_refused: None,
+    };
+    db.store()
+        .write_probe(relay, SystemTime::now(), &probe)
+        .await
+        .unwrap();
+    (net, url, canonical.as_str().to_owned(), relay.0)
+}
+
+/// The source user of the dictionary `canon`, which `bb.presence` reads: an installation defines it in
+/// deploy/clickhouse/users.d; here it reads the `relay_canon` of the test database.
+async fn canon_loader(db: &TempDb) {
+    for sql in [
+        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
+/// The answer of `bb.presence` for `e` on the canonical relay `url` at `at_ms`, read as `reader`: presence, reason and
+/// proof.
+async fn presence(db: &TempDb, url: &str, e: &Event, at_ms: i64) -> (String, String, String) {
+    let target = Target {
+        database: db.name().to_owned(),
+        reads_threads: 1,
+    };
+    db.clickhouse_as("reader")
+        .query(&target.statement(&format!(
+            "SELECT presence, reason, proof FROM bb.presence(relay_url = '{url}', id = '{}', at = {at_ms})",
+            hex::encode(e.id.0)
+        )))
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The id of the newest closed `req` session of `relay` whose written window holds the second `at`.
+async fn covering(db: &TempDb, relay: u32, at: u64) -> Option<u64> {
+    db.clickhouse()
+        .query(
+            "SELECT id FROM sessions FINAL WHERE relay = ? AND method = 'req' AND status != 'open' \
+             AND t_from <= ? AND ? < t_to ORDER BY ended DESC LIMIT 1",
+        )
+        .bind(relay)
+        .bind(at)
+        .bind(at)
+        .fetch_optional()
+        .await
+        .unwrap()
+}
+
+/// The sightings of `e` on `relay`.
+async fn sightings_of(db: &TempDb, relay: u32, e: &Event) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM sightings WHERE relay = ? AND id = unhex(?)")
+        .bind(relay)
+        .bind(hex::encode(e.id.0))
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: a kind at `skip` never answers `absent` for a relay that served it (docs/spec/data.md#presence: a session
+// proves the absence of E only with "the kind of E not skipped in its filter"; docs/spec/collect.md#levels: `skip`,
+// "its absence stays unknown"). The sequence of the review of #1705: (1) with `encrypted = "lean"` collect stores E,
+// of kind 30024 of the group, and E7, of kind 7, from relay A only, with G (kind 1) that only A holds; (2) the file
+// changes to `encrypted = "skip"` and collect restarts on relay B; (3) history walks B over the window of E, B serves
+// E, admission counts it `skipped` and writes no sighting, and the walk ends `ok`; (4) `bb.presence` answers
+// `unknown` / `not_provable` for (E, B), with that session as its proof, while the same session proves G `absent`
+// and F, which B also serves, is `served`. Again on relay C with `default = "skip"`, `encrypted = "skip"` and only
+// `"1" = "full"`, whose note is `kept`: E7, served by C, is `unknown`, G `absent`. Hostile: B and C serve a kind that
+// the policy skips, in a walk that asks every kind. Race: the rule changes across a restart while the record holds E;
+// every row of the proving session carries the note (the open one too, while no merge removed it), so the row that
+// the merge keeps reads the same. Restricted: collect writes as the ClickHouse user `collect`, the view is read as
+// `reader`; the note skips kinds 4 and 1059 of the group too. Source of truth: the corpus given to each replay relay;
+// the skipped runs written here from the table of docs/spec/config.md#encrypted and the ephemeral kinds of
+// docs/spec/collect.md#levels, in the run form of docs/spec/collect.md#sessions; the session rows read by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skip_rule_never_proves_absence() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // 2.5 days ago: inside `since = "3 days"`, in a hot month. F is the oldest event of B and of C: a walk whose
+    // oldest events are all of a skipped kind ends `interrupted` and covers nothing (#1784).
+    let at = now_s - 216_000;
+    let key = &keys()[0];
+    let f = signed(key, at, Kind(1), Vec::new(), "on b and c".to_owned());
+    let e = signed(key, at + 1, Kind(30_024), Vec::new(), "a draft".to_owned());
+    let e7 = signed(key, at + 2, Kind(7), Vec::new(), "+".to_owned());
+    let g = signed(key, at + 3, Kind(1), Vec::new(), "only on a".to_owned());
+    let (_a_net, a_url, a, _) = paged(&db, "a", vec![e.clone(), e7.clone(), g.clone()]).await;
+    let (_b_net, b_url, b, b_id) = paged(&db, "b", vec![e.clone(), f.clone()]).await;
+    let (_c_net, c_url, c, c_id) = paged(&db, "c", vec![e7.clone(), f.clone()]).await;
+
+    let first = with_kinds(
+        history_env(&db, &[a_url]),
+        "a",
+        "",
+        "encrypted = \"lean\"\n",
+    );
+    let ids = [e.id, e7.id, g.id];
+    wait_until("the bodies of A are written", &first, || async {
+        bodies(&db, &ids).await.len() == 3
+    })
+    .await;
+    let (status, log) = first.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let mut stored = bodies(&db, &ids).await;
+    stored.sort();
+    let mut want = vec![kept(&e, "lean"), kept(&e7, "full"), kept(&g, "full")];
+    want.sort();
+    assert_eq!(stored, want);
+
+    // Each skip round: the relay, the rule, the event of a skipped kind that it serves, and the note of its sessions.
+    let group = "[[4,4],[13,13],[445,445],[1059,1059],[1234,1234],[7374,7376],[10013,10013],[17375,17375],\
+                 [20000,29999],[30024,30024],[31234,31234]]";
+    let rounds = [
+        (
+            "b",
+            b_url,
+            &b,
+            b_id,
+            "",
+            "encrypted = \"skip\"\n",
+            &e,
+            ("skipped", group),
+        ),
+        (
+            "c",
+            c_url,
+            &c,
+            c_id,
+            "default = \"skip\"\n",
+            "encrypted = \"skip\"\n\"1\" = \"full\"\n",
+            &e7,
+            ("kept", "[[1,1]]"),
+        ),
+    ];
+    for (name, url, canonical, relay, collect, kinds, skipped, (key, runs)) in rounds {
+        let process = with_kinds(history_env(&db, &[url]), name, collect, kinds);
+        wait_until(
+            "a closed walk covers the skipped event and F is sighted",
+            &process,
+            || async {
+                covering(&db, relay, skipped.created_at).await.is_some()
+                    && sightings_of(&db, relay, &f).await > 0
+            },
+        )
+        .await;
+        let (status, log) = process.term().await;
+        assert_eq!(status.code(), Some(0), "log:\n{log}");
+        let session = covering(&db, relay, skipped.created_at).await.unwrap();
+        let at_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+
+        // The relay served the event of the skipped kind: counted, no sighting.
+        let (status, skipped_n): (String, u32) = db
+            .clickhouse()
+            .query("SELECT toString(status), rejected['skipped'] FROM sessions FINAL WHERE id = ?")
+            .bind(session)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!((status.as_str(), skipped_n), ("ok", 1), "session {session}");
+        assert_eq!(sightings_of(&db, relay, skipped).await, 0);
+        // Every row of the session notes the skipped kinds: the final one, and the open one while no merge removed it.
+        let filters: Vec<String> = db
+            .clickhouse()
+            .query("SELECT filter FROM sessions WHERE id = ?")
+            .bind(session)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(!filters.is_empty());
+        let want: serde_json::Value = serde_json::from_str(runs).unwrap();
+        for filter in &filters {
+            let filter: serde_json::Value = serde_json::from_str(filter).unwrap();
+            assert_eq!(filter[key], want, "{filter}");
+        }
+
+        let (word, reason, proof) = presence(&db, canonical, skipped, at_ms).await;
+        assert_eq!(
+            (word.as_str(), reason.as_str()),
+            ("unknown", "not_provable"),
+            "{proof}"
+        );
+        let proof: serde_json::Value = serde_json::from_str(&proof).unwrap();
+        assert_eq!(proof["session"]["id"], session, "{proof}");
+        assert_eq!(proof["session"]["status"], "ok", "{proof}");
+        let (word, ..) = presence(&db, canonical, &g, at_ms).await;
+        assert_eq!(
+            word, "absent",
+            "the same walk proves the absence of a kept kind"
+        );
+        let (word, ..) = presence(&db, canonical, &f, at_ms).await;
+        assert_eq!(word, "served");
+        let (word, ..) = presence(&db, &a, skipped, at_ms).await;
+        assert_eq!(word, "served");
+    }
+    // The invariants of `doctor/1` that hold with history: the helper `invariants` counts every history cursor.
+    assert_doctor_zero(&db);
 }
