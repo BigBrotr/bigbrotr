@@ -51,9 +51,16 @@ pub struct Item {
 pub async fn run(store: &Store, target: &Target) -> Result<ListDoc, Error> {
     target.write_collection(store.clickhouse()).await?;
     let (all, _) = manifests(target).await?;
-    let ok_pieces: BTreeMap<(String, String), String> = store
-        .postgres()
-        .query(
+    let pg = store.postgres();
+    // `restore --list` on a new host runs on empty engines: no `backup_proof` table, so no proof
+    // (docs/spec/deploy.md#restore, step 6).
+    let proofs: bool = pg
+        .query_one("SELECT to_regclass('backup_proof') IS NOT NULL", &[])
+        .await
+        .map_err(pg_error("look for backup_proof"))?
+        .get(0);
+    let ok_pieces: BTreeMap<(String, String), String> = if proofs {
+        pg.query(
             "SELECT tbl, partition, piece FROM backup_proof WHERE result = 'ok' AND tbl NOT LIKE 'pg:%'",
             &[],
         )
@@ -61,7 +68,10 @@ pub async fn run(store: &Store, target: &Target) -> Result<ListDoc, Error> {
         .map_err(pg_error("read backup_proof"))?
         .iter()
         .map(|r| ((r.get(0), r.get(1)), r.get(2)))
-        .collect();
+        .collect()
+    } else {
+        BTreeMap::new()
+    };
     Ok(ListDoc {
         format: ListFormat::V1,
         ok: true,

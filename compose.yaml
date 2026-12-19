@@ -62,8 +62,12 @@ services:
     # crash drill, which run the release settings (deploy/), never this file.
     command: ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
     mem_limit: 2g
+    # Healthy when the server takes TCP connections, as migrate and collect reach it. On a new volume the entrypoint
+    # first runs a server on its socket only, stops it, then starts the real one; a check on the socket passes on that
+    # first server, so up --wait could return before the real one listens. As bigbrotr: a check as root logs a failed
+    # login at each try. pg_isready sends no password. The release form: docs/spec/deploy.md#postgres-health.
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "bigbrotr"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "bigbrotr"]
       interval: 2s
       retries: 60
 

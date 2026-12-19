@@ -1,0 +1,219 @@
+//! The forms of values for people (docs/spec/cli.md#output): times in UTC, durations, counts, the words of the
+//! documents, and one table that aligns on a terminal and is tab-separated in a pipe.
+
+use std::fmt::Write;
+
+use serde::Serialize;
+
+use super::inert::inert_line;
+use super::thousands;
+use crate::cli::Style;
+use crate::date::Date;
+
+/// `—`: a value that is not measured (docs/spec/cli.md#output, "Not measured").
+pub(crate) const DASH: &str = "—";
+
+/// The separator between the parts of a line.
+pub(crate) const DOT: &str = " · ";
+
+const DAY_MS: i64 = 86_400_000;
+
+/// A count: separators on a terminal, bare digits in a pipe.
+pub(crate) fn count(style: &Style, n: u64) -> String {
+    if style.tty {
+        thousands(n)
+    } else {
+        n.to_string()
+    }
+}
+
+/// The word of a value of a document: its JSON string, so the text and `--json` say the same word.
+pub(crate) fn word<T: Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(s)) => s,
+        Ok(other) => other.to_string(),
+        Err(_) => DASH.to_owned(),
+    }
+}
+
+/// The day of a time in ms: `2026-12-09`.
+pub(crate) fn day(ms: i64) -> String {
+    Date::from_days(ms.div_euclid(DAY_MS)).to_string()
+}
+
+/// The time of day of a time in ms: hours, minutes and seconds.
+fn hms(ms: i64) -> (i64, i64, i64) {
+    let s = ms.rem_euclid(DAY_MS) / 1000;
+    (s / 3600, s % 3600 / 60, s % 60)
+}
+
+/// `14:32:10`.
+pub(crate) fn clock(ms: i64) -> String {
+    let (h, m, s) = hms(ms);
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// `14:05`.
+pub(crate) fn hour_minute(ms: i64) -> String {
+    let (h, m, _) = hms(ms);
+    format!("{h:02}:{m:02}")
+}
+
+/// `2026-12-09 14:05`.
+pub(crate) fn minute(ms: i64) -> String {
+    format!("{} {}", day(ms), hour_minute(ms))
+}
+
+/// `2026-12-09 04:20:00`.
+pub(crate) fn second(ms: i64) -> String {
+    format!("{} {}", day(ms), clock(ms))
+}
+
+/// `2027-05-14 08:58:22.104`: a sighting time, whole milliseconds.
+pub(crate) fn milli(ms: i64) -> String {
+    format!("{}.{:03}", second(ms), ms.rem_euclid(1000))
+}
+
+/// A Nostr time in seconds as ms; a time past the range of ms is the largest one.
+pub(crate) fn secs_ms(secs: u64) -> i64 {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|s| s.checked_mul(1000))
+        .unwrap_or(i64::MAX)
+}
+
+/// A duration for people, rounded to its smallest unit: `1.8 s`, `41 s`, `3 min 32 s`, `2 h 10 min`, `31 h`,
+/// `6 d 3 h` (docs/spec/cli.md#output, "Durations").
+pub(crate) fn span(ms: u64) -> String {
+    if ms < 10_000 {
+        let tenths = (ms + 50) / 100;
+        return format!("{}.{} s", tenths / 10, tenths % 10);
+    }
+    let s = (ms + 500) / 1000;
+    let (whole, part, big, small) = if s < 60 {
+        return format!("{s} s");
+    } else if s < 3600 {
+        (s / 60, s % 60, "min", "s")
+    } else if s < 48 * 3600 {
+        let m = (s + 30) / 60;
+        (m / 60, m % 60, "h", "min")
+    } else {
+        let h = (s + 1800) / 3600;
+        (h / 24, h % 24, "d", "h")
+    };
+    if part == 0 {
+        format!("{whole} {big}")
+    } else {
+        format!("{whole} {big} {part} {small}")
+    }
+}
+
+/// The time from `from` to `to`, both ms; 0 when `to` is earlier.
+pub(crate) fn between(from: i64, to: i64) -> String {
+    span(u64::try_from(to.saturating_sub(from)).unwrap_or(0))
+}
+
+/// A window word of a document (`24h`, `7d`) as people write it: `24 h`, `7 d`.
+pub(crate) fn window(text: &str) -> String {
+    match text.find(|c: char| !c.is_ascii_digit()) {
+        Some(i) if i > 0 => format!("{} {}", &text[..i], inert_line(&text[i..])),
+        _ => inert_line(text),
+    }
+}
+
+/// A ratio 0 to 1 as a percent with one decimal: `98.0 %`.
+pub(crate) fn percent(ratio: f64) -> String {
+    format!("{:.1} %", ratio * 100.0)
+}
+
+/// `v` by `f`, or `—`.
+pub(crate) fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
+    v.map_or_else(|| DASH.to_owned(), f)
+}
+
+/// A line with its label: the label in a column of `width` on a terminal, a tab in a pipe.
+pub(crate) fn labelled(s: &mut String, style: &Style, width: usize, label: &str, text: &str) {
+    let _ = if style.tty {
+        writeln!(s, "{label:<width$}{text}")
+    } else {
+        writeln!(s, "{label}\t{text}")
+    };
+}
+
+/// Rows of cells: on a terminal a header and columns two spaces apart (the cells of `right` columns aligned right),
+/// with no space at the end of a line; in a pipe one tab-separated row per item and no header (docs/spec/cli.md#output).
+pub(crate) fn table(
+    s: &mut String,
+    style: &Style,
+    indent: &str,
+    header: &[&str],
+    right: &[usize],
+    rows: &[Vec<String>],
+) {
+    if !style.tty {
+        for row in rows {
+            let _ = writeln!(s, "{}", row.join("\t"));
+        }
+        return;
+    }
+    let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            if let Some(w) = widths.get_mut(i) {
+                *w = (*w).max(cell.chars().count());
+            }
+        }
+    }
+    // A header is aligned left in every column, so its words mark where the columns start.
+    let line = |cells: &mut dyn Iterator<Item = &str>, right: &[usize]| {
+        let mut out = String::from(indent);
+        for (i, cell) in cells.enumerate() {
+            let w = widths.get(i).copied().unwrap_or(0);
+            if i > 0 {
+                out.push_str("  ");
+            }
+            let pad = w.saturating_sub(cell.chars().count());
+            if right.contains(&i) {
+                out.extend(std::iter::repeat_n(' ', pad));
+                out.push_str(cell);
+            } else {
+                out.push_str(cell);
+                out.extend(std::iter::repeat_n(' ', pad));
+            }
+        }
+        out.trim_end().to_owned()
+    };
+    let _ = writeln!(s, "{}", line(&mut header.iter().copied(), &[]));
+    for row in rows {
+        let _ = writeln!(s, "{}", line(&mut row.iter().map(String::as_str), right));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{between, milli, second, span, window};
+
+    // Property: a duration keeps two units at most and rounds to the smaller one. Source of truth: the durations of
+    // docs/spec/cli.md (`1.8 s`, `41 s`, `2 h 10 min`, `31 h`, `6 d 3 h` for 6 d 2 h 53 min 1 s), worked by hand.
+    #[test]
+    fn durations() {
+        assert_eq!(span(1_800), "1.8 s");
+        assert_eq!(span(41_000), "41 s");
+        assert_eq!(span(211_924), "3 min 32 s");
+        assert_eq!(span(720_000), "12 min");
+        assert_eq!(span(7_800_000), "2 h 10 min");
+        assert_eq!(span(111_600_000), "31 h");
+        assert_eq!(span(528_781_000), "6 d 3 h");
+        assert_eq!(between(10, 5), "0.0 s");
+    }
+
+    // Property: times are UTC from the Unix epoch. Source of truth: `date -u -d @1796790000` = 2026-12-09 04:20:00.
+    #[test]
+    fn times() {
+        assert_eq!(second(1_796_790_000_000), "2026-12-09 04:20:00");
+        assert_eq!(milli(1_810_112_043_007), "2027-05-12 08:54:03.007");
+        assert_eq!(second(-1_000), "1969-12-31 23:59:59");
+        assert_eq!(window("24h"), "24 h");
+        assert_eq!(window("7d"), "7 d");
+    }
+}

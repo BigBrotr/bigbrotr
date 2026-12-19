@@ -53,6 +53,15 @@ pub(crate) struct Global {
     /// Color of the symbols on a terminal; NO_COLOR is respected
     #[arg(long, global = true, value_enum, default_value_t = Color::Auto)]
     pub(crate) color: Color,
+    /// Progress and symbols: plain prints ASCII only
+    #[arg(long, global = true, value_enum, default_value_t = Progress::Auto)]
+    pub(crate) progress: Progress,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Progress {
+    Auto,
+    Plain,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -308,16 +317,21 @@ impl Style {
 /// The one output type: every byte that a command prints passes here.
 pub(crate) struct Out {
     json: bool,
+    /// Text for people in ASCII only (docs/spec/cli.md#output).
+    ascii: bool,
     style: Style,
     stderr_style: Style,
 }
 
 impl Out {
     pub(crate) fn new(global: &Global) -> Out {
+        let env = |name: &str| std::env::var(name).ok();
+        let dumb = dumb_terminal(&env);
+        // A dumb terminal shows the bytes of a color sequence as text.
         let colored = |tty: bool| match global.color {
             Color::Always => true,
             Color::Never => false,
-            Color::Auto => tty && !no_color(),
+            Color::Auto => tty && !no_color() && !dumb,
         };
         let (out_tty, err_tty) = (
             std::io::stdout().is_terminal(),
@@ -325,6 +339,7 @@ impl Out {
         );
         Out {
             json: global.json,
+            ascii: global.progress == Progress::Plain || dumb || !utf8_locale(&env),
             style: Style {
                 tty: out_tty,
                 color: colored(out_tty),
@@ -356,7 +371,16 @@ impl Out {
                 }
             }
         } else {
-            self.stdout(&text(&self.style))
+            self.stdout(&self.people(text(&self.style)))
+        }
+    }
+
+    /// Text for people as this terminal shows it: ASCII when it wants ASCII.
+    fn people(&self, text: String) -> String {
+        if self.ascii {
+            render::ascii(&text)
+        } else {
+            text
         }
     }
 
@@ -368,7 +392,7 @@ impl Out {
     /// A failed command: the text for people on stderr, with `--json` the problem document on stdout too. Returns
     /// `exit`, the code of docs/spec/cli.md#exit-codes.
     pub(crate) fn problem(&self, problem: &ProblemDoc, exit: u8) -> u8 {
-        self.stderr(&render::problem(problem, &self.stderr_style));
+        self.stderr(&self.people(render::problem(problem, &self.stderr_style)));
         if self.json
             && let Ok(json) = serde_json::to_string(problem)
         {
@@ -381,13 +405,13 @@ impl Out {
     /// stderr, so stdout keeps only the result; the answer is one line of stdin, `None` at its end.
     pub(crate) fn ask(&self, text: impl FnOnce(&Style) -> String, prompt: &str) -> Option<String> {
         let mut err = std::io::stderr().lock();
-        let _ = err.write_all(text(&self.stderr_style).as_bytes());
+        let _ = err.write_all(self.people(text(&self.stderr_style)).as_bytes());
         answer(prompt, &mut std::io::stdin().lock(), &mut err)
     }
 
     /// One line on stderr and no document: the reason of `health` (docs/spec/cli.md#short-commands).
     pub(crate) fn line(&self, text: &str) {
-        self.stderr(&format!("{text}\n"));
+        self.stderr(&self.people(format!("{text}\n")));
     }
 
     fn stdout(&self, text: &str) -> u8 {
@@ -430,6 +454,24 @@ pub(crate) fn usage_doc(problem: &ProblemDoc) {
     if let Ok(json) = serde_json::to_string(problem) {
         stdout(&format!("{json}\n"));
     }
+}
+
+/// The encoding of the terminal is UTF-8: the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty
+/// names it (POSIX locale precedence). With none set the answer is yes: the `cli` service of Compose gets no locale
+/// from the host, and the terminals that run it are UTF-8; `TERM=dumb` and `--progress plain` still give ASCII.
+pub(crate) fn utf8_locale(env: &impl Fn(&str) -> Option<String>) -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|name| env(name).filter(|v| !v.is_empty()))
+        .is_none_or(|v| {
+            let v = v.to_ascii_lowercase();
+            v.contains("utf-8") || v.contains("utf8")
+        })
+}
+
+/// `TERM=dumb`: a terminal that shows neither the symbols nor a color sequence.
+pub(crate) fn dumb_terminal(env: &impl Fn(&str) -> Option<String>) -> bool {
+    env("TERM").as_deref() == Some("dumb")
 }
 
 /// NO_COLOR set and not empty (no-color.org).
