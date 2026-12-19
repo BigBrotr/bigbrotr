@@ -915,7 +915,7 @@ Verification always runs on the full event at admission. The level of a kind dec
 | `provenance` back to `"all"` | sightings resume from that moment; the period without them reads "not recorded", never "zero relays"; the fallback read on `events` keeps stored bodies from being written again ([#dedupe-map](#dedupe-map)) | per-relay sets rebuild from the new sightings |
 | `since` further back | new windows; nothing already done is repeated | new windows |
 
-Ephemeral kinds (20000 to 29999) are `skip` by default. An explicit number or range in that span at `meta` or `full` is kept from live only: relays do not store ephemeral events, so history never asks for them, and their history coverage stays unknown.
+Ephemeral kinds (20000 to 29999) are `skip` by default. An explicit number or range in that span at `meta` or `full` is kept from live only: relays do not store ephemeral events, so history never asks for them, and their history coverage stays unknown. So every `req` or `neg` row names them skipped in its `filter` ([#sessions](#sessions)), also the `req` rows of the live socket: its recovery, which asks the kinds of live ([#live](#live), "The filter"), and the events that come before `EOSE`.
 
 Release: v0.2 (the mechanism), v0.3 (the keys `default`, `provenance`, `since` and `[collect.kinds]` with the `encrypted` group, [config.md](config.md)), v0.5 (`refetch`).
 

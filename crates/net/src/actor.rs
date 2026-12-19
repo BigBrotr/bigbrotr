@@ -389,7 +389,9 @@ fn snapshot(board: &watch::Sender<status::Status>, clock: &dyn Clock) -> status:
 /// Starts the actor of `relay`. `gap_from_ms`: the start of the relay's oldest live gap that no recovery answered (its
 /// live `pos` after a restart); its first live subscription asks the gap from there, and the final row of each live
 /// session and recovery reports the start that it leaves (docs/spec/collect.md#live, "Recovery after a gap").
-/// `pool`: the byte permits of the process; each message read takes one before it is parsed.
+/// `pool`: the byte permits of the process; each message read takes one before it is parsed. With a policy that keeps
+/// no kind only the history part runs, as in `spawn_probe`: live would ask `"kinds":[]`, which some relays read as
+/// every kind, so there is no live subscription and no live socket, and the gap start stays as it came.
 pub fn spawn<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
@@ -460,6 +462,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         control.subscribe(),
     );
     let actor = match parts {
+        Parts::Both { .. } if ctx.kinds.asked().is_some_and(|k| k.is_empty()) => None,
         Parts::Both { gap_from_ms } => Some(Actor::new(ctx, stopped, controls, gap_from_ms)),
         Parts::History => None,
     };
@@ -492,9 +495,10 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
-    /// The kinds of the live `REQ`, from the kind policy, and the note of each session row of the live socket.
+    /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
-    /// The kinds of the history sessions and the note of their rows: no ephemeral kind (`Kinds::history`).
+    /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
+    /// (`Kinds::history`).
     history_kinds: Arc<Kinds>,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
     status: Arc<watch::Sender<status::Status>>,
@@ -522,8 +526,11 @@ struct Running {
     access: Access,
     method: Method,
     filter: Filter,
-    /// The kind policy, for the `kept` or `skipped` note of the row: admission drops a skipped kind in every method,
-    /// so a `req` or `neg` row without it would prove the absence of a kind it never kept (docs/spec/data.md#presence).
+    /// The `kept` or `skipped` note of the row: the live kinds for a live row, the history kinds for a `req` or `neg`
+    /// row, the recovery and the early events of the live socket too. Admission drops a skipped kind in every method,
+    /// so a `req` or `neg` row without the note would prove the absence of a kind it never kept
+    /// (docs/spec/data.md#presence); and an ephemeral kind kept at `full` or `meta` is skipped in the note of a `req`
+    /// or `neg` row, as its history coverage stays unknown (docs/spec/collect.md#levels).
     kinds: Arc<Kinds>,
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
@@ -620,7 +627,8 @@ impl Running {
 }
 
 impl<R> Ctx<R> {
-    /// A session that runs and counts from `at`, with no row of its own yet, no window and no `start` note.
+    /// A session that runs and counts from `at`, with no row of its own yet, no window and no `start` note; its row
+    /// notes the kinds of its method (`Running::kinds`).
     fn running(&self, id: SessionId, method: Method, filter: Filter, at: i64) -> Running {
         let span = tracing::info_span!(
             "session",
@@ -628,13 +636,17 @@ impl<R> Ctx<R> {
             relay = self.relay.0,
             method = method.as_str()
         );
+        let kinds = match method {
+            Method::Live => &self.kinds,
+            _ => &self.history_kinds,
+        };
         Running {
             id,
             // AUTH comes at v0.5: every session reads anonymously.
             access: Access::Anon,
             method,
             filter,
-            kinds: Arc::clone(&self.kinds),
+            kinds: Arc::clone(kinds),
             start: None,
             message_limit: false,
             saturated: Vec::new(),

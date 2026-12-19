@@ -346,7 +346,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self.ctx.running(session, method, asked, at);
-        s.kinds = Arc::clone(&self.ctx.history_kinds);
         s.window = Window {
             t_from: w.t_to,
             t_to: w.t_to,

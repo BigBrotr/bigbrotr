@@ -20,8 +20,8 @@ pub const KEPT_MAX: usize = 64;
 pub const RUNS_MAX: usize = 64;
 
 /// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the `filter`
-/// column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions): `of` for the live socket, `history`
-/// for the history sessions.
+/// column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions): `of` for the requests of the live
+/// socket and the note of the live rows, `history` for the history sessions and the note of every `req` or `neg` row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kinds {
     /// At most `KEPT_MAX` kinds are at a level other than `skip`: the `REQ` lists them, so the relay sends nothing
@@ -40,10 +40,11 @@ impl Kinds {
         Self::kept_by(|k| policy.level(k) != Level::Skip)
     }
 
-    /// The kinds of a history session, a REQ walk or a NIP-77 session, and the note of its row: those of `of` but the
-    /// ephemeral ones. Relays do not store ephemeral events, so history never asks for them, and an ephemeral kind
-    /// named at `full` or `meta` is kept from live only: its history coverage stays unknown
-    /// (docs/spec/collect.md#levels).
+    /// The kinds of a history session, a REQ walk or a NIP-77 session, and the note of every `req` or `neg` row: those
+    /// of `of` but the ephemeral ones. Relays do not store ephemeral events, so history never asks for them, and an
+    /// ephemeral kind named at `full` or `meta` is kept from live only: its history coverage stays unknown
+    /// (docs/spec/collect.md#levels). The `req` rows of the live socket (its recovery, its early events) note these
+    /// kinds too, though their requests ask those of `of`.
     pub fn history(policy: &KindPolicy) -> Self {
         Self::kept_by(|k| policy.level(k) != Level::Skip && k.class() != Some(KindClass::Ephemeral))
     }
