@@ -289,11 +289,15 @@ struct TempCh {
     name: String,
 }
 
+/// The ClickHouse of compose.yaml, or the one of `BB_TEST_CLICKHOUSE`.
+fn ch_url() -> String {
+    std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned())
+}
+
 impl TempCh {
     fn new() -> TempCh {
-        let url = std::env::var("BB_TEST_CLICKHOUSE")
-            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-        let ch = Ch::parse(&url).unwrap();
+        let ch = Ch::parse(&ch_url()).unwrap();
         let name = fresh_name();
         ch.query(&format!("CREATE DATABASE {name}")).unwrap();
         TempCh { ch, name }
@@ -1413,10 +1417,15 @@ fn row5_reads_relay_status_from_postgresql() {
 /// The crash drill's checks on the record tables of the migrations (docs/spec/code.md#crash-drill).
 mod crash_drill {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
 
+    use bigbrotr_replay::loadtest::ch::Ch;
     use bigbrotr_replay::loadtest::crash::{self, Acked, Cycle};
 
-    use super::{T0, TempCh};
+    use super::{T0, TempCh, ch_url};
 
     /// Insert days: the drill's restart marked `MARKED`, not `UNMARKED`.
     const MARKED: u32 = 20_800;
@@ -1467,13 +1476,28 @@ mod crash_drill {
         .unwrap();
     }
 
+    /// The one part of `sightings` that holds the rows received in `(from, to]`.
+    fn part(db: &TempCh, from: i64, to: i64) -> String {
+        let part = db
+            .ch
+            .query(&format!(
+                "SELECT DISTINCT _part FROM {}.sightings WHERE first_seen > fromUnixTimestamp64Milli({from}) \
+                 AND first_seen <= fromUnixTimestamp64Milli({to})",
+                db.name
+            ))
+            .unwrap();
+        let part = part.trim();
+        assert!(!part.is_empty() && !part.contains('\n'), "one part: {part}");
+        part.to_owned()
+    }
+
     // Property: the drill finds a lost acknowledged epoch and a lost locator row. Three epochs (W at T0 + 1, 2 and
     // 3 s), each its own part; the part of epoch 2 is dropped by hand between the read before the drop and the read
     // after it: the cycle reports `1 lost`. One `id_index` row deleted on the marked day and one on an unmarked day:
-    // 2 locator gaps, `1 locator gaps outside marked days`. What collect writes after the drop does not count: a live
-    // row received after the last W (the start repair writes such rows), and a `req` row in the window of epoch 1
-    // (the recovery after the start). Source of truth: the rows planted and removed by hand in the tables of the
-    // migration; the part names come from ClickHouse's own `_part`.
+    // 2 locator gaps, `1 locator gaps outside marked days`. Rows that no window holds do not count: a live row
+    // received after the last W (a copy of the next collect), and a `req` row in the window of epoch 1 (its
+    // recovery). Source of truth: the rows planted and removed by hand in the tables of the migration; the part names
+    // come from ClickHouse's own `_part`.
     #[test]
     fn detects_a_lost_epoch() {
         let db = TempCh::new();
@@ -1496,19 +1520,10 @@ mod crash_drill {
         crash::windows_hold_epochs(&acked, &before).unwrap();
 
         // The drop: the part of epoch 2's sightings.
-        let part = ch
-            .query(&format!(
-                "SELECT DISTINCT _part FROM {name}.sightings WHERE first_seen > fromUnixTimestamp64Milli({}) \
-                 AND first_seen <= fromUnixTimestamp64Milli({})",
-                w(1),
-                w(2)
-            ))
-            .unwrap();
-        let part = part.trim();
-        assert!(!part.is_empty() && !part.contains('\n'), "one part: {part}");
+        let part = part(&db, w(1), w(2));
         ch.query(&format!("ALTER TABLE {name}.sightings DROP PART '{part}'"))
             .unwrap();
-        // What the next start of collect writes.
+        // Rows of the next collect.
         ch.query(&format!(
             "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
              (1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1), \
@@ -1581,6 +1596,137 @@ mod crash_drill {
             })
         );
         assert_eq!(crash::present(&cut, &after, &after), 2);
+    }
+
+    /// Sends `sql` with the query id `id` (`Ch` sends none) from a thread of its own, which returns the answer.
+    fn with_query_id(id: &str, sql: &str) -> JoinHandle<String> {
+        let url = ch_url();
+        let authority = url.trim_start_matches("http://").split('/').next().unwrap();
+        let (auth, addr) = authority.rsplit_once('@').unwrap();
+        let (user, key) = auth.split_once(':').unwrap();
+        let request = format!(
+            "POST /?query_id={id} HTTP/1.0\r\nX-ClickHouse-User: {user}\r\nX-ClickHouse-Key: {key}\r\n\
+             Content-Length: {}\r\n\r\n{sql}",
+            sql.len()
+        );
+        let addr = addr.to_owned();
+        std::thread::spawn(move || {
+            let mut tcp = TcpStream::connect(addr).unwrap();
+            tcp.write_all(request.as_bytes()).unwrap();
+            let mut answer = String::new();
+            tcp.read_to_string(&mut answer).unwrap();
+            answer
+        })
+    }
+
+    /// The queries with the id `id` that run on the server.
+    fn running(ch: &Ch, id: &str) -> f64 {
+        ch.number(&format!(
+            "SELECT count() FROM system.processes WHERE query_id = '{id}'"
+        ))
+        .unwrap()
+    }
+
+    /// At its drop, also when the test fails, stops every query whose id starts with `chain:<name>`: the inserts of
+    /// the test run until they are stopped.
+    struct StopChains<'a>(&'a TempCh);
+
+    impl Drop for StopChains<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.ch.query(&format!(
+                "KILL QUERY WHERE startsWith(query_id, 'chain:{}') SYNC FORMAT Null",
+                self.0.name
+            ));
+        }
+    }
+
+    // Property: the reads around a drop in the order of the drill's cycle (`crash::around_the_drop`) count no
+    // acknowledged epoch lost for a live row that the start of collect writes into the window of an acknowledged
+    // epoch, and still count the epoch whose part the drop took. With cold months the start repair writes such rows:
+    // a cold copy of the epoch in flight, received before the last W, here at W of epoch 1, the edge of its window.
+    // An insert of the killed collect (its chain id) that runs when the reads begin has ended before them, so it lands
+    // nothing between them; one with the chain id of another database (its name starts with this one) runs on. Source
+    // of truth: the rows planted and removed by hand in the tables of the migration, the part names of ClickHouse's
+    // `_part`, and the queries of `system.processes`.
+    #[tokio::test]
+    async fn the_start_repair_loses_no_epoch() {
+        let db = TempCh::new();
+        for table in ["events", "sightings", "id_index"] {
+            db.table(table);
+        }
+        let (ch, name) = (&db.ch, db.name.as_str());
+        ch.query(&format!("SYSTEM STOP MERGES {name}.sightings"))
+            .unwrap();
+        let w = |s: i64| i64::try_from(T0).unwrap() + s * 1000;
+        epoch(&db, MARKED, &[(1, T0 + 100), (2, T0 + 900)]);
+        epoch(&db, MARKED, &[(3, T0 + 1500), (4, T0 + 2000)]);
+        epoch(&db, MARKED, &[(5, T0 + 2001), (6, T0 + 2999)]);
+        let logged = BTreeMap::from([(1, 6), (2, 6), (3, 6)]);
+        let acked = crash::acked(&logged, &[(1, w(1)), (2, w(2)), (3, w(3))]);
+        let dropped = part(&db, w(1), w(2));
+        let sighting = |n: u8| {
+            format!(
+                "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT 1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1",
+                hex(n),
+                w(1)
+            )
+        };
+
+        // Inserts that run until they are stopped; sleepEachRow only paces them, no step of the test waits for it.
+        let stop = StopChains(&db);
+        let ours = format!("chain:{name}:sightings:token");
+        let other = format!("chain:{name}x:sightings:token");
+        let endless = format!(
+            "{} FROM system.numbers WHERE sleepEachRow(0.1) = 0 SETTINGS max_block_size = 1",
+            sighting(8)
+        );
+        let answers = [
+            with_query_id(&ours, &endless),
+            with_query_id(&other, &endless),
+        ];
+        // A hang guard, not a measure.
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while running(ch, &ours) + running(ch, &other) < 2.0 {
+            let ended = answers.iter().any(JoinHandle::is_finished);
+            assert!(
+                !ended && Instant::now() < deadline,
+                "the inserts did not start"
+            );
+        }
+
+        let lose = async {
+            assert_eq!(running(ch, &ours), 0.0, "an insert of the killed collect");
+            assert_eq!(running(ch, &other), 1.0, "the insert of another database");
+            ch.query(&format!(
+                "ALTER TABLE {name}.sightings DROP PART '{dropped}'"
+            ))
+            .map(drop)
+        };
+        // The start repair: the sighting of the cold copy, at W of epoch 1.
+        let start = async { ch.query(&sighting(7)).map(drop) };
+        let (present, ()) = crash::around_the_drop(ch, name, &acked, lose, start)
+            .await
+            .unwrap();
+        assert_eq!(present, 2, "epoch 2 lost, epochs 1 and 3 present");
+        // The row of the start repair is in the window of epoch 1 now: a read after the start would count it lost.
+        let now = crash::prints(ch, name, &crash::windows(&acked)).unwrap();
+        assert_eq!(now.get(&w(1)).map(|p| p.0), Some(5));
+        // Windows that hold more live rows than the epochs logged stop the reads before the drop.
+        let few = crash::acked(
+            &BTreeMap::from([(1, 1), (2, 1), (3, 1)]),
+            &[(1, w(1)), (2, w(2)), (3, w(3))],
+        );
+        let e = crash::around_the_drop(ch, name, &few, async { Ok(()) }, async { Ok(()) })
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("hold 9 live rows"), "{e}");
+
+        drop(stop);
+        let [ours, other] = answers.map(|a| a.join().unwrap());
+        for answer in [ours, other] {
+            assert!(answer.contains("QUERY_WAS_CANCELLED"), "{answer}");
+        }
     }
 }
 

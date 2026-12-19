@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use bigbrotr_core::EventId;
+use bigbrotr_core::{EventId, Window};
 use bigbrotr_net::msg::{ClientMsg, RelayMsg};
 use bigbrotr_net::neg::{Client, NegError, SET_MAX, Step};
 use libfuzzer_sys::fuzz_target;
@@ -21,7 +21,14 @@ fuzz_target!(|data: &[u8]| {
     let local = (0u8..64)
         .map(|i| (u64::from(i) * 7, EventId([i; 32])))
         .collect();
-    let mut client = Client::new(0..1_000, local, 4_096).expect("a window with a second");
+    let mut client = Client::new(
+        Window {
+            t_from: 0,
+            t_to: 1_000,
+        },
+        local,
+        4_096,
+    ).expect("a window with a second");
     let ClientMsg::NegOpen { payload, .. } = client.open() else {
         panic!("open is not NEG-OPEN")
     };

@@ -4,10 +4,9 @@
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
-use std::ops::Range;
 use std::sync::Arc;
 
-use bigbrotr_core::EventId;
+use bigbrotr_core::{EventId, Window};
 use negentropy::{Bound, Id, Item, Negentropy, NegentropyStorageBase, NegentropyStorageVector};
 
 use crate::msg::{ClientMsg, Malformed, RelayMsg};
@@ -81,7 +80,7 @@ pub enum Step {
 /// The client side of one reconciliation. Each relay frame gives one `Step`; every step but `Send` ends it.
 pub struct Client {
     sub: String,
-    window: Range<u64>,
+    window: Window,
     local: Arc<NegentropyStorageVector>,
     neg: Negentropy<'static, Shared>,
     first: Vec<u8>,
@@ -96,11 +95,11 @@ pub struct Client {
 }
 
 impl Client {
-    /// `window`: the `created_at` range, its end excluded. Only local ids inside it enter the set; so an id with
+    /// `window`: the `created_at` window, `t_to` excluded. Only local ids inside it enter the set; so an id with
     /// `created_at` 2^64 − 1 never does, the value the protocol keeps for its open bound
     /// (docs/spec/collect.md#req-walk, rule 10). `frame_limit` is held between `FRAME_MIN` and `FRAME_MAX`.
     pub fn new(
-        window: Range<u64>,
+        window: Window,
         local: Vec<(u64, EventId)>,
         frame_limit: usize,
     ) -> Result<Self, NegError> {
@@ -108,7 +107,7 @@ impl Client {
             return Err(NegError::EmptyWindow);
         }
         let mut set = NegentropyStorageVector::with_capacity(local.len());
-        for (at, id) in local.into_iter().filter(|(at, _)| window.contains(at)) {
+        for (at, id) in local.into_iter().filter(|(at, _)| window.contains(*at)) {
             set.insert(at, Id::from_byte_array(id.0))
                 .map_err(NegError::Protocol)?;
         }
@@ -123,7 +122,7 @@ impl Client {
         let hasher = RandomState::new();
         let rounds_max = Self::rounds_max(local.size().map_err(NegError::Protocol)?);
         Ok(Self {
-            sub: format!("neg-{}-{}", window.start, window.end),
+            sub: format!("neg-{}-{}", window.t_from, window.t_to),
             window,
             local,
             neg,
@@ -156,8 +155,8 @@ impl Client {
     pub fn open(&self) -> ClientMsg {
         ClientMsg::NegOpen {
             sub: self.sub.clone(),
-            since: self.window.start,
-            until: self.window.end - 1,
+            since: self.window.t_from,
+            until: self.window.t_to - 1,
             payload: self.first.clone(),
         }
     }

@@ -86,18 +86,20 @@ pub(super) struct History<R> {
     /// The relay's page (docs/spec/collect.md#class): each walk starts with the cut that the walk before measured.
     page: usize,
     /// The largest negentropy frame of the client, in bytes before hex (docs/spec/collect.md#class): halved, down to
-    /// `neg::FRAME_MIN`, by a close or a `NOTICE` right after one of our NIP-77 frames.
+    /// `neg::FRAME_MIN`, by a close or a `NOTICE` that refuses nothing right after one of our NIP-77 frames.
     frame_limit: usize,
     /// The bytes of the history permit that the local set of the running NIP-77 session holds.
     local: u64,
 }
 
-/// The history subscription of a walk, a fetch or a probe step: its id and whether the relay holds it open. A
-/// request after an `EOSE` goes out on a new id, after the `CLOSE` of the open one (docs/spec/collect.md#req-walk,
-/// rule 5): NIP-01 lets the relay push new events that match the open filter until it reads that `CLOSE`, and they
-/// are then frames of an earlier subscription, not events of the next page.
+/// The history subscription of a walk, a fetch or a probe step: its id, whether a request went out on it, and
+/// whether the relay holds it open. Each request goes out on an id of its own, after the `CLOSE` of the one before
+/// when the relay holds that open (docs/spec/collect.md#req-walk, rule 5): NIP-01 lets the relay push new events that
+/// match the open filter until it reads that `CLOSE`, and they are then frames of an earlier subscription, not events
+/// of the next request.
 struct Sub {
     id: String,
+    used: bool,
     open: bool,
 }
 
@@ -528,6 +530,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.subs += 1;
         Sub {
             id: format!("h{}", self.subs),
+            used: false,
             open: false,
         }
     }
@@ -567,8 +570,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// One request on the subscription `sub`, read to its `EOSE` or its `CLOSED`; `msg` makes it from the id. A
-    /// subscription that the relay holds open after the request before gets its `CLOSE` first, and the request goes
-    /// out on a new id. `fate` decides each `EVENT` of `sub`: an admitted copy, or `None` for one that failed
+    /// request after another goes out on a new id, also after a `CLOSED`; a subscription that the relay holds open
+    /// gets its `CLOSE` first. `fate` decides each `EVENT` of `sub`: an admitted copy, or `None` for one that failed
     /// admission; only a `New` copy goes to collect. `at_zero`: what a message past the reservation does at credit 0.
     async fn ask(
         &mut self,
@@ -579,7 +582,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         at_zero: AtZero,
         fate: impl FnMut(Option<&Admitted>) -> Fate,
     ) -> Answer {
-        if sub.open {
+        if sub.used {
             self.unsubscribe(sub).await;
             *sub = self.sub();
         }
@@ -587,6 +590,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .exchange(msg(sub.id.clone()), &sub.id, s, reserve, at_zero, fate)
             .await;
         if let Some(open) = answer.open() {
+            sub.used = true;
             sub.open = open;
         }
         answer
@@ -929,21 +933,24 @@ impl<R> Ctx<R> {
     /// credit, and a page in flight or a spot check is read at credit 0 as far as its reservation goes. A message that
     /// the rest of the reservation does not cover gives that rest back and waits for a take of its whole size, the
     /// top-up: without room the socket is not read (docs/spec/flow.md#permits, item 3). With `AtZero::End` the wait
-    /// ends at credit 0, which only the governor raises; a credit that drops to 0 during the wait is seen at the next
-    /// wake, when bytes come back.
+    /// ends at credit 0, which only the governor raises: a drop of the credit wakes the wait (`Credit::set`).
     async fn carve(&self, reserve: &mut Option<Permit>, len: usize, at_zero: AtZero) -> Carved {
         let bytes = u64::try_from(len).unwrap_or(u64::MAX);
         if let Some(permit) = reserve.as_mut().and_then(|r| r.split(bytes)) {
             return Carved::Permit(permit);
         }
         drop(reserve.take());
+        let spent = || at_zero == AtZero::End && self.pool.credit().get() == 0;
         std::future::poll_fn(|cx| {
-            if at_zero == AtZero::End && self.pool.credit().get() == 0 {
+            if spent() {
                 return Poll::Ready(Carved::NoCredit);
             }
-            self.pool
-                .poll_take(PoolKind::History, bytes, cx)
-                .map(|p| p.map_or(Carved::TooLarge, Carved::Permit))
+            match self.pool.poll_take(PoolKind::History, bytes, cx) {
+                // The read above and `poll_take` hold the pool lock one after the other: a drop to 0 between them
+                // woke no one, as this waker was not in the list yet, so the credit is read again once it is.
+                Poll::Pending if spent() => Poll::Ready(Carved::NoCredit),
+                p => p.map(|p| p.map_or(Carved::TooLarge, Carved::Permit)),
+            }
         })
         .await
     }

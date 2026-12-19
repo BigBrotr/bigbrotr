@@ -11,7 +11,7 @@
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{EventId, Method, SessionId};
+use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
@@ -187,8 +187,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn nip77(&mut self, now: u64) -> Result<Option<Step>, NoResult> {
         self.ready().await?;
         let piece = Piece {
-            from: now.saturating_sub(HOUR),
-            to: now,
+            w: Window {
+                t_from: now.saturating_sub(HOUR),
+                t_to: now,
+            },
             count: None,
         };
         let mut s = self.measure(Method::Neg);
