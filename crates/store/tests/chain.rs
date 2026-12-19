@@ -2681,6 +2681,11 @@ mod chain {
     // tables refused) leaves neither the final row nor a sample, and the retry writes both; a step 4 with one table
     // refused is not acknowledged, and the retry writes the other table's rows once. Source of truth:
     // docs/spec/data.md#samples and the rows read by SQL.
+    //
+    // Known gap, #1779: with one table refused, the rows of the other table are stored before the retry, and a kill
+    // there leaves them. The two arms marked #1779 assert what the writer does now, not a property and not the spec:
+    // docs/spec/flow.md#epoch step 4 forbids a sample before its final row, and docs/spec/data.md#samples forbids a
+    // final status without its rows. The fix of #1779 changes those two arms.
     #[tokio::test]
     async fn samples_with_final_row() {
         let events = synthetic(4);
@@ -2729,7 +2734,9 @@ mod chain {
             );
             match refused {
                 ["sessions", "samples"] => assert_eq!((rows, samples), (0, 0)),
+                // #1779, known gap, not the spec: final rows without their samples.
                 ["samples"] => assert_eq!((rows, samples), (2, 0)),
+                // #1779, known gap, not the spec: samples without their final rows.
                 _ => assert_eq!((rows, samples), (0, 4)),
             }
             for t in refused {

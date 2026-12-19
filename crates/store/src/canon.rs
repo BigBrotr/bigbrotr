@@ -41,7 +41,8 @@ impl Map {
     }
 }
 
-/// One address whose canonical relay differs between the loaded map and the computed one.
+/// One address whose canonical relay differs between a map of the engine (the loaded one or the written one) and the
+/// computed one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change {
     pub relay: u32,
@@ -57,7 +58,8 @@ pub enum Daily {
     Equal,
     /// Changes wait: the last reload is younger than `RELOAD_AGE`.
     Pending { changes: u64, since_ms: i64 },
-    /// The changes were written as this version and the dictionary reloaded.
+    /// The dictionary was reloaded with this new version; `changes` addresses changed their canonical relay in the
+    /// reads.
     Reloaded { version: u32, changes: u64 },
 }
 
@@ -166,20 +168,34 @@ pub async fn registry(store: &Store) -> Result<Vec<RegistryRow>, Error> {
         .collect())
 }
 
+async fn map_of(store: &Store, sql: &str, at: &'static str) -> Result<BTreeMap<u32, u32>, Error> {
+    let rows: Vec<Loaded> = store
+        .clickhouse()
+        .query(sql)
+        .fetch_all()
+        .await
+        .map_err(ch_error(at))?;
+    Ok(rows.into_iter().map(|r| (r.relay, r.canonical)).collect())
+}
+
 /// The loaded map: the rows of the dictionary `canon`, the map that every read applies. Not the newest version in
 /// `relay_canon`: an insert that passed and a reload that failed leave a version there that no read applies, and its
 /// changes still wait.
 pub async fn loaded(store: &Store) -> Result<BTreeMap<u32, u32>, Error> {
-    let rows: Vec<Loaded> = store
-        .clickhouse()
-        .query("SELECT toUInt32(relay) AS relay, canonical FROM canon")
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the loaded relay map"))?;
-    Ok(rows.into_iter().map(|r| (r.relay, r.canonical)).collect())
+    let sql = "SELECT toUInt32(relay) AS relay, canonical FROM canon";
+    map_of(store, sql, "read the loaded relay map").await
 }
 
-/// The version of the loaded map and the time of its reload; `(0, None)` before the first reload.
+/// The written map: the newest row of each address in `relay_canon`, by the source query of the dictionary. It is
+/// what the next load of the dictionary gives, and it differs from the loaded map after a reload that failed.
+async fn written(store: &Store) -> Result<BTreeMap<u32, u32>, Error> {
+    let sql =
+        "SELECT relay, argMax(canonical, version) AS canonical FROM relay_canon GROUP BY relay";
+    map_of(store, sql, "read the written relay map").await
+}
+
+/// The newest version in `relay_canon` and the time it was written; `(0, None)` while the table is empty. Not always
+/// the version that the reads apply: after a reload that failed, the dictionary still holds an older one.
 pub async fn version(store: &Store) -> Result<(u32, Option<i64>), Error> {
     let (v, at): (u32, i64) = store
         .clickhouse()
@@ -252,7 +268,8 @@ pub async fn daily(store: &Store, now: SystemTime) -> Result<Daily, Error> {
     let now_ms = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let changes = diff(&loaded(store).await?, &compute(&registry(store).await?));
+    let computed = compute(&registry(store).await?);
+    let changes = diff(&loaded(store).await?, &computed);
     let Some(since_ms) = changes.iter().map(|c| c.since_ms).min() else {
         return Ok(Daily::Equal);
     };
@@ -263,9 +280,19 @@ pub async fn daily(store: &Store, now: SystemTime) -> Result<Daily, Error> {
             changes: n,
             since_ms,
         }),
-        _ => Ok(Daily::Reloaded {
-            version: reload(store, &changes, "daily", now_ms).await?,
-            changes: n,
-        }),
+        _ => {
+            // The reload loads the newest row of each address in `relay_canon`, also a row of a version whose reload
+            // failed. So the new version holds the changes from the written map: they undo such a row when the
+            // registry no longer has it. It holds the changes from the loaded map as well: a change that only a
+            // failed version holds is written again, so every reload that changes a read has its own version.
+            let mut rows = diff(&written(store).await?, &computed);
+            rows.extend(&changes);
+            rows.sort_unstable_by_key(|c| c.relay);
+            rows.dedup_by_key(|c| c.relay);
+            Ok(Daily::Reloaded {
+                version: reload(store, &rows, "daily", now_ms).await?,
+                changes: n,
+            })
+        }
     }
 }

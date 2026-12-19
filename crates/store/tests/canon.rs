@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeMap;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
@@ -66,6 +66,71 @@ async fn alias(db: &TempDb, relay: RelayId, of: RelayId, at_ms: i64) {
         )
         .await
         .unwrap();
+}
+
+/// Makes `relay` its own relay again in the registry (the undo of an alias decision), with its change of state at
+/// `at_ms`.
+async fn unalias(db: &TempDb, relay: RelayId, at_ms: i64) {
+    db.postgres()
+        .execute(
+            "UPDATE relay SET state = 'active', alias_of = NULL, alias_method = NULL, \
+             state_at = timestamptz 'epoch' + $2::bigint * interval '1 millisecond' WHERE id = $1",
+            &[&i32::try_from(relay.0).unwrap(), &at_ms],
+        )
+        .await
+        .unwrap();
+}
+
+/// Takes (`REVOKE`) or gives back (`GRANT`) the right of `canon_loader` to read the map table: without it the insert
+/// of a version passes and the reload of the dictionary fails.
+async fn loader_right(db: &TempDb, verb: &str) {
+    let sql = format!(
+        "{verb} SELECT ON {}.relay_canon {} canon_loader",
+        db.name(),
+        if verb == "GRANT" { "TO" } else { "FROM" }
+    );
+    db.clickhouse().query_raw(&sql).execute().await.unwrap();
+}
+
+fn at(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
+}
+
+/// A reload that failed, then an undo: version 1 (`r[1]` counts as `r[0]`) is loaded at T0; `r[2]` becomes an alias
+/// of `r[0]`, and the reload of day 7 writes version 2 while `canon_loader` is refused, so no read applies it. Then
+/// the right comes back and the registry undoes the alias of `r[2]` at day 8: `relay_canon` keeps a row that neither
+/// the registry nor the dictionary has.
+async fn row_of_a_failed_reload(db: &TempDb, r: &[RelayId]) {
+    let store = db.store();
+    alias(db, r[1], r[0], T0 - DAY_MS).await;
+    assert!(matches!(
+        canon::daily(store, at(T0)).await.unwrap(),
+        Daily::Reloaded { version: 1, .. }
+    ));
+    alias(db, r[2], r[0], T0 + DAY_MS).await;
+    loader_right(db, "REVOKE").await;
+    assert!(canon::daily(store, at(T0 + 7 * DAY_MS)).await.is_err());
+    loader_right(db, "GRANT").await;
+    unalias(db, r[2], T0 + 8 * DAY_MS).await;
+    // The newest version of the table is 2; the dictionary holds version 1.
+    assert_eq!(
+        canon::version(store).await.unwrap(),
+        (2, Some(T0 + 7 * DAY_MS))
+    );
+    let ids: Vec<u32> = r.iter().map(|x| x.0).collect();
+    let mut loaded: Vec<(u32, u32)> = ids.iter().map(|&x| (x, x)).collect();
+    loaded[1].1 = r[0].0;
+    assert_eq!(through_dictionary(db, &ids).await, loaded);
+}
+
+/// The rows of `version` in `relay_canon`: address and canonical relay, each row of the table, by address.
+async fn rows_of(db: &TempDb, version: u32) -> Vec<(u32, u32)> {
+    db.clickhouse()
+        .query("SELECT relay, canonical FROM relay_canon WHERE version = ? ORDER BY relay")
+        .bind(version)
+        .fetch_all()
+        .await
+        .unwrap()
 }
 
 /// The canonical relay of each address through the dictionary, as every read applies it.
@@ -290,7 +355,6 @@ async fn daily_waits_seven_days() {
     canon_loader(&db).await;
     let store = db.store();
     let r = relays(&db, 3).await;
-    let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap());
     alias(&db, r[1], r[0], T0 - DAY_MS).await;
     assert_eq!(
         canon::daily(store, at(T0)).await.unwrap(),
@@ -345,25 +409,13 @@ async fn daily_sees_a_failed_reload() {
     let store = db.store();
     let r = relays(&db, 3).await;
     let ids: Vec<u32> = r.iter().map(|x| x.0).collect();
-    let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap());
     alias(&db, r[1], r[0], T0 - DAY_MS).await;
     assert!(matches!(
         canon::daily(store, at(T0)).await.unwrap(),
         Daily::Reloaded { version: 1, .. }
     ));
     alias(&db, r[2], r[0], T0 + DAY_MS).await;
-    let grant = |verb: &str| {
-        format!(
-            "{verb} SELECT ON {}.relay_canon {} canon_loader",
-            db.name(),
-            if verb == "GRANT" { "TO" } else { "FROM" }
-        )
-    };
-    db.clickhouse()
-        .query_raw(&grant("REVOKE"))
-        .execute()
-        .await
-        .unwrap();
+    loader_right(&db, "REVOKE").await;
     assert!(canon::daily(store, at(T0 + 7 * DAY_MS)).await.is_err());
     // The insert of version 2 passed: only the reload failed.
     assert_eq!(
@@ -380,11 +432,7 @@ async fn daily_sees_a_failed_reload() {
         }
     );
     assert_eq!(canon::pending(store).await.unwrap(), Some((1, T0 + DAY_MS)));
-    db.clickhouse()
-        .query_raw(&grant("GRANT"))
-        .execute()
-        .await
-        .unwrap();
+    loader_right(&db, "GRANT").await;
     assert_eq!(
         canon::daily(store, at(T0 + 14 * DAY_MS)).await.unwrap(),
         Daily::Reloaded {
@@ -395,6 +443,127 @@ async fn daily_sees_a_failed_reload() {
     assert_eq!(
         through_dictionary(&db, &ids).await,
         [(r[0].0, r[0].0), (r[1].0, r[0].0), (r[2].0, r[0].0)]
+    );
+    assert_eq!(canon::pending(store).await.unwrap(), None);
+}
+
+// Property: after a reload, the dictionary equals the registry at that reload, also when `relay_canon` holds a row of
+// a reload that failed and the registry undid that change since: the next version writes the address back to itself.
+// Until then the loaded map equals the registry, so `daily` gives `Equal` and nothing is pending. Source of truth:
+// the registry rows the test wrote, the dictionary read by `dictGetOrDefault`, the rows of the version read by SQL,
+// and docs/spec/data.md#canonical (the map comes from the registry; the dictionary loads the newest row of each
+// address).
+#[tokio::test]
+async fn reload_undoes_the_row_of_a_failed_reload() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let store = db.store();
+    let r = relays(&db, 4).await;
+    let ids: Vec<u32> = r.iter().map(|x| x.0).collect();
+    row_of_a_failed_reload(&db, &r).await;
+    assert_eq!(
+        canon::daily(store, at(T0 + 8 * DAY_MS)).await.unwrap(),
+        Daily::Equal
+    );
+    assert_eq!(canon::pending(store).await.unwrap(), None);
+    alias(&db, r[3], r[0], T0 + 9 * DAY_MS).await;
+    assert_eq!(
+        canon::daily(store, at(T0 + 14 * DAY_MS)).await.unwrap(),
+        Daily::Reloaded {
+            version: 3,
+            changes: 1
+        }
+    );
+    assert_eq!(rows_of(&db, 3).await, [(r[2].0, r[2].0), (r[3].0, r[0].0)]);
+    assert_eq!(
+        through_dictionary(&db, &ids).await,
+        [
+            (r[0].0, r[0].0),
+            (r[1].0, r[0].0),
+            (r[2].0, r[2].0),
+            (r[3].0, r[0].0)
+        ]
+    );
+    assert_eq!(canon::pending(store).await.unwrap(), None);
+}
+
+// Property: an address that the registry changed again after a reload that failed (an alias of another relay, not
+// the one of the failed version) differs from the loaded map and from the written one: the next version holds it in
+// one row, and the reads apply the registry. Source of truth: as above.
+#[tokio::test]
+async fn reload_writes_once_an_address_that_differs_from_both_maps() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let store = db.store();
+    let r = relays(&db, 4).await;
+    let ids: Vec<u32> = r.iter().map(|x| x.0).collect();
+    row_of_a_failed_reload(&db, &r).await;
+    alias(&db, r[2], r[3], T0 + 9 * DAY_MS).await;
+    assert_eq!(
+        canon::pending(store).await.unwrap(),
+        Some((1, T0 + 9 * DAY_MS))
+    );
+    assert_eq!(
+        canon::daily(store, at(T0 + 14 * DAY_MS)).await.unwrap(),
+        Daily::Reloaded {
+            version: 3,
+            changes: 1
+        }
+    );
+    assert_eq!(rows_of(&db, 3).await, [(r[2].0, r[3].0)]);
+    assert_eq!(
+        through_dictionary(&db, &ids).await,
+        [
+            (r[0].0, r[0].0),
+            (r[1].0, r[0].0),
+            (r[2].0, r[3].0),
+            (r[3].0, r[3].0)
+        ]
+    );
+}
+
+// Property: the same row after the dictionary loaded it (an engine restart loads the newest row of each address, as
+// `SYSTEM RELOAD DICTIONARY` does here): the reads apply the map of the reload that failed, `daily` and `pending`
+// report the undo as waiting, and the reload that is due loads the registry. Source of truth: as above.
+#[tokio::test]
+async fn reload_after_a_restart_loaded_the_row_of_a_failed_reload() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let store = db.store();
+    let r = relays(&db, 3).await;
+    let ids: Vec<u32> = r.iter().map(|x| x.0).collect();
+    row_of_a_failed_reload(&db, &r).await;
+    db.clickhouse()
+        .query_raw(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        through_dictionary(&db, &ids).await,
+        [(r[0].0, r[0].0), (r[1].0, r[0].0), (r[2].0, r[0].0)]
+    );
+    assert_eq!(
+        canon::daily(store, at(T0 + 9 * DAY_MS)).await.unwrap(),
+        Daily::Pending {
+            changes: 1,
+            since_ms: T0 + 8 * DAY_MS
+        }
+    );
+    assert_eq!(
+        canon::pending(store).await.unwrap(),
+        Some((1, T0 + 8 * DAY_MS))
+    );
+    assert_eq!(
+        canon::daily(store, at(T0 + 14 * DAY_MS)).await.unwrap(),
+        Daily::Reloaded {
+            version: 3,
+            changes: 1
+        }
+    );
+    assert_eq!(rows_of(&db, 3).await, [(r[2].0, r[2].0)]);
+    assert_eq!(
+        through_dictionary(&db, &ids).await,
+        [(r[0].0, r[0].0), (r[1].0, r[0].0), (r[2].0, r[2].0)]
     );
     assert_eq!(canon::pending(store).await.unwrap(), None);
 }
