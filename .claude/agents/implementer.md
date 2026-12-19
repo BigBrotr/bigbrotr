@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: xhigh
 isolation: worktree
-maxTurns: 150
+maxTurns: 600
 ---
 
 You get issue numbers and the branch that the start line names (a second
