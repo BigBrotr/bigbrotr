@@ -200,45 +200,28 @@ impl Walk {
         let Step::Request(asked) = self.next() else {
             return vec![Fate::Out; events.len()];
         };
-        let boundary = match self.mode {
-            Mode::Walk { until } => Some(until),
-            _ => None,
-        };
-        let mut keep = Vec::with_capacity(events.len());
-        for &(id, created_at, kind) in events {
-            let inside = (asked.since..=asked.until).contains(&created_at)
-                && asked
-                    .kinds
-                    .as_ref()
-                    .is_none_or(|k| k.binary_search(&kind).is_ok());
-            let a = &mut self.acc;
-            a.received += 1;
-            if !inside {
-                a.out += 1;
-                keep.push(Fate::Out);
-                continue;
-            }
-            if boundary != Some(created_at) || !self.seen.contains(&id) {
-                a.new += 1;
-                keep.push(Fate::New);
-            } else {
-                keep.push(Fate::Seen);
-            }
-            if a.oldest.is_none_or(|o| created_at < o) {
-                a.oldest = Some(created_at);
-                a.at_oldest.clear();
-                a.kinds_at_oldest.clear();
-            }
-            if a.oldest == Some(created_at) {
-                a.at_oldest.insert(id);
-                a.kinds_at_oldest.insert(kind);
-            }
-            a.newest = a.newest.max(created_at);
-        }
+        let keep = events
+            .iter()
+            .map(|&(id, created_at, kind)| self.read(&asked, id, created_at, Some(kind)))
+            .collect();
         if eose {
             self.end_page();
         }
         keep
+    }
+
+    /// An event of the request out of a kind at `skip` (docs/spec/collect.md#verification): never a copy, but it passed
+    /// steps 1 to 4 of admission, so the walk reads its `created_at` and its id. Inside the window of the request it is
+    /// an event of the page as any other (rules 2 and 3): a page of only such events is no empty page, and it moves
+    /// `until` below them. Its kind is never asked: the kinds of a walk are kept kinds, and a saturated second is asked
+    /// by the kept kinds on its pages. Outside the window it moves no boundary, as a rejected event; it is counted
+    /// `skipped`, never out of the filter (rule 9 reads the copies). `Seen`: the request before returned it at the
+    /// boundary second, so the session does not count it again.
+    pub fn on_skipped(&mut self, id: EventId, created_at: u64) -> Fate {
+        let Step::Request(asked) = self.next() else {
+            return Fate::Out;
+        };
+        self.read(&asked, id, created_at, None)
     }
 
     /// An event of the request out that failed admission: the relay sent it, so it counts toward the page (a full
@@ -247,6 +230,47 @@ impl Walk {
         if matches!(self.mode, Mode::Walk { .. } | Mode::Split(_)) {
             self.acc.received += 1;
         }
+    }
+
+    /// One event of the request `asked` into the page; `kind` is `None` for an event of a kind at `skip`.
+    fn read(&mut self, asked: &Filter, id: EventId, created_at: u64, kind: Option<Kind>) -> Fate {
+        let boundary = match self.mode {
+            Mode::Walk { until } => Some(until),
+            _ => None,
+        };
+        let inside = (asked.since..=asked.until).contains(&created_at)
+            && kind.is_none_or(|kind| {
+                asked
+                    .kinds
+                    .as_ref()
+                    .is_none_or(|k| k.binary_search(&kind).is_ok())
+            });
+        let a = &mut self.acc;
+        a.received += 1;
+        if !inside {
+            // Rule 9 counts a copy; an event of a kind at `skip` is counted `skipped` instead.
+            if kind.is_some() {
+                a.out += 1;
+            }
+            return Fate::Out;
+        }
+        let fate = if boundary != Some(created_at) || !self.seen.contains(&id) {
+            a.new += 1;
+            Fate::New
+        } else {
+            Fate::Seen
+        };
+        if a.oldest.is_none_or(|o| created_at < o) {
+            a.oldest = Some(created_at);
+            a.at_oldest.clear();
+            a.kinds_at_oldest.clear();
+        }
+        if a.oldest == Some(created_at) {
+            a.at_oldest.insert(id);
+            a.kinds_at_oldest.extend(kind);
+        }
+        a.newest = a.newest.max(created_at);
+        fate
     }
 
     pub fn on_check(&mut self, result: CheckResult) {
@@ -332,8 +356,9 @@ impl Walk {
             return;
         }
         if acc.received > 0 && acc.oldest.is_none() {
-            // Events came, and none has a trusted `created_at`: the page is not empty, so it does not end the walk,
-            // and it moves no boundary, so asking again gets the same page. The walk stops where it got to.
+            // Events came, and none has a trusted `created_at` inside the request: events that failed admission, or of
+            // a kind at `skip` outside the window. The page is not empty, so it does not end the walk, and it moves no
+            // boundary, so asking again gets the same page. The walk stops where it got to.
             self.mode = Mode::End(Status::Interrupted);
             return;
         }
@@ -357,8 +382,8 @@ impl Walk {
             }
         }
         let Some(oldest) = acc.oldest else {
-            // An empty page, as `end_page` stops a walk at a page of only rejected events: the end of the walk, once
-            // its spot check passes (rule 3).
+            // An empty page, as `end_page` stops a walk at a page with no event inside the request: the end of the
+            // walk, once its spot check passes (rule 3).
             return self.advance(None);
         };
         if acc.received >= self.page && oldest == acc.newest {
@@ -487,10 +512,15 @@ impl Walk {
 }
 
 impl Split {
-    /// `ask` (`None`: every kind) came back as a full page of this second with `present` kinds.
+    /// `ask` (`None`: every kind) came back as a full page of this second; `present`: the kinds asked of its events,
+    /// never a kind at `skip` (`Walk::on_skipped`).
     fn full(&mut self, ask: Option<&[Kind]>, present: &BTreeSet<Kind>) {
-        if let Some(&[kind]) = ask {
-            self.filled.push(kind);
+        if let Some(ask) = ask
+            && (ask.len() == 1 || present.is_empty())
+        {
+            // One kind fills a page alone. Or no kind asked was on the page, only events of a kind at `skip` from a
+            // relay that ignores `kinds`: asking again gets the same page, so each kind asked stays a gap.
+            self.filled.extend_from_slice(ask);
             return;
         }
         self.queue.extend(present.iter().map(|k| vec![*k]));

@@ -55,6 +55,11 @@ pub(crate) struct FakeRelay {
     cut: usize,
     /// Left out of every filter answer, still served by id: the relay that hides events from a walk.
     hidden: HashSet<EventId>,
+    /// The kinds at `skip` of the walk: `drive` gives their events to `Walk::on_skipped`, as the actor gives a copy
+    /// that admission counts `skipped`, so they are no copies of the run.
+    skipped: HashSet<Kind>,
+    /// The relay answers every kind, whatever the filter asks.
+    any_kind: bool,
 }
 
 impl FakeRelay {
@@ -65,11 +70,25 @@ impl FakeRelay {
             events,
             cut,
             hidden: HashSet::new(),
+            skipped: HashSet::new(),
+            any_kind: false,
         }
     }
 
     pub(crate) fn hide(mut self, ids: impl IntoIterator<Item = EventId>) -> Self {
         self.hidden.extend(ids);
+        self
+    }
+
+    pub(crate) fn skip(mut self, kinds: impl IntoIterator<Item = Kind>) -> Self {
+        self.skipped.extend(kinds);
+        self
+    }
+
+    /// The relay that ignores `kinds`. `drive` holds each event that a page returns inside the filter, so a walk of a
+    /// kinds list skips every other kind there.
+    pub(crate) fn any_kind(mut self) -> Self {
+        self.any_kind = true;
         self
     }
 
@@ -79,7 +98,7 @@ impl FakeRelay {
             .iter()
             .take_while(|e| e.created_at >= f.since)
             .filter(|e| !self.hidden.contains(&e.id))
-            .filter(|e| f.kinds.as_ref().is_none_or(|k| k.contains(&e.kind)))
+            .filter(|e| self.any_kind || f.kinds.as_ref().is_none_or(|k| k.contains(&e.kind)))
             .take(f.limit.min(self.cut))
             .map(|e| (e.id, e.created_at, e.kind))
             .collect()
@@ -104,7 +123,7 @@ pub(crate) enum Stop {
 }
 
 pub(crate) struct Run {
-    /// Every id the walk kept.
+    /// Every id the walk kept: of no kind at `skip`.
     pub(crate) ids: HashSet<EventId>,
     pub(crate) outcome: Outcome,
     pub(crate) requests: Vec<Filter>,
@@ -123,6 +142,8 @@ pub(crate) fn drive(
     stop: Option<(usize, Stop)>,
 ) -> Run {
     let mut ids = HashSet::new();
+    // Every id that a page returned, of a kind at `skip` too.
+    let mut returned = HashSet::new();
     let mut requests = Vec::new();
     let mut checks = Vec::new();
     for step in 0.. {
@@ -151,13 +172,18 @@ pub(crate) fn drive(
                 requests.push(f.clone());
                 assert!(requests.len() <= MAX_REQUESTS, "in a loop at {f:?}");
                 let page = relay.answer(&f);
-                // Two messages, so a page that arrives in parts is one page.
-                let (head, tail) = page.split_at(page.len() / 2);
-                let keep: Vec<Fate> = walk
-                    .on_page(head, false)
-                    .into_iter()
-                    .chain(walk.on_page(tail, true))
+                // Each event alone, then the `EOSE`, as the actor gives them: a page that arrives in parts is one page.
+                let keep: Vec<Fate> = page
+                    .iter()
+                    .map(|&(id, created_at, kind)| {
+                        if relay.skipped.contains(&kind) {
+                            walk.on_skipped(id, created_at)
+                        } else {
+                            walk.on_page(&[(id, created_at, kind)], false)[0]
+                        }
+                    })
                     .collect();
+                walk.on_page(&[], true);
                 for (e, fate) in page.iter().zip(&keep) {
                     assert_ne!(
                         *fate,
@@ -166,11 +192,16 @@ pub(crate) fn drive(
                     );
                     // Rule 2: only an id that an earlier page returned is dropped as seen.
                     assert!(
-                        *fate == Fate::New || ids.contains(&e.0),
+                        *fate == Fate::New || returned.contains(&e.0),
                         "a new id was dropped as seen: {f:?}"
                     );
                 }
-                ids.extend(page.iter().map(|e| e.0));
+                returned.extend(page.iter().map(|e| e.0));
+                ids.extend(
+                    page.iter()
+                        .filter(|e| !relay.skipped.contains(&e.2))
+                        .map(|e| e.0),
+                );
             }
             Step::Check { stretch, saturated } => {
                 let served = known.iter().any(|e| {

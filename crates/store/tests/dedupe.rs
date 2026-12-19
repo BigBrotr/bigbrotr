@@ -828,7 +828,7 @@ fn skip_copy(map: &mut Map, e: &Event, relay: RelayId, recv_ms: i64) -> bool {
     let policy = SKIP.get_or_init(|| KindPolicy::all(Level::Skip));
     assert!(matches!(
         admit(&r, policy, 1 << 20, |_| None),
-        Err(Reject::Skipped)
+        Err(Reject::Skipped { .. })
     ));
     map.skip(&parse(&raw).unwrap().event, recv_ms)
 }
