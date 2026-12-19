@@ -181,8 +181,9 @@ pub struct RelayDoc {
     pub discovered: Discovered,
     pub refused: Refused,
     pub limited: Limited,
-    /// Null for a relay that the census does not measure: an alias, a blocked relay, a relay outside
-    /// `[collect] relays` (docs/spec/census.md#scope).
+    /// Null for a relay that the census does not check with `open` + `read`: an alias, a blocked relay, a relay
+    /// outside `[collect] relays` (docs/spec/census.md#scope), and a `down` relay that collect reads, whose rounds are
+    /// collect's connection rows (docs/spec/census.md#cadence).
     pub pace: Option<Pace>,
     /// Null for a relay that is not collected.
     pub live: Option<Live>,
@@ -305,8 +306,9 @@ pub struct LimitedAnswer {
 pub struct PaceFields {
     /// The interval of the `open` + `read` check of this relay.
     pub interval_s: u32,
-    /// The interval of its state before the host ceiling (docs/spec/census.md#cadence): 1800 for an `active` relay
-    /// that is up or flaky.
+    /// The interval that docs/spec/census.md#cadence gives the relay before the host ceiling: 1800 for an `active`
+    /// relay that is up or flaky, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for
+    /// an `active` one that refuses with HTTP 403 for 7 days.
     pub base_interval_s: u32,
     /// The host ceiling of the connection budget lengthened the interval.
     pub stretched: bool,

@@ -954,10 +954,14 @@ fn line_facts_from_two_reads_are_refused() {
         });
         assert_eq!(built.is_ok(), good, "built: count {count}");
     }
-    // A dormant relay checked once a day is not stretched: its base is the day of its state.
+    // The base is the interval that census.md#cadence gives the relay; a relay checked once a day by that table is
+    // not stretched.
     for (interval, base, stretched, good) in [
         (1800, 1800, false, true),
         (3600, 1800, true, true),
+        // dormant: once a day
+        (86_400, 86_400, false, true),
+        // active and up, refusing with HTTP 403 for 7 days: once a day, like a dormant relay
         (86_400, 86_400, false, true),
         (1800, 1800, true, false),
         (3600, 1800, false, false),
@@ -1033,14 +1037,19 @@ fn hostile_limited_answers() {
         d["limited"] = json!({ "window": "24h", "count": 1,
             "answer": { "reason": "http", "http_status": 429, "retry_after": hostile } });
         d["pace"]["host"] = json!(hostile);
-        d["state"] = json!("alias");
-        d["alias_of"] = json!(hostile);
     })
     .unwrap();
     let answer = doc.limited.answer.as_ref().unwrap();
     assert_eq!(answer.retry_after.as_deref(), Some(hostile));
     assert_eq!(doc.pace.as_ref().unwrap().host, hostile);
-    assert_eq!(doc.alias_of.as_deref(), Some(hostile));
+    // An alias has no pace (api.md#res-relay).
+    let alias = relay_with(|d| {
+        d["state"] = json!("alias");
+        d["alias_of"] = json!(hostile);
+        d["pace"] = Value::Null;
+    })
+    .unwrap();
+    assert_eq!(alias.alias_of.as_deref(), Some(hostile));
 }
 
 // Property: `bigbrotr.event/1` holds the count of stored versions of a coordinate that the address line of
