@@ -403,7 +403,6 @@ def hosted(repo, asks):
     True for success, False for failure, None for no verdict from the last run (text says why)."""
     stamp_ = "%s-%d" % (datetime.datetime.now(datetime.timezone.utc).strftime("%m%dT%H%M%S"), os.getpid())
     rows = [{"commit": c, "what": w, "tries": 0, "due": 0, "branch": None, "run": None, "out": None} for c, w in asks]
-    made = []
     def end(r, verdict, text, tests=None):  # a run ended: its line; with no verdict, the next run or the end
         again = verdict is None and r["tries"] < len(RETRY)
         log(repo, "gate: %s in %ds%s (%s)%s%s" % ("no verdict" if verdict is None else "green" if verdict else "red", time.time() - r["start"],
@@ -417,7 +416,6 @@ def hosted(repo, asks):
     def start(r):
         hosted.n += 1
         r.update(branch="%s%s-%d" % (BRANCH, stamp_, hosted.n), start=time.time())
-        made.append(r["branch"])
         p = push(repo, "%s:refs/heads/%s" % (r["commit"], r["branch"]))
         if p.returncode:
             return end(r, None, "the push of %s failed: %s" % (r["branch"], (p.stderr or p.stdout).strip()[-300:]))
