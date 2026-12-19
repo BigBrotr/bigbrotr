@@ -7,7 +7,9 @@ pub mod compact;
 pub mod doctor;
 pub mod progress;
 pub mod prune;
+pub mod rebuild;
 pub mod reconcile;
+pub mod repair;
 pub mod restore;
 pub mod scrub;
 
@@ -18,12 +20,23 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::Document;
 use serde::Serialize;
+use tokio_postgres::GenericClient;
 
 use self::backup::target::Target;
 use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
 use crate::pg::Again;
+use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, pg_error};
+
+/// The locators that the chain writes, that a mark names and that `maintain rebuild` rebuilds
+/// (docs/spec/data.md#locators). `by_arrival` (v0.4) is never marked: it is written with the bodies.
+pub const LOCATORS: [Locator; 4] = [
+    Locator::IdIndex,
+    Locator::Tags,
+    Locator::ByTime,
+    Locator::ByAuthor,
+];
 
 /// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file, the backup
 /// target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret files, the SQL users and the
@@ -330,6 +343,23 @@ async fn unmigrated(store: &Store) -> Result<(), Error> {
     } else {
         Err(Error::Behind { details })
     }
+}
+
+/// Queues one `job` row of each name of `names` with `args` (JSON), unless one of that name is queued: a queued job has
+/// not started, so it reads the record as it is when it runs. One statement, so it is whole or absent.
+async fn queue(c: &impl GenericClient, names: &[String], args: &str) -> Result<(), Error> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    c.execute(
+        "INSERT INTO job (name, args, state) SELECT want.name, $2::text::jsonb, 'queued' \
+         FROM unnest($1::text[]) AS want (name) \
+         WHERE NOT EXISTS (SELECT 1 FROM job WHERE job.name = want.name AND state = 'queued')",
+        &[&names, &args],
+    )
+    .await
+    .map_err(pg_error("queue the rebuilds"))?;
+    Ok(())
 }
 
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).

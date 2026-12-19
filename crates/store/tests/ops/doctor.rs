@@ -1305,7 +1305,7 @@ async fn stored_invariants() {
 /// does: the engine sets the part aside in `detached/` with the reason `broken-on-start`. The part is a file of the
 /// engine's own disk, so the test cuts it inside the ClickHouse container of compose.yaml, which its host name
 /// names. Returns the reason that `system.detached_parts` gives.
-async fn break_a_part(db: &TempDb, table: &str) -> String {
+pub(crate) async fn break_a_part(db: &TempDb, table: &str) -> String {
     let ch = db.clickhouse();
     let (host, path): (String, String) = ch
         .query(
