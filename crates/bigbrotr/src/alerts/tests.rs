@@ -135,7 +135,9 @@ type Set = fn(&mut Inputs, f64);
 const PROBES: [(&str, usize, Set); 10] = [
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = v as u64),
-    ("InsertRejected", 0, |i, v| i.rejected_inserts = v as u64),
+    ("InsertRejected", 0, |i, v| {
+        i.rejected_inserts = Some(v as u64)
+    }),
     ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
     ("DiskLow", 1, |i, v| i.disk_free = v as u64),
     ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
@@ -277,9 +279,9 @@ fn conditions_at_start_values() {
         ),
         (
             "InsertRejected",
-            |i| i.rejected_inserts = 1,
-            |i| i.rejected_inserts = 0,
-            "rejected inserts since the engine start: 1",
+            |i| i.rejected_inserts = Some(1),
+            |i| i.rejected_inserts = Some(0),
+            "rejected inserts in the last governor tick: 1",
         ),
         (
             "RepeatedBodies",
@@ -344,6 +346,7 @@ fn conditions_at_start_values() {
     }
     let unread = Inputs {
         live_lag_p95_s: None,
+        rejected_inserts: None,
         repeated_bodies: None,
         clock_offset_s: None,
         sole_source: None,
@@ -353,6 +356,31 @@ fn conditions_at_start_values() {
         ..base
     };
     assert_eq!(holding(&unread), Vec::<&str>::new());
+}
+
+// Property: `InsertRejected` reads the inserts that the engine rejected in the last governor tick, never the column
+// `rejected`, the engine counter since its start: a row whose counter stays at 1 after one refusal holds nothing at the
+// ticks after it (0 in the tick), nor at a tick that measured nothing (no key); one refusal in the tick makes the rule,
+// and no other, hold. Source of truth: docs/spec/flow.md#status (`rejected_inserts`, the rejected inserts of its tick:
+// the column `rejected` is the engine counter) and #alerts (the alert ends after the refusal).
+#[test]
+fn insert_rejected_reads_the_tick() {
+    let at_tick = |key: Option<u64>| {
+        let mut g = governor(NOW, Some(part(NOW)));
+        g.rejected = 1;
+        if let Some(n) = key {
+            g.stages["store"]["rejected_inserts"] = n.into();
+        }
+        inputs(&rows(g), &[], &derived(), NOW).unwrap()
+    };
+    assert_eq!(holding(&at_tick(None)), Vec::<&str>::new());
+    assert_eq!(holding(&at_tick(Some(0))), Vec::<&str>::new());
+    let i = at_tick(Some(1));
+    assert_eq!(holding(&i), ["InsertRejected"]);
+    assert_eq!(
+        (rule("InsertRejected").condition)(&i).as_deref(),
+        Some("rejected inserts in the last governor tick: 1")
+    );
 }
 
 /// A relay of the registry with `share` as its sole-source share.
@@ -375,15 +403,17 @@ async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
 }
 
 // Property: from the status rows in PostgreSQL, read by a login that may only read, a `governor` row with one
-// rejected insert and credit 0 gives inputs on which `InsertRejected` and `HistoryCreditZero` hold and no other rule,
-// and no `alert_state` row is written: relay shares of NULL (not measured), of NaN and of 0.4% hold nothing. Source
-// of truth: docs/spec/flow.md#alerts (the rules, and Release: v0.2 evaluates no rule), the rows written here.
+// rejected insert in its tick and credit 0 gives inputs on which `InsertRejected` and `HistoryCreditZero` hold and no
+// other rule, and no `alert_state` row is written: relay shares of NULL (not measured), of NaN and of 0.4% hold
+// nothing. Source of truth: docs/spec/flow.md#alerts (the rules, and Release: v0.2 evaluates no rule) and #status
+// (`rejected_inserts`), the rows written here.
 #[tokio::test]
 async fn inputs_from_status_rows() {
     let db = TempDb::new().await;
     let mut g = governor(NOW - 1_000, Some(part(NOW - 2_000)));
     g.credit = 0;
     g.rejected = 1;
+    g.stages["store"]["rejected_inserts"] = 1.into();
     row::upsert(db.postgres(), &g).await.unwrap();
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://unmeasured.example.org", None).await;

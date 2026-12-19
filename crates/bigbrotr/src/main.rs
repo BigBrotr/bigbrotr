@@ -1,5 +1,13 @@
 //! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
+/// The documentation site, the one source of each of its URLs (docs/spec/product.md, "The documentation site URL"). A
+/// macro, so that `concat!` builds constants from it.
+macro_rules! site {
+    () => {
+        "https://bigbrotr.com"
+    };
+}
+
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "maintain evaluates the rules with #558")
