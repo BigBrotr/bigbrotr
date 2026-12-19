@@ -23,7 +23,7 @@ use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
 use super::backup::{DEC, NOV, clean, entry, files, insert, manifest, plan, start, target};
-use super::governor::at_guard;
+use super::governor::{at_guard, with_go_ahead};
 use super::record;
 
 /// 2024-10-01 UTC.
@@ -39,13 +39,6 @@ async fn seed(db: &TempDb) {
     record(db, &events).await;
 }
 
-/// The go-ahead of the governor now, as collect writes it every 10 s.
-async fn go_ahead(db: &TempDb) {
-    row::upsert(db.postgres(), &at_guard(Disk::None, Bulk::MayStart))
-        .await
-        .unwrap();
-}
-
 /// The verify of a test: a guard of 1 byte, so the disk of the test engine always has room.
 fn v() -> Verify {
     Verify {
@@ -56,8 +49,7 @@ fn v() -> Verify {
 }
 
 async fn done(db: &TempDb, target: &Target, id: Option<&str>, scope: Scope) -> VerifyDoc {
-    go_ahead(db).await;
-    match verify::run(db.store(), target, id, scope, &v())
+    match with_go_ahead(db, verify::run(db.store(), target, id, scope, &v()))
         .await
         .unwrap()
     {
@@ -224,7 +216,6 @@ async fn verify_restores_one_partition_at_a_time() {
         }
     };
     let (_, _, record) = sizes(db.name().to_owned()).await;
-    go_ahead(&db).await;
     let (tx, rx) = oneshot::channel();
     let measure = {
         let name = scratch(&db);
@@ -232,13 +223,16 @@ async fn verify_restores_one_partition_at_a_time() {
             tx.send(sizes(name).await).unwrap();
         }
     };
-    let ended = verify::run_with(
-        db.store(),
-        &target,
-        None,
-        Scope::Next,
-        &v(),
-        Hooks::awaiting(Point::Restored, measure),
+    let ended = with_go_ahead(
+        &db,
+        verify::run_with(
+            db.store(),
+            &target,
+            None,
+            Scope::Next,
+            &v(),
+            Hooks::awaiting(Point::Restored, measure),
+        ),
     )
     .await
     .unwrap();
@@ -284,19 +278,21 @@ async fn verify_cleans_first() {
     let target = target(&db).await;
     seed(&db).await;
     run(db.store(), &target, plan(start())).await.unwrap();
-    go_ahead(&db).await;
     let (tx, rx) = oneshot::channel();
     let v = v();
-    let killed = verify::run_with(
-        db.store(),
-        &target,
-        None,
-        Scope::Next,
-        &v,
-        Hooks::awaiting(Point::Restored, async move {
-            tx.send(()).unwrap();
-            std::future::pending::<()>().await;
-        }),
+    let killed = with_go_ahead(
+        &db,
+        verify::run_with(
+            db.store(),
+            &target,
+            None,
+            Scope::Next,
+            &v,
+            Hooks::awaiting(Point::Restored, async move {
+                tx.send(()).unwrap();
+                std::future::pending::<()>().await;
+            }),
+        ),
     );
     tokio::select! {
         ended = killed => panic!("the step ended: {ended:?}"),
@@ -509,6 +505,7 @@ async fn verify_waits_for_room() {
     let target = target(&db).await;
     seed(&db).await;
     run(db.store(), &target, plan(start())).await.unwrap();
+    // Written once: a `pause` row gives `pause` also once it is older than 30 s.
     row::upsert(db.postgres(), &at_guard(Disk::History, Bulk::Pause))
         .await
         .unwrap();
@@ -524,14 +521,16 @@ async fn verify_waits_for_room() {
     assert_eq!(e.exit_code(), 1);
     assert!(e.to_string().contains("bulk = pause"), "{e}");
 
-    go_ahead(&db).await;
     let huge = Verify {
         disk_free_min: DiskFreeMin::Bytes(u64::MAX / 4),
         ..v()
     };
-    let ended = verify::run(db.store(), &target, None, Scope::Next, &huge)
-        .await
-        .unwrap();
+    let ended = with_go_ahead(
+        &db,
+        verify::run(db.store(), &target, None, Scope::Next, &huge),
+    )
+    .await
+    .unwrap();
     let Ended::Waits {
         wait: Wait::Room { needs, .. },
         done,
@@ -559,13 +558,15 @@ async fn verify_waits_for_room() {
         disk_free_min: DiskFreeMin::Bytes(guard / 5 * 3),
         ..v()
     };
-    go_ahead(&db).await;
-    let over = verify::run(
-        db.store(),
-        &target,
-        None,
-        Scope::Next,
-        &at(free - needs + 1_000_000_000),
+    let over = with_go_ahead(
+        &db,
+        verify::run(
+            db.store(),
+            &target,
+            None,
+            Scope::Next,
+            &at(free - needs + 1_000_000_000),
+        ),
     )
     .await
     .unwrap();
@@ -585,8 +586,7 @@ async fn verify_waits_for_room() {
 }
 
 async fn done_with(db: &TempDb, target: &Target, v: &Verify) -> VerifyDoc {
-    go_ahead(db).await;
-    match verify::run(db.store(), target, None, Scope::Next, v)
+    match with_go_ahead(db, verify::run(db.store(), target, None, Scope::Next, v))
         .await
         .unwrap()
     {
@@ -605,20 +605,22 @@ async fn backup_waits_while_verify_runs() {
     seed(&db).await;
     let t0 = start();
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
-    go_ahead(&db).await;
     let (reached, at_pause) = oneshot::channel();
     let (release, released) = oneshot::channel::<()>();
     let v = v();
-    let step = verify::run_with(
-        db.store(),
-        &target,
-        None,
-        Scope::Next,
-        &v,
-        Hooks::awaiting(Point::Restored, async move {
-            reached.send(()).unwrap();
-            let _ = released.await;
-        }),
+    let step = with_go_ahead(
+        &db,
+        verify::run_with(
+            db.store(),
+            &target,
+            None,
+            Scope::Next,
+            &v,
+            Hooks::awaiting(Point::Restored, async move {
+                reached.send(()).unwrap();
+                let _ = released.await;
+            }),
+        ),
     );
     let during = async {
         at_pause.await.unwrap();
@@ -655,9 +657,8 @@ async fn role_user_cannot_verify() {
     let target = target(&db).await;
     seed(&db).await;
     run(db.store(), &target, plan(start())).await.unwrap();
-    go_ahead(&db).await;
     let collect = db.store_as("collect").await;
-    let e = verify::run(&collect, &target, None, Scope::Next, &v())
+    let e = with_go_ahead(&db, verify::run(&collect, &target, None, Scope::Next, &v()))
         .await
         .unwrap_err();
     assert!(
