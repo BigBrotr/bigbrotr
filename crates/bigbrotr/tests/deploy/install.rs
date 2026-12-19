@@ -256,37 +256,37 @@ impl Drop for Built {
     }
 }
 
-// Property: the image that the stack of an install folder builds (its compose.yaml and compose.override.yaml as install
-// puts them) has the label org.opencontainers.image.revision, the commit BIGBROTR_STAGING_SHA that also tags it, and a
-// container of it shows the label where the start of a run reads it (docker inspect, .Config.Labels); the .env of the
-// folder names the commit that install built. The build uses a one-line Dockerfile in place of the folder's, and a
-// commit of its own in place of the one of .env, so no image of the staging stack is built or tagged here. Source of
-// truth: RUN_COMMIT of docs/spec/code.md#acceptance, the label of the release image (ci.yml, docs/spec/code.md#artefacts),
-// and the labels that Docker reports.
+// Property: the image that the stack of an install folder builds (its compose.yaml, compose.override.yaml and .env as
+// install writes them) has the label org.opencontainers.image.revision equal to the installed commit, and a container
+// of it shows the label where the start of a run reads it (docker inspect, .Config.Labels). The build uses a one-line
+// Dockerfile in place of the folder's and a tag of the test's project in place of bigbrotr-staging/bigbrotr:<SHA>, so
+// no image of the staging stack is built or tagged here. Source of truth: RUN_COMMIT of docs/spec/code.md#acceptance,
+// the label of the release image (ci.yml, docs/spec/code.md#artefacts), the commit that install was given (git
+// rev-parse), and the labels that Docker reports.
 #[test]
 fn install_labels_the_image_with_its_commit() {
     let (dir, project) = staging("label");
     let build = build_folder_of_head(&dir);
-    let env = std::fs::read_to_string(build.join(".env")).unwrap();
-    let line = format!("BIGBROTR_STAGING_SHA={}", head());
-    assert!(env.lines().any(|l| l == line), ".env has no line {line}");
-
     std::fs::write(build.join("Dockerfile"), "FROM busybox:1.37\n").unwrap();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let sha = format!("{:024x}{:016x}", nanos, std::process::id());
     let built = Built {
         container: format!("{project}-label"),
-        image: format!("bigbrotr-staging/bigbrotr:{sha}"),
+        image: format!("{project}/bigbrotr:label"),
     };
+    let tag = dir.join("tag.yaml");
+    std::fs::write(
+        &tag,
+        format!("services: {{collect: {{image: \"{}\"}}}}\n", built.image),
+    )
+    .unwrap();
     let out = Command::new("docker")
         .args(["compose", "-p", &project, "build", "collect"])
         .current_dir(&build)
-        .env("BIGBROTR_STAGING_SHA", &sha)
-        .env_remove("COMPOSE_FILE")
+        .env(
+            "COMPOSE_FILE",
+            format!("compose.yaml:compose.override.yaml:{}", tag.display()),
+        )
         .env_remove("COMPOSE_PROJECT_NAME")
+        .env_remove("BIGBROTR_STAGING_SHA")
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
@@ -306,7 +306,7 @@ fn install_labels_the_image_with_its_commit() {
     );
     assert_eq!(
         String::from_utf8_lossy(&label.stdout).trim(),
-        sha,
+        head(),
         "{}",
         stderr(&label)
     );
