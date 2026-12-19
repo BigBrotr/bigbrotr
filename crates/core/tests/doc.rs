@@ -13,10 +13,11 @@ use std::fmt;
 use std::path::Path;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, CountError, DOCUMENTS, EventDoc, Presence, PresenceCounts, ProblemDoc, RelayDoc,
-    RelaysDoc, SessionsDoc, Sighting, SightingsDoc, StatusDoc, StoppedByCause, UnknownByReason,
-    WriteRelayCounts, WriteRelays, keys,
+    ChecksDoc, CountError, DOCUMENTS, EventDoc, Limited, LimitedRounds, Pace, PaceFields, Presence,
+    PresenceCounts, ProblemDoc, RelayDoc, RelaysDoc, SessionsDoc, Sighting, SightingsDoc,
+    StatusDoc, StoppedByCause, UnknownByReason, WriteRelayCounts, WriteRelays, keys,
 };
+use bigbrotr_core::relay_state::CheckReason;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -803,5 +804,285 @@ fn status_keeps_the_keys_of_v02() {
         "heartbeat.last_error",
     ] {
         assert!(keys.contains_key(key), "{key}");
+    }
+}
+
+/// The first line of the section `anchor` of a spec file that starts with `prefix`.
+fn spec_line(file: &str, anchor: &str, prefix: &str) -> String {
+    let text = spec(file);
+    let section = &text[text
+        .find(&format!("<a id=\"{anchor}\"></a>"))
+        .unwrap_or_else(|| panic!("{file}#{anchor}"))..];
+    section
+        .lines()
+        .find(|l| l.starts_with(prefix))
+        .unwrap_or_else(|| panic!("{file}#{anchor}: no line {prefix:?}"))
+        .to_owned()
+}
+
+/// The numbers of a line of text, in order.
+fn numbers(line: &str) -> Vec<u64> {
+    line.split(|c: char| !c.is_ascii_digit())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.parse().unwrap())
+        .collect()
+}
+
+/// The text between `after` and the next `until` in `line`.
+fn between<'a>(line: &'a str, after: &str, until: &str) -> &'a str {
+    let rest = &line[line
+        .find(after)
+        .unwrap_or_else(|| panic!("{after:?} in {line}"))
+        + after.len()..];
+    &rest[..rest.find(until).unwrap_or(rest.len())]
+}
+
+/// The golden relay after `edit`, checked by its schema, read into `RelayDoc` and written back unchanged; `Err` names
+/// the schema errors or why the type refused it.
+fn relay_with(edit: impl FnOnce(&mut Value)) -> Result<RelayDoc, String> {
+    let mut doc: Value = serde_json::from_str(&golden("relay")).unwrap();
+    edit(&mut doc);
+    let errors = schema_errors("relay", &doc);
+    if !errors.is_empty() {
+        return Err(format!("schema: {errors:?}"));
+    }
+    let typed: RelayDoc = serde_json::from_value(doc.clone()).map_err(|e| e.to_string())?;
+    let back = serde_json::to_value(&typed).unwrap();
+    assert_eq!(back, doc, "written back as read");
+    Ok(typed)
+}
+
+// Property: every fact that the `limited` and `pace` lines of docs/spec/census.md#reading print, and the target that
+// the alias view of docs/spec/cli.md#relay prints, is a field of `bigbrotr.relay/1` that reads and writes back
+// unchanged and is valid under its schema: so the render prints those lines from the document alone (#1722).
+// Source of truth: the lines of the specification, parsed here; the document is built from what the parse found.
+#[test]
+fn relay_lines_are_fields() {
+    // limited   12 rounds in 24 h: new connections fail while … (HTTP 503 without Retry-After)
+    let line = spec_line("census.md", "reading", "limited ");
+    let n = numbers(&line);
+    let (count, hours, status) = (n[0], n[1], u16::try_from(n[2]).unwrap());
+    assert!(
+        line.contains(&format!("(HTTP {status} without Retry-After)")),
+        "{line}"
+    );
+    let doc = relay_with(|d| {
+        d["limited"] = json!({ "window": format!("{hours}h"), "count": count,
+            "answer": { "reason": "http", "http_status": status, "retry_after": null } });
+    })
+    .unwrap();
+    let answer = doc.limited.answer.as_ref().unwrap();
+    assert_eq!(
+        (doc.limited.window.as_str(), doc.limited.count),
+        ("24h", 12)
+    );
+    assert_eq!(
+        (
+            answer.reason,
+            answer.http_status,
+            answer.retry_after.as_deref()
+        ),
+        (CheckReason::Http, Some(503), None)
+    );
+
+    // pace      checked every 60 min, not 30: host relay.example.com has 40 active relays (host ceiling 60 new …)
+    let line = spec_line("census.md", "reading", "pace ");
+    let n = numbers(&line);
+    let host = between(&line, ": host ", " has ");
+    let doc = relay_with(|d| {
+        d["pace"] = json!({ "interval_s": n[0] * 60, "base_interval_s": n[1] * 60, "stretched": true,
+            "host": host, "host_active_relays": n[2], "host_ceiling_per_h": n[3] });
+    })
+    .unwrap();
+    let pace = doc.pace.unwrap();
+    assert_eq!(
+        (pace.interval_s, pace.base_interval_s, pace.stretched),
+        (3600, 1800, true)
+    );
+    assert_eq!(
+        (
+            pace.host.as_str(),
+            pace.host_active_relays,
+            pace.host_ceiling_per_h
+        ),
+        ("relay.example.com", 40, 60)
+    );
+
+    // An alias: its address, `state` alias, its target, and no pace: the census does not measure it.
+    let head = spec_line("cli.md", "relay", "wss://relay.example.com/inbox · ");
+    let target = between(&head, "state alias of ", "\n");
+    let under = spec_line("cli.md", "relay", "no measurements: ");
+    assert_eq!(between(&under, "count under ", "\n"), target, "one target");
+    let doc = relay_with(|d| {
+        d["url"] = json!(head.split(" · ").next().unwrap());
+        d["state"] = json!("alias");
+        d["alias_of"] = json!(target);
+        d["pace"] = Value::Null;
+        d["live"] = Value::Null;
+    })
+    .unwrap();
+    assert_eq!(doc.alias_of.as_deref(), Some("wss://relay.example.com"));
+    assert!(doc.pace.is_none());
+}
+
+// Property: the facts of one line agree, as one read of the store gives them; a document whose parts come from two
+// reads (a count of one instant and the answer of another, an interval stretched after `stretched` was read) is
+// refused when it is read, as when it is built. Source of truth: docs/spec/census.md#pace (the host ceiling only
+// lengthens the interval, `stretched` says it did) and docs/spec/api.md#res-relay (`answer` null with `count` 0).
+#[test]
+fn line_facts_from_two_reads_are_refused() {
+    let answer = json!({ "reason": "timeout", "http_status": null, "retry_after": null });
+    for (count, answer, good) in [
+        (0, Value::Null, true),
+        (3, answer.clone(), true),
+        (0, answer.clone(), false),
+        (3, Value::Null, false),
+    ] {
+        let read = relay_with(|d| {
+            d["limited"] = json!({ "window": "24h", "count": count, "answer": answer });
+        });
+        assert_eq!(
+            read.is_ok(),
+            good,
+            "count {count}, answer {answer}: {:?}",
+            read.err()
+        );
+        let built = Limited::try_from(LimitedRounds {
+            window: "24h".into(),
+            count,
+            answer: serde_json::from_value(answer.clone()).unwrap(),
+        });
+        assert_eq!(built.is_ok(), good, "built: count {count}");
+    }
+    // A dormant relay checked once a day is not stretched: its base is the day of its state.
+    for (interval, base, stretched, good) in [
+        (1800, 1800, false, true),
+        (3600, 1800, true, true),
+        (86_400, 86_400, false, true),
+        (1800, 1800, true, false),
+        (3600, 1800, false, false),
+        (900, 1800, false, false),
+        (900, 1800, true, false),
+    ] {
+        let fields = PaceFields {
+            interval_s: interval,
+            base_interval_s: base,
+            stretched,
+            host: "relay.example.com".into(),
+            host_active_relays: 40,
+            host_ceiling_per_h: 60,
+        };
+        let read = relay_with(|d| d["pace"] = serde_json::to_value(&fields).unwrap());
+        assert_eq!(read.is_ok(), good, "{fields:?}: {:?}", read.err());
+        let built = Pace::try_from(fields.clone());
+        assert_eq!(built.is_ok(), good, "built: {fields:?}");
+        if let Err(e) = built {
+            assert!(e.to_string().starts_with("pace: "), "{e}");
+        }
+    }
+}
+
+// Property: an answer that no `limited` round can have is refused, and a stranger's text in a kept header, a host or
+// an alias target is kept byte for byte: the document never rewrites a fact (the render makes it inert,
+// docs/spec/security.md#output). Source of truth: docs/spec/census.md#check-result (`http_status` with the reason
+// `http`, the kept headers of an HTTP answer, the closed reason list) and #health-evidence (`blocked-address` is
+// never `limited`).
+#[test]
+fn hostile_limited_answers() {
+    let hostile = "\u{1b}[2J\u{1b}]0;owned\u{7}\u{202e}gpj.exe\n\tx";
+    for (answer, good) in [
+        (
+            json!({ "reason": "http", "http_status": 429, "retry_after": hostile }),
+            true,
+        ),
+        (
+            json!({ "reason": "rate-limited", "http_status": null, "retry_after": null }),
+            true,
+        ),
+        (
+            json!({ "reason": hostile, "http_status": null, "retry_after": null }),
+            false,
+        ),
+        (
+            json!({ "reason": "HTTP", "http_status": 503, "retry_after": null }),
+            false,
+        ),
+        (
+            json!({ "reason": "blocked-address", "http_status": null, "retry_after": null }),
+            false,
+        ),
+        (
+            json!({ "reason": "timeout", "http_status": 503, "retry_after": null }),
+            false,
+        ),
+        (
+            json!({ "reason": "http", "http_status": null, "retry_after": null }),
+            false,
+        ),
+        (
+            json!({ "reason": "timeout", "http_status": null, "retry_after": "600" }),
+            false,
+        ),
+    ] {
+        let read = relay_with(|d| {
+            d["limited"] = json!({ "window": "24h", "count": 1, "answer": answer });
+        });
+        assert_eq!(read.is_ok(), good, "{answer}: {:?}", read.err());
+    }
+    let doc = relay_with(|d| {
+        d["limited"] = json!({ "window": "24h", "count": 1,
+            "answer": { "reason": "http", "http_status": 429, "retry_after": hostile } });
+        d["pace"]["host"] = json!(hostile);
+        d["state"] = json!("alias");
+        d["alias_of"] = json!(hostile);
+    })
+    .unwrap();
+    let answer = doc.limited.answer.as_ref().unwrap();
+    assert_eq!(answer.retry_after.as_deref(), Some(hostile));
+    assert_eq!(doc.pace.as_ref().unwrap().host, hostile);
+    assert_eq!(doc.alias_of.as_deref(), Some(hostile));
+}
+
+// Property: `bigbrotr.event/1` holds the count of stored versions of a coordinate that the address line of
+// docs/spec/cli.md#event prints ("current version of 3"); the count includes the event itself, so 0 is refused by
+// the type and by the schema; an addressable event stored at `meta` keeps no `d` and has no coordinate, so its count
+// is `null` while a replaceable one at `meta` keeps its count (docs/spec/data.md#current-state, "Levels"). Source
+// of truth: the line of cli.md#event, parsed here, and data.md#current-state.
+#[test]
+fn event_holds_its_versions() {
+    let line = spec_line("cli.md", "event", "address ");
+    let versions = numbers(between(&line, "current version of ", " "))[0];
+    let event: Value = serde_json::from_str(&golden("event")).unwrap();
+    assert_eq!(event["versions"], Value::Null, "kind 1 has no coordinate");
+    let with = |kind: u16, level: &str, versions: Value| {
+        let mut doc = event.clone();
+        doc["event"]["kind"] = json!(kind);
+        doc["level"] = json!(level);
+        if level == "meta" {
+            for key in ["content", "tags", "sig"] {
+                doc["event"][key] = Value::Null;
+            }
+        }
+        doc["versions"] = versions;
+        doc
+    };
+    let addressable = with(30023, "full", json!(versions));
+    let back = round_trip("event", &addressable.to_string()).unwrap();
+    let typed: EventDoc = serde_json::from_str(&back).unwrap();
+    assert_eq!(typed.versions.map(u64::from), Some(3));
+    assert_eq!(schema_errors("event", &addressable), Vec::<String>::new());
+
+    let zero = with(30023, "full", json!(0));
+    assert!(round_trip("event", &zero.to_string()).is_err());
+    assert!(!schema_errors("event", &zero).is_empty());
+
+    for doc in [
+        with(30023, "meta", Value::Null),
+        with(10002, "meta", json!(4)),
+    ] {
+        let back: Value =
+            serde_json::from_str(&round_trip("event", &doc.to_string()).unwrap()).unwrap();
+        assert_eq!(back, doc);
+        assert_eq!(schema_errors("event", &doc), Vec::<String>::new());
     }
 }

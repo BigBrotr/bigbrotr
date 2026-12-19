@@ -85,7 +85,7 @@ impl ChangeReason {
 
 /// The closed reason list of a `checks` row (docs/spec/census.md#check-result); serde names them as the `reason`
 /// column stores them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum CheckReason {
     Timeout,

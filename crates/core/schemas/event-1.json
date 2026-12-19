@@ -65,6 +65,15 @@
     "verified": {
       "$ref": "#/$defs/Verified"
     },
+    "versions": {
+      "description": "Every stored version of the event's coordinate (docs/spec/data.md#current-state), this one included, so never\n0; null for a kind that is neither replaceable nor addressable, and for an addressable event stored at `meta`,\nwhich keeps no `d`.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1
+    },
     "write_relays": {
       "description": "Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at\n`meta`, and with provenance `off`.",
       "anyOf": [
