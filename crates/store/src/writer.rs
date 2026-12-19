@@ -125,7 +125,8 @@ impl Epoch {
     }
 
     /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and its
-    /// sighting. A known id writes only its sighting (docs/spec/data.md#events).
+    /// sighting. A known id writes only its sighting (docs/spec/data.md#events); with provenance `off` it is only
+    /// counted (`push_copy`).
     pub fn push(&mut self, a: Admitted, seen: Seen) {
         self.push_copy(&a, !matches!(seen, Seen::Known { .. }), None);
     }
@@ -229,7 +230,8 @@ impl Epoch {
 
     /// A `neg` sighting: `relay` announced `id` in a NIP-77 set at `recv_ms`, with the access of its session
     /// (`neg_auth` after AUTH). No body: only the dedupe map builds a `KnownId`, for an id whose body is stored or
-    /// in an open epoch, so the sighting never comes before its body (docs/spec/code.md#interfaces).
+    /// in an open epoch, so the sighting never comes before its body (docs/spec/code.md#interfaces). With provenance
+    /// `off` there is no `neg` sighting: a call is a bug, and the commit refuses the epoch.
     pub fn push_announced(&mut self, id: KnownId, relay: RelayId, access: Access, recv_ms: i64) {
         self.sighting(SightingRow {
             created_at: id.created_at(),
