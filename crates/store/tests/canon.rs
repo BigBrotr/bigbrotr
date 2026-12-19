@@ -193,12 +193,11 @@ fn chain_and_cycle() {
     let loaded: BTreeMap<u32, u32> = [(1, 9), (201, 202)].into();
     let changes = canon::diff(&loaded, &map);
     assert!(!changes.iter().any(|c| c.relay == 1));
-    assert!(changes.iter().any(|c| *c
-        == Change {
-            relay: 201,
-            canonical: 201,
-            since_ms: 202
-        }));
+    assert!(changes.contains(&Change {
+        relay: 201,
+        canonical: 201,
+        since_ms: 202
+    }));
 }
 
 // Property: two reloads write versions 1 and 2; after `OPTIMIZE TABLE relay_canon FINAL` every row stays, the map at
