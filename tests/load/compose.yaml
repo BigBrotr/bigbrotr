@@ -9,6 +9,10 @@
 #
 # collect runs on the network of the host: it dials the replay relays of the harness on 127.0.0.2 and reaches the
 # engines on their ports of 127.0.0.1, which its dial guard keeps off the relay addresses.
+#
+# The harness starts the services in the order of their depends_on, one step at a time with --no-deps, and waits
+# for each with gates/wait-healthy, not with `up --wait` (Stack::start_all): tools/longrun pauses the containers while
+# a full gate runs, and Docker marks a paused container unhealthy at once, which ends a wait of Compose (#1710).
 
 x-bigbrotr: &bigbrotr
   build: {context: ../.., dockerfile: tests/load/Dockerfile}
