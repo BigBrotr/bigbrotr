@@ -931,6 +931,133 @@ async fn lost_session_keeps_the_mark_false() {
     assert_eq!(batch_epochs(&db).await, (last, Some(last)));
 }
 
+/// The most sends of one ClickHouse request that resets may cost (`is_reset`); more fail the test.
+const RESETS: u32 = 100;
+
+/// A reset of the connection before the answer. Concurrent requests through the published port of the test
+/// ClickHouse (127.0.0.1:18123, served by `docker-proxy`) get `ConnectionReset` (8.4% of requests with 3 tasks on one
+/// client, 38% with 8), and none at the container address or in sequence (measured, review of PR #1715). It is not
+/// an answer of the engine, so a read sent again reads the same state.
+fn is_reset(e: &clickhouse::error::Error) -> bool {
+    matches!(e, clickhouse::error::Error::Network(_))
+}
+
+/// The answer of an idempotent ClickHouse read, sent again after a reset (`is_reset`), at most `RESETS` times.
+async fn again_on_reset<T, F, Fut>(read: F) -> T
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = clickhouse::error::Result<T>>,
+{
+    let mut sent = 0;
+    loop {
+        match read().await {
+            Ok(t) => return t,
+            Err(e) => {
+                sent += 1;
+                assert!(is_reset(&e) && sent < RESETS, "{e}");
+            }
+        }
+    }
+}
+
+// Property (race): 200 rounds, each a writer that ends cleanly and then a new writer that commits one epoch with 5
+// sightings of a relay of its round, beside a task that counts those sightings and then reads the mark, in sequence
+// until the commit returns: no read finds a row and then the mark true, and some reads find rows, so the reads reach
+// the steps of the epoch. Each round also reads once before the new writer (the mark true, no row) and once after
+// its commit (rows, the mark false), so both answers are seen in a fixed order. A count that a reset of the test's
+// port interrupted is sent again before the mark is read (`again_on_reset`), so each pair keeps its order. Source of
+// truth: `sightings` counted in ClickHouse, the row read with SQL on a connection of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clean_mark_never_beside_a_row_of_the_next_writer() {
+    let db = TempDb::new().await;
+    let (reader, connection) = tokio_postgres::connect(&postgres_url(&db), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let reader = Arc::new(reader);
+    let mut hits = 0_u64;
+    for round in 0..200_u32 {
+        let lock = db.store().collect_lock().await.unwrap();
+        let chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
+        chain.close().await.0.unwrap();
+        lock_free(&db).await;
+        let relay = db
+            .store()
+            .relay_id(
+                &canonical(&format!("wss://r{round}.example.com")).unwrap(),
+                "operator",
+            )
+            .await
+            .unwrap();
+        let read = {
+            let (ch, pg) = (db.clickhouse().clone(), Arc::clone(&reader));
+            move || {
+                let (ch, pg) = (ch.clone(), Arc::clone(&pg));
+                async move {
+                    let rows: u64 = again_on_reset(|| {
+                        ch.query("SELECT count() FROM sightings WHERE relay = ?")
+                            .bind(relay.0)
+                            .fetch_one()
+                    })
+                    .await;
+                    let clean: bool = pg
+                        .query_one("SELECT clean FROM collect_stop", &[])
+                        .await
+                        .unwrap()
+                        .get(0);
+                    (rows, clean)
+                }
+            }
+        };
+        assert_eq!(
+            read().await,
+            (0, true),
+            "round {round}: before the new writer"
+        );
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let beside = tokio::spawn({
+            let (read, done) = (read.clone(), Arc::clone(&done));
+            async move {
+                let mut hits = 0_u64;
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    let (rows, clean) = read().await;
+                    assert!(
+                        rows == 0 || !clean,
+                        "round {round}: {rows} rows and the mark true"
+                    );
+                    hits += u64::from(rows > 0);
+                }
+                hits
+            }
+        });
+        let mut w = db
+            .store()
+            .collect_writer(db.store().collect_lock().await.unwrap())
+            .await
+            .unwrap();
+        let number = u64::try_from(batch_epochs(&db).await.1.unwrap()).unwrap() + 1;
+        let mut epoch = testkit::epoch(number);
+        for a in copies(relay) {
+            epoch.push(a, Seen::New);
+        }
+        testkit::seal(&mut epoch, 2_000, 1_000);
+        // The inserts of the epoch go through the same port as the reads: after a reset the epoch is sent again, as
+        // `chain::run` does; nothing was acknowledged, and its rows merge by key.
+        let mut sent = 0;
+        while let Err(e) = w.commit(&epoch).await {
+            sent += 1;
+            let reset = matches!(&e, Error::ClickHouse { source, .. } if is_reset(source));
+            assert!(reset && sent < RESETS, "round {round}: {e}");
+        }
+        done.store(true, std::sync::atomic::Ordering::Release);
+        hits += beside.await.unwrap();
+        assert_eq!(read().await, (5, false), "round {round}: after the commit");
+        drop(w);
+        lock_free(&db).await;
+    }
+    assert!(hits > 0, "no read saw a row of the new writer");
+}
+
 // Property (hostile): a trigger refuses every UPDATE of `collect_stop` after the first take of the writer: the chain
 // acknowledges its epochs, then `chain::run` returns the error of the mark, and the mark stays false. Source of truth:
 // the trigger of the test, the row read with SQL, the `batch` rows.
