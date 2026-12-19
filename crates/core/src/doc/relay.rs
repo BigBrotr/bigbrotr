@@ -182,9 +182,12 @@ pub struct RelayDoc {
     pub refused: Refused,
     pub limited: Limited,
     /// Null for a relay with no `open` + `read` rounds: an alias, a blocked relay, a relay outside `[collect] relays`
-    /// (docs/spec/census.md#scope). A `down` relay that collect reads keeps it: both intervals are the step of the
-    /// failure ladder at which collect reconnects (docs/spec/collect.md#backoff) and `stretched` is false, so the
-    /// stale rule of docs/spec/api.md#conventions has its interval.
+    /// (docs/spec/census.md#scope). A `down` relay that collect reads keeps it, so the stale rule of
+    /// docs/spec/api.md#conventions has its interval: both intervals are the nominal wait after collect's last failed
+    /// reconnect of the relay, `retry::failure` of the failures of that run and the time from its first failure to
+    /// that reconnect, with no spread (docs/spec/collect.md#backoff); with no failed connection of collect yet, the
+    /// first wait, 2. An answered reconnect does not change it: the wait of the run that just ended holds while the
+    /// relay is `down`, until the census judges that round. `stretched` is false: the ladder has no stretch.
     pub pace: Option<Pace>,
     /// Null for a relay that is not collected.
     pub live: Option<Live>,

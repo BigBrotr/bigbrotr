@@ -18,6 +18,7 @@ use bigbrotr_core::doc::{
     PresenceCounts, ProblemDoc, RelayDoc, RelaysDoc, SessionsDoc, Sighting, SightingsDoc,
     StatusDoc, StoppedByCause, UnknownByReason, WriteRelayCounts, WriteRelays, keys,
 };
+use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::retry;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
@@ -986,49 +987,49 @@ fn line_facts_from_two_reads_are_refused() {
     }
 }
 
-// Property: a `down` relay that collect reads has a `pace` at every step of the failure ladder, the steps shorter
-// than the 30 min of an up relay too, so the stale rule (3 × `pace.interval_s`, docs/spec/api.md#conventions) has an
-// interval for it. Source of truth: the ladder of docs/spec/collect.md#backoff, as `core::retry::failure` gives it
-// without the spread, and its table in the specification.
+// Property: a `down` relay that collect reads has a `pace` at every failed reconnect of a run: the nominal wait after
+// that reconnect, the waits shorter than the 30 min of an up relay too. With it the stale rule (3 × `pace.interval_s`,
+// docs/spec/api.md#conventions) is not passed before the next reconnect; with the wait that ended at the reconnect it
+// is passed where the ladder changes, at 1 h and at 24 h.
+// Source of truth: the ladder of docs/spec/collect.md#backoff, walked from the first failure with
+// `core::retry::failure` (tests/retry.rs checks it against the table), and the times of the reconnects at its two
+// changes, worked out by hand: 2 + 4 + … + 512 = 1,022; + 3 × 900 = 3,722; + 22 × 3600 = 82,922; + 3600 = 86,522.
 #[test]
 fn a_down_relay_that_collect_reads_has_a_pace() {
-    let minute = Duration::from_secs(60);
-    let steps: Vec<u64> = (1..=10)
-        .map(|n| (n, minute))
-        .chain([(11, 2 * 60 * minute), (12, 25 * 60 * minute)])
-        .map(|(n, since_first)| retry::failure(n, since_first, 0).as_secs())
-        .collect();
-    // | the first hour | 2 s, doubling up to 15 min |, | from 1 h to 24 h | 1 h |, | from 24 h | 6 h |
-    let table = |row: &str| {
-        numbers(between(
-            &spec_line("collect.md", "backoff", row),
-            " | ",
-            "\n",
-        ))
+    let wait = |failures: usize, since_first: u64, spread: i32| {
+        let failures = u32::try_from(failures).unwrap();
+        retry::failure(failures, Duration::from_secs(since_first), spread).as_secs()
     };
-    let first_hour = table("| the first hour | ");
-    assert_eq!(
-        (steps[0], steps[9]),
-        (first_hour[0], first_hour[1] * 60),
-        "the first hour"
-    );
-    assert_eq!(steps[10], table("| from 1 h to 24 h | ")[0] * 3600);
-    assert_eq!(steps[11], table("| from 24 h | ")[0] * 3600);
+    // (seconds from the first failure of the run to this failed reconnect, the nominal wait after it)
+    let mut run: Vec<(u64, u64)> = vec![];
+    let mut since_first = 0;
+    while since_first <= 86_522 {
+        let nominal = wait(run.len() + 1, since_first, 0);
+        run.push((since_first, nominal));
+        since_first += nominal;
+    }
+    assert_eq!(run[12], (3_722, 3_600), "the reconnect that passes 1 h");
+    assert_eq!(run[34], (82_922, 3_600));
+    assert_eq!(run[35], (86_522, 21_600), "the reconnect that passes 24 h");
 
-    for step in steps {
+    for (i, &(since_first, nominal)) in run.iter().enumerate() {
         let doc = relay_with(|d| {
             d["health"] = json!("down");
-            d["pace"]["interval_s"] = json!(step);
-            d["pace"]["base_interval_s"] = json!(step);
+            d["pace"]["interval_s"] = json!(nominal);
+            d["pace"]["base_interval_s"] = json!(nominal);
         })
-        .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        .unwrap_or_else(|e| panic!("wait {nominal}: {e}"));
         assert!(doc.collected, "collect reads it");
         let pace = doc.pace.unwrap();
-        assert_eq!(
-            (u64::from(pace.interval_s), pace.stretched),
-            (step, false),
-            "the census does not stretch a reconnect of collect"
-        );
+        assert!(!pace.stretched, "the ladder has no stretch");
+        let stale_after = 3 * u64::from(pace.interval_s);
+        let latest_next = wait(i + 1, since_first, SPREAD_PERMILLE);
+        assert!(stale_after > latest_next, "at {since_first} s");
+    }
+    for change in [12, 35] {
+        let earliest_next = wait(change + 1, run[change].0, -SPREAD_PERMILLE);
+        let ended = run[change - 1].1;
+        assert!(3 * ended < earliest_next, "the wait that ended: {ended}");
     }
 }
 
