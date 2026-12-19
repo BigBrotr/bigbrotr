@@ -3,8 +3,10 @@
 # the 65 min run of row 4 (v0.2-run.sh), while collect runs: it judges sessions that ended in the last 15 minutes,
 # newest first, and polls for up to 60 min until it has checked 5 relays.
 # For each relay, an independent paged REQ walk (oracle/oracle.py, no product code) of a random sub-window of at most
-# 1 h of the closed part of an `ok` `neg` session's window:
-# - every id of the walk is in the record of that relay: 0 missing;
+# 1 h of the closed part of an `ok` `neg` session's window (a session with `missing` above 100 is not taken: its
+# `unserved` list holds only the first 100 of its unserved ids, docs/spec/collect.md#nip77):
+# - every id of the walk is in the record of that relay or in the session's `unserved`: 0 missing; the line of each
+#   relay prints `unserved N`, the count of the walk ids with no sighting that are in `unserved`;
 # - every id of the record that the walk does not return is explained: seen on that relay before the session started
 #   (so it was on the session's `have` side), an older version of a replaceable or addressable event (NIP-01 lets a
 #   relay keep only the latest), named by a kind 5 of its author that the relay serves (NIP-09), or expired (NIP-40):

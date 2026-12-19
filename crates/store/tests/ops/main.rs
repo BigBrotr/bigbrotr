@@ -17,7 +17,7 @@ mod verify;
 
 use std::sync::OnceLock;
 
-use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
@@ -42,6 +42,17 @@ fn policy() -> &'static KindPolicy {
 
 /// The copy of `e` that `relay` served, through the one door to the writer.
 pub fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    received(e, relay, recv_ms, policy()).0
+}
+
+/// The copy of `e` that `relay` served, admitted at the levels of `policy`, and the live permit of its received bytes,
+/// from a pool of that size: collect sends the two to the chain together (docs/spec/flow.md#permits, items 1 and 2).
+pub fn received(
+    e: &Event,
+    relay: RelayId,
+    recv_ms: i64,
+    policy: &KindPolicy,
+) -> (Admitted, Permit) {
     let raw = e.to_json();
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
@@ -52,7 +63,7 @@ pub fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    admit(&r, policy(), 1 << 20, |_| None).unwrap()
+    (admit(&r, policy, 1 << 20, |_| None).unwrap(), r.permit)
 }
 
 /// `n` relays in the registry of `db`.

@@ -52,7 +52,8 @@ time budget (smaller input, or the nightly run); a
 sleep or wall-clock assertion. A deletion needs proof in the PR: the test
 that still fails for the same defect, shown by one seeded bug or mutant.
 Also the crates over the test-line ratio of `docs/spec/code.md#code-size`.
-With "mutants": the `MISSED` lines that `tools/longrun` posted on this issue
+With "mutants":
+the `MISSED` and `TIMEOUT` lines that `tools/longrun` posted on this issue
 (`docs/spec/code.md#mutants`); each is a box; the PR kills the first ones with
 independent expected values.
 
