@@ -206,8 +206,6 @@ async fn act(
     v: &Verify,
     mut hooks: Hooks<'_, Point>,
 ) -> Result<Ended, Error> {
-    // A failed write of the collection proves nothing about a chain: no proof row, no mark.
-    target.write_collection(store.clickhouse()).await?;
     let (all, _) = manifests(target).await?;
     let m = match id {
         None => all.last(),
@@ -224,7 +222,11 @@ async fn act(
             .to_owned(),
     })?;
     let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
-    let result = verify(store, target, m, scope, v, &lock, &mut hooks).await;
+    // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no mark.
+    let result = match target.write_collection(store.clickhouse()).await {
+        Ok(()) => verify(store, target, m, scope, v, &lock, &mut hooks).await,
+        Err(e) => Err(e),
+    };
     let ended = lock.end(result.is_ok()).await;
     let out = result?;
     ended?;

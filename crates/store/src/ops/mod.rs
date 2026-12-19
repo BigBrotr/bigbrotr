@@ -22,7 +22,8 @@ use serde::Serialize;
 use self::backup::target::Target;
 use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
-use crate::{Error, Store};
+use crate::pg::Again;
+use crate::{Error, Store, pg_error};
 
 /// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file, the backup
 /// target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret files, the SQL users and the
@@ -169,9 +170,11 @@ impl OpsCmd {
         },
     ];
 
-    /// Each command but `doctor`, which reports the schema itself, and `restore`, whose engines are empty on a new
-    /// host, first reads the ledgers.
+    /// Each command first opens the PostgreSQL connection of the store again when it ended (`open_postgres`); each but
+    /// `doctor`, which reports the schema itself, and `restore`, whose engines are empty on a new host, then reads the
+    /// ledgers.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
+        open_postgres(store).await?;
         if !matches!(self, OpsCmd::Doctor { .. } | OpsCmd::Restore(_)) {
             unmigrated(store).await?;
         }
@@ -295,6 +298,21 @@ impl Marks<'_> {
     fn of(&self, good: bool) -> &str {
         if good { self.ok } else { self.error }
     }
+}
+
+/// The connection of the store, open. The statements of a command run on `Store::postgres`, the newest connection,
+/// which never opens one: without this round trip a store that lives on (maintain, collect) would fail every command
+/// after a restart of PostgreSQL until a call of the store itself opened a new one. Through `Store::postgres_run` it
+/// opens a new connection when the newest has ended, so each entry of a command calls it first.
+pub(crate) async fn open_postgres(store: &Store) -> Result<&tokio_postgres::Client, Error> {
+    store
+        .postgres_run(Again::Always, |pg| async move {
+            pg.simple_query("SELECT 1")
+                .await
+                .map_err(pg_error("reach postgres"))?;
+            Ok(pg)
+        })
+        .await
 }
 
 /// `Ok` when the ledgers hold every migration of this binary; else `Error::Behind` with the detail of each engine

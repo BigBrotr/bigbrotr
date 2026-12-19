@@ -13,10 +13,13 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, RelayId};
 use bigbrotr_store::ops::doctor::Invariants;
+use bigbrotr_store::ops::prune::{self, Args, History, Month};
 use bigbrotr_store::ops::{OpsCmd, OpsReport, reconcile};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow, Stream};
 use bigbrotr_store::{Store, StoreCmd};
+
+use super::end_session;
 
 /// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `commit`.
 const SEAL_MS: i64 = 1_796_860_799_900;
@@ -127,17 +130,18 @@ fn repaired(i: &Invariants) -> [u64; 3] {
 }
 
 /// Property: a history cursor below every window that the closed sessions of its relay wrote moves up to the nearest
-/// `t_from` above it, or to no position with no window above; a cursor inside a window does not move; an `open` row
+/// `t_from` above it, or to no position with no window above (no session at all, or only windows below it); a cursor
+/// inside a window does not move; an `open` row
 /// and an empty window prove nothing; a live cursor after W moves to W; the relays argument limits the run; a second
 /// run moves nothing; doctor then finds no cursor beyond what is acknowledged. Source of truth: the positions below,
 /// from docs/spec/data.md#sessions by hand, and `bigbrotr doctor`.
 #[tokio::test]
 async fn cursor_moves_back_to_sessions() {
     let db = TempDb::new().await;
-    let r = relays(&db, 6).await;
+    let r = relays(&db, 7).await;
     let mut ids = db.writer().await.session_ids();
     let mut id = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..8 {
         id.push(ids.next().await.unwrap().0);
     }
     let (req, neg) = (SessionMethod::Req, SessionMethod::Neg);
@@ -153,6 +157,8 @@ async fn cursor_moves_back_to_sessions() {
         session(id[4], r[3], req, Status::Open, (0, 5_000)),
         session(id[5], r[3], req, Status::Refused, (800, 800)),
         session(id[6], r[3], neg, Status::Ok, (3_000, 4_000)),
+        // r6: one window, below its cursor.
+        session(id[7], r[6], req, Status::Ok, (100, 200)),
     ];
     let cursors = vec![
         history(r[0], 1_000),
@@ -166,10 +172,11 @@ async fn cursor_moves_back_to_sessions() {
     set_pos(&db, r[2], Stream::History, 250).await;
     set_pos(&db, r[3], Stream::History, 700).await;
     set_pos(&db, r[4], Stream::History, 700).await;
+    set_pos(&db, r[6], Stream::History, 700).await;
     set_pos(&db, r[5], Stream::Live, W_MS + 5_000).await;
     set_pos(&db, r[0], Stream::Live, W_MS - 1).await;
-    // r2 is not counted: doctor checks only that a window starts at or below a history cursor, and a gap between
-    // two windows passes that check. reconcile moves r2 all the same.
+    // r2 and r6 are not counted: doctor checks only that a window starts at or below a history cursor, and a gap
+    // between two windows, or a window below the cursor, passes that check. reconcile moves them all the same.
     assert_eq!(
         repaired(&doctor(&db).await),
         [4, 0, 0],
@@ -185,7 +192,7 @@ async fn cursor_moves_back_to_sessions() {
     );
 
     let all = reconcile::cursors(db.store(), None).await.unwrap();
-    assert_eq!(all.checked, 7);
+    assert_eq!(all.checked, 8);
     let store = db.store();
     let pos = |relay: RelayId, stream| async move { store.cursor(relay, stream).await.unwrap() };
     assert_eq!(pos(r[0], Stream::History).await, Some(1_000));
@@ -193,9 +200,10 @@ async fn cursor_moves_back_to_sessions() {
     assert_eq!(pos(r[2], Stream::History).await, Some(300));
     assert_eq!(pos(r[3], Stream::History).await, Some(3_000));
     assert_eq!(pos(r[4], Stream::History).await, None);
+    assert_eq!(pos(r[6], Stream::History).await, None);
     assert_eq!(pos(r[5], Stream::Live).await, Some(W_MS));
     assert_eq!(pos(r[0], Stream::Live).await, Some(W_MS - 1));
-    assert_eq!(all.back.len(), 4, "{:?}", all.back);
+    assert_eq!(all.back.len(), 5, "{:?}", all.back);
     assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
     let rows: i64 = db
         .postgres()
@@ -203,7 +211,7 @@ async fn cursor_moves_back_to_sessions() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(rows, 7, "no cursor row is deleted");
+    assert_eq!(rows, 8, "no cursor row is deleted");
 
     let again = reconcile::cursors(db.store(), None).await.unwrap();
     assert_eq!((again.checked, again.back.len()), (6, 0));
@@ -534,4 +542,79 @@ async fn engine_down_exits_1() {
     assert!(e.to_string().starts_with("clickhouse: "), "{e}");
     drop(store);
     assert_eq!(coordination(&db).await, before);
+}
+
+/// The commands of maintain and of collect's start, through their doors: `OpsCmd::run`, collect's start repair, the
+/// start of maintain.
+async fn commands(store: &Store) -> Vec<String> {
+    let mut failed = Vec::new();
+    let plan = || Args {
+        before: Month::parse("2020-01").unwrap(),
+        dry_run: true,
+        confirm: None,
+        since: Some(History::LiveOnly),
+    };
+    for cmd in [
+        OpsCmd::Reconcile,
+        OpsCmd::Doctor {
+            full: false,
+            facts: Default::default(),
+        },
+        OpsCmd::Scrub { sample: None },
+        OpsCmd::Prune(plan()),
+    ] {
+        let name = format!("{cmd:?}");
+        if let Err(e) = cmd.run(store).await {
+            failed.push(format!("{name}: {e}"));
+        }
+    }
+    if let Err(e) = reconcile::cursors(store, None).await {
+        failed.push(format!("reconcile::cursors: {e}"));
+    }
+    if let Err(e) = prune::finish_running(store).await {
+        failed.push(format!("prune::finish_running: {e}"));
+    }
+    failed
+}
+
+/// Property (#1574): a store whose PostgreSQL session ended, as a restart of PostgreSQL ends every session, runs each
+/// operations command at the first call after the end: `reconcile`, `doctor`, `scrub`, `prune`, collect's start
+/// repair and the start of maintain, each one after its own end of the session (hostile), and two commands at once
+/// after one end (race: one opens the new connection, the other takes it). With PostgreSQL unreachable (restricted:
+/// nothing listens), the command fails with exit 1 and names postgres. Source of truth: the answers of the commands,
+/// the end of the session as PostgreSQL gives it (57P01), and docs/spec/cli.md#exit-codes.
+#[tokio::test]
+async fn ended_session_opens_again() {
+    let db = TempDb::new().await;
+    for i in 0..6 {
+        end_session(&db).await;
+        let failed = commands(db.store()).await;
+        // Each command after the end: the first of each pass meets the ended session.
+        assert!(failed.is_empty(), "pass {i}: {failed:?}");
+    }
+
+    end_session(&db).await;
+    let (a, b) = tokio::join!(
+        StoreCmd::Ops(OpsCmd::Reconcile).run(db.store()),
+        StoreCmd::Ops(OpsCmd::Scrub { sample: None }).run(db.store())
+    );
+    assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
+
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
+    let (scheme_user, address) = pg.rsplit_once('@').unwrap();
+    let address = address.split_once('/').unwrap().0;
+    let relay = Relay::start(address.parse().unwrap());
+    let store = Store::connect(
+        &format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        &format!("{scheme_user}@127.0.0.1:{}/{}", relay.port, db.name()),
+    )
+    .await
+    .unwrap();
+    relay.stop();
+    let Err(e) = StoreCmd::Ops(OpsCmd::Reconcile).run(&store).await else {
+        panic!("reconcile ran with PostgreSQL unreachable");
+    };
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(e.to_string().starts_with("postgres: "), "{e}");
 }

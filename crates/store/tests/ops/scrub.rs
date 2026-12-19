@@ -239,26 +239,18 @@ async fn bar_ends_at_checked() {
 }
 
 /// The largest memory that ClickHouse counted for a read of scrub in `db`: the cut of a sample, a read of keys or
-/// of bodies.
-async fn read_peak(db: &TempDb) -> u64 {
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
-    let (reads, peak): (u64, u64) = db
-        .clickhouse()
-        .query(
-            "SELECT count(), max(memory_usage) FROM system.query_log WHERE current_database = ? \
-             AND type = 'QueryFinish' \
+/// of bodies. `reads` of them must be in the log: a row that the log adds after the read (`TempDb::query_log`) would
+/// else be left out of the peak.
+async fn read_peak(db: &TempDb, reads: usize) -> u64 {
+    let peaks: Vec<u64> = db
+        .query_log(
+            "SELECT memory_usage FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
              AND (startsWith(query, 'SELECT kind, pubkey, created_at, id, ') OR startsWith(query, 'SELECT max(h)'))",
+            reads,
         )
-        .bind(db.name())
-        .fetch_one()
-        .await
-        .unwrap();
-    assert!(reads > 0, "no scrub read in the query log");
-    peak
+        .await;
+    assert_eq!(peaks.len(), reads, "the scrub reads in the query log");
+    peaks.into_iter().max().unwrap()
 }
 
 /// The events of `kind` 30023 with the ids `SHA256(toString(n))`, `n` in `from..from + count`, in one part each call:
@@ -338,7 +330,8 @@ async fn reads_in_bounded_memory() {
     assert_eq!(again.bad_ids, doc.bad_ids);
     let (_, doc) = scrub(&db, Some(150)).await;
     assert_eq!((doc.checked, doc.bad), (150, 150));
-    let peak = read_peak(&db).await;
+    // Each whole read is one page of keys and its bodies; the sample is its cut, one page of keys and its bodies.
+    let peak = read_peak(&db, 7).await;
     assert!(peak < 64 << 20, "a scrub read used {peak} B");
 }
 
