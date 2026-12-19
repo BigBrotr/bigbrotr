@@ -1189,6 +1189,101 @@ fn violation_covers_nothing() {
     );
 }
 
+/// A status that covers nothing covers nothing also after a spot check passed: the stretch read and checked before a
+/// `violation` or an `inconsistent` end is not written, while a `refused` end keeps it (`refused_auth` after a check:
+/// `refused_ends_at_point_reached`). The walk is the one place of this rule for a `req` row: collect moves the history
+/// cursor to the window that the walk reports. Source of truth: the status table and "Partial coverage, one rule" of
+/// docs/spec/collect.md#sessions; the checks of the run, which `drive` answers from the relay content.
+#[test]
+fn covers_nothing_after_a_passed_check() {
+    // One event a second and a page of 5: each page moves 4 seconds, a checkpoint comes every 100 pages.
+    let events: Vec<Ev> = (0..1_000).map(|n| ev(n, n, 1)).collect();
+    let w = Window {
+        t_from: 0,
+        t_to: 1_000,
+    };
+    let nothing = Window {
+        t_from: 1_000,
+        t_to: 1_000,
+    };
+    let relay = FakeRelay::new(&events, 5);
+    for (stop, status, covers) in [
+        (Stop::Refused, Status::Refused, true),
+        (Stop::Violation, Status::Violation, false),
+    ] {
+        let run = drive(
+            Walk::new(w, None, 5),
+            &relay,
+            None,
+            &events,
+            Some((150, stop)),
+        );
+        let [(stretch, CheckResult::Passed)] = run.checks[..] else {
+            panic!("one passed check before step 150: {:?}", run.checks)
+        };
+        let window = if covers { stretch } else { nothing };
+        assert_eq!((run.outcome.status, run.outcome.window), (status, window));
+    }
+    // The relay hides an event below the first stretch and serves it by id: the last check finds it.
+    let hidden = FakeRelay::new(&events, 5).hide([events[100].id]);
+    let run = drive(Walk::new(w, None, 5), &hidden, None, &events, None);
+    assert_eq!(run.checks[0].1, CheckResult::Passed);
+    assert_eq!(run.checks.last().unwrap().1, CheckResult::Served);
+    assert_eq!(
+        (run.outcome.status, run.outcome.window),
+        (Status::Inconsistent, nothing)
+    );
+}
+
+/// A walk of no kind asks no page: `kinds: []` gets every kind from some relays, which would all be out of the filter.
+/// Its end check tests the whole window, and the row of such a walk notes every kind skipped (`"kept":[]`), so it
+/// claims no absence (docs/spec/collect.md#levels: history asks only for the kept kinds that relays store, and with only
+/// ephemeral kinds kept that is none). A served id still makes it `inconsistent`; an empty window asks nothing. Source
+/// of truth: the window given.
+#[test]
+fn no_kind_asks_nothing() {
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    for (result, status, window) in [
+        (CheckResult::Passed, Status::Ok, w),
+        (
+            CheckResult::Served,
+            Status::Inconsistent,
+            Window {
+                t_from: 2_000,
+                t_to: 2_000,
+            },
+        ),
+    ] {
+        let mut walk = Walk::new(w, Some(Vec::new()), 500);
+        assert_eq!(
+            walk.next(),
+            Step::Check {
+                stretch: w,
+                saturated: Vec::new()
+            }
+        );
+        walk.on_check(result);
+        let Step::Done(out) = walk.next() else {
+            panic!("a walk of no kind asks: {:?}", walk.next())
+        };
+        assert_eq!(
+            (out.status, out.window, out.saturated, out.out_of_filter),
+            (status, window, Vec::new(), 0)
+        );
+    }
+    let empty = Window {
+        t_from: 2_000,
+        t_to: 2_000,
+    };
+    let Step::Done(out) = Walk::new(empty, Some(Vec::new()), 500).next() else {
+        panic!("an empty window asks")
+    };
+    assert_eq!((out.status, out.window), (Status::Ok, empty));
+}
+
 /// Whether a `REQ` text that the tap logged asks `id` by id.
 fn asks_ids(text: &str, id: EventId) -> bool {
     text.contains(r#""ids":["#) && text.contains(&hex::encode(id.0))

@@ -142,13 +142,22 @@ struct Acc {
 }
 
 impl Walk {
-    /// A walk of `window` for `kinds` (`None`: every kind) with the relay's `page` (docs/spec/collect.md#class).
+    /// A walk of `window` for `kinds` (`None`: every kind) with the relay's `page` (docs/spec/collect.md#class). A
+    /// walk of no kind asks no page: a filter with an empty `kinds` gets every kind from some relays. Its end check
+    /// tests the whole window at once, where no known id is of an asked kind, and the row of such a walk notes every
+    /// kind skipped, so it claims no absence.
     pub fn new(window: Window, kinds: Option<Vec<Kind>>, page: usize) -> Self {
-        let kinds = kinds.map(|k| k.into_iter().collect::<BTreeSet<_>>().into_iter().collect());
+        let kinds: Option<Vec<Kind>> =
+            kinds.map(|k| k.into_iter().collect::<BTreeSet<_>>().into_iter().collect());
         let page = page.max(1);
         let mode = match window.t_to.checked_sub(1) {
-            Some(until) if window.t_from < window.t_to => Mode::Walk { until },
-            _ => Mode::End(Status::Ok),
+            Some(_) if window.t_from >= window.t_to => Mode::End(Status::Ok),
+            Some(_) if kinds.as_ref().is_some_and(Vec::is_empty) => Mode::Check {
+                stretch: window,
+                after: After::End,
+            },
+            Some(until) => Mode::Walk { until },
+            None => Mode::End(Status::Ok),
         };
         Self {
             window,

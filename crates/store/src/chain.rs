@@ -17,7 +17,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::Error;
 use crate::dedupe::{KnownId, Seen};
-use crate::writer::{Ack, Change, Cold, CursorMove, Epoch, Hot, SessionRow, Writer};
+use crate::writer::{
+    Ack, Change, CheckRow, Cold, CursorMove, Epoch, Hot, SampleRow, SessionRow, Writer,
+};
 
 /// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
 pub const EPOCH_MIN: Duration = Duration::from_secs(2);
@@ -47,6 +49,12 @@ pub enum Item {
     Session(SessionRow, Change),
     /// A cursor move: it waits behind the held final rows of its relay that move its cursor (`SessionRow::streams`).
     Cursor(CursorMove),
+    /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
+    /// Boxed: a row is about ten times the size of the other items.
+    Check(Box<CheckRow>),
+    /// A sample of a session, sent before the final row of that session: it goes out with that row, never before it
+    /// (docs/spec/data.md#samples). The samples of a session with no final row are never written.
+    Sample(SampleRow),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
     /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer,
     /// whose relay has `pinned` (docs/spec/collect.md#start-stop-crash). The epoch sealed next takes the highest W
@@ -189,6 +197,11 @@ pub async fn run(
                     }
                     Some(Item::Session(s, pos)) => cold.session(&mut open, s, pos),
                     Some(Item::Cursor(c)) => cold.cursor(&mut open, c),
+                    // A refused row is a fault of collect: the chain logs it and goes on.
+                    Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {
+                        tracing::error!(error = %e, "a checks row of collect refused");
+                    },
+                    Some(Item::Sample(s)) => cold.sample(s),
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,
                 }

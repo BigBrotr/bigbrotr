@@ -11,6 +11,7 @@ mod probe;
 mod sync;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -231,8 +232,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// with the status and the written window of the walk (docs/spec/collect.md#sessions); the asked window is in
     /// the filter.
     async fn walk(&mut self, w: Window, session: SessionId) {
-        let mut s = self.open_window(w, session, Method::Req).await;
-        let mut walk = Walk::new(w, None, self.page);
+        // A short list of kept kinds is asked by name, so the relay sends no event of a skipped kind
+        // (docs/spec/config.md#filters).
+        let kinds = self.ctx.history_kinds.asked();
+        let mut s = self
+            .open_window(w, session, Method::Req, kinds.clone())
+            .await;
+        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), self.page);
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -325,22 +331,25 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The session of the history window `w` opens (docs/spec/collect.md#sessions). The asked window is in its
-    /// filter, where `since` and `until` are both included: `[t_from, t_to)` ends at `t_to` − 1. Its own window
-    /// covers nothing until its end writes one.
+    /// filter, where `since` and `until` are both included: `[t_from, t_to)` ends at `t_to` − 1, with the `kinds`
+    /// asked, `None` for every kind; its row notes the history kinds (`Kinds::history`). Its own window covers nothing
+    /// until its end writes one.
     pub(super) async fn open_window(
         &self,
         w: Window,
         session: SessionId,
         method: Method,
+        kinds: Option<Arc<[bigbrotr_core::Kind]>>,
     ) -> Running {
         let asked = Filter {
-            kinds: None,
+            kinds,
             since: Some(w.t_from),
             until: Some(w.t_to.saturating_sub(1)),
             limit: None,
         };
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self.ctx.running(session, method, asked, at);
+        s.kinds = Arc::clone(&self.ctx.history_kinds);
         s.window = Window {
             t_from: w.t_to,
             t_to: w.t_to,

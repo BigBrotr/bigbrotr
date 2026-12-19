@@ -21,7 +21,7 @@ use crate::writer::{Ack, Change, Epoch, Stream};
 use crate::{Error, Store, pg_error};
 use lock::Key;
 use rows::marked_day::{self, Locator};
-use rows::{collect_fence, collect_stop, epoch_journal, relay_status, text_enum, wanted};
+use rows::{collect_fence, collect_stop, epoch_journal, relay_status, repeats, text_enum, wanted};
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
@@ -831,6 +831,7 @@ pub(crate) async fn commit_epoch(
     ack: &Ack,
     epoch: &Epoch,
     skipped: &[Locator],
+    repeated: &[(repeats::Table, i32, u64)],
     sent: &mut Option<(u64, String)>,
 ) -> Result<(), Error> {
     let at = "epoch transaction";
@@ -901,6 +902,10 @@ pub(crate) async fn commit_epoch(
     }
     for &table in skipped {
         marked_day::mark(pg, table, ins, epoch.sealed_at()).await?;
+    }
+    // In the transaction of W: the rows count once, with the epoch that wrote them (docs/spec/data.md#compaction).
+    for &(tbl, part, rows) in repeated {
+        repeats::add(pg, tbl, part, rows).await?;
     }
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;

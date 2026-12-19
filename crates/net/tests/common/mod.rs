@@ -120,6 +120,8 @@ pub(crate) enum Stop {
     Refused,
     /// The page of the request at that step is this many events that fail admission.
     Rejected(usize),
+    /// The 1% rule ended the session.
+    Violation,
 }
 
 pub(crate) struct Run {
@@ -155,6 +157,7 @@ pub(crate) fn drive(
                 Stop::Budget => walk.on_budget(),
                 Stop::Closed(text) => walk.on_closed(Closed::parse(text)),
                 Stop::Refused => walk.on_refused(),
+                Stop::Violation => walk.on_violation(),
                 Stop::Rejected(n) => {
                     assert!(
                         matches!(walk.next(), Step::Request(_)),

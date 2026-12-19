@@ -110,7 +110,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The local set holds a history permit to the end; a set that leaves no room in the whole history pool for one
     /// answer beside it can never run: `budget`, as with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, mut local: LocalSet) {
-        let mut s = self.open_window(w, session, Method::Neg).await;
+        // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
+        // id (finding on #670).
+        let mut s = self.open_window(w, session, Method::Neg, None).await;
         // Sorted, so the slice of a piece is found by its bounds; no id twice, which the negentropy set refuses.
         local.0.sort_unstable();
         local.0.dedup();
