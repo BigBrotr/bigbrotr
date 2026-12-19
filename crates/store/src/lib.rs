@@ -119,6 +119,9 @@ pub enum Error {
     /// `migrate` refused before it wrote anything: no backup before a migration, or a `--confirm` that names no heavy
     /// migration (docs/spec/cli.md#migrate). `fix` is the way on.
     MigrateRefused { reason: String, fix: String },
+    /// An epoch of a writer with provenance `off` holds sighting rows: a bug of the code that pushed them. No row of
+    /// the epoch is written and nothing is acknowledged (docs/spec/collect.md#levels).
+    SightingWhenOff { epoch: u64, sightings: u64 },
 }
 
 impl Error {
@@ -142,7 +145,8 @@ impl Error {
             | Error::BackupFailed { .. }
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. }
-            | Error::SchemaHeld { .. } => 1,
+            | Error::SchemaHeld { .. }
+            | Error::SightingWhenOff { .. } => 1,
             Error::Behind { .. } => 3,
         }
     }
@@ -198,6 +202,10 @@ impl fmt::Display for Error {
                 holders.join("; ")
             ),
             Error::MigrateRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
+            Error::SightingWhenOff { epoch, sightings } => write!(
+                f,
+                "epoch {epoch} holds {sightings} sighting rows with provenance off: a bug; nothing of it was written"
+            ),
         }
     }
 }
@@ -222,7 +230,8 @@ impl std::error::Error for Error {
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
-            | Error::MigrateRefused { .. } => None,
+            | Error::MigrateRefused { .. }
+            | Error::SightingWhenOff { .. } => None,
         }
     }
 }

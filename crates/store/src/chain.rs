@@ -138,7 +138,8 @@ pub async fn run(
     } = writer.inputs.clone();
     let mut cold = Cold::of(&writer);
     let mut number = writer.next_epoch();
-    let mut open = Epoch::new(number);
+    let provenance = writer.provenance;
+    let mut open = Epoch::new(number, provenance);
     let mut idle = Some(writer);
     let mut chain: Option<InFlight> = None;
     let deadline = |from: i64| from + epoch_ms(*length.borrow());
@@ -158,7 +159,7 @@ pub async fn run(
             cold.fill(&mut open, now, closed);
             open.seal(now, w_ms);
             number += 1;
-            let sealed = std::mem::replace(&mut open, Epoch::new(number));
+            let sealed = std::mem::replace(&mut open, Epoch::new(number, provenance));
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
             // The epoch ends with its commit: the permits of its rows return with the acknowledgement.

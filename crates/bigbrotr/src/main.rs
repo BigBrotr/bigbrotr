@@ -459,6 +459,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             500,
             "bigbrotr doctor",
         ),
+        Error::SightingWhenOff { .. } => (
+            "internal",
+            "an epoch with provenance off holds sightings".into(),
+            500,
+            "docker compose logs collect --tail 50",
+        ),
         Error::Behind { .. } => (
             "schema-mismatch",
             "the schema is older than this binary".into(),

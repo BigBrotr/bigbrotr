@@ -96,18 +96,24 @@ fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
 /// One epoch of a REQ walk: every event served by every relay, each relay's final `ok` session over the window,
 /// and its history cursor at the oldest `created_at` of the window.
 fn walk(number: u64, events: &[Event], relays: &[RelayId], first_session: u64) -> Epoch {
-    walk_of(number, events, relays, first_session, copy)
+    walk_of(testkit::epoch(number), events, relays, first_session, copy)
 }
 
-/// `walk` with the copies made by `admitted`.
+/// `walk` in an epoch with provenance `off`: the first copy of each event brings its body, the others are counted.
+fn walk_off(number: u64, events: &[Event], relays: &[RelayId], first_session: u64) -> Epoch {
+    let mut epoch = testkit::epoch(number);
+    testkit::provenance_off(&mut epoch);
+    walk_of(epoch, events, relays, first_session, copy)
+}
+
+/// `walk` into `epoch`, with the copies made by `admitted`.
 fn walk_of(
-    number: u64,
+    mut epoch: Epoch,
     events: &[Event],
     relays: &[RelayId],
     first_session: u64,
     admitted: fn(&Event, RelayId, i64) -> Admitted,
 ) -> Epoch {
-    let mut epoch = testkit::epoch(number);
     for (i, e) in events.iter().enumerate() {
         for (k, &r) in relays.iter().enumerate() {
             let recv = 1_796_860_000_000 + i64::try_from(i * 10 + k).unwrap();
@@ -528,7 +534,7 @@ async fn chain_order_events_first() {
     }
     db.writer()
         .await
-        .commit(&walk_of(1, &events, &relays, 1_000, known_copy))
+        .commit(&walk_of(testkit::epoch(1), &events, &relays, 1_000, known_copy))
         .await
         .unwrap();
     // relays, two of events, sightings, id_index, tags, sessions (`TempDb::query_log`).
@@ -6170,8 +6176,7 @@ mod chain {
                 Seen::Known { sig8: None },
             );
         }
-        let mut off = walk(4, &more[60..], &relays, 4_000);
-        testkit::provenance_off(&mut off);
+        let off = walk_off(4, &more[60..], &relays, 4_000);
         refuse(&db, "sessions").await;
         for epoch in [&known, &off] {
             assert!(w.commit(epoch).await.is_err());
@@ -6603,11 +6608,7 @@ mod chain {
             match self {
                 Stale::Bodies => walk(2, events, relays, 3_000),
                 Stale::Idle => testkit::epoch(2),
-                Stale::ProvenanceOff => {
-                    let mut e = walk(2, events, relays, 3_000);
-                    testkit::provenance_off(&mut e);
-                    e
-                }
+                Stale::ProvenanceOff => walk_off(2, events, relays, 3_000),
             }
         }
     }
@@ -6912,4 +6913,140 @@ mod chain {
             assert!(journal(&db).await.is_empty());
         }
     }
+}
+
+// Property: a chain whose writer has provenance `off` writes the body of each event once and no sighting, no
+// `neg` sighting and no `samples` row; every copy after the first of its id is counted in `Ack::copies`, never
+// written. 1,000 events, each served by 3 relays (the copies of replay relays), give 1,000 `events` rows, 0
+// `sightings`, 0 `samples` and 2,000 counted copies; the sessions and cursors of the relays are still written.
+// Source of truth: docs/spec/collect.md#levels (the `provenance = "off"` row: no sightings, copies after the first are
+// counted and not written), #nip77 (no `neg` sightings, no samples) and the rows of both engines read by SQL.
+#[tokio::test]
+async fn provenance_off_writes_no_sightings() {
+    let db = TempDb::new().await;
+    let served = relays(&db, 3).await;
+    let events = synthetic(1_000);
+    // A clock that the test does not move: every row goes into the epoch that the close of the channel seals.
+    let writer = db
+        .writer()
+        .await
+        .with_provenance(bigbrotr_core::doc::Provenance::Off)
+        .with_inputs(bigbrotr_store::chain::Inputs {
+            clock: std::sync::Arc::new(testkit::Manual::new(SEAL_MS)),
+            ..bigbrotr_store::chain::Inputs::default()
+        });
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let (acks, ack) = tokio::sync::watch::channel(None);
+    let chain = tokio::spawn(bigbrotr_store::chain::run(rx, writer, acks));
+    let mut map = bigbrotr_store::dedupe::Map::new();
+    for (i, e) in events.iter().enumerate() {
+        for (k, &r) in served.iter().enumerate() {
+            let a = copy(e, r, 1_796_860_000_000 + i64::try_from(i * 3 + k).unwrap());
+            let seen = map.enter(&a, 1);
+            tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
+                .await
+                .unwrap();
+        }
+    }
+    for (k, &r) in served.iter().enumerate() {
+        tx.send(bigbrotr_store::chain::Item::Session(
+            session(9_000 + u64::try_from(k).unwrap(), r, 1, 2, Status::Ok),
+            Change::Keep,
+        ))
+        .await
+        .unwrap();
+    }
+    drop(tx);
+    chain.await.unwrap().unwrap();
+    let last: Ack = ack.borrow().unwrap();
+    assert_eq!(last.epoch, 1, "one epoch: {last:?}");
+    assert_eq!(last.copies, 2_000);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1_000);
+    assert_eq!(
+        ch_count(&db, "SELECT uniqExact(id) FROM events").await,
+        1_000
+    );
+    assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
+    assert_eq!(ch_count(&db, "SELECT count() FROM samples").await, 0);
+    assert_eq!(ch_count(&db, "SELECT count() FROM sessions").await, 3);
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+
+    // The same events with provenance `all`: 3 sightings each, and no copy counted.
+    let db = TempDb::new().await;
+    let ids = relays(&db, 3).await;
+    let ack = db
+        .writer()
+        .await
+        .commit(&walk(1, &events[..10], &ids, 1_000))
+        .await
+        .unwrap();
+    assert_eq!(ack.copies, 0);
+    assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 30);
+}
+
+// Property: an epoch with provenance `off` that holds a sighting row is refused before any step: an error, no row in
+// either engine and no `batch` row, also when it is sent again (a retry after a kill); the writer then commits an
+// epoch with provenance `off` and no sighting. Source of truth: docs/spec/collect.md#levels (no sighting with
+// provenance `off`) and the rows read by SQL.
+#[tokio::test]
+async fn refuses_sighting_when_off() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 1).await;
+    let events = synthetic(2);
+    let mut w = db.writer().await;
+    // One sighting pushed while the epoch was `all`, then the epoch turned `off`: the row that a bug would push.
+    let mut bad = walk(1, &events[..1], &relays, 1_000);
+    testkit::provenance_off(&mut bad);
+    for _ in 0..2 {
+        let e = w.commit(&bad).await.unwrap_err();
+        assert!(
+            matches!(
+                e,
+                bigbrotr_store::Error::SightingWhenOff {
+                    epoch: 1,
+                    sightings: 1
+                }
+            ),
+            "{e}"
+        );
+        assert_eq!(e.exit_code(), 1);
+    }
+    for table in ["events", "sightings", "sessions", "relays", "id_index"] {
+        assert_eq!(
+            ch_count(&db, &format!("SELECT count() FROM {table}")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+
+    let ack = w
+        .commit(&walk_off(1, &events, &relays, 1_000))
+        .await
+        .unwrap();
+    assert_eq!((ack.epoch, ack.copies), (1, 0));
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 2);
+    assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
+}
+
+// Property: a `neg` sighting pushed into an epoch with provenance `off` is a bug that a debug build stops at once
+// (`debug_assert`); a release build keeps the row and the commit refuses the epoch (`refuses_sighting_when_off`).
+// Source of truth: docs/spec/collect.md#nip77 (no `neg` sightings with provenance `off`).
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a sighting in an epoch with provenance off")]
+fn announced_when_off_is_a_bug() {
+    let e = &synthetic(1)[0];
+    let mut map = bigbrotr_store::dedupe::Map::new();
+    let a = copy(e, RelayId(1), 1_796_860_000_000);
+    map.enter(&a, 1);
+    let mut epoch = testkit::epoch(1);
+    testkit::provenance_off(&mut epoch);
+    epoch.push_announced(
+        map.known_id(&e.id).unwrap(),
+        RelayId(2),
+        Access::Anon,
+        1_796_860_000_001,
+    );
 }

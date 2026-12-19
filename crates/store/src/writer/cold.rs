@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
@@ -106,6 +107,8 @@ pub struct Cold {
     pinned: HashMap<RelayId, i64>,
     published: watch::Sender<ColdBytes>,
     gauge: Gauge,
+    /// The provenance of the writer: its buffers follow it as its epochs do.
+    provenance: Provenance,
 }
 
 /// The rows of one cold month.
@@ -185,6 +188,7 @@ impl Cold {
             pinned: w.pinned.iter().copied().collect(),
             published: w.cold.clone(),
             gauge: w.metrics().cold_bytes.clone(),
+            provenance: w.provenance,
         }
     }
 
@@ -379,7 +383,7 @@ impl Cold {
 
     fn buffer(&mut self, month: u32, now_ms: i64) -> &mut Buffer {
         self.buffers.entry(month).or_insert_with(|| Buffer {
-            rows: Epoch::new(0),
+            rows: Epoch::new(0, self.provenance),
             counted: 0,
             since_ms: now_ms,
             relays: HashMap::new(),
