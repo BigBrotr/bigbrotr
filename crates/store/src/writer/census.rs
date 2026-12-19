@@ -206,6 +206,18 @@ impl CheckRow {
     }
 }
 
+/// A row of collect: method 128 and above, round 0, a host and a relay (docs/spec/data.md#census-tables). Collect
+/// writes the rows of its own connections to a relay (docs/spec/collect.md#backoff).
+pub(super) fn collect_row(c: &CheckRow) -> Result<(), Refused> {
+    if c.method < COLLECT_METHOD || c.round != 0 {
+        return Err(Refused::NotCollect);
+    }
+    if c.host == 0 || c.relay == 0 {
+        return Err(Refused::ZeroId);
+    }
+    Ok(())
+}
+
 /// An open census round: each check of the round is pushed with it, and `CensusEpoch::push_round` takes it. So no
 /// check of a round can be pushed after its `rounds` row (docs/spec/census.md#storage: a round row never without its
 /// checks). It is not `Clone`: the census opens one per round.
@@ -312,6 +324,11 @@ pub enum Refused {
     NoHostCopy(u32),
     /// The check names a host that is not the host of its relay's copy.
     WrongHost { relay: u32, host: u32 },
+    /// A row of the census in an epoch of collect: a method under 128, or a round (docs/spec/data.md#census-tables).
+    NotCollect,
+    /// A sample whose session has no final row in the epoch: a sample is the proof of a final status, so it is
+    /// written with that row and never before it (docs/spec/data.md#samples).
+    NoFinalRow { session: u64 },
 }
 
 impl std::fmt::Display for Refused {
@@ -328,6 +345,13 @@ impl std::fmt::Display for Refused {
             Refused::WrongHost { relay, host } => {
                 write!(f, "relay {relay} is not on host {host}")
             }
+            Refused::NotCollect => f.write_str(
+                "a row of the census (method under 128, or a round) in an epoch of collect",
+            ),
+            Refused::NoFinalRow { session } => write!(
+                f,
+                "a sample of session {session}, whose final row is not in the epoch"
+            ),
         }
     }
 }
@@ -640,10 +664,10 @@ fn cut(mut s: String, n: usize) -> String {
 }
 
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
-struct HostRecord {
-    id: u32,
-    name: String,
-    network: i8,
+pub(super) struct HostRecord {
+    pub(super) id: u32,
+    pub(super) name: String,
+    pub(super) network: i8,
 }
 
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
@@ -754,11 +778,11 @@ impl LatestRecord {
 }
 
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
-struct CheckRecord {
+pub(super) struct CheckRecord {
     #[serde(rename = "type")]
     kind: i8,
-    host: u32,
-    relay: u32,
+    pub(super) host: u32,
+    pub(super) relay: u32,
     at: i64,
     port: u16,
     round: u32,

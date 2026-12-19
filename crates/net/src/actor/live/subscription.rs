@@ -1,0 +1,335 @@
+//! The live subscription as collect and the clock want it (docs/spec/collect.md#live): `CLOSE` and a new
+//! subscription, the 60 s restart after a pause, the 24 h renewal, the recovery `REQ`, and the requests that wait for
+//! their slot or for the end of a pause of the host.
+
+use std::time::Duration;
+
+use bigbrotr_core::refusal::Pause;
+use bigbrotr_core::session::Status;
+use bigbrotr_core::{Method, SessionId, Window};
+
+use super::{
+    Actor, Cause, Conn, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE, THRASH_PASSES,
+    THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
+};
+use crate::actor::status::Socket as SocketState;
+use crate::actor::unix_s;
+use crate::addr::RequestSlot;
+use crate::dial::Resolve;
+use crate::msg::Filter;
+
+impl<R: Resolve + Send + Sync + 'static> Actor<R> {
+    /// The live subscription as collect and the no-thrash hour want it: `CLOSE` when one of them closes it, a new
+    /// subscription when neither does; the 60 s restart after a pause; the 24 h renewal. Every `REQ` waits for its
+    /// slot (`asked`); a pause of the host holds them all until `resubscribe_at` (`wait_pause`).
+    pub(super) async fn live_state(&mut self, c: &mut Conn, now: Duration) -> Result<(), ()> {
+        let quiet = self.quiet_until.is_some_and(|q| now < q);
+        if quiet || self.control.borrow().closed {
+            if c.live.subscribed || c.want_live.is_some() || c.want_gap {
+                return self.close_live(c).await;
+            }
+            return Ok(());
+        }
+        // The pause of the host that `wait_pause` met: no request is wanted before its end. The restart opens its
+        // session in it; its recovery waits.
+        let paused = c.resubscribe_at.is_some_and(|r| r > now);
+        if !paused {
+            let resumed = c.resubscribe_at.take().is_some();
+            if resumed {
+                self.ctx.note(|s| {
+                    s.socket = SocketState::Connected;
+                    s.next_attempt_ms = None;
+                });
+            }
+            if resumed || (!c.live.subscribed && c.want_live.is_none()) {
+                self.subscribe(c);
+            }
+        }
+        if self.restart_at(c).is_some_and(|r| r <= now) {
+            self.restart(c).await;
+        }
+        let renew = c.renew_at.is_some_and(|r| r <= now);
+        if renew && !paused && c.live.session.is_some() && c.want_live.is_none() {
+            // The session reads on until the new `REQ` has its slot (`renewal`).
+            c.want_live = Some(c.live.filter.clone());
+        }
+        Ok(())
+    }
+
+    /// The instant of the 60 s restart: 60 s of reading without a pause after the pause limit ended a session
+    /// (docs/spec/collect.md#live, rule 2). `None` while reading is stopped or no restart waits.
+    pub(super) fn restart_at(&self, c: &Conn) -> Option<Duration> {
+        let waits = c.live.next.is_some() && c.live.session.is_none() && c.live.unanswered == 0;
+        if !waits {
+            return None;
+        }
+        c.pauses.may_start()
+    }
+
+    /// The pause limit passed at `now`: the live session ends `interrupted` at `first_ms`, the instant reading first
+    /// stopped in the window, and the next waits for the 60 s restart. The no-thrash rule counts the pass when it
+    /// ended a session, or when the token bucket held the reads: a relay above the bucket never reads 60 s without a
+    /// pause, so it ends one session only. A wait on this side (a permit, the cold quota, the channel) is no fault of
+    /// the relay. The third count within the hour closes the subscription for the no-thrash hour
+    /// (docs/spec/collect.md#live, rules 1 to 3).
+    pub(super) async fn pause_passed(&mut self, c: &mut Conn, now: Duration, first_ms: i64) {
+        if !c.live.subscribed {
+            return;
+        }
+        let counts = c.live.session.is_some() || c.bucket_brakes;
+        if let Some(live) = c.live.session.take() {
+            self.ctx.shared.table.metrics().live_pause_ends.inc();
+            // A renewal that waits for its slot has no session to end: the restart opens the next one.
+            unwant_live(c);
+            let at = first_ms.max(live.started_ms);
+            self.stage_next_live(c, at).await;
+            // The subscription was answered: only the 60 s restart starts the next session, also on a relay that
+            // never sends `EOSE` (no first event after 30 s starts one).
+            c.live.unanswered = 0;
+            c.renew_at = None;
+            self.end_live(c, Some(live), Status::Interrupted, at, Cause::PauseLimit)
+                .await;
+        }
+        if !counts {
+            return;
+        }
+        while self
+            .passes
+            .front()
+            .is_some_and(|&t| now.saturating_sub(t) >= THRASH_SPAN)
+        {
+            self.passes.pop_front();
+        }
+        self.passes.push_back(now);
+        if self.passes.len() >= THRASH_PASSES {
+            self.quiet_until = Some(now + THRASH_CLOSE);
+        }
+    }
+
+    /// The 60 s restart: the next live session opens now on the same subscription, and the recovery asks the gap.
+    pub(super) async fn restart(&mut self, c: &mut Conn) {
+        let Some(next) = c.live.next.take() else {
+            return;
+        };
+        let at = self.ctx.shared.clock.unix_ms();
+        self.open_live(c, next.id, "resume", at).await;
+        c.renew_at = Some(self.ctx.shared.clock.now() + RENEW);
+        c.want_gap = self.gap_from_ms.is_some();
+    }
+
+    /// The live session after the one that ends at `at` takes its id now, and waits in `next` for the restart or
+    /// for the answer of its subscription.
+    pub(super) async fn stage_next_live(&mut self, c: &mut Conn, at: i64) {
+        let id = self.ctx.shared.ids.next().await;
+        let next = self
+            .ctx
+            .running(id, Method::Live, c.live.filter.clone(), at);
+        c.live.next = Some(next);
+    }
+
+    /// The live session `id` starts at `at` by `how`; its open row goes to collect through `emit`.
+    pub(super) async fn open_live(
+        &mut self,
+        c: &mut Conn,
+        id: SessionId,
+        how: &'static str,
+        at: i64,
+    ) {
+        let mut live = self
+            .ctx
+            .running(id, Method::Live, c.live.filter.clone(), at);
+        live.start = Some(how);
+        c.live.session = Some(self.announce(c, live).await);
+    }
+
+    /// The 24 h renewal, now that its `REQ` has a slot: the live session ends `ok` at the last instant read, `CLOSE`,
+    /// and the filter of the new `REQ`; a recovery of the switch follows it. A relay that ignored `limit:0` got a
+    /// filter from a time: the new one is from now. `Err` when the `CLOSE` fails.
+    pub(super) async fn renewal(&mut self, c: &mut Conn) -> Result<Filter, ()> {
+        let at = self.read_until(c);
+        let live = c.live.session.take();
+        self.stage_next_live(c, at).await;
+        c.renew_at = None;
+        self.end_live(c, live, Status::Ok, at, Cause::Stop).await;
+        close_live_sub(c).await?;
+        c.want_gap = self.gap_from_ms.is_some();
+        Ok(Filter {
+            since: c.live.filter.since.map(|_| unix_s(at)),
+            ..c.live.filter.clone()
+        })
+    }
+
+    /// `CLOSE` for the live subscription: its session ends `interrupted` at the last instant read; the socket stays.
+    /// A live or recovery `REQ` that waits for its slot is dropped with the slot, so no `REQ` goes out after the
+    /// `CLOSE`; the subscription that opens again asks the gap.
+    pub(super) async fn close_live(&mut self, c: &mut Conn) -> Result<(), ()> {
+        c.want_live = None;
+        c.want_gap = false;
+        c.slot = None;
+        let at = self.read_until(c);
+        if let Some(early) = c.live.early.take() {
+            self.end(c, early, Status::Interrupted, at).await;
+        }
+        let live = c.live.session.take();
+        if live.is_some() {
+            self.end_live(c, live, Status::Interrupted, at, Cause::LiveClosed)
+                .await;
+        }
+        c.live.next = None;
+        c.live.unanswered = 0;
+        c.renew_at = None;
+        if !std::mem::take(&mut c.live.subscribed) {
+            return Ok(());
+        }
+        close_live_sub(c).await
+    }
+
+    /// The last instant at which the socket was read: now, or the start of the stop that runs.
+    pub(super) fn read_until(&self, c: &Conn) -> i64 {
+        c.pauses
+            .stopped_ms()
+            .unwrap_or_else(|| self.ctx.shared.clock.unix_ms())
+    }
+
+    pub(super) fn count_pause(&self, span: Duration) {
+        self.ctx
+            .shared
+            .table
+            .metrics()
+            .read_pause_seconds
+            .inc_by(span.as_secs_f64());
+        self.ctx
+            .note(|s| s.read_pause = s.read_pause.saturating_add(span));
+    }
+
+    /// The live `REQ`, unless the live subscription is asked already, and the recovery `REQ` of a gap not yet asked
+    /// (docs/spec/collect.md#live): both wait for their slot (`asked`). None while the relay is flagged `broad
+    /// filters refused`: the read loop then ends the socket.
+    pub(super) fn subscribe(&self, c: &mut Conn) {
+        if *self.ctx.broad.borrow() {
+            return;
+        }
+        if !c.live.subscribed {
+            c.want_live = Some(Filter {
+                kinds: self.ctx.kinds.asked(),
+                limit: Some(0),
+                ..Filter::default()
+            });
+        }
+        c.want_gap = self.gap_from_ms.is_some();
+    }
+
+    /// The slot of the next waiting request came, and the request goes out; or the pause of the host runs, and the
+    /// waiting requests go out after it (docs/spec/collect.md#backoff, rules 2 and 3). `Err` when the send fails.
+    pub(super) async fn asked(
+        &mut self,
+        c: &mut Conn,
+        slot: Result<RequestSlot, Pause>,
+    ) -> Result<(), ()> {
+        let Ok(slot) = slot else {
+            return self.wait_pause(c).await;
+        };
+        // The flag came while the slot waited: the read loop ends the socket at its next turn.
+        if *self.ctx.broad.borrow() {
+            return Ok(());
+        }
+        if let Some(filter) = c.want_live.take() {
+            // Only the 24 h renewal asks a live `REQ` while a live session runs.
+            let renews = c.live.session.is_some();
+            let filter = if renews {
+                self.renewal(c).await?
+            } else {
+                filter
+            };
+            // After a `CLOSE` of the actor, an id of its own.
+            if std::mem::take(&mut c.live.closed) {
+                let sub = sub_id(LIVE, c.live.subs);
+                c.live.subs = c.live.subs.saturating_add(1);
+                c.live.old_sub = Some(std::mem::replace(&mut c.live.sub, sub));
+            }
+            // A new request, which waits for its answer.
+            let sub = c.live.sub.clone();
+            req(c, slot, &sub, filter.clone()).await?;
+            c.live.unanswered = 1;
+            c.live.asked_at = self.ctx.shared.clock.now();
+            c.live.filter = filter;
+            c.live.refused = false;
+            // A `REQ` after a `CLOSE` (the renewal) or with no subscription out is a new subscription; the one that
+            // replaces a subscription that ignored `limit:0` continues it.
+            if renews || !c.live.subscribed {
+                self.live_sub += 1;
+            }
+            c.live.subscribed = true;
+            return Ok(());
+        }
+        if !std::mem::take(&mut c.want_gap) {
+            return Ok(());
+        }
+        let Some(from_ms) = self.gap_from_ms else {
+            return Ok(());
+        };
+        let now_ms = self.ctx.shared.clock.unix_ms();
+        let until = unix_s(now_ms);
+        let filter = Filter {
+            kinds: self.ctx.kinds.asked(),
+            since: Some(unix_s(from_ms).saturating_sub(RECOVERY_MARGIN_S)),
+            until: Some(until),
+            limit: None,
+        };
+        if let Some(old) = c.gap.take() {
+            self.end(c, old, Status::Interrupted, now_ms).await;
+            let old_sub = std::mem::take(&mut c.gap_sub);
+            req_close(c, &old_sub).await?;
+        }
+        c.gap_sub = sub_id(GAP, c.gap_reqs);
+        c.gap_reqs = c.gap_reqs.saturating_add(1);
+        let sub = c.gap_sub.clone();
+        req(c, slot, &sub, filter.clone()).await?;
+        c.gap_refused = false;
+        // The live `REQ` goes out first (`want_live` above), so a subscription with no answer yet is older than this
+        // request. One that the pause limit ended has its answer: its 60 s restart reads from its own start only.
+        c.gap_unread = c.live.session.is_none().then_some(now_ms);
+        c.gap_waits = (c.live.subscribed && c.live.session.is_none() && c.live.unanswered > 0)
+            .then_some(self.live_sub);
+        // `until` is in the filter: the window asked ends after it.
+        let to = until.saturating_add(1);
+        let window = Window {
+            t_from: to,
+            t_to: to,
+        };
+        let mut gap = self.open(c, Method::Req, filter, now_ms).await;
+        gap.window = window;
+        c.gap = Some(gap);
+        Ok(())
+    }
+
+    /// The pause of the host keeps the waiting requests from going out: they are asked again at its end. A live `REQ`
+    /// that was to replace a subscription that ignored `limit:0` is a refused request: the `req` session of that
+    /// subscription ends `refused` now, and the subscription closes. A renewal waits with them: its session reads on.
+    /// `Err` when the `CLOSE` fails.
+    pub(super) async fn wait_pause(&mut self, c: &mut Conn) -> Result<(), ()> {
+        c.want_gap = false;
+        self.hold_for_pause(c);
+        if c.want_live.take().is_some()
+            && let Some(early) = c.live.early.take()
+        {
+            let at = self.ctx.shared.clock.unix_ms();
+            self.end(c, early, Status::Refused, at).await;
+            c.live.subscribed = false;
+            return close_live_sub(c).await;
+        }
+        Ok(())
+    }
+
+    /// The pause of the host holds the live requests: they go out at its end (`resubscribe_at`), and until then the
+    /// socket state is `refused`.
+    pub(super) fn hold_for_pause(&self, c: &mut Conn) {
+        let left = self.ctx.pause_left();
+        c.resubscribe_at = Some(self.ctx.shared.clock.now() + left);
+        let next_ms = self.ctx.shared.clock.unix_ms().saturating_add(millis(left));
+        self.ctx.note(|s| {
+            s.socket = SocketState::Refused;
+            s.next_attempt_ms = Some(next_ms);
+        });
+    }
+}

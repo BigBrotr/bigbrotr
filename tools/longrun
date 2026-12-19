@@ -566,6 +566,12 @@ def entry_result(e, state, outcome, missed, timeouts):
                 o("total_mutants"), o("caught"), o("missed"), o("timeout"), o("unviable"))
             + "".join("- MISSED %s\n" % l for l in missed) + "".join("- TIMEOUT %s\n" % l for l in timeouts))
 
+def job_text(path):
+    """A file that a job wrote, as text for an issue: a byte that is not UTF-8, and a NUL, become U+FFFD. No argument
+    of a process can hold a NUL, and a job can print one: a NUL in the issue body of a failed job raised ValueError
+    in the runner (#1798)."""
+    return open(path, errors="replace").read().replace("\0", "\ufffd")
+
 def run_one(job, jobs, gh="gh", line=None):
     """Run one job and write its result line; "waiting" (no line, still queued) when its memory is not free;
     "not ready" (no line, no issue, no comment, out of the queue) when its READY command fails now, before the run or
@@ -620,9 +626,9 @@ def run_one(job, jobs, gh="gh", line=None):
                 signal.signal(signal.SIGTERM, term)
             if term_seen:
                 term()
-            out = open(log, errors="replace").read() + ("\ntimeout: ran %d s, paused time not counted" % limit if code == "timeout" else "")
+            out = job_text(log) + ("\ntimeout: ran %d s, paused time not counted" % limit if code == "timeout" else "")
             mout = os.path.join(tmp, "mutants-out", "mutants.out")  # this entry's own folder: never an earlier entry's file
-            read = lambda name: open(os.path.join(mout, name), errors="replace").read() if os.path.exists(os.path.join(mout, name)) else ""
+            read = lambda name: job_text(os.path.join(mout, name)) if os.path.exists(os.path.join(mout, name)) else ""
             try:  # cargo mutants rewrites it in place: a kill in the write leaves it cut, an entry with no fact
                 outcome = json.loads(read("outcomes.json") or "{}") if entry else {}
             except ValueError:
@@ -750,6 +756,11 @@ def self_test():
         assert all("limit=" in l and "commit=" in l for l in lines("results"))
         calls = open(os.path.join(ROOT, "calls")).read()
         assert calls.count("issue create --title longrun/soak failed") == 1 and "longrun/crash failed" in calls and "fuzz" not in calls, calls
+        print("--- a failed job that prints a NUL, a byte that is not UTF-8 and line ends: its issue gets them as text")
+        odd = {"odd": ("printf 'a\\000b\\n\\377c\\n'; exit 1", r"(\d+)", 24)}
+        assert run_one("odd", odd, fake) == "failed", lines("results")  # the NUL raised ValueError in the issue call (#1798)
+        calls = open(os.path.join(ROOT, "calls")).read()
+        assert "issue create --title longrun/odd failed --body " in calls and "\na\ufffdb\n\ufffdc\n" in calls, calls
         head = git("rev-parse", "HEAD")
         assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == ["slow"], "ran within its cadence: not due"
         print("--- a job with no result yet that runs now is not due; when its runner died, it is due again")
@@ -942,43 +953,87 @@ def self_test():
         TIMEOUT = {}
         print("--- the bound of systemd: a process that allocates without bound is killed alone, and the job goes on")
         # The job (where systemd-run works, as run_one runs it) checks that its scope holds the bound and no swap, starts
-        # a sibling, and runs tail of /dev/zero, which has no line end: it allocates without bound, as the test of a
-        # mutant can. Then, as cargo-mutants between two mutants, it waits for the file go before its next step. The
-        # test writes go only after the user manager logged the kill: it logs it before it acts on OOMPolicy (systemd
-        # 257, src/core/cgroup.c, unit_check_oom), and with the default policy, stop, it stops the scope there.
+        # a sibling, and runs a Python loop that allocates without bound, as the test of a mutant can. Not tail of
+        # /dev/zero: the tail of uutils (the coreutils of Ubuntu 26.04, the hosted runner) finds /dev/zero seekable with
+        # its end at 0, and copies zeros to the log with no allocation; their NUL bytes reached the issue call (#1798).
+        # Then, as cargo-mutants between two mutants, it waits for the file go before its next step. Where the user
+        # journal has lines, the test writes go only after the user manager logged the kill: it logs it before it acts
+        # on OOMPolicy (systemd 257, src/core/cgroup.c, unit_check_oom), and with the default policy, stop, it stops the
+        # scope there. Where it has none (a journal kept only in /run has no user-<uid>.journal, the only file that
+        # --user reads), go comes at the kill and that act is not checked. A scope with no memory.max or no
+        # memory.swap.max (no memory controller, no swap accounting) holds no bound while bound() says systemd and each
+        # result line says limit=systemd: the job fails, and so does the case.
         if bound()[1] != "systemd":
             print("not run: no systemd-run here")
         else:
-            kept, MEM_KB, seen = MEM_KB, 65536, []
+            kept, MEM_KB = MEM_KB, 65536
             cg, hog, sib, ev, go = (os.path.join(ROOT, "oom." + n) for n in ("cg", "hog", "sib", "ev", "go"))
             wait_go = "n=0; until [ -e %s ]; do n=$((n+1)); [ $n -lt 6000 ] || exit 1; sleep 0.05; done" % go
-            oom = {"oom": ("c=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); echo \"$c\" > %s; "
-                           "[ \"$(cat \"$c/memory.max\") $(cat \"$c/memory.swap.max\")\" = '%d 0' ] || { echo \"no bound: $c\"; exit 1; }; "
-                           "(%s; echo 0 > %s) & tail /dev/zero; echo $? > %s; %s; wait; grep '^oom_kill ' \"$c/memory.events\" > %s; "
-                           "echo rows 1" % (cg, MEM_KB * 1024, wait_go, sib, hog, wait_go, ev), r"rows (\d+)", 24)}
+            # b"x" * n writes each page, so each MB is resident; bytes(n) can take zero pages that are never touched.
+            alloc = "%s -c 'b = [b\"x\" * 1048576 for _ in iter(int, 1)]'" % shlex.quote(sys.executable)
+            job = lambda cgroot: {"oom": (  # cgroot: where the job reads the files of its scope
+                "c=%s$(sed -n 's/^0:://p' /proc/self/cgroup); echo \"$c\" > %s; "
+                "[ \"$(cat \"$c/memory.max\") $(cat \"$c/memory.swap.max\")\" = '%d 0' ] || { echo \"no bound: $c\"; exit 1; }; "
+                "(%s; echo 0 > %s) & %s; echo $? > %s; %s; wait; grep '^oom_kill ' \"$c/memory.events\" > %s; "
+                "echo rows 1" % (cgroot, cg, MEM_KB * 1024, wait_go, sib, alloc, hog, wait_go, ev), r"rows (\d+)", 24)}
+            oom = job("/sys/fs/cgroup")
+            words = lambda path: open(path).read().split() if os.path.exists(path) else None
+            # The scope of a host with no memory controller or no swap accounting, as the job sees it: no memory.max
+            # and no memory.swap.max (here: read under an empty folder). Red, never "not run" (review of #1807).
+            nocg = os.path.join(ROOT, "nocg")
+            os.makedirs(nocg)
+            assert run_one("oom", job(nocg), fake) == "failed" and "no bound: %s/" % nocg in open(os.path.join(ROOT, "calls")).read(), \
+                lines("results")[-1]
 
-            def logged():
-                unit = os.path.basename(open(cg).read().strip())
-                said = ""
-                for _ in range(2400):  # a hang guard; the id is SD_MESSAGE_UNIT_OUT_OF_MEMORY of systemd
-                    said = subprocess.run(["journalctl", "--user", "-q", "-o", "cat", "-u", unit,
-                                           "MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef"], capture_output=True, text=True).stdout
-                    if said:
-                        break
-                    time.sleep(0.05)
-                seen.append((said.strip(), subprocess.run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", unit],
-                                                          capture_output=True, text=True).stdout.strip()))
-                open(go, "w").close()
-            on_mark(logged, hog)
-            st = run_one("oom", oom, fake)
+            def oom_run():
+                """The job once, and its facts in the order of the job; the line of the kill and the state of the scope
+                after it are None where the user journal has no line."""
+                for path in (cg, hog, sib, ev, go):
+                    os.path.exists(path) and os.remove(path)
+                journal = shutil.which("journalctl") and subprocess.run(["journalctl", "--user", "-q", "-n", "1", "-o", "cat"],
+                                                                        capture_output=True, text=True).stdout.strip()
+                seen = []
+
+                def killed():
+                    if journal:
+                        unit = os.path.basename(open(cg).read().strip())
+                        said = ""
+                        for _ in range(2400):  # a hang guard; the id is SD_MESSAGE_UNIT_OUT_OF_MEMORY of systemd
+                            said = subprocess.run(["journalctl", "--user", "-q", "-o", "cat", "-u", unit,
+                                                   "MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef"], capture_output=True, text=True).stdout
+                            if said:
+                                break
+                            time.sleep(0.05)
+                        seen.append((said.strip(), subprocess.run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", unit],
+                                                                  capture_output=True, text=True).stdout.strip()))
+                    open(go, "w").close()
+                on_mark(killed, hog)
+                st = run_one("oom", oom, fake)
+                return st, seen if journal else None, words(hog), words(sib), words(ev), lines("results")[-1]
+
+            def holds(got):
+                st, seen, hog_exit, sibling, events, result = got
+                assert hog_exit == ["137"], "no kill of the hog seen by the job (its scope has no bound, or the kill ended it): %s" % (got,)
+                assert seen is None or seen[:1] and seen[0][0].endswith("A process of this unit has been killed by the OOM killer.") \
+                    and seen[0][1] == "active", "the user manager logged no kill, or stopped the job at it: %s" % (got,)
+                assert st == "ok" and sibling == ["0"] and events == ["oom_kill", "1"], "the job did not go on as one kill: %s" % (got,)
+                assert result.split()[3:5] == ["count=1", "limit=systemd"], got
+            got = oom_run()
+            holds(got)
+            if got[1] is None:
+                print("not run: no line in the user journal here: the act of the user manager on the kill")
+            # A host whose user journal cannot be read: a journalctl with no line comes first on PATH.
+            nojournal = os.path.join(ROOT, "nojournal")
+            os.makedirs(nojournal)
+            with open(os.path.join(nojournal, "journalctl"), "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(nojournal, "journalctl"), 0o755)
+            saved_path, os.environ["PATH"] = os.environ["PATH"], nojournal + os.pathsep + os.environ["PATH"]
+            got = oom_run()
+            os.environ["PATH"] = saved_path
+            assert got[1] is None, got
+            holds(got)
             MEM_KB = kept
-            read = lambda path: open(path).read().split() if os.path.exists(path) else None
-            got = (st, seen, read(hog), read(sib), read(ev), lines("results")[-1])  # in the order of the job
-            assert read(hog) == ["137"], "no kill of the hog seen by the job (its scope has no bound, or the kill ended it): %s" % (got,)
-            assert seen[:1] and seen[0][0].endswith("A process of this unit has been killed by the OOM killer.") and seen[0][1] == "active", \
-                "the user manager logged no kill, or stopped the job at it: %s" % (got,)
-            assert st == "ok" and read(sib) == ["0"] and read(ev) == ["oom_kill", "1"], "the job did not go on as one kill: %s" % (got,)
-            assert lines("results")[-1].split()[3:5] == ["count=1", "limit=systemd"], got
         print("--- gates/write-path/run takes only the project this runner sets: another one is not removed")
         # cargo and docker are fakes that log their call and fail, so neither guard nor build reaches an engine.
         fakebin, called = os.path.join(ROOT, "bin"), os.path.join(ROOT, "write-path.calls")
