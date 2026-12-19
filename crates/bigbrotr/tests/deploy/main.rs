@@ -754,7 +754,7 @@ fn dev_clickhouse_health_needs_the_container_address() {
 }
 
 /// The stack of the Compose files `files` as Compose resolves it, with the values of the .env that
-/// deploy/staging/install writes (compose.yaml alone reads neither).
+/// deploy/staging/install writes (compose.yaml alone needs none): the uid and gid are 4242 and 4343.
 fn stack(files: &[&str]) -> serde_json::Value {
     let mut cmd = Command::new("docker");
     cmd.arg("compose");
@@ -766,6 +766,8 @@ fn stack(files: &[&str]) -> serde_json::Value {
         .current_dir(root())
         .env("BIGBROTR_STAGING_SHA", "0".repeat(40))
         .env("BIGBROTR_STAGING_ADMIN_SHA256", "0".repeat(64))
+        .env("BIGBROTR_UID", "4242")
+        .env("BIGBROTR_GID", "4343")
         .output()
         .unwrap();
     assert!(
@@ -791,12 +793,37 @@ fn secret_password(text: &str) -> Option<&str> {
     (!line.is_empty() && !line.contains('\n')).then_some(line)
 }
 
+/// A new folder with a copy of each file of config/dev-secrets under the file rules of docs/spec/security.md#secrets:
+/// owned by this uid, mode 0600. The files of a checkout have the mode of its umask, so a test reads this copy.
+fn dev_secrets() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dev-secrets_{}_{}{}",
+        now.as_secs(),
+        std::process::id(),
+        now.subsec_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(root().join("config/dev-secrets")).unwrap() {
+        let entry = entry.unwrap();
+        let copy = dir.join(entry.file_name());
+        std::fs::copy(entry.path(), &copy).unwrap();
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    dir
+}
+
 // Property: in the dev stack and in the staging stack (compose.yaml, then deploy/staging/compose.override.yaml) the
-// service migrate gets one Compose secret /run/secrets/ch_<user> for each SQL user of the user step, and no other;
-// each file holds, as its one line, the password that the stack already gives that user: the one of the URL of
-// migrate, which a migration gives a user it creates, the admin password of the engine, which every test URL carries,
-// and for collect the one of the URL of collect. So the user step changes no login on the shared engine. Sources of
-// truth: USERS of the user step, the file format of docs/spec/security.md#secrets, and the files that Compose resolves.
+// service migrate runs as BIGBROTR_UID:BIGBROTR_GID, the uid that owns its secret files, and gets one Compose secret
+// /run/secrets/ch_<user> for each SQL user of the user step, and no other; each file holds, as its one line, the
+// password that the stack already gives that user: the one of the URL of migrate, which a migration gives a user it
+// creates, the admin password of the engine, which every test URL carries, and for collect the one of the URL of
+// collect. So the user step changes no login on the shared engine. Sources of truth: USERS of the user step, the file
+// format and the file rules of docs/spec/security.md#secrets (owned by the running uid), and the files that Compose
+// resolves.
 #[test]
 fn migrate_gets_the_secret_files() {
     use bigbrotr_store::migrations::users::USERS;
@@ -820,6 +847,10 @@ fn migrate_gets_the_secret_files() {
         let migrate_url = env("migrate", "BIGBROTR_CLICKHOUSE_URL");
         let admin = env("clickhouse", "CLICKHOUSE_PASSWORD");
         let collect_url = env("collect", "BIGBROTR_CLICKHOUSE_URL");
+        assert_eq!(
+            services["migrate"]["user"], "4242:4343",
+            "{files:?}: migrate runs as BIGBROTR_UID:BIGBROTR_GID"
+        );
 
         let mut got: Vec<(String, String)> = services["migrate"]["secrets"]
             .as_array()

@@ -10,6 +10,7 @@
 # The tracer: migrate both engines, then collect from the 20 relays of config/tracer-relays.txt into the databases
 # bigbrotr. CLICKHOUSE_DB creates the ClickHouse one in a new volume only; a volume made before it needs once:
 #   docker compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr -q "CREATE DATABASE IF NOT EXISTS bigbrotr"
+#   chmod 600 config/dev-secrets/ch_*      # the file rules of the secret files of migrate (below)
 #   docker compose up -d --wait migrate collect
 #   docker compose exec -T collect bigbrotr doctor --json
 name: bigbrotr-dev
@@ -100,7 +101,10 @@ services:
     environment:
       BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr
       BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
-    # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user> (docs/spec/deploy.md#secrets).
+    # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user>
+    # (docs/spec/deploy.md#secrets). migrate runs as the uid that owns those files: 1000, the owner of the checkouts on
+    # this VM, unless the .env of deploy/staging/install or the environment sets another.
+    user: "${BIGBROTR_UID:-1000}:${BIGBROTR_GID:-1000}"
     secrets: [ch_collect, ch_census, ch_reader]
     restart: "no"
     depends_on:
@@ -140,9 +144,10 @@ volumes:
 # The secret files of the user step of migrate. Each holds the development password that the engine URLs of this file
 # give the SQL users, so the step changes no login: the users are global on the shared engine, and every test and
 # worktree logs in with that password (docs/spec/code.md#isolation). Compose bind-mounts each file with its host owner
-# and mode, so the image user 65532 reads it only when it is readable by all, as a checkout under umask 022 or 002
-# makes it (under 077 migrate exits 2 and names the file). deploy/staging/install copies config/, so staging has the
-# same files; the CI loopback step of .github/workflows/ci.yml gives the folder to migrate (BIGBROTR_SECRETS_DIR).
+# and mode, and the file rules of docs/spec/security.md#secrets hold as in an installation: migrate runs as the uid
+# that owns the files (above), and their mode is 0600. Git keeps no mode but the executable bit, so the tracer lines
+# at the top, deploy/staging/install and the CI loopback step of .github/workflows/ci.yml each set it; that step gives
+# the folder to migrate as BIGBROTR_SECRETS_DIR.
 secrets:
   ch_collect: {file: ./config/dev-secrets/ch_collect}
   ch_census: {file: ./config/dev-secrets/ch_census}
