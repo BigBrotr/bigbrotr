@@ -1,38 +1,69 @@
 //! NIP-77 serving: one negentropy reconciliation per `NEG-OPEN`, by the `negentropy` crate, for set
 //! reconciliation only (docs/spec/code.md#replay). The messages around it are `wire`'s.
 
-use bigbrotr_core::{Event, EventId};
+use std::sync::{Arc, Mutex};
+
+use bigbrotr_core::EventId;
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 
-use crate::Nip77;
+use crate::store::Run;
+use crate::{Nip77, lock};
 
-/// The relay side of one open reconciliation.
-pub(crate) struct Session(Negentropy<'static, NegentropyStorageVector>);
+/// The relay side of one open reconciliation: a set in RAM, or a run of a history store read at each use.
+pub(crate) enum Session {
+    Vector(Negentropy<'static, NegentropyStorageVector>),
+    /// With the first read of the run that failed.
+    Run(Negentropy<'static, Run>, Arc<Mutex<Option<String>>>),
+}
+
+const TOO_MANY: &str = "blocked: too many query results";
 
 impl Session {
-    /// The set is `members`, the events of the relay that the filter reaches; `limit` does not cut it. Above
-    /// `max_sync` events the answer is the strfry refusal. An event at `created_at` 2^64 - 1 is left out:
-    /// negentropy reads that time as the open upper bound, so it cannot be a member
+    /// The set is `members`, `(created_at, id)` of the events of the relay that the filter reaches; `limit` does not
+    /// cut it. Above `max_sync` events the answer is the strfry refusal. An event at `created_at` 2^64 - 1 is left
+    /// out: negentropy reads that time as the open upper bound, so it cannot be a member
     /// (docs/spec/collect.md#req-walk, rule 10).
-    pub(crate) fn open(members: &[&Event], limits: Nip77) -> Result<Self, String> {
-        let members = || members.iter().filter(|e| e.created_at != u64::MAX);
+    pub(crate) fn open(members: &[(u64, EventId)], limits: Nip77) -> Result<Self, String> {
+        let members = || members.iter().filter(|(t, _)| *t != u64::MAX);
         if members().count() > limits.max_sync {
-            return Err("blocked: too many query results".to_owned());
+            return Err(TOO_MANY.to_owned());
         }
         let mut set = NegentropyStorageVector::with_capacity(members().count());
-        for e in members() {
-            set.insert(e.created_at, Id::from_byte_array(e.id.0))
-                .map_err(failed)?;
+        for (t, id) in members() {
+            set.insert(*t, Id::from_byte_array(id.0)).map_err(failed)?;
         }
         set.seal().map_err(failed)?;
         Negentropy::owned(set, limits.frame_max)
-            .map(Self)
+            .map(Self::Vector)
             .map_err(failed)
     }
 
-    /// The answer to one client message, and the ids it announces: those in its `IdList` ranges.
+    /// The set is a run of a history store, by the rules of `open`: the run holds no event at `created_at`
+    /// 2^64 - 1 (`Store::neg_open`).
+    pub(crate) fn run(run: Run, limits: Nip77) -> Result<Self, String> {
+        if run.len() > limits.max_sync {
+            return Err(TOO_MANY.to_owned());
+        }
+        let read = Arc::clone(&run.failed);
+        Negentropy::owned(run, limits.frame_max)
+            .map(|n| Self::Run(n, read))
+            .map_err(failed)
+    }
+
+    /// The answer to one client message, and the ids it announces: those in its `IdList` ranges. A read of the store
+    /// that failed in the answer makes it an error, whatever the crate returned.
     pub(crate) fn answer(&mut self, query: &[u8]) -> Result<(Vec<u8>, Vec<EventId>), String> {
-        let out = self.0.reconcile(query).map_err(failed)?;
+        let out = match self {
+            Self::Vector(n) => n.reconcile(query),
+            Self::Run(n, read) => {
+                let out = n.reconcile(query);
+                if let Some(e) = lock(read).as_ref() {
+                    return Err(format!("error: store: {e}"));
+                }
+                out
+            }
+        };
+        let out = out.map_err(failed)?;
         let ids = announced(&out);
         Ok((out, ids))
     }
