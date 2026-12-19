@@ -37,7 +37,9 @@ mutants entry only when no job of another name is queued, runs it in a clean che
 commit) under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
 children of dockerd: their compose files set the same cpuset), with TIMEOUT and a memory bound of
 MEM_KB: systemd-run --user --scope -p MemoryMax when it exists, else "ulimit -v" on Linux, else none (macOS has no
-"ulimit -v"); the result line says which. Then it writes one line to .git/longrun/results:
+"ulimit -v"); the result line says which. The bound of systemd holds the job's processes together, with no swap past
+it, and the kernel kills the process that passes it while the job goes on (OOMPolicy=continue): a mutant whose test
+allocates without bound is caught, and its entry runs on (#1780). Then it writes one line to .git/longrun/results:
   <UTC time> <job> ok|empty|failed count=<n> limit=<kind> secs=<n> commit=<sha>
 ok only with evidence: an exit of OK_EXIT (default 0) and the job's pattern counts more than 0 (a match with no number
 counts 1). empty: such an exit and no count, so nothing was proved. failed: any other exit, or the timeout of the job
@@ -78,9 +80,10 @@ paused.
 Tested: --self-test, with fake jobs, a fake gh, a fake docker, a slot lock it holds, a fake gates/write-path/run
 with the traps of the real one, and the entries of the job mutants (add, run, states, halves, comments, order) on a
 fake docker, a fake cargo and a fake gh; "add mutants" once on the real cargo mutants --list (501 mutants of writer and
-chain at 96250add: 10 entries, as docs/spec/code.md#mutants says). Not tested: systemd-run, a real long job, a real
-full gate beside a job, a container that docker fails to pause, and a job that names its compose project other than
-bigbrotr-<job>.
+chain at 96250add: 10 entries, as docs/spec/code.md#mutants says); where systemd-run works, the real bound: a process
+of a job that allocates without bound is killed alone, and the job goes on to its next step. Not tested: a real long
+job, a real full gate beside a job, a container that docker fails to pause, and a job that names its compose project
+other than bigbrotr-<job>.
 """
 import argparse, contextlib, datetime, fcntl, glob, io, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
@@ -418,11 +421,14 @@ def late(jobs, at):
             if j in jobs and jobs[j][2] and at - parse(t) > datetime.timedelta(hours=2 * jobs[j][2])]
 
 def bound():
-    """(the shell prefix that bounds memory, its name)."""
+    """(the shell prefix that bounds memory, its name). systemd: MemorySwapMax=0, or a process that allocates without
+    bound fills the swap of the host before its kill. OOMPolicy=continue (a scope takes it from systemd 253): the
+    default policy of the user manager, stop, ended the whole job at the first kill in it, so one mutant whose test
+    passed the bound failed its entry, where its test failing is the result: caught (#1780)."""
     if not MEM_KB:
         return "", "none"
     if shutil.which("systemd-run"):
-        return "systemd-run --user --scope --quiet -p MemoryMax=%dK " % MEM_KB, "systemd"
+        return "systemd-run --user --scope --quiet -p MemoryMax=%dK -p MemorySwapMax=0 -p OOMPolicy=continue " % MEM_KB, "systemd"
     if platform.system() == "Linux":
         return "ulimit -v %d; " % MEM_KB, "ulimit"
     return "", "none"
@@ -934,6 +940,45 @@ def self_test():
                                  + "echo rows 1", r"rows (\d+)", 24)}
         assert run_one("heavy", paused_long, fake) == "ok", "paused 1.5 s with a limit of 1 s: not killed"
         TIMEOUT = {}
+        print("--- the bound of systemd: a process that allocates without bound is killed alone, and the job goes on")
+        # The job (where systemd-run works, as run_one runs it) checks that its scope holds the bound and no swap, starts
+        # a sibling, and runs tail of /dev/zero, which has no line end: it allocates without bound, as the test of a
+        # mutant can. Then, as cargo-mutants between two mutants, it waits for the file go before its next step. The
+        # test writes go only after the user manager logged the kill: it logs it before it acts on OOMPolicy (systemd
+        # 257, src/core/cgroup.c, unit_check_oom), and with the default policy, stop, it stops the scope there.
+        if bound()[1] != "systemd":
+            print("not run: no systemd-run here")
+        else:
+            kept, MEM_KB, seen = MEM_KB, 65536, []
+            cg, hog, sib, ev, go = (os.path.join(ROOT, "oom." + n) for n in ("cg", "hog", "sib", "ev", "go"))
+            wait_go = "n=0; until [ -e %s ]; do n=$((n+1)); [ $n -lt 6000 ] || exit 1; sleep 0.05; done" % go
+            oom = {"oom": ("c=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); echo \"$c\" > %s; "
+                           "[ \"$(cat \"$c/memory.max\") $(cat \"$c/memory.swap.max\")\" = '%d 0' ] || { echo \"no bound: $c\"; exit 1; }; "
+                           "(%s; echo 0 > %s) & tail /dev/zero; echo $? > %s; %s; wait; grep '^oom_kill ' \"$c/memory.events\" > %s; "
+                           "echo rows 1" % (cg, MEM_KB * 1024, wait_go, sib, hog, wait_go, ev), r"rows (\d+)", 24)}
+
+            def logged():
+                unit = os.path.basename(open(cg).read().strip())
+                said = ""
+                for _ in range(2400):  # a hang guard; the id is SD_MESSAGE_UNIT_OUT_OF_MEMORY of systemd
+                    said = subprocess.run(["journalctl", "--user", "-q", "-o", "cat", "-u", unit,
+                                           "MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef"], capture_output=True, text=True).stdout
+                    if said:
+                        break
+                    time.sleep(0.05)
+                seen.append((said.strip(), subprocess.run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", unit],
+                                                          capture_output=True, text=True).stdout.strip()))
+                open(go, "w").close()
+            on_mark(logged, hog)
+            st = run_one("oom", oom, fake)
+            MEM_KB = kept
+            read = lambda path: open(path).read().split() if os.path.exists(path) else None
+            got = (st, seen, read(hog), read(sib), read(ev), lines("results")[-1])  # in the order of the job
+            assert read(hog) == ["137"], "no kill of the hog seen by the job (its scope has no bound, or the kill ended it): %s" % (got,)
+            assert seen[:1] and seen[0][0].endswith("A process of this unit has been killed by the OOM killer.") and seen[0][1] == "active", \
+                "the user manager logged no kill, or stopped the job at it: %s" % (got,)
+            assert st == "ok" and read(sib) == ["0"] and read(ev) == ["oom_kill", "1"], "the job did not go on as one kill: %s" % (got,)
+            assert lines("results")[-1].split()[3:5] == ["count=1", "limit=systemd"], got
         print("--- gates/write-path/run takes only the project this runner sets: another one is not removed")
         # cargo and docker are fakes that log their call and fail, so neither guard nor build reaches an engine.
         fakebin, called = os.path.join(ROOT, "bin"), os.path.join(ROOT, "write-path.calls")
@@ -1431,7 +1476,7 @@ def self_test():
         assert open(asked).read().split() == ["held"] * 3, "a run that ended ok asks READY once, before the start"
         STUDY, READY = {"dens": 523}, {}
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
-          "memory declarations, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock, a line with no entry), "
+          "the bound of systemd, memory declarations, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock, a line with no entry), "
           "pause while a full gate runs, the project of write-path, the write-path window, TERM then KILL after the grace, "
           "READY at the start and after a failure, under the hold and the TERM handler")
 
