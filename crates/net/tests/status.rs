@@ -76,12 +76,19 @@ mod status {
         silent_history().await;
     }
 
-    /// A relay that answers: the socket is `connected`, the outcome `answered`, and the live time is the time of its
-    /// last pushed event (the push log of the replay relay).
+    /// A relay that answers: the socket is `connected`, the outcome `answered`, the bucket full before the first
+    /// event, and the live time is the time of its last pushed event (the push log of the replay relay).
     async fn answers() {
         let net = replay(config(Vec::new(), 1, Vec::new())).await;
         let mut run = spawn(Some((&net, 0)), None);
         assert_eq!(run.open().await.method, Method::Live);
+        // Before the first event the bucket is full (docs/spec/collect.md#live): its burst, not 0.
+        settle().await;
+        let bucket = run.actor.status().bucket;
+        assert!(
+            (bucket - f64::from(limits().burst)).abs() < 1e-9,
+            "{bucket}"
+        );
         let now_s = u64::try_from(BASE_MS / 1_000).unwrap();
         for e in fixtures::synthetic_at(3, now_s) {
             net.publish(0, e);
@@ -310,6 +317,9 @@ mod status {
         assert!((ours - grew).abs() < 1e-6, "{ours} s against {grew} s");
         // The second span of the rate, from 10 s to 20 s, is past the burst: the bucket rate, never the push rate.
         assert!((99.0..=101.0).contains(&now.live_rate), "{}", now.live_rate);
+        // A socket that ended reads no event: its rate is 0.
+        run.actor.stop(Stop::Removed);
+        assert_eq!(run.actor.join().await.live_rate, 0.0);
     }
 
     /// Restricted: a relay that ends the live subscription with `CLOSED restricted:` and its own text, after a
@@ -398,6 +408,11 @@ mod status {
                 [Socket::Connected, Socket::Backoff, Socket::Connected]
             );
         }
-        assert_eq!(actor.status().socket, Socket::Connected);
+        // The connection that answered ends the run of failed ones and the wait of the ladder.
+        let s = actor.status();
+        assert_eq!(
+            (s.socket, s.failed_run, s.next_attempt_ms),
+            (Socket::Connected, 0, None)
+        );
     }
 }

@@ -10,16 +10,28 @@
 //!   LazyFS). An epoch of either is acknowledged; one logged without its `batch` row is lost.
 //! - The rows of each epoch: before the drop, while every acknowledged write is still in the cache, the drill reads
 //!   the live sightings of each window `(W before, W]` of the `batch` rows: their count and the xor of a hash of each
-//!   key. By W, every live copy received up to W is in an epoch up to that one, so a window holds its epochs' live
-//!   rows. After the drop and a start of collect, the same read must give the same answer. A row that collect
-//!   writes after the drop lands in no window: a live copy arrives after W of the last epoch, and the start repair
-//!   writes the journal rows of an epoch that was not acknowledged, received after that W too. A `req` row (the
-//!   recovery after the start) is not live. The log's rows bound the windows: more live rows in them than the epochs
-//!   logged means they hold rows of no acknowledged epoch, and the drill stops.
+//!   key. By W, every live copy received up to W is in an epoch up to that one or waits in a cold buffer (a month
+//!   that is not hot, docs/spec/flow.md#epoch), so the windows hold the live rows of the acknowledged epochs, and the
+//!   cold rows that the epoch in flight wrote before the kill. After the drop, as soon as ClickHouse answers, the
+//!   same read must give the same answer: nothing writes between the two reads. So, first, the drill stops the
+//!   inserts that the killed collect left running (the server goes on with an insert after its client died,
+//!   docs/spec/data.md#writer-stopped): one that landed between the reads would add its cold rows to a window. And
+//!   collect starts only after the second read: its start repair writes the sightings of the `epoch_journal` row of
+//!   the epoch in flight (docs/spec/collect.md#start-stop-crash, step 3.0) with their own `first_seen`, and a cold
+//!   copy among them was received before the last W, so it lands in the window of an acknowledged epoch, of which it
+//!   is no row. The log's rows bound the windows: more live rows in them than the epochs logged means they hold rows
+//!   of no acknowledged epoch, and the drill stops.
 //!
 //! A cycle checks every epoch acknowledged since the drill began, so a later loss of an earlier epoch (a merge whose
-//! part no fsync reached) is found too. Not covered: the live rows that an epoch took after its W (copies of a faster
+//! part no fsync reached) is found too, and so are the rows that an earlier start repair wrote. A window holds the
+//! cold rows of later epochs, so a lost part can change the window of an earlier epoch: the drill counts the windows
+//! that changed, which is 0 only when no acknowledged row of a window was lost, but which can differ from the number
+//! of epochs whose parts were lost. Not covered: the live rows that an epoch took after its W (copies of a faster
 //! relay), when no later epoch was acknowledged before the drop; they are at most one epoch of rows.
+//!
+//! The locator gaps and `doctor` are read after the start of collect, which marks the insert days of the last 24 h
+//! at its start. An event of the start repair counts as acknowledged there when its copy was received up to the last
+//! W; a body that the epoch in flight wrote has its insert day, a marked one, so its gap is no failure.
 //!
 //! The drill exits 1 when a cycle does not pass, after the report: the `tools/longrun` job `crash` then opens its
 //! issue. The held-out script `tests/acceptance/v0.2-crash.sh` judges the values of the report itself.
@@ -150,6 +162,38 @@ fn bad(line: &str) -> io::Error {
 /// The windows of the acknowledged epochs with a `batch` row.
 pub fn windows(acked: &[Acked]) -> BTreeSet<i64> {
     acked.iter().filter_map(|a| a.w_ms).collect()
+}
+
+/// The reads of a cycle around its drop, in the order that the module text gives: stop the inserts that the killed
+/// collect left running, read the prints of the windows of `acked` (`before`), run `lose` (the drop and the start of
+/// ClickHouse), read the prints again when ClickHouse answers (`after`), and only then run `start`, the start of
+/// collect, whose repair writes rows into the windows. Returns the epochs present and what `lose` returned.
+pub async fn around_the_drop<T>(
+    ch: &Ch,
+    db: &str,
+    acked: &[Acked],
+    lose: impl Future<Output = io::Result<T>>,
+    start: impl Future<Output = io::Result<()>>,
+) -> io::Result<(u64, T)> {
+    stop_inserts(ch, db)?;
+    let windows = windows(acked);
+    let before = prints(ch, db, &windows)?;
+    windows_hold_epochs(acked, &before)?;
+    let lost = lose.await?;
+    clickhouse_back(ch).await?;
+    let after = prints(ch, db, &windows)?;
+    start.await?;
+    Ok((present(acked, &before, &after), lost))
+}
+
+/// Stops each insert of the chain of collect into `db`, which carries a chain id `chain:<db>:<table>:<token>`
+/// (docs/spec/data.md#writer-stopped), and returns after each has ended. The answer would name the ids, which end in
+/// the token of `chain_token`: `FORMAT Null` keeps it on the server.
+fn stop_inserts(ch: &Ch, db: &str) -> io::Result<()> {
+    ch.query(&format!(
+        "KILL QUERY WHERE startsWith(query_id, 'chain:{db}:') SYNC FORMAT Null"
+    ))
+    .map(drop)
 }
 
 /// The epochs present after the drop: each has its `batch` row, and its window has the print it had before.
@@ -558,30 +602,28 @@ async fn cycles(
         let log = stack.run(&["logs", "--no-color", "--no-log-prefix", "collect"])?;
         std::fs::write(folder.join("collect.log"), &log)?;
         let acked = acked(&logged_epochs(&log), &batch(stack)?);
-        let windows = windows(&acked);
-        let before = prints(&ch, RECORD, &windows)?;
-        windows_hold_epochs(&acked, &before)?;
-        let dropped = stack.run(&["exec", "-T", "clickhouse", "drill-crash"])?;
-        let lost_unsynced_bytes = unsynced_bytes(&dropped).ok_or_else(|| {
-            io::Error::other(format!("drill-crash printed no unsynced_bytes: {dropped}"))
-        })?;
-        stack.run(&[
-            "exec",
-            "-T",
-            "clickhouse",
-            "sh",
-            "-c",
-            "echo > /run/drill/restart",
-        ])?;
-        clickhouse_back(&ch).await?;
-
+        let lose = async {
+            let dropped = stack.run(&["exec", "-T", "clickhouse", "drill-crash"])?;
+            let bytes = unsynced_bytes(&dropped).ok_or_else(|| {
+                io::Error::other(format!("drill-crash printed no unsynced_bytes: {dropped}"))
+            })?;
+            stack.run(&[
+                "exec",
+                "-T",
+                "clickhouse",
+                "sh",
+                "-c",
+                "echo > /run/drill/restart",
+            ])?;
+            Ok(bytes)
+        };
         // The next start of collect runs the repair of an unclean stop; a clean stop then empties the journal, so
         // doctor reads no epoch in flight.
-        start_collect(stack)?;
+        let (present_epochs, lost_unsynced_bytes) =
+            around_the_drop(&ch, RECORD, &acked, lose, async { start_collect(stack) }).await?;
         stack.run(&["stop", "--timeout", "40", "collect"])?;
         let journal = psql(stack, "SELECT count(*) FROM epoch_journal")?;
-        let after = prints(&ch, RECORD, &windows)?;
-        let w_last = windows.iter().next_back().copied().unwrap_or(0);
+        let w_last = windows(&acked).last().copied().unwrap_or(0);
         let gaps = gaps(&ch, RECORD, w_last)?;
         let marked = marked(stack)?;
         let (invariants, why) = if journal.trim() == "0" {
@@ -619,7 +661,7 @@ async fn cycles(
             cycle,
             load_s,
             acked_epochs: u64::try_from(acked.len()).unwrap_or(u64::MAX),
-            present_epochs: present(&acked, &before, &after),
+            present_epochs,
             lost_unsynced_bytes,
             locator_gaps: gaps.values().sum(),
             locator_gaps_outside_marked: outside(&gaps, &marked),
