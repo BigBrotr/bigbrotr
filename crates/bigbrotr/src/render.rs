@@ -373,6 +373,7 @@ pub(crate) fn ops(report: &OpsReport, style: &Style) -> String {
         OpsReport::Prune(doc) => prune(doc, style),
         OpsReport::Reconcile(doc) => doc.text(),
         OpsReport::Backup(doc) => doc.render(Marks::PIPE),
+        OpsReport::Restore(doc) => doc.render(Marks::PIPE),
     }
 }
 
