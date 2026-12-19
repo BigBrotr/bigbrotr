@@ -223,6 +223,10 @@ WEIGHTS='
 --test collect 102
 --test ops 101
 --test chain 74
+--test chain_1 19
+--test chain_2 19
+--test chain_3 19
+--test chain_4 19
 --bin bigbrotr 46
 --test neg 41
 --test config 40
