@@ -2,11 +2,14 @@
 //! counts, one relay, and the pages of its sessions and its checks. A field whose source comes in a later stage is
 //! `null` until then; the census defines the check fields (docs/spec/census.md#reading).
 
+use std::fmt;
+use std::ops::Deref;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{CheckStatus, Health, Later, Missing, Network, RelayState};
-use crate::relay_state::Words;
+use crate::relay_state::{CheckReason, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
 
@@ -172,9 +175,21 @@ pub struct RelayDoc {
     pub aliases: Vec<String>,
     /// The URL that differs only in the scheme, when it is a relay of the registry that is not an alias.
     pub twin: Option<String>,
+    /// The target that the registry keeps for this alias (`alias_of`, docs/spec/census.md#alias-row); null unless
+    /// `state` is `alias`.
+    pub alias_of: Option<String>,
     pub discovered: Discovered,
     pub refused: Refused,
-    pub pace: Pace,
+    pub limited: Limited,
+    /// Null for a relay with no `open` + `read` rounds: an alias, a blocked relay, a relay outside `[collect] relays`
+    /// (docs/spec/census.md#scope). A `down` relay that collect reads keeps it, so the stale rule of
+    /// docs/spec/api.md#conventions has its interval: both intervals are the larger of 900 and the nominal wait after
+    /// the relay's last failed connection, `retry::failure` of the failures of that run and the time from the first of
+    /// them to the last, with no spread (docs/spec/collect.md#backoff). The run is the failed connections of both
+    /// roles in a row, with no answered round between them. An answered reconnect does not change it: the value of the
+    /// run that just ended holds while the relay is `down`, until the census judges that round. `stretched` is false:
+    /// the ladder has no stretch.
+    pub pace: Option<Pace>,
     /// Null for a relay that is not collected.
     pub live: Option<Live>,
     pub copies: Copies,
@@ -223,13 +238,143 @@ pub struct RefusedAnswer {
     pub via: Option<String>,
 }
 
-/// The interval of the `open` + `read` check of this relay (docs/spec/census.md#pace).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Pace {
+/// The `limited` rounds of the relay in the window as given; `Limited::try_from` checks them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LimitedRounds {
+    pub window: String,
+    /// The rounds whose outcome is `limited` (docs/spec/census.md#health-evidence).
+    pub count: u64,
+    /// The answer of the last of them; null with `count` 0.
+    pub answer: Option<LimitedAnswer>,
+}
+
+/// The `limited` rounds of the relay in 24 h, with the answer of the last one: the facts of the `limited` line of
+/// docs/spec/census.md#reading. A count with no answer, or an answer with no count, is never built and never read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "LimitedRounds", into = "LimitedRounds")]
+pub struct Limited(LimitedRounds);
+
+impl Deref for Limited {
+    type Target = LimitedRounds;
+
+    fn deref(&self) -> &LimitedRounds {
+        &self.0
+    }
+}
+
+impl From<Limited> for LimitedRounds {
+    fn from(l: Limited) -> LimitedRounds {
+        l.0
+    }
+}
+
+impl TryFrom<LimitedRounds> for Limited {
+    type Error = RuleError;
+
+    fn try_from(l: LimitedRounds) -> Result<Limited, RuleError> {
+        if (l.count == 0) != l.answer.is_none() {
+            return Err(RuleError(
+                "limited: an answer exactly when the count is above 0",
+            ));
+        }
+        if let Some(a) = &l.answer {
+            // The dial guard wins: an address it blocks is never a `limited` round (census.md#health-evidence).
+            if a.reason == CheckReason::BlockedAddress {
+                return Err(RuleError("limited: blocked-address is never limited"));
+            }
+            // census.md#check-result: `http_status` with the reason `http`, the kept headers with an HTTP answer.
+            if a.http_status.is_some() != (a.reason == CheckReason::Http) {
+                return Err(RuleError(
+                    "limited: an HTTP status comes with the reason http",
+                ));
+            }
+            if a.retry_after.is_some() && a.http_status.is_none() {
+                return Err(RuleError("limited: Retry-After comes with an HTTP answer"));
+            }
+        }
+        Ok(Limited(l))
+    }
+}
+
+/// What the new connection of a `limited` round got, as its `checks` row keeps it (docs/spec/census.md#check-result).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LimitedAnswer {
+    pub reason: CheckReason,
+    /// The HTTP status of the upgrade answer when the reason is `http`.
+    pub http_status: Option<u16>,
+    /// The `Retry-After` header of that answer; null without it.
+    pub retry_after: Option<String>,
+}
+
+/// The pace of the relay as given; `Pace::try_from` checks it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PaceFields {
+    /// The interval of the `open` + `read` check of this relay.
     pub interval_s: u32,
+    /// The interval that docs/spec/census.md#cadence gives the relay before the host ceiling: 1800 for an `active`
+    /// relay that is up or flaky, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for
+    /// an `active` one that refuses with HTTP 403 for 7 days.
+    pub base_interval_s: u32,
     /// The host ceiling of the connection budget lengthened the interval.
     pub stretched: bool,
+    /// The host whose connections the budget counts, after the URL rules.
+    pub host: String,
+    /// The `active` relays of `host`.
+    pub host_active_relays: u64,
+    /// New connections per host in an hour, from all roles together.
+    pub host_ceiling_per_h: u32,
 }
+
+/// The interval of the `open` + `read` check of this relay and the host facts that set it: the facts of the `pace`
+/// line of docs/spec/census.md#reading (docs/spec/census.md#pace, step 2). `stretched` is true exactly when the
+/// interval is longer than the base one; a pace that says otherwise is never built and never read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "PaceFields", into = "PaceFields")]
+pub struct Pace(PaceFields);
+
+impl Deref for Pace {
+    type Target = PaceFields;
+
+    fn deref(&self) -> &PaceFields {
+        &self.0
+    }
+}
+
+impl From<Pace> for PaceFields {
+    fn from(p: Pace) -> PaceFields {
+        p.0
+    }
+}
+
+impl TryFrom<PaceFields> for Pace {
+    type Error = RuleError;
+
+    fn try_from(p: PaceFields) -> Result<Pace, RuleError> {
+        if p.interval_s < p.base_interval_s {
+            return Err(RuleError(
+                "pace: the host ceiling never shortens the interval",
+            ));
+        }
+        if p.stretched != (p.interval_s > p.base_interval_s) {
+            return Err(RuleError(
+                "pace: stretched exactly when the interval is longer than the base",
+            ));
+        }
+        Ok(Pace(p))
+    }
+}
+
+/// The fields of a relay document section that break the rule of its spec section; the text names the rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuleError(pub &'static str);
+
+impl fmt::Display for RuleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for RuleError {}
 
 /// The collect side of the relay at the time of the read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

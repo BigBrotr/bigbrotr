@@ -1,6 +1,8 @@
 //! `bigbrotr.event/1` (docs/spec/api.md#res-event) and `bigbrotr.sightings/1` (docs/spec/api.md#res-sightings): one
 //! event with its presence summary, and the presence word of each collected relay with its proof.
 
+use std::num::NonZeroU64;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +30,10 @@ pub struct EventDoc {
     /// `meta`, and with provenance `off`.
     pub write_relays: Option<WriteRelays>,
     pub marks: Marks,
+    /// Every stored version of the event's coordinate (docs/spec/data.md#current-state), this one included, so never
+    /// 0; null for a kind that is neither replaceable nor addressable, and for an addressable event stored at `meta`,
+    /// which keeps no `d`.
+    pub versions: Option<NonZeroU64>,
     /// Null when a count does not fit in the request budget, and before v0.4.
     pub references: Option<References>,
     pub missing: Missing,

@@ -610,7 +610,7 @@ alerts      none
 
 | Line | Field of `bigbrotr.relay/1` | From |
 |---|---|---|
-| header | `url`, `network`, `state`, `health`, `class` | v0.3 |
+| header | `url`, `network`, `state` (with `alias_of` for an alias), `health`, `class` | v0.3 |
 | discovered | `discovered` | v0.3 |
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
@@ -622,7 +622,7 @@ alerts      none
 | checks | `latest.open` (with `phases_ms`, `family`), `latest.read`, `latest.write` | v0.3 (`open`, `read`); `write` v0.5 |
 | latency | `latency` | v0.3 |
 | rounds | `open_success` | v0.3 |
-| refused, limited, pace | `refused`, `open_success.limited` over 24 h, `pace`, in the exact text of [census.md#reading](census.md#reading), only when they apply | v0.3 |
+| refused, limited, pace | `refused`, `limited`, `pace`, in the exact text of [census.md#reading](census.md#reading), only when they apply | v0.3 |
 | nip11, ssl, dns · http | `latest.nip11` (with `declared_nips`, `limitation`, `retention`), `tested_nips`, `latest.ssl`, `latest.dns`, `latest.http`; for an address in the CDN ranges `dns · http` adds "behind CDN <provider>" and `geo · net` prints the ASN as "edge network" | v0.5 |
 | alerts | `alerts` | v0.3 (`SoleSourceHigh`, `ListedRelayDown`); census facts v0.5 |
 
@@ -726,7 +726,7 @@ Release: v0.3 (`status`), v0.5 (`discover`, the full status)
 <a id="event"></a>
 ## event
 
-`event` answers "do you have this event, from which relays, since when?" in three blocks: the event, where it was seen, and where its absence is proven. It accepts hex, `note1…`, `nevent1…`, `naddr1…` and `kind:pubkey:d`. A coordinate (`naddr`, `kind:pubkey:d`) gives the current version of that addressable or replaceable event, with the number of older versions; their rows carry `marks.replaced` ([data.md#current-state](data.md#current-state)).
+`event` answers "do you have this event, from which relays, since when?" in three blocks: the event, where it was seen, and where its absence is proven. It accepts hex, `note1…`, `nevent1…`, `naddr1…` and `kind:pubkey:d`. A coordinate (`naddr`, `kind:pubkey:d`) gives the current version of that addressable or replaceable event, with the number of its stored versions (`versions` of `bigbrotr.event/1`, "current version of 3"); the older ones carry `marks.replaced` ([data.md#current-state](data.md#current-state)).
 
 The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigbrotr.sightings/1` (the relays that served or announced it), and nothing more ([api.md#res-event](api.md#res-event), [api.md#res-sightings](api.md#res-sightings)). It leads with the author's own write relays, the comparison a person has in mind, then the presence line in the four words `served`, `announced`, `absent`, `unknown` over the collected relays at one instant ([data.md#presence](data.md#presence)). `unknown` is printed with its split by reason (`unknown_by_reason`).
 
