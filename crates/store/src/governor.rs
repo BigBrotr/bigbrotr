@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Credit;
 use tokio::sync::{mpsc, watch};
@@ -602,9 +602,7 @@ impl Governor {
         // The delayed and rejected inserts of this tick: none known when the counters were not read now or had no base.
         let counted = read.as_ref().filter(|_| based).map(|(s, _)| s);
         let delayed_tick = counted.map(|s| s.delayed_inserts);
-        let rejected = self
-            .refusals
-            .key(at, counted.map(|s| s.rejected_inserts));
+        let rejected = self.refusals.key(at, counted.map(|s| s.rejected_inserts));
         if known {
             self.last = read;
         }
@@ -625,6 +623,9 @@ impl Governor {
         }
         if let Some(n) = rejected {
             stages["store"]["rejected_inserts"] = n.into();
+        }
+        if let Some(ms) = self.refusals.newest_ms() {
+            stages["store"]["rejected_at_ms"] = ms.into();
         }
         if let Some(part) = self.collect_part() {
             stages["collect"] = part;
@@ -752,16 +753,22 @@ struct Sizes {
 struct Refusals(Vec<(SystemTime, u64)>);
 
 impl Refusals {
-    /// Takes over the refusals of `row`, written by another governor (or an earlier start of this one), at its `at`:
-    /// they stay until the window passes that time. A key that is no count is no refusal.
+    /// Takes over the refusals of `row`, written by another governor (or an earlier start of this one): its count at
+    /// the time of its newest refusal (`rejected_at_ms`, else the time of the row), so a chain of new governors, as a
+    /// job's tick before each block, never holds a count past its window. Never later than the row: a later time would
+    /// hold the count past the window. A key that is no count is no refusal.
     fn carry(&mut self, row: &row::Governor) {
-        let n = row
-            .stages
-            .get("store")
-            .and_then(|s| s.get("rejected_inserts"))
-            .and_then(serde_json::Value::as_u64);
-        if let Some(n) = n.filter(|n| *n > 0) {
-            self.0.push((row.at, n));
+        let store = row.stages.get("store");
+        let key = |k: &str| {
+            store
+                .and_then(|s| s.get(k))
+                .and_then(serde_json::Value::as_u64)
+        };
+        let newest = key("rejected_at_ms")
+            .and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+            .map_or(row.at, |t| t.min(row.at));
+        if let Some(n) = key("rejected_inserts").filter(|n| *n > 0) {
+            self.0.push((newest, n));
         }
     }
 
@@ -773,10 +780,25 @@ impl Refusals {
         if let Some(n) = counted.filter(|n| *n > 0) {
             self.0.push((at, n));
         }
-        self.0
-            .retain(|(t, _)| at.duration_since(*t).map_or(true, |age| age < REFUSED_WINDOW));
-        let sum = self.0.iter().fold(0_u64, |sum, (_, n)| sum.saturating_add(*n));
+        self.0.retain(|(t, _)| {
+            at.duration_since(*t)
+                .map_or(true, |age| age < REFUSED_WINDOW)
+        });
+        let sum = self
+            .0
+            .iter()
+            .fold(0_u64, |sum, (_, n)| sum.saturating_add(*n));
         (counted.is_some() || sum > 0).then_some(sum)
+    }
+
+    /// The time of the newest refusal of the window, Unix ms; `None` when it holds none.
+    fn newest_ms(&self) -> Option<u64> {
+        let newest = self.0.iter().map(|(t, _)| *t).max()?;
+        let ms = newest
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        Some(u64::try_from(ms).unwrap_or(u64::MAX))
     }
 }
 
@@ -899,7 +921,7 @@ mod tests {
     // Property: `rejected_inserts` holds each counted refusal from the tick that counted it until 60 s after it, never
     // less: a reader that reads one row in each minute sees it, also when two ticks fall between two reads (the
     // finding on #1773) and when a new governor replaces the row at its first tick, which has no base (it carries the
-    // row's count at the row's time). A tick that counted nothing writes no key unless the window holds a refusal, so
+    // row's count at the time of its newest refusal, so a chain of new governors drops it on time). A tick that counted nothing writes no key unless the window holds a refusal, so
     // no reader takes an unmeasured 0; a tick that counted 0 with an empty window writes 0, and the alert ends.
     // Hostile keys (no number, negative, a fraction, a string) carry nothing; a clock set back drops nothing; a sum
     // past u64 saturates. Source of truth: docs/spec/flow.md#status (`rejected_inserts`, the window of 60 s) and the
@@ -918,23 +940,55 @@ mod tests {
         // A tick that cannot read the counters keeps the measured refusals of its window.
         assert_eq!(w.key(t(50), None), Some(3));
         // The edge: 59.999 s after the tick that counted the 2 it holds, at 60 s it is gone.
-        assert_eq!(
-            w.key(t(79) + Duration::from_millis(999), Some(0)),
-            Some(3)
-        );
+        assert_eq!(w.key(t(79) + Duration::from_millis(999), Some(0)), Some(3));
         assert_eq!(w.key(t(80), Some(0)), Some(1));
         assert_eq!(w.key(t(100), Some(0)), Some(0));
         assert_eq!(w.key(t(110), None), None);
 
         // The finding: collect counts 1 at t=0, a job's first governor ticks at t=3 with no base.
         let mut job = Refusals::default();
-        job.carry(&row_with(t(0), serde_json::json!({ "rejected_inserts": 1 })));
+        job.carry(&row_with(
+            t(0),
+            serde_json::json!({ "rejected_inserts": 1 }),
+        ));
         assert_eq!(job.key(t(3), None), Some(1));
         assert_eq!(job.key(t(13), Some(0)), Some(1));
         assert_eq!(job.key(t(60), Some(0)), Some(0));
+        // A new governor before each block of a job: each carries the time of the refusal, not of the row before.
+        let ms = |s: u64| (1_000 + s) * 1_000;
+        let mut row = row_with(
+            t(0),
+            serde_json::json!({ "rejected_inserts": 2, "rejected_at_ms": ms(0) }),
+        );
+        for (tick, want) in [(20, Some(2)), (40, Some(2)), (59, Some(2)), (60, None)] {
+            let mut fresh = Refusals::default();
+            fresh.carry(&row);
+            let key = fresh.key(t(tick), None);
+            assert_eq!(key, want, "block at {tick}");
+            let mut store = serde_json::json!({});
+            if let Some(n) = key {
+                store["rejected_inserts"] = n.into();
+            }
+            if let Some(m) = fresh.newest_ms() {
+                store["rejected_at_ms"] = m.into();
+            }
+            let at_ms = key.map(|_| serde_json::Value::from(ms(0)));
+            assert_eq!(store.get("rejected_at_ms"), at_ms.as_ref());
+            row = row_with(t(tick), store);
+        }
+        // A time after its row is the row's time: a hostile far time never holds the count past the window.
+        let mut ahead = Refusals::default();
+        ahead.carry(&row_with(
+            t(0),
+            serde_json::json!({ "rejected_inserts": 1, "rejected_at_ms": u64::MAX }),
+        ));
+        assert_eq!(ahead.key(t(60), None), None);
         // A carried row older than the window is no refusal now.
         let mut late = Refusals::default();
-        late.carry(&row_with(t(0), serde_json::json!({ "rejected_inserts": 4 })));
+        late.carry(&row_with(
+            t(0),
+            serde_json::json!({ "rejected_inserts": 4 }),
+        ));
         assert_eq!(late.key(t(0) + REFUSED_WINDOW, None), None);
 
         for hostile in [
@@ -943,7 +997,8 @@ mod tests {
             serde_json::json!({ "rejected_inserts": -1 }),
             serde_json::json!({ "rejected_inserts": 1.5 }),
             serde_json::json!({ "rejected_inserts": "9" }),
-            serde_json::json!({ "rejected_inserts": 0 }),
+            serde_json::json!({ "rejected_inserts": 0, "rejected_at_ms": 1 }),
+            serde_json::json!({ "rejected_at_ms": 1_001_000 }),
             serde_json::json!("store"),
         ] {
             let mut w = Refusals::default();

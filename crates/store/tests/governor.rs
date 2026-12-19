@@ -1370,7 +1370,7 @@ async fn store_part_has_delayed_inserts() {
     assert!(store.get("record_bytes").is_some(), "{store}");
 }
 
-/// `n` inserts into `table`, each refused by the engine with `TOO_MANY_PARTS` (code 252).
+/// `n` inserts into `table`, each refused by the engine with `TOO_MANY_PARTS` (code 252): an insert that passes fails.
 async fn refuse(db: &TempDb, table: &str, n: u64) {
     for x in 0..n {
         let e = db
@@ -1378,7 +1378,7 @@ async fn refuse(db: &TempDb, table: &str, n: u64) {
             .query(&format!("INSERT INTO {table} VALUES ({x})"))
             .execute()
             .await
-            .expect_err("an insert past parts_to_throw_insert");
+            .unwrap_err();
         assert!(e.to_string().contains("Code: 252"), "{e}");
     }
 }
@@ -1399,8 +1399,9 @@ fn rejected_key(store: &serde_json::Value) -> Option<u64> {
 // the refusal (the race of the finding on #1773: two ticks between two reads of maintain); a tick 60 s after the tick
 // that counted it drops it, and a tick with no refusal in its window writes 0. The first tick on an empty row writes
 // no key. Race: a new governor (a job's tick that replaces the row of collect) carries the count of the row at its
-// first tick, which has no base, and drops it 60 s after the row's time. Restricted: a tick that cannot read the
-// engine keeps a refusal of its window, and writes no key once the window holds none.
+// first tick, which has no base, with `rejected_at_ms`, the time of the tick that counted it; a chain of new governors
+// (a job's tick before each block) drops it 60 s after that time. Restricted: a tick that cannot read the engine
+// keeps a refusal of its window, and writes no key once the window holds none.
 // Source of truth: `system.events` read by the test around each tick and the refusals that the test caused (each
 // answered with code 252); docs/spec/flow.md#status (`rejected_inserts`, the window of 60 s; the column `rejected` is
 // the engine counter) and #governor (the difference of the last value).
@@ -1415,7 +1416,10 @@ async fn store_part_has_rejected_inserts() {
     .execute()
     .await
     .unwrap();
-    ch.query("SYSTEM STOP MERGES refuse").execute().await.unwrap();
+    ch.query("SYSTEM STOP MERGES refuse")
+        .execute()
+        .await
+        .unwrap();
     ch.query("INSERT INTO refuse VALUES (0)")
         .execute()
         .await
@@ -1434,7 +1438,10 @@ async fn store_part_has_rejected_inserts() {
     refuse(&db, "refuse", 3).await;
     t += 10;
     let (b, a, store) = counted_tick(&mut g, &db, t, REJECTED).await;
-    assert!(b - after >= 3, "the 3 own refusals are not counted: {b} - {after}");
+    assert!(
+        b - after >= 3,
+        "the 3 own refusals are not counted: {b} - {after}"
+    );
     let counted = rejected_key(&store).unwrap();
     assert!(
         (b - after..=a - before).contains(&counted),
@@ -1443,7 +1450,11 @@ async fn store_part_has_rejected_inserts() {
         a - before
     );
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!((b..=a).contains(&column(&r)), "{} not in {b}..={a}", r.rejected);
+    assert!(
+        (b..=a).contains(&column(&r)),
+        "{} not in {b}..={a}",
+        r.rejected
+    );
     (before, after) = (b, a);
 
     // 10 s later, inside the window: the refusal stays, plus what other tests made refuse.
@@ -1483,13 +1494,28 @@ async fn store_part_has_rejected_inserts() {
     refuse(&db, "refuse", 1).await;
     t += window;
     g.tick(db.store(), time(t)).await.unwrap();
-    let held = rejected_key(&stages_by_sql(&db).await.unwrap()["store"]).unwrap();
+    let store = stages_by_sql(&db).await.unwrap()["store"].clone();
+    let held = rejected_key(&store).unwrap();
     assert!(held >= 1, "{held}");
+    let newest = serde_json::Value::from(t * 1_000);
+    assert_eq!(store.get("rejected_at_ms"), Some(&newest), "{store}");
     let (mut job, _jw) = new_governor(&pool, metrics::StoreMetrics::default());
     let (b, a, store) = counted_tick(&mut job, &db, t + 3, REJECTED).await;
     assert_eq!(rejected_key(&store), Some(held), "carried: {store}");
+    assert_eq!(store.get("rejected_at_ms"), Some(&newest), "{store}");
     (before, after) = (b, a);
-    // 60 s after the row's time the carried count is gone: only what the job counted from its base.
+    // A new governor before each block of a job carries the time of the refusal, not of the row: inside the window
+    // it holds the count, 60 s after the refusal it writes no key.
+    let (mut block, _bw) = new_governor(&pool, metrics::StoreMetrics::default());
+    block.tick(db.store(), time(t + 30)).await.unwrap();
+    let store = stages_by_sql(&db).await.unwrap()["store"].clone();
+    assert_eq!(rejected_key(&store), Some(held), "second block: {store}");
+    let (mut block, _bw) = new_governor(&pool, metrics::StoreMetrics::default());
+    block.tick(db.store(), time(t + window)).await.unwrap();
+    let store = stages_by_sql(&db).await.unwrap()["store"].clone();
+    assert_eq!(rejected_key(&store), None, "past the window: {store}");
+    assert_eq!(store.get("rejected_at_ms"), None, "{store}");
+    // 60 s after the refusal the carried count is gone: only what the job counted from its base.
     let (b, a, store) = counted_tick(&mut job, &db, t + window, REJECTED).await;
     let got = rejected_key(&store).unwrap();
     assert!(
@@ -1518,5 +1544,8 @@ async fn store_part_has_rejected_inserts() {
     assert_eq!(rejected_key(&store), None, "unread, past: {store}");
     assert!(store.get("record_bytes").is_some(), "{store}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!(column(&r) >= after, "the column keeps the last counter: {r:?}");
+    assert!(
+        column(&r) >= after,
+        "the column keeps the last counter: {r:?}"
+    );
 }
