@@ -5,7 +5,15 @@
 use crate::{Error, ch_error, pg_error};
 
 /// The tables of the inserts that the chain of collect waits for with no deadline: the inserts with a chain id.
-const TABLES: [&str; 4] = ["relays", "events", "sightings", "sessions"];
+const TABLES: [&str; 7] = [
+    "relays",
+    "hosts",
+    "events",
+    "sightings",
+    "checks",
+    "sessions",
+    "samples",
+];
 
 /// How long the engine may take to stop a query that holds a chain id: above the longest measured `events` step (33 s).
 const STOP_WAIT_MS: &str = "60000";

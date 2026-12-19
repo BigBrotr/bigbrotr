@@ -95,6 +95,9 @@ pub struct Cold {
     /// Per relay, the final rows and the `wanted` deletes that wait for its cold rows and the rows sent after one of
     /// them that move the same cursor, in the order they came.
     held: HashMap<RelayId, VecDeque<Held>>,
+    /// The samples of each session whose final row has not come yet: they go out with that row
+    /// (docs/spec/flow.md#cold-wait).
+    samples: HashMap<bigbrotr_core::SessionId, Vec<super::SampleRow>>,
     /// The cold rows sent so far: the number of the next one.
     sent: u64,
     /// The `pinned` time of each relay as the epochs sealed so far leave it: the value of the cursor rows once the
@@ -124,8 +127,8 @@ struct Share {
 }
 
 enum Held {
-    /// A final row, and the change of its relay's live `pos` that rides with it.
-    Final(SessionRow, Change),
+    /// A final row, the change of its relay's live `pos` that rides with it, and its samples.
+    Final(SessionRow, Change, Vec<super::SampleRow>),
     /// A cursor move, and the number of cold rows sent before it that it waits for: 0 for a move without `wanted`
     /// deletes, which waits only for the held rows before it.
     Move(CursorMove, u64),
@@ -136,19 +139,26 @@ impl Held {
     /// that moves one of them.
     fn streams(&self) -> Vec<Stream> {
         match self {
-            Held::Final(s, pos) => s.streams(*pos).collect(),
+            Held::Final(s, pos, _) => s.streams(*pos).collect(),
             Held::Move(c, _) => vec![c.stream],
         }
     }
 }
 
-/// A final row and the change of its relay's live `pos` into one epoch: the change commits in the transaction that
-/// acknowledges the row (docs/spec/collect.md#live).
-fn push_final(open: &mut Epoch, s: SessionRow, pos: Change) {
+/// A final row, the change of its relay's live `pos` and its samples into one epoch: the change commits in the
+/// transaction that acknowledges the row (docs/spec/collect.md#live), and the samples are written with it
+/// (docs/spec/data.md#samples). A sample of another relay than its session's is a fault of collect: it is logged and
+/// not written.
+fn push_final(open: &mut Epoch, s: SessionRow, pos: Change, samples: Vec<super::SampleRow>) {
     if pos != Change::Keep {
         open.push_cursor(live(s.relay, pos, Change::Keep));
     }
     open.push_session(s);
+    for sample in samples {
+        if let Err(e) = open.push_sample(sample) {
+            tracing::error!(error = %e, "a sample of collect refused");
+        }
+    }
 }
 
 /// A move of the live cursor of `relay`.
@@ -174,6 +184,7 @@ impl Cold {
             quota: w.inputs.cold_quota,
             hold: false,
             held: HashMap::new(),
+            samples: HashMap::new(),
             sent: 0,
             pinned: w.pinned.iter().copied().collect(),
             published: w.cold.clone(),
@@ -228,6 +239,10 @@ impl Cold {
     /// one of its cursors: a clear of the live `pos` that passed a later set would lose the start of a gap
     /// (docs/spec/flow.md#move-order). A held row of the relay's other cursor does not hold it.
     pub fn session(&mut self, open: &mut Epoch, s: SessionRow, pos: Change) {
+        let samples = match s.status {
+            Status::Open => Vec::new(),
+            _ => self.samples.remove(&s.id).unwrap_or_default(),
+        };
         let wait = s.status != Status::Open
             && (s.streams(pos).any(|m| self.holds(s.relay, m))
                 || self.oldest(s.relay).is_some_and(|p| p <= s.ended_ms));
@@ -235,10 +250,16 @@ impl Cold {
             self.held
                 .entry(s.relay)
                 .or_default()
-                .push_back(Held::Final(s, pos));
+                .push_back(Held::Final(s, pos, samples));
         } else {
-            push_final(open, s, pos);
+            push_final(open, s, pos, samples);
         }
+    }
+
+    /// A sample of a session, before its final row: it waits for that row and goes out with it. The samples of a
+    /// session that never gets a final row (a crash, a stop) are never written (docs/spec/data.md#samples).
+    pub fn sample(&mut self, s: super::SampleRow) {
+        self.samples.entry(s.session).or_default().push(s);
     }
 
     /// A cursor move: it waits behind the held rows of its relay that move its cursor, so it never lands before the
@@ -303,7 +324,7 @@ impl Cold {
                 let streams = next.streams();
                 let wait = streams.iter().any(|m| waiting.contains(m))
                     || match &next {
-                        Held::Final(s, _) => pinned.get(relay).is_some_and(|&p| p <= s.ended_ms),
+                        Held::Final(s, ..) => pinned.get(relay).is_some_and(|&p| p <= s.ended_ms),
                         Held::Move(_, before) => first.get(relay).is_some_and(|n| n < before),
                     };
                 if wait {
@@ -312,7 +333,7 @@ impl Cold {
                     continue;
                 }
                 match next {
-                    Held::Final(s, pos) => push_final(open, s, pos),
+                    Held::Final(s, pos, samples) => push_final(open, s, pos, samples),
                     Held::Move(c, _) => open.push_cursor(c),
                 }
             }
