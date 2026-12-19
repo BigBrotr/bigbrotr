@@ -800,6 +800,131 @@ async fn stale_announcement_pauses_no_role() {
     assert_eq!(announcement(&db).await, None);
 }
 
+/// The advisory locks in shared mode of this database, granted or asked for: only the schema lock is taken in that
+/// mode (docs/spec/deploy.md#upgrade).
+async fn shared_locks(db: &TempDb) -> i64 {
+    db.postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ShareLock' \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property: `migrations::announcement`, the read of a role that paused for a migration, takes no schema lock, held or
+// asked for, so `migrate` never waits for it nor names it (docs/spec/collect.md#start-stop-crash, "An upgrade": the
+// paused role "releases the schema lock, and waits"; docs/spec/deploy.md#upgrade, step 4: `migrate` "names the roles
+// that still hold the lock"). While a session holds the schema lock in exclusive mode, as `migrate` does while it
+// applies, and a `migrate` waits with its row, the read returns that row at once: a read that took or asked for the
+// lock would wait behind the exclusive hold until HANG. Hostile: a row that a killed `migrate` left (written by SQL, no
+// `migrate` holds its lock) reads `None`, also under that hold. Race: reads in a loop while a `migrate` waits for a
+// role that never lets go and gives up: it names that role alone. Restricted: the reader's store is the ClickHouse user
+// `collect`; PostgreSQL has its one role (docs/spec/code.md#isolation). Sources of truth: pg_locks; the `migrate` of
+// the store, which writes the row and gives up after 300 s of its clock; the key of the schema lock as #624 names it,
+// 0x6262736368656d61 ("bbschema").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announcement_read_takes_no_lock() {
+    let db = TempDb::new().await;
+    let reader = Arc::new(db.store_as("collect").await);
+    let bbschema = 0x6262_7363_6865_6d61_i64;
+    let blocker = new_session(&db).await;
+    blocker
+        .execute("SELECT pg_advisory_lock($1)", &[&bbschema])
+        .await
+        .unwrap();
+    let left = Announce {
+        version: "9999_left_by_a_kill".to_owned(),
+        at: std::time::SystemTime::now(),
+    };
+    migration_announce::write(db.postgres(), &left)
+        .await
+        .unwrap();
+    let read = timeout(HANG, migrations::announcement(&reader))
+        .await
+        .expect("the read waits behind the exclusive hold");
+    assert_eq!(read.unwrap(), None, "a row left by a killed migrate");
+
+    let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
+    let chain = with(&extra);
+    let clock = Manual::new(0);
+    let o = Options {
+        files: files(&chain[..chain.len() - 1]),
+        clock: &clock,
+        ..Options::new()
+    };
+    let mut run = pin!(migrations::run(db.store(), &o));
+    let mut asked = clock.deadline();
+    tokio::select! {
+        r = &mut run => panic!("migrate ended with the lock held in exclusive mode: {r:?}"),
+        _ = asked.wait_for(|d| *d == Some(300_000)) => {}
+    }
+    let read = timeout(HANG, migrations::announcement(&reader))
+        .await
+        .expect("the read waits behind the exclusive hold");
+    assert_eq!(read.unwrap().unwrap().version, extra[0].full_name());
+    assert_eq!(shared_locks(&db).await, 0);
+    blocker
+        .execute("SELECT pg_advisory_unlock($1)", &[&bbschema])
+        .await
+        .unwrap();
+    let doc = timeout(HANG, run).await.unwrap().unwrap();
+    assert_eq!(doc.applied.len(), 1);
+    assert_eq!(doc.applied[0].name, "probe");
+    assert_eq!(migrations::announcement(&reader).await.unwrap(), None);
+
+    // A role that never lets go, a `migrate` that waits for it, and reads in a loop across its give-up.
+    let holder = SchemaLock::shared(db.store(), "census")
+        .await
+        .unwrap()
+        .unwrap();
+    let pid = pid_of(&db, "census").await;
+    let clock = Manual::new(1_000);
+    let o = Options {
+        files: files(&chain),
+        clock: &clock,
+        ..Options::new()
+    };
+    let mut run = pin!(migrations::run(db.store(), &o));
+    let mut asked = clock.deadline();
+    tokio::select! {
+        r = &mut run => panic!("migrate ended with the holder still there: {r:?}"),
+        _ = asked.wait_for(|d| *d == Some(301_000)) => {}
+    }
+    // The reads that saw the row; the loop ends at the first read after the give-up deleted it.
+    let (count, mut counted) = tokio::sync::watch::channel(0_u32);
+    let reads = tokio::spawn({
+        let reader = Arc::clone(&reader);
+        async move {
+            loop {
+                if migrations::announcement(&reader).await.unwrap().is_none() {
+                    return;
+                }
+                count.send_modify(|n| *n += 1);
+            }
+        }
+    });
+    timeout(HANG, counted.wait_for(|n| *n >= 3))
+        .await
+        .unwrap()
+        .unwrap();
+    clock.set(301_000);
+    let e = timeout(HANG, run).await.unwrap().unwrap_err();
+    timeout(HANG, reads).await.unwrap().unwrap();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let msg = e.to_string();
+    assert_eq!(msg.matches("(pid ").count(), 1, "{msg}");
+    assert!(
+        msg.contains("bigbrotr census") && msg.contains(&format!("pid {pid},")),
+        "{msg}"
+    );
+    assert_eq!(announcement(&db).await, None);
+    assert_eq!(shared_locks(&db).await, 1, "the hold of census alone");
+    holder.release().await.unwrap();
+}
+
 /// A PostgreSQL session of its own in the database of a pair, begun now.
 async fn new_session(db: &TempDb) -> tokio_postgres::Client {
     let (client, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
