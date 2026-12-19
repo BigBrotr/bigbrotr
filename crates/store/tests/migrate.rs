@@ -778,11 +778,7 @@ async fn stale_announcement_pauses_no_role() {
 
     // A later migrate, on a session that began after the row: while it holds the lock, before it deletes the row, the
     // row pauses no role.
-    let ch_url = std::env::var("BB_TEST_CLICKHOUSE")
-        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-    let later = Store::connect(&format!("{ch_url}/{}", db.name()), &db.postgres_url())
-        .await
-        .unwrap();
+    let later = own_store(&db).await;
     let holder = new_session(&db).await;
     holder
         .execute("SELECT pg_advisory_lock($1)", &[&bbmigrat])
@@ -814,38 +810,96 @@ async fn shared_locks(db: &TempDb) -> i64 {
         .get(0)
 }
 
+/// A read of `migrations::announcement` by `reader` that a hold of the table `migration_announce` stops in its middle.
+/// While it waits for the table, pg_locks lists each lock of its session: it has no advisory lock, held or asked for.
+/// Returns what it read once the hold ends.
+async fn stopped_read(db: &TempDb, reader: &Arc<Store>) -> Option<Announce> {
+    let table = new_session(db).await;
+    table
+        .batch_execute("BEGIN; LOCK TABLE migration_announce IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let read = tokio::spawn({
+        let reader = Arc::clone(reader);
+        async move { migrations::announcement(&reader).await }
+    });
+    let waiting = async {
+        loop {
+            let row = db
+                .postgres()
+                .query_opt(
+                    "SELECT pid FROM pg_locks WHERE locktype = 'relation' AND NOT granted \
+                     AND relation = 'migration_announce'::regclass \
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                    &[],
+                )
+                .await
+                .unwrap();
+            if let Some(r) = row {
+                return r.get::<_, i32>(0);
+            }
+        }
+    };
+    let pid = timeout(HANG, waiting)
+        .await
+        .unwrap_or_else(|_| panic!("no read waits for the table"));
+    let advisory: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = $1",
+            &[&pid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(advisory, 0, "advisory locks of the reading session");
+    table.batch_execute("COMMIT").await.unwrap();
+    timeout(HANG, read).await.unwrap().unwrap().unwrap()
+}
+
 // Property: `migrations::announcement`, the read of a role that paused for a migration, takes no schema lock, held or
 // asked for, so `migrate` never waits for it nor names it (docs/spec/collect.md#start-stop-crash, "An upgrade": the
 // paused role "releases the schema lock, and waits"; docs/spec/deploy.md#upgrade, step 4: `migrate` "names the roles
-// that still hold the lock"). While a session holds the schema lock in exclusive mode, as `migrate` does while it
-// applies, and a `migrate` waits with its row, the read returns that row at once: a read that took or asked for the
-// lock would wait behind the exclusive hold until HANG. Hostile: a row that a killed `migrate` left (written by SQL, no
-// `migrate` holds its lock) reads `None`, also under that hold. Race: reads in a loop while a `migrate` waits for a
-// role that never lets go and gives up: it names that role alone. Restricted: the reader's store is the ClickHouse user
-// `collect`; PostgreSQL has its one role (docs/spec/code.md#isolation). Sources of truth: pg_locks; the `migrate` of
-// the store, which writes the row and gives up after 300 s of its clock; the key of the schema lock as #624 names it,
+// that still hold the lock").
+// a. Hostile: while a session holds the schema lock in exclusive mode, as `migrate` does while it applies, a row that
+//    a killed `migrate` left (written by SQL, no `migrate` holds its lock) reads `None`, and the row of a `migrate`
+//    that waits reads at once: a read that took or asked for the lock would wait behind the exclusive hold until HANG.
+//    A read that a hold of the table `migration_announce` stops in its middle has no advisory lock, held or asked for.
+// b. Race: reads in a loop from before a `migrate` writes its row until after it gives up, while a role that never
+//    lets go holds the lock: they see no row, then that row, then no row; the give-up names that role alone.
+// c. Race: a `migrate` killed while it waits for that role: beside the shared hold, where a take in shared mode is
+//    granted at once, a stopped read has no advisory lock; once the session of the killed `migrate` has ended, its row
+//    stays and the read gives `None`.
+// Restricted: the stores of the ClickHouse users `collect` and `census`; PostgreSQL has its one role
+// (docs/spec/code.md#isolation). Sources of truth: pg_locks and pg_stat_activity; the `migrate` of the store, which
+// writes the row and gives up after 300 s of its clock; the key of the schema lock as #624 names it,
 // 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_read_takes_no_lock() {
     let db = TempDb::new().await;
-    let reader = Arc::new(db.store_as("collect").await);
+    let collect = Arc::new(db.store_as("collect").await);
+    let census = db.store_as("census").await;
     let bbschema = 0x6262_7363_6865_6d61_i64;
+
+    // a. The exclusive hold, and a row that a kill left.
     let blocker = new_session(&db).await;
     blocker
         .execute("SELECT pg_advisory_lock($1)", &[&bbschema])
         .await
         .unwrap();
-    let left = Announce {
-        version: "9999_left_by_a_kill".to_owned(),
-        at: std::time::SystemTime::now(),
-    };
-    migration_announce::write(db.postgres(), &left)
+    db.postgres()
+        .execute(
+            "INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_left_by_a_kill', now())",
+            &[],
+        )
         .await
         .unwrap();
-    let read = timeout(HANG, migrations::announcement(&reader))
-        .await
-        .expect("the read waits behind the exclusive hold");
-    assert_eq!(read.unwrap(), None, "a row left by a killed migrate");
+    for reader in [&*collect, &census] {
+        let read = timeout(HANG, migrations::announcement(reader))
+            .await
+            .expect("the read waits behind the exclusive hold");
+        assert_eq!(read.unwrap(), None, "a row left by a killed migrate");
+    }
 
     let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
     let chain = with(&extra);
@@ -859,12 +913,17 @@ async fn announcement_read_takes_no_lock() {
     let mut asked = clock.deadline();
     tokio::select! {
         r = &mut run => panic!("migrate ended with the lock held in exclusive mode: {r:?}"),
+        // The fact: migrate asks its clock for the deadline once it has written the announcement.
         _ = asked.wait_for(|d| *d == Some(300_000)) => {}
     }
-    let read = timeout(HANG, migrations::announcement(&reader))
-        .await
-        .expect("the read waits behind the exclusive hold");
-    assert_eq!(read.unwrap().unwrap().version, extra[0].full_name());
+    for reader in [&*collect, &census] {
+        let read = timeout(HANG, migrations::announcement(reader))
+            .await
+            .expect("the read waits behind the exclusive hold");
+        assert_eq!(read.unwrap().unwrap().version, extra[0].full_name());
+    }
+    let read = stopped_read(&db, &collect).await;
+    assert_eq!(read.unwrap().version, extra[0].full_name());
     assert_eq!(shared_locks(&db).await, 0);
     blocker
         .execute("SELECT pg_advisory_unlock($1)", &[&bbschema])
@@ -873,14 +932,38 @@ async fn announcement_read_takes_no_lock() {
     let doc = timeout(HANG, run).await.unwrap().unwrap();
     assert_eq!(doc.applied.len(), 1);
     assert_eq!(doc.applied[0].name, "probe");
-    assert_eq!(migrations::announcement(&reader).await.unwrap(), None);
+    assert_eq!(migrations::announcement(&collect).await.unwrap(), None);
 
-    // A role that never lets go, a `migrate` that waits for it, and reads in a loop across its give-up.
+    // b. A role that never lets go, and reads in a loop from before the row of a `migrate` until after its give-up.
     let holder = SchemaLock::shared(db.store(), "census")
         .await
         .unwrap()
         .unwrap();
     let pid = pid_of(&db, "census").await;
+    // The reads before the row and those that saw it; the loop ends at the first read with no row after the row.
+    let (seen, mut reads) = tokio::sync::watch::channel((0_u32, 0_u32));
+    let reading = tokio::spawn({
+        let collect = Arc::clone(&collect);
+        let version = extra[1].full_name();
+        async move {
+            let (mut before, mut with) = (0, 0);
+            loop {
+                match (migrations::announcement(&collect).await.unwrap(), with) {
+                    (Some(a), _) => {
+                        assert_eq!(a.version, version);
+                        with += 1;
+                    }
+                    (None, 0) => before += 1,
+                    (None, _) => return,
+                }
+                seen.send_replace((before, with));
+            }
+        }
+    });
+    timeout(HANG, reads.wait_for(|(before, _)| *before >= 1))
+        .await
+        .unwrap()
+        .unwrap();
     let clock = Manual::new(1_000);
     let o = Options {
         files: files(&chain),
@@ -893,26 +976,13 @@ async fn announcement_read_takes_no_lock() {
         r = &mut run => panic!("migrate ended with the holder still there: {r:?}"),
         _ = asked.wait_for(|d| *d == Some(301_000)) => {}
     }
-    // The reads that saw the row; the loop ends at the first read after the give-up deleted it.
-    let (count, mut counted) = tokio::sync::watch::channel(0_u32);
-    let reads = tokio::spawn({
-        let reader = Arc::clone(&reader);
-        async move {
-            loop {
-                if migrations::announcement(&reader).await.unwrap().is_none() {
-                    return;
-                }
-                count.send_modify(|n| *n += 1);
-            }
-        }
-    });
-    timeout(HANG, counted.wait_for(|n| *n >= 3))
+    timeout(HANG, reads.wait_for(|(_, with)| *with >= 3))
         .await
         .unwrap()
         .unwrap();
     clock.set(301_000);
     let e = timeout(HANG, run).await.unwrap().unwrap_err();
-    timeout(HANG, reads).await.unwrap().unwrap();
+    timeout(HANG, reading).await.unwrap().unwrap();
     assert_eq!(e.exit_code(), 1, "{e}");
     let msg = e.to_string();
     assert_eq!(msg.matches("(pid ").count(), 1, "{msg}");
@@ -921,8 +991,78 @@ async fn announcement_read_takes_no_lock() {
         "{msg}"
     );
     assert_eq!(announcement(&db).await, None);
+
+    // c. A `migrate` killed while it waits for that role: its session ends with its process, and its row stays.
+    let killed = own_store(&db).await;
+    let clock = Manual::new(2_000);
+    let o = Options {
+        files: files(&chain),
+        clock: &clock,
+        ..Options::new()
+    };
+    {
+        let mut run = pin!(migrations::run(&killed, &o));
+        let mut asked = clock.deadline();
+        tokio::select! {
+            r = &mut run => panic!("migrate ended with the holder still there: {r:?}"),
+            _ = asked.wait_for(|d| *d == Some(302_000)) => {}
+        }
+        let read = stopped_read(&db, &collect).await;
+        assert_eq!(read.unwrap().version, extra[1].full_name());
+    }
+    // The session of that `migrate`: the one holder of its lock, "bbmigrat".
+    let session: i32 = db
+        .postgres()
+        .query_one(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((classid::bigint << 32) | objid::bigint) = $1",
+            &[&0x6262_6d69_6772_6174_i64],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    drop(killed);
+    // The fact: the session of the killed `migrate` has ended, and its locks with it.
+    let ended = async {
+        loop {
+            let left: i64 = db
+                .postgres()
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE pid = $1",
+                    &[&session],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if left == 0 {
+                return;
+            }
+        }
+    };
+    timeout(HANG, ended)
+        .await
+        .expect("the session of the killed migrate ends");
+    assert_eq!(
+        announcement(&db).await.unwrap().version,
+        extra[1].full_name(),
+        "the row of the killed migrate stays"
+    );
+    for reader in [&*collect, &census] {
+        assert_eq!(migrations::announcement(reader).await.unwrap(), None);
+    }
     assert_eq!(shared_locks(&db).await, 1, "the hold of census alone");
     holder.release().await.unwrap();
+}
+
+/// A store of its own as the admin user, as `migrate` opens it: its PostgreSQL connection is the session of that
+/// `migrate` alone.
+async fn own_store(db: &TempDb) -> Store {
+    let ch_url = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    Store::connect(&format!("{ch_url}/{}", db.name()), &db.postgres_url())
+        .await
+        .unwrap()
 }
 
 /// A PostgreSQL session of its own in the database of a pair, begun now.
