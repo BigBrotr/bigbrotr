@@ -6,6 +6,7 @@
 mod calendar;
 pub mod canon;
 pub mod chain;
+pub mod config_log;
 pub mod coordination;
 pub mod coverage;
 pub mod dedupe;
@@ -119,6 +120,14 @@ pub enum Error {
     /// `migrate` refused before it wrote anything: no backup before a migration, or a `--confirm` that names no heavy
     /// migration (docs/spec/cli.md#migrate). `fix` is the way on.
     MigrateRefused { reason: String, fix: String },
+    /// An epoch of a writer with provenance `off` holds rows of `table` (`sightings` or `samples`), or the chain of such
+    /// a writer got one: a bug of the code that pushed them. No row of the epoch is written and nothing is
+    /// acknowledged (docs/spec/collect.md#levels, #nip77).
+    ProvenanceOffRow {
+        epoch: u64,
+        table: &'static str,
+        rows: u64,
+    },
 }
 
 impl Error {
@@ -142,7 +151,8 @@ impl Error {
             | Error::BackupFailed { .. }
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. }
-            | Error::SchemaHeld { .. } => 1,
+            | Error::SchemaHeld { .. }
+            | Error::ProvenanceOffRow { .. } => 1,
             Error::Behind { .. } => 3,
         }
     }
@@ -198,6 +208,10 @@ impl fmt::Display for Error {
                 holders.join("; ")
             ),
             Error::MigrateRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
+            Error::ProvenanceOffRow { epoch, table, rows } => write!(
+                f,
+                "epoch {epoch} holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
+            ),
         }
     }
 }
@@ -222,7 +236,8 @@ impl std::error::Error for Error {
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
-            | Error::MigrateRefused { .. } => None,
+            | Error::MigrateRefused { .. }
+            | Error::ProvenanceOffRow { .. } => None,
         }
     }
 }

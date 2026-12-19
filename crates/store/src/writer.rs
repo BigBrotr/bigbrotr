@@ -14,7 +14,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::Network;
+use bigbrotr_core::doc::{Network, Provenance};
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
@@ -89,6 +89,11 @@ pub struct Epoch {
     /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
     permits: Vec<Permit>,
+    /// `Off`: no sighting row, `neg` or other; a copy that brings no new body row is only counted in `copies`
+    /// (docs/spec/collect.md#levels).
+    provenance: Provenance,
+    /// The copies counted and not written: with provenance `off`, every copy after the first of its id.
+    copies: u64,
 }
 
 /// A body row, and the stored `ins` of its id when the body store already holds it.
@@ -107,8 +112,8 @@ pub(crate) struct Move {
 }
 
 impl Epoch {
-    /// An open epoch; `seal` sets its seal time.
-    pub(crate) fn new(number: u64) -> Epoch {
+    /// An open epoch of a writer with `provenance`; `seal` sets its seal time.
+    pub(crate) fn new(number: u64, provenance: Provenance) -> Epoch {
         Epoch {
             number,
             w_ms: 0,
@@ -124,6 +129,8 @@ impl Epoch {
             sessions: Vec::new(),
             cursors: BTreeMap::new(),
             permits: Vec::new(),
+            provenance,
+            copies: 0,
         }
     }
 
@@ -132,7 +139,8 @@ impl Epoch {
     }
 
     /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and its
-    /// sighting. A known id writes only its sighting (docs/spec/data.md#events).
+    /// sighting. A known id writes only its sighting (docs/spec/data.md#events); with provenance `off` it is only
+    /// counted (`push_copy`).
     pub fn push(&mut self, a: Admitted, seen: Seen) {
         self.push_copy(&a, !matches!(seen, Seen::Known { .. }), None);
     }
@@ -146,16 +154,23 @@ impl Epoch {
     }
 
     /// Returns the bytes that the rows of the copy hold in RAM: its sighting, and its body row when it brings one; 0
-    /// for a copy of a `skip` kind, which stores nothing.
+    /// for a copy of a `skip` kind, which stores nothing. With provenance `off` no sighting: a copy that brings no new
+    /// body row of this epoch adds 1 to `copies`.
     fn push_copy(&mut self, a: &Admitted, body: bool, stored: Option<u16>) -> u64 {
         let Some(level) = level_value(a.level()) else {
             return 0;
         };
+        let e = a.event();
+        if self.provenance == Provenance::Off {
+            if !body || self.body_at.contains_key(&e.id.0) {
+                self.copies += 1;
+            }
+            return if body { self.body(a, level, stored) } else { 0 };
+        }
         let mut bytes = SIGHTING_BYTES;
         if body {
             bytes += self.body(a, level, stored);
         }
-        let e = a.event();
         self.sighting(SightingRow {
             created_at: e.created_at,
             id: e.id.0,
@@ -215,7 +230,12 @@ impl Epoch {
         b.row.ins = b.stored.unwrap_or(self.ins);
     }
 
+    /// With provenance `off` a sighting is a bug of the caller: the row stays, so `Writer::commit` refuses the epoch.
     fn sighting(&mut self, row: SightingRow) {
+        debug_assert!(
+            self.provenance == Provenance::All,
+            "a sighting in an epoch with provenance off"
+        );
         self.sightings
             .entry((row.id, row.relay, row.method))
             .and_modify(|s| s.first_seen = s.first_seen.min(row.first_seen))
@@ -224,7 +244,8 @@ impl Epoch {
 
     /// A `neg` sighting: `relay` announced `id` in a NIP-77 set at `recv_ms`, with the access of its session
     /// (`neg_auth` after AUTH). No body: only the dedupe map builds a `KnownId`, for an id whose body is stored or
-    /// in an open epoch, so the sighting never comes before its body (docs/spec/code.md#interfaces).
+    /// in an open epoch, so the sighting never comes before its body (docs/spec/code.md#interfaces). With provenance
+    /// `off` there is no `neg` sighting: a call is a bug, and the commit refuses the epoch.
     pub fn push_announced(&mut self, id: KnownId, relay: RelayId, access: Access, recv_ms: i64) {
         self.sighting(SightingRow {
             created_at: id.created_at(),
@@ -355,12 +376,13 @@ impl Epoch {
             self.sighting(s);
         }
         self.permits.extend(other.permits);
+        self.copies += other.copies;
     }
 
-    /// Provenance `off`: the bodies stay, no sighting is written (`testkit::provenance_off`).
+    /// The rows pushed from now on follow provenance `off`; rows pushed before stay (`testkit::provenance_off`).
     #[cfg(feature = "testkit")]
-    pub(crate) fn drop_sightings(&mut self) {
-        self.sightings.clear();
+    pub(crate) fn set_provenance_off(&mut self) {
+        self.provenance = Provenance::Off;
     }
 
     /// The entries of its `epoch_journal` row: every sighting whose id has a body row in this epoch, with the `events`
@@ -513,6 +535,9 @@ pub struct Ack {
     pub w_ms: i64,
     pub rows: u64,
     pub chain_ms: u32,
+    /// The copies that the epoch counted and did not write: with provenance `off`, every copy after the first of its
+    /// id (docs/spec/collect.md#levels). 0 with provenance `all`.
+    pub copies: u64,
     /// The slowest of the four locator steps, in milliseconds: the lag of the read indexes
     /// (docs/spec/flow.md#status). A skipped step counts the time it waited, so a deadline that passed counts whole.
     pub locators_ms: u32,
@@ -538,6 +563,8 @@ pub struct Writer {
     metrics: StoreMetrics,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
+    /// The provenance of the epochs that `chain::run` makes for this writer (`with_provenance`).
+    pub(crate) provenance: Provenance,
     /// The cold bytes that `Cold` publishes.
     pub(crate) cold: watch::Sender<ColdBytes>,
     /// The time at which `chain::run` took the epoch in flight; `None` while no epoch is in flight.
@@ -703,6 +730,7 @@ impl Writer {
             next_epoch: last + 1,
             metrics: StoreMetrics::default(),
             inputs: Inputs::default(),
+            provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes {
                 pinned: pinned.iter().copied().collect(),
                 ..ColdBytes::default()
@@ -818,6 +846,14 @@ impl Writer {
         self
     }
 
+    /// The writer whose chain makes epochs with `provenance` (`[collect] provenance`, docs/spec/config.md#provenance);
+    /// without it `all`. With `off` no sighting is written and the copies after the first are only counted
+    /// (`Ack::copies`).
+    pub fn with_provenance(mut self, provenance: Provenance) -> Writer {
+        self.provenance = provenance;
+        self
+    }
+
     /// The cold bytes, per relay and in total, at each change (docs/spec/flow.md#cold-quota): collect stops reading a
     /// relay at its quota and gives no history permit while the total holds. Also the `pinned` time of each live
     /// cursor that has one, at each acknowledged change (`ColdBytes::pinned`).
@@ -826,7 +862,8 @@ impl Writer {
     }
 
     /// The time at which the chain of this writer (`chain::run`) took the epoch in flight, on the clock of its
-    /// inputs; `None` at its acknowledgement, when the chain ends on `CollectLocked`, and while no epoch is in flight.
+    /// inputs; `None` at its acknowledgement, when the chain ends on `CollectLocked`, and while no epoch is in flight. A
+    /// chain that ends on `ProvenanceOffRow` with an epoch in flight leaves the time of that take: collect exits then.
     /// An epoch sent again after a failure keeps the time of its first take. The governor reads the age of the chain from it (`Governor::new`).
     pub fn chain_running(&self) -> watch::Receiver<Option<SystemTime>> {
         self.taken.subscribe()
@@ -856,6 +893,21 @@ impl Writer {
     async fn commit_steps(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let start = Instant::now();
         let m = self.metrics.clone();
+        // A sighting or a sample with provenance `off` is a bug: no row of the epoch is written and nothing is
+        // acknowledged.
+        if epoch.provenance == Provenance::Off {
+            let per_relay = [
+                ("sightings", epoch.sightings.len()),
+                ("samples", epoch.samples.len()),
+            ];
+            if let Some(&(table, rows)) = per_relay.iter().find(|(_, rows)| *rows > 0) {
+                return Err(Error::ProvenanceOffRow {
+                    epoch: epoch.number,
+                    table,
+                    rows: count(rows),
+                });
+            }
+        }
         let mut w = match self.written.take() {
             Some(w) if w.epoch == epoch.number => w,
             _ => Written::new(epoch.number),
@@ -877,6 +929,7 @@ impl Writer {
             w_ms: epoch.w_ms,
             rows: epoch.rows(),
             chain_ms: ms(earlier + start.elapsed()),
+            copies: epoch.copies,
             locators_ms: ms(locators),
         };
         let mut connection = self.pg.lock().await;

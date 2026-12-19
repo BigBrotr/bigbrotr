@@ -600,7 +600,7 @@ A failed post is retried 3 times (after 1, 5 and 15 min; start values), counted,
 
 Tests: `alerts::every_rule_has_fix_and_anchor` (every rule has a severity, a fix and an anchor that exists on the documentation page), `alerts::notify_delivers` (a local webhook receives `firing` and `resolved`; a dead webhook is retried and counted), `alerts::heartbeat_stops_when_unhealthy` (a local receiver gets one request every 5 min; a firing `warn` alert keeps them; a forced `RoleDown` or a stopped maintain stops them), `alerts::targets_never_printed` (`config check`, `status` and the logs hold no byte of either URL), `alerts::rules_file_matches_code` (the Prometheus rules file is generated from the same list), `alerts::setup_gaps_do_not_set_verdict` (a default installation with no backup target and no alert files: verdict `ok`, the `setup` line names the three gaps, `BackupLate` is not evaluated).
 
-Release: v0.2 (the metrics and the `status` lines that the rules read; no rule is evaluated), v0.3 (the rules: maintain evaluates them, writes `alert_state` and delivers them; severities, the verdict and the `setup` line; the `notify_url` and `heartbeat_url` secret files; the time-left `DiskLow`, `RefusedHigh`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`; the optional `observe` profile with the generated rules file), v0.4 (`RelayMapCycle`: the relay map exists from v0.3, and imports and `relay alias` can bring alias chains from v0.4).
+Release: v0.2 (the metrics and the `status` lines that the rules read, but `rejected_inserts` of `InsertRejected`; no rule is evaluated), v0.3 (the rules: maintain evaluates them, writes `alert_state` and delivers them; severities, the verdict and the `setup` line; the `notify_url` and `heartbeat_url` secret files; `rejected_inserts` in the `governor` row; the time-left `DiskLow`, `RefusedHigh`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`; the optional `observe` profile with the generated rules file), v0.4 (`RelayMapCycle`: the relay map exists from v0.3, and imports and `relay alias` can bring alias chains from v0.4).
 
 Open: the 25% of `SoleSourceHigh` and the 5% of `RefusedHigh` are start values, set after the 7-day run on every relay of the registry (v1.0). With 3 reconnects to a failed round, every relay restart longer than about 14 s writes a `flaky` row; the same run decides whether a failed round from collect needs more reconnects.
 
@@ -667,7 +667,7 @@ While `sole_source` is NULL ([#sole-source](#sole-source)) the last line is `sol
 
 The status page of the web interface shows the same stages ([web.md](web.md)).
 
-Release: v0.2 (`status`; the `Idle:` part of the bottleneck line waits for a source of the idle cores and the disk write), v0.3 (the politeness and spot-check lines), v0.6 (status page).
+Release: v0.2 (`status`; the `Idle:` part of the bottleneck line waits for a source of the idle cores and the disk write), v0.3 (the politeness and spot-check lines; `rejected_inserts` in the `store` part of the `governor` row), v0.6 (status page).
 
 <a id="load-test"></a>
 ## Flow tests
