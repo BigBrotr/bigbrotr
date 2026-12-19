@@ -1014,14 +1014,26 @@ def self_test():
             def holds(got):
                 st, seen, hog_exit, sibling, events, result = got
                 assert hog_exit == ["137"], "no kill of the hog seen by the job (its scope has no bound, or the kill ended it): %s" % (got,)
-                assert seen is None or seen[:1] and seen[0][0].endswith("A process of this unit has been killed by the OOM killer.") \
-                    and seen[0][1] == "active", "the user manager logged no kill, or stopped the job at it: %s" % (got,)
+                # The line is known by its id, the filter of killed(): its words changed in systemd 259 (#1817).
+                assert seen is None or seen[:1] and seen[0][0] and seen[0][1] == "active", \
+                    "the user manager logged no kill, or stopped the job at it: %s" % (got,)
                 assert st == "ok" and sibling == ["0"] and events == ["oom_kill", "1"], "the job did not go on as one kill: %s" % (got,)
                 assert result.split()[3:5] == ["count=1", "limit=systemd"], got
             got = oom_run()
             holds(got)
             if got[1] is None:
                 print("not run: no line in the user journal here: the act of the user manager on the kill")
+            # The facts of this run with the line of each systemd (to 258, from 259: the hosted runner), with no line,
+            # and with a scope that the kill stopped: the check holds on both lines and on neither of the other two.
+            to_258, from_259 = ("run-p6684-i9853.scope: " + said for said in (
+                "A process of this unit has been killed by the OOM killer.", "The kernel OOM killer killed some processes in this unit."))
+            for said, state, good in ((to_258, "active", True), (from_259, "active", True), ("", "active", False), (from_259, "inactive", False)):
+                try:
+                    holds(got[:1] + ([(said, state)],) + got[2:])
+                    held = True
+                except AssertionError:
+                    held = False
+                assert held == good, (said, state)
             # A host whose user journal cannot be read: a journalctl with no line comes first on PATH.
             nojournal = os.path.join(ROOT, "nojournal")
             os.makedirs(nojournal)

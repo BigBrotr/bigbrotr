@@ -60,32 +60,7 @@ impl SchemaLock {
     /// before the row was written: a row that a killed `migrate` left pauses no role, also while a later `migrate`
     /// holds the lock before it deletes that row (`clear`).
     pub async fn announced(&self) -> Result<Option<Announce>, Error> {
-        let at = "read the migration announce and the holder of the migrate lock";
-        let table: bool = self
-            .client
-            .query_one("SELECT to_regclass('migration_announce') IS NOT NULL", &[])
-            .await
-            .map_err(pg_error(at))?
-            .get(0);
-        if !table {
-            return Ok(None);
-        }
-        let live: bool = self
-            .client
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM migration_announce m, pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
-                   WHERE m.id = 1 AND l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
-                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                   AND ((l.classid::bigint << 32) | l.objid::bigint) = $1 AND a.backend_start <= m.at)",
-                &[&LOCK],
-            )
-            .await
-            .map_err(pg_error(at))?
-            .get(0);
-        if !live {
-            return Ok(None);
-        }
-        migration_announce::read(&self.client).await
+        live(&self.client).await
     }
 
     /// Releases the lock now; the connection closes.
@@ -96,6 +71,43 @@ impl SchemaLock {
             .map_err(pg_error("release the schema lock"))?;
         Ok(())
     }
+}
+
+/// The live announcement (`SchemaLock::announced`), read on a new connection that takes no lock. A role that paused
+/// for a migration waits with it: it takes the schema lock again only once the row is gone, so it holds nothing while
+/// `migrate` waits, and a `migrate` that gives up never names it (docs/spec/collect.md#start-stop-crash, "An upgrade";
+/// docs/spec/deploy.md#upgrade, steps 2 and 4).
+pub async fn announcement(store: &Store) -> Result<Option<Announce>, Error> {
+    let (client, _) = postgres_client(&store.pg_config).await?;
+    live(&client).await
+}
+
+/// The row of `migration_announce` while a `migrate` that began before it holds its lock; `None` with no table.
+async fn live(client: &Client) -> Result<Option<Announce>, Error> {
+    let at = "read the migration announce and the holder of the migrate lock";
+    let table: bool = client
+        .query_one("SELECT to_regclass('migration_announce') IS NOT NULL", &[])
+        .await
+        .map_err(pg_error(at))?
+        .get(0);
+    if !table {
+        return Ok(None);
+    }
+    let live: bool = client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM migration_announce m, pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+               WHERE m.id = 1 AND l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND ((l.classid::bigint << 32) | l.objid::bigint) = $1 AND a.backend_start <= m.at)",
+            &[&LOCK],
+        )
+        .await
+        .map_err(pg_error(at))?
+        .get(0);
+    if !live {
+        return Ok(None);
+    }
+    migration_announce::read(client).await
 }
 
 /// Deletes an announcement that a killed `migrate` left: under the lock of `migrate` no other `migrate` waits, so any

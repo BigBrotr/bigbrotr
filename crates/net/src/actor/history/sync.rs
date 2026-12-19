@@ -111,7 +111,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// answer beside it can never run: `budget`, as with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, mut local: LocalSet) {
         // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
-        // id (finding on #670).
+        // id (finding on #611).
         let mut s = self.open_window(w, session, Method::Neg, None).await;
         // Sorted, so the slice of a piece is found by its bounds; no id twice, which the negentropy set refuses.
         local.0.sort_unstable();

@@ -5,6 +5,7 @@ use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Method, Received, SessionId};
 use bytes::Bytes;
 use tokio::sync::mpsc::error::TrySendError;
@@ -175,13 +176,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             permit,
         };
         let admitted = s.admit(&r, &self.ctx.shared);
-        if matches!(admitted, Ok(Some(_))) {
-            s.found += 1;
+        match admitted {
+            Ok(Ok(_)) => s.found += 1,
+            Ok(Err(Reject::Skipped { .. })) => s.skipped(),
+            Ok(Err(_)) | Err(()) => {}
         }
         // A session that the keepalive ends, ends at its last frame: never before a copy of it.
         c.last_frame_ms = recv_ms;
         match admitted {
-            Ok(Some(copy)) => {
+            Ok(Ok(copy)) => {
                 let copy = Report::Copy {
                     copy,
                     permit: r.permit,
@@ -189,7 +192,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.emit(c, copy).await;
                 None
             }
-            Ok(None) => None,
+            Ok(Err(_)) => None,
             Err(()) => Some(self.violation(c, sub, at).await),
         }
     }

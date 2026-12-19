@@ -32,6 +32,16 @@ fn with(raw: &str, text: &str) -> String {
     format!("{}{text}}}", &raw[..raw.len() - 1])
 }
 
+/// The verdict on `raw` at a kind at `skip`: its `id` and `created_at` members as `serde_json` reads them, not `parse`.
+fn skipped(raw: &str) -> Reject {
+    let members: serde_json::Value = serde_json::from_str(raw).unwrap();
+    let id = hex::decode(members["id"].as_str().unwrap()).unwrap();
+    Reject::Skipped {
+        id: EventId(id.try_into().unwrap()),
+        created_at: members["created_at"].as_u64().unwrap(),
+    }
+}
+
 #[test]
 fn every_reject_reason_is_reachable() {
     let s = Signer::new(2);
@@ -76,7 +86,7 @@ fn every_reject_reason_is_reachable() {
     );
     assert_eq!(
         verdict(&ok, &KindPolicy::all(Level::Skip), MAX_EVENT_SIZE),
-        Err(Reject::Skipped)
+        Err(skipped(&ok))
     );
 
     let labels: Vec<&str> = [
@@ -87,7 +97,7 @@ fn every_reject_reason_is_reachable() {
         Reject::TooLarge(Kind(1)),
         Reject::BadId,
         Reject::BadSig,
-        Reject::Skipped,
+        skipped(&ok),
     ]
     .iter()
     .map(Reject::reason)
@@ -185,6 +195,7 @@ fn first_failing_step_names_the_reason() {
     let s = Signer::new(2);
     let ok = s.sign(1_765_000_000, 7, &[], "+");
     let no_content = ok.replace("\"content\":\"+\",", "");
+    let changed = ok.replace("\"content\":\"+\"", "\"content\":\"-\"");
     let cases = [
         // 1 before 2: a repeated key, then broken JSON
         (with(&ok, ",\"kind\":7,\"x\":"), Reject::BadJson),
@@ -203,14 +214,11 @@ fn first_failing_step_names_the_reason() {
         ),
         // 4 before 5 and 6
         (ok.replace("\"kind\":7", "\"kind\":7.0"), Reject::BadField),
-        // skip before 5, 6 and 7: unverified
-        (
-            ok.replace("\"content\":\"+\"", "\"content\":\"-\""),
-            Reject::Skipped,
-        ),
+        // skip before 5, 6 and 7: unverified, with the id that the message names
+        (changed.clone(), skipped(&changed)),
     ];
     for (raw, want) in cases {
-        let policy = KindPolicy::all(if want == Reject::Skipped {
+        let policy = KindPolicy::all(if matches!(want, Reject::Skipped { .. }) {
             Level::Skip
         } else {
             Level::Full
@@ -218,7 +226,6 @@ fn first_failing_step_names_the_reason() {
         assert_eq!(verdict(&raw, &policy, 10), Err(want), "{raw}");
     }
     // 5 before 6, 6 before 7
-    let changed = ok.replace("\"content\":\"+\"", "\"content\":\"-\"");
     assert_eq!(
         verdict(&changed, &KindPolicy::all(Level::Full), 10),
         Err(Reject::TooLarge(Kind(7)))
