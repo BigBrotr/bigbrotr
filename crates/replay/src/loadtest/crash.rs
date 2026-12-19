@@ -562,22 +562,6 @@ async fn clickhouse_back(ch: &Ch) -> io::Result<()> {
     }
 }
 
-/// Starts collect and waits until it is healthy: its first epoch after the start repair is acknowledged.
-fn start_collect(stack: &Stack) -> io::Result<()> {
-    stack
-        .run(&[
-            "up",
-            "-d",
-            "--wait",
-            "--wait-timeout",
-            "600",
-            "--no-deps",
-            "--no-recreate",
-            "collect",
-        ])
-        .map(drop)
-}
-
 async fn cycles(
     args: &Args,
     stack: &Stack,
@@ -590,8 +574,9 @@ async fn cycles(
     let mut done = Vec::new();
     for cycle in 1..=args.cycles {
         // The first cycle starts on the collect of `Stack::up`; each later one after the clean stop of the checks.
+        // `start` waits until collect is healthy: its first epoch after the start repair is acknowledged.
         if cycle > 1 {
-            start_collect(stack)?;
+            stack.start(&["collect"])?;
         }
         let t0 = now_ms();
         feed::feed(net, source, per_s, Duration::from_secs(args.minutes * 60)).await;
@@ -620,7 +605,10 @@ async fn cycles(
         // The next start of collect runs the repair of an unclean stop; a clean stop then empties the journal, so
         // doctor reads no epoch in flight.
         let (present_epochs, lost_unsynced_bytes) =
-            around_the_drop(&ch, RECORD, &acked, lose, async { start_collect(stack) }).await?;
+            around_the_drop(&ch, RECORD, &acked, lose, async {
+                stack.start(&["collect"])
+            })
+            .await?;
         stack.run(&["stop", "--timeout", "40", "collect"])?;
         let journal = psql(stack, "SELECT count(*) FROM epoch_journal")?;
         let w_last = windows(&acked).last().copied().unwrap_or(0);

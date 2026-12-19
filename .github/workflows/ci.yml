@@ -161,7 +161,11 @@ jobs:
           run=(docker run --rm --network "$net" --add-host loopback.bigbrotr.test:127.0.0.1
             -v "$PWD/config:/etc/bigbrotr:ro" -v "$tmp:/ci:ro" -e BIGBROTR_SEEDS=/etc/bigbrotr/tracer-seeds.txt
             -e BIGBROTR_POSTGRES_URL="postgres://bigbrotr:bigbrotr@postgres:5432/$DB")
-          "${run[@]}" -e BIGBROTR_CLICKHOUSE_URL="http://bigbrotr:bigbrotr@clickhouse:8123/$DB" "$IMAGE" migrate
+          # The user step of migrate reads ch_collect, ch_census and ch_reader of the secret folder of compose.yaml,
+          # under the file rules of docs/spec/security.md#secrets: owned by the uid of migrate, mode 0600.
+          chmod 600 config/dev-secrets/ch_*
+          "${run[@]}" --user "$(id -u):$(id -g)" -e BIGBROTR_SECRETS_DIR=/etc/bigbrotr/dev-secrets \
+            -e BIGBROTR_CLICKHOUSE_URL="http://bigbrotr:bigbrotr@clickhouse:8123/$DB" "$IMAGE" migrate
           run+=(-e BIGBROTR_CLICKHOUSE_URL="http://collect:bigbrotr@clickhouse:8123/$DB" "$IMAGE")
           # timeout stops the docker client with SIGTERM, which it passes to collect: the clean stop.
           rc=0; timeout 30 "${run[@]}" -v -c /etc/bigbrotr/ci-loopback.toml collect 2> "$tmp/collect.log" || rc=$?

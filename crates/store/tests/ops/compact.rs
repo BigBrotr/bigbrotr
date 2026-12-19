@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk};
+use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::compact::{self, Partition, Repeats, Target};
 use bigbrotr_store::ops::prune::Month;
 use bigbrotr_store::pg::rows::governor as row;
@@ -423,17 +424,21 @@ async fn second_run_is_busy() {
     parts_of_keys(&db, Table::Events, "2025-02", 31, 10).await;
     let other = another_store(&db).await;
     go(&db, Bulk::MayStart).await;
-    let report = compact::run_awaiting(db.store(), ROOM, async {
-        let second = compact::run(&other, ROOM).await.unwrap();
-        assert!(second.busy);
-        assert!(second.done.is_empty() && second.snapshot == 0);
-        // The first run rewrote one partition so far; the second left the other.
-        let left = parts(&db, Table::Events, part("2025-01")).await.len()
-            + parts(&db, Table::Events, part("2025-02")).await.len();
-        assert_eq!(left, 32);
-        // The first run reads the go-ahead again before its second rewrite.
-        go(&db, Bulk::MayStart).await;
-    })
+    let report = compact::run_with(
+        db.store(),
+        ROOM,
+        Hooks::awaiting((), async {
+            let second = compact::run(&other, ROOM).await.unwrap();
+            assert!(second.busy);
+            assert!(second.done.is_empty() && second.snapshot == 0);
+            // The first run rewrote one partition so far; the second left the other.
+            let left = parts(&db, Table::Events, part("2025-01")).await.len()
+                + parts(&db, Table::Events, part("2025-02")).await.len();
+            assert_eq!(left, 32);
+            // The first run reads the go-ahead again before its second rewrite.
+            go(&db, Bulk::MayStart).await;
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(report.done.len(), 2);
@@ -464,16 +469,20 @@ async fn writes_during_rewrite_stay() {
     .unwrap();
     let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     go(&db, Bulk::MayStart).await;
-    let report = compact::run_awaiting(db.store(), ROOM, async {
-        write(&db, Table::Events, start(m), 100, 50).await;
-        write(&db, Table::Events, start(m), 100, 50).await;
-        repeats::add(db.postgres(), Table::Events, part(m), 50)
-            .await
-            .unwrap();
-        repeats::mark_pruned(db.postgres(), Table::Events, part(m), later)
-            .await
-            .unwrap();
-    })
+    let report = compact::run_with(
+        db.store(),
+        ROOM,
+        Hooks::awaiting((), async {
+            write(&db, Table::Events, start(m), 100, 50).await;
+            write(&db, Table::Events, start(m), 100, 50).await;
+            repeats::add(db.postgres(), Table::Events, part(m), 50)
+                .await
+                .unwrap();
+            repeats::mark_pruned(db.postgres(), Table::Events, part(m), later)
+                .await
+                .unwrap();
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(report.done.len(), 1);
@@ -501,7 +510,7 @@ async fn killed_after_rewrite() {
         .unwrap();
     let before = counts(&db).await.0;
     go(&db, Bulk::MayStart).await;
-    let killed = compact::run_killed_after_optimize(db.store(), ROOM)
+    let killed = compact::run_with(db.store(), ROOM, Hooks::killed(()))
         .await
         .unwrap();
     assert!(killed.done.is_empty());
@@ -574,11 +583,15 @@ async fn pause_after_a_rewrite() {
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
     let before = parts(&db, Table::Events, part(b)).await;
     go(&db, Bulk::MayStart).await;
-    let report = compact::run_awaiting(db.store(), ROOM, async {
-        row::upsert(db.postgres(), &at_guard(Disk::History, Bulk::Pause))
-            .await
-            .unwrap();
-    })
+    let report = compact::run_with(
+        db.store(),
+        ROOM,
+        Hooks::awaiting((), async {
+            row::upsert(db.postgres(), &at_guard(Disk::History, Bulk::Pause))
+                .await
+                .unwrap();
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
@@ -599,12 +612,16 @@ async fn plan_read_again() {
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
     parts_of_keys(&db, Table::Sightings, c, 2, 10).await;
     go(&db, Bulk::MayStart).await;
-    let report = compact::run_awaiting(db.store(), ROOM, async {
-        repeats::mark_pruned(db.postgres(), Table::Sightings, part(c), SystemTime::now())
-            .await
-            .unwrap();
-        go(&db, Bulk::MayStart).await;
-    })
+    let report = compact::run_with(
+        db.store(),
+        ROOM,
+        Hooks::awaiting((), async {
+            repeats::mark_pruned(db.postgres(), Table::Sightings, part(c), SystemTime::now())
+                .await
+                .unwrap();
+            go(&db, Bulk::MayStart).await;
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(

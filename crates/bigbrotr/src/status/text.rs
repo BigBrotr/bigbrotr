@@ -13,7 +13,7 @@ use super::stages::{
 use super::{RelayDoc, Variant, View, float, whole};
 use crate::cli::Style;
 use crate::date::Date;
-use crate::render::{size, thousands};
+use crate::render::{inert, size, thousands};
 
 pub(crate) fn status(view: &View, variant: Variant, style: &Style) -> String {
     if style.quiet {
@@ -25,21 +25,6 @@ pub(crate) fn status(view: &View, variant: Variant, style: &Style) -> String {
         Variant::Credit => credit(view, style),
         Variant::Disk => disk(view, style),
     }
-}
-
-/// Text from outside the binary (relay errors, collect's keys) with control and bidirectional characters as visible
-/// escapes (docs/spec/security.md#output).
-pub(crate) fn visible(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let bidi = matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if c.is_control() || bidi {
-            let _ = write!(out, "\\u{{{:04x}}}", u32::from(c));
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// A line with its label: aligned on a terminal, tab-separated in a pipe.
@@ -232,7 +217,7 @@ fn lines(view: &View, style: &Style) -> String {
         ),
     );
     let windows = match (&c.history.open_from, &c.history.open_to) {
-        (Some(from), Some(to)) => format!("open windows {} → {}", visible(from), visible(to)),
+        (Some(from), Some(to)) => format!("open windows {} → {}", inert(from), inert(to)),
         _ => "no open window".to_owned(),
     };
     sub(
@@ -241,7 +226,7 @@ fn lines(view: &View, style: &Style) -> String {
         "history",
         &format!(
             "since {} · {} of {} relays done · {windows}",
-            visible(&c.history.since),
+            inert(&c.history.since),
             n(style, r.history_done.into()),
             n(style, r.history.into())
         ),
@@ -387,7 +372,7 @@ fn stages(view: &View, style: &Style) -> String {
             if d.tables.is_empty() {
                 "none".to_owned()
             } else {
-                visible(&d.tables.join(", "))
+                inert(&d.tables.join(", "))
             }
         },
     );
@@ -574,7 +559,7 @@ fn credit(view: &View, style: &Style) -> String {
         "governor  credit {} · last change: {}",
         g.credit_ratio()
             .map_or_else(|| NOT_READ.to_owned(), |r| format!("{:.0} %", r * 100.0)),
-        visible(&g.reason)
+        inert(&g.reason)
     );
     let mut held = Vec::new();
     let mut input = |s: &mut String, name: &'static str, text: String, past: bool| {
@@ -714,7 +699,7 @@ fn disk(view: &View, style: &Style) -> String {
         bytes(g.disk_free),
         bytes(g.volume_bytes),
         bytes(g.record_bytes),
-        visible(&g.guard)
+        inert(&g.guard)
     );
     let thresholds = [
         ("alert", l.alert, "DiskLow warns"),
@@ -768,11 +753,11 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     let _ = writeln!(
         s,
         "{} · relay {} · {}",
-        visible(&doc.url),
+        inert(&doc.url),
         doc.relay,
         doc.class
             .as_deref()
-            .map_or_else(|| "not probed".to_owned(), visible)
+            .map_or_else(|| "not probed".to_owned(), inert)
     );
     let mut line = |label: &str, text: String| {
         let _ = if style.tty {
@@ -785,12 +770,12 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
         "sockets",
         format!(
             "{} · attempts {} · next attempt {} · last error {}",
-            visible(&doc.socket),
+            inert(&doc.socket),
             doc.attempts,
             doc.next_attempt_ms.map_or_else(none, time),
             doc.last_error
                 .as_deref()
-                .map_or_else(|| "none".to_owned(), visible)
+                .map_or_else(|| "none".to_owned(), inert)
         ),
     );
     line(
@@ -829,7 +814,7 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     let invalid = match doc.invalid.as_ref().and_then(|v| v.as_object()) {
         Some(m) if !m.is_empty() => m
             .iter()
-            .map(|(k, v)| format!("{} {}", visible(k), visible(&v.to_string())))
+            .map(|(k, v)| format!("{} {}", inert(k), inert(&v.to_string())))
             .collect::<Vec<_>>()
             .join(" · "),
         _ => "none today".to_owned(),

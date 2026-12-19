@@ -14,7 +14,8 @@ use bigbrotr_core::{Access, RelayId};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
-use super::{Change, CursorMove, Epoch, SIGHTING_BYTES, SessionRow, Stream, Writer, partition};
+use super::{Change, CursorMove, Epoch, SIGHTING_BYTES, SessionRow, Stream, Writer};
+use crate::calendar::{Month, partition};
 use crate::dedupe::{KnownId, Seen};
 
 /// A cold month goes out at this many rows in its larger table.
@@ -60,8 +61,7 @@ fn previous(month: u32) -> u32 {
     match month {
         0 | 1 => month,
         202_001 => 0,
-        m if m % 100 == 1 => (m / 100 - 1) * 100 + 12,
-        m => m - 1,
+        m => Month::of_value(m).previous().value(),
     }
 }
 

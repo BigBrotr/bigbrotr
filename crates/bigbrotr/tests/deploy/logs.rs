@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::Project;
+use super::{Project, dev_secrets};
 
 const RELEASE: &[&str] = &["compose.yaml", "deploy/staging/compose.override.yaml"];
 
@@ -240,9 +240,11 @@ fn release_roles_read_no_system_log() {
 ",
     );
     project.up(&["clickhouse", "postgres"]);
+    // The secret files of the user step of migrate (docs/spec/deploy.md#secrets): a copy of those of compose.yaml.
     let migrate = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .arg("migrate")
         .env_remove("BIGBROTR_CONFIG")
+        .env("BIGBROTR_SECRETS_DIR", dev_secrets())
         .env(
             "BIGBROTR_CLICKHOUSE_URL",
             format!(

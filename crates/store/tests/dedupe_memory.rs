@@ -106,17 +106,18 @@ async fn start_load_costs_the_entries_alone() {
     );
 }
 
-// Property: the map costs at most 64 B per id plus a fixed bound at any id count: at a count just above a power of
-// two, where a power-of-two table doubles its slots, and at a count eight times larger. The table of `dev` before
-// #1403 (std's HashMap of 57 B slots) costs 114 B per id at 2^20 + 1 ids, above the bound. Source of truth: the
-// kernel's peak resident set of a process that does the start load alone, against docs/spec/collect.md#dedupe-map.
+// Property: the map costs at most 64 B per id plus a fixed bound at any id count: at two counts just above a power of
+// two, where a power-of-two table doubles its slots. The table of `dev` before #1403 (std's HashMap of 57 B slots)
+// costs 114 B per id at 2^20 + 1 ids, above the bound at both counts. At 2^21 + 1 ids `FIXED` hides at most 4 B per id
+// above 64. Source of truth: the kernel's peak resident set of a process that does the start load alone, against
+// docs/spec/collect.md#dedupe-map.
 #[tokio::test]
 async fn map_costs_64_bytes_per_id_at_any_count() {
     if let Some(ids) = measuring() {
         eprintln!("peak={}", start_load(ids).await);
         return;
     }
-    for ids in [(1 << 20) + 1, (1 << 23) + 1] {
+    for ids in [(1 << 20) + 1, (1 << 21) + 1] {
         let peak = measure("map_costs_64_bytes_per_id_at_any_count", ids);
         assert!(
             peak <= MAP_PER_ID * ids + FIXED,

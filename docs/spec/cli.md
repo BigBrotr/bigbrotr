@@ -466,15 +466,15 @@ collect   running   1,642 relays live · 0 beyond the live budget · 3 connectin
                     155 backoff · 9 paused (rate limit) · 3 refuse this installation
           ingest    34.7 events/s new · 336 copies/s · copies resolved in RAM 99.6 % · repeated bodies 0.02 %
           lag       live p95 1.9 s · chain 0.31 s of the 2 s epoch (16 %)
-          history   since all · 1,211 of 1,812 relays done · open windows 2026-11 → 2027-05
+          history   1,211 of 1,812 relays done
           governor  credit 100 % · parts max 87 · merges 0.31 · wanted 12,408
 census    running   last check 12 min ago · 1,812 active on 1,240 addresses and 61 CDN addresses: up 1,641 · flaky 41 · down 127 · refuse 3
-maintain  idle      next: backup in 2 h 10 min · verify step in 2 h 40 min · compaction in 12 min
-disk      clickhouse 412 GB · 3.19 TB free on ./data · history guard at 52 GB free: about 6 years at +1.4 GB/day
+maintain  idle      next: backup in 2 h 10 min · verify step in 2 h 40 min
+disk      clickhouse 412 GB · 3.19 TB free · history guard at 52 GB free: about 6 years at +1.4 GB/day
 memory    collect 2.1 / 2.48 GB · clickhouse 4.6 / 5.49 GB · postgres 0.2 / 0.27 GB
 backup    s3 · last ok 31 h ago ! · verified 41 of 112 partitions this cycle · last failure none
-alerts    BackupLate since 08:12 · fix: bigbrotr backup run · bigbrotr.com/docs/0.5/alerts#backup-late
-notify    on · last alert sent 08:12 ✓ · heartbeat off
+alerts    BackupLate since 2027-05-11 09:52 UTC · fix: bigbrotr backup run · bigbrotr.com/docs/0.5/alerts#backup-late
+notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
 ```
 
 | Line | Meaning |
@@ -600,7 +600,6 @@ removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 
 checks      14:05 UTC · open 187 ms ok (dns 18 · tcp 61 · tls 72 · upgrade 54) v4 · read 243 ms ok · write —
 latency     24 h median from this installation: open 188 ms · read 240 ms (48 checks)
 rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
-pace        open + read every 30 min
 nip11       strfry 1.0.4 · declared NIPs 1 2 4 9 11 22 28 40 70 77 · tested 11 77 · fetched 14:00 UTC
             limitation max_limit 500 · max_message_length 131072 · auth_required false
             retention kinds 1 7: 90 d · all: 365 d (as declared)
@@ -611,7 +610,7 @@ alerts      none
 
 | Line | Field of `bigbrotr.relay/1` | From |
 |---|---|---|
-| header | `url`, `network`, `state`, `health`, `class` | v0.3 |
+| header | `url`, `network`, `state` (with `alias_of` for an alias), `health`, `class` | v0.3 |
 | discovered | `discovered` | v0.3 |
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
@@ -623,7 +622,7 @@ alerts      none
 | checks | `latest.open` (with `phases_ms`, `family`), `latest.read`, `latest.write` | v0.3 (`open`, `read`); `write` v0.5 |
 | latency | `latency` | v0.3 |
 | rounds | `open_success` | v0.3 |
-| refused, limited, pace | `refused`, `open_success.limited` over 24 h, `pace`, in the exact text of [census.md#reading](census.md#reading), only when they apply | v0.3 |
+| refused, limited, pace | `refused`, `limited`, `pace`, in the exact text of [census.md#reading](census.md#reading), only when they apply | v0.3 |
 | nip11, ssl, dns · http | `latest.nip11` (with `declared_nips`, `limitation`, `retention`), `tested_nips`, `latest.ssl`, `latest.dns`, `latest.http`; for an address in the CDN ranges `dns · http` adds "behind CDN <provider>" and `geo · net` prints the ASN as "edge network" | v0.5 |
 | alerts | `alerts` | v0.3 (`SoleSourceHigh`, `ListedRelayDown`); census facts v0.5 |
 
@@ -653,10 +652,15 @@ A relay whose run of refused rounds is 7 days or more shows "refuses this instal
 `--sessions` lists the relay's sessions, newest first, as a `bigbrotr.sessions/1` page (the body of `GET /v1/relays/{relay}/-/sessions`). `--checks` lists its checks, newest first, as a `bigbrotr.checks/1` page (the body of `GET /v1/relays/{relay}/-/checks`), with `--type`, `--since`, `--until` and `--limit`; it is the CLI path of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). At v0.3 and v0.4 the page holds the `open` and `read` checks; from v0.5 every check.
 
 ```
+$ ./bigbrotr relay show wss://relay.primal.net --sessions --limit 2
+STARTED (UTC)     SESSION   METHOD  ACCESS  WINDOW (created_at, UTC)  FOUND   MISSING  STATUS  TOOK
+2026-12-03 12:59  81402215  neg     anon    2026-11-28 → 2026-11-29    1,204        0  ok      28 s
+2026-11-28 17:05  81266077  req     anon    2026-11-01 → 2026-11-28   41,022        0  ok      3 min 32 s
+next: --cursor eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0
 $ ./bigbrotr relay show wss://relay.primal.net --checks --type open --since 30d --limit 2
-TIME (UTC)        TYPE  ROUND  STATUS  MS   REASON
-2026-12-09 12:00  open  1748   ok      71
-2026-12-09 11:00  open  1746   fail    —    timeout: no TCP connect in 10 s
+TIME (UTC)        TYPE  ROUND  STATUS  MS  REASON
+2026-12-09 10:40  open  1748   ok      71
+2026-12-09 09:40  open  1746   fail    —   timeout: no TCP connect in 10 s
 next: --cursor eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0
 ```
 
@@ -722,7 +726,7 @@ Release: v0.3 (`status`), v0.5 (`discover`, the full status)
 <a id="event"></a>
 ## event
 
-`event` answers "do you have this event, from which relays, since when?" in three blocks: the event, where it was seen, and where its absence is proven. It accepts hex, `note1…`, `nevent1…`, `naddr1…` and `kind:pubkey:d`. A coordinate (`naddr`, `kind:pubkey:d`) gives the current version of that addressable or replaceable event, with the number of older versions; their rows carry `marks.replaced` ([data.md#current-state](data.md#current-state)).
+`event` answers "do you have this event, from which relays, since when?" in three blocks: the event, where it was seen, and where its absence is proven. It accepts hex, `note1…`, `nevent1…`, `naddr1…` and `kind:pubkey:d`. A coordinate (`naddr`, `kind:pubkey:d`) gives the current version of that addressable or replaceable event, with the number of its stored versions (`versions` of `bigbrotr.event/1`, "current version of 3"); the older ones carry `marks.replaced` ([data.md#current-state](data.md#current-state)).
 
 The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigbrotr.sightings/1` (the relays that served or announced it), and nothing more ([api.md#res-event](api.md#res-event), [api.md#res-sightings](api.md#res-sightings)). It leads with the author's own write relays, the comparison a person has in mind, then the presence line in the four words `served`, `announced`, `absent`, `unknown` over the collected relays at one instant ([data.md#presence](data.md#presence)). `unknown` is printed with its split by reason (`unknown_by_reason`).
 
@@ -730,7 +734,7 @@ The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigb
 $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
 kind 1 · created 2027-05-14 08:58:21 UTC · level full · id ✓ signature ✓ (checked at admission)
 id       a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
-author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj "attic-relay"
+author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
 content  first light from the relay in the attic. bigbrotr on an old laptop, 100 relays, 6GB
 tags     t attic · client nostrudel
 
@@ -741,7 +745,7 @@ of 100 collected relays, at 2027-05-14 09:41:12 UTC: served on 4 · announced on
   wss://relay.damus.io      served     live    2027-05-14 08:58:22.104   < 2 s
   wss://nos.lol             served     live    2027-05-14 08:58:22.231   < 2 s
   wss://relay.primal.net    served     live    2027-05-14 08:58:22.617   < 2 s
-  wss://nostr.mom           served     live    2027-05-14 08:58:25.080   +3.9 s
+  wss://nostr.mom           served     live    2027-05-14 08:58:25.080   +4.1 s
   wss://relay.snort.social  announced  neg     2027-05-14 09:31:07.112   —
 absent    an ok history session covered 08:58:21 without it, or a later audit found it gone · each as of its session's end
           --absence lists them with proofs and dates
@@ -753,13 +757,20 @@ cited by 2 notes · reactions 14 · reposts 1 · zaps 0   (bigbrotr query '{"#e"
 
 "Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the summary says "absent at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the presence line adds `stopped` among `absent`, with its removal causes ("absent at the last check on 61, stopped 1: unexplained 1"). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
 
-`--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page.
+`--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page. The example is the page of [api.md#res-sightings](api.md#res-sightings): a later audit found the event gone from the first relay (v0.5), and an `ok` session covered its time on the second without it.
+
+```
+$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence
+RELAY                            PRESENCE  AS OF (UTC)       PROOF
+wss://relay.snort.social         absent    2026-12-02 15:10  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
+wss://nostr.einundzwanzig.space  absent    2026-12-03 13:00  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
+```
 
 `--raw` prints the signed event as one JSON line that any Nostr tool can verify. For a `lean` or `meta` event `--raw` refuses (exit 2), because the stored row no longer matches its id; `--json` gives the row.
 
 ```
 $ ./bigbrotr event 30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log
-kind 30023 · created 2027-05-13 19:02:44 UTC · level full · id ✓ signature ✓ (at admission)
+kind 30023 · created 2027-05-13 19:02:44 UTC · level full · id ✓ signature ✓ (checked at admission)
 address  30023:52f22665…39a1:attic-log · current version of 3 (older ones: --json, marks.replaced)
 author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
 content  # Attic log, week 2 …
@@ -1200,7 +1211,7 @@ Events after 2027-05-16 09:11 are fetched again from the relays; their first_see
 NIP-66 publishing stays off until you turn it on again.
 ```
 
-With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
+With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: every `BACKUP` and `RESTORE` of a host names the one collection `bb_backup`, and another target written into it moves the next `BACKUP` of a backup that runs. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
 
 Release: v0.3
 
