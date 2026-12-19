@@ -1,15 +1,19 @@
 //! Load test row 0, completeness (docs/spec/code.md#load-test): the served log of the replay server against
 //! `sightings FINAL`, by the harness's own SQL, never through `doctor`. A pair served and with no sighting for that
 //! relay is `missing`, but an id that an `ok` `neg` session counted unserved (docs/spec/collect.md#nip77); a sighting
-//! of a pair that the log never holds is `extra`.
+//! of a pair that the log never holds is `extra`. During row 3 also each `ok` history session against every event
+//! that its relay holds in the session's window, read from the history store (`held`).
 
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use super::ch::Ch;
+use crate::Store;
 
-/// The harness tables, in the database `harness`: the served log by step, and the registry id of each served URL.
+/// The harness tables, in the database `harness`: the served log by step, the registry id of each served URL, and the
+/// pairs of the history store that `held` judges (`history`; the table `held` is of row 5).
 pub fn create(ch: &Ch, harness: &str) -> io::Result<()> {
     ch.query(&format!(
         "CREATE TABLE IF NOT EXISTS {harness}.served (url LowCardinality(String), id FixedString(32), \
@@ -17,6 +21,10 @@ pub fn create(ch: &Ch, harness: &str) -> io::Result<()> {
     ))?;
     ch.query(&format!(
         "CREATE TABLE IF NOT EXISTS {harness}.relay_map (url String, relay UInt32) ENGINE = MergeTree ORDER BY url"
+    ))?;
+    ch.query(&format!(
+        "CREATE TABLE IF NOT EXISTS {harness}.history (relay UInt32, id FixedString(32), session UInt64) \
+         ENGINE = MergeTree ORDER BY (relay, id)"
     ))?;
     Ok(())
 }
@@ -110,7 +118,7 @@ pub fn check_where(
              LEFT JOIN {harness}.relay_map AS m ON s.url = m.url {filter}"
         )
     };
-    let sighted = format!("SELECT DISTINCT relay, id FROM {record}.sightings FINAL WHERE src = 0");
+    let sighted = sighted(record);
     let lost = format!(
         "SELECT v.relay AS relay, v.id AS id FROM (SELECT relay, id FROM ({}) WHERE {keep}) AS v \
          LEFT ANTI JOIN ({sighted}) AS g ON v.relay = g.relay AND v.id = g.id",
@@ -139,6 +147,105 @@ pub fn check_where(
     Ok(Completeness {
         missing: lost_n - unserved,
         extra: count(extra),
+        unserved,
+    })
+}
+
+/// The pairs `(relay, id)` of the record: the local sightings.
+fn sighted(record: &str) -> String {
+    format!("SELECT DISTINCT relay, id FROM {record}.sightings FINAL WHERE src = 0")
+}
+
+/// The pairs of the store that `held` loads into ClickHouse at once: at most about 64 MB of TSV.
+const HELD_PIECE: usize = 64 << 20;
+
+/// Row 0 over held history (docs/spec/code.md#load-row3): every closed `ok` history session (`req` or `neg`) of a relay
+/// of the store against every event that the relay holds in the session's window `[t_from, t_to)`, read from `store`
+/// into the harness table `history` (`create`) in pieces. `relays` pairs the registry id of each relay of the store
+/// with its rank in the store. A held pair with no sighting of that relay and id is `missing`, but one that an `ok`
+/// `neg` session of its window counted unserved (docs/spec/collect.md#nip77): when the pairs of that session without a
+/// sighting are at most its `missing`, those in its `unserved` are exempt, and all of them when its `missing` is above
+/// the limit of that list. An exempt pair counts in `unserved`. A sighting counts whenever it was written, also after
+/// the session row. `extra` is a check of the served log alone, so it is 0 here.
+pub fn held(
+    ch: &Ch,
+    record: &str,
+    harness: &str,
+    store: &Store,
+    relays: &[(u32, usize)],
+) -> io::Result<Completeness> {
+    ch.query(&format!("TRUNCATE TABLE {harness}.history"))?;
+    if relays.is_empty() {
+        return Ok(Completeness::default());
+    }
+    let ranks: HashMap<u32, usize> = relays.iter().copied().collect();
+    let ids: Vec<String> = relays.iter().map(|(id, _)| id.to_string()).collect();
+    let ids = ids.join(", ");
+    let sessions = ch.query(&format!(
+        "SELECT id, relay, t_from, t_to FROM {record}.sessions FINAL WHERE status = 'ok' \
+         AND method IN ('req', 'neg') AND t_from < t_to AND relay IN ({ids}) FORMAT TSV"
+    ))?;
+    let load = |piece: &mut Vec<u8>| {
+        ch.insert(
+            &format!(
+                "INSERT INTO {harness}.history SELECT relay, unhex(id), session \
+                 FROM input('relay UInt32, session UInt64, id String') FORMAT TSV"
+            ),
+            piece,
+        )?;
+        piece.clear();
+        Ok::<(), io::Error>(())
+    };
+    let mut piece = Vec::new();
+    for row in sessions.lines() {
+        let bad = || io::Error::new(io::ErrorKind::InvalidData, format!("session row {row:?}"));
+        let fields: Vec<u64> = row
+            .split('\t')
+            .map(|f| f.parse().map_err(|_| bad()))
+            .collect::<io::Result<_>>()?;
+        let [session, relay, from, to] = fields[..] else {
+            return Err(bad());
+        };
+        let relay = u32::try_from(relay).map_err(|_| bad())?;
+        let rank = ranks.get(&relay).copied().ok_or_else(bad)?;
+        store.held(rank, from, to, |_, id| {
+            writeln!(piece, "{relay}\t{session}\t{}", crate::wire::hex(&id.0))?;
+            if piece.len() >= HELD_PIECE {
+                load(&mut piece)?;
+            }
+            Ok(())
+        })?;
+    }
+    if !piece.is_empty() {
+        load(&mut piece)?;
+    }
+    // Per held pair without a sighting: `n` the pairs of its session without one; then per pair whether a session
+    // exempts it. Only the sightings of the store relays can answer a held pair.
+    let lacking = format!(
+        "SELECT h.relay AS relay, h.id AS id, h.session AS session, count() OVER (PARTITION BY h.session) AS n \
+         FROM {harness}.history AS h LEFT ANTI JOIN ({} AND relay IN ({ids})) AS g \
+         ON h.relay = g.relay AND h.id = g.id",
+        sighted(record)
+    );
+    let judged = format!(
+        "SELECT l.relay AS relay, l.id AS id, max(k.method = 'neg' AND l.n <= k.missing \
+         AND (k.missing > {UNSERVED_LIST} OR has(k.unserved, l.id))) AS exempt FROM ({lacking}) AS l \
+         INNER JOIN (SELECT id, method, missing, unserved FROM {record}.sessions FINAL WHERE status = 'ok') AS k \
+         ON l.session = k.id GROUP BY relay, id"
+    );
+    let counts = ch.query(&format!(
+        "SELECT countIf(exempt = 0), countIf(exempt = 1) FROM ({judged}) FORMAT TSV"
+    ))?;
+    let mut counts = counts.split_whitespace().map(str::parse::<u64>);
+    let (Some(Ok(missing)), Some(Ok(unserved))) = (counts.next(), counts.next()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "no two counts of held pairs",
+        ));
+    };
+    Ok(Completeness {
+        missing,
+        extra: 0,
         unserved,
     })
 }

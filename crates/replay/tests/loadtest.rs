@@ -13,7 +13,7 @@ use bigbrotr_replay::loadtest::ch::Ch;
 use bigbrotr_replay::loadtest::pass::{self, Item, Op, ROW5_PARTS, ROWS, Verdict};
 use bigbrotr_replay::loadtest::report::Measure;
 use bigbrotr_replay::loadtest::stack::Container;
-use bigbrotr_replay::loadtest::{oom, row0, row4, stack};
+use bigbrotr_replay::loadtest::{oom, row4, stack};
 use serde_json::json;
 
 const EXIT: &str = include_str!("../../../docs/EXIT.md");
@@ -2038,6 +2038,362 @@ fn stage_row(stage: &str, row: u8) -> (String, String) {
         .unwrap_or_else(|| panic!("row {row} of {stage}"));
     let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
     (cells[1].to_owned(), cells[2].to_owned())
+}
+
+/// Row 0 of the harness (every item of the library module, which the tests above call), and the tests of its check
+/// over held history.
+mod row0 {
+    use std::net::{Ipv4Addr, TcpStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use bigbrotr_core::{Event, Kind};
+    pub(crate) use bigbrotr_replay::loadtest::row0::*;
+    use bigbrotr_replay::{Config, Handle, History, Rate, Server, Store, fixtures};
+    use negentropy::{Id, Negentropy, NegentropyStorageVector};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::{self, Message};
+
+    use super::{T0, TempCh};
+
+    /// The `created_at` of the windows of these tests.
+    const T: u64 = fixtures::SYNTHETIC_BASE;
+    const MAX_EVENT_SIZE: usize = 524_288;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A signed event at `at` of `kind`; `n` makes it unique.
+    fn event(n: u32, at: u64, kind: u16) -> Event {
+        let k = &fixtures::keys()[0];
+        let tags = vec![vec!["p".to_owned(), hex(&[7; 32])]];
+        fixtures::signed(k, at, Kind(kind), tags, format!("held {n}"))
+    }
+
+    /// The store of the events, each on the relays given, built as the history export gives it, in a folder of its
+    /// own; one relay per rank.
+    struct TempStore {
+        dir: PathBuf,
+        store: Arc<Store>,
+    }
+
+    impl TempStore {
+        fn new(events: &[(&Event, &[u16])], relays: usize) -> TempStore {
+            let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(super::fresh_name());
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut sorted = events.to_vec();
+            sorted.sort_by_key(|(e, _)| (e.created_at, e.id));
+            let lines: Vec<u8> = sorted
+                .iter()
+                .flat_map(|(e, on)| {
+                    let on: Vec<String> = on.iter().map(u16::to_string).collect();
+                    [on.join(",").as_bytes(), b"\t", &e.to_json(), b"\n"].concat()
+                })
+                .collect();
+            std::fs::write(dir.join("export.tsv"), lines).unwrap();
+            let (store, _) = Store::build(
+                &dir.join("export.tsv"),
+                &dir.join("store"),
+                relays,
+                MAX_EVENT_SIZE,
+                2,
+            )
+            .unwrap();
+            TempStore {
+                dir,
+                store: Arc::new(store),
+            }
+        }
+    }
+
+    impl Drop for TempStore {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A closed session row of the record.
+    fn session(
+        db: &TempCh,
+        id: u64,
+        relay: u32,
+        method: &str,
+        window: (u64, u64),
+        missing: u64,
+        unserved: &[&Event],
+    ) {
+        let unserved: Vec<String> = unserved
+            .iter()
+            .map(|e| format!("unhex('{}')", hex(&e.id.0)))
+            .collect();
+        db.ch
+            .query(&format!(
+                "INSERT INTO {}.sessions (id, relay, method, status, t_from, t_to, started, ended, missing, unserved) \
+                 SELECT {id}, {relay}, '{method}', 'ok', {}, {}, fromUnixTimestamp64Milli({T0}), \
+                 fromUnixTimestamp64Milli({}), {missing}, CAST([{}], 'Array(FixedString(32))')",
+                db.name,
+                window.0,
+                window.1,
+                T0 + 1_000,
+                unserved.join(", ")
+            ))
+            .unwrap();
+    }
+
+    /// A local sighting of each event of `events` on `relay`, first seen at `ms`, in one insert.
+    fn sightings(db: &TempCh, relay: u32, events: &[&Event], method: &str, ms: u64) {
+        if events.is_empty() {
+            return;
+        }
+        let rows: Vec<String> = events
+            .iter()
+            .map(|e| {
+                format!(
+                    "({}, unhex('{}'), {relay}, '{method}', 0, fromUnixTimestamp64Milli({ms}), 1, {})",
+                    e.created_at,
+                    hex(&e.id.0),
+                    e.kind.0
+                )
+            })
+            .collect();
+        db.ch
+            .query(&format!(
+                "INSERT INTO {}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+                db.name,
+                rows.join(", ")
+            ))
+            .unwrap();
+    }
+
+    fn unsight(db: &TempCh, relay: u32, e: &Event) {
+        db.ch
+            .query(&format!(
+                "ALTER TABLE {}.sightings DELETE WHERE relay = {relay} AND id = unhex('{}') \
+                 SETTINGS mutations_sync = 2",
+                db.name,
+                hex(&e.id.0)
+            ))
+            .unwrap();
+    }
+
+    /// A record of sightings and sessions, with the harness tables in the same database.
+    fn record() -> TempCh {
+        let db = TempCh::new();
+        db.table("sightings");
+        db.table("sessions");
+        create(&db.ch, &db.name).unwrap();
+        db
+    }
+
+    /// `(missing, unserved)` of row 0 over the held history of the store, registry relay `1 + rank` for each rank.
+    fn judged(db: &TempCh, store: &Store) -> (u64, u64) {
+        let relays: Vec<(u32, usize)> = (0..store.relays())
+            .map(|r| (u32::try_from(r + 1).unwrap(), r))
+            .collect();
+        let c = held(&db.ch, &db.name, &db.name, store, &relays).unwrap();
+        assert_eq!(c.extra, 0);
+        (c.missing, c.unserved)
+    }
+
+    // Property: every event that a store relay holds in the window of an `ok` `req` session needs a sighting of that
+    // relay: 3 held in the window with sightings for 2 give `missing` 1; an event outside the window and its sighting
+    // change nothing, and neither does a sighting of the third event on another relay; a sighting written after the
+    // session row, in a later epoch, counts. Source of truth: the store and the rows planted by hand, read against
+    // docs/spec/code.md#load-row3 and the window `[t_from, t_to)` of docs/spec/data.md#sessions.
+    #[test]
+    fn held_without_sighting_is_missing() {
+        let db = record();
+        let inside: Vec<Event> = (0..3).map(|n| event(n, T + 1 + u64::from(n), 1)).collect();
+        let outside = event(3, T + 20, 1);
+        let mut on: Vec<(&Event, &[u16])> = inside.iter().map(|e| (e, &[0u16][..])).collect();
+        on.push((&outside, &[0]));
+        let held = TempStore::new(&on, 1);
+        session(&db, 7, 1, "req", (T, T + 10), 0, &[]);
+        assert_eq!(judged(&db, &held.store), (3, 0));
+        sightings(&db, 1, &[&inside[0], &inside[1]], "req", T0 + 10);
+        assert_eq!(judged(&db, &held.store), (1, 0));
+        sightings(&db, 1, &[&outside], "req", T0 + 10);
+        sightings(&db, 2, &[&inside[2]], "req", T0 + 10);
+        assert_eq!(judged(&db, &held.store), (1, 0));
+        // The last copy arrives after the session row, in a later epoch.
+        sightings(&db, 1, &[&inside[2]], "req", T0 + 60_000);
+        assert_eq!(judged(&db, &held.store), (0, 0));
+    }
+
+    // Property: an `ok` `neg` session vouches for held ids without a sighting only as far as it counted them: with
+    // `missing` 2 and both ids in `unserved` they are unserved, not missing; with 3 ids without a sighting and
+    // `missing` 2 all 3 are missing; with 2 without a sighting of which one is listed, the other is missing; above the
+    // limit of the list (100) the count alone vouches. Source of truth: the session rows planted by hand, read against
+    // docs/spec/collect.md#nip77, "Unserved ids", and docs/spec/data.md#sessions.
+    #[test]
+    fn unserved_is_not_missing() {
+        let e: Vec<Event> = (0..4).map(|n| event(n, T + 1 + u64::from(n), 1)).collect();
+        let on: Vec<(&Event, &[u16])> = e.iter().map(|e| (e, &[0u16][..])).collect();
+        let held = TempStore::new(&on, 1);
+        let case = |missing: u64, unserved: &[&Event], sighted: &[&Event]| {
+            let db = record();
+            session(&db, 9, 1, "neg", (T, T + 10), missing, unserved);
+            sightings(&db, 1, sighted, "req", T0 + 10);
+            judged(&db, &held.store)
+        };
+        assert_eq!(case(2, &[&e[0], &e[1]], &[&e[2], &e[3]]), (0, 2));
+        assert_eq!(case(2, &[&e[0], &e[1]], &[&e[2]]), (3, 0));
+        assert_eq!(case(2, &[&e[0], &e[1]], &[&e[1], &e[2]]), (1, 1));
+        assert_eq!(case(150, &[], &[&e[3]]), (0, 3));
+        assert_eq!(case(150, &[], &[]), (0, 4));
+        // A `req` session counts no id unserved.
+        let db = record();
+        session(&db, 9, 1, "req", (T, T + 10), 2, &[&e[0], &e[1]]);
+        sightings(&db, 1, &[&e[2], &e[3]], "req", T0 + 10);
+        assert_eq!(judged(&db, &held.store), (2, 0));
+    }
+
+    // Property: the window of a session is `[t_from, t_to)`: a held event at `t_from` is judged, one at `t_to` is not;
+    // kinds 4 and 1059, restricted, are judged like any kind. Source of truth: docs/spec/data.md#sessions and
+    // docs/spec/collect.md#restricted (a live or history copy of a restricted kind is recorded), with the store and
+    // the rows planted by hand.
+    #[test]
+    fn window_edges() {
+        let db = record();
+        let first = event(0, T, 1);
+        let last = event(1, T + 10, 1);
+        let dm = event(2, T + 4, 4);
+        let wrap = event(3, T + 5, 1059);
+        let on: Vec<(&Event, &[u16])> = [&first, &last, &dm, &wrap]
+            .into_iter()
+            .map(|e| (e, &[0u16][..]))
+            .collect();
+        let held = TempStore::new(&on, 1);
+        session(&db, 5, 1, "req", (T, T + 10), 0, &[]);
+        assert_eq!(judged(&db, &held.store), (3, 0));
+        sightings(&db, 1, &[&first, &dm, &wrap], "req", T0 + 10);
+        assert_eq!(judged(&db, &held.store), (0, 0));
+        unsight(&db, 1, &wrap);
+        assert_eq!(judged(&db, &held.store), (1, 0));
+    }
+
+    fn connect(handle: &Handle, relay: usize) -> tungstenite::WebSocket<TcpStream> {
+        let tcp = TcpStream::connect(handle.addr(relay)).unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .unwrap();
+        tungstenite::client(handle.url(relay), tcp).unwrap().0
+    }
+
+    fn recv(ws: &mut tungstenite::WebSocket<TcpStream>) -> Value {
+        loop {
+            if let Message::Text(text) = ws.read().unwrap() {
+                return serde_json::from_str(text.as_str()).unwrap();
+            }
+        }
+    }
+
+    /// The events of a `REQ` before its `EOSE`.
+    fn events(ws: &mut tungstenite::WebSocket<TcpStream>, req: &Value) -> Vec<Event> {
+        ws.send(Message::text(req.to_string())).unwrap();
+        let mut got = Vec::new();
+        loop {
+            let msg = recv(ws);
+            if msg[0] == "EOSE" {
+                return got;
+            }
+            assert_eq!(msg[0], "EVENT", "{msg}");
+            got.push(
+                bigbrotr_core::parse(msg[2].to_string().as_bytes())
+                    .unwrap()
+                    .event,
+            );
+        }
+    }
+
+    // Property: the check can fail on a real session: a client walks relay 2 of a store by a `REQ` page and takes the
+    // ids of relay 1 by NIP-77 and their bodies by `ids`, the record gets a sighting per copy received and an `ok`
+    // session per walk, and row 0 finds nothing missing; one sighting deleted (`ALTER TABLE ... DELETE`) then makes
+    // `missing` 1. Source of truth: the frames that the store relays sent on the sockets, and the planted loss.
+    #[test]
+    fn planted_loss_found() {
+        let e: Vec<Event> = (0..40)
+            .map(|n| {
+                event(
+                    n,
+                    T + u64::from(n % 10),
+                    [1, 4, 7][usize::try_from(n % 3).unwrap()],
+                )
+            })
+            .collect();
+        let on: Vec<(&Event, &[u16])> = e
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e, if i % 2 == 0 { &[0u16, 1][..] } else { &[1][..] }))
+            .collect();
+        let held = TempStore::new(&on, 2);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let config = Config {
+            corpus: Vec::new(),
+            relays: 2,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        };
+        let history = History {
+            store: Arc::clone(&held.store),
+            first: 0,
+        };
+        let server = rt
+            .block_on(Server::spawn_history_on(
+                Ipv4Addr::LOCALHOST,
+                config,
+                history,
+            ))
+            .unwrap();
+        let db = record();
+        let window = (T, T + 10);
+        // Relay 1 (rank 0) by REQ: one page of up to 500.
+        let mut ws = connect(&server, 0);
+        let page = events(
+            &mut ws,
+            &json!(["REQ", "walk", {"since": window.0, "until": window.1 - 1, "limit": 500}]),
+        );
+        assert_eq!(page.len(), 20);
+        sightings(&db, 1, &page.iter().collect::<Vec<_>>(), "req", T0 + 10);
+        session(&db, 1, 1, "req", window, 0, &[]);
+        // Relay 2 (rank 1) by NIP-77 with an empty local set, then the bodies by ids.
+        let mut ws = connect(&server, 1);
+        let mut set = NegentropyStorageVector::new();
+        set.seal().unwrap();
+        let mut client = Negentropy::owned(set, 0).unwrap();
+        let filter = json!({"since": window.0, "until": window.1 - 1});
+        let mut next = json!(["NEG-OPEN", "sync", filter, hex(&client.initiate().unwrap())]);
+        let mut need = Vec::new();
+        loop {
+            ws.send(Message::text(next.to_string())).unwrap();
+            let msg = recv(&mut ws);
+            assert_eq!(msg[0], "NEG-MSG", "{msg}");
+            let frame: Vec<u8> = (0..msg[2].as_str().unwrap().len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&msg[2].as_str().unwrap()[i..i + 2], 16).unwrap())
+                .collect();
+            let (mut have, mut needed) = (Vec::new(), Vec::new());
+            let out = client
+                .reconcile_with_ids(&frame, &mut have, &mut needed)
+                .unwrap();
+            need.extend(needed.iter().map(|id: &Id| hex(&id.to_bytes())));
+            match out {
+                Some(out) => next = json!(["NEG-MSG", "sync", hex(&out)]),
+                None => break,
+            }
+        }
+        assert_eq!(need.len(), 40);
+        let bodies = events(&mut ws, &json!(["REQ", "bodies", {"ids": need}]));
+        assert_eq!(bodies.len(), 40);
+        sightings(&db, 2, &bodies.iter().collect::<Vec<_>>(), "neg", T0 + 10);
+        session(&db, 2, 2, "neg", window, 0, &[]);
+        assert_eq!(judged(&db, &held.store), (0, 0));
+        unsight(&db, 2, &bodies[17]);
+        assert_eq!(judged(&db, &held.store), (1, 0));
+        drop(server);
+    }
 }
 
 mod readload {
