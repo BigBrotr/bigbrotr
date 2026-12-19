@@ -6924,7 +6924,7 @@ mod chain {
 // Property: a chain whose writer has provenance `off` writes the body of each event once and no sighting, no
 // `neg` sighting and no `samples` row; every copy after the first of its id is counted in `Ack::copies`, never
 // written. 1,000 events, each served by 3 relays (the copies of replay relays), give 1,000 `events` rows, 0
-// `sightings`, 0 `samples` and 2,000 counted copies; the sessions and cursors of the relays are still written.
+// `sightings`, 0 `samples` and 2,000 counted copies; the sessions of the relays are still written.
 // Source of truth: docs/spec/collect.md#levels (the `provenance = "off"` row: no sightings, copies after the first are
 // counted and not written), #nip77 (no `neg` sightings, no samples) and the rows of both engines read by SQL.
 #[tokio::test]
