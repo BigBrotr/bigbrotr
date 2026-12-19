@@ -56,7 +56,8 @@ pub struct Moved {
 /// no position when no window is above it. A live cursor holds at or below W, the `w` of the newest `batch` row of
 /// collect (docs/spec/flow.md#epoch). Each move is logged.
 pub async fn cursors(store: &Store, relays: Option<&[RelayId]>) -> Result<Moved, Error> {
-    let pg = store.postgres();
+    // collect's start repair calls this with no command around it.
+    let pg = super::open_postgres(store).await?;
     let asked: Option<Vec<i32>> =
         relays.map(|r| r.iter().filter_map(|r| i32::try_from(r.0).ok()).collect());
     let rows = pg

@@ -21,7 +21,7 @@ use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
 
 use super::doctor::within;
-use super::{SEAL_MS, W_MS, another_store, copy, record, session};
+use super::{SEAL_MS, W_MS, another_store, copy, end_session, record, session};
 
 /// The month of `--before` in these tests.
 pub(crate) const M: &str = "2025-01";
@@ -301,7 +301,7 @@ async fn refuses_while_since_asks() {
 // Property: a `prune --before` killed after step 0, 2 or 3 leaves a `running` row; `doctor` then exits 0 with the
 // warning `prune in progress: months 2024-11 → 2024-12, step <n> of 3` and does not count the two invariants of the
 // write chain (after step 2 the events of the months have no sighting); maintain's start (`finish_running`) runs the
-// next steps; after it the row is `done`, both invariants are 0, `prune_keys` holds no row of the run, and the record
+// next steps, also on a store whose PostgreSQL session ended meanwhile (#1574); after it the row is `done`, both invariants are 0, `prune_keys` holds no row of the run, and the record
 // and the row equal those of the same prune without a kill on a twin record. Source of truth: docs/spec/data.md#prune-restart
 // (the test `prune::restart_after_crash`), the twin record pruned here without a kill.
 #[tokio::test]
@@ -339,6 +339,7 @@ async fn restart_after_crash() {
         assert!(doc.findings.iter().all(|f| f.severity == Severity::Warning));
         assert_eq!(doc.prune.as_ref().map(|p| p.step), Some(stop));
 
+        end_session(&db).await;
         assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
         let (code, doc) = doctor(&db).await;
         assert_eq!(code, 0);

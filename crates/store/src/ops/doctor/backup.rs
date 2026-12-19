@@ -73,7 +73,7 @@ async fn fill(
         .await
         .map_err(pg_error("read backup_proof"))?
         .get(0);
-    target.write_collection(store.clickhouse()).await?;
+    // Read through this process alone: no write of the named collection, which only a holder of the job lock writes.
     let (all, _) = manifests(target).await?;
     let Some(m) = all.last() else {
         return Ok(None);

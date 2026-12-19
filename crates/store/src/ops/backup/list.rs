@@ -2,6 +2,8 @@
 //! manifests alone. A folder with no `BACKUP.json` (a backup that did not end, or a folder that is no backup) is not
 //! listed; a `BACKUP.json` that is not the manifest of its folder ends the command with exit 1. It writes nothing at
 //! the target and takes no lock: a manifest is written last and whole, so a backup that runs now is not listed yet.
+//! It reads the target through this process alone and does not write the named collection either
+//! (`Target::write_collection`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,7 +51,6 @@ pub struct Item {
 }
 
 pub async fn run(store: &Store, target: &Target) -> Result<ListDoc, Error> {
-    target.write_collection(store.clickhouse()).await?;
     let (all, _) = manifests(target).await?;
     let pg = store.postgres();
     // `restore --list` on a new host runs on empty engines: no `backup_proof` table, so no proof

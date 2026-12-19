@@ -1177,7 +1177,7 @@ $ echo $?
 1
 ```
 
-For an `s3://` target each of these commands, and `backup list` and `restore --list`, first writes the ClickHouse named collection `bb_backup` from `secrets/backup_credentials` ([deploy.md#backup](deploy.md#backup)).
+For an `s3://` target each of these commands writes the ClickHouse named collection `bb_backup` from `secrets/backup_credentials` once it holds the job lock `backup`; `backup list` and `restore --list` read the target through their own process and do not write it ([deploy.md#backup](deploy.md#backup)).
 
 `restore` writes only into empty engines and never merges into a running record:
 
@@ -1211,7 +1211,7 @@ Events after 2027-05-16 09:11 are fetched again from the relays; their first_see
 NIP-66 publishing stays off until you turn it on again.
 ```
 
-With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: every `BACKUP` and `RESTORE` of a host names the one collection `bb_backup`, and another target written into it moves the next `BACKUP` of a backup that runs. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
+With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: that is the target of the host, which maintain backs up to and writes into the one collection `bb_backup` of the host before each backup. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
 
 Release: v0.3
 

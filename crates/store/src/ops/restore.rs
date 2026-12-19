@@ -104,12 +104,11 @@ impl Args {
     }
 }
 
-/// `--from` names the target of a new host before `.env` does (docs/spec/cli.md#backup). Every `BACKUP` and `RESTORE`
-/// of a host names the one collection `bb_backup`, and each command writes its target into it before it reads, with no
-/// lock: a `--from` other than the `BIGBROTR_BACKUP_URL` of the host would send the next `BACKUP` of a running backup
-/// to that target. So it is refused, before any write. A `file://` target is the folder that `config env` mounts at
-/// `/backups` from `BIGBROTR_BACKUP_URL`, never the folder of a flag: with no `BIGBROTR_BACKUP_URL`, `--from` takes
-/// `s3://` only. An empty `BIGBROTR_BACKUP_URL` is no target, as `migrate` reads it.
+/// `--from` names the target of a new host before `.env` does (docs/spec/cli.md#backup). Once `.env` names one, that is
+/// the target of the host: maintain backs up to it and writes it into the one collection `bb_backup` of the host
+/// before each backup. So another `--from` is refused, before any write. A `file://` target is the folder that
+/// `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`, never the folder of a flag: with no
+/// `BIGBROTR_BACKUP_URL`, `--from` takes `s3://` only. An empty `BIGBROTR_BACKUP_URL` is no target, as `migrate` reads it.
 fn from_target(url: String, set: Option<&str>) -> Result<String, Error> {
     let refused = |reason: &str, fix: &str| Error::BackupRefused {
         reason: reason.to_owned(),
@@ -211,7 +210,6 @@ pub struct TableRestored {
 }
 
 pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<RestoreDoc, Error> {
-    target.write_collection(store.clickhouse()).await?;
     let (all, _) = manifests(target).await?;
     // An id names its backup; a tag the newest backup with it.
     let m = all
@@ -229,7 +227,11 @@ pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<Rest
     confirmed(r, m)?;
     // The engines may be empty, so the lock writes no `job` row: there is no table for it yet.
     let lock = Lock::bare(store, r.lock_wait).await?;
-    let result = restore(store, target, m, r, &lock).await;
+    // Under the lock (`Target::write_collection`).
+    let result = match target.write_collection(store.clickhouse()).await {
+        Ok(()) => restore(store, target, m, r, &lock).await,
+        Err(e) => Err(e),
+    };
     lock.end(result.is_ok()).await?;
     result
 }

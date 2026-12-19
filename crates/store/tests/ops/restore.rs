@@ -670,8 +670,12 @@ async fn command(store: &Store, args: &[&str], facts: &Facts) -> Result<OpsRepor
     let mut cmd = Cli::try_parse_from(std::iter::once("bigbrotr").chain(args.iter().copied()))
         .map_err(|e| (u8::try_from(e.exit_code()).unwrap(), e.to_string()))?
         .cmd;
-    if let StoreCmd::Ops(OpsCmd::Restore(a)) = &mut cmd {
-        a.facts = facts.clone();
+    match &mut cmd {
+        StoreCmd::Ops(OpsCmd::Restore(a)) => a.facts = facts.clone(),
+        StoreCmd::Ops(
+            OpsCmd::Backup(backup::BackupCmd::List { facts: f }) | OpsCmd::Doctor { facts: f, .. },
+        ) => *f = facts.clone(),
+        _ => {}
     }
     match cmd.run(store).await {
         Ok(Report::Ops(report)) => Ok(report),
@@ -897,8 +901,13 @@ async fn restore_command_on_a_new_host() {
 // while a `backup run` of the host is paused between two partitions, `restore --list` and `restore <id>` with a
 // `--from` other than its BIGBROTR_BACKUP_URL (another bucket, or a file:// target) are refused with exit 2, and the
 // paused backup then ends with every partition of A in its manifest (with the refusal gone, the reviewer measured
-// BACKUP_NOT_FOUND on the paused run); a `--from` equal to BIGBROTR_BACKUP_URL lists in the pause. Source of truth: the backup's own result and manifest, the rows of A, and
-// the list read again at the end.
+// BACKUP_NOT_FOUND on the paused run); a `--from` equal to BIGBROTR_BACKUP_URL lists in the pause. The refusals come
+// after it in the pause: a list of the right target after them would write A into the collection again before the
+// backup goes on, if a list wrote it, and hide a refusal that wrote its target first (review of PR #1721 at 3709dac3).
+// Hostile: a process whose `.env` names the other target (edited while maintain still backs up to A) runs
+// `restore --list`, `backup list` and `doctor` in the pause; they read that target through their own process and write
+// no collection, so the backup still goes on to A (only a holder of the job lock writes it, docs/spec/deploy.md#backup).
+// Source of truth: the backup's own result and manifest, the rows of A, and the list read again at the end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn from_another_target_leaves_a_running_backup() {
     let a = seeded().await;
@@ -917,6 +926,13 @@ async fn from_another_target_leaves_a_running_backup() {
     super::backup::insert(&a, DEC, 3, 500).await;
     let probed = AtomicBool::new(false);
     let probe = async {
+        let same = command(a.store(), &["restore", "--list", "--from", &url], &host)
+            .await
+            .unwrap();
+        let OpsReport::Backup(backup::Report::List(doc)) = same else {
+            panic!("{same:?}")
+        };
+        assert_eq!(doc.items.len(), 1);
         for args in [
             vec!["restore", "--list", "--from", &other],
             vec!["restore", &first.id, "--from", &other],
@@ -928,13 +944,11 @@ async fn from_another_target_leaves_a_running_backup() {
             assert_eq!(code, 2, "{args:?}: {text}");
             assert!(text.contains("another target"), "{args:?}: {text}");
         }
-        let same = command(a.store(), &["restore", "--list", "--from", &url], &host)
-            .await
-            .unwrap();
-        let OpsReport::Backup(backup::Report::List(doc)) = same else {
-            panic!("{same:?}")
-        };
-        assert_eq!(doc.items.len(), 1);
+        // The other bucket does not exist: the reads fail or find nothing there, and that is all they may do.
+        let edited = facts(Some(other.clone()), &out, &secrets, &user);
+        for args in [&["restore", "--list"][..], &["backup", "list"], &["doctor"]] {
+            let _ = command(a.store(), args, &edited).await;
+        }
         probed.store(true, Ordering::SeqCst);
     };
     let second = run_with(
