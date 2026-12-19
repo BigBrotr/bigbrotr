@@ -304,6 +304,7 @@ impl Role {
             shares: flow::Shares::default(),
             hub: Some(hub.clone()),
             refused: None,
+            board: Board::default(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);
@@ -1004,6 +1005,28 @@ async fn registry_change_interrupts() {
     }
 }
 
+/// Writes a `req` sighting of each event on its relay, `src` 0, through the writer: one acknowledged epoch.
+async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
+    let mut writer = db.writer().await;
+    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    let mut epoch = testkit::epoch(1);
+    for (e, relay) in copies {
+        let r = Received {
+            relay: *relay,
+            session: SessionId(1),
+            method: Method::Req,
+            raw: e.to_json().into(),
+            recv_ms: admit::now_ms(),
+            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+        };
+        let copy = verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
+        epoch.push(copy, Seen::New);
+    }
+    let now = admit::now_ms();
+    testkit::seal(&mut epoch, now, now);
+    writer.commit(&epoch).await.unwrap();
+}
+
 /// The probe fields of `relay`: class, `probed_at` in Unix seconds, page.
 async fn probe_row(
     db: &TempDb,
@@ -1030,24 +1053,33 @@ async fn probe_row(
 // ask by NIP-77, no error came, and no probe). Restricted case: relay C answers a filter without `ids` with an empty
 // `EOSE` and serves by id (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`) and has no known id here,
 // so step 4 has no id to ask: its flag `broad_filters_refused` stays NULL, never a `false` that no step measured; A's
-// step 3 passed, so its flag is `false` (docs/spec/collect.md#class). Oracles: the rows and `sessions FINAL`, read with
-// SQL of this test; the class and the hostile mode of each replay relay.
+// step 3 passed, so its flag is `false`. Hostile case: relay D is a relay of the same kind with two sightings here, of
+// two events of its store older than the probe's `now` − 1 h: step 4 asks it the newer one alone, it serves it, and its
+// flag is `true` (docs/spec/collect.md#class, step 4: the newest known id of that relay). Oracles: the rows and
+// `sessions FINAL`, read with SQL of this test; the requests by id of each replay relay; the class and the hostile
+// mode of each replay relay; the newer event by its `created_at`, then its id, by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_writes_class() {
     let db = TempDb::new().await;
+    let corpus = synthetic(10);
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: synthetic(10),
+        corpus: corpus.clone(),
         relays: 2,
         rate: Rate::off(),
-        hostile: vec![Hostile::EmptyAnswer],
+        hostile: vec![Hostile::EmptyAnswer, Hostile::EmptyAnswer],
         classes: vec![ReplayClass::Paged, ReplayClass::Paged],
         served_log: None,
     })
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    let [a, b, refusing] = [relays[0].0, relays[1].0, relays[2].0];
+    let [a, b, refusing, known] = [relays[0].0, relays[1].0, relays[2].0, relays[3].0];
     assert_eq!(probe_row(&db, a).await, None);
+    // D's sightings: two events of the corpus, both of 2023-11, before the plan's first instant.
+    let seen = [&corpus[0], &corpus[1]];
+    sightings_by_writer(&db, &[(seen[0], known), (seen[1], known)]).await;
+    let newest = seen.iter().max_by_key(|e| (e.created_at, e.id.0)).unwrap();
+    assert!(newest.created_at + 3_600 <= START_S);
     let start = UNIX_EPOCH + Duration::from_secs(START_S);
     let nip77 = bigbrotr_store::pg::Probe {
         class: Some(bigbrotr_core::Class::Nip77),
@@ -1086,6 +1118,16 @@ async fn probe_writes_class() {
         }
     };
     assert_eq!((flag(a).await, flag(refusing).await), (Some(false), None));
+    role.until("the probe of the relay with a known id", || async {
+        matches!(probe_row(&db, known).await, Some((Some(_), Some(_), _)))
+    })
+    .await;
+    assert_eq!(flag(known).await, Some(true));
+    assert_eq!(
+        asked_by_id(&net, 3).first(),
+        Some(&BTreeSet::from([newest.id])),
+        "step 4 of D"
+    );
 
     role.until("B probed again: class paged, a later probed_at", || async {
         let (class, probed, _) = probe_row(&db, b).await.unwrap();
@@ -1129,25 +1171,7 @@ async fn local_set_own_sightings_only() {
         .relay_id(&canonical("wss://b.example").unwrap(), "operator")
         .await
         .unwrap();
-    let mut writer = db.writer().await;
-    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
-    let mut epoch = testkit::epoch(1);
-    for (e, relay) in [(&events[0], a), (&events[1], b)] {
-        let r = Received {
-            relay,
-            session: SessionId(1),
-            method: Method::Req,
-            raw: e.to_json().into(),
-            recv_ms: admit::now_ms(),
-            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
-        };
-        let copy = verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
-        epoch.push(copy, Seen::New);
-    }
-    let now = admit::now_ms();
-    testkit::seal(&mut epoch, now, now);
-    writer.commit(&epoch).await.unwrap();
-    drop(writer);
+    sightings_by_writer(&db, &[(&events[0], a), (&events[1], b)]).await;
     let mut role = Role::start(&db, &relays, NOV_1).await;
     let tapped = Arc::clone(&role.tapped);
     role.until("a need list of 2 ids", || async {

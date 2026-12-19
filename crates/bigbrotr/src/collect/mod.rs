@@ -291,6 +291,7 @@ async fn run(
     let shares = flow::Shares::default();
     let (refused, refused_rx) = mpsc::unbounded_channel();
     let (hub, toward) = admit::Hub::new();
+    let board = rows::Board::default();
     let admission = admit::Admission {
         read: admit::read_of(Arc::clone(&store)),
         want: admit::want_of(Arc::clone(&store)),
@@ -302,11 +303,11 @@ async fn run(
         shares: shares.clone(),
         hub: Some(hub.clone()),
         refused: Some(refused),
+        board: board.clone(),
     };
     let unserved = admission.metrics.unserved_ids.clone();
     let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
     tracing::info!(relays = relays.len(), "collect starts");
-    let board = rows::Board::default();
     for (id, url) in &relays {
         board.add(*id, url.clone());
     }

@@ -37,6 +37,7 @@ use tokio::task::JoinHandle;
 use super::StoreIds;
 use super::admit::{self, Admission};
 use super::metrics;
+use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Wanted};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::samples::{self, Held};
@@ -172,6 +173,7 @@ impl<'a> Harness<'a> {
             shares: super::flow::Shares::default(),
             hub: None,
             refused: None,
+            board: Board::default(),
         };
         let unserved_ids = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);
