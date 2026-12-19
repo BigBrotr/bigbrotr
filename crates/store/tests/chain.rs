@@ -2874,13 +2874,39 @@ mod chain {
             "no skip or no richer row: {skips} {richer}"
         );
         rt.block_on(async {
+            // The prefixes as FixedString, the type of the locator column: a JOIN key of FixedString and String is
+            // compared as String, and that cast drops the trailing zero bytes, so an id whose 8th byte is 0 would
+            // never match its own row (#1775). The pool holds such ids, so the join is checked on them.
+            let zero_end = ch_count(
+                &db,
+                "SELECT count() FROM events WHERE reinterpretAsUInt8(substring(id, 8, 1)) = 0",
+            )
+            .await;
+            assert!(zero_end > 0, "no id8 that ends in a zero byte");
             let marked = marks::list(db.postgres()).await.unwrap();
+            let (id8, pk8) = (
+                "toFixedString(substring(e.id, 1, 8), 8)",
+                "toFixedString(substring(e.pubkey, 1, 8), 8)",
+            );
             for (table, on) in [
-                (Loc::IdIndex, "l.id8 = substring(e.id, 1, 8) AND l.created_at = e.created_at"),
-                (Loc::ByTime, "l.kind = e.kind AND l.created_at = e.created_at AND l.id8 = substring(e.id, 1, 8)"),
-                (Loc::ByAuthor, "l.pk8 = substring(e.pubkey, 1, 8) AND l.created_at = e.created_at AND l.id8 = substring(e.id, 1, 8)"),
+                (
+                    Loc::IdIndex,
+                    format!("l.id8 = {id8} AND l.created_at = e.created_at"),
+                ),
+                (
+                    Loc::ByTime,
+                    format!("l.kind = e.kind AND l.created_at = e.created_at AND l.id8 = {id8}"),
+                ),
+                (
+                    Loc::ByAuthor,
+                    format!("l.pk8 = {pk8} AND l.created_at = e.created_at AND l.id8 = {id8}"),
+                ),
             ] {
-                let days: Vec<i32> = marked.iter().filter(|m| m.tbl == table).map(|m| m.ins).collect();
+                let days: Vec<i32> = marked
+                    .iter()
+                    .filter(|m| m.tbl == table)
+                    .map(|m| m.ins)
+                    .collect();
                 let missing: Vec<(u16, u64)> = db
                     .clickhouse()
                     .query(&format!(
