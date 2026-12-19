@@ -39,7 +39,9 @@ services:
       - {source: clickhouse-collections, target: /etc/clickhouse-server/users.d/collections.xml}
       - {source: clickhouse-logs, target: /etc/clickhouse-server/config.d/logs.xml}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
-    mem_limit: 8g
+    # 10 GB: under nextest many tests migrate at once, and on 2026-12-19 the server hit its limit of 6.3 GB
+    # (MEMORY_LIMIT_EXCEEDED in the migrations of TempDb) twice, which made dev red. 10 GB is what the memory check of tools/profile allows beside the largest long run.
+    mem_limit: 10g
     # Healthy when the server answers on the address of the container, as migrate and collect reach it. On a new
     # volume the entrypoint first runs a server on 127.0.0.1 only (CLICKHOUSE_DB), stops it, then starts the real
     # one; a check on localhost passes on that first server and up --wait returns before the real one listens.
