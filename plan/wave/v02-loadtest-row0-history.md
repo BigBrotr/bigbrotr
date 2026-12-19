@@ -3,11 +3,9 @@ Milestone: v0.2
 Lane: measure
 Depends on: v02-replay-history-store
 
-Replaces: #1372
-
 **Goal.** Row 0 (`docs/EXIT.md#load-test`) covers history held, not only history sent: every event that a store relay holds inside the window of an `ok` history session has a sighting for that relay, but an id that a `neg` session counted unserved; per `ok` `neg` session the ids without a sighting are at most its `missing`, each in its `unserved` when `missing` is at most the limit of that list.
 
-**Context.** `crates/replay/src/loadtest/row0.rs` compares the served log with `sightings FINAL` by its own SQL, so a held event that no frame carried (a page cut short, a NEG range that the relay never listed) is judged by nothing. Sessions and their windows `[t_from, t_to)`: `docs/spec/data.md#sessions`; unserved ids: `docs/spec/collect.md#nip77`; the row 3 phase that runs it: `docs/spec/code.md#load-row3`.
+**Context.** Part of the restructure of #1372. `crates/replay/src/loadtest/row0.rs` compares the served log with `sightings FINAL` by its own SQL, so a held event that no frame carried (a page cut short, a NEG range that the relay never listed) is judged by nothing. Sessions and their windows `[t_from, t_to)`: `docs/spec/data.md#sessions`; unserved ids: `docs/spec/collect.md#nip77`; the row 3 phase that runs it: `docs/spec/code.md#load-row3`.
 
 **Design.** After the load and the quiesce, the harness reads the closed `ok` history sessions of the store relays, takes from the `Store` the pairs of each relay inside each window, writes them into a harness table `held (relay, id, session)` in ClickHouse in pieces, and counts `missing` by its own SQL against `sightings FINAL`, beside the served-log check of the steps. `extra` stays a check of the served log. Out of scope: the row 3 phase (#v02-loadtest-row3).
 
