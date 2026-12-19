@@ -206,6 +206,48 @@ pub(crate) async fn sightings_without_event(db: &TempDb) -> u64 {
     .await
 }
 
+/// Every row of both engines, after the merge, as the bytes of TSV (binary columns as they are): equal dumps are
+/// equal records. The discovery time of a relay is the time of `relay_id` and the chain time a measure, so neither
+/// is compared.
+pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for (table, columns) in [
+        ("relays", "* EXCEPT (discovered_at)"),
+        ("events", "*"),
+        ("sightings", "*"),
+        ("id_index", "*"),
+        ("tags", "*"),
+        ("sessions", "*"),
+    ] {
+        let text = db
+            .clickhouse()
+            .query(&format!("SELECT {columns} FROM {table} FINAL ORDER BY ALL"))
+            .fetch_bytes("TSV")
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        out.push((table.to_owned(), text.to_vec()));
+    }
+    for sql in [
+        "SELECT epoch::text, writer, w::text, ins::text, rows::text FROM batch ORDER BY epoch",
+        "SELECT relay::text, stream, pos::text, coalesce(pinned::text, '') FROM cursor ORDER BY relay, stream",
+    ] {
+        let rows = db.postgres().query(sql, &[]).await.unwrap();
+        let text: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                (0..r.len())
+                    .map(|i| r.get::<_, String>(i))
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            })
+            .collect();
+        out.push((sql.to_owned(), text.join("\n").into_bytes()));
+    }
+    out
+}
+
 /// The invariants that `bigbrotr doctor` finds on `db`: the checks of lane store-ops, apart from the writer.
 pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     match (OpsCmd::Doctor {
@@ -240,6 +282,21 @@ pub(crate) fn history(relay: RelayId, pos: u64) -> CursorMove {
     }
 }
 
+/// The copy of `e` that `relay` served, admitted at `level`.
+pub(crate) fn copy_at(e: &Event, relay: RelayId, level: Level) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
+    let r = Received {
+        relay,
+        session: SessionId(1_000),
+        method: Method::Req,
+        raw: raw.into(),
+        recv_ms: 1_796_860_000_000,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+    };
+    admit(&r, &KindPolicy::all(level), 1 << 20, |_| None).unwrap()
+}
+
 /// The backend of this database that waits on a lock.
 pub(crate) async fn waiting(db: &TempDb) -> i32 {
     loop {
@@ -257,6 +314,10 @@ pub(crate) async fn waiting(db: &TempDb) -> i32 {
         }
     }
 }
+
+/// The events that the random epochs take their copies from: large enough that most epochs bring new bodies,
+/// and later ones also known ids.
+pub(crate) const POOL: usize = 2_000;
 
 /// 2026-12-10 00:00:00 UTC: the clock of the cold tests, so 2026-12 and 2026-11 are the hot months.
 pub(crate) const CLOCK0: i64 = 1_796_860_800_000;

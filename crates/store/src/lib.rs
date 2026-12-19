@@ -4,6 +4,7 @@
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
 mod calendar;
+pub mod canon;
 pub mod chain;
 pub mod coordination;
 pub mod coverage;

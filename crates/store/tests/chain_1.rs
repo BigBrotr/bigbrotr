@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::verify::{Admitted, admit};
+use bigbrotr_core::verify::admit;
 use bigbrotr_core::{
     Access, Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId,
 };
@@ -50,48 +50,6 @@ async fn cursors_beyond_acknowledged(db: &TempDb) -> usize {
             })
         })
         .count()
-}
-
-/// Every row of both engines, after the merge, as the bytes of TSV (binary columns as they are): equal dumps are
-/// equal records. The discovery time of a relay is the time of `relay_id` and the chain time a measure, so neither
-/// is compared.
-async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
-    let mut out = Vec::new();
-    for (table, columns) in [
-        ("relays", "* EXCEPT (discovered_at)"),
-        ("events", "*"),
-        ("sightings", "*"),
-        ("id_index", "*"),
-        ("tags", "*"),
-        ("sessions", "*"),
-    ] {
-        let text = db
-            .clickhouse()
-            .query(&format!("SELECT {columns} FROM {table} FINAL ORDER BY ALL"))
-            .fetch_bytes("TSV")
-            .unwrap()
-            .collect()
-            .await
-            .unwrap();
-        out.push((table.to_owned(), text.to_vec()));
-    }
-    for sql in [
-        "SELECT epoch::text, writer, w::text, ins::text, rows::text FROM batch ORDER BY epoch",
-        "SELECT relay::text, stream, pos::text, coalesce(pinned::text, '') FROM cursor ORDER BY relay, stream",
-    ] {
-        let rows = db.postgres().query(sql, &[]).await.unwrap();
-        let text: Vec<String> = rows
-            .iter()
-            .map(|r| {
-                (0..r.len())
-                    .map(|i| r.get::<_, String>(i))
-                    .collect::<Vec<_>>()
-                    .join("\t")
-            })
-            .collect();
-        out.push((sql.to_owned(), text.join("\n").into_bytes()));
-    }
-    out
 }
 
 /// The log lines of the writer, read by the subscriber of this test binary: each line with its level, its message, its
@@ -335,11 +293,11 @@ async fn chain_stops_between_inserts() {
     }
 }
 
-// Property: the inserts of one commit run in the order of the chain: relays, then one events insert per month
-// partition, each with the rows of its partition only, then sightings, id_index and tags, then sessions; each
-// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every
-// INSERT of the user collect in this database) and its part log (the partition and rows of the parts of each
-// INSERT, as the DDL partitions them).
+// Property: the inserts of one commit run in the order of the chain: hosts and relays, then one events insert per
+// month partition, each with the rows of its partition only, then sightings and the four locators, then sessions; each
+// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT
+// of the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as the
+// DDL partitions them).
 #[tokio::test]
 async fn chain_order_events_first() {
     let db = TempDb::without_fsync().await;
@@ -357,13 +315,13 @@ async fn chain_order_events_first() {
         .commit(&walk_of(1, &events, &relays, 1_000, known_copy))
         .await
         .unwrap();
-    // relays, two of events, sightings, id_index, tags, sessions (`TempDb::query_log`).
+    // hosts, relays, two of events, sightings, the four locators, sessions (`TempDb::query_log`).
     let log: Vec<(String, i64, i64, String)> = db
         .query_log(
             "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
              toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
              WHERE current_database = ? AND user = 'collect' AND query_kind = 'Insert' AND type = 'QueryFinish'",
-            7,
+            10,
         )
         .await;
     let of = |t: &str| -> Vec<(i64, i64)> {
@@ -406,14 +364,20 @@ async fn chain_order_events_first() {
         vec![("202311".to_owned(), 1, 80), ("202312".to_owned(), 1, 40)],
         "{log:?}"
     );
+    let hosts_step = span(&["hosts"]);
     let relays_step = span(&["relays"]);
     let events_step = span(&["events"]);
-    let parallel = span(&["sightings", "id_index", "tags"]);
+    let parallel = span(&["sightings", "id_index", "tags", "by_time", "by_author"]);
     let sessions_step = span(&["sessions"]);
+    assert!(hosts_step.1 <= relays_step.0, "{log:?}");
     assert!(relays_step.1 <= events_step.0, "{log:?}");
     assert!(events_step.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= sessions_step.0, "{log:?}");
-    assert_eq!(log.len(), 7, "one insert per table, two of events: {log:?}");
+    assert_eq!(
+        log.len(),
+        10,
+        "one insert per table, two of events: {log:?}"
+    );
 }
 
 // Property: the same epoch committed twice leaves the record of one commit: equal FINAL counts and rows, and no
@@ -967,21 +931,6 @@ impl Body {
             sig: hex::encode_upper(e.sig),
         }
     }
-}
-
-/// The copy of `e` that `relay` served, admitted at `level`.
-fn copy_at(e: &Event, relay: RelayId, level: Level) -> Admitted {
-    let raw = e.to_json();
-    let len = u64::try_from(raw.len()).unwrap();
-    let r = Received {
-        relay,
-        session: SessionId(1_000),
-        method: Method::Req,
-        raw: raw.into(),
-        recv_ms: 1_796_860_000_000,
-        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-    };
-    admit(&r, &KindPolicy::all(level), 1 << 20, |_| None).unwrap()
 }
 
 // Property: a final session row in an epoch whose `sessions` step fails is not acknowledged: no `batch` row, the
@@ -1948,7 +1897,7 @@ mod writer {
         }
     }
 
-    // Property: `locators_ms` of an acknowledged epoch is the slower of its `id_index` and `tags` steps: never above
+    // Property: `locators_ms` of an acknowledged epoch is the slowest of its locator steps: never above
     // `chain_ms`, for an epoch with rows and one with none; at least the 2 s deadline when a locator waits past it, also
     // on the retry of a transaction that failed after the ClickHouse steps, which runs no step again and whose
     // `chain_ms` still holds the time of those steps. Source of truth: the deadline of docs/spec/flow.md#epoch (step

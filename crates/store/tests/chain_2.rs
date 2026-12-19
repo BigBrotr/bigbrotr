@@ -33,10 +33,6 @@ mod chain {
 
     use super::*;
 
-    /// The events that the random epochs take their copies from: large enough that most epochs bring new bodies,
-    /// and later ones also known ids.
-    const POOL: usize = 2_000;
-
     #[derive(Clone, Debug)]
     struct Case {
         /// Indexes into the pool; an event of an earlier acknowledged epoch may come as a known id.
