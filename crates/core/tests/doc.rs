@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use bigbrotr_core::doc::{
     ChecksDoc, CountError, DOCUMENTS, EventDoc, Limited, LimitedRounds, Pace, PaceFields, Presence,
@@ -18,6 +19,7 @@ use bigbrotr_core::doc::{
     StatusDoc, StoppedByCause, UnknownByReason, WriteRelayCounts, WriteRelays, keys,
 };
 use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::retry;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -959,9 +961,7 @@ fn line_facts_from_two_reads_are_refused() {
     for (interval, base, stretched, good) in [
         (1800, 1800, false, true),
         (3600, 1800, true, true),
-        // dormant: once a day
-        (86_400, 86_400, false, true),
-        // active and up, refusing with HTTP 403 for 7 days: once a day, like a dormant relay
+        // dormant, or active and up while it refuses with HTTP 403 for 7 days: once a day
         (86_400, 86_400, false, true),
         (1800, 1800, true, false),
         (3600, 1800, false, false),
@@ -983,6 +983,52 @@ fn line_facts_from_two_reads_are_refused() {
         if let Err(e) = built {
             assert!(e.to_string().starts_with("pace: "), "{e}");
         }
+    }
+}
+
+// Property: a `down` relay that collect reads has a `pace` at every step of the failure ladder, the steps shorter
+// than the 30 min of an up relay too, so the stale rule (3 × `pace.interval_s`, docs/spec/api.md#conventions) has an
+// interval for it. Source of truth: the ladder of docs/spec/collect.md#backoff, as `core::retry::failure` gives it
+// without the spread, and its table in the specification.
+#[test]
+fn a_down_relay_that_collect_reads_has_a_pace() {
+    let minute = Duration::from_secs(60);
+    let steps: Vec<u64> = (1..=10)
+        .map(|n| (n, minute))
+        .chain([(11, 2 * 60 * minute), (12, 25 * 60 * minute)])
+        .map(|(n, since_first)| retry::failure(n, since_first, 0).as_secs())
+        .collect();
+    // | the first hour | 2 s, doubling up to 15 min |, | from 1 h to 24 h | 1 h |, | from 24 h | 6 h |
+    let table = |row: &str| {
+        numbers(between(
+            &spec_line("collect.md", "backoff", row),
+            " | ",
+            "\n",
+        ))
+    };
+    let first_hour = table("| the first hour | ");
+    assert_eq!(
+        (steps[0], steps[9]),
+        (first_hour[0], first_hour[1] * 60),
+        "the first hour"
+    );
+    assert_eq!(steps[10], table("| from 1 h to 24 h | ")[0] * 3600);
+    assert_eq!(steps[11], table("| from 24 h | ")[0] * 3600);
+
+    for step in steps {
+        let doc = relay_with(|d| {
+            d["health"] = json!("down");
+            d["pace"]["interval_s"] = json!(step);
+            d["pace"]["base_interval_s"] = json!(step);
+        })
+        .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        assert!(doc.collected, "collect reads it");
+        let pace = doc.pace.unwrap();
+        assert_eq!(
+            (u64::from(pace.interval_s), pace.stretched),
+            (step, false),
+            "the census does not stretch a reconnect of collect"
+        );
     }
 }
 
