@@ -11,9 +11,11 @@ use std::io::Read;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::Error;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::ops::Facts;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::backup::{ConfigFile, Run, run};
+use bigbrotr_store::ops::backup::{BackupCmd, ConfigFile, Expired, Report, Run, run};
 use bigbrotr_store::testkit::TempDb;
 use bytes::Bytes;
 use http_body_util::Full;
@@ -277,6 +279,8 @@ pub(crate) fn plan(at: i64) -> Run {
             bytes: b"[collect]\n".to_vec(),
         }],
         lock_wait: Duration::from_secs(5),
+        // A guard of 1 byte: the disk of the test engine always has room for a piece read.
+        disk_free_min: DiskFreeMin::Bytes(1),
     }
 }
 
@@ -1890,6 +1894,116 @@ async fn increment_on_a_damaged_chain_becomes_a_base() {
     clean(&target).await;
 }
 
+// Property (hostile; docs/spec/deploy.md#backup, "The rows of a piece"): a piece that does not restore when the run
+// reads its rows is never named. The target refuses ClickHouse between the `BACKUP` of a base and its read (the secret
+// of the collection changed, S3 answers 403): the run ends with exit 1 and names the restore. A data file of an
+// increment cut to half its bytes at the target after its `BACKUP`: the read fails, and the run copies the partition
+// again as a base and names that. The target refuses ClickHouse between the `BACKUP` of an increment and its read: the
+// read fails, the copy as a base fails too, exit 1. A failed run leaves no scratch database and no manifest, and the
+// next run removes what it wrote and names the rows inserted here. Source of truth: the S3 server, which refuses a wrong
+// secret with 403; the file cut here with the target's own reads and writes; `system.databases`; the rows inserted
+// here and ClickHouse's RESTORE of each named piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_that_does_not_restore_is_never_named() {
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
+
+    let db = TempDb::new().await;
+    // `restores_to_its_rows` reads through `bb_backup`; the runs go through a collection of this test, which a step
+    // makes refuse.
+    target(&db)
+        .await
+        .write_collection(db.clickhouse())
+        .await
+        .unwrap();
+    let own = OwnCollection::new(&db);
+    let target = own.target(&db, SECRET).await;
+    let refused = || {
+        Hooks::awaiting(
+            Point::Copied("sightings"),
+            own.set("secret_access_key = 'wrong'"),
+        )
+    };
+    let t0 = start();
+    insert(&db, DEC, 6, 0).await;
+    let e = run_with(db.store(), &target, plan(t0), refused())
+        .await
+        .unwrap_err();
+    let base = format!("pieces/sightings/202412/{}", id_of(&db, t0).await);
+    assert!(
+        e.exit_code() == 1
+            && e.to_string()
+                .contains(&format!("restore the piece {base} to count its rows"))
+            && e.to_string().contains("S3_ERROR"),
+        "{e}"
+    );
+    assert_eq!(piece_database_tables(&db).await, None);
+    assert!(all_manifests(&target).await.is_empty());
+    let first = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    assert_eq!(first.expiry_before.incomplete, 1);
+
+    insert(&db, DEC, 3, 100).await;
+    let piece = format!("pieces/sightings/202412/{}", id_of(&db, t0 + 120).await);
+    let cut = async {
+        let (path, bytes) = files(&target)
+            .await
+            .into_iter()
+            .find(|(p, _)| p.starts_with(&format!("{piece}/data/")) && p.ends_with(".bin"))
+            .unwrap();
+        target
+            .put(&path, bytes[..bytes.len() / 2].to_vec())
+            .await
+            .unwrap();
+    };
+    let second = run_with(
+        db.store(),
+        &target,
+        plan(t0 + 120),
+        Hooks::awaiting(Point::Copied("sightings"), cut),
+    )
+    .await
+    .unwrap();
+    let done = |table: &str| second.tables.iter().find(|t| t.table == table).unwrap();
+    assert_eq!(done("sightings").bases, ["202412"], "{second:?}");
+    assert!(done("sightings").increments.is_empty(), "{second:?}");
+    assert_eq!(done("events").increments, ["202412"], "{second:?}");
+    let m2 = manifest(&target, &second.id).await;
+    let e = entry(&m2, "sightings", "202412");
+    assert_eq!(
+        (e.piece.as_str(), e.rows, e.chain.len()),
+        (piece.as_str(), 9, 0)
+    );
+    restores_to_its_rows(&db, &m2, "t").await;
+
+    insert(&db, DEC, 1, 200).await;
+    let e = run_with(db.store(), &target, plan(t0 + 180), refused())
+        .await
+        .unwrap_err();
+    assert!(
+        e.exit_code() == 1 && e.to_string().contains("S3_ERROR"),
+        "{e}"
+    );
+    assert_eq!(piece_database_tables(&db).await, None);
+    assert_eq!(all_manifests(&target).await.len(), 2);
+
+    let last = run(db.store(), &target, plan(t0 + 240)).await.unwrap();
+    assert_eq!(last.expiry_before.incomplete, 1);
+    let m = manifest(&target, &last.id).await;
+    for table in ["events", "sightings"] {
+        assert_eq!(entry(&m, table, "202412").rows, 10);
+    }
+    restores_to_its_rows(&db, &m, "u").await;
+    let failed = [id_of(&db, t0).await, id_of(&db, t0 + 180).await];
+    assert!(
+        files(&target)
+            .await
+            .iter()
+            .all(|(p, _)| failed.iter().all(|id| !p.contains(id.as_str()))),
+        "{failed:?}"
+    );
+    clean(&target).await;
+}
+
 /// The storage policies that ClickHouse holds for a database `<record>_piece` of the engine `Backup` on each piece of
 /// `pieces`. ClickHouse names the policy of such a database by a hash of the database, the database in the backup and
 /// the locator (`buildStoragePolicyName` of `DatabaseBackup.cpp`, each field with its length first; measured on
@@ -1953,6 +2067,171 @@ async fn piece_reads_leave_no_storage_policy() {
     // 4 pieces of each of the 4 partitions, and the base of the ledger.
     assert_eq!(pieces.len(), 17, "{pieces:?}");
     assert_eq!(piece_policies(&db, &pieces).await, Vec::<String>::new());
+    clean(&target).await;
+}
+
+/// Free space now on the disk of the storage policy `record` of the test engine, as `system.disks` gives it.
+async fn record_disk_free(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query(
+            "SELECT min(free_space) FROM system.disks WHERE name IN \
+             (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name = 'record')",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The rows of `system.backups` of the `RESTORE`s from the folder of `db` at the target.
+async fn restores_from(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query(
+            "SELECT count() FROM system.backups WHERE startsWith(name, ?) \
+             AND startsWith(toString(status), 'RESTOR')",
+        )
+        .bind(format!("S3(bb_backup, '{}/", db.name()))
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property (hostile; docs/spec/deploy.md#backup, "The rows of a piece"; must-fix 1 of the review of PR #1778 at
+// d003ffe6): the restore that reads the rows of a new piece starts only while free space minus the piece stays above
+// the history guard of `disk_free_min`. A run whose history guard is 10 GB above the free space now stops at its first
+// piece read with exit 1 and says how much room it needs: it restored nothing (no `RESTORE` from its folder in
+// `system.backups`, no scratch database), copied its one changed partition once and never again as a base, and wrote
+// no manifest. A run with the guard 10 GB under the free space then passes: its expiry removes what the stopped run
+// wrote, and each entry has the rows inserted here and restores to them. The failing input at size (a month of 85 GB
+// with 160 GB free) is the unit test `a_month_of_events_restores_only_above_the_history_guard` of verify.rs. Source of
+// truth: the free space of the disk of the policy `record` as `system.disks` gives it, read here (10 GB is far above
+// what other users of the disk write during one run); `system.backups`; the rows inserted here; the files at the
+// target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_read_waits_for_room() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let t0 = start();
+    insert(&db, NOV, 4, 0).await;
+    insert(&db, DEC, 6, 0).await;
+    run(db.store(), &target, plan(t0)).await.unwrap();
+
+    insert(&db, DEC, 3, 100).await;
+    let restores = restores_from(&db).await;
+    let guard = |g: u64| Run {
+        disk_free_min: DiskFreeMin::Bytes(g / 5 * 3),
+        ..plan(t0 + 60)
+    };
+    let tight = guard(record_disk_free(&db).await + 10_000_000_000);
+    let e = run(db.store(), &target, tight).await.unwrap_err();
+    let text = e.to_string();
+    assert_eq!(e.exit_code(), 1, "{text}");
+    let stopped = id_of(&db, t0 + 60).await;
+    assert!(
+        text.contains(&format!(
+            "backup run stops before it restores the piece pieces/sightings/202412/{stopped}"
+        )) && text.contains(" above the history guard (")
+            && text.contains(&format!("backup {stopped} is not complete")),
+        "{text}"
+    );
+    assert_eq!(restores_from(&db).await, restores);
+    assert_eq!(piece_database_tables(&db).await, None);
+    let copies: (u64, u64) = db
+        .clickhouse()
+        .query(
+            "SELECT count(), uniqExact(name) FROM system.backups WHERE startsWith(name, ?) \
+             AND endsWith(name, ?) AND startsWith(toString(status), 'BACKUP')",
+        )
+        .bind(format!("S3(bb_backup, '{}/", db.name()))
+        .bind(format!("/{stopped}')"))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(copies, (1, 1));
+    assert_eq!(all_manifests(&target).await.len(), 1);
+
+    let roomy = Run {
+        at: t0 + 120,
+        ..guard(record_disk_free(&db).await.saturating_sub(10_000_000_000))
+    };
+    let done = run(db.store(), &target, roomy).await.unwrap();
+    assert_eq!(
+        done.expiry_before,
+        Expired {
+            backups: 0,
+            incomplete: 1,
+            pieces: 1
+        }
+    );
+    let m = manifest(&target, &done.id).await;
+    for table in ["events", "sightings"] {
+        assert_eq!(entry(&m, table, "202411").rows, 4);
+        assert_eq!(entry(&m, table, "202412").rows, 9);
+    }
+    restores_to_its_rows(&db, &m, "w").await;
+    assert!(
+        files(&target)
+            .await
+            .iter()
+            .all(|(p, _)| !p.contains(&stopped)),
+        "{:?}",
+        files(&target).await
+    );
+    clean(&target).await;
+}
+
+/// The `job` rows of the job lock `backup`.
+async fn backup_jobs(db: &TempDb) -> i64 {
+    db.postgres()
+        .query_one("SELECT count(*) FROM job WHERE name = 'backup'", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property (restricted; docs/spec/deploy.md#backup, "The rows of a piece"): `backup run` of the binary (`BackupCmd`)
+// with no `disk_free_min`, because the app did not read the configuration file, never guesses one: it is refused with
+// exit 2 and names the key, before the job lock and before any write at the target. Given the key, the same command
+// passes. Source of truth: the files at the target and the `job` rows of PostgreSQL, read here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_run_needs_disk_free_min() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let credentials_file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{}-credentials", db.name()));
+    std::fs::write(&credentials_file, credentials()).unwrap();
+    let facts = Facts {
+        backup_url: Some(target_url(&db)),
+        credentials: credentials_file.clone(),
+        ..Facts::default()
+    };
+    let cmd = |facts: &Facts| BackupCmd::Run {
+        tag: None,
+        facts: facts.clone(),
+    };
+    let e = cmd(&facts).run(db.store()).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    assert!(
+        e.to_string().contains("backup run needs disk_free_min"),
+        "{e}"
+    );
+    assert!(files(&target).await.is_empty());
+    assert_eq!(backup_jobs(&db).await, 0);
+
+    let given = Facts {
+        disk_free_min: Some(DiskFreeMin::Bytes(1)),
+        ..facts
+    };
+    let Report::Run(done) = cmd(&given).run(db.store()).await.unwrap() else {
+        panic!("not the document of backup run")
+    };
+    assert!(done.ok);
+    assert_eq!(
+        entry(&manifest(&target, &done.id).await, "events", "202412").rows,
+        2
+    );
+    assert_eq!(backup_jobs(&db).await, 1);
+    std::fs::remove_file(&credentials_file).unwrap();
     clean(&target).await;
 }
 

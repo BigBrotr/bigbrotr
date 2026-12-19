@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::target::{Target, failed, safe_segment};
-use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc};
+use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
 use super::{Facts, Hooks};
+use crate::disk::DiskFreeMin;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::backup_proof;
 use crate::{Error, Store, ch_error, pg_error};
@@ -92,14 +93,17 @@ pub struct Run {
     pub tag: Option<String>,
     pub config: Vec<ConfigFile>,
     pub lock_wait: Duration,
+    /// `[resources] disk_free_min`: the history guard of the room check before each piece read.
+    pub disk_free_min: DiskFreeMin,
 }
 
 impl BackupCmd {
-    /// The command of the binary: the target of `Facts`; for `run` the config files from `BIGBROTR_CONFIG` and the
-    /// `.env` of the working folder (the install folder in the `cli` container).
+    /// The command of the binary: the target and `disk_free_min` of `Facts`; for `run` the config files from
+    /// `BIGBROTR_CONFIG` and the `.env` of the working folder (the install folder in the `cli` container).
     pub async fn run(self, store: &Store) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
+                let disk_free_min = facts.disk_free_min("backup run")?;
                 let target = facts.target()?;
                 let mut config = Vec::new();
                 let toml = std::env::var("BIGBROTR_CONFIG")
@@ -124,6 +128,7 @@ impl BackupCmd {
                     tag,
                     config,
                     lock_wait: LOCK_WAIT,
+                    disk_free_min,
                 };
                 run(store, &target, plan).await.map(Report::Run)
             }
@@ -675,7 +680,7 @@ async fn backup(
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
     drain(store, target).await?;
-    let reader = PieceReader::open(store).await?;
+    let reader = PieceReader::open(store, run.disk_free_min).await?;
     let expiry_before = expire(target, cutoff).await?;
     let (existing, _) = manifests(target).await?;
     if existing.iter().any(|m| m.id == id) {
@@ -1003,7 +1008,10 @@ async fn copy_clickhouse(
                 .reached(|at| matches!(at, Point::Copied(t) if *t == table))
                 .await;
             let rows = loop {
-                match reader.rows(store, target, &p.table, &piece, hooks).await? {
+                match reader
+                    .rows(store, target, &p.table, &piece, sizes.total_size, hooks)
+                    .await?
+                {
                     Ok(rows) => break rows,
                     // The chain under the increment is damaged at the target: a piece that does not restore
                     // starts a new base, as one that cannot chain does.
@@ -1106,13 +1114,15 @@ const PIECE_MARK: &str = "bigbrotr backup run: the rows of one piece";
 struct PieceReader {
     record: String,
     database: String,
+    /// The history guard of the room check before each restore.
+    disk_free_min: DiskFreeMin,
 }
 
 impl PieceReader {
     /// Drops the database that a killed run left: it has the comment `PIECE_MARK`. A database of that name without
     /// it is not this command's and is never dropped: the run stops before its first write. The drop waits for a
     /// `RESTORE` of the killed run that ClickHouse still runs (measured on 26.8.59.11).
-    async fn open(store: &Store) -> Result<PieceReader, Error> {
+    async fn open(store: &Store, disk_free_min: DiskFreeMin) -> Result<PieceReader, Error> {
         let ch = store.clickhouse();
         let record: String = ch
             .query("SELECT currentDatabase()")
@@ -1127,6 +1137,7 @@ impl PieceReader {
         let reader = PieceReader {
             database: format!("{record}_piece"),
             record,
+            disk_free_min,
         };
         let comment: Option<String> = ch
             .query("SELECT comment FROM system.databases WHERE name = ?")
@@ -1153,16 +1164,31 @@ impl PieceReader {
         Ok(reader)
     }
 
-    /// `count()` of `table` in the piece at `piece`, which this run wrote; the inner error is what ClickHouse said
-    /// when the piece did not restore with its chain. The scratch database goes in both cases.
+    /// `count()` of `table` in the piece at `piece`, which this run wrote, of `bytes` with its chain; the inner error
+    /// is what ClickHouse said when the piece did not restore with its chain. The scratch database goes in both cases.
+    /// The restore takes up to `bytes` on the disk of the record until the drop, so it starts only while free space
+    /// minus `bytes` stays above the history guard, as a verify step (docs/spec/deploy.md#backup-verify, step 4);
+    /// else the run stops before it, exit 1. A restore that fails anyway (a damaged chain, or room that other writes
+    /// took meanwhile) takes the path of a damaged chain, and the room is asked again before the read of the new base.
     async fn rows(
         &self,
         store: &Store,
         target: &Target,
         table: &str,
         piece: &str,
+        bytes: u64,
         hooks: &mut Hooks<'_, Point>,
     ) -> Result<Result<u64, clickhouse::error::Error>, Error> {
+        if let Some(wait) = space(store, bytes, self.disk_free_min).await? {
+            return Err(Error::BackupFailed {
+                detail: format!(
+                    "backup run stops before it restores the piece {piece} to read its rows: the restore {wait}"
+                ),
+                fix: "free space on the disk of the ClickHouse data (bigbrotr status --why disk), then bigbrotr \
+                      backup run"
+                    .to_owned(),
+            });
+        }
         let ch = store.clickhouse();
         let at = || ch_error(format!("count the rows of the piece {piece}"));
         ch.query(&format!(

@@ -16,7 +16,7 @@ use super::manifest::{Manifest, PostgresFile, TableEntry};
 use super::target::{Target, failed, safe_segment};
 use super::{Lock, manifests};
 use crate::Engine;
-use crate::disk::{self, DiskFreeMin};
+use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
 use crate::migrations;
 use crate::ops::progress::Bar;
@@ -109,7 +109,8 @@ pub struct PostgresProof {
     pub detail: Option<String>,
 }
 
-/// Why a step did not start: nothing was restored.
+/// Why a verify step, or a piece read of `backup run` (`Room` only), did not start: nothing was restored. The text
+/// names no command; its caller does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wait {
     /// The governor gives bulk work no go-ahead.
@@ -129,12 +130,12 @@ impl fmt::Display for Wait {
         match self {
             Wait::Governor(bulk) => write!(
                 f,
-                "verify waits: the governor gives bulk work no go-ahead (bulk = {})",
+                "the governor gives bulk work no go-ahead (bulk = {})",
                 bulk.as_str()
             ),
             Wait::Room { needs, free, guard } => write!(
                 f,
-                "verify waits: needs {} above the history guard ({} free, history stops at {})",
+                "needs {} above the history guard ({} free, history stops at {})",
                 gigabytes(*needs),
                 gigabytes(*free),
                 gigabytes(*guard)
@@ -157,7 +158,7 @@ impl Ended {
             Ended::Done(doc) => Ok(doc),
             Ended::Waits { wait, done } => Err(Error::BackupFailed {
                 detail: format!(
-                    "{wait}; {} partitions proven by this run, nothing else was restored",
+                    "verify waits: {wait}; {} partitions proven by this run, nothing else was restored",
                     done.partitions.len()
                 ),
                 fix: "free space on the disk of the ClickHouse data, or start collect so the governor writes its row; \
@@ -394,9 +395,28 @@ async fn room(store: &Store, e: &TableEntry, min: DiskFreeMin) -> Result<Option<
     if bulk != Bulk::MayStart {
         return Ok(Some(Wait::Governor(bulk)));
     }
+    space(store, e.bytes, min).await
+}
+
+/// The room of a restore of `needs` bytes on the disk of the record now: free space minus `needs` above the history
+/// guard of `min`. `None`: the restore may start. The piece read of `backup run` asks it before each restore
+/// (docs/spec/deploy.md#backup, "The rows of a piece").
+pub(crate) async fn space(
+    store: &Store,
+    needs: u64,
+    min: DiskFreeMin,
+) -> Result<Option<Wait>, Error> {
     let volume = disk::volume(store).await?;
-    let guard = disk::thresholds(min.value(volume, &disk::partitions(store).await?)).history;
-    Ok(fits(volume.free, e.bytes, guard))
+    Ok(room_on(volume, &disk::partitions(store).await?, needs, min))
+}
+
+/// `space` on the numbers that the engine gives: the volume, and the partitions that `"auto"` reads.
+fn room_on(volume: Volume, parts: &[PartitionSize], needs: u64, min: DiskFreeMin) -> Option<Wait> {
+    fits(
+        volume.free,
+        needs,
+        disk::thresholds(min.value(volume, parts)).history,
+    )
 }
 
 /// The room check on its numbers: a partition of `needs` bytes fits when the free space after it stays above `guard`.
@@ -846,7 +866,8 @@ impl VerifyDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::{Wait, fits};
+    use super::{Wait, fits, room_on};
+    use crate::disk::{DiskFreeMin, PartitionSize, Volume};
 
     // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the
     // partition stays above the history guard; one byte less waits, and a partition larger than the free space never
@@ -865,7 +886,49 @@ mod tests {
         assert!(fits(u64::MAX, u64::MAX, 0).is_some());
         assert_eq!(
             at_guard.to_string(),
-            "verify waits: needs 26.0 GB above the history guard (76.0 GB free, history stops at 50.0 GB)"
+            "needs 26.0 GB above the history guard (76.0 GB free, history stops at 50.0 GB)"
         );
+    }
+
+    // Property (docs/spec/deploy.md#backup, "The rows of a piece"; the failing input of the review of PR #1778 at
+    // d003ffe6, at the size of docs/ARCHITECTURE.md: a month of `events` is about 85 GB): with `disk_free_min = auto`
+    // the engine refuses at 102 GB, collection stops at 136 GB and history at 170 GB. With 160 GB free (live collection
+    // runs, history is stopped) a restore of that month would leave 75 GB, under the engine refusal: it does not start.
+    // Below 85 GB the month does not fit at all: it does not start either. It starts only with more than 255 GB free.
+    // Source of truth: the factors of docs/spec/flow.md#disk (1.2 × the largest partition, the history guard at 5/3),
+    // computed by hand.
+    #[test]
+    fn a_month_of_events_restores_only_above_the_history_guard() {
+        let gb = 1_000_000_000;
+        let month = [PartitionSize {
+            table: "events".to_owned(),
+            partition: "202701".to_owned(),
+            parts: 10,
+            bytes: 85 * gb,
+            record_policy: true,
+            record: true,
+        }];
+        let at = |free: u64| {
+            room_on(
+                Volume {
+                    free,
+                    total: 2_000 * gb,
+                },
+                &month,
+                85 * gb,
+                DiskFreeMin::Auto,
+            )
+        };
+        assert_eq!(
+            at(160 * gb),
+            Some(Wait::Room {
+                needs: 85 * gb,
+                free: 160 * gb,
+                guard: 170 * gb
+            })
+        );
+        assert!(at(84 * gb).is_some());
+        assert!(at(255 * gb).is_some());
+        assert_eq!(at(255 * gb + 1), None);
     }
 }

@@ -31,7 +31,7 @@ use crate::{Error, Store};
 /// command that needs it and was not given it never guesses one that differs from the file collect runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
-    /// `None`: the app did not read it. `backup verify` then refuses; `doctor` shows no guards.
+    /// `None`: the app did not read it. `backup run` and `backup verify` then refuse; `doctor` shows no guards.
     pub disk_free_min: Option<DiskFreeMin>,
     /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
     pub backup_url: Option<String>,
