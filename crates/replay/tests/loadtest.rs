@@ -2656,6 +2656,57 @@ services:
         assert!(err.contains("2 checks failed in a row"), "{err}");
     }
 
+    // Property: the exit code of a service whose container exited before the wait began is the code of that
+    // container, not an error: the start reads migrate however fast it ends (#1761: `compose wait` of Compose 5.1.3,
+    // on the hosted runner, failed with 1 on a container that no longer ran). A service with no container is an
+    // error, not a wait. Source of truth: the exit code that the compose file gives migrate, as `docker inspect`
+    // reports it before the wait, and the containers that `docker compose ps` lists.
+    #[test]
+    fn the_exit_code_of_a_service_that_exited_before_the_wait() {
+        let mut t = temp_stack(ORDERED);
+        mark(&t, "clickhouse");
+        mark(&t, "postgres");
+        t.stack.set_env("MIGRATE_EXIT", "3".to_owned());
+        t.stack.start(&["clickhouse", "postgres"]).unwrap();
+        t.stack.run(&["up", "-d", "--no-deps", "migrate"]).unwrap();
+        let id = t.stack.run(&["ps", "-a", "-q", "migrate"]).unwrap();
+        let guard = Instant::now() + Duration::from_secs(300);
+        while docker(&[
+            "inspect",
+            "-f",
+            "{{.State.Status}} {{.State.ExitCode}}",
+            id.trim(),
+        ]) != "exited 3"
+        {
+            assert!(Instant::now() < guard, "migrate did not exit in 300 s");
+        }
+        // Only `ps -a` lists it now: the listing in which `compose wait` of Compose 5.1.3 found no container.
+        assert_eq!(t.stack.run(&["ps", "-q", "migrate"]).unwrap(), "");
+        assert_eq!(t.stack.exit_code("migrate").unwrap(), 3);
+
+        let err = t.stack.exit_code("collect").unwrap_err().to_string();
+        assert_eq!(err, "docker compose ps: no container of collect");
+    }
+
+    // Property: the exit code of a service waits while a pause holds its container, and comes once the container
+    // ends after the pause. Source of truth: the 137 (128 + SIGKILL) of a container that `docker compose kill`
+    // ends, and Docker's own count of failed checks for the span of the pause.
+    #[test]
+    fn the_exit_code_waits_through_a_pause() {
+        let t = temp_stack(ORDERED);
+        mark(&t, "postgres");
+        t.stack.start(&["postgres"]).unwrap();
+        let id = running(&t, &["postgres"]).remove(0);
+        docker(&["pause", &id]);
+        let s = t.stack.clone();
+        let code = std::thread::spawn(move || s.exit_code("postgres"));
+        three_checks(&t);
+        assert!(!code.is_finished(), "{:?}", code.join());
+        docker(&["unpause", &id]);
+        t.stack.run(&["kill", "-s", "KILL", "postgres"]).unwrap();
+        assert_eq!(code.join().unwrap().unwrap(), 137);
+    }
+
     // Property: an exec into a container that a pause holds runs once the container runs again, and not before: the
     // daemon refuses it while the pause lasts, and nothing of it runs then. An exec that fails for any other reason
     // ends at once with its error. Source of truth: the file that the exec writes, and its exit code.

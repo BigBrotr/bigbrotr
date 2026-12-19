@@ -243,16 +243,37 @@ impl Stack {
     }
 
     /// Starts the services in the order of the `depends_on` of tests/load/compose.yaml, each step through any pause:
-    /// the engines until healthy (`start`), then `migrate` until it exits with 0 (`compose wait` waits through a
-    /// pause and exits with the exit code of the container), then `collect` until healthy.
+    /// the engines until healthy (`start`), then `migrate` until it exits with 0 (`exit_code`), then `collect` until
+    /// healthy.
     pub fn start_all(&self) -> io::Result<()> {
         self.start(&["clickhouse", "postgres"])?;
         self.run(&["up", "-d", "--no-deps", "migrate"])?;
-        let waited = self.command(&["wait", "migrate"]).output()?.status;
-        if !waited.success() {
-            return Err(failed("migrate did not exit with 0", waited));
+        let code = self.exit_code("migrate")?;
+        if code != 0 {
+            return Err(failed(
+                "migrate did not exit with 0",
+                format!("exit status: {code}"),
+            ));
         }
         self.start(&["collect"])
+    }
+
+    /// The exit code of the container of `service`, once it no longer runs: `docker wait` on its Id, which waits
+    /// through a pause and answers at once for a container that exited before it. Not `compose wait`: before Compose
+    /// 5.6.0 (the hosted runner has 5.1.3) it lists only running containers, so it fails with 1 and "no containers
+    /// for project" when the service exited before that listing (#1761).
+    pub fn exit_code(&self, service: &str) -> io::Result<i64> {
+        let id = self.run(&["ps", "-a", "-q", service])?;
+        if id.trim().is_empty() {
+            return Err(failed(
+                "docker compose ps",
+                format!("no container of {service}"),
+            ));
+        }
+        let code = docker(&["wait", id.trim()])?;
+        code.trim()
+            .parse()
+            .map_err(|e| failed(&format!("docker wait {service}"), format!("{e}: {code}")))
     }
 
     /// Builds the collect image and reads the shares of `memory` with `config check` of that build.
@@ -424,16 +445,15 @@ pub fn cgroup_of(id: &str) -> PathBuf {
     PathBuf::from(format!("/sys/fs/cgroup/system.slice/docker-{id}.scope"))
 }
 
-/// `docker <args>`; its standard error as the error.
-fn docker(args: &[&str]) -> io::Result<()> {
+/// `docker <args>`; its standard output, or its standard error as the error.
+fn docker(args: &[&str]) -> io::Result<String> {
     let out = Command::new("docker")
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()?;
     if out.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     Err(failed(
         &format!("docker {}", args.join(" ")),
