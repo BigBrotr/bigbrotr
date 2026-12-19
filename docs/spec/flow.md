@@ -580,7 +580,12 @@ Each rule is defined once in the code, with its condition, its severity, what it
 
 maintain evaluates every rule; collect evaluates only `RoleDown` for maintain, so the death of the evaluator is shown in `status`. Only maintain sends to `notify_url`, so off the host a dead maintain is reported only by the heartbeat, which stops.
 
-Two warnings wake nobody but show in `status` and on the status page: `PartsHigh` (P > 300 for 10 min) and `ChainSlow` (chain > 50% of the epoch for 10 min). They come about half an hour before `LiveLagHigh`.
+Two warnings wake nobody but show in `status` and on the status page, with the fields of an alert ([api.md#res-status](api.md#res-status)), so each has what it says and a `fix` too. They come about half an hour before `LiveLagHigh`.
+
+| Warning | Condition (start value) | What it says | Fix |
+|---|---|---|---|
+| `PartsHigh` | P > 300 for 10 min | merges fall behind the inserts: the parts of one partition pile up | `bigbrotr status --stages` (engine line); `bigbrotr status --why credit` |
+| `ChainSlow` | chain > 50% of the epoch for 10 min | the chain uses more than half of each epoch: the engine or the disk slows the writer | `bigbrotr status --stages` (chain line); with parts high, `bigbrotr status --why credit` |
 
 **Where alerts go.** Two optional secret files turn on the two outputs; either can exist without the other. They are secrets, not configuration, because a chat or webhook URL is a credential; the file rules are in [security.md#secrets](security.md#secrets), and [deploy.md#monitoring](deploy.md#monitoring) shows how to set them. `config check` and `status` print `notify: on|off, heartbeat: on|off`, never a URL.
 

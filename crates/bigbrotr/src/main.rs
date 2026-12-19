@@ -1,5 +1,10 @@
 //! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "maintain evaluates the rules with #558")
+)]
+mod alerts;
 mod cli;
 mod collect;
 mod config;

@@ -25,7 +25,7 @@ use crate::config::{COLD_PER_RELAY, Derived, Free};
 use stages::{Collect, Inputs};
 
 /// A collect whose tick is older than 3 ticks is `stale` (docs/spec/flow.md#status).
-const STALE_MS: i64 = 30_000;
+pub(crate) const STALE_MS: i64 = 30_000;
 /// The epochs whose chain times give `lag.chain_s`.
 const CHAIN_EPOCHS: u32 = 30;
 
@@ -630,4 +630,4 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
