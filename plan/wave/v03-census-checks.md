@@ -2,7 +2,7 @@ Title: The census checks each due relay with open and read on a fresh connection
 Type: Feature
 Milestone: v0.3
 Lane: census
-Depends on: #563, #631, #633, v03-store-census-reads
+Depends on: #563, #631, #633, #630, v03-store-census-reads
 
 Replaces: #634
 
@@ -10,7 +10,7 @@ Replaces: #634
 
 **Context.** #634 with its store reads named. `docs/spec/census.md`: `#checks`, `#check-result`, `#cadence` (a `dormant` relay at once at its `recheck_at`), `#pace`, `#scope`; `docs/spec/collect.md#limits`. Dial and phases: #633; `net::validate`, the `User-Agent`, the CDN ranges: #631.
 
-**Design.** `monitor::Check::{Open, Read}` maps a dial outcome to a row, pure: status, reason, `ms` = `tcp_ms + tls_ms + upgrade_ms`, the phases, `family`, `ip`, `tcp_v4`, `tcp_v6`, `cdn`, `host_sockets`, the kept headers; for `read` `events`, `auth_challenge`, the `CLOSED` prefix, a refused-class `NOTICE` as `rate-limited`; `reason_text` without URLs or addresses, at most 200 characters. Each round takes the relays from `Store::census_relays`, picks the due ones, reads the host's pause and counts with `Coordination::host`, counts each connection before its dial (`Coordination::count_connection`), writes the pause of a refused answer (`Coordination::pause_host`, as collect does) and holds its rows until the round ends. `census status` counts addresses with `Store::addresses`. Out of scope: judging (#v03-census-judge), canary (#v03-census-canary), refusal words (#v03-census-refusals), the v0.5 checks.
+**Design.** `monitor::Check::{Open, Read}` maps a dial outcome to a row, pure: status, reason, `ms` = `tcp_ms + tls_ms + upgrade_ms`, the phases, `family`, `ip`, `tcp_v4`, `tcp_v6`, `cdn`, `host_sockets`, the kept headers; for `read` `events`, `auth_challenge`, the `CLOSED` prefix, a refused-class `NOTICE` as `rate-limited`; `reason_text` without URLs or addresses, at most 200 characters. Each round takes the relays from `Store::census_relays` and collect's socket state (`host_sockets`, the `down` relays that collect does not read) from `Coordination::relay_statuses`, picks the due ones, reads the host's pause and counts with `Coordination::host`, counts each connection before its dial (`Coordination::count_connection`), writes the pause of a refused answer (`Coordination::pause_host`, as collect does) and holds its rows until the round ends. `census status` counts addresses with `lookup::address_counts` (#630). Out of scope: judging (#v03-census-judge), canary (#v03-census-canary), refusal words (#v03-census-refusals), the v0.5 checks.
 
 **Acceptance**
 - [ ] `monitor::rows_match_answers`: replay relays answering `EOSE`, `CLOSED auth-required:` with an `AUTH` challenge, TCP refused, HTTP 502, HTTP 429 with `Retry-After`, and silence give the rows of `docs/spec/census.md#check-result`; `read` is `skip` `dependency` after a failed `open`
