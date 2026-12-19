@@ -2,7 +2,7 @@ Title: A seed or operator URL enters the registry only after validation steps 1 
 Type: Feature
 Milestone: v0.3
 Lane: census
-Depends on: v03-census-checks, #557, v03-store-census-reads, v03-store-census-writes
+Depends on: v03-census-checks, #557, v03-store-census-reads, v03-store-url-lock
 
 Replaces: #635
 
