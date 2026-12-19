@@ -521,6 +521,42 @@ fn problem_on_stdout() {
     }
 }
 
+/// Property: with `TERM=dumb`, a locale that is not UTF-8, or `--progress plain`, stdout and stderr hold ASCII only,
+/// and a UTF-8 terminal still gets the symbols. Source of truth: docs/spec/cli.md#output (ASCII when the encoding is
+/// not UTF-8, with `TERM=dumb` or with `--progress plain`) and the bytes of each run.
+#[test]
+fn plain_terminal_is_ascii() {
+    let config = example();
+    let runs: [&[&str]; 2] = [&["config", "check", &config], &["event", "abc"]];
+    let utf8 = [("LC_ALL", "C.UTF-8"), ("TERM", "xterm")];
+    let plain: [(&[&str], Env); 3] = [
+        (&[], &[("LC_ALL", "C.UTF-8"), ("TERM", "dumb")]),
+        (
+            &[],
+            &[("LC_ALL", "C"), ("LANG", "C.UTF-8"), ("TERM", "xterm")],
+        ),
+        (&["--progress", "plain"], &utf8),
+    ];
+    for args in runs {
+        let out = bigbrotr(args, &utf8);
+        let all = [out.stdout, out.stderr].concat();
+        assert!(
+            !all.is_ascii(),
+            "{args:?}: the UTF-8 run has no symbol to test"
+        );
+        for (flags, env) in plain {
+            let out = bigbrotr(&[args, flags].concat(), env);
+            for (name, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
+                assert!(
+                    bytes.is_ascii(),
+                    "{args:?} {flags:?} {env:?} {name}: {}",
+                    String::from_utf8_lossy(bytes)
+                );
+            }
+        }
+    }
+}
+
 /// Property: an engine that refuses the login is named as such, with the URL variable to fix, never "does not
 /// answer", exits 2, and the wrong password is never printed. Source of truth: the engines of compose.yaml, asked with
 /// a password that they refuse; docs/spec/cli.md#rules (what, why, ways forward) and #exit-codes (2: a retry without a
