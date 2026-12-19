@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::permit::Credit;
 use tokio::sync::{mpsc, watch};
@@ -39,9 +39,6 @@ const CHAIN_CALM: f64 = 0.25;
 const WANTED_HOT: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 const ROW_FRESH: Duration = Duration::from_secs(30);
-/// How long a counted refusal stays in `stages.store.rejected_inserts` (docs/spec/flow.md#status): 6 ticks, so a
-/// reader that reads the row at least once a minute sees every refusal.
-pub const REFUSED_WINDOW: Duration = Duration::from_secs(60);
 
 /// The engine signals of one tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,7 +53,7 @@ pub struct Signals {
     /// `DelayedInserts` since the last tick.
     pub delayed_inserts: u64,
     /// `RejectedInserts` since the last tick. No rule of the credit reads it: ClickHouse refuses only past the delay,
-    /// which is hot. The row carries it for `InsertRejected` ([`Refusals`]).
+    /// which is hot. The row carries it for `InsertRejected` (docs/spec/flow.md#status).
     pub rejected_inserts: u64,
     /// The lowest free space of the disks of the storage policies, bytes.
     pub disk_free: u64,
@@ -474,7 +471,6 @@ pub struct Governor {
     collect: watch::Receiver<serde_json::Value>,
     /// The engine counters at the last read; `None` before the first.
     counters: Option<Counters>,
-    refusals: Refusals,
 }
 
 impl Governor {
@@ -512,7 +508,6 @@ impl Governor {
             last: None,
             collect,
             counters: None,
-            refusals: Refusals::default(),
         }
     }
 
@@ -524,15 +519,11 @@ impl Governor {
         let cap = self.limits.transfer_per_month;
         let month = match self.month {
             Some(m) => m,
-            None => {
-                let last = store.postgres_run(Again::Always, row::read).await?;
-                // The refusals that the governor before this one counted: this one has no base yet to count them.
-                if let Some(r) = &last {
-                    self.refusals.carry(r);
-                }
-                last.and_then(|r| serde_json::from_value(r.stages.get("transfer")?.clone()).ok())
-                    .unwrap_or_else(|| MonthCount::start(at))
-            }
+            None => store
+                .postgres_run(Again::Always, row::read)
+                .await?
+                .and_then(|r| serde_json::from_value(r.stages.get("transfer")?.clone()).ok())
+                .unwrap_or_else(|| MonthCount::start(at)),
         };
         let (live, history) = self.received.take();
         let month = month.at(at).add(live, history);
@@ -600,9 +591,10 @@ impl Governor {
         self.pressed = pressed;
         let known = read.is_some();
         // The delayed and rejected inserts of this tick: none known when the counters were not read now or had no base.
-        let counted = read.as_ref().filter(|_| based).map(|(s, _)| s);
-        let delayed_tick = counted.map(|s| s.delayed_inserts);
-        let rejected = self.refusals.key(at, counted.map(|s| s.rejected_inserts));
+        let tick_counts = read
+            .as_ref()
+            .filter(|_| based)
+            .map(|(s, _)| (s.delayed_inserts, s.rejected_inserts));
         if known {
             self.last = read;
         }
@@ -613,19 +605,16 @@ impl Governor {
         let Some((s, sizes)) = &self.last else {
             return Ok(next);
         };
-        let counters = self.counters.unwrap_or_default();
+        let Counters {
+            delayed, rejected, ..
+        } = self.counters.unwrap_or_default();
         let mut stages = serde_json::json!({
             "transfer": month,
             "store": { "record_bytes": sizes.record, "volume_bytes": sizes.volume },
         });
-        if let Some(n) = delayed_tick {
-            stages["store"]["delayed_inserts"] = n.into();
-        }
-        if let Some(n) = rejected {
-            stages["store"]["rejected_inserts"] = n.into();
-        }
-        if let Some(ms) = self.refusals.newest_ms() {
-            stages["store"]["rejected_at_ms"] = ms.into();
+        if let Some((delayed_tick, rejected_tick)) = tick_counts {
+            stages["store"]["delayed_inserts"] = delayed_tick.into();
+            stages["store"]["rejected_inserts"] = rejected_tick.into();
         }
         if let Some(part) = self.collect_part() {
             stages["collect"] = part;
@@ -641,8 +630,8 @@ impl Governor {
             p: known.then(|| real(float(s.parts))),
             m: known.then(|| real(s.merge_pool)),
             l: known.then(|| real(s.chain_ratio)),
-            delayed: int(counters.delayed),
-            rejected: int(counters.rejected),
+            delayed: int(delayed),
+            rejected: int(rejected),
             disk_free: int(s.disk_free),
             wanted: int(s.wanted),
             reason: self.reason.clone(),
@@ -745,63 +734,6 @@ struct Sizes {
     volume: u64,
 }
 
-/// The rejected inserts that a governor counted in the last [`REFUSED_WINDOW`], each at the time of the tick that
-/// counted it: the value of `stages.store.rejected_inserts` (docs/spec/flow.md#status). Why a window and not the count
-/// of one tick: the reader of `InsertRejected` samples one row that the last writer replaces, so a count of one tick is
-/// lost when two ticks fall between two reads, or when the tick of another governor replaces the `store` part.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Refusals(Vec<(SystemTime, u64)>);
-
-impl Refusals {
-    /// Takes over the refusals of `row`, written by another governor (or an earlier start of this one): its count at
-    /// the time of its newest refusal (`rejected_at_ms`, else the time of the row), so a chain of new governors, as a
-    /// job's tick before each block, never holds a count past its window. Never later than the row: a later time would
-    /// hold the count past the window. A key that is no count is no refusal.
-    fn carry(&mut self, row: &row::Governor) {
-        let store = row.stages.get("store");
-        let key = |k: &str| {
-            store
-                .and_then(|s| s.get(k))
-                .and_then(serde_json::Value::as_u64)
-        };
-        let newest = key("rejected_at_ms")
-            .and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
-            .map_or(row.at, |t| t.min(row.at));
-        if let Some(n) = key("rejected_inserts").filter(|n| *n > 0) {
-            self.0.push((newest, n));
-        }
-    }
-
-    /// The key of the tick at `at` that counted `counted` rejected inserts (`None`: no count, as the counters were not
-    /// read or had no base). The sum of the window, which drops what is [`REFUSED_WINDOW`] or more older than `at`;
-    /// `None` when the tick counted nothing and the window holds no refusal, so no reader takes an unmeasured 0. A
-    /// time ahead of `at` (a clock set back) stays: a refusal is never dropped before a reader could see it.
-    fn key(&mut self, at: SystemTime, counted: Option<u64>) -> Option<u64> {
-        if let Some(n) = counted.filter(|n| *n > 0) {
-            self.0.push((at, n));
-        }
-        self.0.retain(|(t, _)| {
-            at.duration_since(*t)
-                .map_or(true, |age| age < REFUSED_WINDOW)
-        });
-        let sum = self
-            .0
-            .iter()
-            .fold(0_u64, |sum, (_, n)| sum.saturating_add(*n));
-        (counted.is_some() || sum > 0).then_some(sum)
-    }
-
-    /// The time of the newest refusal of the window, Unix ms; `None` when it holds none.
-    fn newest_ms(&self) -> Option<u64> {
-        let newest = self.0.iter().map(|(t, _)| *t).max()?;
-        let ms = newest
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        Some(u64::try_from(ms).unwrap_or(u64::MAX))
-    }
-}
-
 /// The engine counters `DelayedInserts` and `RejectedInserts`, counted since the server start, and the server uptime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Counters {
@@ -833,7 +765,7 @@ impl Counters {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Counters, REFUSED_WINDOW, Refusals, chain_ratio, row};
+    use super::{Counters, chain_ratio};
 
     // Property: the counts of a tick are the growth since the last read; after a server restart (a lower uptime, or
     // a counter below its last value) every count since the restart.
@@ -895,121 +827,5 @@ mod tests {
                 "{ended:?} {running:?} {epoch} s: {got}, want {want}"
             );
         }
-    }
-
-    fn row_with(at: std::time::SystemTime, store: serde_json::Value) -> row::Governor {
-        row::Governor {
-            at,
-            credit: 0,
-            cap: 0,
-            epoch_ms: 2_000,
-            live: row::Live::Reading,
-            bulk: row::Bulk::Pause,
-            guard: row::Guard::None,
-            p: None,
-            m: None,
-            l: None,
-            delayed: 0,
-            rejected: 0,
-            disk_free: 0,
-            wanted: 0,
-            reason: String::new(),
-            stages: serde_json::json!({ "store": store }),
-        }
-    }
-
-    // Property: `rejected_inserts` holds each counted refusal from the tick that counted it until 60 s after it, never
-    // less: a reader that reads one row in each minute sees it, also when two ticks fall between two reads (the
-    // finding on #1773) and when a new governor replaces the row at its first tick, which has no base (it carries the
-    // row's count at the time of its newest refusal, so a chain of new governors drops it on time). A tick that counted nothing writes no key unless the window holds a refusal, so
-    // no reader takes an unmeasured 0; a tick that counted 0 with an empty window writes 0, and the alert ends.
-    // Hostile keys (no number, negative, a fraction, a string) carry nothing; a clock set back drops nothing; a sum
-    // past u64 saturates. Source of truth: docs/spec/flow.md#status (`rejected_inserts`, the window of 60 s) and the
-    // two loss cases of the review of PR #1771 (issuecomment-7860955073), written out as ticks here.
-    #[test]
-    fn refusal_window() {
-        let t = |s: u64| UNIX_EPOCH + Duration::from_secs(1_000 + s);
-        let mut w = Refusals::default();
-        // First tick of a governor on an empty row: no base, nothing carried.
-        assert_eq!(w.key(t(0), None), None);
-        assert_eq!(w.key(t(10), Some(0)), Some(0));
-        assert_eq!(w.key(t(20), Some(2)), Some(2));
-        // Two ticks before the next read: the read after the second still sees the 2.
-        assert_eq!(w.key(t(30), Some(0)), Some(2));
-        assert_eq!(w.key(t(40), Some(1)), Some(3));
-        // A tick that cannot read the counters keeps the measured refusals of its window.
-        assert_eq!(w.key(t(50), None), Some(3));
-        // The edge: 59.999 s after the tick that counted the 2 it holds, at 60 s it is gone.
-        assert_eq!(w.key(t(79) + Duration::from_millis(999), Some(0)), Some(3));
-        assert_eq!(w.key(t(80), Some(0)), Some(1));
-        assert_eq!(w.key(t(100), Some(0)), Some(0));
-        assert_eq!(w.key(t(110), None), None);
-
-        // The finding: collect counts 1 at t=0, a job's first governor ticks at t=3 with no base.
-        let mut job = Refusals::default();
-        job.carry(&row_with(
-            t(0),
-            serde_json::json!({ "rejected_inserts": 1 }),
-        ));
-        assert_eq!(job.key(t(3), None), Some(1));
-        assert_eq!(job.key(t(13), Some(0)), Some(1));
-        assert_eq!(job.key(t(60), Some(0)), Some(0));
-        // A new governor before each block of a job: each carries the time of the refusal, not of the row before.
-        let ms = |s: u64| (1_000 + s) * 1_000;
-        let mut row = row_with(
-            t(0),
-            serde_json::json!({ "rejected_inserts": 2, "rejected_at_ms": ms(0) }),
-        );
-        for (tick, want) in [(20, Some(2)), (40, Some(2)), (59, Some(2)), (60, None)] {
-            let mut fresh = Refusals::default();
-            fresh.carry(&row);
-            let key = fresh.key(t(tick), None);
-            assert_eq!(key, want, "block at {tick}");
-            let mut store = serde_json::json!({});
-            if let Some(n) = key {
-                store["rejected_inserts"] = n.into();
-            }
-            if let Some(m) = fresh.newest_ms() {
-                store["rejected_at_ms"] = m.into();
-            }
-            let at_ms = key.map(|_| serde_json::Value::from(ms(0)));
-            assert_eq!(store.get("rejected_at_ms"), at_ms.as_ref());
-            row = row_with(t(tick), store);
-        }
-        // A time after its row is the row's time: a hostile far time never holds the count past the window.
-        let mut ahead = Refusals::default();
-        ahead.carry(&row_with(
-            t(0),
-            serde_json::json!({ "rejected_inserts": 1, "rejected_at_ms": u64::MAX }),
-        ));
-        assert_eq!(ahead.key(t(60), None), None);
-        // A carried row older than the window is no refusal now.
-        let mut late = Refusals::default();
-        late.carry(&row_with(
-            t(0),
-            serde_json::json!({ "rejected_inserts": 4 }),
-        ));
-        assert_eq!(late.key(t(0) + REFUSED_WINDOW, None), None);
-
-        for hostile in [
-            serde_json::json!({}),
-            serde_json::json!({ "rejected_inserts": null }),
-            serde_json::json!({ "rejected_inserts": -1 }),
-            serde_json::json!({ "rejected_inserts": 1.5 }),
-            serde_json::json!({ "rejected_inserts": "9" }),
-            serde_json::json!({ "rejected_inserts": 0, "rejected_at_ms": 1 }),
-            serde_json::json!({ "rejected_at_ms": 1_001_000 }),
-            serde_json::json!("store"),
-        ] {
-            let mut w = Refusals::default();
-            w.carry(&row_with(t(0), hostile.clone()));
-            assert_eq!(w.key(t(1), None), None, "{hostile}");
-        }
-
-        // A clock set back an hour keeps the refusal of the later time; a sum past u64 saturates.
-        let mut back = Refusals::default();
-        assert_eq!(back.key(t(3_600), Some(5)), Some(5));
-        assert_eq!(back.key(t(0), Some(0)), Some(5));
-        assert_eq!(back.key(t(10), Some(u64::MAX)), Some(u64::MAX));
     }
 }
