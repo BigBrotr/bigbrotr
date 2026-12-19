@@ -1941,7 +1941,7 @@ fn idle_pools_from_scrape() {
     );
 }
 
-/// A Compose project of the test with one service `collect` and its folder, removed at the end.
+/// A Compose project of the test and its folder, removed at the end.
 struct TempStack {
     stack: stack::Stack,
     dir: std::path::PathBuf,
@@ -1961,12 +1961,13 @@ const EXITS_ONCE: &str = "services:\n  collect:\n    image: postgres:18\n    res
     entrypoint: [\"sh\", \"-c\"]\n    command: [\"trap 'exit 0' TERM; if [ -e /once ]; then sleep 1000000 & wait; \
     exit 0; fi; while [ ! -e /dev/shm/go ]; do sleep 0.05; done; touch /once; exit 1\"]\n";
 
-fn temp_stack() -> TempStack {
+/// A Compose project of the test, of the compose file `text`, in a folder of its own.
+fn temp_stack(text: &str) -> TempStack {
     let name = fresh_name();
     let dir = std::env::temp_dir().join(&name);
     std::fs::create_dir_all(&dir).unwrap();
     let compose = dir.join("compose.yaml");
-    std::fs::write(&compose, EXITS_ONCE).unwrap();
+    std::fs::write(&compose, text).unwrap();
     let stack = stack::Stack::prepare(&compose, &dir, &[], &[], "24GB", 0.0)
         .unwrap()
         .in_project(&name);
@@ -1981,7 +1982,7 @@ fn temp_stack() -> TempStack {
 fn every_start_of_a_service_changes_its_reading() {
     use bigbrotr_replay::loadtest::idle::reading;
 
-    let t = temp_stack();
+    let t = temp_stack(EXITS_ONCE);
     let s = &t.stack;
     s.run(&["up", "-d", "--wait", "--wait-timeout", "120"])
         .unwrap();
@@ -2437,5 +2438,252 @@ mod scale {
         bad.push_str("127.0.2.9:4000\t127.0.0.1:2\topen\n");
         let checked = limits::check(&bad, &[]);
         assert_eq!(checked.breaches.len(), 2, "{:?}", checked.breaches);
+    }
+}
+
+/// The start of the stack while tools/longrun pauses its containers for a full gate (#1710).
+mod start {
+    use std::time::{Duration, Instant};
+
+    use super::{TempContainer, TempStack, docker, now_ms, temp_stack};
+
+    /// The four services of tests/load/compose.yaml with their order, each a shell in the PostgreSQL 18 image of
+    /// compose.yaml, on the folder of the test (`/shared`). An engine is healthy once the test writes its file;
+    /// `migrate` exits with 1 when it runs before both files are there, else it writes `migrated` and exits with
+    /// `MIGRATE_EXIT`; `collect` exits with 1 when it runs before `migrated` is there, and is healthy once the test
+    /// writes `collect`, after at most `COLLECT_RETRIES` failed checks.
+    const ORDERED: &str = r#"x-step: &step
+  image: postgres:18
+  entrypoint: ["sh", "-c"]
+  command: ["trap 'exit 0' TERM; sleep infinity & wait"]
+  volumes: ["${BB_LOAD_DIR:?}:/shared"]
+services:
+  clickhouse:
+    <<: *step
+    healthcheck: {test: ["CMD", "test", "-e", "/shared/clickhouse"], interval: 1s, retries: 600}
+  postgres:
+    <<: *step
+    healthcheck: {test: ["CMD", "test", "-e", "/shared/postgres"], interval: 1s, retries: 600}
+  migrate:
+    <<: *step
+    command: ["test -e /shared/clickhouse && test -e /shared/postgres && touch /shared/migrated && exit ${MIGRATE_EXIT:-0}"]
+    restart: "no"
+    depends_on:
+      clickhouse: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+  collect:
+    <<: *step
+    command: ["test -e /shared/migrated && { trap 'exit 0' TERM; sleep infinity & wait; }"]
+    healthcheck:
+      test: ["CMD", "test", "-e", "/shared/collect"]
+      interval: 1s
+      retries: ${COLLECT_RETRIES:-600}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+"#;
+
+    /// Writes the file `name` into the folder that every service sees as `/shared`.
+    fn mark(t: &TempStack, name: &str) {
+        std::fs::write(t.dir.join(name), b"").unwrap();
+    }
+
+    /// The ids of the running containers of `services`, once each of them runs; 300 s is the hang guard.
+    fn running(t: &TempStack, services: &[&str]) -> Vec<String> {
+        let guard = Instant::now() + Duration::from_secs(300);
+        loop {
+            let ids = t
+                .stack
+                .run(&[&["ps", "-q", "--status", "running"], services].concat())
+                .unwrap();
+            let ids: Vec<String> = ids.split_whitespace().map(str::to_owned).collect();
+            if ids.len() == services.len() {
+                return ids;
+            }
+            assert!(Instant::now() < guard, "{services:?} not running: {ids:?}");
+        }
+    }
+
+    /// `State.Status`, `State.Health.Status` and `State.Health.FailingStreak` of the container `id`.
+    fn state(id: &str) -> String {
+        docker(&[
+            "inspect",
+            "-f",
+            "{{.State.Status}} {{.State.Health.Status}} {{.State.Health.FailingStreak}}",
+            id,
+        ])
+    }
+
+    /// Returns after Docker ran three failed health checks, 1 s apart, in a container of its own: a span of time
+    /// that Docker counts itself, longer than one poll of gates/wait-healthy (1 s) or of `up --wait`. The event
+    /// stream starts before the container, so the event cannot pass before the read; its `--until` of 120 s is the
+    /// hang guard.
+    fn three_checks(t: &TempStack) {
+        let name = format!("{}_clock", t.dir.file_name().unwrap().to_string_lossy());
+        let since = now_ms();
+        let at = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
+        let _clock = TempContainer(name.clone());
+        docker(&[
+            "run",
+            "-d",
+            "--name",
+            &name,
+            "--health-cmd",
+            "false",
+            "--health-interval",
+            "1s",
+            "--health-retries",
+            "3",
+            "postgres:18",
+            "sleep",
+            "infinity",
+        ]);
+        let mut stream = std::process::Command::new("docker")
+            .args([
+                "events",
+                "--since",
+                &at(since),
+                "--until",
+                &at(since + 120_000),
+            ])
+            .args([
+                "--filter",
+                &format!("container={name}"),
+                "--filter",
+                "event=health_status",
+            ])
+            .args(["--format", "{{.Action}}"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(stream.stdout.take().unwrap()));
+        let unhealthy = lines
+            .map_while(Result::ok)
+            .any(|l| l == "health_status: unhealthy");
+        let _ = stream.kill();
+        let _ = stream.wait();
+        assert!(unhealthy, "no unhealthy mark of {name} in 120 s");
+    }
+
+    // Property: a pause of the engines while the stack starts does not end the start: the start waits while they are
+    // paused (Docker marks them unhealthy at once, with fewer failed checks than their retries, the mark that ended
+    // `up --wait` in #1710), and then starts the services in their order: migrate after both engines are healthy,
+    // collect after migrate exited with 0, then until collect is healthy. Source of truth: the state that `docker
+    // inspect` reports, and the files that the services write and test in the folder of the test.
+    #[test]
+    fn the_start_waits_through_a_pause_of_the_engines() {
+        let t = temp_stack(ORDERED);
+        let s = t.stack.clone();
+        let started = std::thread::spawn(move || s.start_all());
+        let engines = running(&t, &["clickhouse", "postgres"]);
+        docker(
+            &[
+                &["pause"],
+                engines
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+            ]
+            .concat(),
+        );
+        // Unhealthy at once, while the failed checks are far below the 600 retries of the compose file.
+        for id in &engines {
+            let state = state(id);
+            let streak: u32 = state
+                .strip_prefix("paused unhealthy ")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(streak < 600, "{state}");
+        }
+        three_checks(&t);
+        assert!(
+            !started.is_finished(),
+            "the start ended while the engines were paused: {:?}",
+            started.join()
+        );
+        for name in ["clickhouse", "postgres", "collect"] {
+            mark(&t, name);
+        }
+        docker(
+            &[
+                &["unpause"],
+                engines
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+            ]
+            .concat(),
+        );
+        started.join().unwrap().unwrap();
+        assert!(t.dir.join("migrated").exists());
+        let migrate = t.stack.run(&["ps", "-a", "-q", "migrate"]).unwrap();
+        assert_eq!(
+            docker(&[
+                "inspect",
+                "-f",
+                "{{.State.Status}} {{.State.ExitCode}}",
+                migrate.trim()
+            ]),
+            "exited 0"
+        );
+        let collect = t.stack.run(&["ps", "-q", "collect"]).unwrap();
+        assert_eq!(state(collect.trim()), "running healthy 0");
+    }
+
+    // Property: the start ends with an error, and no later step runs, when migrate exits with another code than 0
+    // (collect then has no container), and when collect fails its own health checks `retries` times in a row (the
+    // error names them). Source of truth: the exit code that the compose file gives migrate, the containers that
+    // `docker compose ps` lists, and the retries of the compose file.
+    #[test]
+    fn the_start_ends_on_a_failed_migrate_and_on_failed_checks() {
+        let mut t = temp_stack(ORDERED);
+        mark(&t, "clickhouse");
+        mark(&t, "postgres");
+        t.stack.set_env("MIGRATE_EXIT", "3".to_owned());
+        let err = t.stack.start_all().unwrap_err().to_string();
+        assert!(
+            err.contains("migrate did not exit with 0: exit status: 3"),
+            "{err}"
+        );
+        assert_eq!(t.stack.run(&["ps", "-a", "-q", "collect"]).unwrap(), "");
+
+        t.stack.set_env("MIGRATE_EXIT", "0".to_owned());
+        t.stack.set_env("COLLECT_RETRIES", "2".to_owned());
+        let err = t.stack.start_all().unwrap_err().to_string();
+        assert!(err.contains("2 checks failed in a row"), "{err}");
+    }
+
+    // Property: an exec into a container that a pause holds runs once the container runs again, and not before: the
+    // daemon refuses it while the pause lasts, and nothing of it runs then. An exec that fails for any other reason
+    // ends at once with its error. Source of truth: the file that the exec writes, and its exit code.
+    #[test]
+    fn an_exec_waits_through_a_pause() {
+        let t = temp_stack(ORDERED);
+        mark(&t, "postgres");
+        t.stack.start(&["postgres"]).unwrap();
+        let id = running(&t, &["postgres"]).remove(0);
+        docker(&["pause", &id]);
+        let s = t.stack.clone();
+        let exec =
+            std::thread::spawn(move || s.run(&["exec", "-T", "postgres", "touch", "/shared/exec"]));
+        three_checks(&t);
+        assert!(!exec.is_finished(), "{:?}", exec.join());
+        assert!(!t.dir.join("exec").exists());
+        docker(&["unpause", &id]);
+        exec.join().unwrap().unwrap();
+        assert!(t.dir.join("exec").exists());
+
+        let err = t
+            .stack
+            .run(&["exec", "-T", "postgres", "false"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("docker compose exec -T postgres false"),
+            "{err}"
+        );
     }
 }
