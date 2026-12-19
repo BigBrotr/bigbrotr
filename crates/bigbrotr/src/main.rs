@@ -98,7 +98,10 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
-        Command::Store(cmd) => store(with_disk_free_min(cmd, global), out),
+        Command::Store(cmd) => store(
+            with_disk_free_min(cmd, global, config::seeds::Seeds::load),
+            out,
+        ),
         // collect counts into the handles with #1286 (lane collect).
         Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
             collect::role(&global.config, out, handles)
@@ -241,22 +244,24 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
     }
 }
 
-/// `[resources] disk_free_min` of the file of `-c` for the two store commands that compare free space with its guards
-/// (`doctor`, `backup verify`): the value that collect's governor runs with, read by the same check. A file that does not
-/// pass the check gives none: `backup verify` then refuses, `doctor` shows no guards.
-fn with_disk_free_min(mut cmd: StoreCmd, global: &Global) -> StoreCmd {
+/// `[resources] disk_free_min` of the file of `-c` for the store commands whose `Facts` carry it (`doctor`, `backup run`,
+/// `backup verify`; docs/spec/deploy.md#backup): the value that collect's governor runs with, read by the same check. A
+/// file that does not pass the check gives none: `backup verify` then refuses, `doctor` shows no guards. `seeds` is
+/// `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build may ship none.
+fn with_disk_free_min(
+    mut cmd: StoreCmd,
+    global: &Global,
+    seeds: impl FnOnce() -> Option<Result<config::seeds::Seeds, String>>,
+) -> StoreCmd {
     use bigbrotr_store::ops::OpsCmd;
     use bigbrotr_store::ops::backup::BackupCmd;
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
+    | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
     else {
         return cmd;
     };
-    let checked = config::check(
-        &global.config,
-        date::Date::today(),
-        config::seeds::Seeds::load(),
-    );
+    let checked = config::check(&global.config, date::Date::today(), seeds());
     facts.disk_free_min = checked
         .valid
         .or(checked.unbuilt)
@@ -563,5 +568,76 @@ mod tests {
             2
         );
         assert_eq!(exit_code(Class::Check), 3);
+    }
+
+    /// The `Facts` of `bigbrotr -c <file> backup <command>` as `run` gives them to the store, with the header and first
+    /// line of `config/tracer-seeds.txt` as the seed list.
+    fn backup_facts(file: &std::path::Path, command: &str) -> bigbrotr_store::ops::Facts {
+        use bigbrotr_store::ops::backup::BackupCmd;
+        let args = ["bigbrotr", "-c", file.to_str().unwrap(), "backup", command];
+        let cli = Cli::try_parse_from(args).unwrap();
+        let Command::Store(cmd) = cli.command else {
+            panic!("{args:?} is not a store command");
+        };
+        let seeds = || {
+            Some(config::seeds::parse(
+                "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://nos.lol  # 0.178 1\n",
+            ))
+        };
+        match with_disk_free_min(cmd, &cli.global, seeds) {
+            StoreCmd::Ops(OpsCmd::Backup(
+                BackupCmd::Run { facts, .. } | BackupCmd::Verify { facts, .. },
+            )) => facts,
+            other => panic!("{args:?} gave {other:?}"),
+        }
+    }
+
+    // Property (#1785): `backup run` gets `disk_free_min` of the file of `-c` (or `BIGBROTR_CONFIG`, the same argument)
+    // as `backup verify` does: "200GB" gives 200 × 10^9 bytes; no file and a file with a malformed value give none, and
+    // `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
+    // `BIGBROTR_CONFIG` of the test process. Source of truth: the files written here, docs/spec/config.md#resources
+    // ("`GB` = 10^9 bytes", "A bare number is an error") and the exit 2 of a refusal in docs/spec/cli.md#exit-codes.
+    #[test]
+    fn backup_run_takes_disk_free_min_of_the_file() {
+        use bigbrotr_store::disk::DiskFreeMin;
+        let example = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/example.toml"
+        ))
+        .unwrap();
+        let path = |case: &str| {
+            std::env::temp_dir().join(format!("bigbrotr-1785-{}-{case}.toml", std::process::id()))
+        };
+        let write = |case: &str, value: &str| {
+            let text = example.replacen(
+                "memory = \"6GB\"",
+                &format!("memory = \"6GB\"\ndisk_free_min = {value}"),
+                1,
+            );
+            assert_ne!(text, example, "the example has no memory = \"6GB\" line");
+            std::fs::write(path(case), text).unwrap();
+            path(case)
+        };
+        let sized = write("sized", "\"200GB\"");
+        let bare = write("bare", "\"200\"");
+        for (file, want) in [
+            (path("missing"), None),
+            (sized.clone(), Some(DiskFreeMin::Bytes(200_000_000_000))),
+            (bare.clone(), None),
+        ] {
+            for command in ["run", "verify"] {
+                let facts = backup_facts(&file, command);
+                assert_eq!(facts.disk_free_min, want, "backup {command} -c {file:?}");
+                if want.is_none() {
+                    let refused = facts
+                        .disk_free_min(&format!("backup {command}"))
+                        .unwrap_err();
+                    assert_eq!(store_exit(&refused), 2, "{refused}");
+                    assert!(refused.to_string().contains("disk_free_min"), "{refused}");
+                }
+            }
+        }
+        std::fs::remove_file(sized).unwrap();
+        std::fs::remove_file(bare).unwrap();
     }
 }
