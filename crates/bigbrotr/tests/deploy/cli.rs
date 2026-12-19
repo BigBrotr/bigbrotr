@@ -29,6 +29,9 @@ const BASE: &str = "postgres:18";
 /// Where the release image has its binary and its entry point (Dockerfile).
 const BINARY: &str = "/usr/local/bin/bigbrotr";
 
+/// Where the `cli` of the test finds the seed list, beside the configuration file.
+const SEEDS: &str = "/etc/bigbrotr/seeds.txt";
+
 /// The block of the release compose.yaml in docs/spec/deploy.md#compose-yaml.
 fn spec_compose() -> String {
     let text = read("docs/spec/deploy.md");
@@ -143,6 +146,20 @@ fn as_user(project: &Project, user: &str, password: &str, sql: &str) -> Result<S
     }
 }
 
+/// The files under the backup target, as the shell of the S3 server of the test lists them.
+fn target_files(project: &Project) -> String {
+    let out = project.compose(&[
+        "exec",
+        "-T",
+        "s3",
+        "sh",
+        "-c",
+        &format!("echo 'fs.tree /buckets/{BUCKET}/install' | weed shell"),
+    ]);
+    assert!(out.status.success(), "{:?}", ended(&out));
+    String::from_utf8(out.stdout).unwrap()
+}
+
 /// The password of each SQL user of the user step: the one line of its file in the install folder `dir`.
 fn passwords(dir: &Path) -> Vec<(&'static str, String)> {
     USERS
@@ -168,13 +185,16 @@ fn logged_in(project: &Project, passwords: &[(&str, String)]) -> Vec<String> {
 // `collect`, `census` and `reader` (USERS) each log in with the password of its file and not with the one the
 // migration files give, and each has its own grants (census and reader read the restored row and may not insert,
 // collect reads it). Hostile: with `ch_census` missing, and then with `ch_reader` unreadable, restore exits 2, names the
-// file by its path in the `cli` container, and sets no password. Race: two restores at once in the folder, after the
-// two failed ones; one ends 0, the other is refused (the job lock, then the record it restored). Restricted: the
-// `cli` runs with the user, the read-only root and the dropped capabilities of the spec, as the uid that owns the
-// files: it reads them through its mount of the folder and writes `bigbrotr.toml.restored` there, owned by that uid.
-// After the drop of the project, no container or network of it is left. Sources of truth: the login and the grants of
-// ClickHouse, USERS of the user step, the files the test writes, the exit codes of docs/spec/cli.md#exit-codes, and
-// the containers and networks that Docker lists.
+// file by its path in the `cli` container, and sets no password; `backup run` with `bigbrotr.toml` missing, and then
+// unreadable, exits 2 (it has no `disk_free_min`) and leaves the target empty. Race: two restores at once in the
+// folder, after the two failed ones, and beside them a `backup run` whose `-c` names no file; one restore ends 0, the
+// other is refused (the job lock, then the record it restored), the backup is refused and the target keeps exactly
+// the files of the one backup. Restricted: the `cli` runs with the user, the read-only root and the dropped
+// capabilities of the spec, as the uid that owns the files: it reads them through its mount of the folder and writes
+// `bigbrotr.toml.restored` there, owned by that uid. After the drop of the project, no container or network of it is
+// left. Sources of truth: the login and the grants of
+// ClickHouse, USERS of the user step, the files the test writes, the exit codes of docs/spec/cli.md#exit-codes, the
+// files that the S3 server lists under the target, and the containers and networks that Docker lists.
 #[test]
 fn restore_sets_each_user_from_its_file() {
     let project = Project::new("services: {}\n");
@@ -209,6 +229,13 @@ fn restore_sets_each_user_from_its_file() {
         "BIGBROTR_BACKUP_URL".into(),
         json!(format!("s3://{BUCKET}/install?endpoint=http://s3:18333")),
     );
+    // The seed list that the check of bigbrotr.toml reads (docs/spec/census.md#seeds). The release binary ships one;
+    // this build has none, so the cli gets the list of the tracer file, as collect of compose.yaml does. Without a
+    // checked file, backup run has no disk_free_min and refuses.
+    env.insert("BIGBROTR_SEEDS".into(), json!(SEEDS));
+    cli["volumes"].as_array_mut().unwrap().push(json!({
+        "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
+    }));
     // The S3 key, a Compose secret as deploy/compose.yaml gives it for an s3:// target (config env, #559).
     match cli.get_mut("secrets").and_then(Value::as_array_mut) {
         Some(list) => list.push(json!("backup_credentials")),
@@ -272,9 +299,43 @@ secrets:
         "INSERT INTO bigbrotr.config_log (at, config_hash, provenance, levels) \
          VALUES (now64(3) - 86400 * 400, '', 'all', '{}')",
     );
-    let out = bb(&dir, &["backup", "run", "--json"]).output().unwrap();
+
+    // Hostile: backup run with no configuration that it can read. A file that is missing in the folder (Docker then
+    // makes the source of the mount, an empty folder), then a file of mode 000: each is refused, and the target stays
+    // empty.
+    let config = dir.join("bigbrotr.toml");
+    let backup = |global: &[&str]| bb(&dir, &[global, &["backup", "run", "--json"]].concat());
+    let refused = |case: &str, (code, text): (Option<i32>, String)| {
+        assert_eq!(code, Some(2), "backup run with {case}: {text}");
+        assert!(
+            text.contains(
+                "backup run needs disk_free_min of [resources], and the configuration file was not read; nothing \
+                 was written"
+            ),
+            "backup run with {case}: {text}"
+        );
+    };
+    std::fs::remove_file(&config).unwrap();
+    let out = backup(&[]).output().unwrap();
+    std::fs::remove_dir(&config)
+        .expect("Docker made the missing source of the mount, an empty folder");
+    std::fs::write(&config, &toml).unwrap();
+    refused("bigbrotr.toml missing", ended(&out));
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let out = backup(&[]).output().unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
+    refused("bigbrotr.toml unreadable", ended(&out));
+    assert_eq!(
+        target_files(&project),
+        "0 directories, 0 files\n",
+        "a refused backup wrote to the target"
+    );
+
+    let out = backup(&[]).output().unwrap();
     let (code, text) = ended(&out);
     assert_eq!(code, Some(0), "backup run in the cli: {text}");
+    let files = target_files(&project);
+    assert!(files.contains("BACKUP.json"), "{files}");
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     let id = doc["id"]
         .as_str()
@@ -326,17 +387,27 @@ secrets:
         "a failed user step set a password"
     );
 
-    // Race: two restores at once. One restores; the other waits for the job lock, then finds the restored record, or
-    // gives up on the lock while the first still runs.
-    let spawn = || {
-        restore()
-            .stdout(Stdio::piped())
+    // Race: two restores at once, and beside them a backup run whose -c names no file. One restore restores; the
+    // other waits for the job lock, then finds the restored record, or gives up on the lock while the first still
+    // runs. The backup is refused as above, and the target keeps its files.
+    let spawn = |mut cmd: Command| {
+        cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap()
     };
-    let (first, second) = (spawn(), spawn());
+    let (first, second) = (spawn(restore()), spawn(restore()));
+    let no_file = spawn(backup(&["-c", "/work/no-such.toml"]));
     let ends = [first, second].map(|child| ended(&child.wait_with_output().unwrap()));
+    refused(
+        "a -c that names no file, beside a restore",
+        ended(&no_file.wait_with_output().unwrap()),
+    );
+    assert_eq!(
+        target_files(&project),
+        files,
+        "a refused backup or a restore changed the target"
+    );
     let (won, lost): (Vec<_>, Vec<_>) = ends.iter().partition(|(code, _)| *code == Some(0));
     assert!(
         won.len() == 1
