@@ -20,10 +20,10 @@ use super::backup::verify::{PgFile, copy_files};
 use super::backup::{LOCK_WAIT, Lock, list, manifests};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
-use super::{Facts, Marks, OpsReport, thousands};
+use super::{Facts, LOCATORS, Marks, OpsReport, thousands};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
-use crate::pg::rows::marked_day::{self, Locator};
+use crate::pg::rows::marked_day;
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL]` or `--list [--from URL]`.
@@ -143,14 +143,6 @@ const SEEDED: [&str; 4] = [
     "chain_token",
     "collect_fence",
     "collect_stop",
-];
-
-/// The locators that a restore marks for each insert day at and after the cut (docs/spec/data.md#write-chain).
-const LOCATORS: [Locator; 4] = [
-    Locator::IdIndex,
-    Locator::Tags,
-    Locator::ByTime,
-    Locator::ByAuthor,
 ];
 
 /// What a restore needs besides the store and the target.

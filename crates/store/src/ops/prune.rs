@@ -12,11 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Hooks, Marks, gigabytes, thousands};
+use super::{Hooks, LOCATORS, Marks, gigabytes, queue, thousands};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::repeats;
-use crate::{Error, Store, ch_error, pg_error};
+use crate::{Error, Store, ch_error};
 
 pub use crate::calendar::Month;
 
@@ -117,8 +117,6 @@ pub enum PruneFormat {
 /// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
 /// events (step 3). `transitions` joins step 2 at v0.5.
 const TABLES: [&str; 3] = ["sightings", "samples", "events"];
-/// The locators, rebuilt by maintain for the removed months (docs/spec/data.md#prune, the `removed` marker).
-const LOCATORS: [&str; 4] = ["id_index", "tags", "by_time", "by_author"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 /// The longest wait for the writer of collect to stop inside the pause: doctor's bound (docs/spec/collect.md#prune-pause,
@@ -810,22 +808,17 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
     Ok(per_partition.iter().map(|(_, n)| n).sum())
 }
 
-/// One `rebuild:<locator>` job per locator, unless one is already queued: a queued rebuild has not started, so it
-/// reads the record after this drop. One statement, under a proof of the lock.
+/// One `rebuild:<locator>` job per locator, rebuilt by maintain for the removed months (docs/spec/data.md#prune, the
+/// `removed` marker), unless one is already queued: a queued rebuild has not started, so it reads the record after this
+/// drop. One statement, under a proof of the lock.
 async fn queue_rebuilds(store: &Store, lock: &Lock, run: &Run) -> Result<Vec<String>, Error> {
     let args = serde_json::json!({ "prune": run.id, "months": run.months }).to_string();
-    let names: Vec<String> = LOCATORS.iter().map(|l| format!("rebuild:{l}")).collect();
+    let names: Vec<String> = LOCATORS
+        .iter()
+        .map(|l| format!("rebuild:{}", l.as_str()))
+        .collect();
     lock.prove().await?;
-    store
-        .postgres()
-        .execute(
-            "INSERT INTO job (name, args, state) SELECT want.name, $2::text::jsonb, 'queued' \
-             FROM unnest($1::text[]) AS want (name) \
-             WHERE NOT EXISTS (SELECT 1 FROM job WHERE job.name = want.name AND state = 'queued')",
-            &[&names, &args],
-        )
-        .await
-        .map_err(pg_error("queue the locator rebuilds"))?;
+    queue(store.postgres(), &names, &args).await?;
     Ok(names)
 }
 
