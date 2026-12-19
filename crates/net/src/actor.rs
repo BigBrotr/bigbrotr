@@ -466,6 +466,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (work, queue) = mpsc::unbounded_channel();
     let (checks, answers) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
+    let history_kinds = Arc::new(Kinds::history(&shared.policy));
     let status = Arc::new(watch::channel(status::Status::new(shared.clock.unix_ms())).0);
     let clock = Arc::clone(&shared.clock);
     let ctx = Ctx {
@@ -476,6 +477,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         sink,
         broad: Arc::new(watch::channel(false).0),
         kinds,
+        history_kinds,
         status: Arc::clone(&status),
     };
     let history = History::new(
@@ -536,8 +538,10 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
-    /// The kinds of the live `REQ`, from the kind policy, and the note of each session row.
+    /// The kinds of the live `REQ`, from the kind policy, and the note of each session row of the live socket.
     kinds: Arc<Kinds>,
+    /// The kinds of the history sessions and the note of their rows: no ephemeral kind (`Kinds::history`).
+    history_kinds: Arc<Kinds>,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
     status: Arc<watch::Sender<status::Status>>,
 }
@@ -552,6 +556,7 @@ impl<R> Clone for Ctx<R> {
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
             kinds: Arc::clone(&self.kinds),
+            history_kinds: Arc::clone(&self.history_kinds),
             status: Arc::clone(&self.status),
         }
     }

@@ -964,9 +964,14 @@ async fn remote_ids() {
     );
     assert_eq!(got.end.remote_ids, u64::try_from(remote.len()).unwrap());
     assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    // Every kind is kept, the ephemeral ones too, which history never asks for (docs/spec/collect.md#levels).
     assert_eq!(
         got.end.filter,
-        format!(r#"{{"since":{},"until":{}}}"#, w.t_from, w.t_to - 1)
+        format!(
+            r#"{{"since":{},"until":{},"skipped":[[20000,29999]]}}"#,
+            w.t_from,
+            w.t_to - 1
+        )
     );
     let wire: Vec<Frame> = tap
         .history()
