@@ -55,6 +55,8 @@ timeout (the 12 h ended an entry of 2 or more mutants after its baseline and a m
 K + N of 2N, are queued in its place before its result line); failed (the rest; the issue "longrun/mutants failed"
 names it). Each entry posts one comment (cut at line ends over 65,536 characters) with its state, counts and MISSED and
 TIMEOUT lines on the open Close issue of the earliest stage and on --issue N; an entry whose comment fails is failed.
+A queue line "<time> mutants" has no entry: the code before the entries queued the job by its cadence. The runner
+removes such a line with no result line before it takes a job, and "status" names it.
 A job of a study (STUDY: job -> issue): once its result line is written, the labels needs-time and blocked leave the
 study issue and a comment gives the line; the study is READY again and its next planner run writes the result.
 tools/profile --check: the worker builds, the gate slots, the development engines and staging fit in 90% of RAM, and
@@ -80,7 +82,7 @@ chain at 96250add: 10 entries, as docs/spec/code.md#mutants says). Not tested: s
 full gate beside a job, a container that docker fails to pause, and a job that names its compose project other than
 bigbrotr-<job>.
 """
-import argparse, datetime, fcntl, glob, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, datetime, fcntl, glob, io, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
 # The engines of the job mutants: compose.yaml as the project bigbrotr-mutants, with ports of its own (the shared
 # development engines hold those of compose.yaml). No cpuset: a test reads the cores of the host as those of its
@@ -140,6 +142,11 @@ def entry_size(e):
 
 def entry_name(e):
     return "%s %d/%d at %s" % (e["set"], e["shard"][0], e["shard"][1], e["commit"][:9])
+
+def no_entry(line):
+    """A queue line "<time> mutants": the job by its cadence, as the code before the entries queued it. Nothing to run."""
+    f = line.split(None, 2)
+    return f[1] == "mutants" and len(f) < 3
 
 def entry_line(e):
     return "%s mutants %s" % (fmt(now()), json.dumps(e, separators=(",", ":")))
@@ -669,6 +676,9 @@ def runner(jobs, gh="gh"):
         return
     try:
         while not os.path.exists(os.path.join(home(), "stop")):
+            if any(no_entry(l) for l in lines("queue")):  # decided again under the lock: a line added meanwhile stays
+                queue_edit(lambda rows: [l for l in rows if not no_entry(l)])
+                print("mutants with no entry: out of the queue, no result")
             queued = [l for l in lines("queue") if l.split()[1] in jobs]
             if queued and all(l.split()[1] == "mutants" for l in queued):  # a due job runs before the next entry too
                 for job in due(jobs, git("rev-parse", "--verify", "--quiet", DEV) or git("rev-parse", "HEAD"), now()):
@@ -864,7 +874,6 @@ def self_test():
         assert run_one("dens", {"dens": ("echo rows 9", r"rows (\d+)", 1)}, fake) == "ok"
         assert "issue edit 523 --remove-label needs-time --remove-label blocked" in calls() and "issue comment 523 --body Measurement done" in calls(), calls()
         print("--- a full gate pauses the containers of a job of PAUSE, and only while it holds a slot lock")
-        import fcntl
         mark = os.path.join(ROOT, "mark")
         until = lambda line: ("n=0; until grep -qx '%s' %s; do n=$((n+1)); [ $n -lt 200 ] || { echo 'never: %s'; exit 1; }; "
                               "sleep 0.05; done; " % (line, state, line))  # the job waits up to 10 s for the state
@@ -1173,23 +1182,24 @@ def self_test():
         assert "--in-diff" in open(m_list).read().splitlines()[-1] and json.loads(lines("queue")[0].split(None, 2)[2])["base"] == c1
         print("--- mutants: an add while the runner rewrites the queue keeps its lines: it waits for the lock of the queue")
         # The rewrite holds the lock until the add is seen waiting on it in /proc/locks (a "->" line on the inode of
-        # queue.lock), or has ended (a queue with no lock); then the rewrite ends with the lines that it read.
+        # queue.lock), or has ended (a queue with no lock); then the rewrite ends without its first line, as the runner
+        # does at a result line: an add that read the queue before it had the lock writes that line back.
         kept = lines("queue")
         inside, go, said = threading.Event(), threading.Event(), []
 
         def rewrite(rows):
             inside.set()
             assert go.wait(300), "a hang guard"
-            return rows
+            return rows[1:]
         rw = threading.Thread(target=queue_edit, args=(rewrite,))
         rw.start()
         assert inside.wait(300), "a hang guard"
         os.environ.update(FAKE_N_core="5")
         adder = threading.Thread(target=lambda: said.append(add_mutants([c2, "crates/core/src/a.rs"], "cargo")))
         adder.start()
-        st = os.stat(os.path.join(home(), "queue.lock"))
+        qlock = os.stat(os.path.join(home(), "queue.lock"))
         waiting = lambda: any(len(f) >= 7 and f[1] == "->" and f[2] == "FLOCK" and f[6].count(":") == 2 and
-                              tuple(int(x, b) for x, b in zip(f[6].split(":"), (16, 16, 10))) == (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+                              tuple(int(x, b) for x, b in zip(f[6].split(":"), (16, 16, 10))) == (os.major(qlock.st_dev), os.minor(qlock.st_dev), qlock.st_ino)
                               for f in (l.split() for l in open("/proc/locks")))
         for _ in range(6000):  # a hang guard: the add starts git and the fake cargo first
             if not adder.is_alive() or waiting():
@@ -1199,7 +1209,7 @@ def self_test():
         go.set()
         rw.join()
         adder.join()
-        assert said == [["core: 5 mutants, 1 entries"]] and lines("queue")[:-1] == kept, lines("queue")
+        assert said == [["core: 5 mutants, 1 entries"]] and len(kept) == 1 and lines("queue")[:-1] == kept[1:], (kept, lines("queue"))
         assert json.loads(lines("queue")[-1].split(None, 2)[2])["set"] == "core", "the line of the add is in the queue"
         print("--- mutants: an entry runs on engines of its own with no --timeout, posts its result on the Close issue and on "
               "--issue, and leaves the queue at its result line")
@@ -1309,6 +1319,48 @@ def self_test():
         except SystemExit as e:
             assert e.code == 128 + signal.SIGTERM, e.code
         assert lines("queue") == [first] and len(lines("results")) == results, "TERM: the entry stays queued, no result"
+        print("--- mutants: a line with no entry (the job by its cadence, queued by the code before the entries) leaves the "
+              "queue with no result line, and the lines behind it run; status names it; a held queue keeps it")
+        del os.environ["FAKE_HANG"]
+        bare = "2026-12-19T23:00Z mutants"
+        queue_edit(lambda _: [bare, first, bare + " "])
+        open(stop, "w").close()
+        runner(mjobs, mgh)
+        assert lines("queue") == [bare, first, bare + " "], "the stop file: the runner changes nothing"
+        r = subprocess.run([sys.executable, "-c", "import runpy, sys; sys.argv = ['longrun', 'status']; g = runpy.run_path(%r, run_name='m'); "
+                            "g['main'].__globals__['ROOT'] = %r; g['main']()" % (os.path.abspath(__file__), ROOT)], capture_output=True, text=True, cwd=ROOT)
+        shown = [l for l in r.stdout.splitlines() if l.startswith("queued ")]
+        assert r.returncode == 0 and r.stdout.startswith("stopped by ") and len(shown) == 3, (r.returncode, r.stdout, r.stderr)
+        assert shown[0].startswith("queued mutants since 2026-12-19T23:00Z no entry: the runner removes it"), shown
+        assert shown[1].startswith("queued mutants since %s core 0/1 at %s" % (first.split()[0], c2[:9])), shown
+        os.remove(stop)
+        queue_add("fuzz")  # two fields too, but a job to run
+        results, failed, told = len(lines("results")), calls().count("--title longrun/mutants failed"), io.StringIO()
+        with contextlib.redirect_stdout(told):
+            runner(mjobs, mgh)
+        assert [l.split()[1:3] for l in lines("results")[results:]] == [["fuzz", "ok"], ["mutants", "ok"]] and lines("queue") == [], lines("results")
+        assert told.getvalue().count("mutants with no entry: out of the queue, no result") == 1, told.getvalue()
+        assert calls().count("--title longrun/mutants failed") == failed, "no entry ran: no failed issue"
+        # An add while the runner waits for the lock to remove the line: the added line stays and runs. The add holds
+        # the lock until the runner is seen waiting on it in /proc/locks, or has ended (a removal with no lock).
+        queue_edit(lambda _: [bare])
+        inside, ended = threading.Event(), threading.Event()
+
+        def add_late(rows):
+            inside.set()
+            for _ in range(6000):  # a hang guard
+                if waiting() or ended.is_set():
+                    break
+                time.sleep(0.05)
+            return rows + ["%s fuzz" % fmt(now())]
+        late_add = threading.Thread(target=queue_edit, args=(add_late,))
+        late_add.start()
+        assert inside.wait(300), "a hang guard"
+        results = len(lines("results"))
+        runner(mjobs, mgh)
+        ended.set()
+        late_add.join()
+        assert [l.split()[1:3] for l in lines("results")[results:]] == [["fuzz", "ok"]] and lines("queue") == [], (lines("results")[results:], lines("queue"))
         print("--- mutants: the engines take no port of compose.yaml (the shared engines hold them); s3 has the command of "
               "compose.yaml on the one port that the tests and ClickHouse both reach")
         dev = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "compose.yaml")).read()
@@ -1379,7 +1431,7 @@ def self_test():
         assert open(asked).read().split() == ["held"] * 3, "a run that ended ok asks READY once, before the start"
         STUDY, READY = {"dens": 523}, {}
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
-          "memory declarations, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock), "
+          "memory declarations, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock, a line with no entry), "
           "pause while a full gate runs, the project of write-path, the write-path window, TERM then KILL after the grace, "
           "READY at the start and after a failure, under the hold and the TERM handler")
 
@@ -1418,10 +1470,11 @@ def main():
         done = last(JOBS)
         if os.path.exists(os.path.join(home(), "stop")):
             print("stopped by %s" % os.path.join(home(), "stop"))
-        print("\n".join(["%s %s" % (j, " ".join(done[j][2:]) + " at " + done[j][0] if j in done else "no result yet") for j in JOBS]
-                        + [("queued %s since %s %s" % (l.split()[1], l.split()[0], entry_name(json.loads(l.split(None, 2)[2]))
-                                                         if l.split()[1] == "mutants" else "") + " " + waits(l.split()[1])).strip()
-                           for l in lines("queue")]))
+        print("\n".join("%s %s" % (j, " ".join(done[j][2:]) + " at " + done[j][0] if j in done else "no result yet") for j in JOBS))
+        for l in lines("queue"):
+            t, job = l.split()[:2]
+            entry = "" if job != "mutants" else "no entry: the runner removes it" if no_entry(l) else entry_name(json.loads(l.split(None, 2)[2]))
+            print(" ".join(filter(None, ("queued %s since %s" % (job, t), entry, waits(job)))))
     elif opt.what == "late":
         print("\n".join(late(JOBS, now())))
     else:
