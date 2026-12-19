@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::target::{Target, failed, safe_segment};
-use self::verify::{Scope, Verify, VerifyDoc};
+use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc};
 use super::{Facts, Hooks};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::backup_proof;
@@ -364,6 +364,9 @@ pub enum Point {
     Counted(&'static str),
     /// After the first `BACKUP` of a partition of this table, before the rows of its piece are read.
     Copied(&'static str),
+    /// After the first `RESTORE` of a piece of this table into the scratch database, before its `count()` and the
+    /// drop.
+    Restored(&'static str),
     /// After the second read of the partitions, before the manifest.
     Checked,
 }
@@ -962,7 +965,7 @@ async fn copy_clickhouse(
             let now = counts.get(&p.partition_id).copied().unwrap_or(0);
             let named = last.get(&key);
             let choice = manifest::choose(named, now, p.changed != 0, chain_bad);
-            let (piece, chain, sizes) = match choice {
+            let (piece, mut chain, mut sizes) = match choice {
                 // Not copied: the entry of the newest manifest again, with the rows of its piece.
                 Choice::Same => {
                     entries.extend(named.cloned());
@@ -999,7 +1002,26 @@ async fn copy_clickhouse(
             hooks
                 .reached(|at| matches!(at, Point::Copied(t) if *t == table))
                 .await;
-            let rows = reader.rows(store, target, &p.table, &piece).await?;
+            let rows = loop {
+                match reader.rows(store, target, &p.table, &piece, hooks).await? {
+                    Ok(rows) => break rows,
+                    // The chain under the increment is damaged at the target: a piece that does not restore
+                    // starts a new base, as one that cannot chain does.
+                    Err(_) if !chain.is_empty() => {
+                        target.remove(&piece).await?;
+                        sizes = backup_piece(store, target, &p, &piece, None).await?;
+                        written += sizes.compressed_size;
+                        done.increments.retain(|i| *i != p.partition_id);
+                        done.bases.push(p.partition_id.clone());
+                        chain.clear();
+                    }
+                    Err(e) => {
+                        return Err(ch_error(format!(
+                            "restore the piece {piece} to count its rows"
+                        ))(e));
+                    }
+                }
+            };
             entries.push(TableEntry {
                 table: p.table,
                 partition: p.partition_id,
@@ -1064,20 +1086,32 @@ async fn counts(store: &Store, table: &str) -> Result<BTreeMap<String, u64>, Err
     Ok(rows.into_iter().collect())
 }
 
-/// Reads the rows of a piece from the piece itself, through a database of the engine `Backup` on it:
-/// `<record database>_piece`, which exists only while one piece is read. ClickHouse opens the piece with its chain as
-/// a restore does, so the count is what `RESTORE` gives, without the rows that a lightweight `DELETE` hid. No other
-/// source is exact: `system.backups` has no row count, and `count.txt` of a part counts the hidden rows too. Measured
-/// on 26.8.59.11, a partition of 50,000,000 rows on the disk `backups`: 60 parts, create 0.1 s, `count()` 2 ms (no
-/// column read); with a `DELETE` mask on every part, `count()` 15 ms and 3 MB read; an empty piece gives 0.
+/// The scratch table of `PieceReader` is dropped after its count, so no part of it waits for the disk as a part of
+/// the record does. Measured on 26.8.59.11 for a piece of 4 small parts: the `RESTORE` of the data 0.85 to 2.0 s with
+/// the settings of the record table, 0.02 s without.
+const NO_FSYNC: &str = "fsync_after_insert = 0, fsync_part_directory = 0";
+
+/// The comment of the scratch database of `PieceReader`: only a database with it is this command's.
+const PIECE_MARK: &str = "bigbrotr backup run: the rows of one piece";
+
+/// Reads the rows of a piece from the piece itself, by a restore of it with its chain into a scratch database,
+/// `<record database>_piece`, which exists only while one piece is read: the empty table first, then its merges
+/// stopped, then the data, as `backup verify` restores a partition. The count is what `RESTORE` gives, before any
+/// merge of repeat rows (`events`, `sightings`) and without the rows that a lightweight `DELETE` hid. No other
+/// source is exact: `system.backups` has no row count, and `count.txt` of a part counts the hidden rows too. A
+/// database of the engine `Backup` on the piece gives the same count without a copy, but ClickHouse keeps a storage
+/// policy with the opened piece, its chain and their S3 clients for each one until it restarts (#1772: 1.1 MiB per
+/// backup of the chain, measured on 26.8.59.11), so no run opens one. The cost, measured:
+/// docs/spec/deploy.md#backup, "The rows of a piece".
 struct PieceReader {
     record: String,
     database: String,
 }
 
 impl PieceReader {
-    /// Drops the database that a killed run left. A database of that name with another engine is not this command's
-    /// and is never dropped: the run stops before its first write.
+    /// Drops the database that a killed run left: it has the comment `PIECE_MARK`. A database of that name without
+    /// it is not this command's and is never dropped: the run stops before its first write. The drop waits for a
+    /// `RESTORE` of the killed run that ClickHouse still runs (measured on 26.8.59.11).
     async fn open(store: &Store) -> Result<PieceReader, Error> {
         let ch = store.clickhouse();
         let record: String = ch
@@ -1090,26 +1124,25 @@ impl PieceReader {
                 "the database {record:?} has a name no piece reader can take; nothing was written"
             )));
         }
-        let database = format!("{record}_piece");
-        let engine: Option<String> = ch
-            .query("SELECT engine FROM system.databases WHERE name = ?")
-            .bind(&database)
+        let reader = PieceReader {
+            database: format!("{record}_piece"),
+            record,
+        };
+        let comment: Option<String> = ch
+            .query("SELECT comment FROM system.databases WHERE name = ?")
+            .bind(&reader.database)
             .fetch_optional()
             .await
             .map_err(ch_error("read system.databases"))?;
-        match engine.as_deref() {
+        match comment.as_deref() {
             None => {}
-            Some("Backup") => {
-                ch.query(&format!("DROP DATABASE IF EXISTS `{database}` SYNC"))
-                    .execute()
-                    .await
-                    .map_err(ch_error(format!("drop the database {database}")))?;
-            }
-            Some(other) => {
+            Some(PIECE_MARK) => reader.drop_scratch(store).await?,
+            Some(_) => {
+                let database = &reader.database;
                 return Err(Error::BackupFailed {
                     detail: format!(
-                        "the database {database} has the engine {other}: backup run reads each piece through a \
-                         database of that name and does not drop one it did not make; nothing was written"
+                        "the database {database} exists and backup run did not make it: backup run restores each \
+                         piece into a database of that name and does not drop one it did not make; nothing was written"
                     ),
                     fix: format!(
                         "rename or drop the database {database} as the admin user, then run it again"
@@ -1117,41 +1150,70 @@ impl PieceReader {
                 });
             }
         }
-        Ok(PieceReader { record, database })
+        Ok(reader)
     }
 
-    /// `count()` of `table` in the piece at `piece`, which this run wrote.
+    /// `count()` of `table` in the piece at `piece`, which this run wrote; the inner error is what ClickHouse said
+    /// when the piece did not restore with its chain. The scratch database goes in both cases.
     async fn rows(
         &self,
         store: &Store,
         target: &Target,
         table: &str,
         piece: &str,
-    ) -> Result<u64, Error> {
+        hooks: &mut Hooks<'_, Point>,
+    ) -> Result<Result<u64, clickhouse::error::Error>, Error> {
         let ch = store.clickhouse();
         let at = || ch_error(format!("count the rows of the piece {piece}"));
         ch.query(&format!(
-            "CREATE DATABASE `{}` ENGINE = Backup('{}', {})",
-            self.database,
-            self.record,
-            target.clickhouse(piece)
+            "CREATE DATABASE `{}` COMMENT '{PIECE_MARK}'",
+            self.database
         ))
         .execute()
         .await
         .map_err(at())?;
+        let source = format!("`{}`.`{table}`", self.record);
+        let into = format!("`{}`.`{table}`", self.database);
+        let from = target.clickhouse(piece);
+        let restore = async {
+            for sql in [
+                format!("RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1"),
+                format!("ALTER TABLE {into} MODIFY SETTING {NO_FSYNC}"),
+                format!("SYSTEM STOP MERGES {into}"),
+                // The table differs from the one in the piece by the two settings only.
+                format!(
+                    "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS allow_different_table_def = 1"
+                ),
+            ] {
+                ch.query(&sql).execute().await?;
+            }
+            Ok(())
+        };
+        if let Err(e) = restore.await {
+            self.drop_scratch(store).await?;
+            return Ok(Err(e));
+        }
+        hooks
+            .reached(|at| matches!(at, Point::Restored(t) if *t == table))
+            .await;
         let rows = ch
+            .query(&format!("SELECT count() FROM {into}"))
+            .fetch_one()
+            .await;
+        self.drop_scratch(store).await?;
+        rows.map(Ok).map_err(at())
+    }
+
+    async fn drop_scratch(&self, store: &Store) -> Result<(), Error> {
+        store
+            .clickhouse()
             .query(&format!(
-                "SELECT count() FROM `{}`.`{table}`",
+                "DROP DATABASE IF EXISTS `{}` SYNC {NO_DROP_LIMIT}",
                 self.database
             ))
-            .fetch_one()
-            .await
-            .map_err(at())?;
-        ch.query(&format!("DROP DATABASE `{}` SYNC", self.database))
             .execute()
             .await
-            .map_err(at())?;
-        Ok(rows)
+            .map_err(ch_error(format!("drop the database {}", self.database)))
     }
 }
 

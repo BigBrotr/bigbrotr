@@ -1637,58 +1637,116 @@ async fn delete_after_the_piece_is_written() {
     clean(&target).await;
 }
 
-async fn piece_database_engine(db: &TempDb) -> Option<String> {
-    db.clickhouse()
-        .query("SELECT engine FROM system.databases WHERE name = ?")
-        .bind(format!("{}_piece", db.name()))
-        .fetch_optional()
-        .await
-        .unwrap()
+/// The scratch database of the piece reads of `db`.
+fn piece_database(db: &TempDb) -> String {
+    format!("{}_piece", db.name())
 }
 
-// Property (restricted, hostile; docs/spec/deploy.md#backup: the rows of a piece are read through the database
-// `<record database>_piece`): no run leaves that database. One that a killed run left is readable by no role user
-// (`collect`, `census`: ACCESS_DENIED), and the next run drops it and passes. A database of that name that is not of
-// the engine `Backup` is not this command's: the run exits 1 and names it before any write at the target, and the
-// database keeps its row. Source of truth: the grants that migrate gives, read by the engine; `system.databases`; the
-// files at the target; the row written here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn piece_database_is_this_commands_only() {
-    let db = TempDb::new().await;
-    let target = target(&db).await;
+/// The tables in the scratch database of `db`, by name; `None` when there is no such database.
+async fn piece_database_tables(db: &TempDb) -> Option<Vec<String>> {
     let ch = db.clickhouse();
-    let scratch = format!("{}_piece", db.name());
-    insert(&db, DEC, 6, 0).await;
-    let t0 = start();
-    let first = run(db.store(), &target, plan(t0)).await.unwrap();
-    assert_eq!(piece_database_engine(&db).await, None);
+    let exists: u64 = ch
+        .query("SELECT count() FROM system.databases WHERE name = ?")
+        .bind(piece_database(db))
+        .fetch_one()
+        .await
+        .unwrap();
+    if exists == 0 {
+        return None;
+    }
+    Some(
+        ch.query("SELECT name FROM system.tables WHERE database = ? ORDER BY name")
+            .bind(piece_database(db))
+            .fetch_all()
+            .await
+            .unwrap(),
+    )
+}
 
-    let m1 = manifest(&target, &first.id).await;
-    ch.query(&format!(
-        "CREATE DATABASE {scratch} ENGINE = Backup('{}', S3(bb_backup, '{}/{}'))",
-        db.name(),
-        db.name(),
-        entry(&m1, "events", "202412").piece
-    ))
-    .execute()
-    .await
-    .unwrap();
-    for user in ["collect", "census"] {
+/// Each role user reads the scratch table `events` of `db`, and ClickHouse refuses.
+async fn role_users_are_refused(db: &TempDb) {
+    for user in ["collect", "census", "reader"] {
         let refused = db
             .clickhouse_as(user)
-            .query(&format!("SELECT count() FROM {scratch}.events"))
+            .query(&format!(
+                "SELECT count() FROM {}.events",
+                piece_database(db)
+            ))
             .fetch_one::<u64>()
             .await
             .unwrap_err()
             .to_string();
         assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
     }
+}
+
+// Property (restricted, race, hostile; docs/spec/deploy.md#backup: the rows of a piece are read by a restore into the
+// database `<record database>_piece`): no run leaves that database. While a run holds a restored piece in it, no role
+// user reads it (`collect`, `census`, `reader`: ACCESS_DENIED), and a second `backup run` gets no job lock, exits 1
+// and leaves the database as it is. A run killed between the restore and the drop leaves the database with its
+// table, which still no role user reads; the next run drops it and passes with the rows of each piece. A database of
+// that name that `backup run` did not make is not this command's: the run exits 1 and names it before any write at
+// the target, and the database keeps its row. Source of truth: the grants that migrate gives, read by the engine;
+// `system.databases` and `system.tables`; the files at the target; the rows written here. The kill is the drop of
+// the run's future at its pause, which ends its session and its job lock; no step waits for a clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_database_is_this_commands_only() {
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let ch = db.clickhouse();
+    let scratch = piece_database(&db);
+    insert(&db, DEC, 6, 0).await;
+    let t0 = start();
+    run(db.store(), &target, plan(t0)).await.unwrap();
+    assert_eq!(piece_database_tables(&db).await, None);
+
     insert(&db, DEC, 3, 100).await;
-    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
-    assert_eq!(piece_database_engine(&db).await, None);
-    let m2 = manifest(&target, &second.id).await;
-    assert_eq!(entry(&m2, "events", "202412").rows, 9);
-    assert_eq!(entry(&m2, "sightings", "202412").rows, 9);
+    let other = super::another_store(&db).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let killed = run_with(
+        &other,
+        &target,
+        plan(t0 + 60),
+        Hooks::awaiting(Point::Restored("events"), async {
+            assert_eq!(
+                piece_database_tables(&db).await,
+                Some(vec!["events".to_owned()])
+            );
+            role_users_are_refused(&db).await;
+            let second = Run {
+                lock_wait: Duration::ZERO,
+                ..plan(t0 + 120)
+            };
+            let busy = run(db.store(), &target, second).await.unwrap_err();
+            assert!(
+                busy.exit_code() == 1 && busy.to_string().contains("holds the job lock backup"),
+                "{busy}"
+            );
+            assert_eq!(
+                piece_database_tables(&db).await,
+                Some(vec!["events".to_owned()])
+            );
+            tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }),
+    );
+    tokio::select! {
+        ended = killed => panic!("the run ended: {ended:?}"),
+        _ = rx => {}
+    }
+    assert_eq!(
+        piece_database_tables(&db).await,
+        Some(vec!["events".to_owned()])
+    );
+    role_users_are_refused(&db).await;
+    let third = run(db.store(), &target, plan(t0 + 180)).await.unwrap();
+    assert_eq!(piece_database_tables(&db).await, None);
+    let m3 = manifest(&target, &third.id).await;
+    assert_eq!(entry(&m3, "events", "202412").rows, 9);
+    assert_eq!(entry(&m3, "sightings", "202412").rows, 9);
 
     for query in [
         format!("CREATE DATABASE {scratch}"),
@@ -1699,7 +1757,7 @@ async fn piece_database_is_this_commands_only() {
     }
     let before: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
     insert(&db, DEC, 1, 200).await;
-    let e = run(db.store(), &target, plan(t0 + 120)).await.unwrap_err();
+    let e = run(db.store(), &target, plan(t0 + 240)).await.unwrap_err();
     let kept: Vec<u8> = ch
         .query(&format!("SELECT n FROM {scratch}.mine"))
         .fetch_all()
@@ -1718,6 +1776,183 @@ async fn piece_database_is_this_commands_only() {
     );
     let after: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
     assert_eq!(before, after);
+    clean(&target).await;
+}
+
+// Property (race; docs/spec/deploy.md#backup, "The rows of a piece"): a `RESTORE` into the scratch database that
+// ClickHouse still runs for a killed run when the next run starts ends whole before that run drops the database: it
+// ends RESTORED, never failed, and the run passes, leaves no scratch database and names the rows of its pieces.
+// Source of truth: `system.backups`, where that RESTORE is RESTORING before the run and RESTORED after it;
+// `system.databases`; the rows inserted here. The RESTORE is slowed by max_remote_read_network_bandwidth, so it still
+// runs when the next run starts: the ids of the piece do not compress (640 KB), and the limit is 100 KB/s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scratch_drop_waits_for_a_running_restore() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO events (id, created_at) SELECT \
+               toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), {DEC} + number \
+             FROM numbers(20000)"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    let name = format!(
+        "S3(bb_backup, '{}/{}')",
+        db.name(),
+        entry(&m1, "events", "202412").piece
+    );
+    let ch = db.clickhouse();
+    let scratch = piece_database(&db);
+    ch.query(&format!(
+        "CREATE DATABASE {scratch} COMMENT 'bigbrotr backup run: the rows of one piece'"
+    ))
+    .execute()
+    .await
+    .unwrap();
+    // The piece reads of the first run restored from this piece too: the row of this RESTORE is read by its id.
+    let (id, _): (String, i8) = ch
+        .query(&format!(
+            "RESTORE TABLE events AS {scratch}.events FROM {name} ASYNC"
+        ))
+        .with_setting("max_remote_read_network_bandwidth", "100000")
+        .fetch_one()
+        .await
+        .unwrap();
+    let status = "SELECT toString(status) FROM system.backups WHERE id = ?";
+    let before: String = ch.query(status).bind(&id).fetch_one().await.unwrap();
+    assert_eq!(before, "RESTORING");
+    insert(&db, DEC, 5, 5_000).await;
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let ended: String = ch.query(status).bind(&id).fetch_one().await.unwrap();
+    assert_eq!(ended, "RESTORED");
+    assert_eq!(piece_database_tables(&db).await, None);
+    let m2 = manifest(&target, &second.id).await;
+    assert_eq!(entry(&m2, "events", "202412").rows, 20_005);
+    clean(&target).await;
+}
+
+// Property (hostile; docs/spec/deploy.md#backup, "The rows of a piece"): an increment on a chain that is damaged at
+// the target is never named. With the base of 202411 gone and one data file of the base of 202412 gone, under the
+// increments that the newest manifest names, the next run copies both partitions of `events` as a new base, and each
+// entry of its manifest restores to exactly its `rows`. Source of truth: the rows inserted here, the files removed
+// here with the target's own delete, and ClickHouse's RESTORE of each piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn increment_on_a_damaged_chain_becomes_a_base() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let t0 = start();
+    insert(&db, NOV, 4, 0).await;
+    insert(&db, DEC, 6, 0).await;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    insert(&db, NOV, 2, 100).await;
+    insert(&db, DEC, 3, 100).await;
+    run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+
+    target
+        .remove(&entry(&m1, "events", "202411").piece)
+        .await
+        .unwrap();
+    let base = &entry(&m1, "events", "202412").piece;
+    let data = files(&target)
+        .await
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| p.starts_with(&format!("{base}/data/")) && p.ends_with("/data.bin"))
+        .unwrap();
+    target.delete(&data).await.unwrap();
+
+    insert(&db, NOV, 1, 200).await;
+    insert(&db, DEC, 1, 200).await;
+    let third = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    let events = third.tables.iter().find(|t| t.table == "events").unwrap();
+    assert_eq!(events.bases, ["202411", "202412"], "{third:?}");
+    assert!(events.increments.is_empty(), "{third:?}");
+    let sightings = third
+        .tables
+        .iter()
+        .find(|t| t.table == "sightings")
+        .unwrap();
+    assert_eq!(sightings.increments, ["202411", "202412"], "{third:?}");
+    let m3 = manifest(&target, &third.id).await;
+    for (month, rows) in [("202411", 7), ("202412", 10)] {
+        let e = entry(&m3, "events", month);
+        assert_eq!((e.rows, e.chain.len()), (rows, 0), "{e:?}");
+        assert_eq!(entry(&m3, "sightings", month).chain.len(), 2);
+    }
+    restores_to_its_rows(&db, &m3, "d").await;
+    assert_eq!(piece_database_tables(&db).await, None);
+    clean(&target).await;
+}
+
+/// The storage policies that ClickHouse holds for a database `<record>_piece` of the engine `Backup` on each piece of
+/// `pieces`. ClickHouse names the policy of such a database by a hash of the database, the database in the backup and
+/// the locator (`buildStoragePolicyName` of `DatabaseBackup.cpp`, each field with its length first; measured on
+/// 26.8.59.11), and no restart-free statement removes one. The names of other databases are not read: the server is
+/// shared, and a test of another checkout can leave its own.
+async fn piece_policies(db: &TempDb, pieces: &BTreeSet<String>) -> Vec<String> {
+    let field = |s: &str| format!("reinterpretAsFixedString(toUInt64(length({s}))), {s}");
+    db.clickhouse()
+        .query(&format!(
+            "SELECT policy_name FROM system.storage_policies WHERE policy_name IN ( \
+                 SELECT concat('__database_backup_config_', lower(hex(sipHash128(concat({}, {}, {}))))) \
+                 FROM (SELECT concat('S3(bb_backup, \\'', ?, '/', arrayJoin(?), '\\')') AS locator)) \
+             ORDER BY policy_name",
+            field("concat(currentDatabase(), '_piece')"),
+            field("currentDatabase()"),
+            field("locator")
+        ))
+        .bind(db.name())
+        .bind(pieces.iter().collect::<Vec<_>>())
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+// Property (#1772, docs/spec/deploy.md#backup: the rows of a piece are read by a restore): the reads of 4 runs on an
+// S3 target, 2 months of `events` and `sightings` and the ledger as a base and then 3 increments (the last on a chain
+// of 3), leave no storage policy of a `Backup` database on any of their pieces: such a policy holds the opened piece,
+// its chain and one S3 client per backup of the chain until the server restarts. Every entry still has the rows that
+// a restore of its piece gives. Source of truth: `system.storage_policies` read by the engine, for the policy names
+// that ClickHouse's own formula gives these pieces (the read through a `Backup` database left one per piece: 17 here,
+// measured before the change); the rows inserted here and ClickHouse's RESTORE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_reads_leave_no_storage_policy() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let t0 = start();
+    let mut pieces = BTreeSet::new();
+    let mut last = None;
+    for day in 0..4 {
+        insert(&db, NOV, 5, 100 * day).await;
+        insert(&db, DEC, 7, 100 * day).await;
+        let done = run(
+            db.store(),
+            &target,
+            plan(t0 + 60 * i64::try_from(day).unwrap()),
+        )
+        .await
+        .unwrap();
+        let m = manifest(&target, &done.id).await;
+        pieces.extend(m.tables.iter().map(|e| e.piece.clone()));
+        last = Some(m);
+    }
+    let last = last.unwrap();
+    for (month, rows) in [("202411", 20), ("202412", 28)] {
+        for table in ["events", "sightings"] {
+            let e = entry(&last, table, month);
+            assert_eq!((e.rows, e.chain.len()), (rows, 3), "{e:?}");
+        }
+    }
+    restores_to_its_rows(&db, &last, "p").await;
+    // 4 pieces of each of the 4 partitions, and the base of the ledger.
+    assert_eq!(pieces.len(), 17, "{pieces:?}");
+    assert_eq!(piece_policies(&db, &pieces).await, Vec::<String>::new());
     clean(&target).await;
 }
 

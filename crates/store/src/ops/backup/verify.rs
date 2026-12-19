@@ -33,7 +33,8 @@ pub const PG_SCRATCH: &str = "bigbrotr_verify";
 
 /// The drop of the scratch database passes the engine's 50 GB limit: a restored month is larger
 /// (docs/spec/data.md#drop-limits).
-const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+pub(crate) const NO_DROP_LIMIT: &str =
+    "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 
 /// What a verify run needs besides the store and the target.
 #[derive(Clone, Debug)]
