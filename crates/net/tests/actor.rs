@@ -1449,13 +1449,15 @@ mod actor {
     }
 
     /// Every session row names the kinds that admission drops (docs/spec/collect.md#sessions, the `filter` column;
-    /// docs/spec/data.md#presence, "the kind of E not skipped in its filter"): a `req` walk and a `neg` session ask
-    /// every kind, so a relay serves them a kind at `skip`, and their open and final rows carry the same `skipped` or
-    /// `kept` note as the live row, the kinds as sorted closed runs. A walk whose row had no note proved the absence
-    /// of a kind that it dropped. Two forms: a kind rule at `skip` under an open default, and one kept kind under
-    /// `default = "skip"`. Kind 30024 (long-form content) is not ephemeral, so history covers it. Source of truth:
-    /// the runs of each policy resolved here by hand, the rejected count of the spec, and the events signed by the
-    /// replay fixtures.
+    /// docs/spec/data.md#presence, "the kind of E not skipped in its filter"), the kinds as sorted closed runs, and the
+    /// open and final rows of a session carry the same note. A walk whose row had no note proved the absence of a kind
+    /// that it dropped. History asks for the kept kinds that relays store (docs/spec/collect.md#levels,
+    /// docs/spec/config.md#filters): a REQ walk lists them when they are few (`default = "skip"`), else asks every
+    /// kind; an ephemeral kind kept at `full` is kept from live only, so the note of a history row names it skipped;
+    /// and with only ephemeral kinds kept, the walk asks for nothing and its note keeps no kind. A `neg` session still
+    /// asks every kind (finding on #670) and notes the same kinds as the walk. Kind 30024 (long-form content) is not
+    /// ephemeral. Source of truth: the runs of each policy resolved here by hand from the two sections, the `REQ`
+    /// filters that the replay relay received, and the events signed by the replay fixtures.
     #[tokio::test(start_paused = true)]
     async fn history_rows_note_the_skipped_kinds() {
         let key = &fixtures::keys()[0];
@@ -1472,22 +1474,63 @@ mod actor {
             t_from: base,
             t_to: base + 20,
         };
+        let full = |k: u16| (Selector::Kind(Kind(k)), Level::Full);
+        let skip = |k: u16| (Selector::Kind(Kind(k)), Level::Skip);
+        // The policy; the note of the live row; the `kinds` of the walk and the note of the history rows; the copies of
+        // the walk, and whether the relay served a kind at `skip` to it.
         let cases = [
             (
-                KindPolicy::new(&[(Selector::Kind(Kind(30_024)), Level::Skip)], Level::Full),
+                KindPolicy::new(&[skip(30_024)], Level::Full).unwrap(),
                 r#""skipped":[[20000,29999],[30024,30024]]"#,
+                None,
+                r#""skipped":[[20000,29999],[30024,30024]]"#,
+                vec![note.id],
+                true,
             ),
             (
-                KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Full)], Level::Skip),
+                KindPolicy::new(&[full(1)], Level::Skip).unwrap(),
                 r#""kept":[[1,1]]"#,
+                Some(vec![Kind(1)]),
+                r#""kept":[[1,1]]"#,
+                vec![note.id],
+                false,
+            ),
+            (
+                KindPolicy::new(&[full(24_133)], Level::Full).unwrap(),
+                r#""skipped":[[20000,24132],[24134,29999]]"#,
+                None,
+                r#""skipped":[[20000,29999]]"#,
+                vec![long.id, note.id],
+                false,
+            ),
+            (
+                KindPolicy::new(&[full(1), full(24_133)], Level::Skip).unwrap(),
+                r#""kept":[[1,1],[24133,24133]]"#,
+                Some(vec![Kind(1)]),
+                r#""kept":[[1,1]]"#,
+                vec![note.id],
+                false,
+            ),
+            (
+                KindPolicy::new(&[full(24_133)], Level::Skip).unwrap(),
+                r#""kept":[[24133,24133]]"#,
+                Some(Vec::new()),
+                r#""kept":[]"#,
+                Vec::new(),
+                false,
             ),
         ];
-        for (policy, runs) in cases {
+        for (policy, live_runs, kinds, runs, walked, skipped) in cases {
             let net = replay(config(vec![note.clone(), long.clone()], 1, Vec::new())).await;
-            let mut run = spawn_admitting(net.addr(0), policy.unwrap(), Arc::new(|_| None));
+            let mut run = spawn_admitting(net.addr(0), policy, Arc::new(|_| None));
             let live = run.open().await;
-            assert!(live.filter.contains(runs), "{}", live.filter);
-            let want = format!(r#"{{"since":{},"until":{},{runs}}}"#, w.t_from, w.t_to - 1);
+            assert!(live.filter.contains(live_runs), "{}", live.filter);
+            let window = format!(r#""since":{},"until":{}"#, w.t_from, w.t_to - 1);
+            let listed = kinds.as_ref().map_or(String::new(), |k| {
+                let k: Vec<String> = k.iter().map(|k| k.0.to_string()).collect();
+                format!(r#""kinds":[{}],"#, k.join(","))
+            });
+            let want = format!("{{{listed}{window},{runs}}}");
 
             run.actor.history(w, Class::Paged, SessionId(101), None);
             let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
@@ -1503,18 +1546,143 @@ mod actor {
                 (end.method, end.status, end.window, &*end.filter),
                 (Method::Req, Status::Ok, w, want.as_str())
             );
-            // The relay served both events: the kind at `skip` is counted, never a copy.
-            assert_eq!(copies(&before), [(note.id, Method::Req, 101)]);
-            assert_eq!(end.rejected, BTreeMap::from([("skipped".to_owned(), 1)]));
+            let copied: Vec<EventId> = copies(&before).into_iter().map(|c| c.0).collect();
+            assert_eq!(copied, walked);
+            let rejected = BTreeMap::from([("skipped".to_owned(), 1)]);
+            assert_eq!(
+                end.rejected,
+                if skipped { rejected } else { BTreeMap::new() }
+            );
+            // Each page that the relay got asks the kinds of the walk; a walk of no kind sends none.
+            let pages: Vec<Option<Vec<Kind>>> = net
+                .counters(0)
+                .reqs
+                .iter()
+                .flat_map(|r| &r.filters)
+                .filter(|f| f.since == Some(w.t_from))
+                .map(|f| f.kinds.clone())
+                .collect();
+            let no_kind = kinds.as_ref().is_some_and(Vec::is_empty);
+            assert_eq!(pages.is_empty(), no_kind, "{pages:?}");
+            assert!(pages.iter().all(|p| *p == kinds), "{pages:?}");
 
             run.actor.history(w, Class::Nip77, SessionId(102), None);
             let (_, end) = to_end(&mut run, SessionId(102), &[]).await;
+            let want = format!("{{{window},{runs}}}");
             assert_eq!(
                 (end.method, end.status, &*end.filter),
                 (Method::Neg, Status::Ok, want.as_str())
             );
             run.stop(Stop::Clean).await;
         }
+    }
+
+    /// Hostile: a relay that ignores the `kinds` of a walk (the tap takes the member out of each history `REQ`) serves
+    /// a kind at `skip` all the same. Admission counts it `skipped` before the walk reads it, so it is no copy and no
+    /// event out of the filter (docs/spec/collect.md#req-walk, rule 9 reads the copies), and the walk ends `ok` with
+    /// the note of its kinds, as a walk that asks every kind. Race: the relay answers the first page with `CLOSED`
+    /// (`error:`, no refusal): that walk ends `interrupted` and its final row keeps the kinds and the note of its open
+    /// row; the next walk asks the kinds again on a new subscription id. Source of truth: the frames that the tap reads
+    /// on the wire, and the runs of the policy resolved here by hand.
+    #[tokio::test(start_paused = true)]
+    async fn walk_kinds_ignored_or_closed() {
+        let key = &fixtures::keys()[0];
+        let base = fixtures::SYNTHETIC_BASE;
+        let note = fixtures::signed(key, base + 1, Kind(1), Vec::new(), "kept".to_owned());
+        let long = fixtures::signed(
+            key,
+            base + 2,
+            Kind(30_024),
+            vec![vec!["d".to_owned(), "a".to_owned()]],
+            "skipped".to_owned(),
+        );
+        let w = Window {
+            t_from: base,
+            t_to: base + 20,
+        };
+        let policy =
+            || KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Full)], Level::Skip).unwrap();
+        let want = format!(
+            r#"{{"kinds":[1],"since":{},"until":{},"kept":[[1,1]]}}"#,
+            w.t_from,
+            w.t_to - 1
+        );
+        let listed = r#","kinds":[1],"limit":"#;
+
+        let net = replay(config(vec![note.clone(), long.clone()], 1, Vec::new())).await;
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| {
+            let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+            if history {
+                Up::Pass(text.replace(listed, r#","limit":"#))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_admitting(tap.addr, policy(), Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        assert!(
+            tap.history()
+                .iter()
+                .any(|f| f.out && f.text.contains(listed)),
+            "the walk did not list its kinds"
+        );
+        assert_eq!(
+            (end.status, end.window, &*end.filter),
+            (Status::Ok, w, want.as_str())
+        );
+        assert_eq!(copies(&before), [(note.id, Method::Req, 101)]);
+        assert_eq!(end.rejected, BTreeMap::from([("skipped".to_owned(), 1)]));
+        run.stop(Stop::Clean).await;
+
+        let net = replay(config(vec![note.clone(), long], 1, Vec::new())).await;
+        let mut play = Play::pass();
+        let first = Arc::new(Mutex::new(true));
+        play.up = Box::new(move |text| {
+            let page = text.starts_with(r#"["REQ""#) && text.contains(listed);
+            if page && std::mem::take(&mut *first.lock().unwrap()) {
+                let sub = text.split('"').nth(3).unwrap_or_default();
+                return Up::Answer(format!(r#"["CLOSED","{sub}","error: shutting down"]"#));
+            }
+            Up::Pass(text.to_owned())
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_admitting(tap.addr, policy(), Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        let opened: Vec<&str> = before
+            .iter()
+            .filter_map(|r| match r {
+                Report::SessionOpen(o) if o.session == SessionId(101) => Some(&*o.filter),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened, [want.as_str()]);
+        assert_eq!(
+            (end.status, end.window.is_empty(), &*end.filter),
+            (Status::Interrupted, true, want.as_str())
+        );
+        run.actor.history(w, Class::Paged, SessionId(102), None);
+        let (before, end) = to_end(&mut run, SessionId(102), &[UNKNOWN]).await;
+        assert_eq!(
+            (end.status, end.window, &*end.filter),
+            (Status::Ok, w, want.as_str())
+        );
+        assert_eq!(copies(&before), [(note.id, Method::Req, 102)]);
+        let subs: Vec<String> = tap
+            .history()
+            .iter()
+            .filter(|f| f.out && f.text.contains(listed))
+            .map(|f| f.head().1.to_owned())
+            .collect();
+        // The closed page, then the pages of the next walk: each on an id of its own.
+        let ids: HashSet<&String> = subs.iter().collect();
+        assert!(subs.len() > 1 && ids.len() == subs.len(), "{subs:?}");
+        run.stop(Stop::Clean).await;
     }
 
     /// A message of `max_event_size` + 1 KiB + 1 byte is a message-limit gap of its session, counts no `too_large`,
@@ -1907,9 +2075,14 @@ mod actor {
             let end = run.end().await;
             assert_eq!(end.session, open.session);
             assert_eq!((end.status, end.window), (Status::Ok, *w));
+            // Every kind is kept, the ephemeral ones too, which history never asks for (docs/spec/collect.md#levels).
             assert_eq!(
                 end.filter,
-                format!(r#"{{"since":{},"until":{}}}"#, w.t_from, w.t_to - 1)
+                format!(
+                    r#"{{"since":{},"until":{},"skipped":[[20000,29999]]}}"#,
+                    w.t_from,
+                    w.t_to - 1
+                )
             );
             assert_eq!((end.pages, end.messages, end.found), (1, 1, 0));
             if id == 101 {
