@@ -1,0 +1,522 @@
+//! The helpers that the test binaries `chain_1` to `chain_4` share: the writer and the chain on the engines of
+//! compose.yaml (docs/spec/flow.md#epoch, docs/spec/data.md#write-chain). The tests are split into four binaries so
+//! that the CI shares of `tools/gate` balance them (#1586).
+
+// Each test binary uses a part of this module.
+#![allow(dead_code)]
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
+use bigbrotr_core::session::Status;
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::{Admitted, admit};
+use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_store::chain::{EPOCH_MIN, Inputs, Item};
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::{OpsCmd, OpsReport};
+use bigbrotr_store::testkit::{self, Manual, TempDb};
+use bigbrotr_store::writer::{
+    Ack, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, SessionMethod, SessionRow, Stream, Writer,
+};
+use sha2::{Digest, Sha256};
+
+/// 2026-12-09 23:59:59.900 UTC, the last 100 ms of day 20796: every commit of these tests runs on a later day.
+pub(crate) const SEAL_MS: i64 = 1_796_860_799_900;
+pub(crate) const SEAL_DAY: u16 = 20_796;
+/// The W of the producer at that seal: 5 min earlier, so a test that finds the seal time as W fails.
+pub(crate) const W_MS: i64 = SEAL_MS - 300_000;
+
+/// The steps of the chain, in order, by the table each one inserts into; `batch` is the PostgreSQL transaction.
+pub(crate) const STEPS: [&str; 7] = [
+    "relays",
+    "events",
+    "sightings",
+    "id_index",
+    "tags",
+    "sessions",
+    "batch",
+];
+
+pub(crate) fn policy() -> &'static KindPolicy {
+    static POLICY: OnceLock<KindPolicy> = OnceLock::new();
+    POLICY.get_or_init(|| KindPolicy::all(Level::Full))
+}
+
+/// The copy of `e` that `relay` served, through the one door to the writer.
+pub(crate) fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
+    let r = Received {
+        relay,
+        session: SessionId(1_000),
+        method: Method::Req,
+        raw: raw.into(),
+        recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+    };
+    admit(&r, policy(), 1 << 20, |_| None).unwrap()
+}
+
+/// The permit of a copy that the test sends to the chain, from a pool of its own: the test counts no pool. The chain
+/// shrinks it to the bytes of the rows, which are less than 1 MiB here.
+pub(crate) fn permit() -> Permit {
+    Pool::new(1 << 20, 0, 0)
+        .try_take(PoolKind::Live, 1 << 20)
+        .unwrap()
+}
+
+/// `n` relays in the registry of `db`, ids in the order of their URLs.
+pub(crate) async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let url = canonical(&format!("wss://relay{i}.example.com")).unwrap();
+        out.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    out
+}
+
+/// The copy of `e` that `relay` served, admitted as a known id whose signature fingerprint matches: `admit` checks
+/// the id and not the signature (docs/spec/collect.md#verification-chain, step 8), so `e` may carry the signature of
+/// other content. The store tests have no signer, and the writer stores what `admit` passed.
+pub(crate) fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
+    let r = Received {
+        relay,
+        session: SessionId(1_000),
+        method: Method::Req,
+        raw: raw.into(),
+        recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+    };
+    let digest: [u8; 32] = Sha256::digest(e.sig).into();
+    admit(&r, policy(), 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
+}
+
+/// One epoch of a REQ walk: every event served by every relay, each relay's final `ok` session over the window,
+/// and its history cursor at the oldest `created_at` of the window.
+pub(crate) fn walk(number: u64, events: &[Event], relays: &[RelayId], first_session: u64) -> Epoch {
+    walk_of(number, events, relays, first_session, copy)
+}
+
+/// `walk` with the copies made by `admitted`.
+pub(crate) fn walk_of(
+    number: u64,
+    events: &[Event],
+    relays: &[RelayId],
+    first_session: u64,
+    admitted: fn(&Event, RelayId, i64) -> Admitted,
+) -> Epoch {
+    let mut epoch = testkit::epoch(number);
+    for (i, e) in events.iter().enumerate() {
+        for (k, &r) in relays.iter().enumerate() {
+            let recv = 1_796_860_000_000 + i64::try_from(i * 10 + k).unwrap();
+            epoch.push(admitted(e, r, recv), Seen::New);
+        }
+    }
+    let t_from = events.iter().map(|e| e.created_at).min().unwrap_or(0);
+    let t_to = events.iter().map(|e| e.created_at).max().unwrap_or(0) + 1;
+    for (k, &r) in relays.iter().enumerate() {
+        epoch.push_session(session(
+            first_session + u64::try_from(k).unwrap(),
+            r,
+            t_from,
+            t_to,
+            Status::Ok,
+        ));
+        epoch.push_cursor(CursorMove {
+            relay: r,
+            stream: Stream::History,
+            pos: Change::Set(i64::try_from(t_from).unwrap()),
+            pinned: Change::Keep,
+            wanted: Vec::new(),
+        });
+    }
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    epoch
+}
+
+pub(crate) fn session(
+    id: u64,
+    relay: RelayId,
+    t_from: u64,
+    t_to: u64,
+    status: Status,
+) -> SessionRow {
+    SessionRow {
+        id: SessionId(id),
+        relay,
+        access: Access::Anon,
+        method: SessionMethod::Req,
+        filter: "{}".to_owned(),
+        t_from,
+        t_to,
+        started_ms: 1_796_860_000_000,
+        ended_ms: if status == Status::Open {
+            0
+        } else {
+            1_796_860_700_000
+        },
+        found: 0,
+        missing: 0,
+        remote_ids: 0,
+        bytes: 0,
+        messages: 0,
+        pages: 1,
+        rejected: vec![("bad_sig".to_owned(), 1)],
+        unserved: Vec::new(),
+        tls: true,
+        status,
+    }
+}
+
+pub(crate) async fn refuse(db: &TempDb, step: &str) {
+    if step == "batch" {
+        db.refuse_insert_postgres("batch").await;
+    } else {
+        db.revoke_insert(step).await;
+    }
+}
+
+pub(crate) async fn allow(db: &TempDb, step: &str) {
+    if step == "batch" {
+        db.allow_insert_postgres("batch").await;
+    } else {
+        db.grant_insert(step).await;
+    }
+}
+
+pub(crate) async fn ch_count(db: &TempDb, sql: &str) -> u64 {
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
+}
+
+pub(crate) async fn pg_count(db: &TempDb, sql: &str) -> i64 {
+    db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+}
+
+/// `sightings_without_event`: a sighting whose id has no body (docs/spec/data.md#write-chain).
+pub(crate) async fn sightings_without_event(db: &TempDb) -> u64 {
+    ch_count(
+        db,
+        "SELECT count() FROM sightings LEFT ANTI JOIN events USING id",
+    )
+    .await
+}
+
+/// The invariants that `bigbrotr doctor` finds on `db`: the checks of lane store-ops, apart from the writer.
+pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
+    match (OpsCmd::Doctor {
+        full: false,
+        facts: Default::default(),
+    })
+    .run(db.store())
+    .await
+    .unwrap()
+    {
+        OpsReport::Doctor(d) => d.invariants.unwrap().list().to_vec(),
+        other => panic!("not a doctor document: {other:?}"),
+    }
+}
+
+/// The invariants above that are not 0.
+pub(crate) async fn broken(db: &TempDb) -> Vec<(&'static str, u64)> {
+    invariants(db)
+        .await
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+pub(crate) fn history(relay: RelayId, pos: u64) -> CursorMove {
+    CursorMove {
+        relay,
+        stream: Stream::History,
+        pos: Change::Set(i64::try_from(pos).unwrap()),
+        pinned: Change::Keep,
+        wanted: Vec::new(),
+    }
+}
+
+/// The backend of this database that waits on a lock.
+pub(crate) async fn waiting(db: &TempDb) -> i32 {
+    loop {
+        let rows = db
+            .postgres()
+            .query(
+                "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
+                 AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap();
+        if let Some(r) = rows.first() {
+            return r.get(0);
+        }
+    }
+}
+
+/// 2026-12-10 00:00:00 UTC: the clock of the cold tests, so 2026-12 and 2026-11 are the hot months.
+pub(crate) const CLOCK0: i64 = 1_796_860_800_000;
+/// The receive time of the first row of a cold test.
+pub(crate) const RECV0: i64 = CLOCK0 - 3_600_000;
+
+/// The first second of each month, a partition number of the events DDL; a second inside each overflow
+/// partition. Source of truth: ClickHouse.
+pub(crate) async fn month_starts(db: &TempDb, months: &[u32]) -> Vec<u64> {
+    let starts: Vec<u64> = db
+        .clickhouse()
+        .query(
+            "SELECT arrayMap(m -> multiIf(m = 0, 1500000000, m = 1, 2300000000, \
+             toUInt64(toUnixTimestamp(makeDateTime(intDiv(m, 100), m % 100, 1, 0, 0, 0, 'UTC')))), ?)",
+        )
+        .bind(months)
+        .fetch_one()
+        .await
+        .unwrap();
+    starts
+}
+
+/// An event `n` of the month that starts at `start`, with `size` bytes of content and one `t` tag; its id is the
+/// id of that content.
+pub(crate) fn month_event(base: &Event, start: u64, n: usize, size: usize) -> Event {
+    let mut e = base.clone();
+    e.created_at = start + u64::try_from(n % 86_400).unwrap();
+    e.content = format!("{n:08} {}", "x".repeat(size));
+    e.tags = vec![vec!["t".to_owned(), "cold".to_owned()]];
+    e.id = e.computed_id();
+    e
+}
+
+pub(crate) fn id_hex(e: &Event) -> String {
+    hex::encode_upper(e.id.0)
+}
+
+/// The `pinned` time of the live cursor of `relay`.
+pub(crate) async fn pinned_of(db: &TempDb, relay: RelayId) -> Option<i64> {
+    db.postgres()
+        .query_opt(
+            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            &[&i32::try_from(relay.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .and_then(|r| r.get(0))
+}
+
+/// A chain on the engines, with the clock, the epoch length and the hot months of the test.
+pub(crate) struct Run {
+    pub(crate) tx: tokio::sync::mpsc::Sender<bigbrotr_store::chain::Item>,
+    pub(crate) acks: tokio::sync::watch::Receiver<Option<Ack>>,
+    pub(crate) clock: Manual,
+    pub(crate) deadline: tokio::sync::watch::Receiver<Option<i64>>,
+    pub(crate) cold: tokio::sync::watch::Receiver<ColdBytes>,
+    pub(crate) length: tokio::sync::watch::Sender<Duration>,
+    /// `Writer::chain_running` of the chain's writer; a test takes it to drop it.
+    pub(crate) running: Option<tokio::sync::watch::Receiver<Option<std::time::SystemTime>>>,
+    pub(crate) chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
+    pub(crate) last: u64,
+    pub(crate) registry: prometheus_client::registry::Registry,
+}
+
+impl Run {
+    pub(crate) async fn start(db: &TempDb, clock_ms: i64, cold_quota: u64) -> Run {
+        Run::start_hot(db, clock_ms, cold_quota, Hot::History(BTreeSet::new())).await
+    }
+
+    /// `start` with the hot months `hot`.
+    pub(crate) async fn start_hot(db: &TempDb, clock_ms: i64, cold_quota: u64, hot: Hot) -> Run {
+        let clock = Manual::new(clock_ms);
+        let (length, epoch) = tokio::sync::watch::channel(EPOCH_MIN);
+        let (_hot, hot) = tokio::sync::watch::channel(hot);
+        let mut registry = prometheus_client::registry::Registry::default();
+        let metrics = bigbrotr_store::metrics::register(&mut registry);
+        let w = db.writer().await.with_metrics(metrics).with_inputs(Inputs {
+            epoch,
+            hot,
+            cold_quota,
+            clock: Arc::new(clock.clone()),
+        });
+        let cold = w.cold();
+        let running = Some(w.chain_running());
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let (acks_tx, acks) = tokio::sync::watch::channel(None);
+        let last =
+            u64::try_from(pg_count(db, "SELECT coalesce(max(epoch), 0) FROM batch").await).unwrap();
+        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx));
+        Run {
+            tx,
+            acks,
+            deadline: clock.deadline(),
+            clock,
+            cold,
+            length,
+            running,
+            chain,
+            last,
+            registry,
+        }
+    }
+
+    /// The value of the gauge `name` of the writer's registry.
+    pub(crate) fn gauge(&self, name: &str) -> u64 {
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, &self.registry).unwrap();
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name} "))?.parse().ok())
+            .unwrap_or_else(|| panic!("{name}: {text}"))
+    }
+
+    pub(crate) async fn send(&self, item: bigbrotr_store::chain::Item) {
+        self.tx.send(item).await.unwrap();
+    }
+
+    /// Waits until the chain has taken every item sent: it takes each one whole when it receives it, and the
+    /// test runtime has one thread.
+    pub(crate) async fn settle(&self) {
+        while self.tx.capacity() < self.tx.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The time at which the open epoch is due, as the chain asks its clock.
+    pub(crate) async fn deadline(&mut self) -> i64 {
+        self.settle().await;
+        let due = *self.deadline.wait_for(Option::is_some).await.unwrap();
+        due.unwrap()
+    }
+
+    /// Sets the clock to `at`, at or after the deadline of the open epoch, and waits for its acknowledgement.
+    pub(crate) async fn epoch_at(&mut self, at: i64) -> Ack {
+        let due = self.deadline().await;
+        assert!(at >= due, "{at} before the deadline {due}");
+        self.clock.set(at);
+        let want = self.last + 1;
+        let ack = *self
+            .acks
+            .wait_for(|a| a.is_some_and(|a| a.epoch >= want))
+            .await
+            .unwrap();
+        let ack = ack.unwrap();
+        assert_eq!(ack.epoch, want);
+        self.last = want;
+        ack
+    }
+
+    pub(crate) async fn epoch(&mut self) -> Ack {
+        let due = self.deadline().await;
+        self.epoch_at(due).await
+    }
+
+    /// The clean stop: the chain writes every cold and held row, then returns.
+    pub(crate) async fn stop(self) {
+        drop(self.tx);
+        self.chain.await.unwrap().unwrap();
+    }
+
+    /// The unclean stop: whatever the chain holds is lost.
+    pub(crate) async fn crash(self) {
+        self.chain.abort();
+        let _ = self.chain.await;
+    }
+}
+
+/// The `wanted` keys `(id, relay)` of `db`, the id as upper hex.
+pub(crate) async fn wanted_keys(db: &TempDb) -> BTreeSet<(String, u32)> {
+    db.postgres()
+        .query("SELECT id, relay FROM wanted", &[])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            let id: Vec<u8> = r.get(0);
+            let relay: i32 = r.get(1);
+            (hex::encode_upper(id), u32::try_from(relay).unwrap())
+        })
+        .collect()
+}
+
+/// The copies of `cold_flush_and_session_order`: each of a new event of its month, received 1 ms after the one
+/// before.
+pub(crate) struct Feed {
+    pub(crate) months: Vec<u32>,
+    pub(crate) starts: Vec<u64>,
+    pub(crate) base: Event,
+    pub(crate) n: usize,
+    pub(crate) recv: i64,
+}
+
+impl Feed {
+    pub(crate) fn copy(&mut self, relay: RelayId, month: u32, size: usize) -> (Item, i64) {
+        self.n += 1;
+        self.recv += 1;
+        let at = self.months.iter().position(|&m| m == month).unwrap();
+        let e = month_event(&self.base, self.starts[at], self.n, size);
+        (
+            Item::Copy(known_copy(&e, relay, self.recv), Seen::New, permit()),
+            self.recv,
+        )
+    }
+}
+
+/// The writer of the random epochs: the hot months of `CLOCK0`, its own `Cold`.
+pub(crate) async fn random_writer(db: &TempDb) -> (Writer, Cold) {
+    let w = db.writer().await.with_inputs(Inputs {
+        hot: tokio::sync::watch::channel(Hot::History(BTreeSet::new())).1,
+        ..Inputs::default()
+    });
+    let cold = Cold::of(&w);
+    (w, cold)
+}
+
+/// The token of `chain_token`, read here with SQL.
+pub(crate) async fn token(db: &TempDb) -> String {
+    db.postgres()
+        .query_one("SELECT token::text FROM chain_token", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
+    format!("chain:{}:{table}:{token}", db.name())
+}
+
+/// The queries with the id `id` that run, as the admin user reads `system.processes`.
+pub(crate) async fn running(db: &TempDb, id: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.processes WHERE query_id = ?")
+        .bind(id)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The earlier query of a test with the id `id` that runs, by its text (`sleepEachRow`), as the admin user reads
+/// `system.processes`. The `SELECT 1` of a stop carries the same id, and the server lists it until a moment after
+/// its answer (#1518: the entry goes when the server has sent the answer and logged the query), so a count of the
+/// id alone can still find that `SELECT 1`, which writes nothing.
+pub(crate) async fn earlier_running(db: &TempDb, id: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.processes WHERE query_id = ? AND position(query, 'sleepEachRow') > 0")
+        .bind(id)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Waits until a query with the id `id` runs: the server lists a query some time after its client sent it. `task`
+/// sends it; a task that ends first (the query failed, or was done) is the failure, so the wait is for a fact on
+/// either side and has no wall-clock bound.
+pub(crate) async fn until_running<T>(db: &TempDb, id: &str, task: &tokio::task::JoinHandle<T>) {
+    while running(db, id).await != 1 {
+        assert!(
+            !task.is_finished(),
+            "the query {} ended before it ran",
+            id.len()
+        );
+    }
+}
