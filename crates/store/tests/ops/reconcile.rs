@@ -274,8 +274,8 @@ async fn next(db: &TempDb, sequence: &str) -> i64 {
 /// Property: a relay copy deleted from ClickHouse is copied back from the registry, equal in every column; a copy that
 /// PostgreSQL lost comes back into the registry with its id, URL, host id and identity columns, and an import pseudo
 /// relay (host 0) with no host; a copy whose URL has another id in PostgreSQL is
-/// reported and changes nothing; each sequence set below the highest id moves above it, so the next relay, host and
-/// session ids are new; no row count of any table falls; doctor then finds no relay missing and no sequence behind;
+/// reported and changes nothing; each sequence set at or below the highest id moves just above it, so the next relay,
+/// host and session ids are new; no row count of any table falls; doctor then finds no relay missing and no sequence behind;
 /// a second run copies and moves nothing. Source of truth: the planted rows, and `bigbrotr doctor`.
 #[tokio::test]
 async fn relays_and_sequences() {
@@ -339,9 +339,10 @@ async fn relays_and_sequences() {
     .execute()
     .await
     .unwrap();
-    for sequence in ["relay_id_seq", "host_id_seq", "session_id"] {
+    // The next relay id is the highest id held (503, below): one more is no longer enough.
+    for (sequence, next) in [("relay_id_seq", 503), ("host_id_seq", 1), ("session_id", 1)] {
         db.postgres()
-            .execute(&format!("SELECT setval('{sequence}', 1, false)"), &[])
+            .execute(&format!("SELECT setval('{sequence}', {next}, false)"), &[])
             .await
             .unwrap();
     }
@@ -402,10 +403,21 @@ async fn relays_and_sequences() {
         .get(0);
     assert_eq!(conflicts, 0);
 
+    // Each just above the highest id that either engine holds: relay 503 (both), host 401 (the copy of 501), session
+    // 7,654,321, whose value 7,654 gives the ids 7,654,000 to 7,654,999.
+    let moves: Vec<(&str, i64, i64)> = doc
+        .sequences
+        .iter()
+        .map(|s| (s.name.as_str(), s.from, s.to))
+        .collect();
+    assert_eq!(
+        moves,
+        [("relay", 503, 504), ("host", 1, 402), ("session", 1, 7_655)]
+    );
     // The next ids, for real.
-    assert!(next(&db, "relay_id_seq").await > 503);
-    assert!(next(&db, "host_id_seq").await > 401);
-    assert!(next(&db, "session_id").await * 1_000 > 7_654_321);
+    assert_eq!(next(&db, "relay_id_seq").await, 504);
+    assert_eq!(next(&db, "host_id_seq").await, 402);
+    assert_eq!(next(&db, "session_id").await, 7_655);
     let new = db
         .store()
         .relay_id(&canonical("wss://new.example.com").unwrap(), "operator")
