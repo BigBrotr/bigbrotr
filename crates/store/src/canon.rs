@@ -166,16 +166,16 @@ pub async fn registry(store: &Store) -> Result<Vec<RegistryRow>, Error> {
         .collect())
 }
 
-/// The loaded map: the newest version of each address in `relay_canon`, as the dictionary loads it.
+/// The loaded map: the rows of the dictionary `canon`, the map that every read applies. Not the newest version in
+/// `relay_canon`: an insert that passed and a reload that failed leave a version there that no read applies, and its
+/// changes still wait.
 pub async fn loaded(store: &Store) -> Result<BTreeMap<u32, u32>, Error> {
     let rows: Vec<Loaded> = store
         .clickhouse()
-        .query(
-            "SELECT relay, argMax(canonical, version) AS canonical FROM relay_canon GROUP BY relay",
-        )
+        .query("SELECT toUInt32(relay) AS relay, canonical FROM canon")
         .fetch_all()
         .await
-        .map_err(ch_error("read the relay map"))?;
+        .map_err(ch_error("read the loaded relay map"))?;
     Ok(rows.into_iter().map(|r| (r.relay, r.canonical)).collect())
 }
 

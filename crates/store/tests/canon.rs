@@ -333,3 +333,68 @@ async fn daily_waits_seven_days() {
         [(r[0].0, r[0].0), (r[1].0, r[0].0), (r[2].0, r[0].0)]
     );
 }
+
+// Property: a reload whose insert passed and whose dictionary reload failed (`canon_loader` refused) leaves the reads
+// on the old map, and the next `daily` and `pending` report its changes as waiting; after the grant the next due reload
+// applies them. Source of truth: the registry rows the test wrote, the dictionary read by `dictGetOrDefault`, and
+// docs/spec/data.md#canonical (a change waits until a reload loads it).
+#[tokio::test]
+async fn daily_sees_a_failed_reload() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let store = db.store();
+    let r = relays(&db, 3).await;
+    let ids: Vec<u32> = r.iter().map(|x| x.0).collect();
+    let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap());
+    alias(&db, r[1], r[0], T0 - DAY_MS).await;
+    assert!(matches!(
+        canon::daily(store, at(T0)).await.unwrap(),
+        Daily::Reloaded { version: 1, .. }
+    ));
+    alias(&db, r[2], r[0], T0 + DAY_MS).await;
+    let grant = |verb: &str| {
+        format!(
+            "{verb} SELECT ON {}.relay_canon {} canon_loader",
+            db.name(),
+            if verb == "GRANT" { "TO" } else { "FROM" }
+        )
+    };
+    db.clickhouse()
+        .query_raw(&grant("REVOKE"))
+        .execute()
+        .await
+        .unwrap();
+    assert!(canon::daily(store, at(T0 + 7 * DAY_MS)).await.is_err());
+    // The insert of version 2 passed: only the reload failed.
+    assert_eq!(
+        canon::version(store).await.unwrap(),
+        (2, Some(T0 + 7 * DAY_MS))
+    );
+    let old = [(r[0].0, r[0].0), (r[1].0, r[0].0), (r[2].0, r[2].0)];
+    assert_eq!(through_dictionary(&db, &ids).await, old);
+    assert_eq!(
+        canon::daily(store, at(T0 + 7 * DAY_MS + 1)).await.unwrap(),
+        Daily::Pending {
+            changes: 1,
+            since_ms: T0 + DAY_MS
+        }
+    );
+    assert_eq!(canon::pending(store).await.unwrap(), Some((1, T0 + DAY_MS)));
+    db.clickhouse()
+        .query_raw(&grant("GRANT"))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        canon::daily(store, at(T0 + 14 * DAY_MS)).await.unwrap(),
+        Daily::Reloaded {
+            version: 3,
+            changes: 1
+        }
+    );
+    assert_eq!(
+        through_dictionary(&db, &ids).await,
+        [(r[0].0, r[0].0), (r[1].0, r[0].0), (r[2].0, r[0].0)]
+    );
+    assert_eq!(canon::pending(store).await.unwrap(), None);
+}
