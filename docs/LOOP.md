@@ -76,7 +76,8 @@ the session (C = 1):
   session does not see it);
 - a milestone close.
 
-Never hold starts to reach one: free workers cost more than a late restart.
+Never hold starts to reach one: free workers cost more than a late restart. With none 3 hours after the
+first reason, restart anyway at the end of a train: a worker in flight keeps its pushed branch.
 
 ## Handoff
 

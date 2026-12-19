@@ -39,7 +39,9 @@ services:
       - {source: clickhouse-collections, target: /etc/clickhouse-server/users.d/collections.xml}
       - {source: clickhouse-logs, target: /etc/clickhouse-server/config.d/logs.xml}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
-    mem_limit: 8g
+    # 10 GB: under nextest many tests migrate at once, and on 2026-12-19 the server hit its limit of 6.3 GB
+    # (MEMORY_LIMIT_EXCEEDED in the migrations of TempDb) twice, which made dev red. 10 GB is what the memory check of tools/profile allows beside the largest long run.
+    mem_limit: 10g
     # Healthy when the server answers on the address of the container, as migrate and collect reach it. On a new
     # volume the entrypoint first runs a server on 127.0.0.1 only (CLICKHOUSE_DB), stops it, then starts the real
     # one; a check on localhost passes on that first server and up --wait returns before the real one listens.
@@ -165,15 +167,18 @@ configs:
       <clickhouse><users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users></clickhouse>
   # The system logs of this shared test server. On 2026-12-18 they held 78 GiB (text_log 63 GiB, query_log 8 GiB,
   # processors_profile_log 4 GiB), and their writes and merges kept the one disk busy beside every gate. The tests
-  # read query_log, part_log and text_log (every level, for leaked secrets): they stay, with their level, and keep one
-  # day. The logs no test reads are off. Staging and installations use the release settings (deploy/), never this file.
+  # read query_log, part_log and text_log (every level, for leaked secrets): they stay, with their level, and keep 24
+  # hours (text_log 3 hours: at trace level it wrote 23 GiB in 5 hours, and the dev server hit its 7 GiB memory
+  # limit at 22:55Z on 2026-12-18, failing 34 tests of a gate; each test reads the text_log of its own minutes) by event_time (event_date + 1 day kept 0 to 24 hours: a row of the day before went at
+  # midnight UTC). The logs no test reads are off. Staging and installations use the release settings (deploy/),
+  # never this file; the measurement stacks of gates/ set their own.
   # After a recreate the old tables stay as <name>_0, ...: drop them once (DROP TABLE system.text_log_0 ...).
   clickhouse-logs:
     content: |
       <clickhouse>
-        <query_log><ttl>event_date + INTERVAL 1 DAY DELETE</ttl></query_log>
-        <part_log><ttl>event_date + INTERVAL 1 DAY DELETE</ttl></part_log>
-        <text_log><ttl>event_date + INTERVAL 1 DAY DELETE</ttl></text_log>
+        <query_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></query_log>
+        <part_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></part_log>
+        <text_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></text_log>
         <processors_profile_log remove="1"/>
         <trace_log remove="1"/>
         <metric_log remove="1"/>
