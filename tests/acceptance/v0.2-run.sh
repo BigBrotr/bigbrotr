@@ -105,7 +105,7 @@ $BB doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] |
 # The two shares of status, one sample each minute from RUN_START for 65 minutes (65 samples, the first at most 60 s
 # after RUN_START, the last at least 3,840 s after it, no two more than 90 s apart), then one more read now.
 test -s "$RUN_LOG/shares.tsv" || fail "no $RUN_LOG/shares.tsv: the start mode took no sample of status"
-awk -v t0="$((start / 1000))" 'function num(x) { return x ~ /^[0-9.eE+-]+$/ }
+awk -v t0="$((start / 1000))" 'function num(x) { return x ~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/ }   # a number, as lib.sh check reads one
   $1 + 0 < t0 { next }
   { n++; if (n == 1) first = $1; else if ($1 - last > 90) gap++
     last = $1
@@ -141,14 +141,23 @@ if [ -s "$RUN_LOG/credit.txt" ]; then
   echo "history credit 0 in a sample; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
 fi
 
+# The reports (no pass value). Each query and each oracle step is a command of its own, never a part of a pipe: the
+# script has no pipefail, so a failed step in a pipe would print a report with no line, which reads as "none".
+# families URLS [PREFIX]: the count of the relay URLs (one a line) per software family; no line for no URL.
+families() {
+  fam=$(printf '%s\n' "$1" | python3 "$ORACLE" software) || fail "oracle.py software failed: a report has no families"
+  printf '%s\n' "$fam" | awk 'NF > 1 { print $2 }' | sort | uniq -c | sed "s/^/${2:-}/"
+}
+urls=$($PG -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay
+  WHERE s.refused_until >= to_timestamp($start / 1000.0)" < /dev/null) || fail "the relays with a paused host cannot be read (relay_status)"
 echo "relays whose host was paused in the run, per family (reported; the day counters come at v0.3):"
-$PG -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay
-  WHERE s.refused_until >= to_timestamp($start / 1000.0)" \
-  | python3 "$ORACLE" software | awk 'NF > 1 { print $2 }' | sort | uniq -c
+families "$urls"
 $CH --query "SELECT r.url, toString(s.status) FROM bigbrotr.sessions AS s FINAL INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r
   ON r.id = s.relay WHERE s.started >= fromUnixTimestamp64Milli(toInt64($start)) AND toString(s.status) IN ('refused', 'inconsistent')
-  GROUP BY r.url, s.status" < /dev/null > "$RUN_LOG/sessions-refused.txt"
+  GROUP BY r.url, s.status" < /dev/null > "$RUN_LOG/sessions-refused.txt" || fail "the refused and inconsistent sessions cannot be read"
+urls=$(cut -f1 "$RUN_LOG/sessions-refused.txt" | sort -u)
 echo "relays with refused or inconsistent sessions, per family:"
-cut -f1 "$RUN_LOG/sessions-refused.txt" | sort -u | python3 "$ORACLE" software | awk '{ print $2 }' | sort | uniq -c
-$PG -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" \
-  | python3 "$ORACLE" software | awk '{ print $2 }' | sort | uniq -c | sed 's/^/broad filters refused: /'
+families "$urls"
+urls=$($PG -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" < /dev/null) \
+  || fail "the broad-filter flags cannot be read (relay_status)"
+families "$urls" "broad filters refused: "
