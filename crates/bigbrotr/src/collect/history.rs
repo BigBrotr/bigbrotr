@@ -40,7 +40,7 @@ use bigbrotr_store::dedupe::{self, WindowId};
 use bigbrotr_store::pg::{self, Probe};
 use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream};
 use prometheus_client::metrics::counter::Counter;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
 use super::admit::{Body, Hub, SharedMap, Toward};
@@ -62,6 +62,12 @@ const FETCH_SLOTS: usize = 16;
 const NEG_ERRORS: u32 = 3;
 /// A relay is probed again this long after its last probe (docs/spec/collect.md#class).
 const PROBE_AGAIN: Duration = Duration::from_secs(7 * 86_400);
+/// Step 4 of the probe asks the newest known id with `created_at` at most this far before now: step 3 asked nothing
+/// newer (docs/spec/collect.md#class).
+const PROBE_BEFORE_S: u64 = 3_600;
+/// The reads of the newest known id that run at once. The read of a relay with no sighting goes through all of
+/// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
+const PROBE_READS: usize = 4;
 
 /// What the role starts a new actor with: the relay of a registry row that became `active`.
 pub(super) type Spawn = Box<dyn Fn(RelayId, RelayUrl) -> Handle + Send + Sync>;
@@ -158,6 +164,8 @@ pub(super) struct Runner {
     ladder: Ladder,
     neg_errors: HashMap<RelayId, u32>,
     probing: HashSet<RelayId>,
+    /// Held by each read of a newest known id of a probe.
+    probe_reads: Arc<Semaphore>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
     /// The history cursor of each relay as the runner moved it, before the store reads it back. A written window
@@ -197,6 +205,7 @@ impl Runner {
             ladder: Ladder::default(),
             neg_errors: HashMap::new(),
             probing: HashSet::new(),
+            probe_reads: Arc::new(Semaphore::new(PROBE_READS)),
             probed_tx,
             probed_rx,
             pos: HashMap::new(),
@@ -379,23 +388,45 @@ impl Runner {
                 || old
                 || self.neg_errors.get(&relay).copied().unwrap_or(0) >= NEG_ERRORS;
             if due && !self.probing.contains(&relay) {
-                self.probe(relay);
+                self.probe(relay, now);
             }
         }
         Ok(probes)
     }
 
-    fn probe(&mut self, relay: RelayId) {
-        let Some(result) = read_actors(&self.actors)
-            .get(&relay)
-            .map(|h| h.probe(Vec::new()))
-        else {
+    /// Probes `relay`. Step 4 asks the newest id that the relay gave here with `created_at` at or below `now` − 1 h,
+    /// when it has one (`Store::newest_id`); the pool of ids held elsewhere for a relay with none comes with the spot
+    /// checks (#586). A read that fails probes nothing: the next read of the probes tries again.
+    fn probe(&mut self, relay: RelayId, now: SystemTime) {
+        if !read_actors(&self.actors).contains_key(&relay) {
             return;
-        };
+        }
         self.probing.insert(relay);
-        let tx = self.probed_tx.clone();
+        let until = unix_s(now).saturating_sub(PROBE_BEFORE_S);
+        let (store, actors) = (Arc::clone(&self.store), Arc::clone(&self.actors));
+        let (reads, tx) = (Arc::clone(&self.probe_reads), self.probed_tx.clone());
         tokio::spawn(async move {
-            let _ = tx.send((relay, result.await.ok()));
+            let newest = {
+                let _read = reads.acquire().await;
+                store.newest_id(relay, until).await
+            };
+            let probed = match newest {
+                Ok(id) => {
+                    // The actor of now: a registry change can have stopped the one of the step.
+                    let result = read_actors(&actors)
+                        .get(&relay)
+                        .map(|h| h.probe(id.into_iter().collect()));
+                    match result {
+                        Some(r) => r.await.ok(),
+                        None => None,
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, relay = relay.0, "newest known id not read; probed at the next read");
+                    None
+                }
+            };
+            let _ = tx.send((relay, probed));
         });
     }
 
@@ -470,7 +501,7 @@ impl Runner {
                 self.pos.insert(relay, c);
             }
             let wanted = if class == Class::Nip77 {
-                let n = u64::try_from(self.store.wanted(relay).await?.len()).unwrap_or(u64::MAX);
+                let n = self.store.wanted_count(relay).await?;
                 self.board.wanted(relay, n);
                 n
             } else {

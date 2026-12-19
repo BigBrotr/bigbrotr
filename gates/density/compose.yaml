@@ -5,6 +5,8 @@
 # cores and the memory are the ones of the tools/longrun job density (CPUS and STACK_KB of tools/longrun): the
 # containers of a job are children of dockerd, so taskset does not reach them. The test corpus is mounted read only
 # and is the folder of file(); CLICKHOUSE_DO_NOT_CHOWN keeps the start of the image from changing its owner.
+# The measurement keeps the server defaults of the system logs and a durable PostgreSQL, not the test-server settings of
+# the root file (#1695): its reads of system.query_log span days, and its PostgreSQL step is part of what it measures.
 services:
   clickhouse:
     ports: !override ["127.0.0.1:18223:8123"]
@@ -13,9 +15,14 @@ services:
     environment: {CLICKHOUSE_DO_NOT_CHOWN: "1"}
     volumes:
       - ${DENSITY_CORPUS:-/work/archive/bigbrotr-python-2026}/events:/corpus:ro
-    configs: [{source: density-files, target: /etc/clickhouse-server/config.d/density-files.xml}]
+    configs:
+      - {source: density-files, target: /etc/clickhouse-server/config.d/density-files.xml}
+      - {source: density-logs, target: /etc/clickhouse-server/config.d/logs.xml}
 
 configs:
+  density-logs:
+    content: |
+      <clickhouse></clickhouse>
   density-files:
     content: |
       <clickhouse><user_files_path>/corpus/</user_files_path></clickhouse>

@@ -15,26 +15,24 @@ mod common;
 // The tests sit in `mod stamp` so that their names are `stamp::<name>`.
 mod stamp {
     use std::future::Future;
-    use std::pin::Pin;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::{TcpListener, TcpStream};
-    use tokio::sync::Semaphore;
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
 
     use bigbrotr_core::permit::{Permit, Pool, PoolKind};
     use bigbrotr_core::session::Status;
     use bigbrotr_core::verify::Admitted;
-    use bigbrotr_core::{Event, Method, SessionId};
+    use bigbrotr_core::{Event, Method};
     use bigbrotr_net::actor::{Ids, Report, SessionOpen, Stop};
     use bigbrotr_net::addr::Clock;
     use bigbrotr_replay::fixtures;
 
-    use crate::common::actor::{Counter, POOL_BYTES, Run, spawn_with};
+    use crate::common::actor::{Counter, Gate, POOL_BYTES, Run, spawn_with};
 
     /// collect moves W to this many milliseconds before an instant at which no report waits on its channel
     /// (`collect::admit::GRACE_MS`, written here by hand).
@@ -246,33 +244,12 @@ mod stamp {
         drop(relay);
     }
 
-    /// Session ids 1, 2, 3, …, one each time the test opens the gate; `asked` counts the requests.
-    struct Gate {
-        open: Semaphore,
-        asked: AtomicU64,
-        given: AtomicU64,
-    }
-
-    impl Ids for Gate {
-        fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>> {
-            Box::pin(async move {
-                self.asked.fetch_add(1, Ordering::Relaxed);
-                self.open.acquire().await.unwrap().forget();
-                SessionId(self.given.fetch_add(1, Ordering::Relaxed) + 1)
-            })
-        }
-    }
-
     /// A relay with no `EOSE`: its first event after 30 s starts the live session (docs/spec/collect.md#live), and
     /// that session waits for its id (in collect, a block of the PostgreSQL sequence) while W moves. The session
     /// starts at the instant at which the event was read; the copy carries the instant at which the id came.
     #[tokio::test(start_paused = true)]
     async fn first_event_waits_for_its_session_id() {
-        let gate = Arc::new(Gate {
-            open: Semaphore::new(0),
-            asked: AtomicU64::new(0),
-            given: AtomicU64::new(0),
-        });
+        let gate = Arc::new(Gate::new());
         let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
         let (mut run, mut relay) = scripted(pool, gate.clone()).await;
         tokio::time::advance(Duration::from_secs(31)).await;

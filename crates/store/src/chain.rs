@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId};
 use tokio::sync::{mpsc, watch};
@@ -29,7 +30,10 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 /// One row for the open epoch, or the watermark of the producer.
 #[derive(Debug)]
 pub enum Item {
-    Copy(Admitted, Seen),
+    /// A copy and the permit of its bytes. The chain keeps the permit, shrunk to the bytes of the rows, until the
+    /// epoch that writes them is acknowledged; a cold row moves those bytes to the total quota instead, unless the
+    /// total holds (docs/spec/flow.md#permits, item 2; docs/spec/flow.md#cold-quota).
+    Copy(Admitted, Seen, Permit),
     /// A `neg` sighting: the relay announced the id, whose body is stored or in an open epoch (`Epoch::push_announced`).
     Announced {
         id: KnownId,
@@ -157,8 +161,10 @@ pub async fn run(
             let sealed = std::mem::replace(&mut open, Epoch::new(number));
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
+            // The epoch ends with its commit: the permits of its rows return with the acknowledgement.
             chain = Some(Box::pin(async move {
                 let ack = commit_until_acked(&mut w, &sealed).await;
+                drop(sealed);
                 (w, ack)
             }));
             due_at = deadline(now);
@@ -177,7 +183,7 @@ pub async fn run(
             item = items.recv(), if !closed && !due && !open.full() => {
                 let now = clock.now_ms();
                 match item {
-                    Some(Item::Copy(a, seen)) => cold.copy(&mut open, a, seen, now),
+                    Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
                     Some(Item::Announced { id, relay, access, recv_ms }) => {
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
                     }
@@ -198,7 +204,10 @@ pub async fn run(
                 // Before the ack: a reader that sees the ack sees no epoch in flight.
                 w.taken.send_replace(None);
                 idle = Some(w);
-                acks.send_replace(Some(ack?));
+                let ack = ack?;
+                // The `pinned` times that the epoch wrote are now in the cursor rows.
+                cold.acknowledged();
+                acks.send_replace(Some(ack));
             }
         }
     }

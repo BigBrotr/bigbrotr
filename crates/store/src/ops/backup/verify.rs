@@ -1,0 +1,872 @@
+//! `bigbrotr backup verify` (docs/spec/deploy.md#backup-verify, docs/spec/cli.md#backup): under the job lock `backup`,
+//! one partition of a backup restored with its chain of pieces into the scratch database `<record>_verify`, counted,
+//! checked file by file and on a sample of ids and signatures, proven in `backup_proof`, and dropped; then the
+//! PostgreSQL files of that backup loaded into the scratch schema `bigbrotr_verify` and counted. The space it takes is
+//! one partition, never the whole backup, and it starts only with that room above the history guard.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::{Duration, SystemTime};
+
+use futures_util::SinkExt;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::manifest::{Manifest, PostgresFile, TableEntry};
+use super::target::{Target, failed, safe_segment};
+use super::{Lock, manifests};
+use crate::Engine;
+use crate::disk::{self, DiskFreeMin};
+use crate::governor::{self, Bulk};
+use crate::migrations;
+use crate::ops::progress::Bar;
+use crate::ops::scrub;
+use crate::ops::{Hooks, Marks, gigabytes, thousands};
+use crate::pg::rows::backup_proof::{self, Outcome, Proof};
+use crate::{Error, Store, ch_error, pg_error};
+
+/// The rows of `events` whose id and signature a step computes again (start value, docs/spec/deploy.md#backup-verify).
+pub const SAMPLE: u64 = 10_000;
+
+/// The PostgreSQL schema that a step loads the files into, in the database of the store.
+pub const PG_SCRATCH: &str = "bigbrotr_verify";
+
+/// The drop of the scratch database passes the engine's 50 GB limit: a restored month is larger
+/// (docs/spec/data.md#drop-limits).
+const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+
+/// What a verify run needs besides the store and the target.
+#[derive(Clone, Debug)]
+pub struct Verify {
+    /// `[resources] disk_free_min`: the history guard of the room check.
+    pub disk_free_min: DiskFreeMin,
+    pub lock_wait: Duration,
+    /// The rows of `events` sampled per partition.
+    pub sample: u64,
+}
+
+/// Which partitions a run proves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// The next one of the order of docs/spec/deploy.md#backup-verify.
+    Next,
+    /// Every partition of the backup, one at a time, in that order.
+    All,
+}
+
+/// `bigbrotr.backup.verify/1`: what one run proved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VerifyDoc {
+    pub format: VerifyFormat,
+    /// Every proof of this run passed.
+    pub ok: bool,
+    /// The backup id.
+    pub backup: String,
+    pub partitions: Vec<PartitionProof>,
+    pub postgres: Vec<PostgresProof>,
+    /// The verify cycle after this run: its number, the partitions of the backup proven in it, and all of them.
+    pub cycle: u32,
+    pub cycle_done: u64,
+    pub cycle_total: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum VerifyFormat {
+    #[serde(rename = "bigbrotr.backup.verify/1")]
+    V1,
+}
+
+/// The proof of one partition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PartitionProof {
+    pub table: String,
+    pub partition: String,
+    /// The piece that the manifest names; `chain` pieces under it.
+    pub piece: String,
+    pub chain: u64,
+    /// `rows` of the manifest, and `count()` of the restored partition; `null` when the restore failed.
+    pub rows: u64,
+    pub restored: Option<u64>,
+    /// The bytes of the restored partition on the disk, as `system.parts` gives them.
+    pub bytes: u64,
+    /// The rows of `events` whose id and signature were computed again.
+    pub sampled: u64,
+    pub ok: bool,
+    /// The failed step: `restore`, `count`, `checksum`, `id`, `signature`; with what the engine said.
+    pub detail: Option<String>,
+}
+
+/// The load of one PostgreSQL file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PostgresProof {
+    pub table: String,
+    pub rows: u64,
+    /// The rows that the load gave; `null` when the file did not load.
+    pub loaded: Option<u64>,
+    pub ok: bool,
+    /// The failed step: `blake3`, `load`, `count`.
+    pub detail: Option<String>,
+}
+
+/// Why a step did not start: nothing was restored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// The governor gives bulk work no go-ahead.
+    Governor(Bulk),
+    /// Free space minus the partition would be at or under the history guard.
+    Room {
+        /// The bytes of the partition.
+        needs: u64,
+        /// Free space now, and the history guard.
+        free: u64,
+        guard: u64,
+    },
+}
+
+impl fmt::Display for Wait {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Wait::Governor(bulk) => write!(
+                f,
+                "verify waits: the governor gives bulk work no go-ahead (bulk = {})",
+                bulk.as_str()
+            ),
+            Wait::Room { needs, free, guard } => write!(
+                f,
+                "verify waits: needs {} above the history guard ({} free, history stops at {})",
+                gigabytes(*needs),
+                gigabytes(*free),
+                gigabytes(*guard)
+            ),
+        }
+    }
+}
+
+/// The end of a run: its document, or the wait of its first step. A wait after proofs ends the run with them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Done(VerifyDoc),
+    Waits { wait: Wait, done: VerifyDoc },
+}
+
+impl Ended {
+    /// The command of the binary: a wait is exit 1, since nothing was proven by it.
+    pub fn into_doc(self) -> Result<VerifyDoc, Error> {
+        match self {
+            Ended::Done(doc) => Ok(doc),
+            Ended::Waits { wait, done } => Err(Error::BackupFailed {
+                detail: format!(
+                    "{wait}; {} partitions proven by this run, nothing else was restored",
+                    done.partitions.len()
+                ),
+                fix: "free space on the disk of the ClickHouse data, or start collect so the governor writes its row; \
+                      then bigbrotr backup verify"
+                    .to_owned(),
+            }),
+        }
+    }
+}
+
+/// A point of a step; only the testkit names one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Point {
+    /// After the `RESTORE` of a partition, before its count.
+    Restored,
+}
+
+/// One run on the backup `id` (the newest with `None`) at `target`.
+pub async fn run(
+    store: &Store,
+    target: &Target,
+    id: Option<&str>,
+    scope: Scope,
+    v: &Verify,
+) -> Result<Ended, Error> {
+    act(store, target, id, scope, v, Hooks::default()).await
+}
+
+/// `run` with the hooks of a test: an `Await` at a `Point` measures or stops a step in the middle. Verify has no
+/// kill point.
+pub async fn run_with(
+    store: &Store,
+    target: &Target,
+    id: Option<&str>,
+    scope: Scope,
+    v: &Verify,
+    hooks: Hooks<'_, Point>,
+) -> Result<Ended, Error> {
+    act(store, target, id, scope, v, hooks).await
+}
+
+async fn act(
+    store: &Store,
+    target: &Target,
+    id: Option<&str>,
+    scope: Scope,
+    v: &Verify,
+    mut hooks: Hooks<'_, Point>,
+) -> Result<Ended, Error> {
+    let (all, _) = manifests(target).await?;
+    let m = match id {
+        None => all.last(),
+        Some(id) => all
+            .iter()
+            .find(|m| m.id == id || m.tag.as_deref() == Some(id)),
+    }
+    .ok_or_else(|| Error::BackupFailed {
+        detail: match id {
+            None => "no complete backup at the target; nothing was restored".to_owned(),
+            Some(id) => format!("no complete backup {id} at the target; nothing was restored"),
+        },
+        fix: "bigbrotr backup list names the complete backups; bigbrotr backup run makes one"
+            .to_owned(),
+    })?;
+    let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
+    // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no mark.
+    let result = match target.write_collection(store.clickhouse()).await {
+        Ok(()) => verify(store, target, m, scope, v, &lock, &mut hooks).await,
+        Err(e) => Err(e),
+    };
+    let ended = lock.end(result.is_ok()).await;
+    let out = result?;
+    ended?;
+    Ok(out)
+}
+
+async fn verify(
+    store: &Store,
+    target: &Target,
+    m: &Manifest,
+    scope: Scope,
+    v: &Verify,
+    lock: &Lock,
+    hooks: &mut Hooks<'_, Point>,
+) -> Result<Ended, Error> {
+    let scratch = Scratch::clean(store, lock.pg()).await?;
+    let proofs = proofs(lock.pg()).await?;
+    let order = order(m, &proofs);
+    let mut doc = VerifyDoc {
+        format: VerifyFormat::V1,
+        ok: true,
+        backup: m.id.clone(),
+        partitions: Vec::new(),
+        postgres: Vec::new(),
+        cycle: 0,
+        cycle_done: 0,
+        cycle_total: 0,
+    };
+    let take = if scope == Scope::All { order.len() } else { 1 };
+    for e in order.into_iter().take(take) {
+        if let Some(wait) = room(store, e, v.disk_free_min).await? {
+            cycle(lock.pg(), m, &mut doc).await?;
+            return Ok(Ended::Waits { wait, done: doc });
+        }
+        let proof = scratch.prove(store, target, m, e, v.sample, hooks).await?;
+        let cycle_now = next_cycle(lock.pg(), m).await?;
+        backup_proof::put(
+            lock.pg(),
+            &Proof {
+                tbl: e.table.clone(),
+                partition: e.partition.clone(),
+                backup: m.id.clone(),
+                piece: e.piece.clone(),
+                cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
+                proven_at: SystemTime::now(),
+                result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
+                detail: proof.detail.clone(),
+            },
+        )
+        .await?;
+        doc.ok &= proof.ok;
+        doc.partitions.push(proof);
+    }
+    doc.postgres = postgres(lock.pg(), target, m).await?;
+    doc.ok &= doc.postgres.iter().all(|p| p.ok);
+    cycle(lock.pg(), m, &mut doc).await?;
+    Ok(Ended::Done(doc))
+}
+
+/// The last proof of each partition of a record table: its piece, its time and its cycle.
+struct LastProof {
+    piece: String,
+    at: SystemTime,
+    cycle: i32,
+    ok: bool,
+}
+
+async fn proofs(
+    pg: &tokio_postgres::Client,
+) -> Result<BTreeMap<(String, String), LastProof>, Error> {
+    let rows = pg
+        .query(
+            "SELECT tbl, partition, piece, proven_at, cycle, result = 'ok' FROM backup_proof WHERE tbl NOT LIKE 'pg:%'",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read backup_proof"))?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                (r.get(0), r.get(1)),
+                LastProof {
+                    piece: r.get(2),
+                    at: r.get(3),
+                    cycle: r.get(4),
+                    ok: r.get(5),
+                },
+            )
+        })
+        .collect())
+}
+
+/// The order of docs/spec/deploy.md#backup-verify, step 2: the unproven partitions (no proof, or a proof of another
+/// piece than the manifest names) first, the newest piece first; then the partition whose last proof is oldest.
+fn order<'a>(
+    m: &'a Manifest,
+    proofs: &BTreeMap<(String, String), LastProof>,
+) -> Vec<&'a TableEntry> {
+    let last = |e: &TableEntry| proofs.get(&(e.table.clone(), e.partition.clone()));
+    let (mut unproven, mut proven): (Vec<&TableEntry>, Vec<&TableEntry>) = m
+        .tables
+        .iter()
+        .partition(|e| last(e).is_none_or(|p| p.piece != e.piece));
+    // A piece path ends in the id of the backup that wrote it; ids sort as times.
+    let written = |e: &TableEntry| e.piece.rsplit('/').next().unwrap_or_default().to_owned();
+    unproven.sort_by(|a, b| {
+        (written(b), &b.table, &b.partition).cmp(&(written(a), &a.table, &a.partition))
+    });
+    proven.sort_by_key(|e| last(e).map(|p| p.at));
+    unproven.extend(proven);
+    unproven
+}
+
+/// The cycle a new proof belongs to: the newest cycle of the proofs, or the next one once every partition of the
+/// backup has a proof of it.
+async fn next_cycle(pg: &tokio_postgres::Client, m: &Manifest) -> Result<u32, Error> {
+    let (current, done) = cycle_of(pg, m).await?;
+    let total = u64::try_from(m.tables.len()).unwrap_or(u64::MAX);
+    Ok(if done >= total && done > 0 {
+        current + 1
+    } else {
+        current.max(1)
+    })
+}
+
+/// The newest cycle of the proofs of record partitions (0 with none), and how many partitions of `m` it verified: a
+/// passed proof of the piece that `m` names. A failed partition holds the cycle open until a new base of it passes.
+pub(crate) async fn cycle_of(
+    pg: &tokio_postgres::Client,
+    m: &Manifest,
+) -> Result<(u32, u64), Error> {
+    let proofs = proofs(pg).await?;
+    let current = proofs.values().map(|p| p.cycle).max().unwrap_or(0);
+    let done = m
+        .tables
+        .iter()
+        .filter(|e| {
+            proofs
+                .get(&(e.table.clone(), e.partition.clone()))
+                .is_some_and(|p| p.cycle == current && p.ok && p.piece == e.piece)
+        })
+        .count();
+    Ok((
+        u32::try_from(current).unwrap_or(0),
+        u64::try_from(done).unwrap_or(u64::MAX),
+    ))
+}
+
+async fn cycle(
+    pg: &tokio_postgres::Client,
+    m: &Manifest,
+    doc: &mut VerifyDoc,
+) -> Result<(), Error> {
+    let (current, done) = cycle_of(pg, m).await?;
+    doc.cycle = current;
+    doc.cycle_done = done;
+    doc.cycle_total = u64::try_from(m.tables.len()).unwrap_or(u64::MAX);
+    Ok(())
+}
+
+/// docs/spec/deploy.md#backup-verify, step 4: the governor's go-ahead, and free space minus the partition above the
+/// history guard. `None`: the step may start.
+async fn room(store: &Store, e: &TableEntry, min: DiskFreeMin) -> Result<Option<Wait>, Error> {
+    let bulk = governor::go_ahead(store).await;
+    if bulk != Bulk::MayStart {
+        return Ok(Some(Wait::Governor(bulk)));
+    }
+    let volume = disk::volume(store).await?;
+    let guard = disk::thresholds(min.value(volume, &disk::partitions(store).await?)).history;
+    Ok(fits(volume.free, e.bytes, guard))
+}
+
+/// The room check on its numbers: a partition of `needs` bytes fits when the free space after it stays above `guard`.
+fn fits(free: u64, needs: u64, guard: u64) -> Option<Wait> {
+    (free.saturating_sub(needs) <= guard).then_some(Wait::Room { needs, free, guard })
+}
+
+/// The scratch database of this record, `<record>_verify`, and the client in it.
+struct Scratch {
+    database: String,
+    ch: clickhouse::Client,
+}
+
+impl Scratch {
+    /// docs/spec/deploy.md#backup-verify, step 1: drops what an interrupted step left, in both engines, then creates
+    /// the database again, since `RESTORE ... AS` needs it.
+    async fn clean(store: &Store, pg: &tokio_postgres::Client) -> Result<Scratch, Error> {
+        let ch = store.clickhouse();
+        let record: String = ch
+            .query("SELECT currentDatabase()")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the name of the database"))?;
+        if !safe_segment(&record) {
+            return Err(failed(format!(
+                "the database {record:?} has a name no scratch database can take; nothing was restored"
+            )));
+        }
+        let database = format!("{record}_verify");
+        for sql in [
+            format!("DROP DATABASE IF EXISTS `{database}` SYNC {NO_DROP_LIMIT}"),
+            format!("CREATE DATABASE `{database}`"),
+        ] {
+            ch.query(&sql)
+                .execute()
+                .await
+                .map_err(ch_error(format!("clean the scratch database {database}")))?;
+        }
+        pg.batch_execute(&format!("DROP SCHEMA IF EXISTS {PG_SCRATCH} CASCADE"))
+            .await
+            .map_err(pg_error("drop the scratch schema"))?;
+        Ok(Scratch {
+            ch: ch.clone().with_database(&database),
+            database,
+        })
+    }
+
+    /// Restores `e` with its chain into the scratch database, with the merges of its table stopped, so the count is
+    /// the rows of the piece: a merge of repeat rows (`events`, `sightings`) would lower it. Then the count, the
+    /// checksum of every file (`CHECK TABLE`: a changed byte in a data file passes `RESTORE` and `count()`, measured on
+    /// 26.8.59.11), and the sample of `events`; then the table is dropped.
+    async fn prove(
+        &self,
+        store: &Store,
+        target: &Target,
+        m: &Manifest,
+        e: &TableEntry,
+        sample: u64,
+        hooks: &mut Hooks<'_, Point>,
+    ) -> Result<PartitionProof, Error> {
+        let mut proof = PartitionProof {
+            table: e.table.clone(),
+            partition: e.partition.clone(),
+            piece: e.piece.clone(),
+            chain: u64::try_from(e.chain.len()).unwrap_or(u64::MAX),
+            rows: e.rows,
+            restored: None,
+            bytes: 0,
+            sampled: 0,
+            ok: false,
+            detail: None,
+        };
+        if !safe_segment(&e.table) || !safe_segment(&m.database) {
+            proof.detail = Some(format!(
+                "restore: the table {:?} of {:?} has a name no restore can take",
+                e.table, m.database
+            ));
+            return Ok(proof);
+        }
+        let source = format!("`{}`.`{}`", m.database, e.table);
+        let into = format!("`{}`.`{}`", self.database, e.table);
+        let from = target.clickhouse(&e.piece);
+        let ch = store.clickhouse();
+        let restore = async {
+            ch.query(&format!(
+                "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1"
+            ))
+            .execute()
+            .await?;
+            ch.query(&format!("SYSTEM STOP MERGES {into}"))
+                .execute()
+                .await?;
+            ch.query(&format!("RESTORE TABLE {source} AS {into} FROM {from}"))
+                .execute()
+                .await
+        };
+        if let Err(err) = restore.await {
+            proof.detail = Some(format!("restore: {err}"));
+            self.drop_table(&e.table).await?;
+            return Ok(proof);
+        }
+        hooks.reached(|&at| at == Point::Restored).await;
+        let at = || {
+            ch_error(format!(
+                "read the restored partition {}/{}",
+                e.table, e.partition
+            ))
+        };
+        let restored: u64 = self
+            .ch
+            .query(&format!("SELECT count() FROM `{}`", e.table))
+            .fetch_one()
+            .await
+            .map_err(at())?;
+        proof.restored = Some(restored);
+        proof.bytes = ch
+            .query("SELECT sum(bytes_on_disk) FROM system.parts WHERE database = ? AND active")
+            .bind(&self.database)
+            .fetch_one()
+            .await
+            .map_err(at())?;
+        proof.detail = if restored != e.rows {
+            Some(format!(
+                "count: {} rows restored, the manifest names {}",
+                thousands(restored),
+                thousands(e.rows)
+            ))
+        } else {
+            self.checksums(&e.table).await?
+        };
+        if proof.detail.is_none() && e.table == "events" {
+            let checked =
+                scrub::check_in(&self.ch, Some(sample), None::<Bar<std::io::Sink>>).await?;
+            proof.sampled = checked.checked;
+            proof.detail = if checked.bad_id > 0 {
+                Some(format!(
+                    "id: {} of {} sampled rows",
+                    checked.bad_id, checked.checked
+                ))
+            } else if checked.bad_sig > 0 {
+                Some(format!(
+                    "signature: {} of {} sampled rows",
+                    checked.bad_sig, checked.checked
+                ))
+            } else {
+                None
+            };
+        }
+        proof.ok = proof.detail.is_none();
+        self.drop_table(&e.table).await?;
+        Ok(proof)
+    }
+
+    /// `CHECK TABLE`, one row per part: `None` when every file of every part has its checksum.
+    async fn checksums(&self, table: &str) -> Result<Option<String>, Error> {
+        let parts: Vec<(String, u8, String)> = self
+            .ch
+            .query(&format!(
+                "CHECK TABLE `{table}` SETTINGS check_query_single_value_result = 0"
+            ))
+            .fetch_all()
+            .await
+            .map_err(ch_error(format!("CHECK TABLE of the restored {table}")))?;
+        let bad: Vec<&(String, u8, String)> = parts.iter().filter(|(_, ok, _)| *ok == 0).collect();
+        Ok(bad.first().map(|(part, _, message)| {
+            format!(
+                "checksum: {} parts fail, first {part}: {message}",
+                bad.len()
+            )
+        }))
+    }
+
+    async fn drop_table(&self, table: &str) -> Result<(), Error> {
+        self.ch
+            .query(&format!(
+                "DROP TABLE IF EXISTS `{table}` SYNC {NO_DROP_LIMIT}"
+            ))
+            .execute()
+            .await
+            .map_err(ch_error(format!("drop the scratch table {table}")))
+    }
+}
+
+/// docs/spec/deploy.md#backup-verify, step 3: the PostgreSQL files of `m`, each checked by its BLAKE3, loaded into the
+/// scratch schema made by the migrations of the backup's schema version, and counted, in one transaction that ends
+/// with a rollback: nothing of it stays. A failed file gets a failed proof `pg:<table>`; a passed one clears its mark.
+async fn postgres(
+    pg: &tokio_postgres::Client,
+    target: &Target,
+    m: &Manifest,
+) -> Result<Vec<PostgresProof>, Error> {
+    let mut files = Vec::new();
+    for f in &m.postgres {
+        files.push((
+            f,
+            target.get(&format!("backups/{}/{}", m.id, f.file)).await?,
+        ));
+    }
+    pg.batch_execute("BEGIN")
+        .await
+        .map_err(pg_error("begin the PostgreSQL proof"))?;
+    let loaded = async {
+        let live = scratch_schema(pg, m, PG_SCRATCH).await?;
+        copy_files(pg, &live, &files).await
+    }
+    .await;
+    let _ = pg.batch_execute("ROLLBACK").await;
+    let loaded = loaded?;
+    let mut out = Vec::new();
+    for (f, (loaded, detail)) in m.postgres.iter().zip(loaded) {
+        let ok = detail.is_none();
+        let tbl = format!("pg:{}", f.table);
+        backup_proof::put(
+            pg,
+            &Proof {
+                tbl: tbl.clone(),
+                partition: String::new(),
+                backup: m.id.clone(),
+                piece: format!("backups/{}/{}", m.id, f.file),
+                cycle: 0,
+                proven_at: SystemTime::now(),
+                result: if ok { Outcome::Ok } else { Outcome::Fail },
+                detail: detail.clone(),
+            },
+        )
+        .await?;
+        if ok {
+            // A file has no chain: a good copy ends the mark of a bad one.
+            backup_proof::clear_chain_bad(pg, &tbl, "").await?;
+        }
+        out.push(PostgresProof {
+            table: f.table.clone(),
+            rows: f.rows,
+            loaded,
+            ok,
+            detail,
+        });
+    }
+    Ok(out)
+}
+
+/// Inside an open transaction: the schema `schema` made by the PostgreSQL migrations up to the version of `m`, and the
+/// search path set to it for the rest of the transaction. Returns the schema of the store, whose tables give the form
+/// of a table that no migration makes (the ledger).
+async fn scratch_schema(
+    pg: &tokio_postgres::Client,
+    m: &Manifest,
+    schema: &str,
+) -> Result<String, Error> {
+    let at = || pg_error("make the scratch schema");
+    let live: String = pg
+        .query_one("SELECT current_schema()::text", &[])
+        .await
+        .map_err(at())?
+        .get(0);
+    pg.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET LOCAL search_path TO {schema}"
+    ))
+    .await
+    .map_err(at())?;
+    for mig in migrations::list(Engine::Postgres)
+        .iter()
+        .filter(|mig| mig.version <= m.schema.postgres)
+    {
+        pg.batch_execute(mig.parts().0).await.map_err(at())?;
+    }
+    Ok(live)
+}
+
+/// The file of one PostgreSQL table, as read at the target (`None`: missing).
+pub(crate) type PgFile<'a> = (&'a PostgresFile, Option<Vec<u8>>);
+
+/// Inside an open transaction, into the tables of the search path: every table of `files` emptied in one `TRUNCATE`
+/// (the rows that a migration seeds go; one statement, since a table that a foreign key names cannot be emptied
+/// alone), then each file checked by its BLAKE3 and loaded with `COPY`, the referenced tables first. A table that the
+/// search path lacks is made `LIKE <like>.<table>`. Per file, in the order of `files`: the rows loaded and the failed
+/// step (`blake3`, `load`, `count`). A file that does not load leaves the others: a savepoint per file.
+pub(crate) async fn copy_files(
+    pg: &tokio_postgres::Client,
+    like: &str,
+    files: &[PgFile<'_>],
+) -> Result<Vec<(Option<u64>, Option<String>)>, Error> {
+    let at = || pg_error("load the PostgreSQL files");
+    if let Some(bad) = files.iter().find(|(f, _)| !safe_segment(&f.table)) {
+        return Err(failed(format!(
+            "the PostgreSQL table {:?} of the manifest has a name no load can take",
+            bad.0.table
+        )));
+    }
+    let mut tables = Vec::new();
+    for (f, _) in files {
+        pg.batch_execute(&format!(
+            "CREATE TABLE IF NOT EXISTS \"{t}\" (LIKE {like}.\"{t}\")",
+            t = f.table
+        ))
+        .await
+        .map_err(at())?;
+        tables.push(format!("\"{}\"", f.table));
+    }
+    if !tables.is_empty() {
+        pg.batch_execute(&format!("TRUNCATE {}", tables.join(", ")))
+            .await
+            .map_err(at())?;
+    }
+    let mut out: Vec<(Option<u64>, Option<String>)> = vec![(None, None); files.len()];
+    for i in referenced_first(pg, files).await? {
+        let (f, bytes) = &files[i];
+        out[i] = match bytes {
+            None => (
+                None,
+                Some(format!("blake3: {} is missing at the target", f.file)),
+            ),
+            Some(b) if blake3::hash(b).to_hex().as_str() != f.blake3 => (
+                None,
+                Some(format!("blake3: {} differs from the manifest", f.file)),
+            ),
+            Some(b) => match zstd::decode_all(b.as_slice()) {
+                Err(e) => (
+                    None,
+                    Some(format!("load: {} does not decompress: {e}", f.file)),
+                ),
+                Ok(raw) => {
+                    pg.batch_execute("SAVEPOINT f").await.map_err(at())?;
+                    let copied = async {
+                        let sink = pg
+                            .copy_in::<_, bytes::Bytes>(&format!("COPY \"{}\" FROM STDIN", f.table))
+                            .await?;
+                        let mut sink = std::pin::pin!(sink);
+                        sink.send(bytes::Bytes::from(raw)).await?;
+                        sink.as_mut().finish().await
+                    }
+                    .await;
+                    match copied {
+                        Ok(rows) => {
+                            pg.batch_execute("RELEASE SAVEPOINT f")
+                                .await
+                                .map_err(at())?;
+                            (
+                                Some(rows),
+                                (rows != f.rows).then(|| {
+                                    format!(
+                                        "count: {} rows loaded, the manifest names {}",
+                                        thousands(rows),
+                                        thousands(f.rows)
+                                    )
+                                }),
+                            )
+                        }
+                        Err(e) => {
+                            pg.batch_execute("ROLLBACK TO SAVEPOINT f")
+                                .await
+                                .map_err(at())?;
+                            // The message of the server: a foreign key names the table that failed before.
+                            let why = e
+                                .as_db_error()
+                                .map_or_else(|| e.to_string(), |d| d.message().to_owned());
+                            (None, Some(format!("load: {why}")))
+                        }
+                    }
+                }
+            },
+        };
+    }
+    Ok(out)
+}
+
+/// The places in `files` in an order where each table comes after the tables its foreign keys name: a `COPY` checks
+/// its foreign keys at its end. A cycle of foreign keys keeps the order of the files for its tables.
+async fn referenced_first(
+    pg: &tokio_postgres::Client,
+    files: &[PgFile<'_>],
+) -> Result<Vec<usize>, Error> {
+    let edges: Vec<(String, String)> = pg
+        .query(
+            "SELECT c.relname::text, r.relname::text FROM pg_constraint k \
+             JOIN pg_class c ON c.oid = k.conrelid JOIN pg_class r ON r.oid = k.confrelid \
+             WHERE k.contype = 'f' AND c.relnamespace = current_schema()::regnamespace",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read the foreign keys"))?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let mut left: Vec<usize> = (0..files.len()).collect();
+    let mut order = Vec::with_capacity(files.len());
+    while !left.is_empty() {
+        let waits = |i: usize, left: &[usize]| {
+            edges.iter().any(|(from, to)| {
+                from == &files[i].0.table
+                    && to != from
+                    && left.iter().any(|&j| files[j].0.table == *to)
+            })
+        };
+        let ready = left.iter().position(|&i| !waits(i, &left)).unwrap_or(0);
+        order.push(left.remove(ready));
+    }
+    Ok(order)
+}
+
+impl VerifyDoc {
+    /// The text of docs/spec/cli.md#backup.
+    pub fn render(&self, marks: Marks) -> String {
+        let mut s = format!("verify       backup {}\n", self.backup);
+        for p in &self.partitions {
+            s.push_str(&format!(
+                "{:<12} {} · {} + {} pieces under it · rows {} of manifest {} {}{}\n",
+                p.table,
+                p.partition,
+                p.piece,
+                p.chain,
+                p.restored.map_or_else(|| "none".to_owned(), thousands),
+                thousands(p.rows),
+                marks.of(p.ok),
+                p.detail
+                    .as_deref()
+                    .map_or_else(String::new, |d| format!(" {d}"))
+            ));
+        }
+        let bad: Vec<&PostgresProof> = self.postgres.iter().filter(|p| !p.ok).collect();
+        s.push_str(&format!(
+            "postgres     {} tables · rows = manifest {}\n",
+            self.postgres.len(),
+            marks.of(bad.is_empty())
+        ));
+        for p in bad {
+            s.push_str(&format!(
+                "             {}: {}\n",
+                p.table,
+                p.detail.as_deref().unwrap_or_default()
+            ));
+        }
+        s.push_str(&format!(
+            "{} {} · scratch dropped · cycle {} of {} partitions\n",
+            marks.of(self.ok),
+            if self.ok {
+                "restorable"
+            } else {
+                "not restorable: the next backup run starts a new base"
+            },
+            self.cycle_done,
+            self.cycle_total
+        ));
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Wait, fits};
+
+    // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the
+    // partition stays above the history guard; one byte less waits, and a partition larger than the free space never
+    // wraps around. Source of truth: the rule of the spec, with the bytes counted by hand.
+    #[test]
+    fn room_at_the_edge() {
+        let (guard, needs) = (50_000_000_000, 26_000_000_000);
+        assert_eq!(fits(guard + needs + 1, needs, guard), None);
+        let at_guard = Wait::Room {
+            needs,
+            free: guard + needs,
+            guard,
+        };
+        assert_eq!(fits(guard + needs, needs, guard), Some(at_guard.clone()));
+        assert!(fits(needs - 1, needs, guard).is_some());
+        assert!(fits(u64::MAX, u64::MAX, 0).is_some());
+        assert_eq!(
+            at_guard.to_string(),
+            "verify waits: needs 26.0 GB above the history guard (76.0 GB free, history stops at 50.0 GB)"
+        );
+    }
+}

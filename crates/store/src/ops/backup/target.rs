@@ -206,6 +206,10 @@ impl Target {
     /// meets it missing, and a key that a hand or an older version added stops acting. When the `ALTER` fails, the keys
     /// are read again and it runs once more: of two writers that delete the same key, one fails (`BAD_ARGUMENTS`).
     /// ClickHouse shows the values as `[HIDDEN]` in `system.query_log` and `system.named_collections`.
+    /// Only a holder of the job lock `backup` writes it, the lock of every `BACKUP` and `RESTORE` at the target: the
+    /// collection belongs to the whole host, and a process whose `BIGBROTR_BACKUP_URL` names another target (`.env`
+    /// edited while maintain runs with the old one) would else send the next `BACKUP` of a running backup there
+    /// (docs/spec/deploy.md#backup). A command that only reads the target reads it through this process.
     pub async fn write_collection(&self, ch: &clickhouse::Client) -> Result<(), Error> {
         let Target::S3(s3) = self else {
             return Ok(());
@@ -584,7 +588,7 @@ fn refused(reason: &str) -> Error {
     }
 }
 
-pub(super) fn failed(detail: String) -> Error {
+pub(crate) fn failed(detail: String) -> Error {
     Error::BackupFailed {
         detail,
         fix: FIX_TARGET.to_owned(),

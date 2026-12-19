@@ -7,10 +7,13 @@ mod backup;
 mod compact;
 mod doctor;
 mod governor;
+mod list;
 mod prune;
 mod reconcile;
+mod restore;
 mod scrub;
 mod unmigrated;
+mod verify;
 
 use std::sync::OnceLock;
 
@@ -130,6 +133,21 @@ pub async fn clean_stop(db: &TempDb) {
         .execute("UPDATE collect_stop SET clean = true", &[])
         .await
         .unwrap();
+}
+
+/// Ends the PostgreSQL session of the store of `db` from inside it, as a restart of PostgreSQL ends it: the server
+/// answers with the end of the session (57P01) and closes it.
+pub async fn end_session(db: &TempDb) {
+    let e = db
+        .postgres()
+        .batch_execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        Some(&tokio_postgres::error::SqlState::ADMIN_SHUTDOWN),
+        "{e}"
+    );
 }
 
 /// A second store on the database pair of `db`, with a PostgreSQL connection of its own.

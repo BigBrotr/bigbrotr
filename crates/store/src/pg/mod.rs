@@ -2,6 +2,7 @@
 //! relay, the session ids, the cursors and the transaction of an epoch. `rows` holds the row functions of lane
 //! store-schema.
 
+pub(crate) mod lock;
 pub mod rows;
 mod shared;
 
@@ -18,11 +19,10 @@ use tokio_postgres::Client;
 
 use crate::writer::{Ack, Change, Epoch, Stream};
 use crate::{Error, Store, pg_error};
+use lock::Key;
 use rows::marked_day::{self, Locator};
 use rows::{collect_fence, collect_stop, epoch_journal, relay_status, text_enum, wanted};
 
-/// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
-const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
 /// The longest wait for the last backend of the writer of collect to release the collect lock as it ends: the
@@ -285,6 +285,19 @@ impl Store {
         .await
     }
 
+    /// The number of `wanted` rows of `relay`, one count in the engine: the history runner reads it at each plan step,
+    /// where the rows themselves, up to 1,000,000 a relay, would be read only to be counted (docs/spec/collect.md#nip77).
+    pub async fn wanted_count(&self, relay: RelayId) -> Result<u64, Error> {
+        let relay = relay_key(relay)?;
+        let n = self
+            .postgres_run(Again::Always, |pg| async move {
+                wanted::count_relay(pg, relay).await
+            })
+            .await?;
+        // `count(*)` is never negative.
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// The relays that announced each id of `ids` and still want its body, in (id, relay) order: the body fetch
     /// chooses among them (docs/spec/collect.md#nip77).
     pub async fn announcers(&self, ids: &[EventId]) -> Result<Vec<(EventId, RelayId)>, Error> {
@@ -346,15 +359,7 @@ impl Store {
     /// collect could not take the lock then either.
     pub async fn collect_locked(&self) -> Result<bool, Error> {
         self.postgres_run(Again::Always, |pg| async move {
-            pg.query_one(
-                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                   AND ((classid::bigint << 32) | objid::bigint) = $1)",
-                &[&COLLECT_LOCK],
-            )
-            .await
-            .map(|r| r.get(0))
-            .map_err(pg_error("read the holder of the collect lock"))
+            lock::held(pg, Key::COLLECT).await
         })
         .await
     }
@@ -705,7 +710,10 @@ impl Connection {
                     // The lock is free when the error returns, not when PostgreSQL sees the end of the dropped client.
                     // On a session that has ended the unlock fails, and the end frees the lock.
                     let _ = client
-                        .execute("SELECT pg_advisory_unlock($1)", &[&COLLECT_LOCK])
+                        .execute(
+                            &format!("SELECT pg_advisory_unlock({})", Key::COLLECT.sql()),
+                            &[],
+                        )
                         .await;
                     return Err(e);
                 }
@@ -761,8 +769,11 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
     let at = "take the collect lock";
     let row = client
         .query_one(
-            "SELECT pg_try_advisory_lock($1), pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
-            &[&COLLECT_LOCK],
+            &format!(
+                "SELECT pg_try_advisory_lock({}), pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+                Key::COLLECT.sql()
+            ),
+            &[],
         )
         .await
         .map_err(pg_error(at))?;
@@ -776,11 +787,14 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
     // A bigint advisory key is in `pg_locks` as two halves: `classid` the high one, `objid` the low one.
     let holder = client
         .query_opt(
-            "SELECT a.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
-             WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
-             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-             AND ((l.classid::bigint << 32) | l.objid::bigint) = $1",
-            &[&COLLECT_LOCK],
+            &format!(
+                "SELECT a.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                 WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+                 AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND ((l.classid::bigint << 32) | l.objid::bigint) = {}",
+                Key::COLLECT.sql()
+            ),
+            &[],
         )
         .await
         .map_err(pg_error(at))?
@@ -796,7 +810,8 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
     // lock timeout: the next try names that holder.
     client
         .batch_execute(&format!(
-            "BEGIN; SET LOCAL lock_timeout = {LOCK_WAIT_MS}; SELECT pg_advisory_lock({COLLECT_LOCK}); COMMIT"
+            "BEGIN; SET LOCAL lock_timeout = {LOCK_WAIT_MS}; SELECT pg_advisory_lock({}); COMMIT",
+            Key::COLLECT.sql()
         ))
         .await
         .map_err(pg_error(at))?;
@@ -957,7 +972,8 @@ mod tests {
     async fn take_waits_only_for_its_last_backend() {
         let db = TempDb::new().await;
         let pg = db.postgres();
-        pg.execute("SELECT pg_advisory_lock($1)", &[&COLLECT_LOCK])
+        let key = Key::COLLECT.sql();
+        pg.execute(&format!("SELECT pg_advisory_lock({key})"), &[])
             .await
             .unwrap();
         let row = pg
@@ -1003,7 +1019,7 @@ mod tests {
         {
             assert!(!waiting.is_finished(), "{:?}", waiting.await.unwrap().0);
         }
-        pg.execute("SELECT pg_advisory_unlock($1)", &[&COLLECT_LOCK])
+        pg.execute(&format!("SELECT pg_advisory_unlock({key})"), &[])
             .await
             .unwrap();
         let (taken, _client) = waiting.await.unwrap();

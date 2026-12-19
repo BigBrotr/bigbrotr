@@ -4,7 +4,8 @@
 //! collect is the release form, staging binds 127.0.0.1 on its own cores, its size is the size rule, its install
 //! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
 //! here; the sources of truth are the spec rules each test names. The image and the static binary that the
-//! Dockerfile builds: image.rs; the guard of its release tests: release.rs.
+//! Dockerfile builds: image.rs; the guard of its release tests: release.rs; the system logs of the release
+//! ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -16,6 +17,8 @@ use bigbrotr_core::url::canonical;
 mod config_env;
 mod image;
 mod install;
+mod logs;
+mod postgres;
 mod release;
 
 fn root() -> PathBuf {
@@ -581,72 +584,78 @@ fn staging_limits_are_its_shares() {
     );
 }
 
-/// A Compose project of a test: compose.yaml with an override file of the test (no published port), its own name
-/// (docs/spec/code.md#isolation), stopped with its volumes on drop, also when the test fails.
+/// A Compose project of a test: the Compose files `files`, then an override file of the test (no published port), its
+/// own name (docs/spec/code.md#isolation), stopped with its volumes on drop, also when the test fails.
 struct Project {
     name: String,
+    files: &'static [&'static str],
     overrides: PathBuf,
 }
 
 impl Project {
+    /// The dev stack: compose.yaml and the overrides of the test.
     fn new(overrides: &str) -> Self {
+        Self::of(&["compose.yaml"], overrides)
+    }
+
+    fn of(files: &'static [&'static str], overrides: &str) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
+        // With a count of this process: two threads of one test got the same time, so the same project (measured).
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let name = format!(
-            "t_{}_{}{}",
+            "t_{}_{}{}_{}",
             now.as_secs(),
             std::process::id(),
-            now.subsec_nanos()
+            now.subsec_nanos(),
+            MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("overrides.yaml");
-        std::fs::write(&path, overrides).unwrap();
-        Project {
+        let project = Project {
             name,
-            overrides: path,
-        }
+            files,
+            overrides: dir.join("overrides.yaml"),
+        };
+        project.set_overrides(overrides);
+        project
+    }
+
+    /// Replace the overrides of the test: the next `up` starts the services as the files now say, on the same volumes.
+    fn set_overrides(&self, overrides: &str) {
+        std::fs::write(&self.overrides, overrides).unwrap();
     }
 
     fn compose(&self, args: &[&str]) -> std::process::Output {
-        Command::new("docker")
-            .args(["compose", "-p", &self.name, "-f", "compose.yaml", "-f"])
+        let mut cmd = Command::new("docker");
+        cmd.args(["compose", "-p", &self.name]);
+        for file in self.files {
+            cmd.args(["-f", file]);
+        }
+        cmd.arg("-f")
             .arg(&self.overrides)
             .args(args)
             .current_dir(root())
+            // The values of the .env that deploy/staging/install writes; compose.yaml alone reads neither.
+            .env("BIGBROTR_STAGING_SHA", "0".repeat(40))
+            .env("BIGBROTR_STAGING_ADMIN_SHA256", "0".repeat(64))
             .output()
             .unwrap()
     }
 
-    fn up_clickhouse(&self) {
-        let up = self.compose(&["up", "-d", "--wait", "clickhouse"]);
+    fn up(&self, services: &[&str]) {
+        let up = self.compose(&[&["up", "-d", "--wait"], services].concat());
         assert!(
             up.status.success(),
             "up: {}",
             String::from_utf8_lossy(&up.stderr)
         );
     }
-}
 
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
-    }
-}
-
-// Property: the ClickHouse of the dev compose.yaml, started as Compose starts it (a project of its own here, with no
-// published port), has the storage policies record and derived, and a MergeTree table on each takes an insert and
-// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). The first
-// query comes right after up --wait, on a new volume, so the server that answered the healthcheck is the one that
-// stays. Source of truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both)
-// and ClickHouse's own system.storage_policies.
-#[test]
-fn dev_clickhouse_has_the_storage_policies() {
-    let project = Project::new("services: {clickhouse: {ports: !override []}}\n");
-    project.up_clickhouse();
-    let query = |sql: &str| {
-        let out = project.compose(&[
+    /// The answer of ClickHouse to `sql`, run in its container as the admin user of compose.yaml.
+    fn query(&self, sql: &str) -> String {
+        let out = self.compose(&[
             "exec",
             "-T",
             "clickhouse",
@@ -665,12 +674,30 @@ fn dev_clickhouse_has_the_storage_policies() {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8(out.stdout).unwrap()
-    };
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
+    }
+}
+
+// Property: the ClickHouse of the dev compose.yaml, started as Compose starts it (a project of its own here, with no
+// published port), has the storage policies record and derived, and a MergeTree table on each takes an insert and
+// reads it back as the user of compose.yaml (with only the policy default, the CREATE fails with code 478). The first
+// query comes right after up --wait, on a new volume, so the server that answered the healthcheck is the one that
+// stays. Source of truth: docs/spec/data.md#conventions (every table names record or derived; one disk holds both)
+// and ClickHouse's own system.storage_policies.
+#[test]
+fn dev_clickhouse_has_the_storage_policies() {
+    let project = Project::new("services: {clickhouse: {ports: !override []}}\n");
+    project.up(&["clickhouse"]);
     assert_eq!(
-        query("SELECT policy_name FROM system.storage_policies ORDER BY policy_name"),
+        project.query("SELECT policy_name FROM system.storage_policies ORDER BY policy_name"),
         "default\nderived\nrecord\n"
     );
-    let got = query(
+    let got = project.query(
         "CREATE TABLE r (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record';
          CREATE TABLE d (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived';
          INSERT INTO r VALUES (41); INSERT INTO d VALUES (42);
@@ -716,7 +743,7 @@ fn dev_clickhouse_health_needs_the_container_address() {
       test: [\"CMD\", \"clickhouse-client\", \"--user\", \"bigbrotr\", \"--password\", \"bigbrotr\", \"-q\", \"SELECT 1\"]
 ",
     );
-    project.up_clickhouse();
+    project.up(&["clickhouse"]);
     let out = project.compose(&["exec", "-T", "clickhouse", "sh", "-c", &health]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "healthy on a loopback-only server");
@@ -724,4 +751,146 @@ fn dev_clickhouse_health_needs_the_container_address() {
         stderr.contains("Code: 210") && stderr.contains("Connection refused"),
         "the check fails by a refused connection, not another error: {stderr}"
     );
+}
+
+/// The stack of the Compose files `files` as Compose resolves it, with the values of the .env that
+/// deploy/staging/install writes (compose.yaml alone needs none): the uid and gid are 4242 and 4343.
+fn stack(files: &[&str]) -> serde_json::Value {
+    let mut cmd = Command::new("docker");
+    cmd.arg("compose");
+    for file in files {
+        cmd.args(["-f", file]);
+    }
+    let out = cmd
+        .args(["config", "--format", "json"])
+        .current_dir(root())
+        .env("BIGBROTR_STAGING_SHA", "0".repeat(40))
+        .env("BIGBROTR_STAGING_ADMIN_SHA256", "0".repeat(64))
+        .env("BIGBROTR_UID", "4242")
+        .env("BIGBROTR_GID", "4343")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "docker compose config: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// The password of an engine URL `<scheme>://<user>:<password>@<host>...`.
+fn url_password(url: &str) -> &str {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split_once('@'))
+        .and_then(|(auth, _)| auth.split_once(':'))
+        .map(|(_, password)| password)
+        .unwrap_or_else(|| panic!("{url}: no password"))
+}
+
+/// The password that a secret file holds: its one line, with or without the newline that ends it.
+fn secret_password(text: &str) -> Option<&str> {
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    (!line.is_empty() && !line.contains('\n')).then_some(line)
+}
+
+/// A new folder with a copy of each file of config/dev-secrets under the file rules of docs/spec/security.md#secrets:
+/// owned by this uid, mode 0600. The files of a checkout have the mode of its umask, so a test reads this copy.
+fn dev_secrets() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dev-secrets_{}_{}{}",
+        now.as_secs(),
+        std::process::id(),
+        now.subsec_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(root().join("config/dev-secrets")).unwrap() {
+        let entry = entry.unwrap();
+        let copy = dir.join(entry.file_name());
+        std::fs::copy(entry.path(), &copy).unwrap();
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    dir
+}
+
+// Property: in the dev stack and in the staging stack (compose.yaml, then deploy/staging/compose.override.yaml) the
+// service migrate runs as BIGBROTR_UID:BIGBROTR_GID, the uid that owns its secret files, and gets one Compose secret
+// /run/secrets/ch_<user> for each SQL user of the user step, and no other; each file holds, as its one line, the
+// password that the stack already gives that user: the one of the URL of migrate, which a migration gives a user it
+// creates, the admin password of the engine, which every test URL carries, and for collect the one of the URL of
+// collect. So the user step changes no login on the shared engine. Sources of truth: USERS of the user step, the file
+// format and the file rules of docs/spec/security.md#secrets (owned by the running uid), and the files that Compose
+// resolves.
+#[test]
+fn migrate_gets_the_secret_files() {
+    use bigbrotr_store::migrations::users::USERS;
+    // The check refuses a file of two lines and an empty one.
+    assert_eq!(secret_password("pw\n"), Some("pw"));
+    assert_eq!(secret_password("pw\n\n"), None);
+    assert_eq!(secret_password("\n"), None);
+
+    for files in [
+        &["compose.yaml"][..],
+        &["compose.yaml", "deploy/staging/compose.override.yaml"],
+    ] {
+        let doc = stack(files);
+        let services = &doc["services"];
+        let env = |service: &str, key: &str| -> String {
+            services[service]["environment"][key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{files:?}: {service} has no {key}"))
+                .to_owned()
+        };
+        let migrate_url = env("migrate", "BIGBROTR_CLICKHOUSE_URL");
+        let admin = env("clickhouse", "CLICKHOUSE_PASSWORD");
+        let collect_url = env("collect", "BIGBROTR_CLICKHOUSE_URL");
+        assert_eq!(
+            services["migrate"]["user"], "4242:4343",
+            "{files:?}: migrate runs as BIGBROTR_UID:BIGBROTR_GID"
+        );
+
+        let mut got: Vec<(String, String)> = services["migrate"]["secrets"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{files:?}: migrate has no secrets"))
+            .iter()
+            .map(|s| {
+                let source = s["source"].as_str().unwrap().to_owned();
+                (source, s["target"].as_str().unwrap().to_owned())
+            })
+            .collect();
+        got.sort();
+        let mut want: Vec<(String, String)> = USERS
+            .iter()
+            .map(|user| (format!("ch_{user}"), format!("/run/secrets/ch_{user}")))
+            .collect();
+        want.sort();
+        assert_eq!(got, want, "{files:?}: the secrets of migrate");
+
+        for user in USERS {
+            let name = format!("ch_{user}");
+            let file = doc["secrets"][&name]["file"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{files:?}: the secret {name} is no file"));
+            let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let password = secret_password(&text).unwrap_or_else(|| panic!("{file}: not one line"));
+            // No value in a message: a test log shows no password.
+            assert!(
+                password == url_password(&migrate_url),
+                "{file}: not the password of the URL of migrate"
+            );
+            assert!(
+                password == admin,
+                "{file}: not the admin password of the engine"
+            );
+            if user == "collect" {
+                assert!(
+                    password == url_password(&collect_url),
+                    "{file}: not the password of the URL of collect"
+                );
+            }
+        }
+    }
 }

@@ -10,6 +10,7 @@ pub mod refusal;
 pub mod relay_state;
 pub mod retry;
 pub mod session;
+pub mod sign;
 pub mod url;
 pub mod verify;
 
@@ -67,6 +68,18 @@ pub enum Method {
     Import,
 }
 
+impl Method {
+    /// The lower-case name of the documents, for a metric label and a log field.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Live => "live",
+            Method::Req => "req",
+            Method::Neg => "neg",
+            Method::Import => "import",
+        }
+    }
+}
+
 /// The access of a session; store writes (`Method`, `Auth`) as the reserved `live_auth`, `req_auth`, `neg_auth`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -93,6 +106,9 @@ pub struct Window {
 }
 
 impl Window {
+    /// The window of a session that has no window of `created_at`, or covers none of it yet.
+    pub const EMPTY: Window = Window { t_from: 0, t_to: 0 };
+
     /// `t_from` is in the window, `t_to` is not.
     pub fn contains(&self, created_at: u64) -> bool {
         self.t_from <= created_at && created_at < self.t_to

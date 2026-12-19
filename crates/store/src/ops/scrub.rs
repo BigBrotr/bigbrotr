@@ -2,7 +2,6 @@
 //! nothing (docs/spec/cli.md#short-commands).
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
 
@@ -11,8 +10,8 @@ use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::PER_PARTITION;
 use super::progress::{self, Bar};
-use super::{Marks, PER_PARTITION, thousands};
 use crate::{Error, Store, ch_error};
 
 /// `bigbrotr.scrub/1` (docs/spec/api.md#documents).
@@ -192,6 +191,15 @@ pub async fn total(store: &Store, sample: Option<u64>) -> Result<u64, Error> {
 pub async fn check<W: Write>(
     store: &Store,
     sample: Option<u64>,
+    bar: Option<Bar<W>>,
+) -> Result<ScrubDoc, Error> {
+    check_in(store.clickhouse(), sample, bar).await
+}
+
+/// `check` on the `events` of the database of `ch`: the record, or the scratch database of `backup verify`.
+pub(crate) async fn check_in<W: Write>(
+    ch: &clickhouse::Client,
+    sample: Option<u64>,
     mut bar: Option<Bar<W>>,
 ) -> Result<ScrubDoc, Error> {
     let mut doc = ScrubDoc {
@@ -203,7 +211,6 @@ pub async fn check<W: Write>(
         bad_sig: 0,
         bad_ids: Vec::new(),
     };
-    let ch = store.clickhouse();
     // A sample is the `n` rows with the smallest hash of their id under a seed of this run, so each page below takes
     // its share of one fixed set.
     let cut = match sample {
@@ -348,21 +355,6 @@ impl ScrubDoc {
         if self.bad_ids.len() < BAD_IDS {
             self.bad_ids.push(hex::encode(id));
         }
-    }
-
-    /// The text for people, from this document and the marks alone (docs/spec/cli.md#short-commands).
-    pub fn render(&self, marks: Marks) -> String {
-        let mut s = format!(
-            "{} checked {} · bad id {} · bad signature {}\n",
-            marks.of(self.ok),
-            thousands(self.checked),
-            thousands(self.bad_id),
-            thousands(self.bad_sig)
-        );
-        for id in &self.bad_ids {
-            let _ = writeln!(s, "{id}");
-        }
-        s
     }
 }
 

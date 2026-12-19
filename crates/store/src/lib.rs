@@ -3,6 +3,7 @@
 //! The sub-lanes have their own entry points, so they never edit this file: `migrations` and `pg::rows` (lane
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
+mod calendar;
 pub mod chain;
 pub mod coordination;
 pub mod coverage;
@@ -223,6 +224,11 @@ impl std::error::Error for Error {
             | Error::MigrateRefused { .. } => None,
         }
     }
+}
+
+/// A number of items as a row or a document gives it.
+pub(crate) fn count(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 pub(crate) fn ch_error(at: impl Into<String>) -> impl FnOnce(clickhouse::error::Error) -> Error {

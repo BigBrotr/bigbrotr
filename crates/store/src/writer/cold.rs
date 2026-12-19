@@ -8,13 +8,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
-use super::{Change, CursorMove, Epoch, SIGHTING_BYTES, SessionRow, Stream, Writer, partition};
+use super::{Change, CursorMove, Epoch, SIGHTING_BYTES, SessionRow, Stream, Writer};
+use crate::calendar::{Month, partition};
 use crate::dedupe::{KnownId, Seen};
 
 /// A cold month goes out at this many rows in its larger table.
@@ -60,20 +62,29 @@ fn previous(month: u32) -> u32 {
     match month {
         0 | 1 => month,
         202_001 => 0,
-        m if m % 100 == 1 => (m / 100 - 1) * 100 + 12,
-        m => m - 1,
+        m => Month::of_value(m).previous().value(),
     }
 }
 
-/// The cold bytes that the writer publishes at each change (docs/spec/flow.md#cold-quota).
+/// The cold bytes that the writer publishes at each change (docs/spec/flow.md#cold-quota), and the `pinned` time of
+/// each relay.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColdBytes {
+    /// The bytes on the total quota: of the cold rows that moved their bytes from their permits to it. A row that
+    /// would take it past the quota, or that comes while it holds, keeps its permit instead and is not counted here,
+    /// so it never passes the quota (docs/spec/flow.md#cold-quota, item 3).
     pub total: u64,
-    /// The relays with cold rows.
+    /// The relays with cold rows, and the bytes of the cold rows of each: also those that keep their permits.
     pub relays: HashMap<RelayId, u64>,
-    /// The total reached its quota and is not yet below 3/4 of it: no new history permit, and the cold buffers go
-    /// out without their wait.
+    /// The total reached its quota, or a row did not fit in it, and it is not yet below 3/4 of it: no new history
+    /// permit, the cold buffers go out without their wait, and a new cold row keeps its permit.
     pub hold: bool,
+    /// Per relay with one, the `pinned` time of its live cursor in Unix ms: the receive time of its oldest cold row
+    /// not yet acknowledged (docs/spec/data.md#postgresql). It changes only when the epoch that writes it is
+    /// acknowledged, so it is the value of the cursor row, never one that a crash before the commit would lose; at the
+    /// open of the writer, the times that a run which stopped without writing its cold rows left
+    /// (docs/spec/collect.md#start-stop-crash). Collect copies it into `relay_status.pinned` (docs/spec/flow.md#status).
+    pub pinned: HashMap<RelayId, i64>,
 }
 
 /// The cold buffers of a chain, its held rows and the `pinned` times it has written.
@@ -90,7 +101,8 @@ pub struct Cold {
     held: HashMap<RelayId, VecDeque<Held>>,
     /// The cold rows sent so far: the number of the next one.
     sent: u64,
-    /// The `pinned` time of each relay as the epochs sealed so far leave it.
+    /// The `pinned` time of each relay as the epochs sealed so far leave it: the value of the cursor rows once the
+    /// epoch in flight is acknowledged.
     pinned: HashMap<RelayId, i64>,
     published: watch::Sender<ColdBytes>,
     gauge: Gauge,
@@ -98,8 +110,11 @@ pub struct Cold {
 
 /// The rows of one cold month.
 struct Buffer {
-    /// An epoch of no number: its rows merge by key as in any epoch.
+    /// An epoch of no number: its rows merge by key as in any epoch, and it keeps the permits of the rows that came
+    /// while the total held.
     rows: Epoch,
+    /// The bytes of its rows that count on the total quota.
+    counted: u64,
     /// The time its first row came.
     since_ms: i64,
     /// Per relay: its rows here.
@@ -178,19 +193,20 @@ impl Cold {
         self.hot = hot;
     }
 
-    /// A copy: into `open`, after the buffer of its month, when its month is hot at `now_ms`; else into that buffer.
-    pub fn copy(&mut self, open: &mut Epoch, a: Admitted, seen: Seen, now_ms: i64) {
+    /// A copy and the permit of its bytes: into `open`, after the buffer of its month, when its month is hot at
+    /// `now_ms`, and the permit with it; else into that buffer, where the bytes of its rows move from the permit to
+    /// the total quota, or the permit stays with them (`add`).
+    pub fn copy(&mut self, open: &mut Epoch, a: Admitted, seen: Seen, permit: Permit, now_ms: i64) {
         let month = partition(a.event().created_at);
+        let body = !matches!(seen, Seen::Known { .. });
         if self.goes_open(open, month, now_ms) {
-            open.push(a, seen);
+            let bytes = open.push_copy(&a, body, None);
+            open.keep(permit, bytes);
             return;
         }
         let (relay, recv) = (a.relay(), a.recv_ms());
-        let buffer = self.buffer(month, now_ms);
-        let bytes = buffer
-            .rows
-            .push_copy(&a, !matches!(seen, Seen::Known { .. }), None);
-        self.add(month, relay, bytes, recv);
+        let bytes = self.buffer(month, now_ms).rows.push_copy(&a, body, None);
+        self.add(month, relay, bytes, recv, Some(permit));
     }
 
     /// A `neg` sighting, routed as a copy.
@@ -211,7 +227,7 @@ impl Cold {
         self.buffer(month, now_ms)
             .rows
             .push_announced(id, relay, access, recv_ms);
-        self.add(month, relay, SIGHTING_BYTES, recv_ms);
+        self.add(month, relay, SIGHTING_BYTES, recv_ms, None);
     }
 
     /// A session row, and the change of its relay's live `pos` that goes into the same epoch. A final row waits while
@@ -323,6 +339,18 @@ impl Cold {
         self.pinned = pinned;
     }
 
+    /// The epoch sealed last is acknowledged: its `pinned` moves are in the cursor rows, so they are published. One
+    /// epoch is in flight at a time, so the `pinned` times of the last `fill` are those of that epoch.
+    pub fn acknowledged(&self) {
+        self.published.send_if_modified(|c| {
+            let changed = c.pinned != self.pinned;
+            if changed {
+                c.pinned.clone_from(&self.pinned);
+            }
+            changed
+        });
+    }
+
     /// Whether a held row of `relay` moves its cursor `stream`.
     fn holds(&self, relay: RelayId, stream: Stream) -> bool {
         self.held
@@ -352,13 +380,24 @@ impl Cold {
     fn buffer(&mut self, month: u32, now_ms: i64) -> &mut Buffer {
         self.buffers.entry(month).or_insert_with(|| Buffer {
             rows: Epoch::new(0),
+            counted: 0,
             since_ms: now_ms,
             relays: HashMap::new(),
         })
     }
 
     /// Counts `bytes` of `relay` received at `recv_ms` in the buffer of `month`; a copy of a `skip` kind holds none.
-    fn add(&mut self, month: u32, relay: RelayId, bytes: u64, recv_ms: i64) {
+    /// The bytes move from `permit` to the total quota while the total does not hold and they fit in it; else the row
+    /// keeps its permit until it is written, and the total holds (docs/spec/flow.md#cold-quota, item 3). A `neg`
+    /// sighting of a fetched body has no permit (`None`): one that does not fit waits outside the total too.
+    fn add(
+        &mut self,
+        month: u32,
+        relay: RelayId,
+        bytes: u64,
+        recv_ms: i64,
+        permit: Option<Permit>,
+    ) {
         let Some(buffer) = self.buffers.get_mut(&month) else {
             return;
         };
@@ -377,8 +416,14 @@ impl Cold {
         share.oldest_ms = share.oldest_ms.min(recv_ms);
         self.sent += 1;
         *self.relays.entry(relay).or_default() += bytes;
-        self.total += bytes;
-        if self.total >= self.quota {
+        let fits = !self.hold && self.total.saturating_add(bytes) <= self.quota;
+        if fits {
+            buffer.counted += bytes;
+            self.total += bytes;
+        } else if let Some(permit) = permit {
+            buffer.rows.keep(permit, bytes);
+        }
+        if !fits || self.total >= self.quota {
             self.hold = true;
         }
         let (total, hold, of_relay) = (self.total, self.hold, self.relays[&relay]);
@@ -395,8 +440,8 @@ impl Cold {
         let Some(buffer) = self.buffers.remove(&month) else {
             return;
         };
+        self.total -= buffer.counted;
         for (relay, share) in buffer.relays {
-            self.total -= share.bytes;
             if let Some(left) = self.relays.get_mut(&relay) {
                 *left -= share.bytes;
                 if *left == 0 {
@@ -407,15 +452,15 @@ impl Cold {
         open.absorb(buffer.rows);
     }
 
+    /// Publishes the cold bytes; the `pinned` times wait for their acknowledgement (`acknowledged`).
     fn publish_all(&self) {
-        let c = ColdBytes {
-            total: self.total,
-            relays: self.relays.clone(),
-            hold: self.hold,
-        };
-        self.published.send_if_modified(|old| {
-            let changed = *old != c;
-            *old = c;
+        self.published.send_if_modified(|c| {
+            let changed = c.total != self.total || c.hold != self.hold || c.relays != self.relays;
+            if changed {
+                c.total = self.total;
+                c.hold = self.hold;
+                c.relays.clone_from(&self.relays);
+            }
             changed
         });
         self.gauge

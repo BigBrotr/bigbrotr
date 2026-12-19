@@ -18,6 +18,7 @@ mod common;
 mod actor {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::future::Future;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -40,7 +41,7 @@ mod actor {
     use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Counter, POOL_BYTES, Run, config, limits, most_in_a_minute, replay, spawn,
+        BASE_MS, Counter, Gate, POOL_BYTES, Run, config, limits, most_in_a_minute, replay, spawn,
         spawn_admitting, spawn_at, spawn_limits, spawn_with, spawn_wss, unix_s,
     };
     use crate::common::tap::{Play, Tap, Up};
@@ -1447,6 +1448,75 @@ mod actor {
         assert_eq!(end.rejected, want);
     }
 
+    /// Every session row names the kinds that admission drops (docs/spec/collect.md#sessions, the `filter` column;
+    /// docs/spec/data.md#presence, "the kind of E not skipped in its filter"): a `req` walk and a `neg` session ask
+    /// every kind, so a relay serves them a kind at `skip`, and their open and final rows carry the same `skipped` or
+    /// `kept` note as the live row, the kinds as sorted closed runs. A walk whose row had no note proved the absence
+    /// of a kind that it dropped. Two forms: a kind rule at `skip` under an open default, and one kept kind under
+    /// `default = "skip"`. Kind 30024 (long-form content) is not ephemeral, so history covers it. Source of truth:
+    /// the runs of each policy resolved here by hand, the rejected count of the spec, and the events signed by the
+    /// replay fixtures.
+    #[tokio::test(start_paused = true)]
+    async fn history_rows_note_the_skipped_kinds() {
+        let key = &fixtures::keys()[0];
+        let base = fixtures::SYNTHETIC_BASE;
+        let note = fixtures::signed(key, base + 1, Kind(1), Vec::new(), "kept".to_owned());
+        let long = fixtures::signed(
+            key,
+            base + 2,
+            Kind(30_024),
+            vec![vec!["d".to_owned(), "a".to_owned()]],
+            "skipped".to_owned(),
+        );
+        let w = Window {
+            t_from: base,
+            t_to: base + 20,
+        };
+        let cases = [
+            (
+                KindPolicy::new(&[(Selector::Kind(Kind(30_024)), Level::Skip)], Level::Full),
+                r#""skipped":[[20000,29999],[30024,30024]]"#,
+            ),
+            (
+                KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Full)], Level::Skip),
+                r#""kept":[[1,1]]"#,
+            ),
+        ];
+        for (policy, runs) in cases {
+            let net = replay(config(vec![note.clone(), long.clone()], 1, Vec::new())).await;
+            let mut run = spawn_admitting(net.addr(0), policy.unwrap(), Arc::new(|_| None));
+            let live = run.open().await;
+            assert!(live.filter.contains(runs), "{}", live.filter);
+            let want = format!(r#"{{"since":{},"until":{},{runs}}}"#, w.t_from, w.t_to - 1);
+
+            run.actor.history(w, Class::Paged, SessionId(101), None);
+            let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+            let opened: Vec<&str> = before
+                .iter()
+                .filter_map(|r| match r {
+                    Report::SessionOpen(o) if o.session == SessionId(101) => Some(&*o.filter),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(opened, [want.as_str()]);
+            assert_eq!(
+                (end.method, end.status, end.window, &*end.filter),
+                (Method::Req, Status::Ok, w, want.as_str())
+            );
+            // The relay served both events: the kind at `skip` is counted, never a copy.
+            assert_eq!(copies(&before), [(note.id, Method::Req, 101)]);
+            assert_eq!(end.rejected, BTreeMap::from([("skipped".to_owned(), 1)]));
+
+            run.actor.history(w, Class::Nip77, SessionId(102), None);
+            let (_, end) = to_end(&mut run, SessionId(102), &[]).await;
+            assert_eq!(
+                (end.method, end.status, &*end.filter),
+                (Method::Neg, Status::Ok, want.as_str())
+            );
+            run.stop(Stop::Clean).await;
+        }
+    }
+
     /// A message of `max_event_size` + 1 KiB + 1 byte is a message-limit gap of its session, counts no `too_large`,
     /// and costs no new connection. `Huge` sends one before the answer to each `REQ`, so it is an early event: the
     /// early `req` session holds the gap, and the live session starts at the `EOSE` of the subscription with `since`,
@@ -1759,6 +1829,41 @@ mod actor {
         for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
             assert_eq!(pool.in_use(kind), 0, "{kind:?}");
         }
+    }
+
+    /// Property (#1029): a copy that fails admission gives its permit back at once. The relay sends A, then B with a
+    /// broken signature, then C; with the copies of A and C held, the live pool holds exactly their bytes, so B's
+    /// permit went back when B was rejected. Source of truth: the event B written here, its signature changed; the
+    /// permits of the copies.
+    #[tokio::test(start_paused = true)]
+    async fn rejected_copy_gives_its_permit_back() {
+        let mut corpus = fixtures::synthetic(3);
+        corpus[1].sig[0] ^= 1;
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        run.open().await;
+        for e in &corpus {
+            net.publish(0, e.clone());
+        }
+        let mut held = Vec::new();
+        for e in [&corpus[0], &corpus[2]] {
+            let Report::Copy { copy, permit } = run.next().await else {
+                panic!("want a copy");
+            };
+            assert_eq!(copy.event().id, e.id);
+            held.push(permit);
+        }
+        let bytes: u64 = held.iter().map(|p| p.bytes()).sum();
+        assert_eq!(run.pool.in_use(PoolKind::Live), bytes);
+        let rest = run.stop(Stop::Clean).await;
+        let end = rest
+            .iter()
+            .find_map(|r| match r {
+                Report::SessionEnd(e) => Some(e),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(end.rejected.get("bad_sig"), Some(&1));
     }
 
     /// Three windows and one fetch given at once reach the relay one after the other. The relay writes 1 byte a
@@ -2794,6 +2899,59 @@ mod actor {
         assert_eq!(gap_span(&next_text(&mut texts).await).0, until - 120);
     }
 
+    /// Property (race): the live session after a 24 h renewal takes its id before the session it follows writes its
+    /// end row, and a history window session that opens and ends while that id is awaited is reported before both.
+    /// The end row carries the instant of the renewal, not the instant at which the id came; the next live session
+    /// carries the id taken then, although the recovery request may take the next id before that session starts
+    /// (docs/spec/collect.md#live; docs/spec/collect.md#sessions). Source of truth: the session ids, which the test
+    /// hands out one at a time, the paused clock, and the order of the reports.
+    #[tokio::test(start_paused = true)]
+    async fn renewal_takes_its_id_before_the_end_row() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let gate = Arc::new(Gate::new());
+        gate.open.add_permits(1);
+        let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+        pool.credit().set(POOL_BYTES);
+        let mut run = spawn_with(net.addr(0), pool, gate.clone());
+        let first = run.open().await;
+        assert_eq!((first.method, first.session), (Method::Live, SessionId(1)));
+
+        tokio::time::sleep(Duration::from_secs(24 * 3_600 + 1)).await;
+        assert_eq!(gate.asked.load(Ordering::Relaxed), 2, "no id asked");
+        let w = Window {
+            t_from: 1_000,
+            t_to: 2_000,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        assert_eq!(run.open().await.session, SessionId(101));
+        let Report::Checkpoint { session, .. } = run.next().await else {
+            panic!("want the checkpoint of the empty page");
+        };
+        run.actor.check(session, Vec::new());
+        let walked = run.end().await;
+        assert_eq!(
+            (walked.session, walked.status, walked.window),
+            (SessionId(101), Status::Ok, w)
+        );
+        assert!(run.reports.try_recv().is_err(), "an end row before the id");
+
+        gate.open.add_permits(8);
+        let end = run.end().await;
+        assert_eq!(
+            (end.session, end.status, end.ended_ms),
+            (first.session, Status::Ok, first.started_ms + 24 * 3_600_000)
+        );
+        let next = loop {
+            match run.next().await {
+                Report::SessionOpen(o) if o.method == Method::Live => break o,
+                Report::SessionOpen(_) | Report::SessionEnd(_) => {}
+                other => panic!("want the next live session, got {other:?}"),
+            }
+        };
+        assert_eq!(next.session, SessionId(2));
+        assert!(next.started_ms >= walked.ended_ms);
+    }
+
     /// Property (#1409, hostile): a recovery that the relay refuses (`CLOSED`) answers nothing, so the session of the
     /// live `REQ` that waited at its request ends no gap. The relay sends `CLOSED` for the recovery, then the live
     /// `EOSE`, and drops the socket 20 s later: the next connection asks the gap from the same `since`
@@ -3173,6 +3331,78 @@ mod actor {
                 "{case:?}: {text:?}"
             );
         }
+    }
+
+    /// Renews the live session of a scripted relay that answered its first `REQ` with `EOSE`: the relay reads the
+    /// `CLOSE` of `live` and the `REQ` of `live-1`; the reports up to then are read.
+    async fn renewed(
+        run: &mut Run,
+        tx: &mut futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>,
+        texts: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        assert_eq!(next_text(texts).await, r#"["REQ","live",{"limit":0}]"#);
+        tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(24 * 3_600 + 5)).await;
+        assert_eq!(any_text(texts).await, r#"["CLOSE","live"]"#);
+        assert_eq!(any_text(texts).await, r#"["REQ","live-1",{"limit":0}]"#);
+        drain(run).await;
+    }
+
+    /// Hostile (#1589 review): an event of the subscription that the renewal replaced, after the new one was answered,
+    /// answers nothing, also while the next session waits for its 60 s restart (`Live::owns`). The relay answers the
+    /// new `REQ`; the pause limit ends that session; then the relay sends an event of the old id, and one of the new
+    /// id. Only the second is a copy, in the id of the session that the restart opens. Source of truth: the frames
+    /// written here by hand.
+    #[tokio::test(start_paused = true)]
+    async fn stale_id_after_the_answer_is_no_copy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        renewed(&mut run, &mut tx, &mut texts).await;
+        tx.send(Message::text(r#"["EOSE","live-1"]"#))
+            .await
+            .unwrap();
+        let answered = drain(&mut run).await;
+        assert!(
+            answered
+                .iter()
+                .any(|r| matches!(r, Report::SessionOpen(o) if o.method == Method::Live)),
+            "{answered:?}"
+        );
+        run.actor.hold_reads(true);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        run.actor.hold_reads(false);
+        let ended = drain(&mut run).await;
+        assert!(
+            ended
+                .iter()
+                .any(|r| matches!(r, Report::SessionEnd(e) if e.method == Method::Live)),
+            "the pause limit ends it: {ended:?}"
+        );
+        let events = fixtures::synthetic(2);
+        tx.send(Message::text(event_msg(&events[0]))).await.unwrap();
+        tx.send(Message::text(event_msg(&events[1]).replacen(
+            r#""live""#,
+            r#""live-1""#,
+            1,
+        )))
+        .await
+        .unwrap();
+        let mut reports = drain(&mut run).await;
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        reports.extend(drain(&mut run).await);
+        let restarted = reports
+            .iter()
+            .find_map(|r| match r {
+                Report::SessionOpen(o) if o.method == Method::Live => Some(o.session),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no restart: {reports:?}"));
+        assert_eq!(
+            copies(&reports),
+            [(events[1].id, Method::Live, restarted.0)],
+            "{reports:?}"
+        );
     }
 
     /// Property (#1409): a live subscription asked after a recovery request does not read the time from that request

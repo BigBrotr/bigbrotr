@@ -25,7 +25,7 @@ use crate::config::{COLD_PER_RELAY, Derived, Free};
 use stages::{Collect, Inputs};
 
 /// A collect whose tick is older than 3 ticks is `stale` (docs/spec/flow.md#status).
-const STALE_MS: i64 = 30_000;
+pub(crate) const STALE_MS: i64 = 30_000;
 /// The epochs whose chain times give `lag.chain_s`.
 const CHAIN_EPOCHS: u32 = 30;
 
@@ -81,7 +81,7 @@ pub(crate) struct View {
     pub(crate) by_bandwidth: bool,
 }
 
-/// The columns of the `governor` row that the text reads.
+/// The columns of the `governor` row that the text and the alert rules read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct GovernorRow {
     pub(crate) at_ms: i64,
@@ -95,6 +95,9 @@ pub(crate) struct GovernorRow {
     /// the first tick of a governor and a tick that could not read the counter measured nothing
     /// (docs/spec/flow.md#status).
     pub(crate) delayed: Option<u64>,
+    /// Rejected inserts in the last governor tick, from `stages.store.rejected_inserts`; `None` when the key is absent,
+    /// as for `delayed`.
+    pub(crate) rejected: Option<u64>,
     pub(crate) disk_free: u64,
     pub(crate) wanted: u64,
     /// `none`, `history` or `collection`.
@@ -204,6 +207,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         merges: g.m.map(f64::from),
         chain: g.l.map(f64::from),
         delayed: store("delayed_inserts"),
+        rejected: store("rejected_inserts"),
         disk_free: unsigned(g.disk_free),
         wanted: unsigned(g.wanted),
         guard: g.guard.as_str().to_owned(),
@@ -600,7 +604,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 "status-row",
                 "the part of collect in the governor row cannot be read".into(),
                 500,
-                format!("stages.collect: {}", text::visible(&why)),
+                format!("stages.collect: {}", crate::render::inert(&why)),
                 vec!["docker compose logs collect --tail 50".into()],
             ),
             1,
@@ -608,7 +612,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
         Err(Failed::NoRelay(url)) => crate::ended(
             Err(Failure::not_found(
                 "no relay has this URL".into(),
-                format!("{}: no relay of the registry has this URL", text::visible(&url)),
+                format!("{}: no relay of the registry has this URL", crate::render::inert(&url)),
                 vec!["bigbrotr relay list".into()],
             )),
             out,
@@ -620,7 +624,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 503,
                 format!(
                     "{}: the relay is in the registry, and collect has written no row for it yet",
-                    text::visible(&url)
+                    crate::render::inert(&url)
                 ),
                 vec!["docker compose up -d collect".into()],
             ),
@@ -630,4 +634,4 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

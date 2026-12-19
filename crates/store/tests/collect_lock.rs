@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
@@ -15,7 +15,7 @@ use bigbrotr_core::{Access, KindPolicy, Level, Method, Received, SessionId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::doctor::{Invariants, run_waiting};
+use bigbrotr_store::ops::doctor::{Args, Invariants, run_with};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{Ack, Change, Epoch, SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
@@ -274,7 +274,10 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
         Err(Error::ClickHouse { .. })
     ));
     let first = holder(&db).await.unwrap();
-    assert_eq!(in_flight(run_waiting(db.store(), Duration::ZERO).await), 1);
+    assert_eq!(
+        in_flight(run_with(db.store(), Args::waiting(Duration::ZERO)).await),
+        1
+    );
 
     db.postgres()
         .execute("SELECT pg_terminate_backend($1)", &[&first])
@@ -297,7 +300,10 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     })
     .await;
     assert_eq!(epochs(&db).await, 1);
-    assert_eq!(in_flight(run_waiting(db.store(), Duration::ZERO).await), 1);
+    assert_eq!(
+        in_flight(run_with(db.store(), Args::waiting(Duration::ZERO)).await),
+        1
+    );
 
     // Doctor with no bound, stopped at its first read of `batch`, which comes after its first read of the record:
     // the test's connection holds the table until its COMMIT.
@@ -306,7 +312,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
         .await
         .unwrap();
     let reader = second(&db).await;
-    let run = tokio::spawn(async move { run_waiting(&reader, Duration::MAX).await });
+    let run = tokio::spawn(async move { run_with(&reader, Args::waiting(Duration::MAX)).await });
     let stopped = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
                    AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()";
     let doc = within(
@@ -679,6 +685,14 @@ async fn lock_free(db: &TempDb) {
         .unwrap();
 }
 
+/// The permit of a copy that the test sends to the chain, from a pool of its own: the test counts no pool. The chain
+/// shrinks it to the bytes of the rows, which are less than 1 MiB here.
+fn permit() -> Permit {
+    Pool::new(1 << 20, 0, 0)
+        .try_take(PoolKind::Live, 1 << 20)
+        .unwrap()
+}
+
 /// The copies of the 5 bodies of `synthetic(5)` that `relay` served, as the producer sends them to the chain.
 fn copies(relay: bigbrotr_core::RelayId) -> Vec<bigbrotr_core::verify::Admitted> {
     let policy = KindPolicy::all(Level::Full);
@@ -876,7 +890,11 @@ async fn lost_session_keeps_the_mark_false() {
 
     db.revoke_insert("sessions").await;
     for a in copies(relay) {
-        chain.tx.send(Item::Copy(a, Seen::New)).await.unwrap();
+        chain
+            .tx
+            .send(Item::Copy(a, Seen::New, permit()))
+            .await
+            .unwrap();
     }
     chain
         .tx

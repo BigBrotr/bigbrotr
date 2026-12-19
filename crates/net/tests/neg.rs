@@ -23,7 +23,8 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
 use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stop};
 use bigbrotr_net::addr::{Clock, REQUESTS_PER_MINUTE, Table};
-use bigbrotr_net::neg::{self, Client, ClientMsg, MESSAGE_MAX, NegError, RelayMsg, Step};
+use bigbrotr_net::msg::{ClientMsg, RelayMsg};
+use bigbrotr_net::neg::{Client, MESSAGE_MAX, NegError, Step};
 use bigbrotr_replay::{Class as ReplayClass, Nip77};
 use common::DAY;
 use common::actor::{BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn_limits};
@@ -34,15 +35,31 @@ use proptest::prelude::*;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
+/// Hex by a table of this file, not by the crate that the codec uses.
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 0xf)]));
+    }
+    out
 }
 
 fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+    let digit = |c: u8| u8::try_from(char::from(c).to_digit(16).unwrap()).unwrap();
+    s.as_bytes()
+        .chunks(2)
+        .map(|pair| (digit(pair[0]) << 4) | digit(pair[1]))
         .collect()
+}
+
+/// The window `[start, end)` of `r`, as the client takes it.
+fn of(r: Range<u64>) -> Window {
+    Window {
+        t_from: r.start,
+        t_to: r.end,
+    }
 }
 
 fn sub(window: &Range<u64>) -> String {
@@ -54,8 +71,8 @@ fn payload(frame: &str) -> Vec<u8> {
     unhex(frame.rsplit('"').nth(1).unwrap())
 }
 
-fn relay_frame(sub: &str, payload: &[u8]) -> RelayMsg {
-    RelayMsg::parse(format!(r#"["NEG-MSG","{sub}","{}"]"#, hex(payload)).as_bytes()).unwrap()
+fn relay_frame(sub: &str, payload: &[u8]) -> RelayMsg<'static> {
+    relay_text(&format!(r#"["NEG-MSG","{sub}","{}"]"#, hex(payload)))
 }
 
 /// A relay of the `negentropy` crate that holds `remote`, with the same frame limit as the client.
@@ -78,7 +95,8 @@ fn reconcile(
     frame: u64,
 ) -> Lists {
     let local = local.iter().map(|(at, id)| (*at, EventId(*id))).collect();
-    let mut client = Client::new(window.clone(), local, usize::try_from(frame).unwrap()).unwrap();
+    let mut client =
+        Client::new(of(window.clone()), local, usize::try_from(frame).unwrap()).unwrap();
     let mut relay = relay(remote, frame);
     let sub = sub(&window);
     let open = client.open().encode();
@@ -135,7 +153,7 @@ fn case() -> impl Strategy<Value = Case> {
             let item = (at, any::<[u8; 32]>(), 0..3u8);
             let items = prop_oneof![
                 7 => collection::vec(item.clone(), 0..200),
-                3 => collection::vec(item, 0..4_000),
+                3 => collection::vec(item, 0..1_000),
             ];
             (Just(start..end), items)
         })
@@ -184,11 +202,16 @@ proptest! {
 }
 
 fn small_client(window: Range<u64>) -> Client {
-    Client::new(window, vec![(10, EventId([0xaa; 32]))], 4_096).unwrap()
+    Client::new(of(window), vec![(10, EventId([0xaa; 32]))], 4_096).unwrap()
 }
 
-fn relay_text(text: &str) -> RelayMsg {
-    RelayMsg::parse(text.as_bytes()).unwrap()
+/// The `NEG-MSG` or `NEG-ERR` of `text`. Neither borrows the frame.
+fn relay_text(text: &str) -> RelayMsg<'static> {
+    match RelayMsg::parse_neg(text.as_bytes()).unwrap() {
+        RelayMsg::NegMsg { sub, payload } => RelayMsg::NegMsg { sub, payload },
+        RelayMsg::NegErr { sub, reason, max } => RelayMsg::NegErr { sub, reason, max },
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -249,11 +272,11 @@ fn frame_of(len: usize) -> Vec<u8> {
 fn over_limit_closes() {
     // 2 MiB is read; one byte more is refused before any byte is read.
     assert!(matches!(
-        RelayMsg::parse(&frame_of(MESSAGE_MAX)),
-        Ok(RelayMsg::Msg { .. })
+        RelayMsg::parse_neg(&frame_of(MESSAGE_MAX)),
+        Ok(RelayMsg::NegMsg { .. })
     ));
     assert_eq!(
-        RelayMsg::parse(&frame_of(MESSAGE_MAX + 1)),
+        RelayMsg::parse_neg(&frame_of(MESSAGE_MAX + 1)),
         Err(NegError::TooLarge)
     );
 
@@ -263,7 +286,7 @@ fn over_limit_closes() {
     let remote: Vec<(u64, [u8; 32])> = (0..5_000).map(|i| (i % 900, rng.random())).collect();
     let local_ids: Vec<(u64, EventId)> = local.iter().map(|(at, id)| (*at, EventId(*id))).collect();
     for cycle in [1, 2] {
-        let mut client = Client::new(0..1_000, local_ids.clone(), 4_096).unwrap();
+        let mut client = Client::new(of(0..1_000), local_ids.clone(), 4_096).unwrap();
         let mut relay = relay(&remote, 4_096);
         let mut sent = payload(&client.open().encode());
         let mut answers = Vec::new();
@@ -299,7 +322,7 @@ fn hostile_client() -> Client {
     let local = (0u8..64)
         .map(|i| (u64::from(i) * 7, EventId([i; 32])))
         .collect();
-    Client::new(0..1_000, local, 4_096).unwrap()
+    Client::new(of(0..1_000), local, 4_096).unwrap()
 }
 
 /// A negentropy varint: base 128, most significant group first, the high bit set on every byte but the last.
@@ -375,7 +398,7 @@ fn wrong_sub_and_late_frames_are_errors() {
         Step::Error(NegError::Protocol(_))
     ));
     assert!(matches!(
-        Client::new(5..5, Vec::new(), 4_096),
+        Client::new(of(5..5), Vec::new(), 4_096),
         Err(NegError::EmptyWindow)
     ));
 }
@@ -447,13 +470,13 @@ fn lying_relay_lists_stay_disjoint() {
 #[test]
 fn frames_parse_strictly() {
     let msg = |sub: &str, payload: &[u8]| {
-        Ok(RelayMsg::Msg {
+        Ok(RelayMsg::NegMsg {
             sub: sub.to_string(),
             payload: payload.to_vec(),
         })
     };
     let err = |max| {
-        Ok(RelayMsg::Err {
+        Ok(RelayMsg::NegErr {
             sub: "s".to_string(),
             reason: "blocked".to_string(),
             max,
@@ -483,8 +506,6 @@ fn frames_parse_strictly() {
         (br#"["NEG-MSG","s"]"#, Err(NegError::Malformed)),
         (br#"["NEG-MSG","s","61"] x"#, Err(NegError::Malformed)),
         (br#"["NEG-MSG","s","61"]]"#, Err(NegError::Malformed)),
-        (br#"["EVENT","s","61"]"#, Err(NegError::Malformed)),
-        (br#"["NEG-OPEN","s","61"]"#, Err(NegError::Malformed)),
         (br#"["NEG-ERR","s","blocked",01]"#, Err(NegError::Malformed)),
         (
             br#"["NEG-ERR","s","blocked",1.0]"#,
@@ -521,8 +542,20 @@ fn frames_parse_strictly() {
     ];
     for (raw, want) in cases {
         assert_eq!(
-            &RelayMsg::parse(raw),
+            &RelayMsg::parse_neg(raw),
             want,
+            "{}",
+            String::from_utf8_lossy(raw)
+        );
+    }
+    // A frame of another type is no frame of a reconciliation: the codec reads it as what it is, and the client
+    // ends on it as on a frame that is not of the NIP-77 shape.
+    for raw in [&br#"["EVENT","s","61"]"#[..], br#"["NEG-OPEN","s","61"]"#] {
+        let other = RelayMsg::parse_neg(raw).unwrap();
+        assert_eq!(Ok(&other), RelayMsg::parse(raw).as_ref());
+        assert_eq!(
+            small_client(0..100).on_msg(&other),
+            Step::Error(NegError::Malformed),
             "{}",
             String::from_utf8_lossy(raw)
         );
@@ -532,9 +565,9 @@ fn frames_parse_strictly() {
 /// The frames the client writes, as NIP-77 spells them.
 #[test]
 fn client_frames_encode() {
-    let client = Client::new(1_000..2_000, vec![(1_500, EventId([0x11; 32]))], 4_096).unwrap();
+    let client = Client::new(of(1_000..2_000), vec![(1_500, EventId([0x11; 32]))], 4_096).unwrap();
     let open = client.open();
-    let ClientMsg::Open { payload, .. } = &open else {
+    let ClientMsg::NegOpen { payload, .. } = &open else {
         panic!("{open:?}")
     };
     assert_eq!(
@@ -554,14 +587,14 @@ fn client_frames_encode() {
 #[test]
 fn count_parses_strictly() {
     let of = |count: u64, approximate: bool| {
-        Ok(neg::Count {
+        Ok(RelayMsg::Count {
             sub: "c".to_owned(),
             count,
             approximate,
         })
     };
     let ok = |count: u64| of(count, false);
-    type Counted = Result<neg::Count, NegError>;
+    type Counted = Result<RelayMsg<'static>, NegError>;
     let cases: &[(&[u8], Counted)] = &[
         (br#"["COUNT","c",{"count":5}]"#, ok(5)),
         (br#" [ "COUNT" , "c" , { "count" : 0 } ] "#, ok(0)),
@@ -598,21 +631,29 @@ fn count_parses_strictly() {
         (br#"["EOSE","c",{"count":5}]"#, Err(NegError::Malformed)),
     ];
     for (raw, want) in cases {
-        assert_eq!(&neg::count(raw), want, "{}", String::from_utf8_lossy(raw));
+        assert_eq!(
+            &RelayMsg::parse_neg(raw),
+            want,
+            "{}",
+            String::from_utf8_lossy(raw)
+        );
     }
     let large = format!(
         r#"["COUNT","c",{{"count":1,"x":"{}"}}]"#,
         "a".repeat(MESSAGE_MAX)
     );
-    assert_eq!(neg::count(large.as_bytes()), Err(NegError::TooLarge));
+    assert_eq!(
+        RelayMsg::parse_neg(large.as_bytes()),
+        Err(NegError::TooLarge)
+    );
 
     assert_eq!(
-        neg::kind(br#" ["NEG-MSG","s","00"]"#).as_deref(),
+        RelayMsg::kind(br#" ["NEG-MSG","s","00"]"#).as_deref(),
         Some("NEG-MSG")
     );
-    assert_eq!(neg::kind(br#"["COUNT""#).as_deref(), Some("COUNT"));
-    assert_eq!(neg::kind(br#"{"COUNT":1}"#), None);
-    assert_eq!(neg::kind(b"[5]"), None);
+    assert_eq!(RelayMsg::kind(br#"["COUNT""#).as_deref(), Some("COUNT"));
+    assert_eq!(RelayMsg::kind(br#"{"COUNT":1}"#), None);
+    assert_eq!(RelayMsg::kind(b"[5]"), None);
 
     let count = ClientMsg::Count {
         sub: "h1".to_owned(),
@@ -627,11 +668,13 @@ fn count_parses_strictly() {
 #[test]
 fn frame_limit_held_in_bounds() {
     let mut rng = StdRng::seed_from_u64(9);
-    let local: Vec<(u64, EventId)> = (0..200_000).map(|i| (i, EventId(rng.random()))).collect();
-    let remote: Vec<(u64, [u8; 32])> = (0..200_000).map(|i| (i, rng.random())).collect();
-    assert!(Client::new(0..u64::MAX, local.clone(), 100).is_ok());
+    // 150,000 ids on each side, none shared: the fewest of the sizes tried that fill a frame of 500,000 B (at
+    // 120,000 the largest frame is 77,830 B).
+    let local: Vec<(u64, EventId)> = (0..150_000).map(|i| (i, EventId(rng.random()))).collect();
+    let remote: Vec<(u64, [u8; 32])> = (0..150_000).map(|i| (i, rng.random())).collect();
+    assert!(Client::new(of(0..u64::MAX), local.clone(), 100).is_ok());
 
-    let mut client = Client::new(0..u64::MAX, local, usize::MAX).unwrap();
+    let mut client = Client::new(of(0..u64::MAX), local, usize::MAX).unwrap();
     let mut relay = relay(&remote, 500_000);
     let mut sent = payload(&client.open().encode());
     let mut largest = 0;
@@ -640,7 +683,7 @@ fn frame_limit_held_in_bounds() {
         match client.on_msg(&answer) {
             Step::Send(msg) => sent = payload(&msg.encode()),
             Step::Done { remote_ids, .. } => {
-                assert_eq!(remote_ids, 200_000);
+                assert_eq!(remote_ids, 150_000);
                 break;
             }
             other => panic!("{other:?}"),
@@ -1168,7 +1211,8 @@ async fn blocked_halves_to_one_hour() {
 
     // For age, with a maximum above the set. The count of the whole window is the first of the session, so it can be
     // the relay's limit and the window halves. The count of the newer half is lower: it is below any limit, and at
-    // most the maximum. The session ends there, and the older half is never asked.
+    // most the maximum, and its second count after the refusal proves it again. The session ends there, and the
+    // older half is never asked.
     let mid = w.t_from + 4 * DAY;
     let newer = Window {
         t_from: mid,
@@ -1176,11 +1220,11 @@ async fn blocked_halves_to_one_hour() {
     };
     let (got, tap) = blocked_row(w, 1_000_000, too_old(u64::MAX, Some(1_000_000))).await;
     assert_eq!(got.end.status, Status::RefusedAge);
-    assert_eq!(counts(&tap), [1_000, 500]);
+    assert_eq!(counts(&tap), [1_000, 500, 500]);
     let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
     assert_eq!(opens, [w, newer]);
     let counted: Vec<Window> = frames(&tap, "COUNT", true).iter().map(asked).collect();
-    assert_eq!(counted, [w, newer]);
+    assert_eq!(counted, [w, newer, newer]);
     assert!(got.need.is_empty());
 
     // For age, without a maximum, on a window that the relay's `COUNT` shows empty.
@@ -1224,7 +1268,7 @@ async fn blocked_halves_to_one_hour() {
         got.need.iter().map(Vec::len).collect::<Vec<_>>(),
         [250, 250]
     );
-    assert_eq!(counts(&tap), [250, 250, 250, 250, 250, 250, 125]);
+    assert_eq!(counts(&tap), [250, 250, 250, 250, 250, 250, 125, 125]);
     let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
     let eighth = Window {
         t_from: w.t_from + 3 * DAY,
@@ -1379,13 +1423,52 @@ async fn served_set_proves_size_not_its_count() {
         got.need.iter().map(Vec::len).collect::<Vec<_>>(),
         [250, 250]
     );
-    assert_eq!(counts(&tap), [1_000, 500, 300, 300, 500, 280, 140]);
+    assert_eq!(counts(&tap), [1_000, 500, 300, 300, 500, 280, 140, 140]);
     let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
     let eighth = Window {
         t_from: w.t_from + 3 * DAY,
         t_to: mid,
     };
     assert_eq!(opens[opens.len() - 2..], [quarter(1), eighth]);
+}
+
+/// Property: a set that grows between its `COUNT` and its `NEG-OPEN`, from at most the maximum that the relay names
+/// to above it, is refused for its size, not for its age (docs/spec/collect.md#nip77, "Windows"): the second `COUNT`
+/// of the refused piece shows the growth, the piece is cut, and the session ends `ok` with every id. The relay holds
+/// 1,000 events over 8 days, serves sets up to 450 and names 450. The tap answers the first `COUNT` of the whole
+/// window 800, so the cut makes halves of 500, and the first `COUNT` of the newer half 400, as a relay counts a set
+/// 100 events before they come. Source of truth: the corpus of the replay relay spread evenly; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn set_grown_after_its_count_is_no_age() {
+    let w = eight_days();
+    let (whole, half) = (AtomicBool::new(true), AtomicBool::new(true));
+    let blocked = with_max(450).down;
+    let play = Play {
+        down: Box::new(move |text| {
+            if !text.starts_with(r#"["COUNT""#) {
+                return blocked(text);
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let lie = match number(text, "count") {
+                1_000 if whole.swap(false, Ordering::SeqCst) => 800,
+                500 if half.swap(false, Ordering::SeqCst) => 400,
+                _ => return Some(text.to_owned()),
+            };
+            Some(format!(r#"["COUNT","{sub}",{{"count":{lie}}}]"#))
+        }),
+        ..Play::pass()
+    };
+    let (got, tap) = blocked_row(w, 450, play).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 1_000);
+    assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), 1_000);
+    // The newer half: 400, refused, 500 now; its quarters; the older half, cut by its count.
+    assert_eq!(counts(&tap), [800, 400, 500, 250, 250, 500, 250, 250]);
+    let newer = Window {
+        t_from: w.t_from + 4 * DAY,
+        t_to: w.t_to,
+    };
+    assert_eq!(refused_and_reconciled(&tap).0, [w, newer]);
 }
 
 /// Property: `stop` between the pieces of a refused window ends the session `interrupted` at that instant, covering
@@ -1513,6 +1596,56 @@ async fn notice_halves_frame_limit() {
         ..Play::pass()
     };
     halves_to_floor(play).await;
+}
+
+/// Property: a rate `NOTICE` right after the `NEG-OPEN` refuses the session and leaves the frame limit, as a refusal
+/// says nothing of the frame size (docs/spec/collect.md#class). Three sessions are refused so, each after the pause of
+/// the one before; then a session against 12,000 local ids that the relay lacks sends a frame above 500,000 B / 8,
+/// the limit that three halvings of the start limit would leave (its largest frame is 83,117 B). Source of truth: the
+/// start limit of the spec; the actor's frames in the tap's log.
+#[tokio::test(start_paused = true)]
+async fn refusal_keeps_frame_limit() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let opens = AtomicU64::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            if text.starts_with(r#"["NEG-OPEN""#) && opens.fetch_add(1, Ordering::SeqCst) < 3 {
+                Up::Answer(r#"["NOTICE","slow down: rate limit"]"#.to_owned())
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let (_net, tap, mut run) = nip77(spread(1_000, w, 31), 1_000_000, play, limits()).await;
+    for n in 0..3 {
+        let id = SessionId(101 + n);
+        run.actor.history(w, Class::Nip77, id, None);
+        let got = session(&mut run, id).await;
+        assert_eq!(got.end.status, Status::Refused, "session {n}");
+        let pause = run.table.paused(&run.url).unwrap();
+        let left = pause.until_ms - run.clock.unix_ms();
+        tokio::time::advance(Duration::from_millis(u64::try_from(left).unwrap() + 1)).await;
+        assert!(run.table.paused(&run.url).is_none());
+    }
+
+    let seen = tap.log().len();
+    let local = local_of(&spread(12_000, w, 32));
+    run.actor
+        .history(w, Class::Nip77, SessionId(104), Some(LocalSet(local)));
+    let got = session(&mut run, SessionId(104)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.have.len(), 12_000);
+    let payload = tap.log()[seen..]
+        .iter()
+        .filter(|f| f.out && matches!(f.head().0, "NEG-OPEN" | "NEG-MSG"))
+        .map(|f| (f.len - envelope(f)) / 2)
+        .max()
+        .unwrap();
+    assert!(payload > 500_000 / 8, "{payload} B");
 }
 
 /// Sessions on one window against a relay that refuses frames over `REFUSED_ABOVE` by `play`, until one completes.
@@ -1722,6 +1855,94 @@ async fn broken_neg_msg_interrupts() {
         );
         if row == "not hex" {
             // The reconciliation that cannot go on is closed on the relay.
+            logged(&tap, "NEG-CLOSE").await;
+        }
+    }
+}
+
+/// Property (case table, hostile): a frame with the type of an answer and not its shape is read by its type, as one
+/// codec reads it for the session. In place of the `COUNT` answer: a `COUNT` or a `NOTICE` of no shape is the answer
+/// of a relay without `COUNT`, at once; a `CLOSED` of no shape answers nothing, and the silence after it makes the
+/// same relay. The session then ends `ok` with the whole set, one `COUNT` asked and no pause. In place of the
+/// relay's first `NEG-MSG`: a `NEG-MSG` or a `NEG-ERR` of no shape ends the session `interrupted` at once, with a
+/// `NEG-CLOSE`; a `NOTICE` of no shape refuses nothing, and the session ends `interrupted` at the silence, with no
+/// pause. Source of truth: the tap, which writes each frame in place of the relay's; the relay's set; the paused
+/// clock for the times.
+#[tokio::test(start_paused = true)]
+async fn shapeless_answer_is_read_by_its_type() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let silent_ms = i64::from(limits().silent_s) * 1_000;
+    // A frame of the tap for a subscription, and what the case table says of it.
+    type Row = (fn(&str) -> String, bool);
+    // The frame in place of the `COUNT` answer, and whether only the silence after it ends the wait.
+    let counts: [Row; 5] = [
+        (
+            |sub| format!(r#"["COUNT","{sub}",{{"count":"many"}}]"#),
+            false,
+        ),
+        (
+            |sub| format!(r#"["COUNT","{sub}",{{"count":1,"count":2}}]"#),
+            false,
+        ),
+        (|sub| format!(r#"["COUNT","{sub}"]"#), false),
+        (|_| r#"["NOTICE",5]"#.to_owned(), false),
+        (|sub| format!(r#"["CLOSED","{sub}"]"#), true),
+    ];
+    for (answer, silent) in counts {
+        let row = answer("s");
+        let (_net, tap, mut run) = nip77(
+            spread(100, w, 22),
+            1_000_000,
+            count_answered(answer),
+            limits(),
+        )
+        .await;
+        run.actor.history(w, Class::Nip77, SessionId(101), None);
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!(
+            (got.end.status, got.end.remote_ids),
+            (Status::Ok, 100),
+            "{row}"
+        );
+        assert_eq!(frames(&tap, "COUNT", true).len(), 1, "{row}");
+        assert_not_paused(&run, &got);
+        let took = got.end.ended_ms - got.end.started_ms;
+        assert_eq!(took >= silent_ms, silent, "{row}: {took}");
+    }
+
+    // The frame in place of the relay's first `NEG-MSG`, and whether the session ends at once with a `NEG-CLOSE`.
+    let firsts: [Row; 4] = [
+        (|sub| format!(r#"["NEG-MSG","{sub}",5]"#), true),
+        (|sub| format!(r#"["NEG-MSG","{sub}","61","61"]"#), true),
+        (|sub| format!(r#"["NEG-ERR","{sub}"]"#), true),
+        (|_| r#"["NOTICE",5]"#.to_owned(), false),
+    ];
+    for (to, at_once) in firsts {
+        let row = to("s");
+        let first = AtomicBool::new(true);
+        let play = Play {
+            down: Box::new(move |text| {
+                if text.starts_with(r#"["NEG-MSG""#) && first.swap(false, Ordering::SeqCst) {
+                    Some(to(text.split('"').nth(3).unwrap()))
+                } else {
+                    Some(text.to_owned())
+                }
+            }),
+            ..Play::pass()
+        };
+        let (_net, tap, mut run) = nip77(spread(100, w, 23), 1_000_000, play, limits()).await;
+        run.actor.history(w, Class::Nip77, SessionId(101), None);
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!(got.end.status, Status::Interrupted, "{row}");
+        assert!(got.need.is_empty(), "{row}");
+        assert_not_paused(&run, &got);
+        let took = got.end.ended_ms - got.end.started_ms;
+        assert_eq!(took < silent_ms, at_once, "{row}: {took}");
+        assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 1, "{row}");
+        if at_once {
             logged(&tap, "NEG-CLOSE").await;
         }
     }

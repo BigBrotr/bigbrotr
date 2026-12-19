@@ -54,10 +54,11 @@ pub use problem::{Budget, Estimate, ProblemDoc, ProblemFormat};
 pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
     DayEvents, Discovered, DnsCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Live, Nip11Check, OpenCheck, OpenSuccess, Pace, Phases, Reach, ReadCheck, Refused,
-    RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem, RelayLinks,
-    RelaysDoc, RelaysFormat, Removals, RetentionEntry, SeenOnlyHere, SelfLink, SessionItem,
-    SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage, YesNoUnknown,
+    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, Nip11Check, OpenCheck, OpenSuccess,
+    Pace, PaceFields, Phases, Reach, ReadCheck, Refused, RefusedAnswer, RegistryCounts, RelayAlert,
+    RelayDoc, RelayFormat, RelayItem, RelayLinks, RelaysDoc, RelaysFormat, Removals,
+    RetentionEntry, RuleError, SeenOnlyHere, SelfLink, SessionItem, SessionsDoc, SessionsFormat,
+    Sockets, SslCheck, Vantage, YesNoUnknown,
 };
 pub use status::{
     AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,

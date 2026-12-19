@@ -15,10 +15,12 @@ pub(crate) mod tap;
 pub(crate) mod tls;
 
 use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr};
 
 use bigbrotr_core::refusal::Closed;
-use bigbrotr_core::{EventId, Kind};
-use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Step, Walk, Window};
+use bigbrotr_core::{EventId, Kind, Window};
+use bigbrotr_net::dial::{Dns, Resolve};
+use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Step, Walk};
 use proptest::collection;
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
@@ -27,6 +29,18 @@ use proptest::test_runner::FileFailurePersistence;
 pub(crate) const MAX_REQUESTS: usize = 20_000;
 /// The window of the generated content.
 pub(crate) const DAY: u64 = 86_400;
+
+pub(crate) const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// The resolver of a test: every host name is the address of `self`, most often `LOOPBACK`, where the relays of
+/// the tests listen, one port each.
+pub(crate) struct At(pub(crate) IpAddr);
+
+impl Resolve for At {
+    async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
+        Ok(vec![self.0])
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ev {
@@ -160,7 +174,7 @@ pub(crate) fn drive(
             }
             Step::Check { stretch, saturated } => {
                 let served = known.iter().any(|e| {
-                    (stretch.from..stretch.to).contains(&e.created_at)
+                    (stretch.t_from..stretch.t_to).contains(&e.created_at)
                         && !saturated.contains(&e.created_at)
                         && kinds.is_none_or(|k| k.contains(&e.kind))
                         && !ids.contains(&e.id)
@@ -250,14 +264,14 @@ pub(crate) fn kinds() -> impl Strategy<Value = Option<Vec<Kind>>> {
 /// A window inside the day, the whole day in a quarter of the cases.
 pub(crate) fn window() -> impl Strategy<Value = Window> {
     prop_oneof![
-        1 => Just(Window { from: 0, to: DAY }),
+        1 => Just(Window { t_from: 0, t_to: DAY }),
         3 => (0..=DAY, 0..=DAY).prop_map(|(a, b)| Window {
-            from: a.min(b),
-            to: a.max(b),
+            t_from: a.min(b),
+            t_to: a.max(b),
         }),
     ]
 }
 
 pub(crate) fn asked(e: &Ev, w: Window, kinds: Option<&[Kind]>) -> bool {
-    (w.from..w.to).contains(&e.created_at) && kinds.is_none_or(|k| k.contains(&e.kind))
+    (w.t_from..w.t_to).contains(&e.created_at) && kinds.is_none_or(|k| k.contains(&e.kind))
 }

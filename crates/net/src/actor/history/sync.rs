@@ -2,8 +2,10 @@
 //! A `COUNT` sizes each piece of the window before its `NEG-OPEN`; a piece above the largest set the relay serves is
 //! cut by its count, and a piece that the relay refuses with `NEG-ERR blocked` is cut by the maximum it names, else
 //! halved, down to 1 h. A `blocked` that the relay's own numbers show is not for size is for age: the piece's proven
-//! size is at most the maximum the relay names, or at most a set it reconciled in the session. A count proves a size
-//! only when it is 0 or below another count of the session, since relays cut `COUNT` at a limit that no answer names.
+//! size is at most the maximum the relay names, or at most a set it reconciled in the session, by its `COUNT` before
+//! the `NEG-OPEN` and again by a second `COUNT` after the refusal, as the set can grow between the two. A count proves
+//! a size only when it is 0 or below another count of the session, since relays cut `COUNT` at a limit that no answer
+//! names.
 //! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`, then its
 //! bounds, its `COUNT` and the sizes of its lists as `Piece`. A refusal of a `COUNT`, a `NEG-OPEN` or the dial of the
 //! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. The session is all or nothing: it
@@ -18,8 +20,8 @@ use tokio_tungstenite::tungstenite::Message;
 use super::{Answer, AtZero, History, Read};
 use crate::actor::{LocalSet, Report, Running, request, write};
 use crate::dial::{Resolve, Socket};
-use crate::msg::{self, Filter};
-use crate::neg::{self, Client, ClientMsg, NegError, Step};
+use crate::msg::{ClientMsg, RelayMsg};
+use crate::neg::{self, Client, NegError, Step};
 use crate::refused;
 
 /// A piece of at most this many seconds that the relay still refuses for its size ends the session `refused_size`;
@@ -28,11 +30,10 @@ const HOUR: u64 = 3_600;
 /// The bytes of one id of the local set in RAM: its `created_at` and the id (docs/spec/flow.md#permits, item 4).
 const LOCAL_ID_BYTES: usize = 40;
 
-/// A part of the asked window, `[from, to)` on `created_at`, with the relay's `COUNT` of it once asked.
+/// A part of the asked window on `created_at`, with the relay's `COUNT` of it once asked.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Piece {
-    pub(super) from: u64,
-    pub(super) to: u64,
+    pub(super) w: Window,
     pub(super) count: Option<Count>,
 }
 
@@ -47,7 +48,7 @@ pub(super) struct Count {
 impl Piece {
     /// The whole hours of the piece, at least 1: the most pieces a cut by count makes of it.
     fn hours(&self) -> u64 {
-        ((self.to - self.from) / HOUR).max(1)
+        ((self.w.t_to - self.w.t_from) / HOUR).max(1)
     }
 
     /// The size of the relay's set in the piece, when its count proves it (docs/spec/collect.md#nip77, "Windows").
@@ -63,13 +64,15 @@ impl Piece {
     /// `k` pieces of equal length, the oldest first, so that the stack of the session takes the newest first; none is
     /// empty while `k` is at most the length.
     fn cut(&self, k: u64) -> Vec<Piece> {
-        let span = u128::from(self.to - self.from);
+        let span = u128::from(self.w.t_to - self.w.t_from);
         let k = u128::from(k).clamp(1, span.max(1));
-        let at = |i: u128| self.from + u64::try_from(span * i / k).unwrap_or(0);
+        let at = |i: u128| self.w.t_from + u64::try_from(span * i / k).unwrap_or(0);
         (0..k)
             .map(|i| Piece {
-                from: at(i),
-                to: at(i + 1),
+                w: Window {
+                    t_from: at(i),
+                    t_to: at(i + 1),
+                },
                 count: None,
             })
             .collect()
@@ -107,21 +110,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The local set holds a history permit to the end; a set that leaves no room in the whole history pool for one
     /// answer beside it can never run: `budget`, as with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, mut local: LocalSet) {
-        let asked = Filter {
-            kinds: None,
-            since: Some(w.t_from),
-            until: Some(w.t_to.saturating_sub(1)),
-            limit: None,
-        };
-        let nothing = Window {
-            t_from: w.t_to,
-            t_to: w.t_to,
-        };
-        let at = self.ctx.shared.clock.unix_ms();
-        let mut s = self
-            .ctx
-            .open(session, Method::Neg, asked, None, at, nothing)
-            .await;
+        let mut s = self.open_window(w, session, Method::Neg).await;
         // Sorted, so the slice of a piece is found by its bounds; no id twice, which the negentropy set refuses.
         local.0.sort_unstable();
         local.0.dedup();
@@ -169,11 +158,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Status::Ok;
         }
         // A stack: the newest piece is last, so it goes first.
-        let mut todo = vec![Piece {
-            from: w.t_from,
-            to: w.t_to,
-            count: None,
-        }];
+        let mut todo = vec![Piece { w, count: None }];
         // The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
         let mut cap = u64::try_from(neg::SET_MAX).unwrap_or(u64::MAX);
         let mut counts = true;
@@ -208,10 +193,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 } => {
                     let piece = Report::Piece {
                         session,
-                        window: Window {
-                            t_from: p.from,
-                            t_to: p.to,
-                        },
+                        window: p.w,
                         count: p.count.map(|c| c.n),
                         need: u64::try_from(need.len()).unwrap_or(u64::MAX),
                         have: u64::try_from(have.len()).unwrap_or(u64::MAX),
@@ -229,13 +211,29 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Reconciled::Blocked(max) => {
                     // The relay's own numbers rule out the size: the refusal is for the age of the window. It needs
                     // proof, since `refused_age` asks nothing further back. An empty piece is at most `served`.
-                    let age = p
-                        .size(top)
-                        .is_some_and(|n| n <= served || max.is_some_and(|m| n <= m));
-                    if age {
-                        return Status::RefusedAge;
+                    let age = |p: &Piece, top: u64| {
+                        p.size(top)
+                            .is_some_and(|n| n <= served || max.is_some_and(|m| n <= m))
+                    };
+                    if age(&p, top) {
+                        // The set can grow past the proof between its `COUNT` and its `NEG-OPEN`: its count of now
+                        // must prove it again. One request, at the end of the session.
+                        match self.count(&p).await {
+                            Counted::Of(c) => {
+                                p.count = Some(c);
+                                if !c.approximate {
+                                    top = top.max(c.n);
+                                }
+                                if age(&p, top) {
+                                    return Status::RefusedAge;
+                                }
+                            }
+                            // No count now: no proof, and the piece is cut as one refused for its size.
+                            Counted::Unsupported => counts = false,
+                            Counted::End(status) => return status,
+                        }
                     }
-                    if p.to - p.from <= HOUR {
+                    if p.w.t_to - p.w.t_from <= HOUR {
                         return Status::RefusedSize;
                     }
                     if let Some(m) = max {
@@ -261,8 +259,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let sub = self.sub().id;
         let msg = ClientMsg::Count {
             sub: sub.clone(),
-            since: p.from,
-            until: p.to - 1,
+            since: p.w.t_from,
+            until: p.w.t_to - 1,
         };
         let mut socket = match self.request(msg.encode(), 0).await {
             Ok(socket) => socket,
@@ -286,50 +284,48 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Counted::End(Status::Interrupted);
                 }
             };
-            let answer = match neg::kind(&text).as_deref() {
-                Some("COUNT") => match neg::count(&text) {
-                    Ok(c) if c.sub == sub => Counted::Of(Count {
-                        n: c.count,
-                        approximate: c.approximate,
-                    }),
-                    Ok(_) => continue,
-                    Err(_) => Counted::Unsupported,
-                },
+            let answer = match RelayMsg::parse_neg(&text) {
+                Ok(RelayMsg::Count {
+                    sub: of,
+                    count,
+                    approximate,
+                }) if of == sub => Counted::Of(Count {
+                    n: count,
+                    approximate,
+                }),
                 // A refusal pauses the host (docs/spec/collect.md#backoff); any other `CLOSED` or `NOTICE` makes a
                 // relay without `COUNT`.
-                Some("CLOSED") => match msg::RelayMsg::parse(&text) {
-                    Ok(msg::RelayMsg::Closed {
-                        sub: of,
-                        message,
-                        params,
-                    }) if of == sub => {
-                        let answer = refused::Answer::Closed {
-                            message: &message,
-                            params: params.as_deref(),
-                        };
-                        if self.ctx.refused(&answer).await {
-                            Counted::End(Status::Refused)
-                        } else {
-                            Counted::Unsupported
-                        }
+                Ok(RelayMsg::Closed {
+                    sub: of,
+                    message,
+                    params,
+                }) if of == sub => {
+                    let answer = refused::Answer::Closed {
+                        message: &message,
+                        params: params.as_deref(),
+                    };
+                    if self.ctx.refused(&answer).await {
+                        Counted::End(Status::Refused)
+                    } else {
+                        Counted::Unsupported
                     }
-                    _ => continue,
-                },
+                }
                 // The `COUNT` has no other answer yet: its answer ends this read.
-                Some("NOTICE") => match msg::RelayMsg::parse(&text) {
-                    Ok(msg::RelayMsg::Notice { message }) => {
-                        let answer = refused::Answer::Notice {
-                            text: &message,
-                            answered: false,
-                        };
-                        if self.ctx.refused(&answer).await {
-                            Counted::End(Status::Refused)
-                        } else {
-                            Counted::Unsupported
-                        }
+                Ok(RelayMsg::Notice { message }) => {
+                    let answer = refused::Answer::Notice {
+                        text: &message,
+                        answered: false,
+                    };
+                    if self.ctx.refused(&answer).await {
+                        Counted::End(Status::Refused)
+                    } else {
+                        Counted::Unsupported
                     }
-                    _ => Counted::Unsupported,
-                },
+                }
+                // A `COUNT` or a `NOTICE` that is not of its shape is still the answer.
+                Err(_) if matches!(RelayMsg::kind(&text).as_deref(), Some("COUNT" | "NOTICE")) => {
+                    Counted::Unsupported
+                }
                 // A late frame of an earlier request.
                 _ => continue,
             };
@@ -351,10 +347,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if let Err(status) = self.may_ask() {
             return Reconciled::End(status);
         }
-        let first = local.partition_point(|(at, _)| *at < p.from);
-        let end = local.partition_point(|(at, _)| *at < p.to);
+        let first = local.partition_point(|(at, _)| *at < p.w.t_from);
+        let end = local.partition_point(|(at, _)| *at < p.w.t_to);
         let ids = local[first..end].to_vec();
-        let Ok(mut client) = Client::new(p.from..p.to, ids, self.frame_limit) else {
+        let Ok(mut client) = Client::new(p.w, ids, self.frame_limit) else {
             return Reconciled::End(Status::Interrupted);
         };
         let sub = client.sub().to_owned();
@@ -409,42 +405,47 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
             };
             let answers = std::mem::replace(&mut fresh, false);
-            match neg::kind(&text).as_deref() {
-                Some("NEG-MSG" | "NEG-ERR") => {}
-                Some("NOTICE") => {
+            let msg = match RelayMsg::parse_neg(&text).map_err(|_| RelayMsg::kind(&text)) {
+                Ok(msg @ (RelayMsg::NegMsg { .. } | RelayMsg::NegErr { .. })) => msg,
+                Ok(RelayMsg::Notice { message }) => {
+                    // A `NOTICE` of the refused class while the `NEG-OPEN` waits refuses it
+                    // (docs/spec/collect.md#backoff, rule 5): the relay may still hold the reconciliation, so it is
+                    // closed. A refusal says nothing of the frame size, so it leaves the frame limit.
+                    let answer = refused::Answer::Notice {
+                        text: &message,
+                        answered,
+                    };
+                    if self.ctx.refused(&answer).await {
+                        self.neg_close(socket, &sub).await;
+                        return Reconciled::End(Status::Refused);
+                    }
                     if answers {
                         self.halve();
                     }
-                    // A `NOTICE` of the refused class while the `NEG-OPEN` waits refuses it
-                    // (docs/spec/collect.md#backoff, rule 5): the relay may still hold the reconciliation, so it is
-                    // closed.
-                    if let Ok(msg::RelayMsg::Notice { message }) = msg::RelayMsg::parse(&text) {
-                        let answer = refused::Answer::Notice {
-                            text: &message,
-                            answered,
-                        };
-                        if self.ctx.refused(&answer).await {
-                            self.neg_close(socket, &sub).await;
-                            return Reconciled::End(Status::Refused);
-                        }
+                    continue;
+                }
+                // Its subscription is unread: the frame of a reconciliation that cannot go on.
+                Err(Some(kind)) if kind == "NEG-MSG" || kind == "NEG-ERR" => {
+                    self.neg_close(socket, &sub).await;
+                    return Reconciled::End(Status::Interrupted);
+                }
+                // A `NOTICE` that is not of its shape refuses nothing.
+                Err(Some(kind)) if kind == "NOTICE" => {
+                    if answers {
+                        self.halve();
                     }
                     continue;
                 }
                 // A late frame of an earlier request.
                 _ => continue,
-            }
-            let Ok(msg) = neg::RelayMsg::parse(&text) else {
-                // Its subscription is unread: the frame of a reconciliation that cannot go on.
-                self.neg_close(socket, &sub).await;
-                return Reconciled::End(Status::Interrupted);
             };
             match &msg {
-                neg::RelayMsg::Msg { sub: of, payload } if *of == sub => {
+                RelayMsg::NegMsg { sub: of, payload } if *of == sub => {
                     s.frame(text.len());
                     largest = largest.max(u64::try_from(payload.len()).unwrap_or(u64::MAX));
                     rounds = rounds.saturating_add(1);
                 }
-                neg::RelayMsg::Err { sub: of, .. } if *of == sub => {}
+                RelayMsg::NegErr { sub: of, .. } if *of == sub => {}
                 // A late frame of an earlier reconciliation.
                 _ => continue,
             }
@@ -571,7 +572,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// `NEG-CLOSE` of a reconciliation that the relay still holds; a send that fails drops the socket.
     async fn neg_close(&mut self, mut socket: Socket, sub: &str) {
-        let close = ClientMsg::Close {
+        let close = ClientMsg::NegClose {
             sub: sub.to_owned(),
         };
         if write(&mut socket, Message::text(close.encode()))
@@ -582,8 +583,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The relay closed the socket or sent a `NOTICE` right after one of our NIP-77 frames: the frame limit halves,
-    /// down to the smallest the negentropy reference takes (docs/spec/collect.md#class).
+    /// The relay closed the socket or sent a `NOTICE` that refuses nothing right after one of our NIP-77 frames: the
+    /// frame limit halves, down to the smallest the negentropy reference takes (docs/spec/collect.md#class).
     fn halve(&mut self) {
         let min = usize::try_from(neg::FRAME_MIN).unwrap_or(usize::MAX);
         self.frame_limit = (self.frame_limit / 2).max(min);

@@ -1,0 +1,525 @@
+#![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
+
+use std::collections::BTreeSet;
+
+use bigbrotr_core::doc::RoleState;
+use bigbrotr_core::url::canonical;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::relay_status::{self, Tick};
+use bigbrotr_store::testkit::TempDb;
+
+use super::*;
+use crate::status::read;
+use crate::status::tests::{NOW, at, derived, governor, hostile_relay, part, rows};
+
+/// A row of the alerts table or of the warnings table of docs/spec/flow.md#alerts, as written; a warning has no
+/// severity cell.
+struct SpecRow {
+    name: String,
+    severity: Option<String>,
+    condition: String,
+    says: String,
+    fix: String,
+}
+
+fn flow_md() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/flow.md");
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The rows of the section `alerts`: a row of five cells is an alert, a row of four a warning.
+fn spec_rows(flow: &str) -> Vec<SpecRow> {
+    let start = flow.find("<a id=\"alerts\"></a>").unwrap();
+    let end = start + flow[start..].find("<a id=\"status\"></a>").unwrap();
+    flow[start..end]
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| {
+            let cells: Vec<String> = l
+                .trim()
+                .trim_matches('|')
+                .split('|')
+                .map(|c| c.trim().to_owned())
+                .collect();
+            let name = cells[0].trim_matches('`').to_owned();
+            let (severity, rest) = match cells.len() {
+                5 => (Some(cells[1].trim_matches('`').to_owned()), &cells[2..]),
+                4 => (None, &cells[1..]),
+                n => panic!("a row of {n} cells: {l}"),
+            };
+            SpecRow {
+                name,
+                severity,
+                condition: rest[0].clone(),
+                says: rest[1].clone(),
+                fix: rest[2].clone(),
+            }
+        })
+        .collect()
+}
+
+/// Where a clause of a condition cell holds, in the units of the input that the probe sets: seconds, a share, a
+/// count, or bytes.
+#[derive(Debug, PartialEq)]
+enum Start {
+    Above(f64),
+    Below(f64),
+    /// "credit 0": holds at 0.
+    Zero,
+    /// "any rejected insert": holds from 1.
+    Any,
+}
+
+/// Clause `index` of `cell` (clauses are split at ", or "): its start value and its hold time in seconds. A multiple
+/// of `disk_free_min` is in bytes of `disk_free_min`.
+fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
+    let clause = cell.split(", or ").nth(index).unwrap();
+    let (clause, hold_s) = match clause.split_once(" for ") {
+        Some((c, held)) => {
+            let min: u64 = held.strip_suffix(" min").unwrap().parse().unwrap();
+            (c, min * 60)
+        }
+        None => (clause, 0),
+    };
+    if clause.starts_with("any ") {
+        return (Start::Any, hold_s);
+    }
+    let compared = ["> ", " > ", " above ", " older than ", " below "]
+        .iter()
+        .find_map(|op| {
+            let at = if *op == "> " {
+                clause.starts_with(op).then_some(0)?
+            } else {
+                clause.find(op)?
+            };
+            Some((op.trim(), &clause[at + op.len()..]))
+        });
+    let Some((op, value)) = compared else {
+        assert!(clause.ends_with(" 0"), "no start value in {clause:?}");
+        return (Start::Zero, hold_s);
+    };
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let number = |w: &str| -> f64 {
+        match w.strip_suffix('%') {
+            Some(p) => p.parse::<f64>().unwrap() / 100.0,
+            None => w.parse().unwrap(),
+        }
+    };
+    let n = number(words[0]);
+    let v = match words.get(1).copied() {
+        Some("s") => n,
+        Some("ms") => n / 1000.0,
+        // "3 ticks (30 s)": the seconds in the parenthesis.
+        Some("ticks") => {
+            assert_eq!(words[3], "s)", "{clause:?}");
+            number(words[2].trim_start_matches('('))
+        }
+        Some("×") => {
+            assert_eq!(words[2], "`disk_free_min`", "{clause:?}");
+            n * disk_free_min
+        }
+        _ => n,
+    };
+    let start = if op == "below" {
+        Start::Below(v)
+    } else {
+        Start::Above(v)
+    };
+    (start, hold_s)
+}
+
+/// Each v0.2 rule of #556 (eight alerts, two warnings): the clause of its condition cell that v0.2 holds, and the
+/// input that the clause names, set in the units of `Start`.
+type Set = fn(&mut Inputs, f64);
+const PROBES: [(&str, usize, Set); 10] = [
+    ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
+    ("HistoryCreditZero", 0, |i, v| i.credit = v as u64),
+    ("InsertRejected", 0, |i, v| {
+        i.rejected_inserts = Some(v as u64)
+    }),
+    ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
+    ("DiskLow", 1, |i, v| i.disk_free = v as u64),
+    ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
+    ("SoleSourceHigh", 0, |i, v| i.sole_source = Some((7, v))),
+    ("RoleDown", 0, |i, v| {
+        i.roles = vec![("collect", (v * 1000.0) as i64)]
+    }),
+    ("PartsHigh", 0, |i, v| i.parts = Some(v)),
+    ("ChainSlow", 0, |i, v| i.chain = Some(v)),
+];
+
+/// The names of the rules that hold on `i`, in the order of `RULES`.
+fn holding(i: &Inputs) -> Vec<&'static str> {
+    RULES
+        .iter()
+        .filter(|r| (r.condition)(i).is_some())
+        .map(|r| r.name)
+        .collect()
+}
+
+fn rule(name: &str) -> &'static Rule {
+    RULES.iter().find(|r| r.name == name).unwrap()
+}
+
+/// The inputs of a running, calm installation: the status rows of the `status` tests at `NOW`.
+fn calm() -> Inputs {
+    inputs(&rows(governor(NOW, Some(part(NOW)))), &[], &derived(), NOW).unwrap()
+}
+
+// Property: the list holds exactly the eight alerts and two warnings of v0.2, once each; each has the severity, what
+// it says and the fix of its row, and the hold time and the start value of the clause of its condition that v0.2
+// holds: at the start value the condition does not hold, 1% past it, it does. Source of truth: the alerts table and
+// the warnings table of docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556.
+#[test]
+fn v02_rules_match_spec() {
+    // The parser on the forms of the table: a hold time, a second clause, a multiple, the seconds of the ticks.
+    assert_eq!(
+        clause("live lag p95 > 5 s for 5 min", 0, 1.0),
+        (Start::Above(5.0), 300)
+    );
+    assert_eq!(
+        clause(
+            "a in 14 days, or free below 2 × `disk_free_min` for 10 min",
+            1,
+            10.0
+        ),
+        (Start::Below(20.0), 600)
+    );
+    assert_eq!(
+        clause("a row is older than 3 ticks (30 s), or b", 0, 1.0),
+        (Start::Above(30.0), 0)
+    );
+    let spec = spec_rows(&flow_md());
+    let v02: BTreeSet<&str> = PROBES.iter().map(|p| p.0).collect();
+    let names: Vec<&str> = RULES.iter().map(|r| r.name).collect();
+    assert_eq!(names.iter().copied().collect::<BTreeSet<_>>(), v02);
+    assert_eq!(names.len(), v02.len(), "a rule twice: {names:?}");
+    let warnings: BTreeSet<&str> = spec
+        .iter()
+        .filter(|r| r.severity.is_none())
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(warnings, BTreeSet::from(["ChainSlow", "PartsHigh"]));
+
+    let base = calm();
+    assert_eq!(holding(&base), Vec::<&str>::new());
+    let disk_free_min = {
+        let view = status::build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
+        view.limits.refuse as f64
+    };
+    for (name, index, set) in PROBES {
+        let r = rule(name);
+        let row = spec
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("{name}: no row in flow.md#alerts"));
+        let severity = match row.severity.as_deref() {
+            Some("critical") => Severity::Critical,
+            Some("warn") => Severity::Warn,
+            None => Severity::Warning,
+            Some(s) => panic!("{name}: severity {s}"),
+        };
+        assert_eq!(r.severity, severity, "{name}");
+        assert_eq!(r.says, row.says, "{name}");
+        assert_eq!(r.fix, row.fix, "{name}");
+        let (start, hold_s) = clause(&row.condition, index, disk_free_min);
+        assert_eq!(r.hold_s, hold_s, "{name}");
+        let (under, over) = match start {
+            Start::Above(v) => (v, v * 1.01),
+            Start::Below(v) => (v, v * 0.99),
+            Start::Zero => (1.0, 0.0),
+            Start::Any => (0.0, 1.0),
+        };
+        let mut i = base.clone();
+        set(&mut i, under);
+        assert_eq!(holding(&i), Vec::<&str>::new(), "{name} at {start:?}");
+        set(&mut i, over);
+        assert_eq!(holding(&i), [name], "{name} past {start:?}");
+    }
+}
+
+// Property: the anchor is the alerts page of this release (`<major>.<minor>`) with the name in lower case and a
+// hyphen before each inner capital; no two rules share one. Source of truth: docs/spec/flow.md#alerts (`DiskLow` →
+// `#disk-low`), docs/spec/deploy.md#monitoring (`docs/0.5/alerts#backup-late` for v0.5) and the crate version.
+#[test]
+fn anchor_is_kebab() {
+    let version: Vec<&str> = env!("CARGO_PKG_VERSION").split('.').take(2).collect();
+    let page = format!("https://bigbrotr.com/docs/{}/alerts", version.join("."));
+    assert_eq!(anchor("DiskLow"), format!("{page}#disk-low"));
+    assert_eq!(
+        anchor("HistoryCreditZero"),
+        format!("{page}#history-credit-zero")
+    );
+    assert_eq!(anchor("BackupLate"), format!("{page}#backup-late"));
+    let all: BTreeSet<String> = RULES.iter().map(|r| anchor(r.name)).collect();
+    assert_eq!(all.len(), RULES.len());
+}
+
+// Property: for each rule one input past its start value makes that rule, and no other, hold, with its value; the
+// same input at the start value makes none hold. `InsertRejected` holds for one rejected insert, `RepeatedBodies`
+// above 1%, `ClockOffset` on the absolute offset; no rule holds on a value that the rows do not hold (no part of
+// collect, an engine that the governor could not read, no relay with a share). Source of truth: the start values
+// of docs/spec/flow.md#alerts and of docs/spec/flow.md#disk, written here by hand.
+#[test]
+fn conditions_at_start_values() {
+    type Edit = fn(&mut Inputs);
+    let cases: [(&str, Edit, Edit, &str); 11] = [
+        (
+            "LiveLagHigh",
+            |i| i.live_lag_p95_s = Some(5.01),
+            |i| i.live_lag_p95_s = Some(5.0),
+            "live lag p95 5.01 s",
+        ),
+        (
+            "HistoryCreditZero",
+            |i| i.credit = 0,
+            |i| i.credit = 1,
+            "credit 0",
+        ),
+        (
+            "InsertRejected",
+            |i| i.rejected_inserts = Some(1),
+            |i| i.rejected_inserts = Some(0),
+            "rejected inserts in the last governor tick: 1",
+        ),
+        (
+            "RepeatedBodies",
+            |i| i.repeated_bodies = Some(0.0101),
+            |i| i.repeated_bodies = Some(0.01),
+            "repeated bodies 1.01%",
+        ),
+        (
+            "DiskLow",
+            |i| i.disk_free = 20_000_000_000 - 1,
+            |i| i.disk_free = 20_000_000_000,
+            "free 20.00 GB below 20.00 GB",
+        ),
+        (
+            "ClockOffset",
+            |i| i.clock_offset_s = Some(0.101),
+            |i| i.clock_offset_s = Some(0.1),
+            "clock offset 101 ms",
+        ),
+        (
+            "ClockOffset",
+            |i| i.clock_offset_s = Some(-0.101),
+            |i| i.clock_offset_s = Some(-0.1),
+            "clock offset -101 ms",
+        ),
+        (
+            "SoleSourceHigh",
+            |i| i.sole_source = Some((912, 0.2501)),
+            |i| i.sole_source = Some((912, 0.25)),
+            "relay 912: sole source 25.0%",
+        ),
+        (
+            "RoleDown",
+            |i| i.roles = vec![("collect", 30_001)],
+            |i| i.roles = vec![("collect", 30_000)],
+            "collect status row 30 s old",
+        ),
+        (
+            "PartsHigh",
+            |i| i.parts = Some(301.0),
+            |i| i.parts = Some(300.0),
+            "parts 301",
+        ),
+        (
+            "ChainSlow",
+            |i| i.chain = Some(0.51),
+            |i| i.chain = Some(0.5),
+            "chain 51% of the epoch",
+        ),
+    ];
+    let base = calm();
+    // The limit of the shipped example file: `disk_free_min = "auto"`, 10 GB before the first partition.
+    assert_eq!(base.disk_alert, 20_000_000_000);
+    for (name, meets, under, value) in cases {
+        let mut i = base.clone();
+        meets(&mut i);
+        assert_eq!(holding(&i), [name], "{name}");
+        assert_eq!((rule(name).condition)(&i).as_deref(), Some(value));
+        let mut i = base.clone();
+        under(&mut i);
+        assert_eq!(holding(&i), Vec::<&str>::new(), "{name}");
+    }
+    let unread = Inputs {
+        live_lag_p95_s: None,
+        rejected_inserts: None,
+        repeated_bodies: None,
+        clock_offset_s: None,
+        sole_source: None,
+        roles: Vec::new(),
+        parts: None,
+        chain: None,
+        ..base
+    };
+    assert_eq!(holding(&unread), Vec::<&str>::new());
+}
+
+// Property: `InsertRejected` reads the inserts that the engine rejected in the last governor tick, never the column
+// `rejected`, the engine counter since its start: a row whose counter stays at 1 after one refusal holds nothing at the
+// ticks after it (0 in the tick), nor at a tick that measured nothing (no key); one refusal in the tick makes the rule,
+// and no other, hold. Source of truth: docs/spec/flow.md#status (`rejected_inserts`, the rejected inserts of its tick:
+// the column `rejected` is the engine counter) and #alerts (the alert ends after the refusal).
+#[test]
+fn insert_rejected_reads_the_tick() {
+    let at_tick = |key: Option<u64>| {
+        let mut g = governor(NOW, Some(part(NOW)));
+        g.rejected = 1;
+        if let Some(n) = key {
+            g.stages["store"]["rejected_inserts"] = n.into();
+        }
+        inputs(&rows(g), &[], &derived(), NOW).unwrap()
+    };
+    assert_eq!(holding(&at_tick(None)), Vec::<&str>::new());
+    assert_eq!(holding(&at_tick(Some(0))), Vec::<&str>::new());
+    let i = at_tick(Some(1));
+    assert_eq!(holding(&i), ["InsertRejected"]);
+    assert_eq!(
+        (rule("InsertRejected").condition)(&i).as_deref(),
+        Some("rejected inserts in the last governor tick: 1")
+    );
+}
+
+/// A relay of the registry with `share` as its sole-source share.
+async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
+    let id = db
+        .store()
+        .relay_id(&canonical(url).unwrap(), "operator")
+        .await
+        .unwrap()
+        .0;
+    let id = i32::try_from(id).unwrap();
+    let tick = Tick {
+        sole_source: share,
+        ..Tick::new(id)
+    };
+    relay_status::upsert_changed(db.postgres(), at(NOW - 5_000), &[tick])
+        .await
+        .unwrap();
+    id
+}
+
+// Property: from the status rows in PostgreSQL, read by a login that may only read, a `governor` row with one
+// rejected insert in its tick and credit 0 gives inputs on which `InsertRejected` and `HistoryCreditZero` hold and no
+// other rule, and no `alert_state` row is written: relay shares of NULL (not measured), of NaN and of 0.4% hold
+// nothing. Source of truth: docs/spec/flow.md#alerts (the rules, and Release: v0.2 evaluates no rule) and #status
+// (`rejected_inserts`), the rows written here.
+#[tokio::test]
+async fn inputs_from_status_rows() {
+    let db = TempDb::new().await;
+    let mut g = governor(NOW - 1_000, Some(part(NOW - 2_000)));
+    g.credit = 0;
+    g.rejected = 1;
+    g.stages["store"]["rejected_inserts"] = 1.into();
+    row::upsert(db.postgres(), &g).await.unwrap();
+    let hostile = hostile_relay(&db).await;
+    relay(&db, "wss://unmeasured.example.org", None).await;
+    relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
+
+    // A login that may only read: a write of this path would fail.
+    let user = format!("{}_ro", db.name());
+    db.postgres()
+        .batch_execute(&format!(
+            "CREATE ROLE {user} LOGIN PASSWORD 'ro'; GRANT SELECT ON ALL TABLES IN SCHEMA public TO {user}"
+        ))
+        .await
+        .unwrap();
+    let pg = db.postgres_url();
+    let (scheme, rest) = pg.split_once("://").unwrap();
+    let restricted = format!("{scheme}://{user}:ro@{}", rest.split_once('@').unwrap().1);
+    let got = async {
+        let mut c = Coordination::connect(&restricted).await?;
+        let rows = read(&mut c).await?;
+        let relays = c.relay_statuses().await?;
+        Ok::<_, bigbrotr_store::Error>((rows, relays))
+    }
+    .await;
+    db.postgres()
+        .batch_execute(&format!("DROP OWNED BY {user}; DROP ROLE {user}"))
+        .await
+        .unwrap();
+    let (rows, relays) = got.unwrap();
+    assert_eq!(relays.len(), 3);
+    let hostile = relays.iter().find(|l| l.url == hostile.as_str()).unwrap();
+    let i = inputs(&rows, &relays, &derived(), NOW).unwrap();
+    assert_eq!(
+        (i.sole_source, i.roles.clone()),
+        (
+            Some((hostile.row.tick.relay, f64::from(0.004_f32))),
+            vec![("collect", 2_000)]
+        )
+    );
+    assert_eq!(holding(&i), ["HistoryCreditZero", "InsertRejected"]);
+    let written: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM alert_state", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(written, 0);
+}
+
+// Property: the hostile and the race case of the inputs. A part of collect that `status` refuses gives no inputs. A
+// relay row with a share that is not a number hides no other relay: the highest share names its relay by id, with no
+// byte of any URL. A job's governor tick renews the row and keeps the part of a collect that stopped: `RoleDown` reads
+// the age of the part, never of the row, and holds exactly when `status` calls collect stale. A governor row with no
+// part of collect gives no role, so no `RoleDown`. Source of truth: docs/spec/flow.md#sole-source,
+// docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor that no collect feeds keeps the
+// part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
+#[tokio::test]
+async fn inputs_hostile_and_race() {
+    // A part of collect that no collect writes: no inputs, as no status.
+    assert!(matches!(
+        inputs(
+            &rows(governor(NOW, Some(serde_json::json!("garbage")))),
+            &[],
+            &derived(),
+            NOW
+        ),
+        Err(Unread::Collect(_))
+    ));
+    let db = TempDb::new().await;
+    let d = derived();
+    // Before any collect: a job's tick writes the row with no part.
+    row::upsert(db.postgres(), &governor(NOW - 1_000, None))
+        .await
+        .unwrap();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let i = inputs(&read(&mut c).await.unwrap(), &[], &d, NOW).unwrap();
+    assert_eq!(i.roles, Vec::new());
+    assert_eq!(holding(&i), Vec::<&str>::new());
+
+    let hostile = hostile_relay(&db).await;
+    relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
+    let flood = relay(&db, "wss://flood.example.net", Some(0.61)).await;
+    let relays = c.relay_statuses().await.unwrap();
+    for (part_ms, stale) in [(NOW - 30_000, false), (NOW - 30_001, true)] {
+        // collect's last tick, then the job's tick with no part: the row is new, the part is old.
+        row::upsert(db.postgres(), &governor(part_ms, Some(part(part_ms))))
+            .await
+            .unwrap();
+        row::upsert(db.postgres(), &governor(NOW - 1_000, None))
+            .await
+            .unwrap();
+        let rows = read(&mut c).await.unwrap();
+        let view = status::build(&rows, &d, NOW).unwrap();
+        assert_eq!(
+            view.doc.roles.collect.unwrap().state == RoleState::Stale,
+            stale
+        );
+        let i = inputs(&rows, &relays, &d, NOW).unwrap();
+        let mut want = vec!["SoleSourceHigh"];
+        if stale {
+            want.push("RoleDown");
+        }
+        assert_eq!(holding(&i), want, "part at {part_ms}");
+        let value = (rule("SoleSourceHigh").condition)(&i).unwrap();
+        assert_eq!(value, format!("relay {flood}: sole source 61.0%"));
+        for url in [hostile.as_str(), "wss://flood.example.net"] {
+            assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
+        }
+    }
+}

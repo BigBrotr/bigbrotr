@@ -569,3 +569,49 @@ async fn session_parts(db: &TempDb) -> u64 {
         .await
         .unwrap()
 }
+
+// Property: the view reads the kinds of a session note as the closed runs [first, last] that collect writes
+// (docs/spec/collect.md#sessions): a kind inside a run of `skipped`, or inside no run of `kept`, makes the session
+// unable to prove absence (unknown, not_provable, the session as proof); a kind between runs of `skipped`, or inside a
+// run of `kept`, leaves it the proof of absence. Each form has a run of one kind and a run of many, the kind at the
+// first and at the last of a run, the top kind 65535 in a run, and an empty `kept` (every kind skipped). Source of
+// truth: docs/spec/data.md#presence ("the kind of E not skipped in its filter") and the runs written here by hand for
+// E1, kind 1.
+#[tokio::test]
+async fn presence_reads_kind_runs() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    let cases = [
+        (r#""skipped":[[1,1]]"#, false),
+        (r#""skipped":[[0,1],[20000,29999]]"#, false),
+        (r#""skipped":[[0,0],[2,65535]]"#, true),
+        (r#""kept":[[1,1]]"#, true),
+        (r#""kept":[[1,3],[7,7]]"#, true),
+        (r#""kept":[[0,0],[2,5]]"#, false),
+        (r#""kept":[]"#, false),
+    ];
+    let (t_from, t_to) = WINDOW;
+    for (n, (note, proves)) in (30..).zip(cases) {
+        let url = format!("wss://n{n}.example");
+        relay(&db, n, &url).await;
+        let filter = format!(r#"{{"since":{t_from},"until":{},{note}}}"#, t_to - 1);
+        db.clickhouse()
+            .query_raw(&format!(
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+                 VALUES ({n}, {n}, 'anon', 'req', '{filter}', {t_from}, {t_to}, fromUnixTimestamp64Milli({S0}), \
+                 fromUnixTimestamp64Milli({}), 'ok')",
+                S0 + 6 * HOUR
+            ))
+            .execute()
+            .await
+            .unwrap();
+        let proof = session(u64::from(n), "req", t_from, t_to, "ok", 6);
+        let want = if proves {
+            answer(&url, "absent", "", Some(S0 + 6 * HOUR), &proof)
+        } else {
+            answer(&url, "unknown", "not_provable", None, &proof)
+        };
+        assert_eq!(presence(&db, &url, E1, AT).await, [want], "{note}");
+    }
+}

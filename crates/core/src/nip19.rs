@@ -1,6 +1,8 @@
 //! Every form of an event or author reference that a person pastes (docs/spec/api.md#conventions,
 //! docs/spec/cli.md#grammar): 64 lowercase hex, `note1…`, `nevent1…`, `npub1…`, `nprofile1…`, `naddr1…` (NIP-19)
 //! and the coordinate `kind:pubkey:d` (NIP-01). One `Input`, or one `Bad` reason that never holds the input.
+//! The `nsec1…` form of a secret key is no reference: `decode` refuses it, and `nsec` reads and writes it for the key
+//! files (docs/spec/security.md#secrets).
 //! Bech32 is BIP-173 (not bech32m) without the limit of 90 characters, which NIP-19 lifts; the limit is the
 //! 1 KiB of an event reference (docs/spec/security.md#input-limits).
 
@@ -34,7 +36,7 @@ pub struct Coordinate {
     pub d: String,
 }
 
-/// Why a reference is refused. A closed set: the CLI and the API name the reason, never the input.
+/// Why a reference or an `nsec1…` key is refused. A closed set: the CLI and the API name the reason, never the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Bad {
     /// More than `MAX_LEN` bytes.
@@ -43,7 +45,7 @@ pub enum Bad {
     Checksum,
     /// Upper and lower case letters in one bech32 string (BIP-173).
     MixedCase,
-    /// Not one of the forms: an unknown bech32 prefix, or no form at all.
+    /// Not one of the forms: another bech32 prefix, or no form at all.
     Prefix,
     /// The bech32 payload is not what its prefix holds: a length, a missing or repeated field, a `d` that is not
     /// UTF-8.
@@ -53,8 +55,11 @@ pub enum Bad {
     /// A kind outside the replaceable and addressable ranges, a replaceable kind with a non-empty `d`, or a
     /// `kind:pubkey:d` that is not three fields with a decimal kind.
     Coordinate,
-    /// `nsec1…`: a secret key. Refused before any other check, so its bytes are never read.
+    /// `nsec1…` given to `decode`: a secret key is no reference. Refused before its case or checksum is read, so its
+    /// bytes are never read.
     SecretKey,
+    /// An `nsec1…` whose 32 bytes are no secret key: zero, or at or above the order of the secp256k1 group.
+    KeyRange,
 }
 
 impl fmt::Display for Bad {
@@ -68,6 +73,7 @@ impl fmt::Display for Bad {
             Bad::Hex => "hex",
             Bad::Coordinate => "coordinate",
             Bad::SecretKey => "secret_key",
+            Bad::KeyRange => "key_range",
         })
     }
 }
@@ -82,6 +88,19 @@ enum Prefix {
     Nevent,
     Nprofile,
     Naddr,
+}
+
+impl Prefix {
+    fn of(hrp: &str) -> Option<Prefix> {
+        Some(match hrp {
+            "note" => Prefix::Note,
+            "npub" => Prefix::Npub,
+            "nevent" => Prefix::Nevent,
+            "nprofile" => Prefix::Nprofile,
+            "naddr" => Prefix::Naddr,
+            _ => return None,
+        })
+    }
 }
 
 /// The TLV types of NIP-19.
@@ -102,7 +121,14 @@ pub fn decode(s: &str) -> Result<Input, Bad> {
     if !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return hex32(s).map(|id| Input::Hex(EventId(id)));
     }
-    let (prefix, payload) = bech32_decode(s)?;
+    // A secret key: refused before its case or checksum is read, so its bytes are never read.
+    if s.as_bytes()
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"nsec1"))
+    {
+        return Err(Bad::SecretKey);
+    }
+    let (prefix, payload) = bech32_decode(s, Prefix::of)?;
     match prefix {
         Prefix::Note => Ok(Input::Event(EventId(bytes32(&payload)?))),
         Prefix::Npub => Ok(Input::Author(PubKey(bytes32(&payload)?))),
@@ -212,25 +238,15 @@ fn naddr(payload: &[u8]) -> Result<Coordinate, Bad> {
 /// The bech32 alphabet (BIP-173): the character of each 5-bit value.
 const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
-/// A BIP-173 string: its prefix and its payload in bytes.
-fn bech32_decode(s: &str) -> Result<(Prefix, Vec<u8>), Bad> {
-    let lower = s.to_ascii_lowercase();
-    if lower.starts_with("nsec1") {
-        return Err(Bad::SecretKey);
-    }
+/// A BIP-173 string: its prefix, as `prefix` names it (`None`: an unknown prefix), and its payload in bytes.
+fn bech32_decode<P>(s: &str, prefix: impl Fn(&str) -> Option<P>) -> Result<(P, Vec<u8>), Bad> {
     if s.bytes().any(|b| b.is_ascii_uppercase()) && s.bytes().any(|b| b.is_ascii_lowercase()) {
         return Err(Bad::MixedCase);
     }
+    let lower = s.to_ascii_lowercase();
     // '1' is not in the alphabet, so the last '1' ends the prefix.
     let (hrp, data) = lower.rsplit_once('1').ok_or(Bad::Prefix)?;
-    let prefix = match hrp {
-        "note" => Prefix::Note,
-        "npub" => Prefix::Npub,
-        "nevent" => Prefix::Nevent,
-        "nprofile" => Prefix::Nprofile,
-        "naddr" => Prefix::Naddr,
-        _ => return Err(Bad::Prefix),
-    };
+    let prefix = prefix(hrp).ok_or(Bad::Prefix)?;
     let values: Vec<u8> = data
         .bytes()
         .map(|c| {
@@ -325,4 +341,23 @@ fn to_five(payload: &[u8]) -> Vec<u8> {
         out.push((acc << (5 - bits)).to_le_bytes()[0] & 31);
     }
     out
+}
+
+/// The `nsec1…` form of a secret key (NIP-19): a form of a key file (docs/spec/security.md#secrets). Not a reference,
+/// so its own functions: `decode` above refuses it.
+pub mod nsec {
+    use super::{Bad, bech32_decode, bech32_encode, bytes32};
+    use crate::sign::SecretKey;
+
+    /// A secret key from its `nsec1…` form, in lower or upper case (BIP-173). Spaces and a final newline are not
+    /// trimmed: the reader of the file trims.
+    pub fn decode(s: &str) -> Result<SecretKey, Bad> {
+        let (_, payload) = bech32_decode(s, |hrp| (hrp == "nsec").then_some(()))?;
+        SecretKey::from_bytes(bytes32(&payload)?).ok_or(Bad::KeyRange)
+    }
+
+    /// The `nsec1…` form in lower case, which `decode` reads back.
+    pub fn encode(key: &SecretKey) -> String {
+        bech32_encode("nsec", &key.to_bytes())
+    }
 }

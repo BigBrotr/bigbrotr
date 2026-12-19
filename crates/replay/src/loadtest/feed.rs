@@ -45,7 +45,7 @@ pub struct Skipped {
 }
 
 impl Skipped {
-    fn add(&self, skip: Skip) {
+    pub(crate) fn add(&self, skip: Skip) {
         let at = match skip {
             Skip::Unread => 0,
             Skip::TooLarge => 1,

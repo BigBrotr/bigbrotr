@@ -187,8 +187,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn nip77(&mut self, now: u64) -> Result<Option<Step>, NoResult> {
         self.ready().await?;
         let piece = Piece {
-            from: now.saturating_sub(HOUR),
-            to: now,
+            w: Window {
+                t_from: now.saturating_sub(HOUR),
+                t_to: now,
+            },
             count: None,
         };
         let mut s = self.measure(Method::Neg);
@@ -241,8 +243,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The counts of a step: `ask` and `reconcile` count into a session, which the probe never reports.
     fn measure(&self, method: Method) -> Running {
         let at = self.ctx.shared.clock.unix_ms();
-        let none = Window { t_from: 0, t_to: 0 };
         self.ctx
-            .running(SessionId(0), method, Filter::default(), None, at, none)
+            .running(SessionId(0), method, Filter::default(), at)
     }
 }

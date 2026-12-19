@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::Pause;
-use bigbrotr_core::session::Status as RowStatus;
-use bigbrotr_core::{Class, EventId, Kind, Method, SessionId};
+use bigbrotr_core::session::Status;
+use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
 use bigbrotr_net::actor::Report;
-use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Status, Step, Walk, Window};
+use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Step, Walk};
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
 use common::actor::{Counter, Run, most_in_a_minute, replay, spawn, spawn_at, spawn_with};
@@ -132,7 +132,10 @@ fn saturated_second() {
     events.extend((0..5).map(|n| ev(1_000 + n, 1_500 + n, 1)));
     events.extend((0..10).map(|n| ev(2_000 + n, 500 + n, 3)));
     let relay = FakeRelay::new(&events, 500);
-    let w = Window { from: 0, to: 2_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
     let run = drive(Walk::new(w, None, 500), &relay, None, &events, None);
 
     let first = run
@@ -231,7 +234,10 @@ fn saturated_second() {
 fn short_page_is_not_end() {
     // One event a second; the relay cuts at 300, the walk asks 500.
     let events: Vec<Ev> = (0..2_000).map(|n| ev(n, n, 1)).collect();
-    let w = Window { from: 0, to: 2_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
     let run = drive(
         Walk::new(w, None, 500),
         &FakeRelay::new(&events, 300),
@@ -331,7 +337,10 @@ fn short_page_is_not_end() {
 
 #[test]
 fn out_of_filter_counted() {
-    let w = Window { from: 100, to: 300 };
+    let w = Window {
+        t_from: 100,
+        t_to: 300,
+    };
     let mut walk = Walk::new(w, Some(vec![Kind(1)]), 500);
     assert_eq!(
         request(&walk),
@@ -379,7 +388,14 @@ fn out_of_filter_counted() {
         };
         assert_eq!(
             (out.status, out.out_of_filter, out.window),
-            (status, 2, Window { from: 300, to: 300 })
+            (
+                status,
+                2,
+                Window {
+                    t_from: 300,
+                    t_to: 300
+                }
+            )
         );
     }
 
@@ -387,7 +403,10 @@ fn out_of_filter_counted() {
     // 600 events of kind 1 at second 1000 and answers each request that covers that second with `limit - 1` of them
     // and 1 event of kind 2 (under 1%). The walk cannot tell this relay from one that holds 499: only the gap is safe
     // for both, and the walk must not end `ok` with 101 events taken as absent.
-    let w = Window { from: 0, to: 2_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
     let mut walk = Walk::new(w, Some(vec![Kind(1)]), 500);
     let mut pages = 0;
     let out = loop {
@@ -431,13 +450,19 @@ fn out_of_filter_counted() {
 
 #[test]
 fn absence_spot_check() {
-    let w = Window { from: 0, to: 100 };
+    let w = Window {
+        t_from: 0,
+        t_to: 100,
+    };
     for (result, status, window) in [
         (CheckResult::Passed, Status::Ok, w),
         (
             CheckResult::Served,
             Status::Inconsistent,
-            Window { from: 100, to: 100 },
+            Window {
+                t_from: 100,
+                t_to: 100,
+            },
         ),
     ] {
         let mut walk = Walk::new(w, None, 500);
@@ -458,7 +483,14 @@ fn absence_spot_check() {
     }
 
     // An until below since ends the walk the same way.
-    let mut walk = Walk::new(Window { from: 10, to: 100 }, None, 500);
+    let mut walk = Walk::new(
+        Window {
+            t_from: 10,
+            t_to: 100,
+        },
+        None,
+        500,
+    );
     let at_since = [(nth(1), 10, Kind(1))];
     walk.on_page(&at_since, true);
     assert_eq!(request(&walk).until, 10);
@@ -472,7 +504,13 @@ fn absence_spot_check() {
     assert_eq!(run.checks, vec![(w, CheckResult::Served)]);
     assert_eq!(
         (run.outcome.status, run.outcome.window),
-        (Status::Inconsistent, Window { from: 100, to: 100 })
+        (
+            Status::Inconsistent,
+            Window {
+                t_from: 100,
+                t_to: 100
+            }
+        )
     );
 }
 
@@ -480,16 +518,19 @@ fn absence_spot_check() {
 fn refused_ends_at_point_reached() {
     // One event a second and a page of 5: each page moves 4 seconds, a checkpoint comes every 100 pages.
     let events: Vec<Ev> = (0..1_000).map(|n| ev(n, n, 1)).collect();
-    let w = Window { from: 0, to: 1_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 1_000,
+    };
     let relay = FakeRelay::new(&events, 5);
     let full = drive(Walk::new(w, None, 5), &relay, None, &events, None);
     let stretch = full.checks[0].0;
-    assert_eq!(stretch.to, 1_000);
-    assert!(stretch.from > 0 && stretch.from < 1_000);
+    assert_eq!(stretch.t_to, 1_000);
+    assert!(stretch.t_from > 0 && stretch.t_from < 1_000);
     assert_eq!(
         full.requests
             .iter()
-            .take_while(|f| f.until >= stretch.from)
+            .take_while(|f| f.until >= stretch.t_from)
             .count(),
         usize::try_from(CHECK_EVERY).unwrap()
     );
@@ -521,7 +562,7 @@ fn refused_ends_at_point_reached() {
     ];
     for (stop, status, covers) in cases {
         // Before the first checkpoint nothing is checked; after it the checked stretch is written.
-        for (at, from) in [(50, 1_000), (150, stretch.from)] {
+        for (at, from) in [(50, 1_000), (150, stretch.t_from)] {
             let run = drive(
                 Walk::new(w, None, 5),
                 &relay,
@@ -532,7 +573,13 @@ fn refused_ends_at_point_reached() {
             let from = if covers { from } else { 1_000 };
             assert_eq!(
                 (run.outcome.status, run.outcome.window),
-                (status, Window { from, to: 1_000 }),
+                (
+                    status,
+                    Window {
+                        t_from: from,
+                        t_to: 1_000
+                    }
+                ),
                 "{stop:?} at {at}"
             );
             assert!(
@@ -552,7 +599,10 @@ fn refused_ends_at_point_reached() {
 fn budget_checks_the_walked_stretch() {
     // One event a second and a page of 5: each page moves 4 seconds, a checkpoint comes every 100 pages.
     let events: Vec<Ev> = (0..1_000).map(|n| ev(n, n, 1)).collect();
-    let w = Window { from: 0, to: 1_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 1_000,
+    };
     let relay = FakeRelay::new(&events, 5);
     let full = drive(Walk::new(w, None, 5), &relay, None, &events, None);
     // Step 150 comes after the checkpoint, which took step 100: its request is the 150th.
@@ -566,18 +616,18 @@ fn budget_checks_the_walked_stretch() {
             Some((at, Stop::Budget)),
         );
         let walked = Window {
-            from: stopped + 1,
-            to: 1_000,
+            t_from: stopped + 1,
+            t_to: 1_000,
         };
         assert_eq!(
             (run.outcome.status, run.outcome.window),
             (Status::Budget, walked),
             "budget at {at}"
         );
-        assert_eq!(run.checks.last().unwrap().0.from, walked.from);
+        assert_eq!(run.checks.last().unwrap().0.t_from, walked.t_from);
         assert_eq!(run.requests.len(), request, "no page after the credit drop");
         assert!(
-            events[usize::try_from(walked.from).unwrap()..]
+            events[usize::try_from(walked.t_from).unwrap()..]
                 .iter()
                 .all(|e| run.ids.contains(&e.id))
         );
@@ -597,8 +647,8 @@ fn budget_checks_the_walked_stretch() {
         (
             Status::Inconsistent,
             Window {
-                from: 1_000,
-                to: 1_000
+                t_from: 1_000,
+                t_to: 1_000
             }
         )
     );
@@ -617,8 +667,8 @@ fn budget_checks_the_walked_stretch() {
         (
             Status::Budget,
             Window {
-                from: 1_000,
-                to: 1_000
+                t_from: 1_000,
+                t_to: 1_000
             }
         )
     );
@@ -636,7 +686,10 @@ fn budget_in_a_split_second() {
         .collect();
     events.extend((0..5).map(|n| ev(1_000 + n, 1_500 + n, 1)));
     let relay = FakeRelay::new(&events, 500);
-    let w = Window { from: 0, to: 2_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
     let full = drive(Walk::new(w, None, 500), &relay, None, &events, None);
     let first = full
         .requests
@@ -653,8 +706,8 @@ fn budget_in_a_split_second() {
         Some((first, Stop::Budget)),
     );
     let walked = Window {
-        from: s + 1,
-        to: 2_000,
+        t_from: s + 1,
+        t_to: 2_000,
     };
     assert_eq!(run.requests.len(), first, "no request of the split");
     assert_eq!(run.checks, [(walked, CheckResult::Passed)]);
@@ -669,7 +722,10 @@ fn budget_in_a_split_second() {
 fn rejected_event_fills_the_page() {
     // A relay with a page of 500 sends 500 events of one second; one fails admission. The page is still full, so
     // the second is saturated, and the rejected event moves no boundary.
-    let w = Window { from: 0, to: 2_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
     let mut walk = Walk::new(w, None, 500);
     let events: Vec<Ev> = (0..499).map(|n| ev(n, 1_000, 1)).collect();
     walk.on_page(&page_of(&events), false);
@@ -697,7 +753,10 @@ fn rejected_event_fills_the_page() {
 /// Source of truth: the status table of collect.md#sessions, `interrupted` covers the stretch walked and checked.
 #[test]
 fn rejected_page_moves_nothing() {
-    let w = Window { from: 0, to: 2_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
     let interrupted = |walk: &Walk| {
         let Step::Done(out) = walk.next() else {
             panic!(
@@ -710,8 +769,8 @@ fn rejected_page_moves_nothing() {
             (
                 Status::Interrupted,
                 Window {
-                    from: 2_000,
-                    to: 2_000
+                    t_from: 2_000,
+                    t_to: 2_000
                 }
             )
         );
@@ -742,7 +801,10 @@ fn rejected_page_moves_nothing() {
 
 #[test]
 fn violation_covers_nothing() {
-    let w = Window { from: 0, to: 2_000 };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
     let mut walk = Walk::new(w, None, 500);
     walk.on_page(&page_of(&[ev(0, 1_500, 1)]), true);
     walk.on_violation();
@@ -754,8 +816,8 @@ fn violation_covers_nothing() {
         (
             Status::Violation,
             Window {
-                from: 2_000,
-                to: 2_000
+                t_from: 2_000,
+                t_to: 2_000
             }
         )
     );
@@ -771,11 +833,7 @@ async fn walk_to_end(
     run: &mut Run,
     session: SessionId,
     check: &[EventId],
-) -> (
-    Vec<Report>,
-    Vec<bigbrotr_core::Window>,
-    bigbrotr_net::actor::SessionEnd,
-) {
+) -> (Vec<Report>, Vec<Window>, bigbrotr_net::actor::SessionEnd) {
     let mut reports = Vec::new();
     let mut checkpoints = Vec::new();
     loop {
@@ -811,7 +869,7 @@ async fn against_replay() {
     assert_eq!(run.open().await.method, Method::Live);
 
     let second = SYNTHETIC_BASE - 1;
-    let w = bigbrotr_core::Window {
+    let w = Window {
         t_from: second,
         t_to: SYNTHETIC_BASE + 50_000,
     };
@@ -852,12 +910,8 @@ async fn against_replay() {
         let kind = SYNTHETIC_KINDS[usize::try_from(n % 4).unwrap()];
         ev(100_000 + n, second, kind)
     }));
-    let walked = Window {
-        from: w.t_from,
-        to: w.t_to,
-    };
     let pure = drive(
-        Walk::new(walked, None, 500),
+        Walk::new(w, None, 500),
         &FakeRelay::new(&content, 300),
         None,
         &content,
@@ -865,14 +919,14 @@ async fn against_replay() {
     );
     assert_eq!(
         (pure.outcome.status, pure.outcome.window),
-        (Status::Saturated, walked)
+        (Status::Saturated, w)
     );
     assert_eq!(
         (end.status, end.window.t_from, end.window.t_to),
         (
-            RowStatus::Saturated,
-            pure.outcome.window.from,
-            pure.outcome.window.to
+            Status::Saturated,
+            pure.outcome.window.t_from,
+            pure.outcome.window.t_to
         )
     );
     assert!(
@@ -924,7 +978,7 @@ async fn one_request_in_flight() {
     let mut run = spawn_at(Some(tap.addr), None);
     assert_eq!(run.open().await.method, Method::Live);
 
-    let w = bigbrotr_core::Window {
+    let w = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 2_000,
     };
@@ -944,9 +998,9 @@ async fn one_request_in_flight() {
             _ => {}
         }
     };
-    assert_eq!((end.status, end.window), (RowStatus::Ok, w));
+    assert_eq!((end.status, end.window), (Status::Ok, w));
     let (reports, _, second) = walk_to_end(&mut run, SessionId(102), &[]).await;
-    assert_eq!((second.status, second.window), (RowStatus::Ok, w));
+    assert_eq!((second.status, second.window), (Status::Ok, w));
     let mut fetched_copies: Vec<EventId> = reports
         .iter()
         .filter_map(|r| match r {
@@ -1015,7 +1069,7 @@ async fn silence_closes_interrupted() {
     let mut run = spawn(Some((&net, 0)), None);
     assert_eq!(run.open().await.method, Method::Live);
 
-    let w = bigbrotr_core::Window {
+    let w = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 10,
     };
@@ -1039,8 +1093,8 @@ async fn silence_closes_interrupted() {
     assert_eq!(
         (end.status, end.window, end.found, end.pages),
         (
-            RowStatus::Interrupted,
-            bigbrotr_core::Window {
+            Status::Interrupted,
+            Window {
                 t_from: w.t_to,
                 t_to: w.t_to
             },
@@ -1059,11 +1113,11 @@ async fn credit_and_pause_stop_the_next_page() {
     let net = replay(config_replay(fixtures::synthetic(10), Vec::new())).await;
     let mut run = spawn(Some((&net, 0)), None);
     assert_eq!(run.open().await.method, Method::Live);
-    let w = bigbrotr_core::Window {
+    let w = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 10,
     };
-    let nothing = bigbrotr_core::Window {
+    let nothing = Window {
         t_from: w.t_to,
         t_to: w.t_to,
     };
@@ -1071,7 +1125,7 @@ async fn credit_and_pause_stop_the_next_page() {
     run.pool.credit().set(0);
     run.actor.history(w, Class::Paged, SessionId(101), None);
     let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
-    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing));
+    assert_eq!((end.status, end.window), (Status::Budget, nothing));
 
     run.pool.credit().set(common::actor::POOL_BYTES);
     let until_ms = run.clock.unix_ms_at(tokio::time::Instant::now()) + 60_000;
@@ -1084,7 +1138,7 @@ async fn credit_and_pause_stop_the_next_page() {
     );
     run.actor.history(w, Class::Paged, SessionId(102), None);
     let (_, _, end) = walk_to_end(&mut run, SessionId(102), &[]).await;
-    assert_eq!((end.status, end.window), (RowStatus::Refused, nothing));
+    assert_eq!((end.status, end.window), (Status::Refused, nothing));
     assert_eq!(net.counters(0).reqs.len(), 1, "only the live REQ went out");
 }
 
@@ -1096,7 +1150,7 @@ async fn check_served_is_inconsistent() {
     let net = replay(config_replay(corpus.clone(), Vec::new())).await;
     let mut run = spawn(Some((&net, 0)), None);
     assert_eq!(run.open().await.method, Method::Live);
-    let w = bigbrotr_core::Window {
+    let w = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 10,
     };
@@ -1107,8 +1161,8 @@ async fn check_served_is_inconsistent() {
     assert_eq!(
         (end.status, end.window),
         (
-            RowStatus::Inconsistent,
-            bigbrotr_core::Window {
+            Status::Inconsistent,
+            Window {
                 t_from: w.t_to,
                 t_to: w.t_to
             }
@@ -1178,7 +1232,7 @@ async fn pushed_between_pages() {
     let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
     assert_eq!(
         (end.status, end.window),
-        (RowStatus::Ok, w),
+        (Status::Ok, w),
         "{:?}",
         end.rejected
     );
@@ -1240,7 +1294,7 @@ async fn other_frames_do_not_hold_a_page() {
     assert_eq!(end.ended_ms - run.clock.unix_ms_at(sent), 30_000);
     assert_eq!(
         (end.status, end.window, end.found),
-        (RowStatus::Interrupted, nothing(TEN), 0)
+        (Status::Interrupted, nothing(TEN), 0)
     );
     assert!(reports.iter().all(|r| !matches!(r, Report::Copy { .. })));
     // The frames at 5 to 25 s came before the end: they kept the socket busy, not the request open.
@@ -1329,7 +1383,7 @@ async fn blocked_report_is_no_silence() {
     assert_eq!(run.reports.len(), 64);
     tokio::time::advance(Duration::from_secs(60)).await;
     let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
-    assert_eq!((end.status, end.window), (RowStatus::Ok, w));
+    assert_eq!((end.status, end.window), (Status::Ok, w));
     let copies: HashSet<EventId> = reports
         .iter()
         .filter_map(|r| match r {
@@ -1352,7 +1406,7 @@ async fn until_reqs(net: &bigbrotr_replay::Handle, n: usize) {
 }
 
 /// The window of `fixtures::synthetic(10)`.
-const TEN: bigbrotr_core::Window = bigbrotr_core::Window {
+const TEN: Window = Window {
     t_from: SYNTHETIC_BASE,
     t_to: SYNTHETIC_BASE + 10,
 };
@@ -1365,7 +1419,7 @@ async fn walk_101(
     check: &[EventId],
 ) -> (
     Vec<(EventId, bigbrotr_core::permit::Permit)>,
-    Vec<bigbrotr_core::Window>,
+    Vec<Window>,
     bigbrotr_net::actor::SessionEnd,
 ) {
     let mut copies = Vec::new();
@@ -1422,7 +1476,7 @@ async fn check_at_credit_zero() {
     run.actor.history(TEN, Class::Paged, SessionId(101), None);
     let (copies, checkpoints, end) = walk_101(&mut run, Some(0), &[unknown]).await;
     assert_eq!(checkpoints, [TEN]);
-    assert_eq!((end.status, end.window), (RowStatus::Ok, TEN));
+    assert_eq!((end.status, end.window), (Status::Ok, TEN));
     assert_eq!(sorted(&copies), ids_of(&corpus));
     let history = tap.history();
     let check = history
@@ -1436,6 +1490,37 @@ async fn check_at_credit_zero() {
             .any(|f| !f.out && f.head() == ("EOSE", sub)),
         "its answer came"
     );
+    drop(copies);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Property (#1029): a copy that the walk drops gives its permit back at once. Rule 2 asks the oldest second of the
+/// first page again, so the relay sends its events twice; each second copy is `Seen` and goes nowhere. With every
+/// copy of the session held, the history pool holds exactly their bytes once the session ends: the reservation went
+/// back, and so did the permit of the dropped copy. Source of truth: the tap's log of the `EVENT`s the relay sent;
+/// the permits of the copies, each the size of its message.
+#[tokio::test(start_paused = true)]
+async fn seen_copy_gives_its_permit_back() {
+    let corpus = fixtures::synthetic(10);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    let (copies, _, end) = walk_101(&mut run, None, &[]).await;
+    assert_eq!((end.status, end.window), (Status::Ok, TEN));
+    assert_eq!(sorted(&copies), ids_of(&corpus));
+    let sent = tap
+        .history()
+        .iter()
+        .filter(|f| !f.out && f.head().0 == "EVENT")
+        .count();
+    let oldest = corpus.iter().map(|e| e.created_at).min().unwrap();
+    let twice = corpus.iter().filter(|e| e.created_at == oldest).count();
+    assert_eq!(sent, corpus.len() + twice, "the oldest second twice");
+    let held: u64 = copies.iter().map(|(_, p)| p.bytes()).sum();
+    assert_eq!(run.pool.in_use(PoolKind::History), held);
     drop(copies);
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
@@ -1465,12 +1550,12 @@ async fn page_at_credit_drop() {
 
     assert_eq!(sorted(&copies), ids_of(&corpus), "every event of the page");
     let oldest = corpus.iter().map(|e| e.created_at).min().unwrap();
-    let walked = bigbrotr_core::Window {
+    let walked = Window {
         t_from: oldest + 1,
         t_to: TEN.t_to,
     };
     assert_eq!(checkpoints, [walked]);
-    assert_eq!((end.status, end.window), (RowStatus::Budget, walked));
+    assert_eq!((end.status, end.window), (Status::Budget, walked));
     let reqs = net.counters(0).reqs;
     assert_eq!(reqs.len(), 3, "live, the page, the check: no second page");
     assert_eq!(reqs[2].filters[0].ids, Some(vec![unknown]));
@@ -1509,7 +1594,7 @@ async fn check_bad_body_at_credit_zero() {
 
     run.actor.history(TEN, Class::Paged, SessionId(101), None);
     let (copies, _, end) = walk_101(&mut run, Some(0), &[corpus[3].id]).await;
-    assert_eq!((end.status, end.window), (RowStatus::Ok, TEN));
+    assert_eq!((end.status, end.window), (Status::Ok, TEN));
     assert_eq!(end.rejected.get("bad_sig"), Some(&1));
     assert_eq!(
         sorted(&copies),
@@ -1575,7 +1660,7 @@ async fn page_past_reservation_ends_budget() {
     run.pool.credit().set(0);
 
     let (copies, checkpoints, end) = walk_101(&mut run, None, &[]).await;
-    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(TEN)));
+    assert_eq!((end.status, end.window), (Status::Budget, nothing(TEN)));
     assert!(checkpoints.is_empty());
     assert!(
         !copies.is_empty() && copies.len() < corpus.len(),
@@ -1595,8 +1680,8 @@ async fn page_past_reservation_ends_budget() {
 }
 
 /// `[t_to, t_to)`: a session that covers nothing of `w`.
-fn nothing(w: bigbrotr_core::Window) -> bigbrotr_core::Window {
-    bigbrotr_core::Window {
+fn nothing(w: Window) -> Window {
+    Window {
         t_from: w.t_to,
         t_to: w.t_to,
     }
@@ -1624,7 +1709,7 @@ async fn check_after_spent_reservation() {
         u64::try_from(last_page).unwrap() > CAP,
         "the last page spends its reservation"
     );
-    let w = bigbrotr_core::Window {
+    let w = Window {
         t_from: oldest,
         t_to: TEN.t_to,
     };
@@ -1650,7 +1735,7 @@ async fn check_after_spent_reservation() {
     };
     ids.sort_unstable();
     assert_eq!(ids, ids_of(&corpus));
-    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(w)));
+    assert_eq!((end.status, end.window), (Status::Budget, nothing(w)));
     let reqs = net.counters(0).reqs;
     assert_eq!(reqs.len(), 3, "live and two pages: no check");
     assert!(reqs.iter().all(|r| r.filters[0].ids.is_none()));
@@ -1697,13 +1782,13 @@ fn flood(sub: &str, wait: Duration) -> Vec<(Duration, String)> {
 }
 
 /// The `created_at` window that `page_at_credit_drop` walks and checks.
-fn walked_of_ten() -> bigbrotr_core::Window {
+fn walked_of_ten() -> Window {
     let oldest = fixtures::synthetic(10)
         .iter()
         .map(|e| e.created_at)
         .min()
         .unwrap();
-    bigbrotr_core::Window {
+    Window {
         t_from: oldest + 1,
         t_to: TEN.t_to,
     }
@@ -1719,7 +1804,7 @@ async fn budget_check_flooded() {
     let (_net, tap, mut run) = credit_drop_check(|sub| flood(sub, Duration::ZERO)).await;
     let (copies, checkpoints, end) = walk_101(&mut run, None, &[EventId([0xee; 32])]).await;
     assert_eq!(checkpoints, [walked_of_ten()]);
-    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(TEN)));
+    assert_eq!((end.status, end.window), (Status::Budget, nothing(TEN)));
     let read = tap
         .history()
         .iter()
@@ -1743,7 +1828,7 @@ async fn budget_check_unanswered() {
     assert_eq!(checkpoints, [walked_of_ten()]);
     assert_eq!(
         (end.status, end.window),
-        (RowStatus::Interrupted, nothing(TEN))
+        (Status::Interrupted, nothing(TEN))
     );
     drop(copies);
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
@@ -1783,10 +1868,7 @@ async fn credit_back_during_check() {
             _ => {}
         }
     };
-    assert_eq!(
-        (end.status, end.window),
-        (RowStatus::Budget, walked_of_ten())
-    );
+    assert_eq!((end.status, end.window), (Status::Budget, walked_of_ten()));
     drop(copies);
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
@@ -1866,7 +1948,7 @@ async fn page_cut_sends_no_check() {
     let (copies, checkpoints, end) =
         walk_101(&mut run, Some(common::actor::POOL_BYTES), &[held]).await;
     assert!(checkpoints.is_empty(), "{checkpoints:?}");
-    assert_eq!((end.status, end.window), (RowStatus::Budget, nothing(TEN)));
+    assert_eq!((end.status, end.window), (Status::Budget, nothing(TEN)));
     assert_eq!(sorted(&copies), ids_of(&corpus), "page 1 came in full");
     let history = tap.history();
     let reqs = history.iter().filter(|f| f.out && f.head().0 == "REQ");
@@ -1910,7 +1992,7 @@ async fn page_flood_after_events() {
     let tap = Tap::play(net.addr(0), play).await;
     let mut run = spawn_with(tap.addr, pool, Arc::new(Counter::default()));
     assert_eq!(run.open().await.method, Method::Live);
-    let w = bigbrotr_core::Window {
+    let w = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 2_000,
     };
@@ -1919,11 +2001,11 @@ async fn page_flood_after_events() {
     let (copies, checkpoints, end) = walk_101(&mut run, None, &[unknown]).await;
 
     assert_eq!(checkpoints.len(), 1, "{checkpoints:?}");
-    let checked = bigbrotr_core::Window {
+    let checked = Window {
         t_from: checkpoints[0].t_from,
         t_to: w.t_to,
     };
-    assert_eq!((end.status, end.window), (RowStatus::Budget, checked));
+    assert_eq!((end.status, end.window), (Status::Budget, checked));
     let got: BTreeSet<EventId> = copies.iter().map(|c| c.0).collect();
     assert!(
         corpus
@@ -1963,7 +2045,7 @@ async fn page_flood_after_events() {
 async fn sync_after_page_cut() {
     let (_net, tap, mut run) = page_cut().await;
     let (copies, _, end) = walk_101(&mut run, None, &[]).await;
-    assert_eq!(end.status, RowStatus::Budget);
+    assert_eq!(end.status, Status::Budget);
     drop(copies);
     run.pool.credit().set(common::actor::POOL_BYTES);
     run.actor.history(TEN, Class::Nip77, SessionId(102), None);
@@ -1972,7 +2054,7 @@ async fn sync_after_page_cut() {
     let (_, end) = run.until_end().await;
     assert_eq!(
         (end.session, end.status, end.window),
-        (SessionId(102), RowStatus::Ok, TEN)
+        (SessionId(102), Status::Ok, TEN)
     );
 
     let history = tap.history();
@@ -2021,7 +2103,7 @@ async fn host_ceiling() {
     assert_eq!(run.open().await.method, Method::Live);
     // The live `REQ` leaves the relay's minute before the walk starts.
     tokio::time::advance(std::time::Duration::from_secs(61)).await;
-    let w = bigbrotr_core::Window {
+    let w = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 6_000,
     };
@@ -2065,8 +2147,8 @@ async fn host_ceiling() {
     assert_eq!(
         (end.status, end.window),
         (
-            RowStatus::Refused,
-            bigbrotr_core::Window {
+            Status::Refused,
+            Window {
                 t_from: checkpoints[0].t_from,
                 t_to: w.t_to
             }
@@ -2089,13 +2171,13 @@ async fn host_ceiling() {
     ))
     .await;
     let from = net.counters(0).requests.len();
-    let w2 = bigbrotr_core::Window {
+    let w2 = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 1_000,
     };
     run.actor.history(w2, Class::Paged, SessionId(102), None);
     let (_, _, end) = walk_to_end(&mut run, SessionId(102), &[]).await;
-    assert_eq!((end.status, end.window), (RowStatus::Ok, w2));
+    assert_eq!((end.status, end.window), (Status::Ok, w2));
     let times = net.counters(0).requests;
     assert!(times.len() - from >= 20);
     assert_eq!(most_in_a_minute(&times[from..]), 9);

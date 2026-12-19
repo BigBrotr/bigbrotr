@@ -2,7 +2,7 @@
 //! event (a report of an actor, an acknowledged epoch, the end of a governor tick), never on a sleep.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
@@ -44,6 +44,7 @@ use crate::config;
 
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(60);
+const DAY_MS: i64 = 86_400_000;
 
 struct Loopback;
 
@@ -72,13 +73,16 @@ fn now_ms() -> i64 {
     .unwrap()
 }
 
-/// What an actor told collect about a session: its relay, method, open or final status, and its filter.
+/// What an actor told collect about a session: its relay, method, open or final status, and its filter; at its end,
+/// when it ended and its counts by reject reason.
 #[derive(Debug)]
 struct Saw {
     relay: RelayId,
     method: Method,
     status: Status,
     filter: String,
+    ended_ms: Option<i64>,
+    rejected: BTreeMap<String, u32>,
 }
 
 async fn next(saw: &mut mpsc::UnboundedReceiver<Saw>) -> Saw {
@@ -188,6 +192,7 @@ async fn guard_closes_subscriptions() {
         shares: shares.clone(),
         hub: None,
         refused: None,
+        board: Board::default(),
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -211,12 +216,16 @@ async fn guard_closes_subscriptions() {
                     method: o.method,
                     status: Status::Open,
                     filter: o.filter.clone(),
+                    ended_ms: None,
+                    rejected: BTreeMap::new(),
                 }),
                 Report::SessionEnd(e) => Some(Saw {
                     relay: e.relay,
                     method: e.method,
                     status: e.status,
                     filter: e.filter.clone(),
+                    ended_ms: Some(e.ended_ms),
+                    rejected: e.rejected.clone(),
                 }),
                 _ => None,
             };
@@ -643,12 +652,16 @@ fn tap(
                     method: o.method,
                     status: Status::Open,
                     filter: o.filter.clone(),
+                    ended_ms: None,
+                    rejected: BTreeMap::new(),
                 }),
                 Report::SessionEnd(e) => Some(Saw {
                     relay: e.relay,
                     method: e.method,
                     status: e.status,
                     filter: e.filter.clone(),
+                    ended_ms: Some(e.ended_ms),
+                    rejected: e.rejected.clone(),
                 }),
                 _ => None,
             };
@@ -740,6 +753,7 @@ impl Role {
         let map = admit::SharedMap::default();
         let shares = Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
+        let board = Board::default();
         let mut registry = Registry::default();
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
@@ -752,6 +766,7 @@ impl Role {
             shares: shares.clone(),
             hub: None,
             refused: Some(refused),
+            board: board.clone(),
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
@@ -768,7 +783,6 @@ impl Role {
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
         let shared = shared(ids, &NetMetrics::default(), &map);
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
-        let board = Board::default();
         let schema = SchemaLock::shared(db.store(), super::ROLE)
             .await
             .unwrap()
@@ -868,9 +882,14 @@ impl Role {
         .await;
     }
 
-    /// The clean stop of the role: the governor first, then the actors, whose last snapshots the rows write, then the
-    /// stage and the chain. Returns those snapshots.
+    /// The clean stop of the role at the wall clock (`stop_at`).
     async fn stop(self) -> BTreeMap<RelayId, net_status::Status> {
+        self.stop_at(SystemTime::now()).await
+    }
+
+    /// The clean stop of the role, in the order of `collect::run`: the governor first, then the actors, the stage and
+    /// the chain, then the rows write the last snapshot of each actor at `at`. Returns those snapshots.
+    async fn stop_at(self, at: SystemTime) -> BTreeMap<RelayId, net_status::Status> {
         let Role {
             actors,
             tap,
@@ -893,12 +912,11 @@ impl Role {
         for (relay, a) in actors {
             last.insert(relay, a.join().await);
         }
-        rows.last(SystemTime::now(), last.clone().into_iter().collect())
-            .await;
         drop(tap);
         forward.await.unwrap();
         stage.await.unwrap();
         chain.await.unwrap().unwrap();
+        rows.last(at, last.clone().into_iter().collect()).await;
         // As the role: after the last epoch. A lock lost with its connection is released already.
         let _ = schema.release().await;
         last
@@ -1518,6 +1536,168 @@ async fn status_row_of_a_removed_relay() {
     let row = row_of(&status_rows(&db).await, *relay);
     assert_eq!(row.at, back, "the last snapshot was not written");
     assert_eq!(from_row(&row.tick), from_snapshot(&last));
+    role.stop().await;
+}
+
+/// The `pinned` of the live cursor of `relay`, by SQL; `None` also with no cursor row.
+async fn live_pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
+    db.postgres()
+        .query_opt(
+            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            &[&i32::try_from(relay.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .and_then(|r| r.get(0))
+}
+
+// Property: the `relay_status` row of a relay that holds cold rows and had copies rejected holds the `pinned` of its
+// live cursor and the counts of the day by reject reason, as the session ends gave them; a relay with neither holds
+// NULL in both. A collect started again on the same day keeps those counts in the row, also when PostgreSQL refuses its
+// first write: the counts of the earlier process are taken once. Source of truth: the live cursor by SQL;
+// docs/spec/data.md#postgresql (`pinned`, `invalid`: counts by reject reason today); docs/spec/collect.md#verification
+// (the reject reasons, `too_large:<kind>`; `skipped` and `out_of_filter` are no reject) applied by hand to the
+// `rejected` map of the session end that the tap took before the stage; the mode text of `Hostile::Malformed` (one
+// message per reject reason) for the reasons by hand. Hostile: a relay answers each history `REQ` with every reject
+// reason first. Restricted: PostgreSQL refuses the first write of the rows after the restart. Race: the counts of the
+// day come before the first write of the restarted collect.
+#[tokio::test]
+async fn status_rows_pinned_and_invalid() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(3),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 2).await;
+    let (quiet, bad) = (relays[0].0, relays[1].0);
+    let wiring = || Wiring {
+        hot: Hot::History(BTreeSet::new()),
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(store_chain::Wall),
+        checks: true,
+    };
+    // Each tick is the `k`-th 10 s of the UTC day of `ms`: the ticks after the session end are of its day, and a day
+    // that changed in the run only moves them later.
+    let tick_at = |ms: i64, k: i64| at_ms(ms.div_euclid(DAY_MS) * DAY_MS + k * 10_000);
+    let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring()).await;
+    for (relay, url) in &relays {
+        role.spawn(*relay, url);
+        role.live(*relay, Status::Open).await;
+    }
+    // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 reach it.
+    let start_ms = now_ms();
+    for k in 1..=21 {
+        role.tick(tick_at(start_ms, k)).await;
+    }
+    assert_eq!(role.pool.credit().get(), calm().max);
+    // From now on relay 1 answers each `REQ` with the bad messages first: its live `REQ` went out before.
+    net.set_hostile(1, Some(Hostile::Malformed)).unwrap();
+    read_actors(&role.actors)[&bad].history(
+        bigbrotr_core::Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 100,
+        },
+        bigbrotr_core::Class::Paged,
+        SessionId(5_000),
+        None,
+    );
+    let ended = until(
+        &mut role.saw,
+        "the history session of the hostile relay",
+        |s| s.relay == bad && s.method == Method::Req && s.status != Status::Open,
+        |_| false,
+    )
+    .await;
+    net.set_hostile(1, None).unwrap();
+    let want: serde_json::Map<String, serde_json::Value> = ended
+        .rejected
+        .iter()
+        .filter(|(k, _)| !["skipped", "out_of_filter"].contains(&k.as_str()))
+        .map(|(k, n)| (k.clone(), serde_json::Value::from(*n)))
+        .collect();
+    let reasons: BTreeSet<&str> = want
+        .keys()
+        .map(|k| k.split_once(':').map_or(k.as_str(), |(r, _)| r))
+        .collect();
+    assert_eq!(
+        reasons,
+        BTreeSet::from([
+            "bad_json",
+            "duplicate_key",
+            "missing_field",
+            "bad_field",
+            "too_large",
+            "bad_id",
+            "bad_sig"
+        ]),
+        "{ended:?}"
+    );
+    // `too_large` by the kind of the stored event that the message was made from.
+    let kinds: BTreeSet<String> = synthetic(3)
+        .iter()
+        .map(|e| format!("too_large:{}", e.kind.0))
+        .collect();
+    assert!(want.keys().any(|k| kinds.contains(k)), "{want:?}");
+    let want = Some(serde_json::Value::Object(want));
+    let ended_ms = ended.ended_ms.unwrap();
+    let day = |k: i64| tick_at(ended_ms, k);
+    reached("the cold rows of the hostile relay pinned", || async {
+        role.cold.borrow().pinned.contains_key(&bad)
+    })
+    .await;
+    reached("the stage counted the rejects", || async {
+        role.board.invalid_on(day(22)).contains_key(&bad)
+    })
+    .await;
+    role.tick(day(22)).await;
+    let rows = status_rows(&db).await;
+    let row = row_of(&rows, bad);
+    assert!(live_pinned(&db, bad).await.is_some());
+    assert_eq!(
+        (row.tick.pinned, &row.tick.invalid),
+        (live_pinned(&db, bad).await, &want)
+    );
+    let row = row_of(&rows, quiet);
+    assert_eq!((row.tick.pinned, row.tick.invalid), (None, None));
+    assert_eq!(live_pinned(&db, quiet).await, None);
+
+    // Started again on the same day; PostgreSQL refuses the first write of the rows after their read.
+    role.stop_at(day(23)).await;
+    let mut role = Role::start_with(&db, Counter::from(10_000), calm(), wiring()).await;
+    for (relay, url) in &relays {
+        role.spawn(*relay, url);
+        role.live(*relay, Status::Open).await;
+    }
+    db.postgres()
+        .batch_execute(
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON relay_status \
+             FOR EACH ROW EXECUTE FUNCTION refuse();",
+        )
+        .await
+        .unwrap();
+    role.tick(day(24)).await;
+    db.postgres()
+        .batch_execute("DROP TRIGGER refuse ON relay_status")
+        .await
+        .unwrap();
+    role.tick(day(25)).await;
+    let rows = status_rows(&db).await;
+    let row = row_of(&rows, bad);
+    assert_eq!(row.at, day(25), "the restarted collect wrote no row");
+    assert_eq!(
+        (row.tick.pinned, &row.tick.invalid),
+        (live_pinned(&db, bad).await, &want)
+    );
+    let row = row_of(&rows, quiet);
+    assert_eq!((row.tick.pinned, row.tick.invalid), (None, None));
     role.stop().await;
 }
 

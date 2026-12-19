@@ -11,6 +11,7 @@
 
 mod cmd;
 mod lock;
+pub mod schema;
 pub mod users;
 
 use std::time::Duration;
@@ -141,6 +142,11 @@ pub const CLICKHOUSE: &[Migration] = &[
         version: 10,
         name: "detached_reads",
         sql: include_str!("../../../../migrations/clickhouse/0010_detached_reads.sql"),
+    },
+    Migration {
+        version: 11,
+        name: "presence_runs",
+        sql: include_str!("../../../../migrations/clickhouse/0011_presence_runs.sql"),
     },
 ];
 
@@ -540,6 +546,29 @@ impl Target {
         out.push_str(&text[last..]);
         out
     }
+
+    /// Where the views are: the database `bb` for the database `bigbrotr`, else this database with the prefix `bb_`
+    /// (`statement`).
+    pub fn views(&self) -> (&str, &str) {
+        if self.database == "bigbrotr" {
+            ("bb", "")
+        } else {
+            (&self.database, "bb_")
+        }
+    }
+
+    /// `text` that `statement` wrote into this engine, such as a view comment, with the names as the file wrote them:
+    /// `D.bb_` is `bb.`, `D.` is `bigbrotr.` and `D` is `bb` in a test database D. So a test database gives the text of
+    /// the database `bigbrotr`.
+    pub fn written(&self, text: &str) -> String {
+        let database = &self.database;
+        if database == "bigbrotr" {
+            return text.to_owned();
+        }
+        text.replace(&format!("{database}.bb_"), "bb.")
+            .replace(&format!("{database}."), "bigbrotr.")
+            .replace(database.as_str(), "bb")
+    }
 }
 
 /// ClickHouse has no transaction: the statements run one by one, and the ledger row is written after the last, so
@@ -764,6 +793,29 @@ mod tests {
              JOIN t_1_ab.bb_relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 't_1_ab'; \
              CREATE WORKLOAD reads SETTINGS max_concurrent_threads = 14"
         );
+    }
+
+    // Property: `written` gives back the text of the file from what `statement` wrote, in the database `bigbrotr` and
+    // in a test database, so a view comment reads the same in both. Source of truth: the text of the file itself.
+    #[test]
+    fn written_undoes_statement() {
+        let comment = "One id is bb.event_by_id; the rows of a day: bigbrotr.checks; the database bb, not abb_x.";
+        for database in ["bigbrotr", "t_1_ab"] {
+            let target = super::Target {
+                database: database.to_owned(),
+                reads_threads: 14,
+            };
+            assert_eq!(
+                target.written(&target.statement(comment)),
+                comment,
+                "{database}"
+            );
+        }
+        let test = super::Target {
+            database: "t_1_ab".to_owned(),
+            reads_threads: 14,
+        };
+        assert_eq!(test.views(), ("t_1_ab", "bb_"));
     }
 
     #[test]

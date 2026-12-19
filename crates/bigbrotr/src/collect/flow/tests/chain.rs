@@ -107,18 +107,18 @@ async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
 }
 
 // chain::cold_total_holds_history. Property: with the total cold quota at 64 MB, 40 replay relays serve events of all
-// 242 partitions by history and live; while the total holds, the
-// history pool gives no permit (its credit is 0 and its bytes in use never grow), a walk that needs one ends
-// `budget`, and the cold buffers go out at once; below 3/4 of the quota the hold ends and the history pool gets the
-// governor's credit again; no live session ends, as the live pool has room. Every event reaches the record, in 242
-// partitions. Source of truth: docs/spec/flow.md#cold-quota (items 1 to 3, the end at 3/4), docs/spec/flow.md#epoch
-// (300 s, 8,192 rows), docs/spec/collect.md#req-walk (rule 7, `budget` at credit 0); the quota and the sizes by
-// hand: 40 × 242 events of 7 kB by history and of 500 B by live are 73 MB, over the quota, and less than the quota
-// plus the quarter that a hold sends out, so the run holds once; each month has at most 80 rows, far under 8,192; the
-// chain clock never reaches 300 s, so only the hold sends a buffer out; the partitions by ClickHouse; `sessions
-// FINAL` by SQL. Hostile: relays that spread their events over every month. Race: the live rows of old months reach
-// the chain while the first history pages of the same relays come. Not checked here: that the cold bytes never pass
-// the quota. A row that comes during the hold still adds to the total, and its permit is gone (#1663).
+// 242 partitions by history and live; no published cold total passes the quota, as a row that does not fit keeps its
+// permit; while the total holds, the history pool gives no permit (its credit is 0 and its bytes in use never grow),
+// a walk that needs one ends `budget`, and the cold buffers go out at once; below 3/4 of the quota the hold ends and
+// the history pool gets the governor's credit again; no live session ends, as the live pool has room. Every event
+// reaches the record, in 242 partitions. Source of truth: docs/spec/flow.md#cold-quota (items 1 to 3, the end at
+// 3/4), docs/spec/flow.md#epoch (300 s, 8,192 rows), docs/spec/collect.md#req-walk (rule 7, `budget` at credit 0);
+// the quota and the sizes by hand: 40 × 242 events of 7 kB by history and of 500 B by live are 73 MB, over the quota,
+// and less than the quota plus the quarter that a hold sends out, so the run holds once; each month has at most 80
+// rows, far under 8,192; the chain clock never reaches 300 s, so only the hold sends a buffer out; the partitions by
+// ClickHouse; `sessions FINAL` by SQL. Hostile: relays that spread their events over every month. Race: the live
+// rows of old months reach the chain while the first history pages of the same relays come, and the rows in flight
+// when the hold begins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_total_holds_history() {
     const RELAYS: usize = 40;
@@ -224,9 +224,10 @@ async fn cold_total_holds_history() {
             .await;
             // Only the seal of an epoch ends a hold, and no epoch seals before the test moves the clock: each read
             // of the pool here is in the same hold as the read of `hold` before it. Two reads of the bytes in use
-            // span one seal; the hold did not end and start again at it: a hold starts at 64 MB or more of the
-            // 72.6 MB that the relays send, so after it at most 8.6 MB more come, and after its end below 48 MB the
-            // total stays under 56.6 MB, below the quota. A permit taken in the hold would raise the bytes in use.
+            // span one seal; the hold did not end and start again at it: a hold starts within one row (7 kB) of the
+            // 64 MB, of the 72.6 MB that the relays send, so after it at most 8.7 MB more come, and after its end
+            // below 48 MB the total stays under 56.7 MB, below the quota. A permit taken in the hold would raise the
+            // bytes in use.
             let mut in_use = role.pool.in_use(PoolKind::History);
             while role.cold.borrow().hold {
                 assert_eq!(
@@ -280,6 +281,10 @@ async fn cold_total_holds_history() {
     role.stop().await;
     watcher.await.unwrap();
     let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|c| c.total <= QUOTA),
+        "a total over the quota"
+    );
     // A hold ends only below 3/4 of the quota.
     for pair in seen.windows(2) {
         if pair[0].hold && !pair[1].hold {
@@ -295,13 +300,14 @@ async fn cold_total_holds_history() {
 
 // chain::cold_relay_quota_ends_only_its_live. Property: one replay relay sends events of all 242 partitions live
 // beside 3 relays of the current month: only it reaches 32 MB of cold bytes and stops its reads; its live session
-// ends by the pause limit and, once its rows went out and it read again, it asks its gap as `req`; no live session of
-// the other relays ends. Source of truth: docs/spec/flow.md#epoch (32 MB per relay; a pause over 10 s in 60 s ends
-// the live session and the gap returns as `req`), docs/spec/collect.md#live (rules 2 and 4: the restart after 60 s of
-// reading, the gap from the end of live coverage − 120 s); the replay log of the relays (the old-month bytes each
-// sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand: 242 × 10 events of 16 kB are 38.7 MB,
-// over 32 MB. Hostile: the relay of 242 months. Restricted: the total quota is the largest, so only the quota of one
-// relay holds.
+// ends by the pause limit and, once its rows went out and it read again, also after it filled its quota a second time,
+// it asks its gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#epoch (32 MB
+// per relay; a pause over 10 s in 60 s ends the live session and the gap returns as `req`), docs/spec/collect.md#live
+// (rules 2 and 4: the restart after 60 s of reading, the gap from the end of live coverage − 120 s); the replay log of
+// the relays (the old-month bytes each sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand:
+// 242 × 10 events of 16 kB are 38.7 MB, over 32 MB, and 64 more are 1 MB, over the 4 months of 11 events (0.7 MB)
+// that the last epoch of a drain takes. Hostile: the relay of 242 months, which sends more of them once it is read
+// again. Restricted: the total quota is the largest, so only the quota of one relay holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_ends_only_its_live() {
     const SIZE: usize = 16_000;
@@ -373,40 +379,62 @@ async fn cold_relay_quota_ends_only_its_live() {
     }
 
     // Its rows go out after their 300 s, 4 months an epoch; then it reads again, opens a new live session after 60 s
-    // of reading, and asks its gap as `req`.
-    clock.set(clock.now() + COLD_AGE_MS);
-    while role
-        .cold
-        .borrow()
-        .relays
-        .get(&hostile)
-        .copied()
-        .unwrap_or(0)
-        >= config::COLD_PER_RELAY
-    {
-        epoch(&mut role, &clock).await;
-    }
+    // of reading, and asks its gap as `req`. The frames that it sent before its reads stopped come in once they start
+    // again, so they can fill its quota again at any time; and once it reads again, it sends one more event of each of
+    // 64 months, which fills it again for sure. So each time it holds 32 MB the clock moves on by 300 s and epochs go
+    // out until it holds less.
+    let mut cold = role.cold.clone();
+    let mut again = false;
     let mut since = None;
     let mut reopened = false;
-    let wait = tokio::time::timeout(3 * DEADLINE, async {
-        while since.is_none() || !reopened {
-            let s = role.saw.recv().await.expect("the tap ended");
-            assert!(!(live_end(&s) && s.relay != hostile), "{s:?}");
-            if s.relay != hostile || s.status != Status::Open {
-                continue;
-            }
-            match s.method {
-                Method::Req => {
-                    let f: serde_json::Value = serde_json::from_str(&s.filter).unwrap();
-                    since = f["since"].as_u64();
-                }
-                Method::Live => reopened = true,
-                _ => {}
+    while since.is_none() || !reopened {
+        let held = cold
+            .borrow_and_update()
+            .relays
+            .get(&hostile)
+            .is_some_and(|&b| b >= config::COLD_PER_RELAY);
+        if held {
+            clock.set(clock.now() + COLD_AGE_MS);
+            epoch(&mut role, &clock).await;
+            continue;
+        }
+        if !again {
+            again = true;
+            for first in partitions().into_iter().take(64) {
+                let e = sized_at(SIZE, first + 2 * 86_400);
+                old.insert(e.id, e.to_json().len());
+                net.publish(0, e);
             }
         }
-    })
-    .await;
-    assert!(wait.is_ok(), "no gap and new live session in time");
+        // The hang guard of one wait, which holds the 60 s of reading: the drains before it take an epoch each, as
+        // many as the frames that come late need, so a guard of the whole would count the speed of the host.
+        let next = tokio::time::timeout(3 * DEADLINE, async {
+            tokio::select! {
+                s = role.saw.recv() => Some(s.expect("the tap ended")),
+                changed = cold.changed() => {
+                    changed.expect("the writer ended");
+                    None
+                }
+            }
+        })
+        .await
+        .expect("no gap and new live session in time");
+        let Some(s) = next else {
+            continue;
+        };
+        assert!(!(live_end(&s) && s.relay != hostile), "{s:?}");
+        if s.relay != hostile || s.status != Status::Open {
+            continue;
+        }
+        match s.method {
+            Method::Req => {
+                let f: serde_json::Value = serde_json::from_str(&s.filter).unwrap();
+                since = f["since"].as_u64();
+            }
+            Method::Live => reopened = true,
+            _ => {}
+        }
+    }
     // The pause counts once it ends: the relay stopped its reads for more than the 10 s limit.
     assert!(role.status(hostile).read_pause > Duration::from_secs(10));
     for (relay, _) in &relays[1..] {

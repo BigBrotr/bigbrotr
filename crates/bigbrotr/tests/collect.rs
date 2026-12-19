@@ -267,17 +267,27 @@ impl Draw {
 
 // Property: the record of a run holds each copy that the relays pushed after EOSE as one live sighting of that relay,
 // no other live sighting, and after a clean stop (exit 0, after the stop wrote the last snapshot of each actor, whose
-// live socket ended, into its relay status row) every invariant of doctor/1 is 0, in `doctor --json` and in SQL. Source of truth: the push list of
-// the replay server; the invariant rules of docs/spec/cli.md#doctor in SQL; docs/spec/flow.md#status.
+// live socket ended, into its relay status row) every invariant of doctor/1 is 0, in `doctor --json` and in SQL. The
+// events have their seconds in the 2,000 s before the test reads the clock, so in the current or the previous month,
+// both hot: the epoch after each copy writes it. Why: a cold month goes out at 8,192 rows or after 300 s
+// (docs/spec/flow.md#epoch, "Hot and cold months"), so the copies of a cold month that come after its last full
+// buffer wait 300 s, past the hang guard of the wait.
+// Source of truth: the push list of the replay server; the invariant rules of docs/spec/cli.md#doctor in SQL;
+// docs/spec/flow.md#status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replay_record_is_complete() {
+    const EVENTS: usize = 2_000;
     let db = TempDb::new().await;
     let net = replay(20, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 20).await;
 
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let mut draw = Draw(508);
-    for event in synthetic(2_000) {
+    for event in synthetic_at(EVENTS, now_s - u64::try_from(EVENTS).unwrap()) {
         let mut relays: Vec<usize> = (0..20).collect();
         let n = 1 + draw.next(20);
         for i in 0..n {
@@ -294,7 +304,7 @@ async fn replay_record_is_complete() {
         .iter()
         .map(|p| (hex::encode(p.id.0), ids[p.relay]))
         .collect();
-    assert!(pushed.len() > 2_000 * 5, "{}", pushed.len());
+    assert!(pushed.len() > EVENTS * 5, "{}", pushed.len());
     let want = u64::try_from(pushed.len()).unwrap();
     wait_until("every pushed copy is a live sighting", &c, || async {
         count(
@@ -922,7 +932,9 @@ async fn first_start_asks_no_gap() {
 // stop every invariant of doctor/1 is 0. ClickHouse is reached as the user `collect` (`common::role::env`).
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 6) and #live ("Recovery after a gap": events of the gap
 // get method `req`); NIP-01 (`since` includes its second); W read from the `batch` rows with the SQL of this file
-// before the restart; the events published to the replay relays and their `REQ` log.
+// before the restart; the events published to the replay relays and their `REQ` log; docs/spec/collect.md#sessions
+// (the `filter` holds the skipped kinds as closed runs) and #levels (ephemeral kinds 20000 to 29999 are `skip` by
+// default, and `live_only` runs with the default policy).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_asks_gap_from_w() {
     let db = TempDb::new().await;
@@ -965,7 +977,10 @@ async fn restart_asks_gap_from_w() {
         assert_eq!(since, gap_since(w), "relay {r}");
         assert!(until >= w_s, "relay {r}: until {until}, W {w_s}");
         let (_, filter, started, ..) = sessions.iter().find(|s| s.0 == *id).unwrap();
-        assert_eq!(filter, &format!(r#"{{"since":{since},"until":{until}}}"#));
+        assert_eq!(
+            filter,
+            &format!(r#"{{"since":{since},"until":{until},"skipped":[[20000,29999]]}}"#)
+        );
         assert_eq!(until, u64::try_from(started.div_euclid(1000)).unwrap());
         let row = rows.iter().find(|g| g.relay == *id).unwrap();
         assert_eq!(row.found, u64::try_from(inside.len()).unwrap(), "relay {r}");
@@ -1492,14 +1507,17 @@ async fn gap_session_claims_no_window() {
     assert_doctor_zero(&db);
 }
 
-// Property: a kill while the relays still send the answer of a gap `REQ` loses no event of the gap: the next start
-// asks each relay from its new W − 120 s, and every event of the first gap (signed at run time, inside both gaps) has
-// a `req` sighting of each relay after it, the bodies that the kill left without their sightings too; the invariants
-// are 0. The relays write one frame a second (`Slow`), so the kill comes after the first `req` copy is in the record
-// and before the last one.
-// Source of truth: docs/spec/collect.md#start-stop-crash (steps 3.1 and 6) and #live ("Recovery after a gap");
-// docs/spec/data.md (a crash between bodies and sightings); W from the `batch` rows by the SQL of this file; the
-// events published to the replay relays and their `REQ` log.
+// Property: a kill while the relays still send the answer of a gap `REQ` loses no event of the gap (from v0.2). The
+// second start sets each live `pos` to W1, the W of the first stop, and asks from W1 − 120 s. The relays write one
+// frame a second (`Slow`), so the kill comes after the first `req` copy is in the record and after W has moved into a
+// later second (W2), and before the last copy: no recovery answered its gap, and each `pos` is still W1. The third
+// start asks each relay again from W1 − 120 s, not from W2 − 120 s, and every event of the first gap (signed at run
+// time, W1 − 29 s to W1) has a `req` sighting of each relay after it, the bodies that the kill left without their
+// sightings too. The answered gaps leave each `pos` NULL after the clean stop; the invariants are 0.
+// Source of truth: docs/spec/collect.md#live ("the kept start of a gap": the `pos` statement, a stop while a recovery
+// was cut loses no gap, NULL once the recovery that answered it is acknowledged) and #start-stop-crash (steps 3.1 and
+// 6); docs/spec/data.md (a crash between bodies and sightings); W and the live cursors read by SQL; the events
+// published to the replay relays and their `REQ` log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_in_gap_answer() {
     const EVENTS: usize = 30;
@@ -1509,6 +1527,7 @@ async fn kill_in_gap_answer() {
     live_open(&db, &first, 2).await;
     let (status, log) = first.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let ids = relay_ids(&db, &net).await;
     let w1 = w_ms(&db).await;
     let w1_s = u64::try_from(w1.div_euclid(1000)).unwrap();
     // Seconds from W1 − 29 s to W1.
@@ -1529,28 +1548,27 @@ async fn kill_in_gap_answer() {
     }
 
     let second = live_only(&db, &urls(&net));
+    // W in a later second than W1: a start from W2 − 120 s would ask a `since` other than the one of the kept start.
     wait_until(
-        "a req copy of a gap answer is in the record",
+        "a req copy of a gap answer is in the record and W has moved into a later second",
         &second,
-        || async { count(&db, "SELECT count() FROM sightings WHERE method = 'req'").await > 0 },
+        || async {
+            count(&db, "SELECT count() FROM sightings WHERE method = 'req'").await > 0
+                && gap_since(w_ms(&db).await) > gap_since(w1)
+        },
     )
     .await;
     second.kill();
     engines_quiet(&db).await;
-    let w2 = w_ms(&db).await;
     let cut = pairs(&db, "req").await;
     assert!(
         cut.len() < 2 * EVENTS,
         "the kill came after the answers: {cut:?}"
     );
-    assert!(
-        gap_since(w2) <= first_s,
-        "the events start before the second gap: W2 {w2} ms, first second {first_s}"
-    );
+    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
 
-    // The kill can come after the `req` copies of the second start are in ClickHouse and before its first epoch is
-    // acknowledged: then W2 is W1 and its gap sessions are not in the record. So the wait counts the gap sessions that
-    // are new after the kill, those of the third start.
+    // The kill can come before the open row of a gap session of the second start is in the record. So the wait counts
+    // the gap sessions that are new after the kill, those of the third start.
     let killed: BTreeSet<(u32, i64)> = gap_rows(&db)
         .await
         .iter()
@@ -1578,13 +1596,9 @@ async fn kill_in_gap_answer() {
 
     for r in 0..2 {
         let since: Vec<Option<u64>> = gap_reqs(&net, r).iter().map(|f| f.since).collect();
-        assert_eq!(
-            since,
-            [Some(gap_since(w1)), Some(gap_since(w2))],
-            "relay {r}"
-        );
+        assert_eq!(since, [Some(gap_since(w1)); 2], "relay {r}");
     }
-    let ids = relay_ids(&db, &net).await;
+    assert_eq!(live_pos(&db, &ids).await, [None, None]);
     assert_eq!(pairs(&db, "req").await, copies(&events, &ids));
     assert_eq!(
         count(

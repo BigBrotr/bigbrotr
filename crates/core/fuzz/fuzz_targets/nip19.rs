@@ -1,8 +1,9 @@
 //! `nip19` (docs/spec/code.md#fuzz): no panic; decode then encode gives the input for every form `encode` writes;
-//! a coordinate with any `d` value round-trips.
+//! a coordinate with any `d` value round-trips; an `nsec1…` key that `nsec::decode` takes encodes to the input in
+//! lower case and is never a reference.
 #![no_main]
 
-use bigbrotr_core::nip19::{Input, decode, encode};
+use bigbrotr_core::nip19::{Bad, Input, decode, encode, nsec};
 use libfuzzer_sys::fuzz_target;
 
 const PUBKEY: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -25,6 +26,11 @@ fuzz_target!(|data: &[u8]| {
         if written {
             assert_eq!(canonical, input);
         }
+    }
+    // The key form. The input is fuzz data, no secret: the assertions may show it.
+    if let Ok(key) = nsec::decode(input) {
+        assert_eq!(nsec::encode(&key), input.to_ascii_lowercase());
+        assert_eq!(decode(input), Err(Bad::SecretKey));
     }
     // The bytes as the d of an addressable coordinate.
     let text = format!("30023:{PUBKEY}:{input}");

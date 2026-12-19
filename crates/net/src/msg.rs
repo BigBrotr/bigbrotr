@@ -1,5 +1,6 @@
-//! The NIP-01 message codec of a relay socket (docs/spec/collect.md#live): the relay messages that the actor reads
-//! and the client messages that it sends. Strict JSON for the frame; the event object is only delimited here, and
+//! The message codec of a relay socket: the relay messages that the actor reads and the client messages that it
+//! sends, of NIP-01 (docs/spec/collect.md#live) and, inside a NIP-77 session, of NIP-45 and NIP-77
+//! (docs/spec/collect.md#nip77). Strict JSON for the frame; the event object is only delimited here, and
 //! `core::verify::admit` reads it strictly. Every allocation holds bytes of the input, so the WebSocket message
 //! limit bounds it (docs/spec/code.md#fuzz, `relay_msg`).
 
@@ -7,6 +8,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use bigbrotr_core::{EventId, Kind};
+
+use crate::neg::{MESSAGE_MAX, NegError};
 
 /// A frame that is not a JSON array of a message type and its elements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,13 +32,52 @@ pub enum RelayMsg<'a> {
     },
     /// `["NOTICE", message]`. Relay text: never logged.
     Notice { message: String },
-    /// A frame of another type (`OK`, `AUTH`, `COUNT`, `NEG-*`, an unknown one): the actor counts it and drops
-    /// it. Its elements are not read.
+    /// `["COUNT", sub, {"count": n, …}]` (NIP-45). Members other than `count` and `approximate` (`hll`) are read
+    /// past.
+    Count {
+        sub: String,
+        count: u64,
+        /// The relay marked the count `approximate`: any value of the member but `false`, so that a relay that
+        /// writes it in another form is not taken at its word. An approximate count serves the cut of a window,
+        /// never as proof of its size.
+        approximate: bool,
+    },
+    /// `["NEG-MSG", sub, hex]` (NIP-77), the payload decoded.
+    NegMsg { sub: String, payload: Vec<u8> },
+    /// `["NEG-ERR", sub, reason]` (NIP-77), or with a 4th element: the largest set the relay serves
+    /// (docs/spec/collect.md#nip77, "Windows").
+    NegErr {
+        sub: String,
+        reason: String,
+        max: Option<u64>,
+    },
+    /// A frame of another type (`OK`, `AUTH`, an unknown one; for `parse` also `COUNT` and `NEG-*`): the actor
+    /// counts it and drops it. Its elements are not read.
     Other,
 }
 
 impl<'a> RelayMsg<'a> {
+    /// A frame as a NIP-01 reader takes it: the live socket, a walk, a request by ids, the validation. No request
+    /// of these has a `COUNT` or a `NEG-*` answer, so such a frame is `Other`, of any shape.
     pub fn parse(raw: &'a [u8]) -> Result<Self, Malformed> {
+        Self::read(raw, false).map_err(|_| Malformed)
+    }
+
+    /// A frame as a NIP-77 session takes it: `parse`, and `COUNT`, `NEG-MSG` and `NEG-ERR` in strict JSON of their
+    /// shape, each at most `MESSAGE_MAX` bytes; its length is checked before its elements are read.
+    pub fn parse_neg(raw: &'a [u8]) -> Result<Self, NegError> {
+        Self::read(raw, true)
+    }
+
+    /// The message type of a frame: the first string of its array, unchecked past it. `None`: no array that starts
+    /// with a string. A NIP-77 session reads it to know which answer a frame that is not of its shape was.
+    pub fn kind(raw: &[u8]) -> Option<String> {
+        let mut r = Reader { raw, at: 0 };
+        r.token(b'[').ok()?;
+        r.string().ok()
+    }
+
+    fn read(raw: &'a [u8], neg: bool) -> Result<Self, NegError> {
         let mut r = Reader { raw, at: 0 };
         r.token(b'[')?;
         let kind = r.string()?;
@@ -79,13 +121,42 @@ impl<'a> RelayMsg<'a> {
                     message: r.string()?,
                 }
             }
+            "COUNT" | "NEG-MSG" | "NEG-ERR" if neg => {
+                if raw.len() > MESSAGE_MAX {
+                    return Err(NegError::TooLarge);
+                }
+                r.token(b',')?;
+                let sub = r.string()?;
+                r.token(b',')?;
+                match kind.as_str() {
+                    "COUNT" => r.count(sub)?,
+                    "NEG-MSG" => {
+                        let hex = r.string()?;
+                        // Not `hex::decode`: its iterator chain is compiled into this crate, and in a test build
+                        // it takes ten times as long (measured on 75 MB: 8.4 s against 0.8 s).
+                        let mut payload = vec![0; hex.len() / 2];
+                        hex::decode_to_slice(&hex, &mut payload).map_err(|_| NegError::BadHex)?;
+                        RelayMsg::NegMsg { sub, payload }
+                    }
+                    _ => {
+                        let reason = r.string()?;
+                        let max = if r.next_is(b',') {
+                            r.token(b',')?;
+                            Some(r.uint()?)
+                        } else {
+                            None
+                        };
+                        RelayMsg::NegErr { sub, reason, max }
+                    }
+                }
+            }
             _ => return Ok(RelayMsg::Other),
         };
         r.token(b']')?;
         if r.next_is_end() {
             Ok(msg)
         } else {
-            Err(Malformed)
+            Err(NegError::Malformed)
         }
     }
 
@@ -159,6 +230,26 @@ pub enum ClientMsg {
     Close {
         sub: String,
     },
+    /// `COUNT` (NIP-45) of the window `[since, until]`, both included: the size of a window before its `NEG-OPEN`
+    /// (docs/spec/collect.md#nip77, "Windows").
+    Count {
+        sub: String,
+        since: u64,
+        until: u64,
+    },
+    NegOpen {
+        sub: String,
+        since: u64,
+        until: u64,
+        payload: Vec<u8>,
+    },
+    NegMsg {
+        sub: String,
+        payload: Vec<u8>,
+    },
+    NegClose {
+        sub: String,
+    },
 }
 
 impl ClientMsg {
@@ -185,6 +276,22 @@ impl ClientMsg {
                 format!(r#"["REQ","{sub}",{{"ids":[{}]}}]"#, ids.join(","))
             }
             ClientMsg::Close { sub } => format!(r#"["CLOSE","{sub}"]"#),
+            ClientMsg::Count { sub, since, until } => {
+                format!(r#"["COUNT","{sub}",{{"since":{since},"until":{until}}}]"#)
+            }
+            ClientMsg::NegOpen {
+                sub,
+                since,
+                until,
+                payload,
+            } => format!(
+                r#"["NEG-OPEN","{sub}",{{"since":{since},"until":{until}}},"{}"]"#,
+                hex::encode(payload)
+            ),
+            ClientMsg::NegMsg { sub, payload } => {
+                format!(r#"["NEG-MSG","{sub}","{}"]"#, hex::encode(payload))
+            }
+            ClientMsg::NegClose { sub } => format!(r#"["NEG-CLOSE","{sub}"]"#),
         }
     }
 }
@@ -202,7 +309,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(crate) fn next_is(&mut self, c: u8) -> bool {
+    fn next_is(&mut self, c: u8) -> bool {
         self.skip_space();
         self.raw.get(self.at) == Some(&c)
     }
@@ -231,6 +338,15 @@ impl<'a> Reader<'a> {
         self.token(b'"')?;
         let mut out = Vec::new();
         loop {
+            // The bytes up to the next quote, escape or control byte go over in one copy: a `NEG-MSG` payload is
+            // up to 1 MB of such bytes (in a test build, 150 MB took 1.8 s byte by byte and 0.3 s so).
+            let rest = self.raw.get(self.at..).ok_or(Malformed)?;
+            let plain = rest
+                .iter()
+                .position(|c| matches!(c, b'"' | b'\\' | 0..0x20))
+                .ok_or(Malformed)?;
+            out.extend_from_slice(&rest[..plain]);
+            self.at += plain;
             match self.byte()? {
                 b'"' => break,
                 b'\\' => {
@@ -248,8 +364,8 @@ impl<'a> Reader<'a> {
                     };
                     out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
                 }
-                c if c < 0x20 => return Err(Malformed),
-                c => out.push(c),
+                // A control byte.
+                _ => return Err(Malformed),
             }
         }
         String::from_utf8(out).map_err(|_| Malformed)
@@ -283,7 +399,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A JSON integer ≥ 0 that fits a u64: no sign, fraction or exponent, no leading zero.
-    pub(crate) fn uint(&mut self) -> Result<u64, Malformed> {
+    fn uint(&mut self) -> Result<u64, Malformed> {
         self.skip_space();
         let start = self.at;
         let mut n: u64 = 0;
@@ -301,10 +417,42 @@ impl<'a> Reader<'a> {
         Ok(n)
     }
 
+    /// The object of a `COUNT` answer of `sub` (NIP-45), through its `}`: its `count` once.
+    fn count(&mut self, sub: String) -> Result<RelayMsg<'a>, Malformed> {
+        self.token(b'{')?;
+        let mut count = None;
+        let mut approximate = false;
+        if !self.next_is(b'}') {
+            loop {
+                let key = self.string()?;
+                self.token(b':')?;
+                if key == "count" && count.is_none() {
+                    count = Some(self.uint()?);
+                } else if key == "count" {
+                    return Err(Malformed);
+                } else if key == "approximate" {
+                    approximate |= self.value()? != b"false";
+                } else {
+                    self.value()?;
+                }
+                if !self.next_is(b',') {
+                    break;
+                }
+                self.token(b',')?;
+            }
+        }
+        self.token(b'}')?;
+        Ok(RelayMsg::Count {
+            sub,
+            count: count.ok_or(Malformed)?,
+            approximate,
+        })
+    }
+
     /// The bytes of the next value, not read: a string to its closing quote, an object or array to the bracket that
     /// closes it (with no recursion, so no depth reaches the stack), anything else to the next `,`, `]`, `}` or
     /// space. Whether the value is valid JSON is the reader's question: `admit` for an event.
-    pub(crate) fn value(&mut self) -> Result<&'a [u8], Malformed> {
+    fn value(&mut self) -> Result<&'a [u8], Malformed> {
         self.skip_space();
         let start = self.at;
         match self.raw.get(self.at) {
@@ -358,7 +506,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(crate) fn nibble(c: u8) -> Option<u8> {
+fn nibble(c: u8) -> Option<u8> {
     match c {
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(c - b'a' + 10),

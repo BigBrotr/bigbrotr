@@ -3,7 +3,8 @@
 # containers and named volumes are its own, beside the development stack. Ports bind to 127.0.0.1 only; every service
 # runs on the cores of staging, 24-27. The memory limits are the shares of memory = "9GB" of v0.2.toml in bytes
 # (bigbrotr config check --json v0.2.toml: memory.*_bytes; deploy::staging_limits_are_its_shares). The values of
-# .env: BIGBROTR_STAGING_SHA, the build, and BIGBROTR_STAGING_ADMIN_SHA256, the hash of secrets/ch_admin.
+# .env: BIGBROTR_STAGING_SHA, the build, BIGBROTR_STAGING_ADMIN_SHA256, the hash of secrets/ch_admin, and
+# BIGBROTR_UID and BIGBROTR_GID, as which compose.yaml runs migrate: the owner of its secret files.
 name: bigbrotr-staging
 
 x-staging-image: &staging-image
@@ -16,6 +17,7 @@ services:
     configs:
       - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
       - {source: clickhouse-admin, target: /etc/clickhouse-server/users.d/admin.xml}
+      - {source: clickhouse-release-logs, target: /etc/clickhouse-server/config.d/logs.xml}
     cpuset: "24-27"
     mem_limit: 4248560138
 
@@ -53,4 +55,34 @@ configs:
             <access_management>1</access_management>
           </admin>
         </users>
+      </clickhouse>
+  # The system logs of the release (docs/spec/deploy.md#system-logs): the two logs that the product reads keep their
+  # rows for 14 days, and the 20 others that ClickHouse 26.8 writes by default are off, so no log grows without an end
+  # beside the record. Compose keeps one config per target, so this file takes the place of a logs.xml of
+  # compose.yaml, which holds the settings of the test server.
+  clickhouse-release-logs:
+    content: |
+      <clickhouse>
+        <query_log><ttl>event_time + INTERVAL 14 DAY DELETE</ttl></query_log>
+        <part_log><ttl>event_time + INTERVAL 14 DAY DELETE</ttl></part_log>
+        <aggregated_zookeeper_log remove="1"/>
+        <asynchronous_insert_log remove="1"/>
+        <asynchronous_metric_log remove="1"/>
+        <background_schedule_pool_log remove="1"/>
+        <backup_log remove="1"/>
+        <blob_storage_log remove="1"/>
+        <crash_log remove="1"/>
+        <delta_lake_metadata_log remove="1"/>
+        <error_log remove="1"/>
+        <iceberg_metadata_log remove="1"/>
+        <metric_log remove="1"/>
+        <opentelemetry_span_log remove="1"/>
+        <processors_profile_log remove="1"/>
+        <query_metric_log remove="1"/>
+        <query_thread_log remove="1"/>
+        <query_views_log remove="1"/>
+        <s3queue_log remove="1"/>
+        <text_log remove="1"/>
+        <trace_log remove="1"/>
+        <zookeeper_connection_log remove="1"/>
       </clickhouse>

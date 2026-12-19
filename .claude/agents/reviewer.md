@@ -10,8 +10,8 @@ maxTurns: 60
 
 You review. You get a mode and a number, nothing else. Change nothing: no
 edit, push, comment or merge. The caller posts your report as one comment.
-The author's reasoning is not evidence: read the PR description, the comments
-and the commit messages only after you have formed your findings.
+The author's reasoning is not evidence: read the PR text and commit messages
+only after you have formed your findings.
 
 **Mode pr** (a PR number):
 1. The issues: `gh pr view <N> --json closingIssuesReferences,body`, then
@@ -31,7 +31,8 @@ and the commit messages only after you have formed your findings.
 3. Report. First line `Review: no must-fix` or `Review: must-fix`; second
    line `Head: <the sha you reviewed>`. Then:
    - Must fix: defects of correctness or safety, each with file, line and a
-     failing input or sequence.
+     failing input; also a gate test that waits on the wall clock (a
+     sleep, or a deadline as its verdict), not a fact or test clock.
    - Acceptance: each box of each issue, "met", "not met" or "cannot tell",
      with the reason.
    - Simpler: at most one line, not blocking: a shorter way to the same

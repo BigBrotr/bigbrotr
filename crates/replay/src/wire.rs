@@ -371,10 +371,15 @@ fn quoted(s: &str) -> Vec<u8> {
 }
 
 pub(crate) fn event_msg(sub: &str, e: &Event) -> Vec<u8> {
+    event_json_msg(sub, &e.to_json())
+}
+
+/// `EVENT` with the JSON of the event as given: a history store holds `Event::to_json` of each event.
+pub(crate) fn event_json_msg(sub: &str, json: &[u8]) -> Vec<u8> {
     let mut out = b"[\"EVENT\",".to_vec();
     out.extend_from_slice(&quoted(sub));
     out.push(b',');
-    out.extend_from_slice(&e.to_json());
+    out.extend_from_slice(json);
     out.push(b']');
     out
 }

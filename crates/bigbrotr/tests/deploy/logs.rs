@@ -1,0 +1,289 @@
+//! The system logs of the release ClickHouse (docs/spec/deploy.md#system-logs): it writes the two logs that the
+//! product reads, each row for 14 days, and no other; a data folder of an older start ends bounded too; the TTL keeps
+//! every row of the last 14 days while merges and reads run; no user of a role reads a log. The release
+//! configuration is the one of the staging stack (compose.yaml, then deploy/staging/compose.override.yaml) until
+//! `config env` writes it (v0.3). Each test starts that ClickHouse in a Compose project of its own and reads the
+//! server, never the text of the file.
+
+use std::collections::BTreeMap;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::{Project, dev_secrets};
+
+const RELEASE: &[&str] = &["compose.yaml", "deploy/staging/compose.override.yaml"];
+
+/// No published port, and no core set: the cores 24-27 of staging exist on the development VM only.
+const CLICKHOUSE: &str = "services: {clickhouse: {ports: !override [], cpuset: !reset null}}\n";
+
+/// The TTL of a kept log (docs/spec/deploy.md#system-logs), as ClickHouse prints it in the table definition.
+const TTL: &str = "event_time + toIntervalDay(14)";
+
+/// The tables of the system logs as the server shows them: the name, with the TTL of the definition ("" for none)
+/// and the rows. A system log is a MergeTree table of `system`, and no other table of `system` is one.
+fn log_tables(project: &Project) -> BTreeMap<String, (String, u64)> {
+    project
+        .query(
+            "SELECT name, extract(engine_full, ' TTL (.+) SETTINGS'), total_rows FROM system.tables
+             WHERE database = 'system' AND engine LIKE '%MergeTree' ORDER BY name",
+        )
+        .lines()
+        .map(|line| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            (
+                cells[0].to_owned(),
+                (cells[1].to_owned(), cells[2].parse().unwrap()),
+            )
+        })
+        .collect()
+}
+
+// Property: the release ClickHouse has two system logs, query_log and part_log, each with a TTL of 14 days on the
+// time of the row, and no other log. SYSTEM FLUSH LOGS makes the table of every log that is on (on the settings of
+// the image also text_log, trace_log and the others: release_clickhouse_bounds_the_logs_of_an_older_start), so a
+// table that is missing after it is a log that is off. Source of truth: the server's own system.tables, and the kept logs and their TTL of
+// docs/spec/deploy.md#system-logs.
+#[test]
+fn release_clickhouse_keeps_two_logs_with_a_ttl() {
+    let project = Project::of(RELEASE, CLICKHOUSE);
+    project.up(&["clickhouse"]);
+    project.query("SYSTEM FLUSH LOGS");
+    let got: Vec<(String, String)> = log_tables(&project)
+        .into_iter()
+        .map(|(name, (ttl, _))| (name, ttl))
+        .collect();
+    let want = [("part_log", TTL), ("query_log", TTL)].map(|(n, t)| (n.to_owned(), t.to_owned()));
+    assert_eq!(got, want);
+}
+
+// Property: a data folder whose log tables an older start made without a TTL ends bounded. After the start with the
+// release configuration every table that still takes rows has the TTL (ClickHouse 26.8 keeps the old table as
+// <name>_0 and makes a new one), the tables of the logs that are now off take no row, and a further start with the
+// same file makes no further table. Source of truth: system.tables of the server before and after two writes of
+// every log (a query, then SYSTEM FLUSH LOGS); the first start, with the log settings of the image, shows the logs
+// that #1696 found on the disks.
+#[test]
+fn release_clickhouse_bounds_the_logs_of_an_older_start() {
+    // The stack without logs.xml: the release ClickHouse before the file existed.
+    let project = Project::of(
+        RELEASE,
+        "services:
+  clickhouse:
+    ports: !override []
+    cpuset: !reset null
+    configs: !override [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
+",
+    );
+    project.up(&["clickhouse"]);
+    project.query("SYSTEM FLUSH LOGS");
+    let old = log_tables(&project);
+    for kept in ["query_log", "part_log"] {
+        assert_eq!(old[kept].0, "", "{kept}: the older start has no TTL");
+    }
+    for off in [
+        "text_log",
+        "processors_profile_log",
+        "trace_log",
+        "metric_log",
+        "asynchronous_metric_log",
+        "query_metric_log",
+    ] {
+        assert!(old.contains_key(off), "the older start has no {off}");
+    }
+
+    // Compose makes the container again, because its configs changed; the volume stays.
+    project.set_overrides(CLICKHOUSE);
+    project.up(&["clickhouse"]);
+    let write = || {
+        project.query("SELECT count() FROM system.tables FORMAT Null; SYSTEM FLUSH LOGS");
+        log_tables(&project)
+    };
+    let (first, second) = (write(), write());
+    for (name, (ttl, rows)) in &second {
+        if ttl != TTL {
+            assert_eq!(
+                *rows, first[name].1,
+                "{name} has no TTL of 14 days and took rows"
+            );
+        }
+    }
+    for kept in ["query_log", "part_log"] {
+        assert_eq!(second[kept].0, TTL, "{kept}");
+    }
+    assert!(
+        second["query_log"].1 > first["query_log"].1,
+        "query_log took no row: the two writes prove nothing"
+    );
+
+    let restart = project.compose(&["restart", "clickhouse"]);
+    assert!(restart.status.success());
+    project.up(&["clickhouse"]);
+    let third = write();
+    assert_eq!(
+        third.keys().collect::<Vec<_>>(),
+        second.keys().collect::<Vec<_>>(),
+        "a start with the same file made or removed a table"
+    );
+}
+
+/// Sets the flag when it goes out of scope, also by a panic, so the reader of the test below always ends.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+// Property: each kept log holds exactly the last 14 days. A row one hour younger than 14 days is in every read (50 in
+// each call of the reader), also while merges remove older rows beside it; a row one hour older, and a row of 45
+// days (another partition), are gone after the merge. A TTL on the day of the row (event_date) would remove the younger row up to a day early. Source
+// of truth: the rows that the test writes into the log tables with a time of their own, counted with merges stopped
+// (all are there), then read back while OPTIMIZE FINAL runs the TTL; the clock is the server's now() in each INSERT.
+#[test]
+fn release_log_ttl_keeps_the_last_14_days_under_reads() {
+    const ROUNDS: usize = 4;
+    let project = Project::of(RELEASE, CLICKHOUSE);
+    project.up(&["clickhouse"]);
+    project.query("SYSTEM FLUSH LOGS");
+    for table in ["query_log", "part_log"] {
+        // 1,000 rows with the time `now() <shift>`.
+        let rows = |shift: &str, mark: &str| {
+            format!(
+                "INSERT INTO system.{table} (event_date, event_time, event_time_microseconds, query_id)
+                 SELECT toDate(t), t, t, '{mark}' FROM (SELECT now() {shift} AS t FROM numbers(1000))"
+            )
+        };
+        let old = format!(
+            "{}; {}",
+            rows("- INTERVAL 14 DAY - INTERVAL 1 HOUR", "bb-old"),
+            rows("- INTERVAL 45 DAY", "bb-old")
+        );
+        let count = |mark: &str| {
+            project.query(&format!(
+                "SELECT count() FROM system.{table} WHERE query_id = '{mark}'"
+            ))
+        };
+        project.query(&format!(
+            "SYSTEM STOP MERGES system.{table}; {}; {old}",
+            rows("- INTERVAL 14 DAY + INTERVAL 1 HOUR", "bb-young")
+        ));
+        assert_eq!(
+            (count("bb-young"), count("bb-old")),
+            ("1000\n".to_owned(), "2000\n".to_owned()),
+            "{table}: the rows as written, before any merge"
+        );
+        project.query(&format!("SYSTEM START MERGES system.{table}"));
+
+        let young =
+            format!("SELECT count() FROM system.{table} WHERE query_id = 'bb-young';").repeat(50);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                loop {
+                    // The flag first: the last reads come after the last merge.
+                    let last = done.load(Ordering::SeqCst);
+                    assert_eq!(
+                        project.query(&young),
+                        "1000\n".repeat(50),
+                        "{table}: the reads during the merges"
+                    );
+                    if last {
+                        break;
+                    }
+                }
+            });
+            {
+                let _stop = Stop(&done);
+                for round in 0..ROUNDS {
+                    if round > 0 {
+                        project.query(&old);
+                    }
+                    project.query(&format!("OPTIMIZE TABLE system.{table} FINAL"));
+                }
+            }
+            reader.join().unwrap();
+        });
+        assert_eq!(count("bb-old"), "0\n", "{table}: rows older than 14 days");
+    }
+}
+
+/// The address that Compose published for `port` of `service`, as `127.0.0.1:<port>`.
+fn published(project: &Project, service: &str, port: &str) -> String {
+    let out = project.compose(&["port", service, port]);
+    assert!(
+        out.status.success(),
+        "port {service} {port}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+// Property: no user of a role reads a system log, so the logs that are off take nothing from collect, census or
+// reader, and each system table that a migration grants exists on the release ClickHouse. After `migrate` on the
+// release stack, no SELECT grant of a user that SQL made reaches every database, the whole of `system`, a log table,
+// or a table of `system` that is not there. Source of truth: system.grants, system.users and system.tables of the
+// server after the migrations of this checkout; the grants of collect on `system` show that the read sees them.
+#[test]
+fn release_roles_read_no_system_log() {
+    // Each engine on a free port of 127.0.0.1, for the migrate of this host. The health check of postgres in
+    // compose.yaml also passes on the first server of the entrypoint, which has no TCP port (a finding of #660); a
+    // check over TCP waits for the server that stays, so migrate finds it.
+    let project = Project::of(
+        RELEASE,
+        "services:
+  clickhouse: {ports: !override ['127.0.0.1::8123'], cpuset: !reset null}
+  postgres:
+    ports: !override ['127.0.0.1::5432']
+    cpuset: !reset null
+    healthcheck: {test: [CMD, pg_isready, -h, 127.0.0.1, -U, bigbrotr]}
+",
+    );
+    project.up(&["clickhouse", "postgres"]);
+    // The secret files of the user step of migrate (docs/spec/deploy.md#secrets): a copy of those of compose.yaml.
+    let migrate = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .arg("migrate")
+        .env_remove("BIGBROTR_CONFIG")
+        .env("BIGBROTR_SECRETS_DIR", dev_secrets())
+        .env(
+            "BIGBROTR_CLICKHOUSE_URL",
+            format!(
+                "http://bigbrotr:bigbrotr@{}/bigbrotr",
+                published(&project, "clickhouse", "8123")
+            ),
+        )
+        .env(
+            "BIGBROTR_POSTGRES_URL",
+            format!(
+                "postgres://bigbrotr:bigbrotr@{}/bigbrotr",
+                published(&project, "postgres", "5432")
+            ),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        migrate.status.success(),
+        "migrate: {}",
+        String::from_utf8_lossy(&migrate.stderr)
+    );
+
+    let made_by_sql =
+        "user_name IN (SELECT name FROM system.users WHERE storage = 'local_directory')";
+    let on_system = project.query(&format!(
+        "SELECT count() FROM system.grants WHERE {made_by_sql} AND user_name = 'collect' AND database = 'system'"
+    ));
+    assert_ne!(
+        on_system, "0\n",
+        "collect has no grant on system: migrate made no user"
+    );
+    let reach = project.query(&format!(
+        "SELECT user_name, database, table FROM system.grants
+         WHERE {made_by_sql} AND access_type = 'SELECT' AND NOT is_partial_revoke
+           AND (database IS NULL OR (database = 'system' AND (table IS NULL OR table NOT IN
+             (SELECT name FROM system.tables WHERE database = 'system' AND engine NOT LIKE '%MergeTree'))))"
+    ));
+    assert_eq!(
+        reach, "",
+        "a role user reaches a system log or a system table that is off"
+    );
+}

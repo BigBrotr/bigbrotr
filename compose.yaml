@@ -10,6 +10,7 @@
 # The tracer: migrate both engines, then collect from the 20 relays of config/tracer-relays.txt into the databases
 # bigbrotr. CLICKHOUSE_DB creates the ClickHouse one in a new volume only; a volume made before it needs once:
 #   docker compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr -q "CREATE DATABASE IF NOT EXISTS bigbrotr"
+#   chmod 600 config/dev-secrets/ch_*      # the file rules of the secret files of migrate (below)
 #   docker compose up -d --wait migrate collect
 #   docker compose exec -T collect bigbrotr doctor --json
 name: bigbrotr-dev
@@ -37,8 +38,11 @@ services:
       - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
       - {source: clickhouse-backups, target: /etc/clickhouse-server/config.d/backups.xml}
       - {source: clickhouse-collections, target: /etc/clickhouse-server/users.d/collections.xml}
+      - {source: clickhouse-logs, target: /etc/clickhouse-server/config.d/logs.xml}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
-    mem_limit: 8g
+    # 10 GB: under nextest many tests migrate at once, and on 2026-12-19 the server hit its limit of 6.3 GB
+    # (MEMORY_LIMIT_EXCEEDED in the migrations of TempDb) twice, which made dev red. 10 GB is what the memory check of tools/profile allows beside the largest long run.
+    mem_limit: 10g
     # Healthy when the server answers on the address of the container, as migrate and collect reach it. On a new
     # volume the entrypoint first runs a server on 127.0.0.1 only (CLICKHOUSE_DB), stops it, then starts the real
     # one; a check on localhost passes on that first server and up --wait returns before the real one listens.
@@ -55,10 +59,18 @@ services:
       POSTGRES_PASSWORD: bigbrotr     # a development value: never used outside this VM
     volumes: ["postgres:/var/lib/postgresql"]
     # Every worktree and gate shares this server: 500 connections, test pools of at most 2 (docs/spec/code.md#isolation).
-    command: ["postgres", "-c", "max_connections=500"]
+    # No fsync on this test server: its data is test data only, and every agent, gate and the tracer write here at once,
+    # so each commit waited on one shared disk (fsync about 100 ms, the disk 100% busy, 2026-12-18) and slow commits
+    # failed tests at the 5 s epoch transaction limit. The durability of PostgreSQL is proven on staging and in the
+    # crash drill, which run the release settings (deploy/), never this file.
+    command: ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
     mem_limit: 2g
+    # Healthy when the server takes TCP connections, as migrate and collect reach it. On a new volume the entrypoint
+    # first runs a server on its socket only, stops it, then starts the real one; a check on the socket passes on that
+    # first server, so up --wait could return before the real one listens. As bigbrotr: a check as root logs a failed
+    # login at each try. pg_isready sends no password. The release form: docs/spec/deploy.md#postgres-health.
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "bigbrotr"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "bigbrotr"]
       interval: 2s
       retries: 60
 
@@ -91,6 +103,11 @@ services:
     environment:
       BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr
       BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
+    # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user>
+    # (docs/spec/deploy.md#secrets). migrate runs as the uid that owns those files: 1000, the owner of the checkouts on
+    # this VM, unless the .env of deploy/staging/install or the environment sets another.
+    user: "${BIGBROTR_UID:-1000}:${BIGBROTR_GID:-1000}"
+    secrets: [ch_collect, ch_census, ch_reader]
     restart: "no"
     depends_on:
       clickhouse: {condition: service_healthy}
@@ -126,6 +143,18 @@ volumes:
   clickhouse:
   postgres:
 
+# The secret files of the user step of migrate. Each holds the development password that the engine URLs of this file
+# give the SQL users, so the step changes no login: the users are global on the shared engine, and every test and
+# worktree logs in with that password (docs/spec/code.md#isolation). Compose bind-mounts each file with its host owner
+# and mode, and the file rules of docs/spec/security.md#secrets hold as in an installation: migrate runs as the uid
+# that owns the files (above), and their mode is 0600. Git keeps no mode but the executable bit, so the tracer lines
+# at the top, deploy/staging/install and the CI loopback step of .github/workflows/ci.yml each set it; that step gives
+# the folder to migrate as BIGBROTR_SECRETS_DIR.
+secrets:
+  ch_collect: {file: ./config/dev-secrets/ch_collect}
+  ch_census: {file: ./config/dev-secrets/ch_census}
+  ch_reader: {file: ./config/dev-secrets/ch_reader}
+
 # The storage policies that every table of docs/spec/data.md#conventions names. On this one disk each is one volume
 # on the disk default; an installation defines its own disks (v0.3). Inline, so no path of a checkout is bound.
 configs:
@@ -154,6 +183,26 @@ configs:
   clickhouse-collections:
     content: |
       <clickhouse><users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users></clickhouse>
+  # The system logs of this shared test server. On 2026-12-18 they held 78 GiB (text_log 63 GiB, query_log 8 GiB,
+  # processors_profile_log 4 GiB), and their writes and merges kept the one disk busy beside every gate. The tests
+  # read query_log, part_log and text_log (every level, for leaked secrets): they stay, with their level, and keep 24
+  # hours (text_log 3 hours: at trace level it wrote 23 GiB in 5 hours, and the dev server hit its 7 GiB memory
+  # limit at 22:55Z on 2026-12-18, failing 34 tests of a gate; each test reads the text_log of its own minutes) by event_time (event_date + 1 day kept 0 to 24 hours: a row of the day before went at
+  # midnight UTC). The logs no test reads are off. Staging and installations use the release settings (deploy/),
+  # never this file; the measurement stacks of gates/ set their own.
+  # After a recreate the old tables stay as <name>_0, ...: drop them once (DROP TABLE system.text_log_0 ...).
+  clickhouse-logs:
+    content: |
+      <clickhouse>
+        <query_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></query_log>
+        <part_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></part_log>
+        <text_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></text_log>
+        <processors_profile_log remove="1"/>
+        <trace_log remove="1"/>
+        <metric_log remove="1"/>
+        <asynchronous_metric_log remove="1"/>
+        <query_metric_log remove="1"/>
+      </clickhouse>
   # The one key of the test S3 server: a development value, never used outside this VM.
   s3-identities:
     content: |

@@ -13,15 +13,15 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Map, Seen};
 use bigbrotr_store::migrations::Target;
-use bigbrotr_store::ops::doctor::{DoctorDoc, Severity, run_waiting};
+use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
 use bigbrotr_store::ops::prune::{self, Args, History, Month, PruneDoc};
-use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
+use bigbrotr_store::ops::{Hooks, Marks, OpsCmd, OpsReport};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
 
 use super::doctor::within;
-use super::{SEAL_MS, W_MS, another_store, copy, record, session};
+use super::{SEAL_MS, W_MS, another_store, copy, end_session, record, session};
 
 /// The month of `--before` in these tests.
 pub(crate) const M: &str = "2025-01";
@@ -156,7 +156,9 @@ pub(crate) async fn prune_m(store: &Store) -> Result<PruneDoc, Error> {
 }
 
 async fn doctor(db: &TempDb) -> (u8, DoctorDoc) {
-    let doc = run_waiting(db.store(), Duration::ZERO).await.unwrap();
+    let doc = doctor::run_with(db.store(), doctor::Args::waiting(Duration::ZERO))
+        .await
+        .unwrap();
     (OpsReport::Doctor(Box::new(doc.clone())).exit_code(), doc)
 }
 
@@ -299,7 +301,7 @@ async fn refuses_while_since_asks() {
 // Property: a `prune --before` killed after step 0, 2 or 3 leaves a `running` row; `doctor` then exits 0 with the
 // warning `prune in progress: months 2024-11 → 2024-12, step <n> of 3` and does not count the two invariants of the
 // write chain (after step 2 the events of the months have no sighting); maintain's start (`finish_running`) runs the
-// next steps; after it the row is `done`, both invariants are 0, `prune_keys` holds no row of the run, and the record
+// next steps, also on a store whose PostgreSQL session ended meanwhile (#1574); after it the row is `done`, both invariants are 0, `prune_keys` holds no row of the run, and the record
 // and the row equal those of the same prune without a kill on a twin record. Source of truth: docs/spec/data.md#prune-restart
 // (the test `prune::restart_after_crash`), the twin record pruned here without a kill.
 #[tokio::test]
@@ -311,7 +313,7 @@ async fn restart_after_crash() {
 
     for stop in [0u8, 2, 3] {
         let (db, _, _) = setup().await;
-        prune::before_killed_after(db.store(), month(M), History::LiveOnly, stop)
+        prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(stop))
             .await
             .unwrap();
         let (code, doc) = doctor(&db).await;
@@ -337,6 +339,7 @@ async fn restart_after_crash() {
         assert!(doc.findings.iter().all(|f| f.severity == Severity::Warning));
         assert_eq!(doc.prune.as_ref().map(|p| p.step), Some(stop));
 
+        end_session(&db).await;
         assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
         let (code, doc) = doctor(&db).await;
         assert_eq!(code, 0);
@@ -478,7 +481,7 @@ async fn second_prune_at_the_same_time() {
     assert!(log(&db).await.is_empty());
     db.postgres().query_one(free, &[]).await.unwrap();
 
-    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(2))
         .await
         .unwrap();
     db.postgres().query_one(take, &[]).await.unwrap();
@@ -574,9 +577,14 @@ async fn lock_session_lost() {
     let want = record_rows(&twin).await;
 
     let (db, _, _) = setup().await;
-    let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
-        end_prune_holder(&db).await;
-    })
+    let e = prune::before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::awaiting(2, async {
+            end_prune_holder(&db).await;
+        }),
+    )
     .await
     .unwrap_err();
     assert_lock_lost(&e);
@@ -593,17 +601,22 @@ async fn lock_session_lost() {
     let new = &synthetic_at(1, month("2024-12").start_s() + 50_000)[0];
     let second = another_store(&db).await;
     let mut finish = None;
-    let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
-        end_prune_holder(&db).await;
-        finish = Some(tokio::spawn(
-            async move { prune::finish_running(&second).await },
-        ));
-        within("the second action takes the lock prune", async {
-            while prune_holder(&db).await.is_none() {}
-        })
-        .await;
-        assert!(prune::pause_held(db.store()).await.unwrap());
-    })
+    let e = prune::before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::awaiting(2, async {
+            end_prune_holder(&db).await;
+            finish = Some(tokio::spawn(
+                async move { prune::finish_running(&second).await },
+            ));
+            within("the second action takes the lock prune", async {
+                while prune_holder(&db).await.is_none() {}
+            })
+            .await;
+            assert!(prune::pause_held(db.store()).await.unwrap());
+        }),
+    )
     .await
     .unwrap_err();
     assert_lock_lost(&e);
@@ -626,18 +639,23 @@ async fn lock_session_lost() {
 
     let (db, _, _) = setup().await;
     let other = another_store(&db).await;
-    let doc = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 0, async {
-        let freed: bool = db
-            .postgres()
-            .query_one("SELECT pg_advisory_unlock(hashtext('prune'))", &[])
-            .await
-            .unwrap()
-            .get(0);
-        assert!(!freed);
-        assert!(prune_holder(&db).await.is_some());
-        let e = prune_m(&other).await.unwrap_err();
-        assert!(matches!(e, Error::PruneRunning { .. }), "{e}");
-    })
+    let doc = prune::before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::awaiting(0, async {
+            let freed: bool = db
+                .postgres()
+                .query_one("SELECT pg_advisory_unlock(hashtext('prune'))", &[])
+                .await
+                .unwrap()
+                .get(0);
+            assert!(!freed);
+            assert!(prune_holder(&db).await.is_some());
+            let e = prune_m(&other).await.unwrap_err();
+            assert!(matches!(e, Error::PruneRunning { .. }), "{e}");
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(doc.id, Some(1));
@@ -665,11 +683,16 @@ async fn lock_lost_before_samples_drop() {
     record(&db, &synthetic_at(1, m_start() + 1_000)).await;
     let all = partitions(&db).await;
     assert!(all.contains(&("samples".to_owned(), "202411".to_owned())));
-    let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 0, async {
-        end_prune_holder(&db).await;
-        let take = "SELECT pg_advisory_lock(hashtext('prune'))";
-        db.postgres().query_one(take, &[]).await.unwrap();
-    })
+    let e = prune::before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::awaiting(0, async {
+            end_prune_holder(&db).await;
+            let take = "SELECT pg_advisory_lock(hashtext('prune'))";
+            db.postgres().query_one(take, &[]).await.unwrap();
+        }),
+    )
     .await
     .unwrap_err();
     assert_lock_lost(&e);
@@ -716,15 +739,20 @@ async fn lock_lost_at_the_end() {
     for torn in [true, false] {
         let (db, events, relays) = setup().await;
         let mut at_step_3 = 0;
-        let e = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 3, async {
-            if torn {
-                let mut writer = db.writer().await;
-                let known = Seen::Known { sig8: None };
-                commit(&mut writer, 2, &[(&events[0], relays[1], known)]).await;
-            }
-            at_step_3 = last_version(&db, 1).await;
-            end_prune_holder(&db).await;
-        })
+        let e = prune::before_with(
+            db.store(),
+            month(M),
+            History::LiveOnly,
+            Hooks::awaiting(3, async {
+                if torn {
+                    let mut writer = db.writer().await;
+                    let known = Seen::Known { sig8: None };
+                    commit(&mut writer, 2, &[(&events[0], relays[1], known)]).await;
+                }
+                at_step_3 = last_version(&db, 1).await;
+                end_prune_holder(&db).await;
+            }),
+        )
         .await
         .unwrap_err();
         assert_lock_lost(&e);
@@ -741,7 +769,7 @@ async fn lock_lost_at_the_end() {
     }
 
     let (db, _, _) = setup().await;
-    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 3)
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(3))
         .await
         .unwrap();
     let at_step_3 = last_version(&db, 1).await;
@@ -806,7 +834,7 @@ async fn before_m(db: &TempDb) -> (u64, u64) {
 #[tokio::test]
 async fn collect_writes_between_steps() {
     let (db, events, relays) = setup().await;
-    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(2))
         .await
         .unwrap();
     let new = &synthetic_at(1, month("2024-12").start_s() + 50_000)[0];
@@ -858,7 +886,7 @@ async fn collect_writes_between_steps() {
 async fn killed_between_drop_and_log() {
     for (stop, by_hand, left) in [(2u8, true, (0, 0)), (3, false, (1, 1))] {
         let (db, events, relays) = setup().await;
-        prune::before_killed_after(db.store(), month(M), History::LiveOnly, stop)
+        prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(stop))
             .await
             .unwrap();
         if by_hand {
@@ -926,7 +954,7 @@ async fn copy_sightings_before_m(ch: &clickhouse::Client) -> Result<(), clickhou
 async fn end_counts_each_sighting_once() {
     for racing in [false, true] {
         let (db, events, relays) = setup().await;
-        prune::before_killed_after(db.store(), month(M), History::LiveOnly, 3)
+        prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(3))
             .await
             .unwrap();
         let dropped = log(&db).await[0].5;
@@ -1083,7 +1111,7 @@ async fn restricted_users_cannot_drop() {
     assert_eq!(fence_token(&db).await, token);
     db.postgres().query_one(PAUSE_FREE, &[]).await.unwrap();
 
-    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(2))
         .await
         .unwrap();
     let token = fence_token(&db).await;
@@ -1471,7 +1499,7 @@ async fn fences_a_writer_without_its_session() {
         let store = another_store(&db).await;
         let run = tokio::spawn(async move {
             if killed {
-                prune::before_killed_after(&store, month(M), History::LiveOnly, 2)
+                prune::before_with(&store, month(M), History::LiveOnly, Hooks::killed(2))
                     .await
                     .map(|d| d.id)
             } else {
@@ -1527,9 +1555,14 @@ async fn give_up_writes_no_row() {
     let holder = another_store(&db).await;
     let lock = holder.collect_lock().await.unwrap();
 
-    let e = prune::before_bounded(db.store(), month(M), History::LiveOnly, Duration::ZERO)
-        .await
-        .unwrap_err();
+    let e = prune::before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::bounded(Duration::ZERO),
+    )
+    .await
+    .unwrap_err();
     assert_collect_not_stopped(&e);
     assert!(!prune::pause_held(db.store()).await.unwrap());
     assert!(log(&db).await.is_empty());
@@ -1562,14 +1595,14 @@ async fn give_up_writes_no_row() {
     drop(lock);
 
     let (db, _, _) = setup().await;
-    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(2))
         .await
         .unwrap();
     let logged = log(&db).await;
     let parts = partitions(&db).await;
     let holder = another_store(&db).await;
     let lock = holder.collect_lock().await.unwrap();
-    let e = prune::finish_running_bounded(db.store(), Duration::ZERO)
+    let e = prune::finish_running_with(db.store(), Hooks::bounded(Duration::ZERO))
         .await
         .unwrap_err();
     assert_collect_not_stopped(&e);
@@ -1699,18 +1732,23 @@ async fn pause_session_lost() {
     let collect = another_store(&db).await;
     let mut map = Map::new();
     let mut writer = None;
-    let err = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
-        end_pause_holder(&db).await;
-        let mut w = collect
-            .collect_writer(collect.collect_lock().await.unwrap())
-            .await
-            .unwrap();
-        let (a, seen) = judge(&collect, &mut map, e, third).await;
-        assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
-        commit_judged(&mut w, 2, a, seen).await;
-        assert_eq!(rows_of(&db, e).await, (1, 1));
-        writer = Some(w);
-    })
+    let err = prune::before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::awaiting(2, async {
+            end_pause_holder(&db).await;
+            let mut w = collect
+                .collect_writer(collect.collect_lock().await.unwrap())
+                .await
+                .unwrap();
+            let (a, seen) = judge(&collect, &mut map, e, third).await;
+            assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
+            commit_judged(&mut w, 2, a, seen).await;
+            assert_eq!(rows_of(&db, e).await, (1, 1));
+            writer = Some(w);
+        }),
+    )
     .await
     .unwrap_err();
     assert_pause_lost(&err);
@@ -1791,10 +1829,10 @@ async fn pause_lost_in_the_wait() {
 #[tokio::test]
 async fn finish_loses_its_pause() {
     let (db, _, _) = setup().await;
-    prune::before_killed_after(db.store(), month(M), History::LiveOnly, 2)
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(2))
         .await
         .unwrap();
-    let e = prune::finish_running_awaiting_after(db.store(), 3, end_pause_holder(&db))
+    let e = prune::finish_running_with(db.store(), Hooks::awaiting(3, end_pause_holder(&db)))
         .await
         .unwrap_err();
     assert_pause_lost(&e);
@@ -1813,16 +1851,21 @@ async fn finish_loses_its_pause() {
 #[tokio::test]
 async fn pause_freed_only_by_its_session() {
     let (db, _, _) = setup().await;
-    let doc = prune::before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
-        let freed: bool = db
-            .postgres()
-            .query_one(PAUSE_FREE, &[])
-            .await
-            .unwrap()
-            .get(0);
-        assert!(!freed);
-        assert!(prune::pause_held(db.store()).await.unwrap());
-    })
+    let doc = prune::before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::awaiting(2, async {
+            let freed: bool = db
+                .postgres()
+                .query_one(PAUSE_FREE, &[])
+                .await
+                .unwrap()
+                .get(0);
+            assert!(!freed);
+            assert!(prune::pause_held(db.store()).await.unwrap());
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(doc.id, Some(1));
