@@ -1449,7 +1449,11 @@ async fn store_part_has_rejected_inserts() {
         a - before
     );
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!((b..=a).contains(&column(&r)), "{} not in {b}..={a}", r.rejected);
+    assert!(
+        (b..=a).contains(&column(&r)),
+        "{} not in {b}..={a}",
+        r.rejected
+    );
     (before, after) = (b, a);
 
     // Ticks with no refusal of this test, until one in which no other test refused an insert either: 0.
@@ -1478,7 +1482,11 @@ async fn store_part_has_rejected_inserts() {
     let (mut second, _sw) = new_governor(&pool, metrics::StoreMetrics::default());
     t += 3;
     let (b2, a2, store) = counted_tick(&mut second, &db, t, REJECTED).await;
-    assert_eq!(rejected_key(&store), None, "first tick of the second: {store}");
+    assert_eq!(
+        rejected_key(&store),
+        None,
+        "first tick of the second: {store}"
+    );
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert!(column(&r) >= after + 1, "{} < {after} + 1", r.rejected);
     // The two in turn: the old one counts the refusal from its own base, the second only what came after its own.
@@ -1512,5 +1520,8 @@ async fn store_part_has_rejected_inserts() {
     assert_eq!(rejected_key(&store), None, "unread: {store}");
     assert!(store.get("record_bytes").is_some(), "{store}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!(column(&r) >= after + 1, "the column keeps the counter: {r:?}");
+    assert!(
+        column(&r) >= after + 1,
+        "the column keeps the counter: {r:?}"
+    );
 }

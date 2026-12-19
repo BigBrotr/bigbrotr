@@ -534,7 +534,13 @@ async fn chain_order_events_first() {
     }
     db.writer()
         .await
-        .commit(&walk_of(testkit::epoch(1), &events, &relays, 1_000, known_copy))
+        .commit(&walk_of(
+            testkit::epoch(1),
+            &events,
+            &relays,
+            1_000,
+            known_copy,
+        ))
         .await
         .unwrap();
     // relays, two of events, sightings, id_index, tags, sessions (`TempDb::query_log`).

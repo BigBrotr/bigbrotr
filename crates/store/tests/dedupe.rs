@@ -1185,7 +1185,11 @@ async fn window_from_events_when_off() {
     let from = events.iter().map(|e| e.created_at).min().unwrap();
     let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
     let mut map = Map::new();
-    let w = map.load_window(Window::read(db.store(), from, to, &relays, false).await.unwrap());
+    let w = map.load_window(
+        Window::read(db.store(), from, to, &relays, false)
+            .await
+            .unwrap(),
+    );
     for e in stored {
         assert!(
             matches!(map.lookup(&e.id), Seen::Known { sig8: None }),
@@ -1198,7 +1202,10 @@ async fn window_from_events_when_off() {
     assert!(matches!(map.lookup(&new[0].id), Seen::Unsure));
     assert_eq!(map.enter(&fresh, 2), Seen::New);
     let again = admit_by(&map, &stored[7], relays[0], NOW_MS).unwrap();
-    assert!(matches!(map.enter(&again, 2), Seen::Known { sig8: Some(_) }));
+    assert!(matches!(
+        map.enter(&again, 2),
+        Seen::Known { sig8: Some(_) }
+    ));
 
     // Every read of `table` in this database but the row counts of this test.
     let reads = |table: &str| {
@@ -1217,7 +1224,11 @@ async fn window_from_events_when_off() {
 
     // The control: the same window with provenance `all` reads `sightings`, which holds none of the ids.
     let mut all = Map::new();
-    all.load_window(Window::read(db.store(), from, to, &relays, true).await.unwrap());
+    all.load_window(
+        Window::read(db.store(), from, to, &relays, true)
+            .await
+            .unwrap(),
+    );
     assert!(matches!(all.lookup(&stored[0].id), Seen::Unsure));
     let sightings_reads: Vec<String> = db.query_log(&reads("sightings"), 1).await;
     assert_eq!(sightings_reads.len(), 1, "the log sees a read of sightings");
