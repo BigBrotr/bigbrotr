@@ -5,7 +5,7 @@ Milestone: v0.2
 
 **Goal.** The held-out script of `docs/EXIT.md#v0.2` row 4 reports what v0.2 writes about refusals: the relays whose host was paused in the run, per family.
 
-**Context.** Owner decision 2026-12-18 (`DECISIONS.md`, the day counters row): nothing writes `conns_day` and `refusals_day` before v0.3, so the copies to `relay_status.tsv` and `oracle.py refusal` print 0 for every family. At v0.2 collect writes the host pause, `refused_until`, into the row of every relay of the host (`Coordination::pause_host`). `tests/acceptance/` is the owner's. These edits do not touch the lines that the owner issue of plan PR #1712 changes (the minute loop of the start mode, the cold bytes check).
+**Context.** Owner decision 2026-12-18 (`DECISIONS.md`, the day counters row): nothing writes `day`, `conns_day` and `refusals_day` before v0.3. The start mode copies only rows with a `day`, so the check prints nothing about refusals. At v0.2 collect writes the host pause, `refused_until`, into every row of the host. `tests/acceptance/` is the owner's. These edits do not touch the lines that #1731 changes (the minute loop of the start mode, the cold bytes check).
 
 **Design.** In `tests/acceptance/v0.2-run.sh`:
 
@@ -16,8 +16,10 @@ Milestone: v0.2
 echo "relays whose host was paused in the run, per family (reported; the day counters come at v0.3):"
 $PG -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay
   WHERE s.refused_until >= to_timestamp($start / 1000.0)" \
-  | python3 "$ORACLE" software | awk '{ print $2 }' | sort | uniq -c
+  | python3 "$ORACLE" software | awk 'NF > 1 { print $2 }' | sort | uniq -c
 ```
+
+`NF > 1` drops the empty line that `oracle.py software` prints with no paused host.
 
 3. Header: in the start mode text, the two lines "copies every 10 minutes the relay_status day counters to relay_status.tsv" and "and the open alerts to alerts.tsv" become one, "copies every 10 minutes the open alerts to alerts.tsv"; the two lines from "- reported, no pass value: refusals per software family" become
 
