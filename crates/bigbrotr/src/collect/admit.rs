@@ -32,6 +32,7 @@ use tokio::time::MissedTickBehavior;
 use super::flow::Shares;
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
+use super::scheduler::unserved::{Tallies, Tally};
 
 /// How often the stage tries to move W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
@@ -89,14 +90,11 @@ pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
 /// of the reports of its actor.
 #[derive(Debug)]
 pub(super) enum Toward {
-    /// The need ids of a piece that are `wanted` rows now: the stage wrote them before this goes out.
+    /// The need ids of a piece that are `wanted` rows now: the stage wrote them, and gave them to the session's
+    /// Tally before, so the third failure of each reaches it (`Hub::failed`).
     Needed {
         session: SessionId,
         wanted: Vec<EventId>,
-    },
-    Piece {
-        session: SessionId,
-        need: u64,
     },
     Fetched {
         session: SessionId,
@@ -107,12 +105,6 @@ pub(super) enum Toward {
     },
     Checkpoint {
         session: SessionId,
-    },
-    /// A copy of a watched id from its relay went to the chain: the epoch of the final row of a session sent after
-    /// this holds its sighting, or an earlier one does.
-    Sighted {
-        relay: RelayId,
-        id: EventId,
     },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End(SessionEnd),
@@ -136,7 +128,10 @@ struct Ending {
 /// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
 /// reports (`Toward`) in place of writing their final row, and sends what the runner attaches to a final row right
 /// after that row, so a cursor never goes into an epoch before the session that proves it
-/// (docs/spec/collect.md#start-stop-crash). Clones share the state.
+/// (docs/spec/collect.md#start-stop-crash). The Tallies of the runner's NEG sessions live here, under one lock, so
+/// that the stage gives a Tally its wanted ids before their `wanted` rows exist and each sighting as it hands it to
+/// the chain, and the runner each third failure, in the order in which they happen (docs/spec/collect.md#nip77,
+/// "Unserved ids"). Clones share the state.
 #[derive(Clone)]
 pub(super) struct Hub {
     tx: mpsc::UnboundedSender<Toward>,
@@ -148,7 +143,7 @@ struct HubState {
     /// The runner has ended (`Hub::close`).
     closed: bool,
     sessions: HashSet<SessionId>,
-    watched: HashSet<(RelayId, EventId)>,
+    tallies: Tallies,
     endings: HashMap<SessionId, Ending>,
 }
 
@@ -166,9 +161,14 @@ impl Hub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The runner started `session`: its reports go to the runner from now on.
-    pub(super) fn run(&self, session: SessionId) {
-        self.state().sessions.insert(session);
+    /// The runner started `session` of `relay`, a NEG session when `neg`: its reports go to the runner from now on,
+    /// and a NEG session has its Tally.
+    pub(super) fn run(&self, session: SessionId, relay: RelayId, neg: bool) {
+        let mut s = self.state();
+        s.sessions.insert(session);
+        if neg {
+            s.tallies.start(session, relay);
+        }
     }
 
     /// The runner gives the final row of `session` to the stage itself, with `cursors` and the rows of `bodies` to
@@ -176,20 +176,21 @@ impl Hub {
     pub(super) fn end(&self, session: SessionId, cursors: Vec<CursorMove>, bodies: Vec<Body>) {
         let mut s = self.state();
         s.sessions.remove(&session);
+        s.tallies.take(session);
         if !cursors.is_empty() || !bodies.is_empty() {
             s.endings.insert(session, Ending { cursors, bodies });
         }
     }
 
-    /// The copies of `id` from `relay` are told to the runner (`Toward::Sighted`), or no longer.
-    pub(super) fn watch(&self, relay: RelayId, ids: &[EventId], on: bool) {
-        let mut s = self.state();
-        for id in ids {
-            if on {
-                s.watched.insert((relay, *id));
-            } else {
-                s.watched.remove(&(relay, *id));
-            }
+    /// The Tally of the NEG session `session`, which leaves the hub: the runner ends the session with it.
+    pub(super) fn tally(&self, session: SessionId) -> Option<Tally> {
+        self.state().tallies.take(session)
+    }
+
+    /// The third attempt of each of `ids` failed: it fails in every open NEG session that holds it open.
+    pub(super) fn failed(&self, ids: &[EventId]) {
+        if !ids.is_empty() {
+            self.state().tallies.failed(ids);
         }
     }
 
@@ -199,7 +200,7 @@ impl Hub {
     pub(super) fn close(&self) {
         let mut s = self.state();
         s.closed = true;
-        s.watched.clear();
+        s.tallies = Tallies::default();
     }
 
     /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
@@ -519,7 +520,9 @@ impl Stage {
                 Ok(())
             }
             Report::Piece { session, need, .. } => {
-                self.give(session, Toward::Piece { session, need });
+                if let Some(hub) = &self.hub {
+                    hub.state().tallies.need(session, need);
+                }
                 Ok(())
             }
             Report::Fetched {
@@ -642,6 +645,11 @@ impl Stage {
             }
         }
         if !wanted.is_empty() {
+            // The Tally first: a third failure that deletes the new rows finds the ids in it
+            // (docs/spec/collect.md#nip77, "Unserved ids").
+            if let Some(hub) = &self.hub {
+                hub.state().tallies.wanted(session, &wanted);
+            }
             (self.want)(open.relay, wanted.clone()).await;
         }
         wanted
@@ -692,7 +700,7 @@ impl Stage {
             } else {
                 write_map(&self.map).enter(&p.copy, self.acked + 1)
             };
-            self.send_copy(p, seen).await?;
+            self.send_copy(p, seen, true).await?;
         }
         while self.queue.len() < self.queue_max
             && let Some(p) = self.waiting.pop_front()
@@ -714,12 +722,18 @@ impl Stage {
     /// the fingerprint of this verified signature when it had none) and goes to the chain.
     async fn write(&mut self, p: Pending) -> Result<(), Closed> {
         let seen = write_map(&self.map).enter(&p.copy, self.acked + 1);
-        self.send_copy(p, seen).await
+        let fresh = !matches!(seen, Seen::Known { .. });
+        self.send_copy(p, seen, fresh).await
     }
 
     /// The permit goes to the chain with the copy: it holds the bytes of the rows until their epoch is acknowledged,
     /// or until they are written when they wait in a cold buffer while the total holds (docs/spec/flow.md#cold-quota).
-    async fn send_copy(&mut self, p: Pending, seen: Seen) -> Result<(), Closed> {
+    ///
+    /// `fresh`: the map did not know the id when the copy came. A fresh body of an id that an open NEG session waits
+    /// on, from any socket but a body fetch of the runner, is a body that arrives (docs/spec/collect.md#nip77): each
+    /// other relay with a `wanted` row of it gets its `neg` sighting, then the rows go (`bodies`). A body of a fetch
+    /// gets them after the final row of the session that asked for it.
+    async fn send_copy(&mut self, p: Pending, seen: Seen, fresh: bool) -> Result<(), Closed> {
         let result = match seen {
             Seen::Known { .. } => "known",
             Seen::New | Seen::Unsure => "new",
@@ -732,14 +746,25 @@ impl Stage {
             now_ms(),
         );
         self.metrics.count(result, 1);
-        let (relay, id) = (p.copy.relay(), p.copy.event().id);
-        let sent = self.send(Item::Copy(p.copy, seen, p.permit)).await;
-        if let Some(hub) = &self.hub
-            && hub.state().watched.contains(&(relay, id))
-        {
-            let _ = hub.tx.send(Toward::Sighted { relay, id });
+        let (id, server, at_ms, session) = (
+            p.copy.event().id,
+            p.copy.relay(),
+            p.copy.recv_ms(),
+            p.copy.session(),
+        );
+        self.send(Item::Copy(p.copy, seen, p.permit)).await?;
+        let arrives = fresh
+            && self.hub.as_ref().is_some_and(|hub| {
+                let s = hub.state();
+                !s.tallies.holds(session) && s.tallies.is_open(&id)
+            });
+        if arrives {
+            let body = Body { id, server, at_ms };
+            for item in self.bodies(vec![body]).await {
+                self.send(item).await?;
+            }
         }
-        sent
+        Ok(())
     }
 
     fn done(&mut self, session: SessionId) {
@@ -842,9 +867,9 @@ impl Stage {
         Ok(())
     }
 
-    /// The rows of the bodies that came for a session (docs/spec/collect.md#nip77): the relay that served a body has
-    /// its `req` sighting from the copy, which went to the chain before the final row; each other relay that announced
-    /// it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
+    /// The rows of the bodies that came for a session, or on another socket (docs/spec/collect.md#nip77): the relay
+    /// that served a body has its sighting from the copy, which went to the chain before; each other relay that
+    /// announced it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
     /// between them leaves an announcer with its sighting and its row, never with neither. A body that the map does not
     /// hold never reached the chain: its rows stay, and are fetched again.
     ///
@@ -894,8 +919,19 @@ impl Stage {
         items
     }
 
+    /// Sends `item`; a sighting that it holds then reaches the Tallies of its relay: the final row of a session
+    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`).
     async fn send(&self, item: Item) -> Result<(), Closed> {
-        self.items.send(item).await.map_err(|_| Closed)
+        let sighting = match &item {
+            Item::Copy(a, ..) => Some((a.relay(), a.event().id)),
+            Item::Announced { id, relay, .. } => Some((*relay, id.id())),
+            _ => None,
+        };
+        self.items.send(item).await.map_err(|_| Closed)?;
+        if let (Some((relay, id)), Some(hub)) = (sighting, &self.hub) {
+            hub.state().tallies.sighted(relay, &id);
+        }
+        Ok(())
     }
 
     /// The row at open: `status = open`, `ended = 0`, no window yet (docs/spec/collect.md#sessions).
@@ -1346,7 +1382,7 @@ mod tests {
             stopping_rx,
         ));
         let now = now_ms();
-        hub.run(SessionId(7));
+        hub.run(SessionId(7), a, true);
         actor
             .send(open(7, a, Method::Neg, "{}", now - 5_000))
             .await

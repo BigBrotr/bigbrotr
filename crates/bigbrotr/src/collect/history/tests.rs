@@ -1960,3 +1960,5 @@ async fn rate_limited_fetch_ends() {
     role.stop().await;
     watcher.abort();
 }
+
+mod neg;
