@@ -42,8 +42,10 @@ held    = "<- stage M": a place two or more stages after the start stage M, or a
           "Refs #<a Close issue>" (a sweeper or close-pass PR) holds nothing: the train settles an overlap. The diff of
           the PR of a Study issue holds only locks.
 FLIGHT  = assigned, or an open PR closes it or says "Refs #N" (a Hardening issue takes several PRs; a Close issue
-          is never FLIGHT by Refs): a worker is on it (one worker per PR or claimed bundle). "stale" = assigned for STALE_HOURS with no PR. A claimed planner
-          run (the label blocked, no PR, no open dependency) holds its worker only, no lane or lock.
+          is never FLIGHT by Refs): one PR or claimed bundle is one worker. It holds its lanes and locks until the
+          merge, but a worker place only while an agent works on it ("start" below). "stale" = assigned for
+          STALE_HOURS with no PR. A claimed planner run (the label blocked, no PR, no open dependency) holds its
+          worker only, no lane or lock.
 blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or has the label blocked or needs-time
           (needs-owner alone is OWNER). "end of stage: #N": a "Hardening" issue is work for the end of its stage; it
           waits for each other open issue of its lanes (its Lane line and the word after ": " of its title) whose
@@ -65,8 +67,13 @@ fixes   = the defects: RED and correctness issues that nobody works on and that 
 Lock "process" (ROADMAP.md): the process files that the run changes (tools/next, status, longrun, publish-issues,
 signs, .github/ISSUE_TEMPLATE); read like every lock from the table "Locks".
 Then the action lines, in the order of work of docs/LOOP.md:
-start   = RED and READY issues a worker starts now: up to the workers of tools/profile minus the FLIGHT issues
-          (more while READY issues wait). A FLIGHT study of the next stage with no open PR is a planner run that holds
+start   = RED and READY issues a worker starts now: up to the workers of tools/profile minus the workers in flight
+          (more while READY issues wait). A FLIGHT worker is in flight while an agent works on it: it has no PR yet
+          (claimed: an implementer builds it), or one of its PRs is at step review or fix of tools/merge-train
+          ("tools/merge-train --steps", read once; a PR with no row there counts as at work; with --repo no step is
+          read and every PR counts). A PR at step train, wait, owner or blocked has no agent on it: it holds no
+          worker place, and the line ends ", N with a waiting PR" (the owner, 2026-12-19: 14 FLIGHT workers held the
+          11 places while 2 agents ran). A FLIGHT study of the next stage with no open PR is a planner run that holds
           its worker: it counts in flight; any other study does not. RED always starts. "model=" on a light issue (no
           lane, only the locks docs or plan), and on an issue with the label critical when the critical model of tools/profile is not the
           workers' model. "branch=N-slug": the branch is on origin (git ls-remote): an earlier implementer ended with
@@ -122,7 +129,8 @@ sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close iss
 soak    = the staging instance exists (BB_STAGING, default /work/staging/current/bigbrotr.toml) and the Close issue
           has no "Soak:" comment in the last SOAK_HOURS: the sweeper reads staging and opens one correctness issue
           per defect (docs/LOOP.md). None while fixes come first.
-A failed gh call runs again, up to TRIES times, PAUSE seconds apart (about one call in 60 times out); then exit 1.
+A failed gh call, or tools/merge-train --steps, runs again, up to TRIES times, PAUSE seconds apart (about one gh
+call in 60 times out); then exit 1.
 --locks prints the lanes and locks that FLIGHT issues hold: a maintenance agent leaves those paths alone.
 --all lists the blocked issues of later milestones too.
 """
@@ -144,6 +152,7 @@ REPORT = "Close report:"  # the comment of the run that ends a close: the owner 
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}
 LIGHT = {"docs", "plan"}
 WAITS = ("needs-time", "needs-owner")  # the wait labels: the time or the owner, never the plan (DECISIONS.md)
+AT_WORK = ("review", "fix", None)  # the steps of tools/merge-train with an agent on the PR; None: no row there
 GROUP = {"RED": 0, "OWNER": 0, "READY": 0, "held": 1, "FLIGHT": 2, "blocked": 3, "LOOSE": 4}
 ROADMAP = ("## Release train\n| Release | A user can |\n|---|---|\n| `v0.1` first | a |\n| v0.2 | b |\n## Lanes\n| Lane | Paths |\n|---|---|\n"
            "| core | `src/core/`, `tests/core/` |\n| ui | b |\n| io | c |\n| net | d |\n| docs | e |\n| ops | f |\n"
@@ -269,7 +278,8 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     study has a result (measured()), called only for a READY study that the stage holds; claimed: the bundles of
     bundles_of(), each a list of issue numbers.
     Each row's issue gets "early" (its place is at most the start stage), "next" (its place is the next stage) and
-    "measured"; a FLIGHT issue "group" (its worker); a bundle head "team" (its numbers), a member "head"."""
+    "measured", "pr" (its lowest open PR) and "prs" (each open PR that closes it or says Refs); a FLIGHT issue "group"
+    (its worker); a bundle head "team" (its numbers), a member "head"."""
     for i in issues:  # the marks of a bundle are of this plan only
         for mark in ("group", "team", "head"):
             i.pop(mark, None)
@@ -354,7 +364,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         waited = int((now - stamp(i["startable"])).total_seconds() // 3600) if kind == "OWNER" and now and i.get("startable") else 0
         tail = ("  <- " + note[kind] if kind in note else "  [blocks %d]" % shown * (shown > 0) + "  [critical]" * ("critical" in labels(i))
                 + "  [correctness]" * ("correctness" in labels(i)) + "  [waiting %d h]" % waited * (waited > 0))
-        i["pr"] = pr_of.get(n)
+        i["pr"], i["prs"] = pr_of.get(n), sorted(p for p, ns in closes.items() if n in ns)
         rows.append([kind, i, tail, -shown, b])
     # The order of starts (DECISIONS.md, "Plan ahead, start the earliest stage first ..."). The place of an issue: the earliest
     # stage of it and of the open issues that wait for it, through any chain. It can move with no wait label when it is
@@ -591,17 +601,24 @@ def reviews(names, comments, diff=changed):
     return out
 
 def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restructure=False, days=0, first=False,
-            spec=(), record=(), soak=False, early=(), branches=None, publish=(), report=False):
+            spec=(), record=(), soak=False, early=(), branches=None, publish=(), report=False, steps=None):
     """The action lines. milestone: the milestone of close; close: its open "Close" issue; comments: its comments,
     oldest first; merged, days: PRs merged and days since the last sweep or close-pass comment, or since close was
     opened; first: "fixes first" is on; spec: conflicts(); record: the "due" names of reviews(); soak: the staging
     instance exists; early: (milestone, its open Close issue number, the "due" names) of hardened(); branches: issue
     number -> a pushed branch "N-slug" (an earlier implementer ended with no PR: the next one continues it);
-    publish: the unpublished files of plan/wave (unpublished()); report: the close pass of close is done, no report yet."""
+    publish: the unpublished files of plan/wave (unpublished()); report: the close pass of close is done, no report yet;
+    steps: PR number -> its step of tools/merge-train (None: no step is known, every PR holds its worker place)."""
     out, model = [], prof["models"]
     # a study takes no worker slot (the planner runs it), but a claimed one of the next stage with no PR holds its worker (5)
-    # a bundle or a PR of several issues holds one worker (plan(): "group")
-    flight = len({r[1].get("group", r[1]["number"]) for r in rows if r[0] == "FLIGHT" and (not study(r[1]) or r[1].get("next") and not r[1].get("pr"))})
+    # a bundle or a PR of several issues holds one worker (plan(): "group"), and its place only while an agent works on
+    # it: no PR yet, or a PR at a step of AT_WORK; a PR that waits (train, wait, owner, blocked) holds no place
+    crew = {}  # worker -> an agent works on it
+    for r in rows:
+        if r[0] == "FLIGHT" and (not study(r[1]) or r[1].get("next") and not r[1].get("pr")):
+            g = r[1].get("group", r[1]["number"])
+            crew[g] = crew.get(g, False) or not r[1].get("prs") or any((steps or {}).get(p) in AT_WORK for p in r[1]["prs"])
+    flight = sum(crew.values())
     studies = [r for r in rows if r[0] == "READY" and study(r[1]) or r[1].get("measured")]  # a result: in flight, any stage
     ready = [r for r in rows if r[0] in ("RED", "READY") and r not in studies and (not first or r[0] == "RED" or "correctness" in labels(r[1]))]
     lane = lambda i: ",".join(lanes_of(i)) or "-"
@@ -617,7 +634,7 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
     team = lambda i: sorted(mates[of(i)], key=lambda t: (at[of(i)].get("team") or [of(i)]).index(t["number"]))
     w = prof["workers_raised"] if len(ready) > prof["workers"] - flight else prof["workers"]
     go = [r for r in ready if r[0] == "RED"] + [r for r in ready if r[0] == "READY"][:max(0, w - flight)]
-    why = "fixes first" * first or "workers %d, %d in flight" % (w, flight)
+    why = "fixes first" * first or "workers %d, %d in flight" % (w, flight) + ", %d with a waiting PR" % (len(crew) - flight) * (len(crew) > flight)
     hard = lambda i: any("critical" in labels(t) for t in team(i)) and model.get("critical", model.get("workers")) != model.get("workers")
     up = lambda i: " model=" + model["light"] if light(i) else " model=" + model["critical"] if hard(i) else ""
     branch = lambda i: "".join(" branch=" + branches[t["number"]] for t in team(i) if t["number"] in (branches or {}))  # each pushed one: none is lost
@@ -708,9 +725,9 @@ def locks(rows):
 def roadmap(text):  # (the milestone titles of the release train in order, the lanes)
     return [re.match(r"[`*]*([^\s`*,]+)", c).group(1) for c in table(text, "Release train")], table(text, "Lanes")
 
-def call(args, tries=TRIES, pause=PAUSE):  # gh with args; a failure runs again, up to tries times
+def call(args, tries=TRIES, pause=PAUSE, tool="gh"):  # gh (or tool) with args; a failure runs again, up to tries times
     for n in range(tries):
-        run = subprocess.run(("gh",) + tuple(args), capture_output=True, text=True)
+        run = subprocess.run((tool,) + tuple(args), capture_output=True, text=True)
         if run.returncode == 0 or n == tries - 1:
             return run
         time.sleep(pause)
@@ -1171,6 +1188,23 @@ def self_test():
     srows = plan(stale, set(), "v0.1", [], now, cap=cap, claimed=[[12, 13, 14], [14]])
     assert {r[1]["number"]: r[1]["group"] for r in srows if r[0] == "FLIGHT"} == {12: "#12", 13: "#12", 14: "#14"}, "the newest line of #14 wins"
     assert locks(rows) == ["lane web: #140", "lock a: #140", "lane web: #141", "lock b: #141", "lane web: #142"], locks(rows)
+    print("--- a worker place only while an agent works: a PR at step train, wait, owner or blocked holds none; its lane and locks stay held")
+    park = [lane(180, "Lane: a\nLocks: k"), lane(181, "Lane: b"), lane(182, "Lane: c", assignees=[{"login": "a"}]), lane(183, "Lane: a"),
+            lane(184, "Lane: d"), lane(185, "Lane: e\nLocks: k"), lane(186, "Lane: f")]
+    prows = plan(park, set(), "v0.1", [pull(400, 180), pull(401, 181), {"number": 402, "body": "Refs #181"}], now)
+    got = {r[1]["number"]: (r[0], r[2]) for r in prows}
+    assert [got[n][0] for n in range(180, 187)] == ["FLIGHT", "FLIGHT", "FLIGHT", "held", "READY", "held", "READY"], got
+    assert got[183][1] == "  <- lane a: #180" and got[185][1] == "  <- lock k: #180", "PR #400 holds its lane and its lock at every step"
+    assert locks(prows) == ["lane a: #180", "lock k: #180", "lane b: #181", "lane c: #182"], locks(prows)
+    starts = lambda steps: act(prows, steps=steps)[0]
+    assert starts(None) == "start   nothing  <- workers 3, 3 in flight", "no step is known: every PR holds its place"
+    assert starts({400: "fix", 401: "review", 402: "train"}) == "start   nothing  <- workers 3, 3 in flight", "at fix or review: one place each"
+    assert starts({400: "train", 401: "fix", 402: "train"}) == "start   #184 (d)  <- workers 3, 2 in flight, 1 with a waiting PR", \
+        "PR #400 waits for the train: no place; PR #401 at fix and #182 with no PR: one each"
+    for step in ("train", "wait", "owner", "blocked"):
+        assert starts({400: step, 401: "train", 402: "train"}) == "start   #184 (d), #186 (f)  <- workers 3, 1 in flight, 2 with a waiting PR", step
+    assert starts({400: "train", 401: "train", 402: "fix"}).endswith("2 in flight, 1 with a waiting PR"), "a second PR of #181 (Refs) at fix: its place"
+    assert starts({401: "train", 402: "train"}).endswith("2 in flight, 1 with a waiting PR"), "PR #400 has no row (a fork, a race): it holds its place"
     print("--- a bundle: a chain and a common lock first; none started, no Hardening issue, one milestone")
     pick = [lane(160, "Lane: app\nLocks: x", labels=[{"name": "critical"}]), lane(161, "Lane: app"), lane(162, "Lane: app"),
             lane(163, "Lane: app"), lane(164, "Lane: app"), lane(165, "Lane: app\nLocks: x"), lane(166, "Lane: app\nDepends on: #160, #167"),
@@ -1268,6 +1302,8 @@ def self_test():
             assert call(["api", "user"], pause=0).stdout.strip() == "api user", "the third try succeeds"
             os.remove(os.path.join(tmp, "n"))
             assert call(["api", "user"], tries=2, pause=0).returncode == 1, "two tries fail: the failure is returned"
+            os.remove(os.path.join(tmp, "n"))
+            assert call(["--steps"], pause=0, tool=os.path.join(tmp, "gh")).stdout.strip() == "--steps", "tools/merge-train --steps: the same tries"
             with open(os.path.join(tmp, "gh"), "w") as f:  # refused: a rate limit
                 f.write('#!/bin/sh\necho "API rate limit exceeded" >&2\nexit 1\n')
             try:
@@ -1361,6 +1397,12 @@ def main():
         days = (now - stamp(since)).days
         merged = len(gh(0, "pr", "list", *repo, "--state", "merged", "--limit", "100", "--search", "merged:>=" + since, "--json", "number"))
     restructure = any(p["title"].startswith("Plan restructure") for p in prs)
+    steps = None  # PR number -> its step; tools/merge-train reads only the repository of the current directory
+    if not opt.repo:
+        run = call(["--steps"], tool=os.path.join(here, "merge-train"))
+        if run.returncode != 0:
+            sys.exit("tools/next: tools/merge-train --steps failed: " + (run.stderr or run.stdout).strip())
+        steps = {r["number"]: r["step"] for r in json.loads(run.stdout)}
     whole = alone(titles[0]) and done(titles[0])
     late = []
     if os.path.exists(os.path.join(here, "longrun")):
@@ -1388,7 +1430,7 @@ def main():
                                                             conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close else [],
                                                             os.path.exists(STAGING), early, branches,
                                                             unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues}, issues + shut),
-                                                            bool(close) and alone(target) and passed(target) and not said(target, REPORT))))
+                                                            bool(close) and alone(target) and passed(target) and not said(target, REPORT), steps)))
 
 if __name__ == "__main__":
     main()
