@@ -16,14 +16,14 @@
   "project": 0,
   "owner": "VincenzoImp",
   "models": {
-    "coordinator": "opus/xhigh",
+    "coordinator": "opus/high",
     "coordinator_fallback": "fable/high",
     "deep": "opus/xhigh",
     "review": "opus/xhigh",
-    "workers": "opus/xhigh",
-    "light": "opus/high",
+    "workers": "opus/high",
+    "light": "opus/medium",
     "critical": "opus/xhigh",
-    "sweeper": "opus/xhigh",
+    "sweeper": "opus/high",
     "escalation": "fable/high"
   },
   "review": "every",
