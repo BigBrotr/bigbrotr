@@ -82,7 +82,13 @@ async fn through_chain_at(db: &TempDb, events: &[Event], policy: Option<&KindPol
                 admit(&r, policy, 1 << 20, |_| None).unwrap()
             }
         };
-        tx.send(Item::Copy(admitted, Seen::New)).await.unwrap();
+        let size = u64::try_from(e.to_json().len()).unwrap();
+        let permit = Pool::new(size, 0, 0)
+            .try_take(PoolKind::Live, size)
+            .unwrap();
+        tx.send(Item::Copy(admitted, Seen::New, permit))
+            .await
+            .unwrap();
     }
     drop(tx);
     chain.await.unwrap().unwrap();

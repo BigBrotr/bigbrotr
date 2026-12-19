@@ -717,7 +717,8 @@ impl Stage {
         self.send_copy(p, seen).await
     }
 
-    /// The permit returns its bytes once the chain has the copy.
+    /// The permit goes to the chain with the copy: it holds the bytes of the rows until their epoch is acknowledged,
+    /// or until they are written when they wait in a cold buffer while the total holds (docs/spec/flow.md#cold-quota).
     async fn send_copy(&mut self, p: Pending, seen: Seen) -> Result<(), Closed> {
         let result = match seen {
             Seen::Known { .. } => "known",
@@ -732,13 +733,12 @@ impl Stage {
         );
         self.metrics.count(result, 1);
         let (relay, id) = (p.copy.relay(), p.copy.event().id);
-        let sent = self.send(Item::Copy(p.copy, seen)).await;
+        let sent = self.send(Item::Copy(p.copy, seen, p.permit)).await;
         if let Some(hub) = &self.hub
             && hub.state().watched.contains(&(relay, id))
         {
             let _ = hub.tx.send(Toward::Sighted { relay, id });
         }
-        drop(p.permit);
         sent
     }
 
@@ -2469,7 +2469,7 @@ mod tests {
         );
         assert!(
             sent.iter()
-                .any(|i| matches!(i, Item::Copy(c, Seen::New) if c.event().id == fresh.id))
+                .any(|i| matches!(i, Item::Copy(c, Seen::New, _) if c.event().id == fresh.id))
         );
     }
 

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
@@ -679,6 +679,14 @@ async fn lock_free(db: &TempDb) {
         .unwrap();
 }
 
+/// The permit of a copy that the test sends to the chain, from a pool of its own: the test counts no pool. The chain
+/// shrinks it to the bytes of the rows, which are less than 1 MiB here.
+fn permit() -> Permit {
+    Pool::new(1 << 20, 0, 0)
+        .try_take(PoolKind::Live, 1 << 20)
+        .unwrap()
+}
+
 /// The copies of the 5 bodies of `synthetic(5)` that `relay` served, as the producer sends them to the chain.
 fn copies(relay: bigbrotr_core::RelayId) -> Vec<bigbrotr_core::verify::Admitted> {
     let policy = KindPolicy::all(Level::Full);
@@ -876,7 +884,11 @@ async fn lost_session_keeps_the_mark_false() {
 
     db.revoke_insert("sessions").await;
     for a in copies(relay) {
-        chain.tx.send(Item::Copy(a, Seen::New)).await.unwrap();
+        chain
+            .tx
+            .send(Item::Copy(a, Seen::New, permit()))
+            .await
+            .unwrap();
     }
     chain
         .tx

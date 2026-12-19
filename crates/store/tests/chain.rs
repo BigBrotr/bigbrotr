@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
@@ -55,6 +55,14 @@ fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     admit(&r, policy(), 1 << 20, |_| None).unwrap()
+}
+
+/// The permit of a copy that the test sends to the chain, from a pool of its own: the test counts no pool. The chain
+/// shrinks it to the bytes of the rows, which are less than 1 MiB here.
+fn permit() -> Permit {
+    Pool::new(1 << 20, 0, 0)
+        .try_take(PoolKind::Live, 1 << 20)
+        .unwrap()
 }
 
 /// `n` relays in the registry of `db`, ids in the order of their URLs.
@@ -674,7 +682,7 @@ async fn run_commits_every_item() {
         let r = relays[i % 3];
         let a = copy(e, r, 1_796_860_000_000);
         let seen = map.enter(&a, 0);
-        tx.send(bigbrotr_store::chain::Item::Copy(a, seen))
+        tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
             .await
             .unwrap();
     }
@@ -955,7 +963,7 @@ async fn run_takes_w_from_the_producer() {
         (
             vec![
                 Item::Session(live, Change::Keep),
-                Item::Copy(copy(&events[0], relay, START + 100), Seen::New),
+                Item::Copy(copy(&events[0], relay, START + 100), Seen::New, permit()),
             ],
             0,
         ),
@@ -964,7 +972,7 @@ async fn run_takes_w_from_the_producer() {
         (
             vec![
                 Item::Watermark(START + 200),
-                Item::Copy(copy(&events[1], relay, START + 300), Seen::New),
+                Item::Copy(copy(&events[1], relay, START + 300), Seen::New, permit()),
                 Item::Watermark(START + 150),
             ],
             START + 200,
@@ -1038,9 +1046,13 @@ async fn w_never_ahead_of_queued_rows() {
     ))
     .await
     .unwrap();
-    tx.send(Item::Copy(live(&events[0], START + 100), Seen::New))
-        .await
-        .unwrap();
+    tx.send(Item::Copy(
+        live(&events[0], START + 100),
+        Seen::New,
+        permit(),
+    ))
+    .await
+    .unwrap();
     tx.send(Item::Watermark(START + 150)).await.unwrap();
     // Received before the seal, which is the wall clock, long after START; held in the queue until the epoch is
     // acknowledged.
@@ -1050,7 +1062,9 @@ async fn w_never_ahead_of_queued_rows() {
     assert_eq!(sealed_w, START + 150);
     assert!(queued.iter().all(|&recv| sealed_w <= recv));
     for (e, &recv) in events[1..].iter().zip(&queued) {
-        tx.send(Item::Copy(live(e, recv), Seen::New)).await.unwrap();
+        tx.send(Item::Copy(live(e, recv), Seen::New, permit()))
+            .await
+            .unwrap();
     }
     // The crash: the open epoch with the queued copies is lost.
     chain.abort();
@@ -3359,6 +3373,118 @@ mod chain {
         run.stop().await;
     }
 
+    /// The permit of a copy of `e` from `pool`, of its received size (docs/spec/flow.md#permits, item 1), and the
+    /// size.
+    fn received(pool: &Pool, e: &Event) -> (Permit, u64) {
+        let len = u64::try_from(e.to_json().len()).unwrap();
+        (pool.try_take(PoolKind::Live, len).unwrap(), len)
+    }
+
+    // chain::copy_permits_return_at_ack. Property: the chain keeps the permit of each copy, shrunk to the bytes of its
+    // rows, until the epoch that writes the rows is acknowledged: the pool stays taken while that epoch waits at its
+    // `batch` row, also after a try of it that PostgreSQL cancels, and gives the bytes back with its acknowledgement. A
+    // new copy keeps more than its content and less than its received size; a known copy keeps 48 B, its sighting row.
+    // A copy that comes while the epoch is in flight keeps its permit until the acknowledgement of the next epoch. A
+    // cold copy outside the hold moves its bytes to the cold total and gives its permit back as the chain takes it.
+    // Source of truth: `Pool::in_use` of the pool of the permits, the `batch` rows by SQL, the received sizes and the
+    // contents, docs/spec/flow.md#permits (item 2: "about 48 B for a known copy ... the whole row for a new body until
+    // its epoch is confirmed") and docs/spec/flow.md#cold-quota. Hostile: a cancelled try of the epoch. Race: copies
+    // sent while the epoch is in flight. Restricted: a known copy, which keeps only its sighting; a cold copy, which
+    // keeps none.
+    #[tokio::test]
+    async fn copy_permits_return_at_ack() {
+        let db = TempDb::new().await;
+        let r = relays(&db, 2).await;
+        // 2026-12 is hot at the clock of the test, 2021-01 is cold.
+        let starts = month_starts(&db, &[202_612, 202_101]).await;
+        let base = synthetic(1).remove(0);
+        let pool = Pool::new(1 << 30, 0, 0);
+        let in_use = || pool.in_use(PoolKind::Live);
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut sent = 0;
+        // Sends a new copy of a hot event of `relay` and returns the bytes its permit keeps.
+        let mut hot = async |run: &mut Run, relay: RelayId| {
+            let e = month_event(&base, starts[0], sent, 2_000);
+            sent += 1;
+            let before = in_use();
+            let (p, len) = received(&pool, &e);
+            run.send(Item::Copy(known_copy(&e, relay, RECV0), Seen::New, p))
+                .await;
+            run.settle().await;
+            let kept = in_use() - before;
+            let content = u64::try_from(e.content.len()).unwrap();
+            assert!(kept > content && kept < len, "{kept} B of {len} B");
+            (e, kept)
+        };
+
+        let (first, mut a) = hot(&mut run, r[0]).await;
+        // Restricted: the copy of another relay, known by the map, keeps its sighting row only.
+        let (p, _) = received(&pool, &first);
+        run.send(Item::Copy(
+            known_copy(&first, r[1], RECV0),
+            Seen::Known { sig8: None },
+            p,
+        ))
+        .await;
+        run.settle().await;
+        assert_eq!(in_use(), a + 48);
+        a += 48;
+        for _ in 0..3 {
+            a += hot(&mut run, r[0]).await.1;
+        }
+        // Restricted: a cold copy outside the hold gives its bytes to the cold total.
+        let e = month_event(&base, starts[1], 0, 2_000);
+        let (p, _) = received(&pool, &e);
+        run.send(Item::Copy(known_copy(&e, r[1], RECV0), Seen::New, p))
+            .await;
+        run.settle().await;
+        assert_eq!(in_use(), a);
+        let cold = run.cold.borrow().clone();
+        assert!(cold.total > 2_000 && !cold.hold, "{cold:?}");
+
+        // The epoch waits at its `batch` row: its permits stay taken.
+        hold_batch(&db).await;
+        let due = run.deadline().await;
+        run.clock.set(due);
+        let first_try = batch_waiter(&db, None).await;
+        assert_eq!(in_use(), a);
+        // Race: two copies while it is in flight go into the next epoch, with their permits.
+        let mut b = 0;
+        for _ in 0..2 {
+            b += hot(&mut run, r[1]).await.1;
+        }
+        assert_eq!(in_use(), a + b);
+        // Hostile: PostgreSQL cancels the try; the writer sends the epoch again, and the permits stay.
+        let cancelled: bool = db
+            .postgres()
+            .query_one("SELECT pg_cancel_backend($1)", &[&first_try])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(cancelled);
+        batch_waiter(&db, Some(first_try)).await;
+        let want = run.last + 1;
+        assert_eq!(batch_rows(&db, want).await, 0);
+        assert_eq!(in_use(), a + b);
+        db.postgres().batch_execute("COMMIT").await.unwrap();
+        ack_of(&mut run, want).await;
+        assert_eq!(batch_rows(&db, want).await, 1);
+        assert_eq!(in_use(), b, "the epoch acknowledged");
+        run.epoch().await;
+        assert_eq!(in_use(), 0, "the next epoch acknowledged");
+        run.stop().await;
+        assert_eq!(in_use(), 0);
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM events FINAL").await,
+            u64::try_from(sent + 1).unwrap()
+        );
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM sightings FINAL").await,
+            u64::try_from(sent + 2).unwrap()
+        );
+        assert_eq!(broken(&db).await, []);
+    }
+
     // Property: a length sent on the governor's channel holds from the next epoch: the open epoch keeps the deadline
     // it opened with, the epoch after it ends that length after its seal, and a value under 2 s gives 2 s. An epoch
     // is not sealed before its deadline: a row sent 1 ms before it is in that epoch. Source of truth: the deadline
@@ -3535,7 +3661,7 @@ mod chain {
             let n = sent.len();
             let e = month_event(&base, starts[n % 242], n, 16_000);
             let recv = RECV0 + i64::try_from(n).unwrap();
-            run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New))
+            run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New, permit()))
                 .await;
             sent.push((e, recv, months[n % 242]));
             run.settle().await;
@@ -3616,7 +3742,7 @@ mod chain {
         // The restart serves the relay again from `pinned`; the clean stop writes every cold row.
         let run = Run::start(&db, CLOCK0 + 3_600_000, COLD_QUOTA_MAX).await;
         for (e, recv, _) in sent.iter().filter(|s| s.1 >= pinned) {
-            run.send(Item::Copy(known_copy(e, relay, *recv), Seen::New))
+            run.send(Item::Copy(known_copy(e, relay, *recv), Seen::New, permit()))
                 .await;
         }
         run.send(Item::Watermark(w_ms)).await;
@@ -3681,7 +3807,7 @@ mod chain {
             (c, starts[2], RECV0 + 5),
         ] {
             let e = event(start);
-            run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New))
+            run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New, permit()))
                 .await;
             sent.push((e, relay));
         }
@@ -3711,8 +3837,12 @@ mod chain {
 
         // An older row of b comes later, in another cold month.
         let e = event(starts[0]);
-        run.send(Item::Copy(known_copy(&e, b, RECV0 + 1), Seen::New))
-            .await;
+        run.send(Item::Copy(
+            known_copy(&e, b, RECV0 + 1),
+            Seen::New,
+            permit(),
+        ))
+        .await;
         sent.push((e, b));
         run.epoch().await;
         assert_eq!(
@@ -3730,8 +3860,12 @@ mod chain {
 
         // The crash: new cold rows of a set `pinned`; the epoch that writes them is refused until the chain dies.
         let e = event(starts[1]);
-        run.send(Item::Copy(known_copy(&e, a, RECV0 + 40), Seen::New))
-            .await;
+        run.send(Item::Copy(
+            known_copy(&e, a, RECV0 + 40),
+            Seen::New,
+            permit(),
+        ))
+        .await;
         run.epoch().await;
         let pinned = BTreeMap::from([(a, RECV0 + 40)]);
         assert_eq!(published_is_sql(&db, &run.cold, &r).await, pinned);
@@ -3829,8 +3963,12 @@ mod chain {
             let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
             for (i, (e, _)) in sent.iter().enumerate() {
                 let recv = RECV0 + i64::try_from(i).unwrap();
-                run.send(Item::Copy(known_copy(e, hostile, recv), Seen::New))
-                    .await;
+                run.send(Item::Copy(
+                    known_copy(e, hostile, recv),
+                    Seen::New,
+                    permit(),
+                ))
+                .await;
             }
             let w1 = RECV0 + 10_000;
             run.send(Item::Watermark(w1)).await;
@@ -3889,8 +4027,12 @@ mod chain {
 
             // The chain goes on: the next epoch, of another relay, is acknowledged with its W.
             let next = month_event(&sent[0].0, 1_796_000_000, n, 16);
-            run.send(Item::Copy(known_copy(&next, other, w1 + 1), Seen::New))
-                .await;
+            run.send(Item::Copy(
+                known_copy(&next, other, w1 + 1),
+                Seen::New,
+                permit(),
+            ))
+            .await;
             run.send(Item::Watermark(w1 + 2)).await;
             let ack = tokio::time::timeout(ACK_MAX, run.epoch())
                 .await
@@ -3995,11 +4137,18 @@ mod chain {
         assert_eq!(broken(&db).await, []);
     }
 
-    // Property: hostile relays that send rows of many old months at once fill the cold buffers to the total quota:
-    // `hold` is published at the row that reaches the quota and not before; while it holds, each epoch writes 4 cold
-    // parts without the 300 s wait, oldest first; it ends once the total is below 3/4 of the quota, and then no buffer
-    // goes out before its wait. The published bytes of each relay add up to the total, which `bb_store_cold_bytes`
-    // shows. Source of truth: the bytes and parts read after each step, and docs/spec/flow.md#cold-quota.
+    // chain::cold_total_quota_flushes_at_once. Property: hostile relays that send rows of many old months at once fill
+    // the cold buffers up to the total quota, which the total never passes: a row moves its bytes from its permit to
+    // the total while they fit, and `hold` is published at the first row that does not fit, which keeps its permit,
+    // shrunk to its bytes. The rows sent while the total holds keep their permits and leave the total where it is,
+    // also one that would fit once parts went out; so does a `neg` sighting, which has no permit. While it holds, each
+    // epoch writes 4 cold parts without the 300 s wait, oldest first, and the permits of the rows of those parts stay
+    // taken while it waits at its `batch` row and return with its acknowledgement; the hold ends once the total is
+    // below 3/4 of the quota, and then no buffer goes out before its wait, and a row of a part not yet written keeps
+    // its permit until its write. The published bytes of the relays add up to the total, the kept permits and the
+    // `neg` sighting; `bb_store_cold_bytes` shows the total. Source of truth: the quota, `Pool::in_use` of the pool of
+    // the permits, the parts read after each step, and docs/spec/flow.md#cold-quota (items 2 and 3, the end at 3/4).
+    // Race: rows that come while the total holds, into buffers that the next epoch writes and that wait.
     #[tokio::test]
     async fn cold_total_quota_flushes_at_once() {
         const QUOTA: u64 = 2_000_000;
@@ -4015,33 +4164,102 @@ mod chain {
             .collect();
         let starts = month_starts(&db, &months).await;
         let base = synthetic(1).remove(0);
+        let pool = Pool::new(1 << 30, 0, 0);
+        let in_use = || pool.in_use(PoolKind::Live);
+        let relay_bytes = |c: &ColdBytes| c.relays.values().sum::<u64>();
         let mut run = Run::start(&db, CLOCK0, QUOTA).await;
-        let mut n = 0;
-        loop {
+        // The number of the next row.
+        let n = std::cell::Cell::new(0);
+        // The rows that keep their permits: the index of their month and their bytes.
+        let mut kept: Vec<(usize, u64)> = Vec::new();
+        // Sends row `n` of the month of index `i`, and returns the cold bytes before and after it.
+        let send = async |run: &mut Run, i: usize| {
             let before = run.cold.borrow().clone();
-            assert!(!before.hold && before.total < QUOTA, "{before:?}");
-            let i = n % months.len();
-            let e = month_event(&base, starts[i], n, 20_000);
-            let r = relays[n % 3];
+            let e = month_event(&base, starts[i], n.get(), 20_000);
+            let (p, _) = received(&pool, &e);
+            let r = relays[n.get() % 3];
             run.send(Item::Copy(
-                known_copy(&e, r, RECV0 + i64::try_from(n).unwrap()),
+                known_copy(&e, r, RECV0 + i64::try_from(n.get()).unwrap()),
                 Seen::New,
+                p,
             ))
             .await;
             run.settle().await;
-            n += 1;
-            let c = run.cold.borrow().clone();
-            assert_eq!(c.relays.values().sum::<u64>(), c.total);
-            assert_eq!(c.hold, c.total >= QUOTA, "{c:?}");
+            n.set(n.get() + 1);
+            (before, run.cold.borrow().clone(), e)
+        };
+        let mut first = None;
+        loop {
+            let i = n.get() % months.len();
+            let (before, c, e) = send(&mut run, i).await;
+            first.get_or_insert(e);
+            assert!(!before.hold && c.total <= QUOTA, "{c:?}");
             assert_eq!(run.gauge("bb_store_cold_bytes"), c.total);
+            let bytes = relay_bytes(&c) - relay_bytes(&before);
+            if before.total + bytes <= QUOTA {
+                assert_eq!((c.total, in_use()), (before.total + bytes, 0), "{c:?}");
+                assert_eq!(c.hold, c.total == QUOTA, "{c:?}");
+            } else {
+                assert!(c.hold, "{c:?}");
+                assert_eq!((c.total, in_use()), (before.total, bytes), "{c:?}");
+                kept.push((i, bytes));
+            }
             if c.hold {
                 break;
             }
         }
+        // Rows that come while it holds: of the 3 months that the first epoch writes and of the last month.
+        let at_hold = run.cold.borrow().total;
+        for i in [0, 1, 2, months.len() - 1] {
+            let held = in_use();
+            let (before, c, _) = send(&mut run, i).await;
+            let bytes = relay_bytes(&c) - relay_bytes(&before);
+            assert!(c.hold && bytes > 20_000, "{c:?}");
+            assert_eq!((c.total, in_use()), (at_hold, held + bytes), "{c:?}");
+            kept.push((i, bytes));
+        }
+        // A `neg` sighting of the first body, which waits in the buffer of the first month.
+        let first = first.unwrap();
+        let mut map = Map::new();
+        map.enter(&known_copy(&first, relays[0], RECV0), 1);
+        let before = run.cold.borrow().clone();
+        run.send(Item::Announced {
+            id: map.known_id(&first.id).unwrap(),
+            relay: relays[2],
+            access: Access::Anon,
+            recv_ms: RECV0 + i64::try_from(n.get()).unwrap(),
+        })
+        .await;
+        run.settle().await;
+        let c = run.cold.borrow().clone();
+        assert_eq!(relay_bytes(&c) - relay_bytes(&before), 48);
+        assert_eq!(c.total, at_hold, "{c:?}");
+        // The bytes of the kept permits of the rows of the months not yet written.
+        let kept_bytes = |kept: &[(usize, u64)], written: usize| -> u64 {
+            kept.iter()
+                .filter(|(i, _)| *i >= written)
+                .map(|(_, b)| b)
+                .sum()
+        };
+        assert_eq!(in_use(), kept_bytes(&kept, 0));
+        assert_eq!(relay_bytes(&c), c.total + in_use() + 48);
+
         let mut seen = HashSet::new();
         let mut written = 0;
         while run.cold.borrow().hold {
-            run.epoch().await;
+            if written == 0 {
+                // The first epoch waits at its `batch` row: the permits of its rows stay taken until its ack.
+                hold_batch(&db).await;
+                let due = run.deadline().await;
+                run.clock.set(due);
+                batch_waiter(&db, None).await;
+                assert_eq!(in_use(), kept_bytes(&kept, 0));
+                db.postgres().batch_execute("COMMIT").await.unwrap();
+                let want = run.last + 1;
+                ack_of(&mut run, want).await;
+            } else {
+                run.epoch().await;
+            }
             let parts: Vec<String> = new_parts(&db, &mut seen).await.into_iter().collect();
             let want: Vec<String> = months[written..(written + 4).min(months.len())]
                 .iter()
@@ -4049,18 +4267,38 @@ mod chain {
                 .collect();
             assert_eq!(parts, want);
             written += want.len();
+            // The permits of the rows of the written months returned with the acknowledgement.
+            assert_eq!(in_use(), kept_bytes(&kept, written));
             let c = run.cold.borrow().clone();
             assert_eq!(c.hold, c.total >= QUOTA / 4 * 3, "{c:?}");
+            assert!(c.total <= at_hold, "{c:?}");
             assert_eq!(run.gauge("bb_store_cold_bytes"), c.total);
+            assert_eq!(relay_bytes(&c), c.total + in_use());
+            if written == 4 {
+                assert!(c.hold, "{c:?}");
+                // A row that would fit now, as 4 parts went out, keeps its permit while the total holds.
+                let held = in_use();
+                let (before, c, _) = send(&mut run, months.len() - 2).await;
+                let bytes = relay_bytes(&c) - relay_bytes(&before);
+                assert!(c.total + bytes <= QUOTA, "{c:?}");
+                assert_eq!((c.total, in_use()), (before.total, held + bytes), "{c:?}");
+                kept.push((months.len() - 2, bytes));
+            }
         }
         let c = run.cold.borrow().clone();
         assert!(c.total < QUOTA / 4 * 3 && c.total > 0, "{c:?}");
+        // The rows of the last two months keep their permits after the hold, until their write.
+        assert!(written < months.len() - 2, "{written}");
+        let left = in_use();
+        assert!(left >= kept_bytes(&kept, months.len() - 2) && left > 0);
         run.epoch().await;
         assert!(new_parts(&db, &mut seen).await.is_empty());
+        assert_eq!(in_use(), left);
         run.stop().await;
+        assert_eq!(in_use(), 0);
         assert_eq!(
             ch_count(&db, "SELECT count() FROM events FINAL").await,
-            u64::try_from(n).unwrap()
+            u64::try_from(n.get()).unwrap()
         );
         assert_eq!(broken(&db).await, []);
     }
@@ -4282,13 +4520,13 @@ mod chain {
         let a = known_copy(&x, r[0], RECV0);
         let seen = map.enter(&a, 1);
         assert!(matches!(seen, Seen::New), "{seen:?}");
-        cold.copy(&mut epoch, a, seen, CLOCK0);
+        cold.copy(&mut epoch, a, seen, permit(), CLOCK0);
         assert!(bytes.borrow().relays.contains_key(&r[0]));
         cold.set_hot(hot(Some(months[0])));
         let b = known_copy(&x, r[1], RECV0 + 1);
         let seen = map.enter(&b, 1);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
-        cold.copy(&mut epoch, b, seen, CLOCK0);
+        cold.copy(&mut epoch, b, seen, permit(), CLOCK0);
         // The buffer left with the copy, and its bytes with it.
         assert_eq!(*bytes.borrow(), ColdBytes::default());
         let known = map.known_id(&x.id).unwrap();
@@ -4310,7 +4548,7 @@ mod chain {
         let mut epoch = testkit::epoch(2);
         let a = known_copy(&y, r[0], RECV0 + 3);
         let seen = map.enter(&a, 2);
-        cold.copy(&mut epoch, a, seen, CLOCK0);
+        cold.copy(&mut epoch, a, seen, permit(), CLOCK0);
         cold.fill(&mut epoch, CLOCK0, false);
         testkit::seal(&mut epoch, CLOCK0, RECV0 + 3);
         w.commit(&epoch).await.unwrap();
@@ -4326,7 +4564,7 @@ mod chain {
         let b = known_copy(&y, r[1], RECV0 + 4);
         let seen = map.enter(&b, 4);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
-        cold.copy(&mut epoch, b, seen, CLOCK0 + 2_000);
+        cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 2_000);
         cold.set_hot(hot(None));
         db.allow_insert_postgres("batch").await;
         w.commit(&sealed).await.unwrap();
@@ -4348,7 +4586,7 @@ mod chain {
         let mut epoch = testkit::epoch(5);
         let a = known_copy(&z, r[0], RECV0 + 5);
         let seen = map.enter(&a, 5);
-        cold.copy(&mut epoch, a, seen, CLOCK0 + 4_000);
+        cold.copy(&mut epoch, a, seen, permit(), CLOCK0 + 4_000);
         cold.fill(&mut epoch, CLOCK0 + 4_000, false);
         testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 5);
         w.commit(&epoch).await.unwrap();
@@ -4356,7 +4594,7 @@ mod chain {
         cold.set_hot(hot(Some(months[2])));
         let b = known_copy(&z, r[1], RECV0 + 6);
         let seen = map.enter(&b, 6);
-        cold.copy(&mut epoch, b, seen, CLOCK0 + 4_000);
+        cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 4_000);
         drop((w, cold, epoch, map));
         assert_eq!(broken(&db).await, []);
         assert_eq!(of(&db, &z, "sightings").await, 0);
@@ -4367,6 +4605,7 @@ mod chain {
             &mut epoch,
             known_copy(&z, r[0], RECV0 + 5),
             Seen::New,
+            permit(),
             CLOCK0 + 6_000,
         );
         cold.fill(&mut epoch, CLOCK0 + 6_000, true);
@@ -4445,7 +4684,7 @@ mod chain {
                         plain: Option<CursorMove>| {
             let copy = known_copy(e, s, recv);
             let seen = map.enter(&copy, n);
-            cold.copy(epoch, copy, seen, now);
+            cold.copy(epoch, copy, seen, permit(), now);
             if let Some(c) = plain {
                 cold.cursor(epoch, c);
             }
@@ -4499,7 +4738,7 @@ mod chain {
         let late = month_event(&base, starts[1], 1, 40);
         let copy = known_copy(&late, a, RECV0 + 1);
         let seen = map.enter(&copy, number);
-        cold.copy(&mut epoch, copy, seen, CLOCK0 + 1);
+        cold.copy(&mut epoch, copy, seen, permit(), CLOCK0 + 1);
         cold.fill(&mut epoch, CLOCK0 + 1, false);
         commit(&mut w, epoch, CLOCK0 + 1).await;
         map.confirm(number);
@@ -4583,7 +4822,7 @@ mod chain {
             let at = self.months.iter().position(|&m| m == month).unwrap();
             let e = month_event(&self.base, self.starts[at], self.n, size);
             (
-                Item::Copy(known_copy(&e, relay, self.recv), Seen::New),
+                Item::Copy(known_copy(&e, relay, self.recv), Seen::New, permit()),
                 self.recv,
             )
         }
@@ -4845,7 +5084,7 @@ mod chain {
                 } else {
                     let a = known_copy(&e, relays[k], recv);
                     let seen = map.enter(&a, number);
-                    cold.copy(&mut epoch, a, seen, now);
+                    cold.copy(&mut epoch, a, seen, permit(), now);
                 }
                 sent.push(Sent {
                     id,
@@ -5229,7 +5468,13 @@ mod chain {
                     }
                 };
                 recv += 1;
-                cold.copy(&mut epoch, known_copy(&e, relays[k], recv), Seen::New, now);
+                cold.copy(
+                    &mut epoch,
+                    known_copy(&e, relays[k], recv),
+                    Seen::New,
+                    permit(),
+                    now,
+                );
             }
             for &(k, what, back) in &c.finals {
                 recv += 1;
@@ -6136,6 +6381,7 @@ mod chain {
             tx.send(Item::Copy(
                 copy(copy_of, relays[0], 1_796_860_000_000),
                 Seen::New,
+                permit(),
             ))
             .await
             .unwrap();

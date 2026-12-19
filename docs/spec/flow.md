@@ -224,7 +224,7 @@ So the committed value of a cursor column is always the last change of an unbrok
 
 1. The history pool gives no new permit: the effective credit is 0. The governor's credit keeps its value, so history does not pay the 200 s climb again after the hold.
 2. The cold buffers go out without waiting for 8,192 rows or 300 s, still at most 4 parts per epoch, oldest first.
-3. A new cold row, live or history, keeps its permit until it is written. So the pools bound what arrives after the quota, and the quota is never passed.
+3. A new cold row, live or history, keeps its permit until it is written; so does the row whose bytes would take the total past the quota, and the hold starts at it. So the pools bound what arrives after the quota, and the quota is never passed. A `neg` sighting of a fetched body ([collect.md#nip77](collect.md#nip77)) has no permit: in the hold it waits outside the total too (48 B for each relay that announced the body).
 
 The hold ends when the total is below 3/4 of the quota (start value). `status --why credit` names it. Why this way: the quota protects memory, so it acts before the next tick; history can be fetched again, so it stops first; live is given up last ([#give-up-order](#give-up-order)): a live row of a cold month still enters, under its live permit.
 
