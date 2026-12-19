@@ -961,7 +961,8 @@ def self_test():
         # on OOMPolicy (systemd 257, src/core/cgroup.c, unit_check_oom), and with the default policy, stop, it stops the
         # scope there. Where it has none (a journal kept only in /run has no user-<uid>.journal, the only file that
         # --user reads), go comes at the kill and that act is not checked. A scope with no memory.max or no
-        # memory.swap.max (no memory controller, no swap accounting) holds no bound to check: the job ends empty.
+        # memory.swap.max (no memory controller, no swap accounting) holds no bound while bound() says systemd and each
+        # result line says limit=systemd: the job fails, and so does the case.
         if bound()[1] != "systemd":
             print("not run: no systemd-run here")
         else:
@@ -970,12 +971,19 @@ def self_test():
             wait_go = "n=0; until [ -e %s ]; do n=$((n+1)); [ $n -lt 6000 ] || exit 1; sleep 0.05; done" % go
             # b"x" * n writes each page, so each MB is resident; bytes(n) can take zero pages that are never touched.
             alloc = "%s -c 'b = [b\"x\" * 1048576 for _ in iter(int, 1)]'" % shlex.quote(sys.executable)
-            oom = {"oom": ("c=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); echo \"$c\" > %s; "
-                           "m=$(cat \"$c/memory.max\") && s=$(cat \"$c/memory.swap.max\") || exit 0; "  # no bound to check: empty
-                           "[ \"$m $s\" = '%d 0' ] || { echo \"no bound: $c\"; exit 1; }; "
-                           "(%s; echo 0 > %s) & %s; echo $? > %s; %s; wait; grep '^oom_kill ' \"$c/memory.events\" > %s; "
-                           "echo rows 1" % (cg, MEM_KB * 1024, wait_go, sib, alloc, hog, wait_go, ev), r"rows (\d+)", 24)}
+            job = lambda cgroot: {"oom": (  # cgroot: where the job reads the files of its scope
+                "c=%s$(sed -n 's/^0:://p' /proc/self/cgroup); echo \"$c\" > %s; "
+                "[ \"$(cat \"$c/memory.max\") $(cat \"$c/memory.swap.max\")\" = '%d 0' ] || { echo \"no bound: $c\"; exit 1; }; "
+                "(%s; echo 0 > %s) & %s; echo $? > %s; %s; wait; grep '^oom_kill ' \"$c/memory.events\" > %s; "
+                "echo rows 1" % (cgroot, cg, MEM_KB * 1024, wait_go, sib, alloc, hog, wait_go, ev), r"rows (\d+)", 24)}
+            oom = job("/sys/fs/cgroup")
             words = lambda path: open(path).read().split() if os.path.exists(path) else None
+            # The scope of a host with no memory controller or no swap accounting, as the job sees it: no memory.max
+            # and no memory.swap.max (here: read under an empty folder). Red, never "not run" (review of #1807).
+            nocg = os.path.join(ROOT, "nocg")
+            os.makedirs(nocg)
+            assert run_one("oom", job(nocg), fake) == "failed" and "no bound: %s/" % nocg in open(os.path.join(ROOT, "calls")).read(), \
+                lines("results")[-1]
 
             def oom_run():
                 """The job once, and its facts in the order of the job; the line of the kill and the state of the scope
@@ -1011,23 +1019,20 @@ def self_test():
                 assert st == "ok" and sibling == ["0"] and events == ["oom_kill", "1"], "the job did not go on as one kill: %s" % (got,)
                 assert result.split()[3:5] == ["count=1", "limit=systemd"], got
             got = oom_run()
-            if got[0] == "empty":
-                print("not run: no memory.max or no memory.swap.max in a user scope here")
-            else:
-                holds(got)
-                if got[1] is None:
-                    print("not run: no line in the user journal here: the act of the user manager on the kill")
-                # A host whose user journal cannot be read: a journalctl with no line comes first on PATH.
-                nojournal = os.path.join(ROOT, "nojournal")
-                os.makedirs(nojournal)
-                with open(os.path.join(nojournal, "journalctl"), "w") as f:
-                    f.write("#!/bin/sh\nexit 0\n")
-                os.chmod(os.path.join(nojournal, "journalctl"), 0o755)
-                saved_path, os.environ["PATH"] = os.environ["PATH"], nojournal + os.pathsep + os.environ["PATH"]
-                got = oom_run()
-                os.environ["PATH"] = saved_path
-                assert got[1] is None, got
-                holds(got)
+            holds(got)
+            if got[1] is None:
+                print("not run: no line in the user journal here: the act of the user manager on the kill")
+            # A host whose user journal cannot be read: a journalctl with no line comes first on PATH.
+            nojournal = os.path.join(ROOT, "nojournal")
+            os.makedirs(nojournal)
+            with open(os.path.join(nojournal, "journalctl"), "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(nojournal, "journalctl"), 0o755)
+            saved_path, os.environ["PATH"] = os.environ["PATH"], nojournal + os.pathsep + os.environ["PATH"]
+            got = oom_run()
+            os.environ["PATH"] = saved_path
+            assert got[1] is None, got
+            holds(got)
             MEM_KB = kept
         print("--- gates/write-path/run takes only the project this runner sets: another one is not removed")
         # cargo and docker are fakes that log their call and fail, so neither guard nor build reaches an engine.
