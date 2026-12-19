@@ -29,9 +29,22 @@
 //! of epochs whose parts were lost. Not covered: the live rows that an epoch took after its W (copies of a faster
 //! relay), when no later epoch was acknowledged before the drop; they are at most one epoch of rows.
 //!
+//! The rows judged are those of each relay received before its `pinned` time, every row of a relay with none. The
+//! drill reads `pinned` of each live cursor in PostgreSQL (not on LazyFS) right after the kill and the read of
+//! `batch`, so no epoch moves it after the read, and each epoch read has its moves in it. With the test corpus every
+//! copy of the drill is a cold row (its first files are older than the hot months, docs/spec/flow.md#epoch), and the
+//! epoch transaction keeps a relay's `pinned` at its oldest unwritten cold row: a row at or after it can wait in RAM,
+//! or in the page cache inside the window of an acknowledged epoch, and be dropped with no acknowledged epoch lost;
+//! the start asks the relay again from `pinned`. What the rule leaves out:
+//! the rows of a pinned relay from its `pinned` on. `judged_rows` counts the rows judged, so a check over no row
+//! shows. During the load the drill reads `bb_store_cold_bytes` of collect every 10 s and keeps the largest: a cycle
+//! with no cold byte held did not test the rule.
+//!
 //! The locator gaps and `doctor` are read after the start of collect, which marks the insert days of the last 24 h
 //! at its start. An event of the start repair counts as acknowledged there when its copy was received up to the last
-//! W; a body that the epoch in flight wrote has its insert day, a marked one, so its gap is no failure.
+//! W; a body that the epoch in flight wrote has its insert day, a marked one, so its gap is no failure. Each locator
+//! insert that the writer skipped logs a line in the span of its epoch (`crates/store/src/writer.rs`); the skip of an
+//! acknowledged epoch needs the `marked_day` row of its table and insert day, which the epoch transaction writes.
 //!
 //! The drill exits 1 when a cycle does not pass, after the report: the `tools/longrun` job `crash` then opens its
 //! issue. The held-out script `tests/acceptance/v0.2-crash.sh` judges the values of the report itself.
@@ -47,7 +60,7 @@ use serde_json::{Value, json};
 use super::ch::Ch;
 use super::feed::{self, Source};
 use super::report::thousands;
-use super::stack::Stack;
+use super::stack::{self, Stack};
 use super::{CORPUS_R, LIVE_BUDGET, LIVE_EVENTS_PER_S, RECORD, RELAYS, Relays};
 use super::{export, float, git, now_ms, utc_name};
 
@@ -58,6 +71,12 @@ pub const X_LIVE: u32 = 10;
 const LAZYFS_BYTES: u64 = 3_000_000_000;
 /// ClickHouse answers again after its start on what LazyFS kept within this time, or the drill stops.
 const CLICKHOUSE_BACK: Duration = Duration::from_secs(600);
+/// The reads of the cold bytes of collect during the load: one each governor tick (docs/spec/flow.md#governor).
+const COLD_EVERY: Duration = Duration::from_secs(10);
+/// The cold bytes of the chain on `/metrics` of collect.
+const COLD_BYTES: &str = "bb_store_cold_bytes";
+/// The line of the writer for a skipped locator insert, in the span of its epoch (`crates/store/src/writer.rs`).
+const SKIP_LINE: &str = "locator insert skipped; its insert day is marked";
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct Args {
@@ -122,18 +141,41 @@ pub fn acked(logged: &BTreeMap<u64, u64>, batch: &[(u64, i64)]) -> Vec<Acked> {
 /// The live rows of a window: their count and the xor of the hash of each key.
 pub type Print = (u64, u64);
 
+/// The `pinned` time in Unix ms of each relay whose live cursor has one.
+pub type Pinned = BTreeMap<u32, i64>;
+
 /// The print of each window `(W before, W]` of `windows` (W in ms) over the live sightings of this installation of
-/// `db`; a window with no row is absent. `FINAL` merges the copies of one key that a merge has not joined yet, so a
-/// merge between two reads changes nothing.
-pub fn prints(ch: &Ch, db: &str, windows: &BTreeSet<i64>) -> io::Result<BTreeMap<i64, Print>> {
+/// `db` that are judged: of a relay in `pinned`, those received before its time; of any other relay, all. A window
+/// with no such row is absent. `FINAL` merges the copies of one key that a merge has not joined yet, so a merge
+/// between two reads changes nothing; the `pinned` rule reads the merged `first_seen`, after `FINAL`.
+pub fn prints(
+    ch: &Ch,
+    db: &str,
+    windows: &BTreeSet<i64>,
+    pinned: &Pinned,
+) -> io::Result<BTreeMap<i64, Print>> {
     if windows.is_empty() {
         return Ok(BTreeMap::new());
     }
     let list: Vec<String> = windows.iter().map(i64::to_string).collect();
+    let judged = if pinned.is_empty() {
+        String::new()
+    } else {
+        let (relays, times): (Vec<String>, Vec<String>) = pinned
+            .iter()
+            .map(|(r, p)| (r.to_string(), p.to_string()))
+            .unzip();
+        format!(
+            "WHERE fs < transform(relay, [{}]::Array(UInt32), [{}]::Array(Int64), toInt64({}))",
+            relays.join(","),
+            times.join(","),
+            i64::MAX
+        )
+    };
     let text = ch.query(&format!(
         "SELECT w.w, count(), groupBitXor(sipHash64(s.created_at, s.id, s.relay)) FROM \
-         (SELECT 1 AS k, created_at, id, relay, toUnixTimestamp64Milli(first_seen) AS fs \
-          FROM {db}.sightings FINAL WHERE src = 0 AND method = 'live') AS s \
+         (SELECT * FROM (SELECT 1 AS k, created_at, id, relay, toUnixTimestamp64Milli(first_seen) AS fs \
+          FROM {db}.sightings FINAL WHERE src = 0 AND method = 'live') {judged}) AS s \
          ASOF JOIN (SELECT 1 AS k, arrayJoin([{}]::Array(Int64)) AS w) AS w ON s.k = w.k AND s.fs <= w.w \
          GROUP BY w.w ORDER BY w.w",
         list.join(",")
@@ -164,26 +206,39 @@ pub fn windows(acked: &[Acked]) -> BTreeSet<i64> {
     acked.iter().filter_map(|a| a.w_ms).collect()
 }
 
+/// What the reads around a drop found: the epochs present and the rows judged before the drop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Judged {
+    pub present_epochs: u64,
+    pub judged_rows: u64,
+}
+
 /// The reads of a cycle around its drop, in the order that the module text gives: stop the inserts that the killed
-/// collect left running, read the prints of the windows of `acked` (`before`), run `lose` (the drop and the start of
-/// ClickHouse), read the prints again when ClickHouse answers (`after`), and only then run `start`, the start of
-/// collect, whose repair writes rows into the windows. Returns the epochs present and what `lose` returned.
+/// collect left running, read the prints of the windows of `acked` over the rows that `pinned` judges (`before`),
+/// run `lose` (the drop and the start of ClickHouse), read the prints again when ClickHouse answers (`after`), and
+/// only then run `start`, the start of collect, whose repair writes rows into the windows. Returns what the reads
+/// found and what `lose` returned.
 pub async fn around_the_drop<T>(
     ch: &Ch,
     db: &str,
     acked: &[Acked],
+    pinned: &Pinned,
     lose: impl Future<Output = io::Result<T>>,
     start: impl Future<Output = io::Result<()>>,
-) -> io::Result<(u64, T)> {
+) -> io::Result<(Judged, T)> {
     stop_inserts(ch, db)?;
     let windows = windows(acked);
-    let before = prints(ch, db, &windows)?;
+    let before = prints(ch, db, &windows, pinned)?;
     windows_hold_epochs(acked, &before)?;
     let lost = lose.await?;
     clickhouse_back(ch).await?;
-    let after = prints(ch, db, &windows)?;
+    let after = prints(ch, db, &windows, pinned)?;
     start.await?;
-    Ok((present(acked, &before, &after), lost))
+    let judged = Judged {
+        present_epochs: present(acked, &before, &after),
+        judged_rows: before.values().map(|p| p.0).sum(),
+    };
+    Ok((judged, lost))
 }
 
 /// Stops each insert of the chain of collect into `db`, which carries a chain id `chain:<db>:<table>:<token>`
@@ -263,6 +318,97 @@ pub fn outside(gaps: &BTreeMap<u32, u64>, marked: &BTreeSet<u32>) -> u64 {
         .sum()
 }
 
+/// The `pinned` time of each live cursor that has one, in PostgreSQL.
+pub const PINNED_SQL: &str =
+    "SELECT relay, pinned FROM cursor WHERE stream = 'live' AND pinned IS NOT NULL";
+/// The marked insert days of every locator, in PostgreSQL.
+pub const MARKED_SQL: &str = "SELECT tbl, ins FROM marked_day";
+
+/// The rows of `PINNED_SQL` (`relay TAB pinned`).
+pub fn pinned_of(rows: &str) -> io::Result<Pinned> {
+    rows.lines()
+        .map(|l| match l.split_once('\t') {
+            Some((r, p)) => Ok((
+                r.parse().map_err(|_| bad(l))?,
+                p.parse().map_err(|_| bad(l))?,
+            )),
+            None => Err(bad(l)),
+        })
+        .collect()
+}
+
+/// The rows of `MARKED_SQL` (`table TAB insert day`).
+pub fn marked_of(rows: &str) -> io::Result<BTreeSet<(String, u32)>> {
+    rows.lines()
+        .map(|l| match l.split_once('\t') {
+            Some((t, d)) => Ok((t.to_owned(), d.parse().map_err(|_| bad(l))?)),
+            None => Err(bad(l)),
+        })
+        .collect()
+}
+
+/// The locator inserts that the writer skipped for an acknowledged epoch, and those of them whose table and insert
+/// day have no `marked_day` row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skipped {
+    pub inserts: u64,
+    pub outside_marked: u64,
+}
+
+/// The skip lines (`SKIP_LINE`) of a log of collect whose `epoch.id` is an epoch of `acked`, each skip
+/// `(epoch, table, insert day)` once: a retry of the ClickHouse steps of an epoch logs its skip again. A skip whose
+/// `(table, day)` is not in `marked` counts in `outside_marked`. The skip of an epoch that was not acknowledged counts
+/// in neither: its transaction, which marks the day, never committed. A line that is no JSON or lacks a field (a
+/// line cut by the kill) is no skip.
+pub fn skipped(log: &str, acked: &[Acked], marked: &BTreeSet<(String, u32)>) -> Skipped {
+    let epochs: BTreeSet<u64> = acked.iter().map(|a| a.epoch).collect();
+    let skips: BTreeSet<(u64, String, u32)> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter(|v| v["msg"] == SKIP_LINE)
+        .filter_map(|v| {
+            let ins = u32::try_from(v["ins"].as_u64()?).ok()?;
+            Some((
+                v["epoch.id"].as_u64()?,
+                v["table"].as_str()?.to_owned(),
+                ins,
+            ))
+        })
+        .filter(|(epoch, _, _)| epochs.contains(epoch))
+        .collect();
+    let outside = skips
+        .iter()
+        .filter(|(_, table, ins)| !marked.contains(&(table.clone(), *ins)))
+        .count();
+    Skipped {
+        inserts: u64::try_from(skips.len()).unwrap_or(u64::MAX),
+        outside_marked: u64::try_from(outside).unwrap_or(u64::MAX),
+    }
+}
+
+/// Runs `load` to its end and calls `read` at its start and then every `every` while it runs; returns what `load`
+/// gave and the largest value read, `None` when no read gave one.
+pub async fn peak_while<T>(
+    load: impl Future<Output = T>,
+    every: Duration,
+    mut read: impl FnMut() -> Option<f64>,
+) -> (T, Option<f64>) {
+    let mut tick = tokio::time::interval(every);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut peak: Option<f64> = None;
+    let mut load = std::pin::pin!(load);
+    loop {
+        tokio::select! {
+            out = &mut load => return (out, peak),
+            _ = tick.tick() => {
+                if let Some(v) = read() {
+                    peak = Some(peak.map_or(v, |p| p.max(v)));
+                }
+            }
+        }
+    }
+}
+
 /// The sum of the invariants of a `doctor --json` document; `None` when it is none.
 pub fn invariants(doctor: &str) -> Option<u64> {
     let doc: Value = serde_json::from_str(doctor).ok()?;
@@ -277,9 +423,17 @@ pub struct Cycle {
     pub load_s: u64,
     pub acked_epochs: u64,
     pub present_epochs: u64,
+    /// The live rows of the windows that the drill judged before the drop (`Judged`).
+    pub judged_rows: u64,
     pub lost_unsynced_bytes: u64,
+    /// The largest `bb_store_cold_bytes` of collect during the load; `None`: no read gave one.
+    pub cold_bytes_max: Option<u64>,
+    /// The relays whose live cursor had a `pinned` time at the kill.
+    pub pinned_relays: u64,
     pub locator_gaps: u64,
     pub locator_gaps_outside_marked: u64,
+    pub skipped_inserts: u64,
+    pub skipped_outside_marked: u64,
     pub marked_days: Vec<u32>,
     /// `None`: no `doctor/1` document; `why` says why.
     pub invariants: Option<u64>,
@@ -287,11 +441,14 @@ pub struct Cycle {
 }
 
 impl Cycle {
-    /// The values of v0.2 row 3 of docs/EXIT.md, for the marks of report.md.
+    /// The values of v0.2 row 3 of docs/EXIT.md for one cycle, for the marks of report.md. The pinned relays pass
+    /// over all cycles (`all_pass`).
     fn passes(&self) -> bool {
         self.lost_unsynced_bytes > 0
+            && self.cold_bytes_max.is_some_and(|b| b > 0)
             && self.present_epochs == self.acked_epochs
             && self.locator_gaps_outside_marked == 0
+            && self.skipped_outside_marked == 0
             && self.invariants == Some(0)
     }
 
@@ -301,9 +458,14 @@ impl Cycle {
             "load_s": self.load_s,
             "acked_epochs": self.acked_epochs,
             "present_epochs": self.present_epochs,
+            "judged_rows": self.judged_rows,
             "lost_unsynced_bytes": self.lost_unsynced_bytes,
+            "cold_bytes_max": self.cold_bytes_max,
+            "pinned_relays": self.pinned_relays,
             "locator_gaps": self.locator_gaps,
             "locator_gaps_outside_marked": self.locator_gaps_outside_marked,
+            "skipped_inserts": self.skipped_inserts,
+            "skipped_outside_marked": self.skipped_outside_marked,
             "marked_days": self.marked_days,
             // v0.3 (maintain's repair) and v0.4 (by_arrival, the statistics): null before their stage.
             "repaired_days": null,
@@ -323,18 +485,24 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
     );
     let _ = writeln!(
         md,
-        "cycle  load        acked epochs  lost unsynced  present after restart  id_index                 invariants"
+        "cycle  load        acked epochs  lost unsynced  cold held  pinned  present after restart  \
+         id_index                         invariants"
     );
     let mark = |ok: bool| if ok { "✓" } else { "✗" };
     for c in cycles {
-        let id_index = if c.locator_gaps_outside_marked == 0 {
-            "gaps in marked days ✓".to_owned()
+        let id_index = if c.locator_gaps_outside_marked == 0 && c.skipped_outside_marked == 0 {
+            "gaps and skips in marked days ✓".to_owned()
         } else {
             format!(
-                "{} outside marked ✗",
-                thousands(c.locator_gaps_outside_marked)
+                "{} gaps · {} skips outside marked ✗",
+                thousands(c.locator_gaps_outside_marked),
+                thousands(c.skipped_outside_marked)
             )
         };
+        let cold = c.cold_bytes_max.map_or_else(
+            || "none ✗".to_owned(),
+            |b| format!("{} {}", megabytes(b), mark(b > 0)),
+        );
         let invariants = c.invariants.map_or_else(
             || {
                 format!(
@@ -346,7 +514,7 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
         );
         let _ = writeln!(
             md,
-            "{:<6} {:<11} {:>12}  {:>13}  {:>21}  {:<23}  {invariants}",
+            "{:<6} {:<11} {:>12}  {:>13}  {:>9}  {:>6}  {:>21}  {:<31}  {invariants}",
             c.cycle,
             format!("{} min {:02}", c.load_s / 60, c.load_s % 60),
             thousands(c.acked_epochs),
@@ -355,6 +523,8 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
                 megabytes(c.lost_unsynced_bytes),
                 mark(c.lost_unsynced_bytes > 0)
             ),
+            cold,
+            thousands(c.pinned_relays),
             format!(
                 "{} / {} {}",
                 thousands(c.present_epochs),
@@ -371,19 +541,29 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
         .map(|c| c.acked_epochs - c.present_epochs)
         .sum();
     let outside: u64 = cycles.iter().map(|c| c.locator_gaps_outside_marked).sum();
+    let skips: u64 = cycles.iter().map(|c| c.skipped_outside_marked).sum();
     // A cycle with no doctor document counts as one: no check that did not run passes.
     let violations: u64 = cycles.iter().map(|c| c.invariants.unwrap_or(1)).sum();
     let _ = writeln!(
         md,
-        "{} {passed} of {cycles_asked} cycles · {} acknowledged epochs · {} lost · {} locator gaps outside marked \
-         days · {} invariant violations",
+        "{} {passed} of {cycles_asked} cycles · {} acknowledged epochs · {} lost · {} pinned relays at the kills · \
+         {} locator gaps outside marked days · {} skipped locator inserts outside marked days · {} invariant \
+         violations",
         mark(all),
         thousands(checked(cycles)),
         thousands(lost),
+        thousands(pinned(cycles)),
         thousands(outside),
+        thousands(skips),
         thousands(violations),
     );
     md
+}
+
+/// The relays with a `pinned` time at the kills, over the cycles: v0.2 row 3 of docs/EXIT.md asks above 0, so the
+/// `pinned` rule judged no cycle on its rows alone.
+fn pinned(cycles: &[Cycle]) -> u64 {
+    cycles.iter().map(|c| c.pinned_relays).sum()
 }
 
 /// The acknowledged epochs of the drill: those of its last cycle, which checks every epoch since the start.
@@ -499,9 +679,11 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     Ok(all_pass(args.cycles, &cycles))
 }
 
-/// Every cycle asked ran and passed.
+/// Every cycle asked ran and passed, and a relay had a `pinned` time at a kill.
 fn all_pass(cycles_asked: u32, cycles: &[Cycle]) -> bool {
-    cycles.len() == usize::try_from(cycles_asked).unwrap_or(0) && cycles.iter().all(Cycle::passes)
+    cycles.len() == usize::try_from(cycles_asked).unwrap_or(0)
+        && cycles.iter().all(Cycle::passes)
+        && pinned(cycles) > 0
 }
 
 /// PostgreSQL of the stack: the rows of `sql`, tab-separated.
@@ -536,14 +718,6 @@ fn batch(stack: &Stack) -> io::Result<Vec<(u64, i64)>> {
         None => Err(bad(l)),
     })
     .collect()
-}
-
-/// The insert days of `marked_day` for `id_index`.
-fn marked(stack: &Stack) -> io::Result<BTreeSet<u32>> {
-    psql(stack, "SELECT ins FROM marked_day WHERE tbl = 'id_index'")?
-        .lines()
-        .map(|l| l.trim().parse().map_err(|_| bad(l)))
-        .collect()
 }
 
 /// Waits until ClickHouse answers, or fails at `CLICKHOUSE_BACK`.
@@ -594,14 +768,24 @@ async fn cycles(
             start_collect(stack)?;
         }
         let t0 = now_ms();
-        feed::feed(net, source, per_s, Duration::from_secs(args.minutes * 60)).await;
+        let load = feed::feed(net, source, per_s, Duration::from_secs(args.minutes * 60));
+        let metrics = stack.metrics_addr();
+        // A scrape on loopback, every 10 s: the feed waits for it at most the 5 s of its timeout and then catches up
+        // on its schedule.
+        let (_, cold) = peak_while(load, COLD_EVERY, || {
+            stack::metric(&stack::scrape(&metrics)?, COLD_BYTES)
+        })
+        .await;
         let load_s = (now_ms() - t0) / 1000;
 
-        // The crash: collect first, so no epoch is acknowledged after the epochs are read.
+        // The crash: collect first, so no epoch is acknowledged after the epochs are read. `pinned` is read after
+        // `batch`: an epoch transaction that commits from the socket of the killed collect writes its `batch` row and
+        // its `pinned` moves at once, so every epoch read has its `pinned` moves in the read.
         stack.run(&["kill", "-s", "KILL", "collect"])?;
         let log = stack.run(&["logs", "--no-color", "--no-log-prefix", "collect"])?;
         std::fs::write(folder.join("collect.log"), &log)?;
         let acked = acked(&logged_epochs(&log), &batch(stack)?);
+        let pinned = pinned_of(&psql(stack, PINNED_SQL)?)?;
         let lose = async {
             let dropped = stack.run(&["exec", "-T", "clickhouse", "drill-crash"])?;
             let bytes = unsynced_bytes(&dropped).ok_or_else(|| {
@@ -619,13 +803,21 @@ async fn cycles(
         };
         // The next start of collect runs the repair of an unclean stop; a clean stop then empties the journal, so
         // doctor reads no epoch in flight.
-        let (present_epochs, lost_unsynced_bytes) =
-            around_the_drop(&ch, RECORD, &acked, lose, async { start_collect(stack) }).await?;
+        let (judged, lost_unsynced_bytes) =
+            around_the_drop(&ch, RECORD, &acked, &pinned, lose, async {
+                start_collect(stack)
+            })
+            .await?;
         stack.run(&["stop", "--timeout", "40", "collect"])?;
         let journal = psql(stack, "SELECT count(*) FROM epoch_journal")?;
         let w_last = windows(&acked).last().copied().unwrap_or(0);
         let gaps = gaps(&ch, RECORD, w_last)?;
-        let marked = marked(stack)?;
+        let marked = marked_of(&psql(stack, MARKED_SQL)?)?;
+        let skipped = skipped(&log, &acked, &marked);
+        let marked: BTreeSet<u32> = marked
+            .into_iter()
+            .filter_map(|(table, ins)| (table == "id_index").then_some(ins))
+            .collect();
         let (invariants, why) = if journal.trim() == "0" {
             let doctor = stack
                 .command(&[
@@ -661,10 +853,16 @@ async fn cycles(
             cycle,
             load_s,
             acked_epochs: u64::try_from(acked.len()).unwrap_or(u64::MAX),
-            present_epochs,
+            present_epochs: judged.present_epochs,
+            judged_rows: judged.judged_rows,
             lost_unsynced_bytes,
+            // A gauge of bytes: a whole number, never negative.
+            cold_bytes_max: cold.map(|b| format!("{b:.0}").parse().unwrap_or(0)),
+            pinned_relays: u64::try_from(pinned.len()).unwrap_or(u64::MAX),
             locator_gaps: gaps.values().sum(),
             locator_gaps_outside_marked: outside(&gaps, &marked),
+            skipped_inserts: skipped.inserts,
+            skipped_outside_marked: skipped.outside_marked,
             marked_days: marked.into_iter().collect(),
             invariants,
             why,
@@ -793,9 +991,11 @@ mod tests {
         assert_eq!(invariants(""), None);
     }
 
-    // Property: report.md has the table of docs/spec/code.md#crash-drill with the v0.2 id_index column and the summary
-    // line; a cycle with no dropped byte, a lost epoch, a gap outside a marked day or no doctor document fails, and the
-    // summary counts it. Source of truth: the lines of the spec.
+    // Property: report.md has the table of docs/spec/code.md#crash-drill with the v0.2 id_index column, the cold
+    // bytes held and the pinned relays, and the summary line; a cycle with no dropped byte, no cold byte held (or no
+    // reading), a lost epoch, a gap or a skipped insert outside a marked day, or no doctor document fails, and the
+    // summary counts it; a drill with no pinned relay at any kill fails though each cycle passes. Source of truth:
+    // the lines of the spec.
     #[test]
     fn render_has_the_summary_line() {
         let good = Cycle {
@@ -803,31 +1003,33 @@ mod tests {
             load_s: 192,
             acked_epochs: 96,
             present_epochs: 96,
+            judged_rows: 41_000,
             lost_unsynced_bytes: 2_100_000,
+            cold_bytes_max: Some(48_000_000),
+            pinned_relays: 12,
             locator_gaps: 4,
             locator_gaps_outside_marked: 0,
+            skipped_inserts: 1,
+            skipped_outside_marked: 0,
             marked_days: vec![20_804],
             invariants: Some(0),
             why: None,
         };
-        let md = render(
-            "dev-91c07ab",
-            2,
-            &[
-                good.clone(),
-                Cycle {
-                    cycle: 2,
-                    acked_epochs: 190,
-                    present_epochs: 190,
-                    ..good.clone()
-                },
-            ],
-        );
+        let two = |a: &Cycle, b: &Cycle| render("dev-91c07ab", 2, &[a.clone(), b.clone()]);
+        let second = Cycle {
+            cycle: 2,
+            acked_epochs: 190,
+            present_epochs: 190,
+            ..good.clone()
+        };
+        let md = two(&good, &second);
         assert!(md.starts_with("crash drill · bigbrotr dev-91c07ab · 2 cycles at 10× live · lazyfs on /var/lib/clickhouse\n"), "{md}");
         assert!(md.contains("3 min 12"), "{md}");
-        assert!(md.contains("gaps in marked days ✓"), "{md}");
+        assert!(md.contains("48.0 MB ✓"), "{md}");
+        assert!(md.contains("gaps and skips in marked days ✓"), "{md}");
         assert!(md.ends_with(
-            "✓ 2 of 2 cycles · 190 acknowledged epochs · 0 lost · 0 locator gaps outside marked days · 0 invariant violations\n"
+            "✓ 2 of 2 cycles · 190 acknowledged epochs · 0 lost · 24 pinned relays at the kills · 0 locator gaps \
+             outside marked days · 0 skipped locator inserts outside marked days · 0 invariant violations\n"
         ), "{md}");
 
         let bad = Cycle {
@@ -835,28 +1037,145 @@ mod tests {
             acked_epochs: 190,
             present_epochs: 189,
             locator_gaps_outside_marked: 1,
+            skipped_outside_marked: 2,
             lost_unsynced_bytes: 0,
             invariants: None,
             why: Some("doctor exited 1".into()),
             ..good.clone()
         };
-        let md = render("dev-91c07ab", 2, &[good, bad]);
+        let md = two(&good, &bad);
         assert!(md.ends_with(
-            "✗ 1 of 2 cycles · 190 acknowledged epochs · 1 lost · 1 locator gaps outside marked days · 1 invariant violations\n"
+            "✗ 1 of 2 cycles · 190 acknowledged epochs · 1 lost · 24 pinned relays at the kills · 1 locator gaps \
+             outside marked days · 2 skipped locator inserts outside marked days · 1 invariant violations\n"
         ), "{md}");
         assert!(md.contains("189 / 190 ✗"), "{md}");
-        assert!(md.contains("1 outside marked ✗"), "{md}");
+        assert!(md.contains("1 gaps · 2 skips outside marked ✗"), "{md}");
         assert!(md.contains("none ✗ (doctor exited 1)"), "{md}");
-        // A drill stopped before its last cycle does not pass, whatever its cycles show.
-        let md = render(
-            "dev-91c07ab",
-            20,
-            &[Cycle {
-                cycle: 1,
-                ..Cycle::default()
-            }],
+        // A skipped insert outside a marked day alone fails its cycle.
+        let skip = Cycle {
+            skipped_outside_marked: 1,
+            ..second.clone()
+        };
+        assert!(two(&good, &skip).contains("✗ 1 of 2 cycles"));
+        // No cold byte held, or no reading of the cold bytes: the cycle did not test the pinned rule.
+        for cold in [Some(0), None] {
+            let md = two(
+                &good,
+                &Cycle {
+                    cold_bytes_max: cold,
+                    ..second.clone()
+                },
+            );
+            assert!(md.contains("✗ 1 of 2 cycles"), "{md}");
+            assert!(
+                md.contains(if cold.is_some() {
+                    "0.0 MB ✗"
+                } else {
+                    "none ✗"
+                }),
+                "{md}"
+            );
+        }
+        // Each cycle passes, but no relay had a pinned time at a kill: the drill does not pass.
+        let unpinned = |c: &Cycle| Cycle {
+            pinned_relays: 0,
+            ..c.clone()
+        };
+        let md = two(&unpinned(&good), &unpinned(&second));
+        assert!(
+            md.starts_with("crash drill") && md.contains("✗ 2 of 2 cycles"),
+            "{md}"
         );
-        assert!(md.contains("of 20 cycles"), "{md}");
-        assert!(md.starts_with("crash drill"), "{md}");
+        assert!(md.contains("0 pinned relays at the kills"), "{md}");
+        // A drill stopped before its last cycle does not pass, whatever its cycles show.
+        let md = render("dev-91c07ab", 20, &[good]);
+        assert!(md.contains("✗ 1 of 20 cycles"), "{md}");
+    }
+
+    // Property: a skip line of the writer counts when its epoch is acknowledged (logged or with its batch row), once
+    // per epoch, table and day; in `outside_marked` when that table and day have no `marked_day` row; a skip of an
+    // epoch that was not acknowledged counts in neither; a line cut by the kill, of another message or without a
+    // field is no skip. Source of truth: the lines written here in the form of crates/bigbrotr/src/logs.rs, the
+    // fields of the `tracing::warn!` of crates/store/src/writer.rs in the span `epoch`.
+    #[test]
+    fn skip_lines_count_by_acknowledged_epoch() {
+        let line = |epoch: u64, table: &str, ins: u32| {
+            format!(
+                "{{\"ts\":\"t\",\"level\":\"WARN\",\"msg\":\"{SKIP_LINE}\",\"table\":\"{table}\",\"ins\":{ins},\
+                 \"epoch.id\":{epoch}}}\n"
+            )
+        };
+        let log = [
+            line(1, "id_index", 20_800),
+            line(1, "id_index", 20_800),
+            line(1, "tags", 20_800),
+            line(2, "id_index", 20_801),
+            line(9, "id_index", 20_801),
+            "{\"msg\":\"locator insert skipped; its insert day is marked\",\"table\":\"tags\",\"epoch.id\":2}\n".into(),
+            "{\"msg\":\"locator insert skipped; its ins".into(),
+        ]
+        .concat();
+        let acked = acked(&BTreeMap::from([(1, 5)]), &[(1, 1000), (2, 2000)]);
+        let marked = BTreeSet::from([("id_index".to_owned(), 20_800), ("tags".to_owned(), 20_801)]);
+        let s = skipped(&log, &acked, &marked);
+        assert_eq!(
+            s,
+            Skipped {
+                inserts: 3,
+                outside_marked: 2
+            },
+            "tags 20800 and id_index 20801 unmarked"
+        );
+        let all = BTreeSet::from([
+            ("id_index".to_owned(), 20_800),
+            ("id_index".to_owned(), 20_801),
+            ("tags".to_owned(), 20_800),
+        ]);
+        assert_eq!(skipped(&log, &acked, &all).outside_marked, 0);
+        assert_eq!(skipped(&log, &[], &BTreeSet::new()), Skipped::default());
+    }
+
+    // Property: the rows of PostgreSQL parse to the pinned time of each relay and to the marked days by table; a row
+    // that is no pair of numbers (or of a name and a number) is an error, never a value left out. Source of truth: the
+    // `psql -AtF TAB` lines written here.
+    #[test]
+    fn pinned_and_marked_rows_parse() {
+        assert_eq!(
+            pinned_of("7\t1796811422000\n12\t1796811423001\n").unwrap(),
+            BTreeMap::from([(7, 1_796_811_422_000), (12, 1_796_811_423_001)])
+        );
+        assert_eq!(pinned_of("").unwrap(), BTreeMap::new());
+        assert!(pinned_of("7\t\n").is_err());
+        assert!(pinned_of("7 1796811422000\n").is_err());
+        assert_eq!(
+            marked_of("id_index\t20800\ntags\t20801\n").unwrap(),
+            BTreeSet::from([("id_index".to_owned(), 20_800), ("tags".to_owned(), 20_801)])
+        );
+        assert!(marked_of("id_index\tday\n").is_err());
+    }
+
+    // Property: the peak is the largest value read while the load runs, a read that gave none left out; the reads
+    // run at the start and once per period until the load ends, and none after it; with no value read the peak is
+    // none. Source of truth: the values handed out here, on the paused clock of tokio, so no wall time passes.
+    #[tokio::test(start_paused = true)]
+    async fn peak_while_keeps_the_largest_read() {
+        let mut values = vec![Some(3.0), None, Some(9.0), Some(4.0), Some(100.0)].into_iter();
+        let mut reads = 0;
+        let load = async {
+            tokio::time::sleep(Duration::from_secs(35)).await;
+            "fed"
+        };
+        let (out, peak) = peak_while(load, Duration::from_secs(10), || {
+            reads += 1;
+            values.next().flatten()
+        })
+        .await;
+        assert_eq!(
+            (out, peak, reads),
+            ("fed", Some(9.0), 4),
+            "reads at 0, 10, 20 and 30 s"
+        );
+        let (_, none) = peak_while(async {}, Duration::from_secs(10), || None).await;
+        assert_eq!(none, None);
     }
 }
