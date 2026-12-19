@@ -208,7 +208,7 @@ services:
     profiles: [cli]                 # only for: docker compose run --rm cli ...
     volumes: [".:/work", "./bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro"]
     working_dir: /work              # writes deploy/, .env block, secrets/, compose.yaml, *.restored
-    secrets: [ch_reader, ch_admin, pg_bigbrotr]
+    environment: {<<: *bbenv, BIGBROTR_SECRETS_DIR: /work/secrets}   # every engine password, from secrets/ (#secrets)
     restart: "no"
     depends_on: {}                  # works with the roles stopped, for restore
   prometheus:                       # v0.3, optional
@@ -286,13 +286,15 @@ Release: v0.3 (v0.6 form shown)
 
 Secrets are files, never environment values that `docker inspect` shows, and never lines of `bigbrotr.toml` or `.env`.
 
-How a role finds a secret. The engine passwords, the backup credentials and the cookie key are files with fixed names in the folder `BIGBROTR_SECRETS_DIR` (default `/run/secrets`, where Compose mounts each secret file). A role reads `ch_<its ClickHouse user>` and `pg_bigbrotr` (serve also `ch_reader_public` and `serve_cookie_key`); `migrate` reads every `ch_*` file. The keys, the tokens file and the two alert targets have their own variables (`BIGBROTR_IDENTITY_KEY_FILE`, `BIGBROTR_PROBE_KEY_FILE`, `BIGBROTR_TOKENS_FILE`, `BIGBROTR_NOTIFY_URL_FILE`, `BIGBROTR_HEARTBEAT_URL_FILE`), because a role must know whether it was given one. Every file follows the key file rules and the key format of [security.md#secrets](security.md#secrets).
+How a role finds a secret. The engine passwords and the cookie key are files with fixed names in the folder `BIGBROTR_SECRETS_DIR` (default `/run/secrets`, where Compose mounts each secret file). A role reads `ch_<its ClickHouse user>` and `pg_bigbrotr` (serve also `ch_reader_public` and `serve_cookie_key`); `migrate` reads every `ch_*` file. The keys, the tokens file, the backup credentials and the two alert targets have their own variables (`BIGBROTR_IDENTITY_KEY_FILE`, `BIGBROTR_PROBE_KEY_FILE`, `BIGBROTR_TOKENS_FILE`, `BIGBROTR_BACKUP_CREDENTIALS_FILE`, `BIGBROTR_NOTIFY_URL_FILE`, `BIGBROTR_HEARTBEAT_URL_FILE`), because a role must know whether it was given one. Every file follows the key file rules and the key format of [security.md#secrets](security.md#secrets).
+
+<a id="cli-secrets"></a>The `cli` service is not a role: it reads the engine passwords from the install folder that it mounts, with `BIGBROTR_SECRETS_DIR=/work/secrets`, and has none of them as a Compose secret. It runs `restore`, whose user step is the one of `migrate`: it sets the password of each SQL user of the binary (`migrations::users::USERS`) from `ch_<user>` ([Restore](#restore) step 6), so it needs every `ch_*` file, and from v0.6 also `ch_reader_public`. A Compose secret whose file is missing stops `docker compose run` of its service before the binary starts (exit 1, `bind source path does not exist`), while a missing file of another service does not (measured with Docker Compose v5.8.1). As Compose secrets, the files would stop every `./bigbrotr` command when one is missing, also `config env` at the upgrade to v0.6, which writes the missing `ch_reader_public`, and `init --secrets`. From the folder, a missing or unreadable file stops only the command that reads it, with exit 2 and the path: `restore` then says `secret file /work/secrets/ch_census: missing` and changes no password. The folder gives the `cli` no more than it has: it mounts the install folder anyway, to write `secrets/`, and runs as the uid that owns the files. It logs in only as `admin` and `reader` ([What runs](#services)): the other passwords it only sets. Test: `deploy::cli::restore_sets_each_user_from_its_file`.
 
 | Secret file | Read by | Written by | Keep a copy off the host? | From |
 |---|---|---|---|---|
 | `ch_admin` | migrate, maintain, cli; `config env` writes its SHA-256 into `deploy/clickhouse/users.d` | `init` | no: a new one takes effect after `config env` (ClickHouse reads the new `users.d` by itself) | v0.3 |
-| `ch_collect`, `ch_census`, `ch_reader` | migrate (all), each role its own, cli (`reader`) | `init` | no: `migrate` sets the password of each SQL user from its file at every start | v0.3 |
-| `ch_reader_public` | migrate, serve (anonymous requests in `public` mode) | `init`, or `config env` at the upgrade to v0.6 (missing secret files are written as `init --secrets` does) | no, as above | v0.6 |
+| `ch_collect`, `ch_census`, `ch_reader` | migrate (all), each role its own, cli (all: it logs in as `reader`, and `restore` sets each password) | `init` | no: `migrate` sets the password of each SQL user from its file at every start | v0.3 |
+| `ch_reader_public` | migrate, serve (anonymous requests in `public` mode), cli (`restore` sets its password) | `init`, or `config env` at the upgrade to v0.6 (missing secret files are written as `init --secrets` does) | no, as above | v0.6 |
 | `pg_bigbrotr` | every role | `init` | no, but a new one on an existing data folder needs one command (below) | v0.3 |
 | `identity_key` | collect when `[collect] auth = "on"`; census when NIP-66 publishing is on (both from v0.5) | `init` (from v0.3), or `config env` at the upgrade for an installation without one; `key new identity`, `key import identity` | **yes**: it is the installation's name on the network; never in a backup | v0.3 |
 | `probe_key` | census, only when the write probe is on | `key new probe`, when the operator turns the probe on | yes, if relays allow-listed it | v0.5 |
@@ -301,7 +303,7 @@ How a role finds a secret. The engine passwords, the backup credentials and the 
 | `backup_credentials` | maintain, cli (S3 key id and secret, one line: `<key id> <secret>`) | the operator | it lives in the storage provider's account. ClickHouse also keeps it, in plain text, in the data folder ([Backup](#backup)): give this credential access to the backup bucket only | v0.3 |
 | `notify_url`, `heartbeat_url` | maintain, each only when its file exists ([Monitoring](#monitoring)) | the operator, with an editor or from standard input | no: the receiver's account holds it | v0.3 |
 
-The file rule "owned by the running uid, mode 0400 or 0600" ([security.md#secrets](security.md#secrets)) holds under Compose by construction. Compose delivers each secret by bind-mounting the file into the container, so the file keeps its host owner and mode. `init` runs as the operator's uid and writes `BIGBROTR_UID` and `BIGBROTR_GID` into `.env`; every BigBrotr service runs as `"${BIGBROTR_UID}:${BIGBROTR_GID}"`. So the role and the file owner are the same uid, the mode can be 0600, and the operator reads the files without `sudo`. A CI case runs the release Compose as a non-root host user with real secret files and checks that each role starts and reads its secret ([Exit tests](#exit-tests)).
+The file rule "owned by the running uid, mode 0400 or 0600" ([security.md#secrets](security.md#secrets)) holds under Compose by construction. Compose delivers each secret by bind-mounting the file into the container, and the `cli` sees the bind-mounted install folder, so the file keeps its host owner and mode. `init` runs as the operator's uid and writes `BIGBROTR_UID` and `BIGBROTR_GID` into `.env`; every BigBrotr service runs as `"${BIGBROTR_UID}:${BIGBROTR_GID}"`. So the role and the file owner are the same uid, the mode can be 0600, and the operator reads the files without `sudo`. A CI case runs the release Compose as a non-root host user with real secret files and checks that each role starts and reads its secret ([Exit tests](#exit-tests)).
 
 **Engine passwords need no copy off the host.** On a new host `init` writes new ones and the new engines take them; `restore` runs the user step of `migrate` ([Restore](#restore)). On an existing data folder each password changes its own way, because each user lives in another place:
 
@@ -314,8 +316,7 @@ The file rule "owned by the running uid, mode 0400 or 0600" ([security.md#secret
 
 ```
 $ rm secrets/pg_bigbrotr
-$ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init --secrets
-                                                          # writes the missing pg_bigbrotr, mode 0600
+$ ./bigbrotr init --secrets                                # writes the missing pg_bigbrotr, mode 0600
 $ docker compose up -d --force-recreate postgres          # the container sees the new file
 $ docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -v ON_ERROR_STOP=1 <<'EOF'
 \set pw `cat /run/secrets/pg_bigbrotr`
@@ -324,7 +325,7 @@ EOF
 $ docker compose up -d --force-recreate                    # every role reads the new file
 ```
 
-The password never appears in a command argument: `psql` reads the file inside the container (measured on `postgres:18`: after the command the new password logs in over TCP and the old one is refused). A recreate is needed because Compose bind-mounts the file, and a new file is a new inode that a running container does not see. `init` runs with `docker run` here, as at the install, because the `cli` service cannot start while one of its secret files is missing (Docker refuses a bind source that does not exist, measured).
+The password never appears in a command argument: `psql` reads the file inside the container (measured on `postgres:18`: after the command the new password logs in over TCP and the old one is refused). A recreate is needed because Compose bind-mounts the file, and a new file is a new inode that a running container does not see. `init --secrets` runs in the `cli` service while `pg_bigbrotr` is missing, because the `cli` reads the engine passwords from `secrets/` and has none of them as a Compose secret ([above](#cli-secrets)).
 
 The keys are different: without the same `identity_key`, the installation has a new name on every relay, and its NIP-66 events come from another author. `init`, `key new` and `doctor` say which files to copy off the host.
 

@@ -5,7 +5,7 @@
 //! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
 //! here; the sources of truth are the spec rules each test names. The image and the static binary that the
 //! Dockerfile builds: image.rs; the guard of its release tests: release.rs; the system logs of the release
-//! ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs.
+//! ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the `cli` service of an install folder: cli.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -14,6 +14,7 @@ use std::process::Command;
 
 use bigbrotr_core::url::canonical;
 
+mod cli;
 mod config_env;
 mod image;
 mod install;
@@ -679,7 +680,9 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
-        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
+        // Every profile: `down` leaves a service of a profile that is off running, with its network (s3 of the profile
+        // `test`, which a test starts by name; measured).
+        let _ = self.compose(&["--profile", "*", "down", "-v", "--remove-orphans"]);
     }
 }
 
