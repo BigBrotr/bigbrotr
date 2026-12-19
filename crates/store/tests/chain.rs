@@ -2854,14 +2854,11 @@ mod chain {
                         .await
                         .unwrap_or_else(|e| panic!("{at}: {e}"));
                 }
-                if c.parts.is_some() {
+                if let Some(p) = c.parts {
                     let after = marks::list(db.postgres()).await.unwrap().len();
                     skips += after - before;
                     db.clickhouse()
-                        .query(&format!(
-                            "SYSTEM START MERGES {}",
-                            LOCATORS[c.parts.unwrap()].as_str()
-                        ))
+                        .query(&format!("SYSTEM START MERGES {}", LOCATORS[p].as_str()))
                         .execute()
                         .await
                         .unwrap();
