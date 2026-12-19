@@ -1401,7 +1401,7 @@ fn rejected_key(store: &serde_json::Value) -> Option<u64> {
 // Race: a second governor that starts after a refusal (collect killed between the refusal and its count, then started
 // again) writes no key at its first tick, never the refusal as a count of its own; the column `rejected` of its row
 // holds the counter with the refusal in it. Two governors that tick in turn each write the growth since their own tick
-// before.
+// before. Restricted: a governor on the store of the ClickHouse user `collect` counts a refusal with its own grants.
 // Source of truth: `system.events` read by the test around each tick and the refusals that the test caused (each
 // answered with code 252); docs/spec/flow.md#status (`rejected_inserts`, the rejected inserts of its tick; the column
 // `rejected` is the engine counter) and #governor (the difference of the last value).
@@ -1488,7 +1488,7 @@ async fn store_part_has_rejected_inserts() {
         "first tick of the second: {store}"
     );
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!(column(&r) >= after + 1, "{} < {after} + 1", r.rejected);
+    assert!(column(&r) > after, "{} <= {after}", r.rejected);
     // The two in turn: the old one counts the refusal from its own base, the second only what came after its own.
     t += 3;
     let (b, a, store) = counted_tick(&mut g, &db, t, REJECTED).await;
@@ -1510,6 +1510,17 @@ async fn store_part_has_rejected_inserts() {
         a - b2
     );
 
+    // Restricted: the governor of collect reads the counters as the ClickHouse user `collect`, with its grants.
+    let collect = db.store_as("collect").await;
+    let (mut as_collect, _cw) = new_governor(&pool, metrics::StoreMetrics::default());
+    t += 3;
+    as_collect.tick(&collect, time(t)).await.unwrap();
+    refuse(&db, "refuse", 1).await;
+    t += 3;
+    as_collect.tick(&collect, time(t)).await.unwrap();
+    let store = stages_by_sql(&db).await.unwrap()["store"].clone();
+    assert!(rejected_key(&store).unwrap() >= 1, "as collect: {store}");
+
     // An engine that cannot be read: no key, the column keeps the last counter.
     ch.query(&format!("DROP DATABASE {} SYNC", db.name()))
         .execute()
@@ -1520,8 +1531,5 @@ async fn store_part_has_rejected_inserts() {
     assert_eq!(rejected_key(&store), None, "unread: {store}");
     assert!(store.get("record_bytes").is_some(), "{store}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!(
-        column(&r) >= after + 1,
-        "the column keeps the counter: {r:?}"
-    );
+    assert!(column(&r) > after, "the column keeps the counter: {r:?}");
 }
