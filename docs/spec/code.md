@@ -1208,6 +1208,13 @@ The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect
 - The hand counts in the tests of that file that the new series change, with their comments. No other line, no new test, no new function.
 - The PR body has the line `Other lane: crates/bigbrotr/src/metrics/mod.rs: reference: <family>`; the finding line and the slot of lane `app` are as above. An issue that the plan writes with a new family of another crate in view still names lane `app`.
 
+<a id="written-text"></a>
+**The text of a written value.** A test of another lane can compare the whole text of a value that the lane of a PR makes (a column of a written row, a key of a document) with one literal. When the issue of the PR changes that text to the form that a section of `docs/spec/` names, the test fails with no compiler error. The other lane cannot expect the new text before it is written, and a test that accepts both texts, or compares fewer parts of the value, is weaker. So no order of two PRs keeps `dev` green with the test at its strength. The PR repairs that test under the same rule and inside these bounds:
+
+- In each failing comparison of that value, only the expected literal changes, in the statement of the comparison as `cargo fmt` writes it: to the text that the section names for the inputs of the test. Every part of the old literal stays; a removed part is a spec conflict. The new part comes from values of the test's inputs or of its independent source of truth that it holds at that line (in `restart_asks_gap_from_w`, S and U from the `REQ` log), and from constants that the specification names; never from the value under test, its row, or a call into the code under test. The `Source of truth` sentence of the comment of the test may add the sections of the new part. No other line, no new test, no new function.
+- A test that fails for another reason (a count, a status, a part of the value that the issue does not change), or a new part with no such source, makes the repair a spec conflict.
+- The PR body has one line per file, `Other lane: <path>: text: <value>`; the finding line and the slot of the other lane are as above. An issue that the plan writes with such a change in view names both lanes.
+
 No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close. A Hardening issue of a stage is work for the end of that stage: the fill of the next stage never takes it, and it starts when every other issue of its lane in its stage is closed ([DECISIONS.md](../../DECISIONS.md#product-and-releases), the order of starts, (3)).
 
 Release: v0.1 (gates, measure, core, net, store, store-schema, store-ops, app, deploy, collect); census v0.3; data, data-io and serve v0.4; web v0.6.
