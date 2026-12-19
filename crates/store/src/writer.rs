@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Network;
+use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, EventId, Kind, Level, Method, PubKey, RelayId, SessionId};
@@ -55,7 +56,7 @@ const SIGHTING_BYTES: u64 = 48;
 
 /// The rows of one epoch. Only the `push` methods add rows; only store makes an epoch (`chain::run`, the test kit),
 /// because its number, its seal time and its W decide the `batch` row and the `ins` of every row.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Epoch {
     number: u64,
     /// W, the `w` of its `batch` row: the receive time up to which the producer had sent every live row when the
@@ -74,6 +75,9 @@ pub struct Epoch {
     sessions: Vec<SessionRecord>,
     /// The moves of each cursor in this epoch, merged.
     cursors: BTreeMap<(RelayId, Stream), Move>,
+    /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
+    /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
+    permits: Vec<Permit>,
 }
 
 /// A body row, and the stored `ins` of its id when the body store already holds it.
@@ -105,6 +109,7 @@ impl Epoch {
             sightings: HashMap::new(),
             sessions: Vec::new(),
             cursors: BTreeMap::new(),
+            permits: Vec::new(),
         }
     }
 
@@ -279,13 +284,22 @@ impl Epoch {
             .unwrap_or(u64::MAX)
     }
 
+    /// Keeps `permit` of a copy whose rows in this epoch hold `bytes` in RAM, shrunk to them: the received size
+    /// returns at once, the bytes of the rows with the epoch (docs/spec/flow.md#permits, item 2).
+    fn keep(&mut self, mut permit: Permit, bytes: u64) {
+        permit.shrink_to(bytes);
+        if permit.bytes() > 0 {
+            self.permits.push(permit);
+        }
+    }
+
     /// The rows of the larger of its two tables: the part that a cold buffer of one month gives (`Cold`).
     fn part_rows(&self) -> usize {
         self.bodies.len().max(self.sightings.len())
     }
 
-    /// Takes the bodies and sightings of `other`, an epoch of no number: a cold buffer that goes out with this one.
-    /// They merge by key, as the copies of one epoch do.
+    /// Takes the bodies, sightings and permits of `other`, an epoch of no number: a cold buffer that goes out with
+    /// this one. They merge by key, as the copies of one epoch do.
     fn absorb(&mut self, other: Epoch) {
         for b in other.bodies {
             self.insert_body(b);
@@ -293,6 +307,7 @@ impl Epoch {
         for s in other.sightings.into_values() {
             self.sighting(s);
         }
+        self.permits.extend(other.permits);
     }
 
     /// Provenance `off`: the bodies stay, no sighting is written (`testkit::provenance_off`).
