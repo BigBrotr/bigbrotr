@@ -3,8 +3,9 @@
 # bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It copies the files of that
 # commit that the stack needs (compose.yaml, the Dockerfile and its inputs, config/) with git archive into
 # $STAGING/<SHA>/, adds deploy/staging/compose.override.yaml and the staging configuration of the stage
-# (deploy/staging/v0.2.toml, as bigbrotr.toml) of the same commit, a .env and secrets/ch_admin, builds the image on the
-# staging cores, starts the stack (docker compose up -d --wait) and points $STAGING/current at the folder.
+# (deploy/staging/v0.2.toml, as bigbrotr.toml) of the same commit, a .env and secrets/ch_admin, sets mode 0600 on the
+# secret files of migrate (config/dev-secrets/), builds the image on the staging cores, starts the stack (docker
+# compose up -d --wait) and points $STAGING/current at the folder.
 # The same SHA again changes nothing. A build whose migrations/ differ from the running one drops the volumes first
 # (the data of v0.1 to v0.10 is disposable, docs/ARCHITECTURE.md); the folder of the old build goes after the switch.
 # A failure leaves the old stack running: the checks come before it stops, and a failed build or start after the stop
@@ -55,12 +56,19 @@ if [ ! -e "$dir/.done" ]; then
   mv "$dir/deploy/staging/compose.override.yaml" "$dir/"
   mv "$dir/deploy/staging/v0.2.toml" "$dir/bigbrotr.toml"
   rm -rf "$dir/deploy"
+  # The secret files of migrate keep the file rules of docs/spec/security.md#secrets: mode 0600, and owned by this uid,
+  # as which compose.yaml runs migrate (BIGBROTR_UID and BIGBROTR_GID below). A build before #1685 has none.
+  for f in "$dir"/config/dev-secrets/ch_*; do
+    if [ -f "$f" ]; then chmod 600 "$f"; fi
+  done
   # The admin password of the oracle and the acceptance scripts; ClickHouse holds only its hash.
   (umask 077 && od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$dir/secrets/ch_admin")
   {
     echo "COMPOSE_PROJECT_NAME=bigbrotr-staging"
     echo "BIGBROTR_STAGING_SHA=$sha"
     echo "BIGBROTR_STAGING_ADMIN_SHA256=$(tr -d '\n' < "$dir/secrets/ch_admin" | sha256sum | cut -c1-64)"
+    echo "BIGBROTR_UID=$(id -u)"
+    echo "BIGBROTR_GID=$(id -g)"
   } > "$dir/.env"
   : > "$dir/.done"
 fi
