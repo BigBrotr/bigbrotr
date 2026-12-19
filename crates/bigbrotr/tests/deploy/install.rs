@@ -165,6 +165,77 @@ fn install_one_at_a_time() {
     assert_eq!(names(&dir), [".install.lock"]);
 }
 
+// Property: the build folder that install makes keeps the file rules for the secret files of migrate: each
+// config/dev-secrets/ch_<user> is a regular file of mode 0600 owned by the uid that runs install, and the stack of the
+// folder (its compose.yaml, compose.override.yaml and .env, as Compose reads them) runs migrate as that uid and gid.
+// Source of truth: the file rules of docs/spec/security.md#secrets, the owner of /proc/self (the uid and gid of this
+// process, which install inherits), USERS of the user step, and the stack as Compose resolves it.
+#[test]
+fn install_gives_migrate_its_secret_files() {
+    use bigbrotr_store::migrations::users::USERS;
+    use std::os::unix::fs::MetadataExt;
+    let (dir, _) = staging("secrets");
+    // A compose file that is not there ends install at its first Compose command: after it made the build folder,
+    // before any image, builder or container.
+    let out = Command::new(root().join("deploy/staging/install"))
+        .arg("HEAD")
+        .env("STAGING", &dir)
+        .env("COMPOSE_FILE", dir.join("none.yaml"))
+        .env_remove("RUN_LOG")
+        .env_remove("COMPOSE_PROJECT_NAME")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("docker compose config"),
+        "{}",
+        stderr(&out)
+    );
+    let build = dir.join(head());
+    assert!(
+        build.join(".done").exists(),
+        "install made the build folder"
+    );
+
+    let me = std::fs::metadata("/proc/self").unwrap();
+    for user in USERS {
+        let file = build.join(format!("config/dev-secrets/ch_{user}"));
+        let meta =
+            std::fs::symlink_metadata(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        assert!(
+            meta.file_type().is_file(),
+            "{}: not a regular file",
+            file.display()
+        );
+        assert_eq!(meta.mode() & 0o7777, 0o600, "{}: the mode", file.display());
+        assert_eq!(meta.uid(), me.uid(), "{}: the owner", file.display());
+    }
+    let out = Command::new("docker")
+        .args(["compose", "config", "--format", "json"])
+        .current_dir(&build)
+        .env_remove("COMPOSE_FILE")
+        .env_remove("COMPOSE_PROJECT_NAME")
+        .env_remove("BIGBROTR_UID")
+        .env_remove("BIGBROTR_GID")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        doc["services"]["migrate"]["user"],
+        format!("{}:{}", me.uid(), me.gid()),
+        "migrate runs as the owner of its secret files"
+    );
+    // The .env names both, so the default of compose.yaml (1000, the owner on the development VM) plays no part.
+    let env = std::fs::read_to_string(build.join(".env")).unwrap();
+    for line in [
+        format!("BIGBROTR_UID={}", me.uid()),
+        format!("BIGBROTR_GID={}", me.gid()),
+    ] {
+        assert!(env.lines().any(|l| l == line), ".env has no line {line}");
+    }
+}
+
 /// A build folder that install takes as done: its compose.yaml runs project `project` with `services`.
 fn build(dir: &Path, project: &str, services: &str) {
     std::fs::create_dir_all(dir).unwrap();

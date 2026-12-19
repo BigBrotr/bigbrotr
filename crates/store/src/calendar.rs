@@ -1,0 +1,276 @@
+//! The UTC calendar of the store: days since 1970-01-01 to dates and back (H. Hinnant, "chrono-Compatible Low-Level
+//! Date Algorithms", proleptic Gregorian), the insert day of a time, the partition of a `created_at`, and the month
+//! `YYYY-MM` of `prune` and of the monthly transfer.
+
+const DAY_S: u64 = 86_400;
+
+/// Year, month and day of `days` since 1970-01-01 (`civil_from_days`).
+pub(crate) fn civil(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + u64::from(m <= 2);
+    (y, m, d)
+}
+
+/// Days from 1970-01-01 to the first day of the month (`days_from_civil`).
+fn days_from_civil(year: u32, month: u32) -> u64 {
+    let y = u64::from(if month <= 2 { year - 1 } else { year });
+    let (era, yoe) = (y / 400, y % 400);
+    let mp = u64::from((month + 9) % 12);
+    let doy = (153 * mp + 2) / 5;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+pub(crate) fn days_in_month(y: u64, m: u64) -> u64 {
+    match m {
+        2 if (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// `ins`: the days since 1970-01-01, UTC, of a time in milliseconds.
+pub(crate) fn day(ms: i64) -> u16 {
+    const DAY_MS: i64 = 86_400_000;
+    u16::try_from(ms.div_euclid(DAY_MS).clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX)
+}
+
+/// The partition of `events` and `sightings`: `mon(created_at)` of docs/spec/data.md#conventions.
+pub(crate) fn partition(created_at: u64) -> u32 {
+    if created_at < 1_577_836_800 {
+        return 0;
+    }
+    if created_at >= 2_208_988_800 {
+        return 1;
+    }
+    let (year, month, _) = civil(created_at / DAY_S);
+    u32::try_from(year * 100 + month).unwrap_or(1)
+}
+
+/// A month, `YYYY-MM`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Month {
+    year: u32,
+    month: u32,
+}
+
+impl Month {
+    pub(crate) const fn new(year: u32, month: u32) -> Month {
+        Month { year, month }
+    }
+
+    /// `YYYY-MM`, year 1970 to 9999: the clap parser of `--before`.
+    pub fn parse(text: &str) -> Result<Month, String> {
+        let wrong = || format!("{text}: not a month; write YYYY-MM, for example 2025-01");
+        let (y, m) = text.split_once('-').ok_or_else(wrong)?;
+        if y.len() != 4 || m.len() != 2 || !(y.bytes().chain(m.bytes())).all(|b| b.is_ascii_digit())
+        {
+            return Err(wrong());
+        }
+        let (year, month) = (
+            y.parse().map_err(|_| wrong())?,
+            m.parse().map_err(|_| wrong())?,
+        );
+        if year < 1970 || !(1..=12).contains(&month) {
+            return Err(wrong());
+        }
+        Ok(Month { year, month })
+    }
+
+    /// The month of `days` since 1970-01-01.
+    pub(crate) fn of_day(days: u64) -> Month {
+        let (y, m, _) = civil(days);
+        Month {
+            year: u32::try_from(y).unwrap_or(u32::MAX),
+            month: u32::try_from(m).unwrap_or(12),
+        }
+    }
+
+    /// The partition value of the month, `YYYYMM`, as `toYYYYMM` gives it.
+    pub fn value(self) -> u32 {
+        self.year * 100 + self.month
+    }
+
+    pub(crate) fn of_value(v: u32) -> Month {
+        Month {
+            year: v / 100,
+            month: v % 100,
+        }
+    }
+
+    pub(crate) fn next(self) -> Month {
+        if self.month == 12 {
+            Month::new(self.year + 1, 1)
+        } else {
+            Month::new(self.year, self.month + 1)
+        }
+    }
+
+    pub(crate) fn previous(self) -> Month {
+        if self.month == 1 {
+            Month::new(self.year - 1, 12)
+        } else {
+            Month::new(self.year, self.month - 1)
+        }
+    }
+
+    /// The first second of the month, Unix seconds UTC.
+    pub fn start_s(self) -> u64 {
+        days_from_civil(self.year, self.month) * DAY_S
+    }
+}
+
+impl std::fmt::Display for Month {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:04}-{:02}", self.year, self.month)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use proptest::prelude::*;
+
+    use super::{Month, civil, day, days_from_civil, days_in_month, partition};
+    use crate::testkit::TempDb;
+
+    // Property: the day number gives the UTC calendar date, and each month its length, leap years included.
+    // Source of truth: the dates of `date -u -d @<seconds>` for the day numbers below (seconds / 86,400), and the
+    // Gregorian leap rule (2000 leap, 2100 not).
+    #[test]
+    fn calendar() {
+        let cases = [
+            (0, (1970, 1, 1)),
+            (59, (1970, 3, 1)),
+            (10_957, (2000, 1, 1)),
+            (11_016, (2000, 2, 29)),
+            (20_513, (2026, 3, 1)),
+            (20_800, (2026, 12, 13)),
+            (47_541, (2100, 3, 1)),
+        ];
+        for (day, want) in cases {
+            assert_eq!(civil(day), want, "day {day}");
+        }
+        let lengths = [
+            ((2026, 2), 28),
+            ((2028, 2), 29),
+            ((2000, 2), 29),
+            ((2100, 2), 28),
+            ((2026, 4), 30),
+            ((2026, 12), 31),
+        ];
+        for ((y, m), want) in lengths {
+            assert_eq!(days_in_month(y, m), want, "{y}-{m}");
+        }
+    }
+
+    // Property: the first second of a month and the month after it, at the boundaries of a year and of a leap year.
+    // Source of truth: `date -u -d 2024-03-01 +%s` and the same for the other days, run by hand.
+    #[test]
+    fn month_start_and_next() {
+        let cases = [
+            ("1970-01", 0),
+            ("2020-01", 1_577_836_800),
+            ("2024-02", 1_706_745_600),
+            ("2024-03", 1_709_251_200),
+            ("2024-12", 1_733_011_200),
+            ("2025-01", 1_735_689_600),
+            ("2040-01", 2_208_988_800),
+        ];
+        for (text, start) in cases {
+            assert_eq!(Month::parse(text).unwrap().start_s(), start, "{text}");
+        }
+        assert_eq!(days_from_civil(2000, 3), 11_017);
+        let dec = Month::parse("2024-12").unwrap();
+        assert_eq!(dec.next(), Month::parse("2025-01").unwrap());
+        assert_eq!(dec.next().previous(), dec);
+        assert_eq!(dec.value(), 202_412);
+        assert_eq!(Month::of_day(20_087), dec);
+    }
+
+    // Property: only YYYY-MM with a month 1 to 12 and a year from 1970 is a month. Source of truth: the grammar of
+    // docs/spec/cli.md#prune.
+    #[test]
+    fn month_parse_refuses() {
+        for bad in [
+            "2025-1",
+            "2025-13",
+            "2025-00",
+            "25-01",
+            "2025/01",
+            "1969-12",
+            "2025-01-01",
+            "",
+            "２０２５-01",
+        ] {
+            assert!(Month::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    // Property: `partition` gives the partition of the events DDL for every created_at, the two overflow values and
+    // the month edges included. Source of truth: the PARTITION BY expression of migrations/clickhouse/0001_record.sql,
+    // run by ClickHouse.
+    #[tokio::test]
+    async fn partition_equals_the_ddl() {
+        let db = TempDb::new().await;
+        let mut values: Vec<u64> = vec![
+            0,
+            1_577_836_799,
+            1_577_836_800,
+            1_582_934_400, // 2020-02-29
+            1_583_020_799,
+            1_583_020_800,
+            1_700_000_000,
+            2_208_988_799,
+            2_208_988_800,
+            u64::MAX,
+        ];
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let any = (1_500_000_000u64..2_300_000_000).boxed();
+        values.extend((0..2_000).map(|_| any.new_tree(&mut runner).unwrap().current()));
+        let ddl: Vec<u32> = db
+            .clickhouse()
+            .query(
+                "SELECT arrayMap(c -> toUInt32(multiIf(c < 1577836800, 0, c >= 2208988800, 1, \
+                 toYYYYMM(toDateTime(least(c, 4294967295))))), ?)",
+            )
+            .bind(&values)
+            .fetch_one()
+            .await
+            .unwrap();
+        let ours: Vec<u32> = values.iter().map(|&c| partition(c)).collect();
+        assert_eq!(ours, ddl);
+    }
+
+    // Property: `day` is the UTC day number of a time in milliseconds, also at the last millisecond of a day.
+    // Source of truth: ClickHouse toDate in UTC.
+    #[tokio::test]
+    async fn day_is_the_utc_day() {
+        let db = TempDb::new().await;
+        let times: Vec<i64> = vec![
+            0,
+            86_399_999,
+            86_400_000,
+            1_796_860_799_900,
+            1_796_860_800_000,
+        ];
+        let ch: Vec<u16> = db
+            .clickhouse()
+            .query("SELECT arrayMap(t -> toUInt16(toDate(fromUnixTimestamp64Milli(t, 'UTC'))), ?)")
+            .bind(&times)
+            .fetch_one()
+            .await
+            .unwrap();
+        let ours: Vec<u16> = times.iter().map(|&t| day(t)).collect();
+        assert_eq!(ours, ch);
+    }
+}

@@ -9,10 +9,9 @@ use std::time::Duration;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::backup::{self, Point, list, run, run_awaiting_at};
-use bigbrotr_store::ops::doctor::run_waiting;
+use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
-use bigbrotr_store::ops::{Facts, Marks, OpsCmd, OpsReport};
+use bigbrotr_store::ops::{Facts, Hooks, Marks, OpsCmd, OpsReport, doctor};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
@@ -304,9 +303,11 @@ async fn backup_verify_restores_counts() {
     assert_eq!(doc.scrub.checked, 40);
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
     let report = OpsReport::Doctor(Box::new(
-        run_waiting(b.store(), Duration::ZERO).await.unwrap(),
+        doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
+            .await
+            .unwrap(),
     ));
-    assert_eq!(report.exit_code(), 0, "{}", report.text());
+    assert_eq!(report.exit_code(), 0, "{report:?}");
 
     assert!(user.logs_in(&user.password).await);
     assert!(!user.logs_in("bigbrotr").await);
@@ -428,7 +429,7 @@ async fn refuses_non_empty() {
 
 /// `events_without_sighting` of `doctor` on `db`.
 async fn without_sighting(db: &TempDb) -> u64 {
-    run_waiting(db.store(), Duration::ZERO)
+    doctor::run_with(db.store(), doctor::Args::waiting(Duration::ZERO))
         .await
         .unwrap()
         .invariants
@@ -484,12 +485,11 @@ async fn removes_events_without_sighting() {
             .await
             .unwrap();
     };
-    let backup = run_awaiting_at(
+    let backup = run_with(
         a.store(),
         &target,
         plan(start()),
-        Point::Counted("events"),
-        plant,
+        Hooks::awaiting(Point::Counted("events"), plant),
     )
     .await
     .unwrap();
@@ -559,12 +559,11 @@ async fn ids_above_stored() {
             a.clickhouse().query(sql).execute().await.unwrap();
         }
     };
-    let backup = run_awaiting_at(
+    let backup = run_with(
         a.store(),
         &target,
         plan(start()),
-        Point::Counted("sessions"),
-        plant,
+        Hooks::awaiting(Point::Counted("sessions"), plant),
     )
     .await
     .unwrap();
@@ -591,7 +590,9 @@ async fn ids_above_stored() {
         .get(0);
     assert!(relay > 5000, "next relay id {relay}");
     assert!(block * 1_000 > 900_000, "next session block {block}");
-    let doctor = run_waiting(b.store(), Duration::ZERO).await.unwrap();
+    let doctor = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
+        .await
+        .unwrap();
     let inv = doctor.invariants.unwrap();
     assert_eq!(
         (
@@ -857,7 +858,7 @@ async fn restore_command_on_a_new_host() {
     )
     .await
     .unwrap();
-    assert_eq!(got.exit_code(), 0, "{}", got.text());
+    assert_eq!(got.exit_code(), 0, "{got:?}");
     let OpsReport::Restore(doc) = &got else {
         panic!("{got:?}")
     };
@@ -936,12 +937,11 @@ async fn from_another_target_leaves_a_running_backup() {
         assert_eq!(doc.items.len(), 1);
         probed.store(true, Ordering::SeqCst);
     };
-    let second = run_awaiting_at(
+    let second = run_with(
         a.store(),
         &target,
         plan(t0 + 60),
-        Point::Copied("events"),
-        probe,
+        Hooks::awaiting(Point::Copied("events"), probe),
     )
     .await
     .unwrap();
@@ -994,7 +994,7 @@ async fn two_restores_at_once() {
         (Ok(done), Err(refused)) | (Err(refused), Ok(done)) => (done, refused),
         (x, y) => panic!("not one restore: {x:?} {y:?}"),
     };
-    assert_eq!(done.exit_code(), 0, "{}", done.text());
+    assert_eq!(done.exit_code(), 0, "{done:?}");
     match code {
         2 => assert!(text.contains("is not empty"), "{text}"),
         1 => assert!(text.contains("job lock backup"), "{text}"),

@@ -4,7 +4,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_store::transfer::{Month, day_quota};
+use bigbrotr_store::transfer::{MonthCount, day_quota};
 
 const GB: u64 = 1_000_000_000;
 
@@ -53,7 +53,7 @@ fn day_quota_cases() {
 fn month_across_days() {
     let cap = 310 * GB;
     // Dec 1: 10 GB a day for 31 days.
-    let d1 = Month::start(at(DEC_1, 0));
+    let d1 = MonthCount::start(at(DEC_1, 0));
     assert_eq!((d1.day, d1.used, d1.quota(cap)), (DEC_1, 0, 10 * GB));
     // History uses the quota, and 1 GB of live arrives: the quota of the day does not move with its own bytes.
     let d1 = d1.add(GB, 10 * GB);
@@ -84,7 +84,7 @@ fn month_across_days() {
     // A clock set back keeps the day and its counts.
     assert_eq!(d5.at(at(DEC_1 + 3, 0)), d5);
     // Jan 1, 2027: a new month, the live of Dec 31 is the live of the last day.
-    let dec31 = Month {
+    let dec31 = MonthCount {
         day: DEC_1 + 30,
         used: 300 * GB,
         live_today: 2 * GB,

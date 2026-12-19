@@ -13,11 +13,13 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::Network;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, EventId, Kind, Level, Method, PubKey, RelayId, SessionId};
-use serde::{Serialize, Serializer};
+use serde::de::IntoDeserializer;
+use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
 use tracing::Instrument;
 
@@ -28,13 +30,14 @@ pub use census::{
 pub(crate) use chain_id::ChainIds;
 pub use cold::{Cold, ColdBytes, Hot};
 
+use crate::calendar::{day, partition};
 use crate::chain::Inputs;
 use crate::dedupe::fallback::{self, Key};
 use crate::dedupe::{KnownId, Seen};
 use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Journal};
 use crate::pg::rows::marked_day::{self, Locator};
-use crate::{Error, ch_error, pg, pg_error};
+use crate::{Error, ch_error, count, pg, pg_error};
 
 /// An epoch is sealed at 128 MB of `events` rows (docs/spec/flow.md#epoch).
 const EPOCH_BYTES: usize = 128_000_000;
@@ -50,7 +53,6 @@ const LOCATOR_PARTS: u64 = 300;
 /// The bytes of a sighting row in RAM, as its permit counts them (docs/spec/flow.md#permits, "about 48 B for a known
 /// copy").
 const SIGHTING_BYTES: u64 = 48;
-const DAY_MS: i64 = 86_400_000;
 
 /// The rows of one epoch. Only the `push` methods add rows; only store makes an epoch (`chain::run`, the test kit),
 /// because its number, its seal time and its W decide the `batch` row and the `ins` of every row.
@@ -981,7 +983,11 @@ impl Writer {
             .map(|r| RelayRow {
                 id: u32::try_from(r.get::<_, i32>(0)).unwrap_or(0),
                 url: r.get(1),
-                network: network_value(r.get(2)),
+                network: network_value(
+                    Network::deserialize(r.get::<_, &str>(2).into_deserializer())
+                        .map_err(|_: serde::de::value::Error| ())
+                        .ok(),
+                ),
                 host: u32::try_from(r.get::<_, i32>(3)).unwrap_or(0),
                 norm_version: u8::try_from(r.get::<_, i16>(4)).unwrap_or(0),
                 secret_path: u8::from(r.get::<_, bool>(5)),
@@ -1202,10 +1208,6 @@ async fn pinned(pg: &tokio_postgres::Client) -> Result<HashMap<RelayId, i64>, Er
         .collect())
 }
 
-fn count(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
-}
-
 /// Runs one step of the chain and observes its time in `bb_store_chain_seconds{step}`, also when it fails.
 async fn timed<F: Future>(m: &StoreMetrics, step: &str, f: F) -> F::Output {
     let start = Instant::now();
@@ -1389,104 +1391,14 @@ fn row_bytes(r: &EventRow) -> usize {
     200 + r.content.len() + r.tags.iter().flatten().map(String::len).sum::<usize>()
 }
 
-fn network_value(network: &str) -> i8 {
+/// The value of a network in the `network` enum of `relays` (docs/spec/data.md); `None`, a registry name that is no
+/// `Network`, is 5, `import`.
+fn network_value(network: Option<Network>) -> i8 {
     match network {
-        "clearnet" => 1,
-        "tor" => 2,
-        "i2p" => 3,
-        "loki" => 4,
-        _ => 5,
-    }
-}
-
-/// `ins`: the days since 1970-01-01, UTC, of a time in milliseconds.
-fn day(ms: i64) -> u16 {
-    u16::try_from(ms.div_euclid(DAY_MS).clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX)
-}
-
-/// The partition of `events` and `sightings`: `mon(created_at)` of docs/spec/data.md#conventions.
-fn partition(created_at: u64) -> u32 {
-    if created_at < 1_577_836_800 {
-        return 0;
-    }
-    if created_at >= 2_208_988_800 {
-        return 1;
-    }
-    // Days to the civil date (H. Hinnant, "chrono-Compatible Low-Level Date Algorithms").
-    let z = created_at / 86_400 + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    u32::try_from(year * 100 + month).unwrap_or(1)
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use proptest::prelude::*;
-
-    use crate::testkit::TempDb;
-
-    // Property: `partition` gives the partition of the events DDL for every created_at, the two overflow values and
-    // the month edges included. Source of truth: the PARTITION BY expression of migrations/clickhouse/0001_record.sql,
-    // run by ClickHouse.
-    #[tokio::test]
-    async fn partition_equals_the_ddl() {
-        let db = TempDb::new().await;
-        let mut values: Vec<u64> = vec![
-            0,
-            1_577_836_799,
-            1_577_836_800,
-            1_582_934_400, // 2020-02-29
-            1_583_020_799,
-            1_583_020_800,
-            1_700_000_000,
-            2_208_988_799,
-            2_208_988_800,
-            u64::MAX,
-        ];
-        let mut runner = proptest::test_runner::TestRunner::deterministic();
-        let any = (1_500_000_000u64..2_300_000_000).boxed();
-        values.extend((0..2_000).map(|_| any.new_tree(&mut runner).unwrap().current()));
-        let ddl: Vec<u32> = db
-            .clickhouse()
-            .query(
-                "SELECT arrayMap(c -> toUInt32(multiIf(c < 1577836800, 0, c >= 2208988800, 1, \
-                 toYYYYMM(toDateTime(least(c, 4294967295))))), ?)",
-            )
-            .bind(&values)
-            .fetch_one()
-            .await
-            .unwrap();
-        let ours: Vec<u32> = values.iter().map(|&c| super::partition(c)).collect();
-        assert_eq!(ours, ddl);
-    }
-
-    // Property: `day` is the UTC day number of a time in milliseconds, also at the last millisecond of a day.
-    // Source of truth: ClickHouse toDate in UTC.
-    #[tokio::test]
-    async fn day_is_the_utc_day() {
-        let db = TempDb::new().await;
-        let times: Vec<i64> = vec![
-            0,
-            86_399_999,
-            86_400_000,
-            1_796_860_799_900,
-            1_796_860_800_000,
-        ];
-        let ch: Vec<u16> = db
-            .clickhouse()
-            .query("SELECT arrayMap(t -> toUInt16(toDate(fromUnixTimestamp64Milli(t, 'UTC'))), ?)")
-            .bind(&times)
-            .fetch_one()
-            .await
-            .unwrap();
-        let ours: Vec<u16> = times.iter().map(|&t| super::day(t)).collect();
-        assert_eq!(ours, ch);
+        Some(Network::Clearnet) => 1,
+        Some(Network::Tor) => 2,
+        Some(Network::I2p) => 3,
+        Some(Network::Loki) => 4,
+        None => 5,
     }
 }

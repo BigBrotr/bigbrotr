@@ -4308,12 +4308,9 @@ mod chain {
     // and its cursor move wait while the relay has a cold row received before the end of the session, and land in the
     // epoch that writes those rows; a final row of
     // a relay without such rows goes at once. A crash before that leaves the open row, which the restart closes at
-    // the relay's `pinned`. Over 200 random epochs of hot and cold rows, known copies and `neg` announcements of
-    // earlier events, sessions and moves, with a hot month that turns on and off inside an epoch, a refused step or
-    // none and some crashes, a final row is never in the record before a row of its relay received in its window,
-    // `pinned` is the receive time of the oldest row of its relay not in the record, and `doctor` finds no session
-    // beyond data, no cursor beyond acknowledged data and no sighting without its body. Source of truth: the rows the test sent, the rows read by
-    // SQL, and the invariants of `bigbrotr doctor` (lane store-ops).
+    // the relay's `pinned`. The same over random epochs: `random_epochs`, a test of its own so the two run side by
+    // side. Source of truth: the rows the test sent, the rows read by SQL, and the invariants of `bigbrotr doctor`
+    // (lane store-ops).
     #[tokio::test]
     async fn cold_flush_and_session_order() {
         let db = TempDb::new().await;
@@ -4480,8 +4477,6 @@ mod chain {
         for name in ["sessions_beyond_data", "cursors_beyond_acknowledged"] {
             assert!(invariants.contains(&(name, 0)), "{name}: {invariants:?}");
         }
-
-        random_epochs().await;
     }
 
     // Property: a month that is hot for only part of an epoch leaves no sighting in the record without its body. The
@@ -5010,6 +5005,14 @@ mod chain {
         }
     }
 
+    // Property: the order of `cold_flush_and_session_order` over 200 random epochs of hot and cold rows, known copies
+    // and `neg` announcements of earlier events, sessions and moves, with a hot month that turns on and off inside an
+    // epoch, a refused step or none and some crashes: a final row is never in the record before a row of its relay
+    // received in its window, `pinned` is the receive time of the oldest row of its relay not in the record, and
+    // `doctor` finds no session beyond data, no cursor beyond acknowledged data and no sighting without its body.
+    // Source of truth: the rows the test sent, the rows read by SQL, and the invariants of `bigbrotr doctor` (lane
+    // store-ops).
+    #[tokio::test]
     async fn random_epochs() {
         let db = TempDb::new().await;
         let relays = relays(&db, 3).await;
@@ -5677,15 +5680,17 @@ mod chain {
         panic!("{held:?} held, not {n}");
     }
 
-    /// Waits until a query with the id `id` runs: the server lists a query some time after its client sent it.
-    async fn until_running(db: &TempDb, id: &str) {
-        for _ in 0..2_000 {
-            if running(db, id).await == 1 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    /// Waits until a query with the id `id` runs: the server lists a query some time after its client sent it. `task`
+    /// sends it; a task that ends first (the query failed, or was done) is the failure, so the wait is for a fact on
+    /// either side and has no wall-clock bound.
+    async fn until_running<T>(db: &TempDb, id: &str, task: &tokio::task::JoinHandle<T>) {
+        while running(db, id).await != 1 {
+            assert!(
+                !task.is_finished(),
+                "the query {} ended before it ran",
+                id.len()
+            );
         }
-        panic!("the query {} never ran", id.len());
     }
 
     /// A query of `ch` with the id `id` that runs until it is stopped: 10,000 blocks of 100 rows, each block 0.1 s, so
@@ -5748,7 +5753,7 @@ mod chain {
                 .await
             }
         });
-        until_running(&db, &id).await;
+        until_running(&db, &id, &insert).await;
         // The client dies: its connection closes, and the server goes on with the insert.
         insert.abort();
         assert!(insert.await.unwrap_err().is_cancelled());
@@ -5770,7 +5775,7 @@ mod chain {
         let token = token(&db).await;
         let id = chain_id(&db, "events", &token);
         let earlier = hold(db.clickhouse_as("collect"), &id);
-        until_running(&db, &id).await;
+        until_running(&db, &id, &earlier).await;
         let (a, b) = (db.writer().await, db.writer().await);
         let (ra, rb) = tokio::join!(a.stop_earlier_inserts(), b.stop_earlier_inserts());
         for r in [ra, rb] {
@@ -5887,8 +5892,8 @@ mod chain {
             hold(db.clickhouse_as("reader"), &public),
             hold(db.clickhouse_as("reader"), &wrong),
         ];
-        until_running(&db, &public).await;
-        until_running(&db, &wrong).await;
+        until_running(&db, &public, &held[0]).await;
+        until_running(&db, &wrong, &held[1]).await;
 
         let relays = relays(&db, 2).await;
         let mut w = db.writer().await;
@@ -5932,7 +5937,7 @@ mod chain {
         let token = token(&db).await;
         let id = chain_id(&db, "events", &token);
         let held = hold(db.clickhouse_as("reader"), &id);
-        until_running(&db, &id).await;
+        until_running(&db, &id, &held).await;
         // `collect` reads the id of a query of another user: the whole id counts, whoever runs it.
         let collect = db.store_as("collect").await;
         assert_eq!(collect.chain_inserts_running().await.unwrap(), 1);
@@ -5972,7 +5977,7 @@ mod chain {
         let token = token(&db).await;
         let id = chain_id(&db, "sightings", &token);
         let held = hold(db.clickhouse_as("collect"), &id);
-        until_running(&db, &id).await;
+        until_running(&db, &id, &held).await;
 
         let relays = relays(&db, 2).await;
         let epoch = walk(1, &synthetic(20), &relays, 1_000);
@@ -6431,7 +6436,7 @@ mod chain {
                 .await
             }
         });
-        until_running(&db, &id).await;
+        until_running(&db, &id, &insert).await;
         while ch_count(&db, "SELECT count() FROM events").await == 0 {}
         insert.abort();
         assert!(insert.await.unwrap_err().is_cancelled());
@@ -6844,6 +6849,7 @@ mod chain {
     // of collect has stopped), and `events`, `sightings`, `collect_fence` and `epoch_journal` read with SQL.
     #[tokio::test]
     async fn prune_beside_the_completion() {
+        use bigbrotr_store::ops::Hooks;
         use bigbrotr_store::ops::prune::{self, History, Month};
         let month = Month::parse("2023-12").unwrap();
         for between in [true, false] {
@@ -6861,7 +6867,7 @@ mod chain {
             allow(&db, "sightings").await;
             // Collect is stopped while the prune starts: with the lock held its end would wait for an epoch.
             if between {
-                prune::before_killed_after(db.store(), month, History::LiveOnly, 2)
+                prune::before_with(db.store(), month, History::LiveOnly, Hooks::killed(2))
                     .await
                     .unwrap();
             } else {

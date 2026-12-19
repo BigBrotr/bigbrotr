@@ -1098,9 +1098,14 @@ async fn maintain_finishes_a_stopped_prune() {
     for stop in [0u8, 2, 3] {
         let db = TempDb::new().await;
         two_months(&db).await;
-        bigbrotr_store::ops::prune::before_killed_after(db.store(), month, live, stop)
-            .await
-            .unwrap();
+        bigbrotr_store::ops::prune::before_with(
+            db.store(),
+            month,
+            live,
+            bigbrotr_store::ops::Hooks::killed(stop),
+        )
+        .await
+        .unwrap();
         assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), stop)]);
         let (ch, pg) = urls(&db);
         let maintain = |ch: &str| {

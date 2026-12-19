@@ -16,8 +16,9 @@ use bigbrotr_core::relay_state::{CheckReason, Outcome};
 use serde::Serialize;
 use tracing::Instrument;
 
-use super::{RelayRow, Writer, count, insert_all, timed};
+use super::{RelayRow, Writer, insert_all, network_value, timed};
 use crate::Error;
+use crate::count;
 use crate::metrics::TableLabel;
 
 /// `reason_text` holds at most this many characters (docs/spec/census.md#check-result).
@@ -387,7 +388,7 @@ impl CensusEpoch {
         self.hosts.entry(h.id).or_insert(HostRecord {
             id: h.id,
             name: h.name,
-            network: network_value(h.network),
+            network: network_value(Some(h.network)),
         });
         Ok(())
     }
@@ -403,7 +404,7 @@ impl CensusEpoch {
         self.relays.entry(r.id.0).or_insert(RelayRow {
             id: r.id.0,
             url: r.url,
-            network: network_value(r.network),
+            network: network_value(Some(r.network)),
             host: r.host,
             norm_version: r.norm_version,
             secret_path: u8::from(r.secret_path),
@@ -928,15 +929,6 @@ fn health_value(h: Option<Health>) -> i8 {
         Some(Health::Flaky) => 2,
         Some(Health::Down) => 3,
         Some(Health::Unknown) => 4,
-    }
-}
-
-fn network_value(n: Network) -> i8 {
-    match n {
-        Network::Clearnet => 1,
-        Network::Tor => 2,
-        Network::I2p => 3,
-        Network::Loki => 4,
     }
 }
 

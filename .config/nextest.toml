@@ -6,7 +6,8 @@
 # refuses every other key (retries, a default filter, a timeout that passes a test). A new group needs a measured
 # reason; a test that fails beside other tests for another reason is a defect of the test or of the product.
 
-# The tests of an s3:// backup target start the service s3 of compose.yaml when it is not up:
+# The tests of an s3:// backup target (the modules backup, list, restore and verify of the ops tests: each calls
+# backup::target or s3_up) start the service s3 of compose.yaml when it is not up:
 # "docker compose up -d --wait --no-recreate s3" (crates/store/tests/ops/backup.rs, s3_up). Two such commands at once
 # for a service that is not there both create the container, and all but one fail with "Conflict. The container name
 # is already in use" (measured with 8 at once, Docker Compose 5.8.1: 7 of 8 failed, in each of 3 rounds). This happens
@@ -18,6 +19,6 @@
 max-threads = 1
 
 [[profile.default.overrides]]
-filter = "binary_id(bigbrotr-store::ops) & test(/^backup::/)"
+filter = "binary_id(bigbrotr-store::ops) & test(/^(backup|list|restore|verify)::/)"
 test-group = "s3-start"
 priority = 100

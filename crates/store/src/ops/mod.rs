@@ -11,7 +11,10 @@ pub mod reconcile;
 pub mod restore;
 pub mod scrub;
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::Duration;
 
 use bigbrotr_core::doc::Document;
 use serde::Serialize;
@@ -199,22 +202,77 @@ impl OpsReport {
         };
         if ok { 0 } else { 3 }
     }
+}
 
-    /// The text for people, rendered from the document and the marks alone.
-    pub fn render(&self, marks: Marks) -> String {
-        match self {
-            OpsReport::Backup(b) => b.render(marks),
-            OpsReport::Doctor(d) => d.render(marks),
-            OpsReport::Reconcile(r) => r.text(),
-            OpsReport::Scrub(s) => s.render(marks),
-            OpsReport::Prune(p) => p.render(marks),
-            OpsReport::Restore(r) => r.render(marks),
+/// What a test changes in a run of an operations command: the bound of its wait, and a halt at a point `P` of its
+/// steps. A release run passes `Hooks::default()`; only the testkit entries of the commands build another.
+pub struct Hooks<'a, P> {
+    /// In place of the bound of the command's wait: doctor's wait for the epoch in flight, prune's wait for the writer
+    /// of collect to stop.
+    pub bound: Option<Duration>,
+    pub halt: Option<Halt<'a, P>>,
+}
+
+/// What a run does at a point of its steps.
+pub enum Halt<'a, P> {
+    /// Return there as a kill would: the lock goes with its session, a row stays as logged.
+    Kill(P),
+    /// Await the future once there, then go on: the test acts in the middle of a run.
+    Await(P, Pin<Box<dyn Future<Output = ()> + Send + 'a>>),
+}
+
+impl<P> Default for Hooks<'_, P> {
+    fn default() -> Self {
+        Hooks {
+            bound: None,
+            halt: None,
+        }
+    }
+}
+
+impl<'a, P> Hooks<'a, P> {
+    /// Awaits `then` once at `at`.
+    pub fn awaiting(at: P, then: impl Future<Output = ()> + Send + 'a) -> Self {
+        Hooks {
+            bound: None,
+            halt: Some(Halt::Await(at, Box::pin(then))),
         }
     }
 
-    /// The text in a pipe. The binary calls `render` with the marks of its `Style` to print the terminal form.
-    pub fn text(&self) -> String {
-        self.render(Marks::PIPE)
+    /// Stops at `at` as a kill would.
+    pub fn killed(at: P) -> Self {
+        Hooks {
+            bound: None,
+            halt: Some(Halt::Kill(at)),
+        }
+    }
+
+    /// `bound` in place of the bound of the command's wait.
+    pub fn bounded(bound: Duration) -> Self {
+        Hooks {
+            bound: Some(bound),
+            halt: None,
+        }
+    }
+
+    /// True when the run stops here as by a kill: `here` holds for the point of `Kill`. Awaits the future of `Await`
+    /// once, the first time `here` holds for its point.
+    pub(crate) async fn halted(&mut self, here: impl Fn(&P) -> bool) -> bool {
+        if let Some(Halt::Kill(at)) = &self.halt {
+            return here(at);
+        }
+        self.reached(here).await;
+        false
+    }
+
+    /// Awaits the future of `Await` once, the first time `here` holds for its point: the hook of a command with no kill
+    /// point (backup, verify), where a `Kill` does nothing.
+    pub(crate) async fn reached(&mut self, here: impl Fn(&P) -> bool) {
+        if matches!(&self.halt, Some(Halt::Await(at, _)) if here(at))
+            && let Some(Halt::Await(_, then)) = self.halt.take()
+        {
+            then.await;
+        }
     }
 }
 
@@ -276,22 +334,6 @@ fn thousands(n: u64) -> String {
 fn gigabytes(bytes: u64) -> String {
     let tenths = bytes / 100_000_000;
     format!("{}.{} GB", thousands(tenths / 10), tenths % 10)
-}
-
-/// A PostgreSQL session of its own, for the job lock `what`: the lock ends with the session, so a crash frees it, and
-/// no other statement of the store waits behind it.
-async fn lock_session(store: &Store, what: &'static str) -> Result<tokio_postgres::Client, Error> {
-    let (client, connection) = store
-        .pg_config
-        .connect(tokio_postgres::NoTls)
-        .await
-        .map_err(crate::pg_error(format!("connect for the job lock {what}")))?;
-    tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            tracing::warn!(error = %e, lock = what, "connection of a job lock ended");
-        }
-    });
-    Ok(client)
 }
 
 #[cfg(test)]
