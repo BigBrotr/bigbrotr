@@ -1308,10 +1308,25 @@ fn row5_reads_the_record() {
 }
 
 const COORDINATION_DDL: &str = include_str!("../../../migrations/postgres/0002_coordination.sql");
+const PG_RECORD_DDL: &str = include_str!("../../../migrations/postgres/0001_record.sql");
+
+/// The `CREATE TABLE` of `table` in the PostgreSQL migration `ddl`, its comments removed.
+fn pg_ddl(ddl: &str, table: &str) -> String {
+    let code: String = ddl
+        .lines()
+        .map(|l| l.split("--").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    code.split(';')
+        .find(|s| s.contains(&format!("CREATE TABLE {table} (")))
+        .unwrap_or_else(|| panic!("{table} in the migration"))
+        .to_owned()
+}
 
 /// `sql` in `psql` of the PostgreSQL 18 image of compose.yaml, on the network of the host, against the database `db`
-/// of the PostgreSQL of `BB_TEST_POSTGRES`; the replay crate has no PostgreSQL client of its own.
-fn psql(db: &str, sql: &str) {
+/// of the PostgreSQL of `BB_TEST_POSTGRES`; the replay crate has no PostgreSQL client of its own. Returns the rows,
+/// tab-separated, as the drill's `psql` prints them.
+fn psql(db: &str, sql: &str) -> String {
     use std::io::Write as _;
     let url = std::env::var("BB_TEST_POSTGRES")
         .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
@@ -1327,9 +1342,9 @@ fn psql(db: &str, sql: &str) {
             "psql",
         ])
         .arg(format!("{server}/{db}"))
-        .args(["-v", "ON_ERROR_STOP=1", "-q"])
+        .args(["-v", "ON_ERROR_STOP=1", "-q", "-AtF", "\t"])
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -1345,6 +1360,7 @@ fn psql(db: &str, sql: &str) {
         "psql {db}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    String::from_utf8(out.stdout).unwrap()
 }
 
 /// A PostgreSQL database of its own, removed at the end.
@@ -1370,15 +1386,7 @@ fn row5_reads_relay_status_from_postgresql() {
     let name = ch.name.clone();
     psql("postgres", &format!("CREATE DATABASE {name}"));
     let _pg = TempPg(name.clone());
-    let code: String = COORDINATION_DDL
-        .lines()
-        .map(|l| l.split("--").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let ddl = code
-        .split(';')
-        .find(|s| s.contains("CREATE TABLE relay_status ("))
-        .unwrap();
+    let ddl = pg_ddl(COORDINATION_DDL, "relay_status");
     psql(
         &name,
         &format!(
@@ -1425,7 +1433,7 @@ mod crash_drill {
     use bigbrotr_replay::loadtest::ch::Ch;
     use bigbrotr_replay::loadtest::crash::{self, Acked, Cycle};
 
-    use super::{T0, TempCh, ch_url};
+    use super::{COORDINATION_DDL, PG_RECORD_DDL, T0, TempCh, TempPg, ch_url, pg_ddl, psql};
 
     /// Insert days: the drill's restart marked `MARKED`, not `UNMARKED`.
     const MARKED: u32 = 20_800;
@@ -1515,7 +1523,8 @@ mod crash_drill {
         let logged = BTreeMap::from([(1, 6), (2, 6), (3, 6)]);
         let acked = crash::acked(&logged, &[(1, w(1)), (2, w(2)), (3, w(3))]);
         let windows = crash::windows(&acked);
-        let before = crash::prints(ch, name, &windows).unwrap();
+        let all = crash::Pinned::new();
+        let before = crash::prints(ch, name, &windows, &all).unwrap();
         assert_eq!(before.values().map(|p| p.0).collect::<Vec<_>>(), [4, 4, 4]);
         crash::windows_hold_epochs(&acked, &before).unwrap();
 
@@ -1553,7 +1562,7 @@ mod crash_drill {
             .unwrap();
         }
 
-        let after = crash::prints(ch, name, &windows).unwrap();
+        let after = crash::prints(ch, name, &windows, &all).unwrap();
         let present = crash::present(&acked, &before, &after);
         assert_eq!(present, 2);
         let gaps = crash::gaps(ch, name, w(3)).unwrap();
@@ -1565,9 +1574,14 @@ mod crash_drill {
             load_s: 180,
             acked_epochs: u64::try_from(acked.len()).unwrap(),
             present_epochs: present,
+            judged_rows: 12,
             lost_unsynced_bytes: 1,
+            cold_bytes_max: Some(1),
+            pinned_relays: 1,
             locator_gaps: gaps.values().sum(),
             locator_gaps_outside_marked: crash::outside(&gaps, &marked),
+            skipped_inserts: 0,
+            skipped_outside_marked: 0,
             marked_days: marked.into_iter().collect(),
             invariants: Some(0),
             why: None,
@@ -1575,8 +1589,8 @@ mod crash_drill {
         let md = crash::render("dev-test", 1, &[cycle]);
         assert!(
             md.ends_with(
-                "✗ 0 of 1 cycles · 3 acknowledged epochs · 1 lost · 1 locator gaps outside marked days · \
-                 0 invariant violations\n"
+                "✗ 0 of 1 cycles · 3 acknowledged epochs · 1 lost · 1 pinned relays at the kills · 1 locator gaps \
+                 outside marked days · 0 skipped locator inserts outside marked days · 0 invariant violations\n"
             ),
             "{md}"
         );
@@ -1596,6 +1610,151 @@ mod crash_drill {
             })
         );
         assert_eq!(crash::present(&cut, &after, &after), 2);
+    }
+
+    /// A PostgreSQL database named as `db`, with the `relay` ids 1 to 3 and the tables `cursor` and `marked_day` of
+    /// the migrations.
+    fn pg_beside(db: &TempCh) -> TempPg {
+        psql("postgres", &format!("CREATE DATABASE {}", db.name));
+        let pg = TempPg(db.name.clone());
+        psql(
+            &db.name,
+            &format!(
+                "CREATE TABLE relay (id integer PRIMARY KEY); INSERT INTO relay VALUES (1), (2), (3);\n{};\n{};",
+                pg_ddl(PG_RECORD_DDL, "cursor"),
+                pg_ddl(COORDINATION_DDL, "marked_day")
+            ),
+        );
+        pg
+    }
+
+    /// Deletes the live sightings of `relay` with `first_seen` in `[from, to]`, as a drop of the page cache would.
+    fn drop_rows(db: &TempCh, relay: u32, from: u64, to: u64) {
+        db.ch
+            .query(&format!(
+                "ALTER TABLE {}.sightings DELETE WHERE relay = {relay} \
+                 AND first_seen >= fromUnixTimestamp64Milli({from}) AND first_seen <= fromUnixTimestamp64Milli({to}) \
+                 SETTINGS mutations_sync = 2",
+                db.name
+            ))
+            .unwrap();
+    }
+
+    // Property: a row of a relay with a `pinned` time P at the kill, received at P (the boundary) or later, inside the
+    // window of an acknowledged epoch and dropped after the kill, counts no epoch lost, though the same drop judged
+    // with no `pinned` time loses two epochs; its dropped row received at P - 1 ms counts its epoch lost; a dropped
+    // row of a relay with no `pinned` time counts its epoch lost, whenever it was received. The pinned times are
+    // those of the live cursors of PostgreSQL: a history cursor and a NULL `pinned` give none. Source of truth: the
+    // cursor rows written by psql into the table of migrations/postgres/0001_record.sql (`pinned` in Unix ms,
+    // crates/store/src/writer/cold.rs), the sightings planted and deleted by hand in the tables of the migration.
+    #[test]
+    fn pinned_rows_not_counted() {
+        let db = TempCh::new();
+        for table in ["events", "sightings", "id_index"] {
+            db.table(table);
+        }
+        let _pg = pg_beside(&db);
+        let (ch, name) = (&db.ch, db.name.as_str());
+        let w = |s: u64| i64::try_from(T0 + s * 1000).unwrap();
+        let p = T0 + 1500;
+        // Relays 1 and 2 each get a live copy of every event.
+        epoch(&db, MARKED, &[(1, T0 + 100), (2, T0 + 900)]);
+        epoch(&db, MARKED, &[(5, p - 1), (3, p), (4, T0 + 1800)]);
+        epoch(&db, MARKED, &[(6, T0 + 2500)]);
+        psql(
+            name,
+            &format!(
+                "INSERT INTO cursor (relay, stream, pos, pinned) VALUES (1, 'live', 0, {p}), \
+                 (2, 'history', 0, {}), (3, 'live', 0, NULL)",
+                T0 + 100
+            ),
+        );
+        let pinned = crash::pinned_of(&psql(name, crash::PINNED_SQL)).unwrap();
+        assert_eq!(pinned, BTreeMap::from([(1, i64::try_from(p).unwrap())]));
+        let logged = BTreeMap::from([(1, 4), (2, 6), (3, 2)]);
+        let acked = crash::acked(&logged, &[(1, w(1)), (2, w(2)), (3, w(3))]);
+        let windows = crash::windows(&acked);
+        let unpinned = crash::Pinned::new();
+        let read = |pinned: &crash::Pinned| crash::prints(ch, name, &windows, pinned).unwrap();
+        let before = read(&pinned);
+        // Relay 1 from P on is not judged: events 3, 4 (window 2) and 6 (window 3) count on relay 2 alone.
+        assert_eq!(before.values().map(|p| p.0).collect::<Vec<_>>(), [4, 4, 1]);
+        let before_all = read(&unpinned);
+
+        // The drop takes relay 1's rows from P on, the boundary included.
+        drop_rows(&db, 1, p, T0 + 3000);
+        assert_eq!(
+            crash::present(&acked, &before, &read(&pinned)),
+            3,
+            "no epoch lost"
+        );
+        assert_eq!(
+            crash::present(&acked, &before_all, &read(&unpinned)),
+            1,
+            "judged with no pinned time, epochs 2 and 3 lost"
+        );
+        // Its row 1 ms before P: epoch 2 lost.
+        drop_rows(&db, 1, p - 1, p - 1);
+        assert_eq!(crash::present(&acked, &before, &read(&pinned)), 2);
+        // Relay 2 has no pinned time: its row of event 6, after P, loses epoch 3.
+        drop_rows(&db, 2, T0 + 2500, T0 + 2500);
+        assert_eq!(crash::present(&acked, &before, &read(&pinned)), 1);
+    }
+
+    // Property: a skip line of an acknowledged epoch whose table and insert day have no `marked_day` row counts in
+    // `skipped_outside_marked`; once the epoch transaction's row is there it does not; a skip line of an epoch that was
+    // not acknowledged counts in neither count. Source of truth: the `marked_day` rows written by psql into the table
+    // of migrations/postgres/0002_coordination.sql and read back by the drill's own SQL; the skip lines in the form of
+    // crates/bigbrotr/src/logs.rs with the fields of the `tracing::warn!` of crates/store/src/writer.rs.
+    #[test]
+    fn skip_line_needs_marked_day() {
+        let db = TempCh::new();
+        let _pg = pg_beside(&db);
+        let name = db.name.as_str();
+        let line = |epoch: u64, ins: u32| {
+            format!(
+                "{{\"level\":\"WARN\",\"msg\":\"locator insert skipped; its insert day is marked\",\
+                 \"table\":\"id_index\",\"ins\":{ins},\"epoch.id\":{epoch}}}\n"
+            )
+        };
+        let acked = crash::acked(&BTreeMap::from([(1, 6)]), &[(1, 1000)]);
+        let marked = || crash::marked_of(&psql(name, crash::MARKED_SQL)).unwrap();
+        let skip = |log: &str| crash::skipped(log, &acked, &marked());
+        let ours = line(1, MARKED);
+        assert_eq!(
+            skip(&ours),
+            crash::Skipped {
+                inserts: 1,
+                outside_marked: 1
+            },
+            "no marked_day row"
+        );
+        // A row of another table, or of another day, does not mark it.
+        psql(
+            name,
+            &format!(
+                "INSERT INTO marked_day (tbl, ins, since) VALUES ('tags', {MARKED}, now()), \
+                 ('id_index', {UNMARKED}, now())"
+            ),
+        );
+        assert_eq!(skip(&ours).outside_marked, 1);
+        psql(
+            name,
+            &format!(
+                "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', {MARKED}, now())"
+            ),
+        );
+        assert_eq!(
+            skip(&ours),
+            crash::Skipped {
+                inserts: 1,
+                outside_marked: 0
+            }
+        );
+        // Epoch 2 was never acknowledged: its skip, on a day with no row, counts in neither.
+        let theirs = line(2, MARKED + 7);
+        assert_eq!(skip(&theirs), crash::Skipped::default());
+        assert_eq!(skip(&[ours, theirs].concat()).inserts, 1);
     }
 
     /// Sends `sql` with the query id `id` (`Ch` sends none) from a thread of its own, which returns the answer.
@@ -1705,19 +1864,27 @@ mod crash_drill {
         };
         // The start repair: the sighting of the cold copy, at W of epoch 1.
         let start = async { ch.query(&sighting(7)).map(drop) };
-        let (present, ()) = crash::around_the_drop(ch, name, &acked, lose, start)
+        let all = crash::Pinned::new();
+        let (judged, ()) = crash::around_the_drop(ch, name, &acked, &all, lose, start)
             .await
             .unwrap();
-        assert_eq!(present, 2, "epoch 2 lost, epochs 1 and 3 present");
+        assert_eq!(
+            judged,
+            crash::Judged {
+                present_epochs: 2,
+                judged_rows: 12
+            },
+            "epoch 2 lost, epochs 1 and 3 present; their 12 live rows judged"
+        );
         // The row of the start repair is in the window of epoch 1 now: a read after the start would count it lost.
-        let now = crash::prints(ch, name, &crash::windows(&acked)).unwrap();
+        let now = crash::prints(ch, name, &crash::windows(&acked), &all).unwrap();
         assert_eq!(now.get(&w(1)).map(|p| p.0), Some(5));
         // Windows that hold more live rows than the epochs logged stop the reads before the drop.
         let few = crash::acked(
             &BTreeMap::from([(1, 1), (2, 1), (3, 1)]),
             &[(1, w(1)), (2, w(2)), (3, w(3))],
         );
-        let e = crash::around_the_drop(ch, name, &few, async { Ok(()) }, async { Ok(()) })
+        let e = crash::around_the_drop(ch, name, &few, &all, async { Ok(()) }, async { Ok(()) })
             .await
             .unwrap_err();
         assert!(e.to_string().contains("hold 9 live rows"), "{e}");

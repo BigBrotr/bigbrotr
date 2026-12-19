@@ -895,7 +895,7 @@ Harness: `cargo run --release -p bigbrotr-replay -- loadtest --compose <file> --
 
 The density report adds `partial` (true when a step did not fit in `--max-hours` or failed), `partial_reasons` (one line per step cut) and `series`: `fill` (per block: rows, time, parts per table), `epochs` (per chain epoch: `step`, the INSERT times, `chain_ms`, parts per table, merges running), `merge` (every 10 s until quiet: parts, merges, free disk), `optimize` (free disk every second of each `OPTIMIZE FINAL`), `reads` (every timed read: `parts`, `path`, `mode`, `ms`).
 
-The crash drill writes `crash-drill/1`: `format` (`crash-drill/1`), `commit`, `build`, `flags` (as in the load test report), `cycles` (one object per cycle: `cycle`, `load_s` (the seconds of load), `acked_epochs`, `present_epochs`, `lost_unsynced_bytes`, `locator_gaps`, `locator_gaps_outside_marked`, `marked_days` (the insert days `collect` marked after the stop), `repaired_days` (of those, the days `maintain`'s repair rebuilt before the gaps were read; from v0.3), `by_arrival_gaps`, `statistics_differences`, `invariants`) and `statistics_tables` (the tables compared with their rebuild, `author_kind` and `current` among them). A field that a later stage adds is `null` before it.
+The crash drill writes `crash-drill/1`: `format` (`crash-drill/1`), `commit`, `build`, `flags` (as in the load test report), `cycles` (one object per cycle: `cycle`, `load_s` (the seconds of load), `acked_epochs`, `present_epochs`, `judged_rows` (the live rows of the windows judged before the drop: of each relay those received before its `pinned` time at the kill, all of a relay with none), `lost_unsynced_bytes`, `cold_bytes_max` (the largest `bb_store_cold_bytes` of collect, read every 10 s during the load; `null` when no read gave one), `pinned_relays` (the relays whose live cursor had a `pinned` time at the kill), `locator_gaps`, `locator_gaps_outside_marked`, `skipped_inserts` (the locator inserts that the writer logged as skipped for an acknowledged epoch, each epoch, table and insert day once), `skipped_outside_marked` (of those, the ones whose table and insert day have no `marked_day` row), `marked_days` (the insert days `collect` marked after the stop), `repaired_days` (of those, the days `maintain`'s repair rebuilt before the gaps were read; from v0.3), `by_arrival_gaps`, `statistics_differences`, `invariants`) and `statistics_tables` (the tables compared with their rebuild, `author_kind` and `current` among them). A field that a later stage adds is `null` before it.
 
 **The test corpus values of the reads.** The rows that judge reads "within 2 × the test corpus values" use the single-client p99 of [api.md#read-paths](api.md#read-paths), or the upper end of its measured range: `id_index` 10.3 ms, `address` 36 ms, `by_author` 7 ms, `tags` 17.6 ms, `by_time` 3 ms, `relay_sightings` 13.5 ms. A path with no measured value there is reported and not judged.
 
@@ -950,13 +950,13 @@ The column "lost unsynced" proves that the drill really threw data away; `crash_
 
 ```text
 crash drill · bigbrotr dev-91c07ab · 20 cycles at 10× live · lazyfs on /var/lib/clickhouse
-cycle  load      acked epochs  lost unsynced  present after restart  id_index   statistics  invariants
-1      3 min 12  96            2.1 MB         96 / 96 ✓              covers ✓   = rebuild ✓ 0 ✓
+cycle  load      acked epochs  lost unsynced  cold held  pinned  present after restart  id_index   statistics  invariants
+1      3 min 12  96            2.1 MB ✓       48.0 MB ✓  12      96 / 96 ✓              covers ✓   = rebuild ✓ 0 ✓
 …
-✓ 20 of 20 cycles · 2,914 acknowledged epochs · 0 lost · 0 locator gaps · 0 statistics differences · 0 invariant violations
+✓ 20 of 20 cycles · 2,914 acknowledged epochs · 0 lost · 240 pinned relays at the kills · 0 locator gaps · 0 statistics differences · 0 invariant violations
 ```
 
-At v0.2 the `id_index` column reads `gaps in marked days ✓` and the summary line names `locator gaps outside marked days`; the statistics column is absent before v0.4. The text is a rendering of the drill's `crash-drill/1` document ([Load test L](#load-report)), which the held-out scripts read.
+At v0.2 the `id_index` column reads `gaps and skips in marked days ✓` and the summary line names `locator gaps outside marked days` and `skipped locator inserts outside marked days`; the statistics column is absent before v0.4. A cycle passes with cold bytes held (`cold_bytes_max` above 0), and the drill with pinned relays at the kills above 0 over its cycles. The text is a rendering of the drill's `crash-drill/1` document ([Load test L](#load-report)), which the held-out scripts read.
 
 Release: v0.2 (exit criterion: epochs, and every locator gap inside a marked day); v0.3 (0 locator gaps after the repair); v0.4 (statistics, `author_kind`, `current`, `by_arrival`).
 
