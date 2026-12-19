@@ -5,6 +5,7 @@
 
 mod calendar;
 pub mod chain;
+pub mod config_log;
 pub mod coordination;
 pub mod coverage;
 pub mod dedupe;
