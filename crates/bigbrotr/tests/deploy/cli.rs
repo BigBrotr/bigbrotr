@@ -172,8 +172,9 @@ fn logged_in(project: &Project, passwords: &[(&str, String)]) -> Vec<String> {
 // two failed ones; one ends 0, the other is refused (the job lock, then the record it restored). Restricted: the
 // `cli` runs with the user, the read-only root and the dropped capabilities of the spec, as the uid that owns the
 // files: it reads them through its mount of the folder and writes `bigbrotr.toml.restored` there, owned by that uid.
-// Sources of truth: the login and the grants of ClickHouse, USERS of the user step, the files the test writes, the
-// exit codes of docs/spec/cli.md#exit-codes.
+// After the drop of the project, no container or network of it is left. Sources of truth: the login and the grants of
+// ClickHouse, USERS of the user step, the files the test writes, the exit codes of docs/spec/cli.md#exit-codes, and
+// the containers and networks that Docker lists.
 #[test]
 fn restore_sets_each_user_from_its_file() {
     let project = Project::new("services: {}\n");
@@ -394,4 +395,25 @@ secrets:
         std::fs::metadata("/proc/self").unwrap().uid(),
         "the cli runs as the owner of the install folder"
     );
+
+    // The drop of the project removes what the test started, also the S3 server of the profile `test` and the network.
+    let filter = format!("label=com.docker.compose.project={}", project.name);
+    drop(project);
+    for kind in ["container", "network"] {
+        let out = Command::new("docker")
+            .args([kind, "ls", "--quiet", "--filter", &filter])
+            .args((kind == "container").then_some("--all"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "",
+            "a {kind} of the project is left"
+        );
+    }
 }

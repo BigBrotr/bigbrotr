@@ -680,7 +680,9 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
-        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
+        // Every profile: `down` leaves a service of a profile that is off running, with its network (s3 of the profile
+        // `test`, which a test starts by name; measured).
+        let _ = self.compose(&["--profile", "*", "down", "-v", "--remove-orphans"]);
     }
 }
 
