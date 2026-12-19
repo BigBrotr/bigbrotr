@@ -932,7 +932,9 @@ async fn first_start_asks_no_gap() {
 // stop every invariant of doctor/1 is 0. ClickHouse is reached as the user `collect` (`common::role::env`).
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 6) and #live ("Recovery after a gap": events of the gap
 // get method `req`); NIP-01 (`since` includes its second); W read from the `batch` rows with the SQL of this file
-// before the restart; the events published to the replay relays and their `REQ` log.
+// before the restart; the events published to the replay relays and their `REQ` log; docs/spec/collect.md#sessions
+// (the `filter` holds the skipped kinds as closed runs) and #levels (ephemeral kinds 20000 to 29999 are `skip` by
+// default, and `live_only` runs with the default policy).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_asks_gap_from_w() {
     let db = TempDb::new().await;
@@ -975,7 +977,10 @@ async fn restart_asks_gap_from_w() {
         assert_eq!(since, gap_since(w), "relay {r}");
         assert!(until >= w_s, "relay {r}: until {until}, W {w_s}");
         let (_, filter, started, ..) = sessions.iter().find(|s| s.0 == *id).unwrap();
-        assert_eq!(filter, &format!(r#"{{"since":{since},"until":{until}}}"#));
+        assert_eq!(
+            filter,
+            &format!(r#"{{"since":{since},"until":{until},"skipped":[[20000,29999]]}}"#)
+        );
         assert_eq!(until, u64::try_from(started.div_euclid(1000)).unwrap());
         let row = rows.iter().find(|g| g.relay == *id).unwrap();
         assert_eq!(row.found, u64::try_from(inside.len()).unwrap(), "relay {r}");
