@@ -100,8 +100,11 @@ jobs:
       # tests (libtest names a test that runs over 60 s), and a green one the seconds of each test binary, the input of
       # tools/gate weights.
 
-  # timeout-minutes: 1.5 x the estimate of a slow runner, about 400 s with a cold clippy (PR #1550), and the build of
-  # the test binaries for the check of the shares (tools/gate, covered).
+  # timeout-minutes: 1.5 x the estimate of a slow runner: about 400 s with a cold clippy (PR #1550), and 191 s for the
+  # build of the test binaries with no cache of their dependencies, for the check of the shares (tools/gate, covered).
+  # Measured on a train branch, with a warm clippy: 370 s and 472 s (runs 50470296330 and 50470293182, 2026-12-19),
+  # of which the test build 191 s and 248 s, and the design check 92 s and 127 s: it ran because that checkout had no
+  # origin/dev (the step below).
   checks:
     needs: changed
     if: needs.changed.outputs.run == 'true'
@@ -114,6 +117,11 @@ jobs:
           shared-key: checks                  # clippy builds other artefacts than cargo test
           cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}
+      # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
+      # (tools/gate). The checkout of a train branch has only that branch.
+      - name: The dev that a train stands on, for the design check
+        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
+        run: git fetch --quiet --depth 1 origin +refs/heads/dev:refs/remotes/origin/dev
       - name: The full gate without the tests, with no status
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target

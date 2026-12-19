@@ -76,7 +76,8 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    the gate runs on the whole train once more, then halves as below (a flaky test must not stop every merge).
    Red twice: drop nothing, print the log, open the reporter
    issue "gate/dev failed" (or comment on the open one; RED for tools/next, so fixes come first), and exit 3 only
-   when that issue was already open for over DEFECT_HOURS; else exit 0.
+   when that issue was already open for over DEFECT_HOURS; else exit 0. The issue gets the end of the log of dev
+   alone and of the train: a fix in the train that is still red is not dropped, so its log is only there.
    Green there: halve. Gate dev plus the first half; green: keep it, then settle the second half on top of it;
    red: settle that half the same way. A single PR that turns the gate red is dropped: status failure, "gate red
    in the train", and the end of the log as a PR comment (a hosted run: the run and the end of the log of each
@@ -343,6 +344,11 @@ def push(repo, *refs):
     """Push branches of hosted gates. MERGE_TRAIN=1: tools/hooks/pre-push passes a branch train/* with no fast gate."""
     return run("git", "push", "--quiet", "--force", "origin", *refs, cwd=repo, check=False, env=dict(os.environ, MERGE_TRAIN="1"))
 
+def shorten(text, room):
+    """A log in at most room characters: its first line (of a hosted run: the run and its failed jobs) and its end."""
+    head = text.split("\n", 1)[0][:200]
+    return text if len(text) <= room else "%s\n...\n%s" % (head, text[len(head) + 5 - room:])
+
 def gh_json(*args):
     """The JSON that a gh call prints, or None when the call fails or prints none."""
     p = run("gh", *args, check=False)
@@ -503,8 +509,9 @@ def build(repo, cars, drop, far=False):
                 base_ok, base_log, _ = gate(repo, wt, "dev alone", reuse=False, far=far)
                 if not base_ok:  # once more: a flaky test or a host hiccup must not stop the run
                     base_ok, base_log, _ = gate(repo, wt, "dev alone again", reuse=False, far=far)
-                    if not base_ok:
-                        return base_log
+                    if not base_ok:  # the log of the train too: a fix in it that is still red is not dropped
+                        return "%s\n\nThe train (%s) is red too. The end of its log:\n%s" % (
+                            shorten(base_log, 750), " ".join(c["name"] for c in kept), shorten(settle.log, 650))
                     log(repo, "flaky: dev alone was red, then green; the train runs once more")
                     # dev is green, so the red of the train may be the same flake: gate the whole train again, then halve
                     cars, kept = kept, settle([], kept)
@@ -993,7 +1000,9 @@ def self_test():
         print("--- 12. hosted CI: dev alone is red twice: nothing is dropped; red once: the line flaky, the train runs once more")
         branches(("l1", "l1.txt"))
         dev, os.environ["GATE"] = on_origin("refs/heads/dev"), "false"
-        assert isinstance(build(work, [{"name": "l1", "head": "origin/l1", "title": "l1"}], lambda *a: 1 / 0, far=True), str), "the log of dev"
+        both = build(work, [{"name": "l1", "head": "origin/l1", "title": "l1"}], lambda *a: 1 / 0, far=True)
+        assert "The train (l1) is red too" in both and both.count("hosted run https://github.com/o/r/actions/runs/") == 2 and len(both) < 1500, both
+        assert shorten("run 7: failed jobs: checks\n" + "x" * 2000, 100) == "run 7: failed jobs: checks\n...\n" + "x" * 69, "the first line and the end"
         text = open(loop).read()
         assert text.count(" (dev alone), run") == 2 and text.count(" (dev alone again), run") == 1 and on_origin("refs/heads/dev") == dev, text[-600:]
         open(os.path.join(tmp, "n"), "w").write("0")
