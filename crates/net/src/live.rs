@@ -8,6 +8,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{Kind, KindPolicy, Level};
 
 /// The most kinds that a live `REQ` lists (start value, docs/spec/config.md#filters).
@@ -18,8 +19,9 @@ pub const KEPT_MAX: usize = 64;
 /// (`[65534,65535]`), 63 commas, 2 brackets and the 10 B of `"skipped":`.
 pub const RUNS_MAX: usize = 64;
 
-/// What the live `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the
-/// `filter` column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions).
+/// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the `filter`
+/// column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions): `of` for the live socket, `history`
+/// for the history sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kinds {
     /// At most `KEPT_MAX` kinds are at a level other than `skip`: the `REQ` lists them, so the relay sends nothing
@@ -35,20 +37,32 @@ impl Kinds {
     /// listed are those at a level other than `skip`, which are at most `KEPT_MAX` with `default = "skip"` and a short
     /// list, and with another default only when its rules skip all but `KEPT_MAX` kinds.
     pub fn of(policy: &KindPolicy) -> Self {
+        Self::kept_by(|k| policy.level(k) != Level::Skip)
+    }
+
+    /// The kinds of a history session, a REQ walk or a NIP-77 session, and the note of its row: those of `of` but the
+    /// ephemeral ones. Relays do not store ephemeral events, so history never asks for them, and an ephemeral kind
+    /// named at `full` or `meta` is kept from live only: its history coverage stays unknown
+    /// (docs/spec/collect.md#levels).
+    pub fn history(policy: &KindPolicy) -> Self {
+        Self::kept_by(|k| policy.level(k) != Level::Skip && k.class() != Some(KindClass::Ephemeral))
+    }
+
+    fn kept_by(kept: impl Fn(Kind) -> bool) -> Self {
         // Only the first `KEPT_MAX` + 1 kept kinds: one more says that the `REQ` asks for all kinds.
-        let kept: Vec<Kind> = (0..=u16::MAX)
+        let listed: Vec<Kind> = (0..=u16::MAX)
             .map(Kind)
-            .filter(|&k| policy.level(k) != Level::Skip)
+            .filter(|&k| kept(k))
             .take(KEPT_MAX + 1)
             .collect();
-        if kept.len() <= KEPT_MAX {
-            return Self::Kept(kept.into());
+        if listed.len() <= KEPT_MAX {
+            return Self::Kept(listed.into());
         }
-        let skipped = (0..=u16::MAX).filter(|&k| policy.level(Kind(k)) == Level::Skip);
+        let skipped = (0..=u16::MAX).filter(|&k| !kept(Kind(k)));
         Self::Skipped(at_most(runs(skipped), RUNS_MAX))
     }
 
-    /// The `kinds` of the live `REQ` and of its recovery; `None` asks for all kinds.
+    /// The `kinds` of the request: of the live `REQ` and its recovery, or of a REQ walk; `None` asks for all kinds.
     pub fn asked(&self) -> Option<Arc<[Kind]>> {
         match self {
             Self::Kept(kinds) => Some(Arc::clone(kinds)),
