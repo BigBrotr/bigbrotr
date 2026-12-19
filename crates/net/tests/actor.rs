@@ -2301,7 +2301,8 @@ mod actor {
     /// `t_from = s`.
     /// E is counted `skipped` once, though rule 2 asks its second twice, and only F is a copy. Race: the relay ends the
     /// page of only E with `CLOSED` (`error:`): the walk ends `interrupted` and covers nothing, as no check passed, and
-    /// the next walk of the window covers it. Source of truth: rules 2 and 3 of docs/spec/collect.md#req-walk by hand,
+    /// the next walk of the window covers it. Hostile: a walk that lists its kept kinds gets E from a relay that ignores
+    /// `kinds`, and reads the same pages. Source of truth: rules 2, 3 and 9 of docs/spec/collect.md#req-walk by hand,
     /// the frames that the tap reads on the wire, and the events signed by the replay fixtures.
     #[tokio::test(start_paused = true)]
     async fn skipped_copy_at_the_oldest_second() {
@@ -2336,7 +2337,7 @@ mod actor {
         assert_eq!((end.pages, end.found), (3, 1));
         run.stop(Stop::Clean).await;
 
-        let net = replay(config(vec![e, f.clone()], 1, Vec::new())).await;
+        let net = replay(config(vec![e.clone(), f.clone()], 1, Vec::new())).await;
         let mut play = Play::pass();
         let eoses = Mutex::new(0);
         play.down = Box::new(move |text| {
@@ -2368,6 +2369,42 @@ mod actor {
         assert_eq!((end.status, end.window), (Status::Ok, w));
         assert_eq!(copies(&before), [(f.id, Method::Req, 102)]);
         assert_eq!(end.rejected, skipped_once);
+        run.stop(Stop::Clean).await;
+
+        // Hostile: the walk lists its one kept kind, and the relay ignores `kinds` (the tap takes the member out), so
+        // it serves E all the same: the same pages, and E is `skipped`, not out of the filter (rule 9).
+        let listed = r#","kinds":[1],"limit":"#;
+        let net = replay(config(vec![e, f.clone()], 1, Vec::new())).await;
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| {
+            let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+            if history {
+                Up::Pass(text.replace(listed, r#","limit":"#))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let kept_one =
+            KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Full)], Level::Skip).unwrap();
+        let mut run = spawn_admitting(tap.addr, kept_one, Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        let pages: Vec<String> = tap
+            .history()
+            .into_iter()
+            .filter(|f| f.out && f.text.contains(r#""since":"#))
+            .map(|f| f.text)
+            .collect();
+        assert!(
+            pages.len() == 2 && pages.iter().all(|p| p.contains(listed)),
+            "{pages:?}"
+        );
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(copies(&before), [(f.id, Method::Req, 101)]);
+        assert_eq!(end.rejected, skipped_once);
+        assert_eq!((end.pages, end.found), (3, 1));
         run.stop(Stop::Clean).await;
     }
 
