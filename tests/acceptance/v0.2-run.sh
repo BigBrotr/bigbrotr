@@ -7,8 +7,10 @@
 #   sh tests/acceptance/v0.2-run.sh start   when collect starts, under tmux or systemd-run: writes RUN_START (Unix ms)
 #                                           and the container Id and raw StartedAt of collect and clickhouse (lib.sh
 #                                           run_marks) into $RUN_LOG, starts the live oracle for 3,600 s, and for 65 minutes
-#                                           copies every 10 minutes the relay_status day counters to relay_status.tsv
-#                                           and the open alerts to alerts.tsv
+#                                           copies every minute the sum of the cold bytes of the relay_status rows,
+#                                           with its Unix time, to cold.tsv, and every 10 minutes the relay_status
+#                                           day counters to relay_status.tsv and, when the history credit is 0,
+#                                           the `status --why credit` text to credit.txt
 #   sh tests/acceptance/v0.2-run.sh         the check, after the run
 # The check counts only what was written since RUN_START, with its own SQL (CH: the staging ClickHouse; PG: its
 # PostgreSQL). Pass values (start values unless the spec fixes them):
@@ -18,7 +20,14 @@
 #   container Id and raw StartedAt as at RUN_START and running; a kill of the main process that a restart follows
 #   leaves a new cgroup that reads 0, so the cgroup alone does not see it);
 # - the live oracle of the hour as v0.1 row 2: 0 missing, 0 found only by another method, covered >= 90%;
-# - no InsertRejected; each HistoryCreditZero is printed with the `status --why credit` text taken with it;
+# - no InsertRejected (lib.sh no_insert_rejected, docs/EXIT.md#runs): no INSERT with an exception in system.query_log
+#   since RUN_START, and no alert_state row of InsertRejected that fires or changed since RUN_START. The `alerts` of
+#   status/1 are no source here: no rule fills them before v0.3;
+# - cold bytes above 0 in at least one reading of the relay_status rows (one a minute, since RUN_START): the run had
+#   cold months;
+# - each HistoryCreditZero: no alert rule runs before v0.3, so each 10-minute sample with history credit 0 (status/1
+#   `roles.collect.governor.credit_ratio`) is printed with the `status --why credit` text taken with it. The alert
+#   needs credit 0 for 30 minutes (docs/spec/flow.md#alerts), so at least two samples see each one;
 # - reported, no pass value: refusals per software family (oracle.py refusal), the relays with refused and
 #   inconsistent sessions and the broad-filter flags per family. The refusal pass value is a row of the v1.0 runs.
 set -eu
@@ -42,15 +51,19 @@ if [ "${1:-}" = start ]; then
   run_marks "$RUN_LOG" "$STAGING" collect clickhouse
   nohup python3 "$ORACLE" listen --count 4 --seconds 3600 --out "$RUN_LOG/oracle" > "$RUN_LOG/oracle.out" 2>&1 &
   end=$(($(date +%s) + 65 * 60))
+  n=0
   while [ "$(date +%s)" -lt "$end" ]; do
     t=$(date +%s)
-    $PG -c "SELECT $t, r.url, s.day, s.conns_day, COALESCE((SELECT sum(v::bigint) FROM jsonb_each_text(s.refusals_day) AS j(k, v)), 0)
-      FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.day IS NOT NULL" >> "$RUN_LOG/relay_status.tsv" || true
-    $BB status --json | jq -r --arg t "$t" '.alerts[]? | "\($t) \(.name)"' >> "$RUN_LOG/alerts.tsv" || true
-    if $BB status --json | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
-      { echo "--- $t"; $BB status --why credit || true; } >> "$RUN_LOG/credit.txt"
+    c=$($PG -c "SELECT coalesce(sum(cold_bytes), 0) FROM relay_status" < /dev/null) && echo "$t $c" >> "$RUN_LOG/cold.tsv"
+    if [ $((n % 10)) = 0 ]; then
+      $PG -c "SELECT $t, r.url, s.day, s.conns_day, COALESCE((SELECT sum(v::bigint) FROM jsonb_each_text(s.refusals_day) AS j(k, v)), 0)
+        FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.day IS NOT NULL" >> "$RUN_LOG/relay_status.tsv" || true
+      if $BB status --json | jq -e '.roles.collect.governor.credit_ratio == 0' > /dev/null 2>&1; then
+        { echo "--- $t"; $BB status --why credit || true; } >> "$RUN_LOG/credit.txt"
+      fi
     fi
-    sleep 600
+    n=$((n + 1))
+    sleep 60
   done
   exit 0
 fi
@@ -79,9 +92,15 @@ no_oom "$RUN_LOG" "$STAGING"
 
 python3 "$ORACLE" check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540 || fail "the live oracle of the hour"
 
-! grep -q ' InsertRejected$' "$RUN_LOG/alerts.tsv" 2> /dev/null || fail "InsertRejected fired"
+no_insert_rejected "$RUN_LOG" "$STAGING"
+
+test -s "$RUN_LOG/cold.tsv" || fail "no $RUN_LOG/cold.tsv: the start mode took no reading of the cold bytes"
+cold=$(awk -v s="$((start / 1000))" '$1 + 0 >= s { n++; if ($2 + 0 > m + 0) m = $2 } END { printf "%d %.0f\n", n, m }' "$RUN_LOG/cold.tsv")
+echo "cold bytes of the relay_status rows: ${cold% *} readings since RUN_START, the largest ${cold#* }"
+[ "${cold#* }" -gt 0 ] || fail "no reading of relay_status since RUN_START held cold bytes: the run did not test the cold months"
+
 if [ -s "$RUN_LOG/credit.txt" ]; then
-  echo "HistoryCreditZero fired; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
+  echo "history credit 0 in a sample; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
 fi
 
 if [ -s "$RUN_LOG/relay_status.tsv" ]; then
