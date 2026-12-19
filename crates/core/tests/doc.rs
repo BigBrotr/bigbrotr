@@ -987,49 +987,122 @@ fn line_facts_from_two_reads_are_refused() {
     }
 }
 
-// Property: a `down` relay that collect reads has a `pace` at every failed reconnect of a run: the nominal wait after
-// that reconnect, the waits shorter than the 30 min of an up relay too. With it the stale rule (3 × `pace.interval_s`,
-// docs/spec/api.md#conventions) is not passed before the next reconnect; with the wait that ended at the reconnect it
-// is passed where the ladder changes, at 1 h and at 24 h.
+// Property: the `pace` of a `down` relay that collect reads, the larger of 900 and the nominal wait after its last
+// failed connection (the run counted over both roles), reads as a document, and the stale rule (3 × `pace.interval_s`
+// from the `at` of the last stored check, docs/spec/api.md#conventions) is not passed before the row of the next
+// connection is stored: at every step of a run, the 2 s steps and the changes at 1 h and 24 h too, and when collect
+// begins to read a relay that the census's ladder holds.
 // Source of truth: the ladder of docs/spec/collect.md#backoff, walked from the first failure with
-// `core::retry::failure` (tests/retry.rs checks it against the table), and the times of the reconnects at its two
-// changes, worked out by hand: 2 + 4 + … + 512 = 1,022; + 3 × 900 = 3,722; + 22 × 3600 = 82,922; + 3600 = 86,522.
+// `core::retry::failure` (tests/retry.rs checks it against the table); the times of the connections at its two
+// changes, worked out by hand: 2 + 4 + … + 512 = 1,022; + 3 × 900 = 3,722; + 22 × 3600 = 82,922; + 3600 = 86,522; the
+// open timeouts and the registry read of collect, parsed from docs/spec/collect.md.
 #[test]
 fn a_down_relay_that_collect_reads_has_a_pace() {
-    let wait = |failures: usize, since_first: u64, spread: i32| {
-        let failures = u32::try_from(failures).unwrap();
-        retry::failure(failures, Duration::from_secs(since_first), spread).as_secs()
-    };
-    // (seconds from the first failure of the run to this failed reconnect, the nominal wait after it)
-    let mut run: Vec<(u64, u64)> = vec![];
-    let mut since_first = 0;
-    while since_first <= 86_522 {
-        let nominal = wait(run.len() + 1, since_first, 0);
-        run.push((since_first, nominal));
-        since_first += nominal;
-    }
-    assert_eq!(run[12], (3_722, 3_600), "the reconnect that passes 1 h");
-    assert_eq!(run[34], (82_922, 3_600));
-    assert_eq!(run[35], (86_522, 21_600), "the reconnect that passes 24 h");
+    // Connection limits: open timeout 10 s on clearnet, 30 s on Tor. …
+    let limits = numbers(&spec_line(
+        "collect.md",
+        "dial-guard",
+        "Connection limits: ",
+    ));
+    let open_timeouts_ms = [limits[0] * 1000, limits[1] * 1000];
+    // collect reads the registry every 30 s (start value). …
+    let registry_read_ms = numbers(&spec_line(
+        "collect.md",
+        "relays",
+        "collect reads the registry every ",
+    ))[0]
+        * 1000;
+    assert_eq!(
+        (open_timeouts_ms, registry_read_ms),
+        ([10_000, 30_000], 30_000)
+    );
 
-    for (i, &(since_first, nominal)) in run.iter().enumerate() {
+    let wait_ms = |failures: usize, since_first_s: u64, spread: i32| {
+        let failures = u32::try_from(failures).unwrap();
+        let wait = retry::failure(failures, Duration::from_secs(since_first_s), spread);
+        u64::try_from(wait.as_millis()).unwrap()
+    };
+    let pace_s = |failures: usize, since_first_s: u64| {
+        (wait_ms(failures, since_first_s, 0) / 1000).max(retry::FIRST_HOUR_MAX_S)
+    };
+    // The document of the relay with this pace; the time after which the stale rule calls its last check old.
+    let stale_after_ms = |pace_s: u64| {
         let doc = relay_with(|d| {
             d["health"] = json!("down");
-            d["pace"]["interval_s"] = json!(nominal);
-            d["pace"]["base_interval_s"] = json!(nominal);
+            d["pace"]["interval_s"] = json!(pace_s);
+            d["pace"]["base_interval_s"] = json!(pace_s);
         })
-        .unwrap_or_else(|e| panic!("wait {nominal}: {e}"));
+        .unwrap_or_else(|e| panic!("pace {pace_s}: {e}"));
         assert!(doc.collected, "collect reads it");
         let pace = doc.pace.unwrap();
         assert!(!pace.stretched, "the ladder has no stretch");
-        let stale_after = 3 * u64::from(pace.interval_s);
-        let latest_next = wait(i + 1, since_first, SPREAD_PERMILLE);
-        assert!(stale_after > latest_next, "at {since_first} s");
+        3 * 1000 * u64::from(pace.interval_s)
+    };
+    // From the `at` of a failed connection to the stored row of the next one: its own open timeout, the wait with the
+    // most spread, the open timeout of the next.
+    let next_row_ms = |timeout_ms: u64, failures: usize, since_first_s: u64| {
+        timeout_ms + wait_ms(failures, since_first_s, SPREAD_PERMILLE) + timeout_ms
+    };
+
+    // One run of failures: (seconds from its first failed connection to this one, the nominal wait after it).
+    let mut run: Vec<(u64, u64)> = vec![];
+    let mut since_first_s = 0;
+    while since_first_s <= 86_522 {
+        let nominal_s = wait_ms(run.len() + 1, since_first_s, 0) / 1000;
+        run.push((since_first_s, nominal_s));
+        since_first_s += nominal_s;
     }
+    assert_eq!(run[0], (0, 2));
+    assert_eq!(run[12], (3_722, 3_600), "the connection that passes 1 h");
+    assert_eq!(run[34], (82_922, 3_600));
+    assert_eq!(run[35], (86_522, 21_600), "the connection that passes 24 h");
+    assert_eq!(
+        [0, 12, 35].map(|i| pace_s(i + 1, run[i].0)),
+        [900, 3_600, 21_600]
+    );
+    for (i, &(since_first_s, _)) in run.iter().enumerate() {
+        let stale = stale_after_ms(pace_s(i + 1, since_first_s));
+        for timeout_ms in open_timeouts_ms {
+            let next = next_row_ms(timeout_ms, i + 1, since_first_s);
+            assert!(stale > next, "at {since_first_s} s: {stale} ms, {next} ms");
+        }
+    }
+    // The wait that ended at a connection is not the value: where the ladder changes, 3 × it ends before the earliest
+    // next connection. The bare wait of a short step is not the value: 3 × 2 s ends before the next row is stored.
     for change in [12, 35] {
-        let earliest_next = wait(change + 1, run[change].0, -SPREAD_PERMILLE);
-        let ended = run[change - 1].1;
-        assert!(3 * ended < earliest_next, "the wait that ended: {ended}");
+        let earliest_next = wait_ms(change + 1, run[change].0, -SPREAD_PERMILLE);
+        assert!(3 * 1000 * run[change - 1].1 < earliest_next, "at {change}");
+    }
+    assert!(3 * 1000 * run[0].1 < next_row_ms(open_timeouts_ms[0], 1, 0));
+
+    // collect begins to read a relay that the census took to `down`: after 3 failed checks in 48 min, or with the
+    // census's ladder at 6 h. The run goes on over the rows of both roles; collect's own ladder starts at 2 s.
+    for (census_failures, census_since_s) in [(3, 2_880), (36, 86_522)] {
+        let stale = stale_after_ms(pace_s(census_failures, census_since_s));
+        // Before collect's first row: the census's wait was not over, collect reads the registry, then dials.
+        let census_wait_ms = wait_ms(census_failures, census_since_s, SPREAD_PERMILLE);
+        for timeout_ms in open_timeouts_ms {
+            let first_row = census_wait_ms + registry_read_ms + timeout_ms;
+            assert!(
+                stale > first_row,
+                "{census_failures} census checks: {first_row} ms"
+            );
+        }
+        let mut own_since_s = 0;
+        for own_failures in 1..=40 {
+            let stale = stale_after_ms(pace_s(
+                census_failures + own_failures,
+                census_since_s + own_since_s,
+            ));
+            for timeout_ms in open_timeouts_ms {
+                let next = next_row_ms(timeout_ms, own_failures, own_since_s);
+                assert!(
+                    stale > next,
+                    "collect failure {own_failures}: {stale} ms, {next} ms"
+                );
+            }
+            own_since_s += wait_ms(own_failures, own_since_s, 0) / 1000;
+        }
     }
 }
 
