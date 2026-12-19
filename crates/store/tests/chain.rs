@@ -7036,6 +7036,81 @@ async fn refuses_sighting_when_off() {
     assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
 }
 
+// Property: a chain whose writer has provenance `off` ends with `Err(SightingWhenOff)` at the first `Item::Announced`
+// (a release build too: the refusal is at intake, before any epoch holds the row), never sending an epoch again, so
+// collect exits 1; no row of its open epoch is written in either engine. The same item to a writer with provenance
+// `all` is a `neg` sighting. Source of truth: docs/spec/collect.md#nip77 (no `neg` sightings with provenance `off`),
+// docs/spec/code.md#errors (a broken invariant is fatal: exit 1) and the rows read by SQL.
+#[tokio::test]
+async fn chain_refuses_announced_when_off() {
+    let db = TempDb::new().await;
+    let served = relays(&db, 2).await;
+    let ev = &synthetic(1)[0];
+    let mut map = bigbrotr_store::dedupe::Map::new();
+    let a = copy(ev, served[0], 1_796_860_000_000);
+    let seen = map.enter(&a, 1);
+    let announced = || bigbrotr_store::chain::Item::Announced {
+        id: map.known_id(&ev.id).unwrap(),
+        relay: served[1],
+        access: Access::Anon,
+        recv_ms: 1_796_860_000_001,
+    };
+    let writer = db
+        .writer()
+        .await
+        .with_provenance(bigbrotr_core::doc::Provenance::Off)
+        .with_inputs(bigbrotr_store::chain::Inputs {
+            clock: std::sync::Arc::new(testkit::Manual::new(SEAL_MS)),
+            ..bigbrotr_store::chain::Inputs::default()
+        });
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let (acks, ack) = tokio::sync::watch::channel(None);
+    let chain = tokio::spawn(bigbrotr_store::chain::run(rx, writer, acks));
+    tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
+        .await
+        .unwrap();
+    tx.send(announced()).await.unwrap();
+    let e = chain.await.unwrap().unwrap_err();
+    assert!(
+        matches!(
+            e,
+            bigbrotr_store::Error::SightingWhenOff {
+                epoch: 1,
+                sightings: 1
+            }
+        ),
+        "{e}"
+    );
+    assert_eq!(e.exit_code(), 1);
+    assert!(ack.borrow().is_none());
+    for table in ["events", "sightings", "relays"] {
+        assert_eq!(
+            ch_count(&db, &format!("SELECT count() FROM {table}")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+
+    // Provenance `all`: the body, its sighting and the `neg` sighting of the second relay.
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let (acks, _ack) = tokio::sync::watch::channel(None);
+    let chain = tokio::spawn(bigbrotr_store::chain::run(rx, db.writer().await, acks));
+    tx.send(bigbrotr_store::chain::Item::Copy(
+        copy(ev, served[0], 1_796_860_000_000),
+        Seen::New,
+        permit(),
+    ))
+    .await
+    .unwrap();
+    tx.send(announced()).await.unwrap();
+    drop(tx);
+    chain.await.unwrap().unwrap();
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
+    assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 2);
+}
+
 // Property: a `neg` sighting pushed into an epoch with provenance `off` is a bug that a debug build stops at once
 // (`debug_assert`); a release build keeps the row and the commit refuses the epoch (`refuses_sighting_when_off`).
 // Source of truth: docs/spec/collect.md#nip77 (no `neg` sightings with provenance `off`).

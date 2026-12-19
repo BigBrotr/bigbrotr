@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId};
@@ -109,7 +110,9 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// while that one is due. Each epoch opens with the length on the governor's channel at that moment. The writer
 /// publishes the seal time of the epoch in flight from its take to its acknowledgement (`Writer::chain_running`).
 /// `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)` when a take of
-/// the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role, #collect-fence).
+/// the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role, #collect-fence). So does
+/// `Err(SightingWhenOff)`: an `Item::Announced` to a writer with provenance `off`, a bug of the producer, ends the run
+/// at once, and the rows of the open epoch are not written.
 ///
 /// At its normal end the chain of collect sets the clean-stop mark, after its last acknowledged epoch; an error of
 /// that write is the error of the run (docs/spec/statistics.md#clean-stop). The writer ends with the run: a resume
@@ -185,6 +188,11 @@ pub async fn run(
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
+                    // No `neg` sighting with provenance `off` (docs/spec/collect.md#nip77): a producer that sends one has a
+                    // bug, and the chain ends before the row reaches an epoch, as a kill would.
+                    Some(Item::Announced { .. }) if provenance == Provenance::Off => {
+                        return Err(Error::SightingWhenOff { epoch: number, sightings: 1 });
+                    }
                     Some(Item::Announced { id, relay, access, recv_ms }) => {
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
                     }
@@ -219,13 +227,17 @@ fn epoch_ms(length: Duration) -> i64 {
     i64::try_from(length.max(EPOCH_MIN).as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The ack of `epoch`, or `CollectLocked` or `CollectFenced`: the errors that a retry cannot clear.
+/// The ack of `epoch`, or `CollectLocked`, `CollectFenced` or `SightingWhenOff`: the errors that a retry cannot clear.
 async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
     loop {
         match w.commit(epoch).await {
             Ok(ack) => return Ok(ack),
-            Err(e @ (Error::CollectLocked | Error::CollectFenced)) => return Err(e),
+            Err(
+                e @ (Error::CollectLocked | Error::CollectFenced | Error::SightingWhenOff { .. }),
+            ) => {
+                return Err(e);
+            }
             Err(e) => {
                 tracing::warn!(epoch = epoch.number(), error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
                 tokio::time::sleep(wait).await;
