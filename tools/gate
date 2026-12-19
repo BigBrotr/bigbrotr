@@ -25,8 +25,8 @@
 # The test runner of full is cargo-nextest (run_tests below): each test in a process of its own, the tests of every
 # binary at once. nextest runs no doc test: cargo test --doc runs them after it. The shares of "tests" run the same
 # tests under cargo test.
-# The merge train gates on hosted CI (checks and the shares of tests, tools/merge-train); a full gate on this host is
-# its fallback. An agent never runs one in a worktree (AGENTS.md).
+# The merge train gates on hosted CI (checks and the shares of tests, tools/merge-train); a full gate on this host
+# gates a train only with the owner's tools/merge-train --local. An agent never runs one in a worktree (AGENTS.md).
 # The checkout is clean; the build cache is not: one warm target directory per running full gate, so that
 # gate slots do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
 # Slots: slot i is the file $CACHE/gate-slot-i.lock, held with flock by the shell that runs "full" while the gate runs;

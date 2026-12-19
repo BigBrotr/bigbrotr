@@ -66,10 +66,13 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    the test shares, checks and release-build: every test and check of tools/gate full, and the release tests; no
    cargo audit, no fuzz, no image and no reporter issue (.github/workflows/ci.yml). The branch is deleted after the
    run. No verdict (ci.yml did not start, no run in START seconds, a run that was cancelled or did not end in LIMIT
-   seconds): the line "gate: no verdict", and the gate of that commit runs on this host.
-   --local: every gate runs on this host: tools/gate full --no-status <commit> ($GATE in its place only in the
-   self-test; a real run ignores GATE with a line), with GATE_TRAIN=1: this gate keeps its priority, every other
-   gate runs at a lower one (tools/gate, "Priority").
+   seconds): the line "gate: no verdict ...; again in N s", and a new run of the same commit after RETRY seconds,
+   three times (60, 180, 600 s: an outage of GitHub is short). No verdict from the fourth run: the train ends with
+   the line "no verdict", exit 0: nothing merges, no PR is dropped for it, and the next run of this tool starts the
+   next train. No gate runs on this host in its place: a full gate takes 20 to 45 minutes and the cores of the workers.
+   --local, the owner's flag: every gate runs on this host: tools/gate full --no-status <commit> ($GATE in its place
+   only in the self-test; a real run ignores GATE with a line), with GATE_TRAIN=1: this gate keeps its priority,
+   every other gate runs at a lower one (tools/gate, "Priority").
    A train whose tree passed before (.git/green-trees) is not gated again. The gate line logs the seconds, "N tests"
    when the gate prints them (a hosted run: the sum of its shares) and the hosted run.
 3. Red: run the gate on origin/dev alone. Red: run it once more. Green the second time: the line "flaky", and
@@ -109,6 +112,7 @@ CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; n
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
 POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a run to appear; for a run to end (its
                                     # jobs stop themselves after 14 minutes: .github/workflows/ci.yml)
+RETRY = (60, 180, 600)    # seconds before each new run of a commit whose hosted run gave no verdict (the owner, 2026-12-19)
 
 def run(*cmd, cwd=None, check=True, env=None):
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
@@ -367,10 +371,13 @@ def run_log(number, jobs):
     room = 1200 // max(len(ends), 1)
     return "failed jobs: %s\n%s" % (", ".join(failed) or "none named", "\n".join("--- %s\n%s" % (j, "\n".join(l)[-room:]) for j, l in ends.items()))
 
+class NoVerdict(Exception):
+    """Hosted CI gave no verdict on a commit, also after the runs of RETRY: the train ends."""
+
 def hosted(repo, commit):
-    """Gate a commit on hosted CI: push it as a branch train/*, start ci.yml on it, wait for the run. Returns (verdict,
-    text, tests, run): verdict True for a run that ends in success, False for failure, None for no verdict (text says
-    why); tests: the tests that its shares passed, None when the log does not say."""
+    """One run of hosted CI on a commit: push it as a branch train/*, start ci.yml on it, wait for the run. Returns
+    (verdict, text, tests, run): verdict True for a run that ends in success, False for failure, None for no verdict
+    (text says why); tests: the tests that its shares passed, None when the log does not say."""
     branch = "%s%s-%d-%d" % (BRANCH, datetime.datetime.now(datetime.timezone.utc).strftime("%m%dT%H%M%S"), os.getpid(), hosted.n)
     hosted.n, number, start = hosted.n + 1, None, time.time()
     try:
@@ -410,17 +417,24 @@ hosted.n = 0
 def gate(repo, wt, what, reuse=True, far=False):
     """(green, the end of the log, seconds). A tree of a train that passed before is green with no run; dev alone
     always runs, because it asks whether the host or a flaky test turns a green tree red. far: the gate is a run of
-    hosted CI; with no verdict from it, and without far, the gate runs on this host."""
+    hosted CI; a run with no verdict is started again after each wait of RETRY, and NoVerdict is raised after the
+    last one. Without far the gate runs on this host."""
     tree, path = git("rev-parse", "HEAD^{tree}", cwd=wt), green_trees(repo)
     if reuse and os.path.exists(path) and tree in open(path).read().split():
         log(repo, "gate: green, tree seen before (%s)" % what)
         return True, "", 0
-    start, commit, ok = time.time(), git("rev-parse", "HEAD", cwd=wt), None
-    if far:
+    commit = git("rev-parse", "HEAD", cwd=wt)
+    for wait in RETRY + (None,) if far else ():
+        start = time.time()
         ok, text, tests, number = hosted(repo, commit)
         log(repo, "gate: %s in %ds%s (%s)%s%s" % ("no verdict" if ok is None else "green" if ok else "red", time.time() - start, ", %d tests" % tests if tests else "",
-                                                 what, ", run %d" % number if number else "", ": " + text if ok is None else ""))
-    if ok is None:
+                                                 what, ", run %d" % number if number else "", "" if ok is not None else ": %s%s" % (text, "" if wait is None else "; again in %d s" % wait)))
+        if ok is not None:
+            break
+        if wait is None:
+            raise NoVerdict(what)
+        time.sleep(wait)
+    if not far:
         start = time.time()
         p = subprocess.run("%s %s" % (gate_command(), commit), shell=True, cwd=repo, capture_output=True, text=True, env=dict(os.environ, GATE_TRAIN="1"))
         tests = re.search(r" in \d+s, (\d+) tests", p.stdout)  # the last line of tools/gate full
@@ -464,7 +478,7 @@ def locked(repo, wait=False):
 
 def build(repo, cars, drop, far=False):
     """Return (the cars that stay, the commit of the train, gate seconds), or the log when dev itself is red twice.
-    far: each gate is a run of hosted CI."""
+    far: each gate is a run of hosted CI; NoVerdict when one of them gives no verdict."""
     with tempfile.TemporaryDirectory(prefix="train-", dir=cache()) as tmp:
         wt = os.path.join(tmp, "train")
         git("worktree", "add", "--quiet", "--detach", wt, "origin/dev", cwd=repo)
@@ -582,7 +596,7 @@ def sweep(repo, closed, day, mark=None):
 
 def train(repo, cars, local=False, far=False):
     """local (the self-test only): the cars are branches of origin, and the train lands with a push. far: each gate
-    is a run of hosted CI."""
+    is a run of hosted CI; with no verdict from it the train ends: nothing merges."""
     def drop(car, reason, text):
         log(repo, "dropped %s: %s%s" % (car["name"], reason, "; lanes " + ", ".join(car["lanes"]) if car.get("lanes") else ""))
         if not local:
@@ -592,7 +606,11 @@ def train(repo, cars, local=False, far=False):
         return print("train: empty") or 0
     stamp(repo)
     log(repo, "train: " + " ".join(c["name"] for c in cars))
-    built = build(repo, cars, drop, far)
+    try:
+        built = build(repo, cars, drop, far)
+    except NoVerdict as gate_of:  # a PR that was dropped before stays dropped: its gate had a verdict
+        log(repo, "no verdict: hosted CI gave none on the gate (%s), also after %d more runs; the train ends, nothing merged" % (gate_of, len(RETRY)))
+        return 0
     if isinstance(built, str):
         print("the gate is red on dev itself twice; no PR was dropped\n" + built)
         return 0 if local else red_dev(repo, built)
@@ -623,12 +641,15 @@ open(tmp + "/calls", "a").write(" ".join(a).split("\n")[0] + "\n")
 if a[:2] == ["pr", "comment"]:
     open(tmp + "/comment", "w").write(a[-1])
 if a[:2] == ["workflow", "run"]:  # hosted CI: a run of the branch; its conclusion is the test gate ($GATE) on the commit
-    if os.environ.get("FAKE_HOSTED") == "down":
+    # the file hosted: a line for each run to come: "down" (ci.yml does not start), a conclusion, or empty (the gate says)
+    states = open(tmp + "/hosted").read().split("\n") if os.path.exists(tmp + "/hosted") else [""]
+    open(tmp + "/hosted", "w").write("\n".join(states[1:]))
+    if states[0] == "down":
         sys.exit("HTTP 503: no hosted CI")
     sha = subprocess.run(["git", "ls-remote", "origin", "refs/heads/" + a[-1]], capture_output=True, text=True).stdout.split()[0]
     p = subprocess.run(os.environ["GATE"] + " " + sha, shell=True, capture_output=True, text=True, env=dict(os.environ, GATE_TRAIN="1"))
     with open(tmp + "/runs", "a") as f:
-        f.write(json.dumps({"conclusion": os.environ.get("FAKE_HOSTED") or ("failure" if p.returncode else "success"), "log": p.stdout + p.stderr}) + "\n")
+        f.write(json.dumps({"conclusion": states[0] or ("failure" if p.returncode else "success"), "log": p.stdout + p.stderr}) + "\n")
     print("https://github.com/o/r/actions/runs/%d" % len(open(tmp + "/runs").readlines()))
 if a[:2] == ["run", "view"]:
     r, at = json.loads(open(tmp + "/runs").readlines()[int(a[2]) - 1]), "\t2026-01-01T00:00:00.0000000Z "
@@ -653,7 +674,7 @@ if a[:2] == ["pr", "merge"]:  # what GitHub does: the squash of the head onto de
 STEPS = steps  # the self-test binds the lists of tools/profile to it
 
 def self_test():
-    global SELF_TEST, POLL
+    global SELF_TEST, POLL, RETRY
     here = os.path.dirname(os.path.abspath(__file__))
     import importlib.machinery, importlib.util  # the lists of tools/profile: no copy here
     loader = importlib.machinery.SourceFileLoader("profile_lists", os.path.join(here, "profile"))
@@ -1008,13 +1029,26 @@ def self_test():
         open(os.path.join(tmp, "n"), "w").write("0")
         code, text, made = far("l1", gate="sh -c 'n=$(cat %s/n); echo $((n + 1)) > %s/n; [ $n -ge 2 ]'" % (tmp, tmp))  # train red, dev red, then green
         assert code == 0 and "flaky: dev alone was red, then green; the train runs once more" in text and "merged: l1;" in text, text
-        print("--- 13. hosted CI gives no verdict (ci.yml does not start; a cancelled run): the line, and the gate runs on this host")
-        branches(("m1", "m1.txt"), ("m2", "m2.txt"))
-        for car, state, why in (("m1", "down", r"ci\.yml did not start: HTTP 503: no hosted CI"), ("m2", "cancelled", r"hosted run \S+: its conclusion is cancelled")):
-            os.environ["FAKE_HOSTED"] = state
-            code, text, made = far(car)
-            assert code == 0 and re.search(r"gate: no verdict in \d+s \(train of 1\)(, run \d+)?: %s\ngate: green in \d+s \(train of 1\)\nmerged: %s;" % (why, car), text), text
-        os.environ.pop("FAKE_HOSTED")
+        print("--- 13. hosted CI gives no verdict (ci.yml does not start; a cancelled run): a new run, three times; then the train ends: no merge, no drop")
+        assert RETRY == (60, 180, 600), "the waits of the owner"
+        RETRY = (0, 0, 0)
+        to_come = lambda *states: open(os.path.join(tmp, "hosted"), "w").write("".join(x + "\n" for x in states))
+        branches(("m1", "m1.txt"), ("m2", "BAD"))
+        to_come("down", "cancelled")  # the third run has a verdict
+        code, text, made = far("m1")
+        assert code == 0 and re.search(r"gate: no verdict in \d+s \(train of 1\): ci\.yml did not start: HTTP 503: no hosted CI; again in 0 s\n"
+                                       r"gate: no verdict in \d+s \(train of 1\), run \d+: hosted run \S+: its conclusion is cancelled; again in 0 s\n"
+                                       r"gate: green in \d+s, 12 tests \(train of 1\), run \d+\nmerged: m1;", text), text
+        dev = on_origin("refs/heads/dev")
+        to_come("down", "cancelled", "down", "cancelled")
+        code, text, made = far("m2")
+        assert code == 0 and text.count("gate: no verdict") == 4 and text.count("; again in") == 3 and sum(c.startswith("workflow run") for c in made) == 4, text
+        assert text.endswith("no verdict: hosted CI gave none on the gate (train of 1), also after 3 more runs; the train ends, nothing merged\n"), text
+        to_come("", "cancelled", "cancelled", "cancelled", "cancelled")  # the train is red; then no verdict on dev alone
+        code, text, made = far("m2")
+        assert code == 0 and "gate: red in" in text and text.count("gate: no verdict") == 4 and "no verdict: hosted CI gave none on the gate (dev alone)" in text, text
+        assert "dropped" not in open(loop).read().split("train: m2")[1] + text and on_origin("refs/heads/dev") == dev, "no gate on this host, no drop, no merge"
+        assert not any("gate: " in l and ", run" not in l and "no verdict" not in l for l in text.splitlines()), "no gate on this host\n" + text
         print("--- 14. hosted CI, PRs through the fake gh: the comment of a drop has the run and the end of the log of its failed jobs")
         heads = [commit("p%d" % n, name, "%d\n" % n, pull=n) for n, name in ((8, "BAD"), (9, "p9.txt"))]
         git("switch", "--quiet", "dev", cwd=work)
@@ -1051,7 +1085,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--max", type=int, default=0, help="at most N PRs per train (default: all)")
     ap.add_argument("--owner", type=int, action="append", default=[], metavar="N", help="the owner sends PR N, which changes a protected path, to the train")
-    ap.add_argument("--local", action="store_true", help="gate on this host (tools/gate full), not on hosted CI")
+    ap.add_argument("--local", action="store_true", help="the owner only: gate on this host (tools/gate full), not on hosted CI")
     ap.add_argument("--steps", action="store_true", help="print the step of each open PR as JSON; merge nothing")
     ap.add_argument("--self-test", action="store_true", help="run trains against a bare repository and a fake gh in a temporary directory")
     opt = ap.parse_args()
