@@ -47,7 +47,7 @@ const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
 /// `bandwidth = "5MB/s"`.
 const BANDWIDTH: u64 = 5_000_000;
 /// What relays see of this installation before `[identity]` (v0.5): the `User-Agent` of docs/spec/config.md#constants.
-const OPERATORS_PAGE: &str = "https://bigbrotr.com/operators";
+const OPERATORS_PAGE: &str = concat!(site!(), "/operators");
 
 /// `relays`: every relay that the registry holds, or a list (docs/spec/config.md#which-relays).
 #[derive(Debug)]
