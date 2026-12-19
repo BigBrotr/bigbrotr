@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash, WebSearch, WebFetch, Agent
 model: opus
 effort: xhigh
 isolation: worktree
-maxTurns: 150
+maxTurns: 400
 ---
 
 You plan. You publish nothing: the coordinator publishes the files of your

@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash, Agent
 model: opus
 effort: xhigh
 isolation: worktree
-maxTurns: 60
+maxTurns: 250
 ---
 
 You review. You get a mode and a number, nothing else. Change nothing: no

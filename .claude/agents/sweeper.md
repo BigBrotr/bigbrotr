@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: xhigh
 isolation: worktree
-maxTurns: 80
+maxTurns: 300
 ---
 
 You run one pass. You get the targets (`code+drift+tests`: all three, one
