@@ -18,7 +18,7 @@ use std::time::Duration;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::verify::Admitted;
+use bigbrotr_core::verify::{Admitted, Reject};
 use bigbrotr_core::{EventId, Method, Received, SessionId, Window};
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -271,13 +271,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             &mut reserve,
                             AtZero::End,
                             |copy| match copy {
-                                Some(copy) => {
+                                Ok(copy) => {
                                     let e = copy.event();
                                     walk.on_page(&[(e.id, e.created_at, e.kind)], false)
                                         .pop()
                                         .unwrap_or(Fate::Out)
                                 }
-                                None => {
+                                Err(Reject::Skipped { id, created_at }) => {
+                                    walk.on_skipped(id, created_at)
+                                }
+                                Err(_) => {
                                     walk.on_rejected();
                                     Fate::Out
                                 }
@@ -385,7 +388,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     reserve,
                     AtZero::End,
                     |copy| match copy {
-                        Some(copy) if chunk.contains(&copy.event().id) => {
+                        Ok(copy) if chunk.contains(&copy.event().id) => {
                             served = true;
                             Fate::New
                         }
@@ -469,7 +472,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     &mut reserve,
                     AtZero::Wait,
                     |copy| {
-                        let Some(copy) = copy else {
+                        let Ok(copy) = copy else {
                             return Fate::Out;
                         };
                         // An id not asked, or a body that fails verification, answers nothing.
@@ -580,8 +583,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// One request on the subscription `sub`, read to its `EOSE` or its `CLOSED`; `msg` makes it from the id. A
     /// request after another goes out on a new id, also after a `CLOSED`; a subscription that the relay holds open
-    /// gets its `CLOSE` first. `fate` decides each `EVENT` of `sub`: an admitted copy, or `None` for one that failed
-    /// admission; only a `New` copy goes to collect. `at_zero`: what a message past the reservation does at credit 0.
+    /// gets its `CLOSE` first. `fate` decides each `EVENT` of `sub`: an admitted copy, or why admission made none;
+    /// only a `New` copy goes to collect, and a copy of a kind at `skip` is counted unless it is `Seen`. `at_zero`:
+    /// what a message past the reservation does at credit 0.
     async fn ask(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
@@ -589,7 +593,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         s: &mut Running,
         reserve: &mut Option<Permit>,
         at_zero: AtZero,
-        fate: impl FnMut(Option<&Admitted>) -> Fate,
+        fate: impl FnMut(Result<&Admitted, Reject>) -> Fate,
     ) -> Answer {
         if sub.used {
             self.unsubscribe(sub).await;
@@ -613,7 +617,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         s: &mut Running,
         reserve: &mut Option<Permit>,
         at_zero: AtZero,
-        mut fate: impl FnMut(Option<&Admitted>) -> Fate,
+        mut fate: impl FnMut(Result<&Admitted, Reject>) -> Fate,
     ) -> Answer {
         let clock = self.ctx.shared.clock.clone();
         self.credit(reserve);
@@ -678,26 +682,26 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         recv_ms: at,
                         permit,
                     };
-                    match s.admit(&r, &self.ctx.shared) {
-                        Ok(Some(copy)) => match fate(Some(&copy)) {
-                            Fate::New => {
-                                s.found += 1;
-                                self.ctx
-                                    .report(Report::Copy {
-                                        copy,
-                                        permit: r.permit,
-                                    })
-                                    .await;
-                            }
-                            Fate::Seen => {}
-                            Fate::Out => {
-                                *s.rejected.entry("out_of_filter".to_owned()).or_default() += 1;
-                            }
-                        },
-                        Ok(None) => {
-                            let _ = fate(None);
+                    let Ok(verdict) = s.admit(&r, &self.ctx.shared) else {
+                        return Answer::Violation;
+                    };
+                    match (fate(verdict.as_ref().map_err(|reject| *reject)), verdict) {
+                        (Fate::New, Ok(copy)) => {
+                            s.found += 1;
+                            self.ctx
+                                .report(Report::Copy {
+                                    copy,
+                                    permit: r.permit,
+                                })
+                                .await;
                         }
-                        Err(()) => return Answer::Violation,
+                        (Fate::Out, Ok(_)) => {
+                            *s.rejected.entry("out_of_filter".to_owned()).or_default() += 1;
+                        }
+                        // A walk reads the copies of its boundary second twice (rule 2): a skipped one counts once.
+                        (Fate::New | Fate::Out, Err(Reject::Skipped { .. })) => s.skipped(),
+                        // A seen copy; or a reject, which admission counted.
+                        (Fate::Seen, _) | (_, Err(_)) => {}
                     }
                     // The relay answered the request: its silence counts from here, after the report, so a wait of
                     // collect for room in its channel is not silence (rule 7). No other frame moves the deadline

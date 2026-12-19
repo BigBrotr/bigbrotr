@@ -2295,6 +2295,119 @@ mod actor {
     /// An id that no relay of the tests holds: a spot check of it passes.
     const UNKNOWN: EventId = EventId([9; 32]);
 
+    /// #1784 on a replay relay: the window `[s, u)` holds E, of kind 30024 at `skip`, at its oldest second `s`, and
+    /// F, of kind 1, 3 s above it. The walk asks every kind, so the relay serves E: E moves the boundary to `s`, and
+    /// the page of only E at `s` completes that second, so `until` falls below `since` and the walk ends `ok` with
+    /// `t_from = s`.
+    /// E is counted `skipped` once, though rule 2 asks its second twice, and only F is a copy. Race: the relay ends the
+    /// page of only E with `CLOSED` (`error:`): the walk ends `interrupted` and covers nothing, as no check passed, and
+    /// the next walk of the window covers it. Hostile: a walk that lists its kept kinds gets E from a relay that ignores
+    /// `kinds`, and reads the same pages. Source of truth: rules 2, 3 and 9 of docs/spec/collect.md#req-walk by hand,
+    /// the frames that the tap reads on the wire, and the events signed by the replay fixtures.
+    #[tokio::test(start_paused = true)]
+    async fn skipped_copy_at_the_oldest_second() {
+        let key = &fixtures::keys()[0];
+        let base = fixtures::SYNTHETIC_BASE;
+        let e = fixtures::signed(
+            key,
+            base,
+            Kind(30_024),
+            vec![vec!["d".to_owned(), "a".to_owned()]],
+            "skipped".to_owned(),
+        );
+        let f = fixtures::signed(key, base + 3, Kind(1), Vec::new(), "kept".to_owned());
+        let w = Window {
+            t_from: base,
+            t_to: base + 20,
+        };
+        let policy = || {
+            KindPolicy::new(&[(Selector::Kind(Kind(30_024)), Level::Skip)], Level::Full).unwrap()
+        };
+        let skipped_once = BTreeMap::from([("skipped".to_owned(), 1)]);
+
+        let net = replay(config(vec![e.clone(), f.clone()], 1, Vec::new())).await;
+        let mut run = spawn_admitting(net.addr(0), policy(), Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(copies(&before), [(f.id, Method::Req, 101)]);
+        assert_eq!(end.rejected, skipped_once);
+        // F and E; E alone at `s`, which completes it, so `until` falls below `since`; the spot check.
+        assert_eq!((end.pages, end.found), (3, 1));
+        run.stop(Stop::Clean).await;
+
+        let net = replay(config(vec![e.clone(), f.clone()], 1, Vec::new())).await;
+        let mut play = Play::pass();
+        let eoses = Mutex::new(0);
+        play.down = Box::new(move |text| {
+            if !text.starts_with(r#"["EOSE","h"#) {
+                return Some(text.to_owned());
+            }
+            let mut n = eoses.lock().unwrap();
+            *n += 1;
+            // The second page of the first walk: only E.
+            if *n == 2 {
+                let sub = text.split('"').nth(3).unwrap_or_default();
+                return Some(format!(r#"["CLOSED","{sub}","error: shutting down"]"#));
+            }
+            Some(text.to_owned())
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_admitting(tap.addr, policy(), Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        assert_eq!(
+            (end.status, end.window.is_empty()),
+            (Status::Interrupted, true)
+        );
+        assert_eq!(copies(&before), [(f.id, Method::Req, 101)]);
+        assert_eq!(end.rejected, skipped_once);
+        run.actor.history(w, Class::Paged, SessionId(102), None);
+        let (before, end) = to_end(&mut run, SessionId(102), &[UNKNOWN]).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(copies(&before), [(f.id, Method::Req, 102)]);
+        assert_eq!(end.rejected, skipped_once);
+        run.stop(Stop::Clean).await;
+
+        // Hostile: the walk lists its one kept kind, and the relay ignores `kinds` (the tap takes the member out), so
+        // it serves E all the same: the same pages, and E is `skipped`, not out of the filter (rule 9).
+        let listed = r#","kinds":[1],"limit":"#;
+        let net = replay(config(vec![e, f.clone()], 1, Vec::new())).await;
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| {
+            let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+            if history {
+                Up::Pass(text.replace(listed, r#","limit":"#))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let kept_one =
+            KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Full)], Level::Skip).unwrap();
+        let mut run = spawn_admitting(tap.addr, kept_one, Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        let pages: Vec<String> = tap
+            .history()
+            .into_iter()
+            .filter(|f| f.out && f.text.contains(r#""since":"#))
+            .map(|f| f.text)
+            .collect();
+        assert!(
+            pages.len() == 2 && pages.iter().all(|p| p.contains(listed)),
+            "{pages:?}"
+        );
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(copies(&before), [(f.id, Method::Req, 101)]);
+        assert_eq!(end.rejected, skipped_once);
+        assert_eq!((end.pages, end.found), (3, 1));
+        run.stop(Stop::Clean).await;
+    }
+
     /// The host ceiling holds for every request of the actor, of its live part and of its history part together
     /// (docs/spec/collect.md#req-walk, rule 6): the live `REQ`, the recovery `REQ` and a walk of 2,000 events at 50 a
     /// page (a tap cuts each page), asked at once, reach the relay at most 18 in any minute, and each took a slot: the

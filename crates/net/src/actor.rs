@@ -586,36 +586,46 @@ impl Running {
         self.pages += 1;
     }
 
-    /// One `EVENT` of this session through `admit`. `Err(())` when the 1% rule ends the session. The caller counts
-    /// an admitted copy in `found` when it keeps it.
-    fn admit<R>(&mut self, r: &Received, shared: &Shared<R>) -> Result<Option<Admitted>, ()> {
+    /// One `EVENT` of this session through `admit`: the admitted copy, or why it is none. `Err(())` when the 1% rule
+    /// ends the session. A reject is counted here by its reason, but a copy of a kind at `skip`, which the caller
+    /// counts (`skipped`): a walk reads the copies of its boundary second twice and counts each once
+    /// (docs/spec/collect.md#req-walk, rule 2). The caller counts an admitted copy in `found` when it keeps it.
+    fn admit<R>(
+        &mut self,
+        r: &Received,
+        shared: &Shared<R>,
+    ) -> Result<Result<Admitted, Reject>, ()> {
         self.received += 1;
         let limits = &shared.limits;
-        match admit(
+        let reject = match admit(
             r,
             &shared.policy,
             limits.max_event_size,
             &*shared.fingerprints,
         ) {
-            Ok(a) => Ok(Some(a)),
-            Err(reject) => {
-                let key = match reject {
-                    Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
-                    other => other.reason().to_owned(),
-                };
-                *self.rejected.entry(key).or_default() += 1;
-                if matches!(reject, Reject::BadId | Reject::BadSig) {
-                    self.invalid += 1;
-                    let limit = self
-                        .received
-                        .saturating_mul(u64::from(limits.invalid_permille));
-                    if self.invalid >= INVALID_MIN && self.invalid.saturating_mul(1_000) > limit {
-                        return Err(());
-                    }
-                }
-                Ok(None)
+            Err(reject) if !matches!(reject, Reject::Skipped { .. }) => reject,
+            verdict => return Ok(verdict),
+        };
+        let key = match reject {
+            Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
+            other => other.reason().to_owned(),
+        };
+        *self.rejected.entry(key).or_default() += 1;
+        if matches!(reject, Reject::BadId | Reject::BadSig) {
+            self.invalid += 1;
+            let limit = self
+                .received
+                .saturating_mul(u64::from(limits.invalid_permille));
+            if self.invalid >= INVALID_MIN && self.invalid.saturating_mul(1_000) > limit {
+                return Err(());
             }
         }
+        Ok(Err(reject))
+    }
+
+    /// A copy of a kind at `skip`: counted and dropped (docs/spec/collect.md#verification).
+    fn skipped(&mut self) {
+        *self.rejected.entry(Reject::SKIPPED.to_owned()).or_default() += 1;
     }
 }
 
