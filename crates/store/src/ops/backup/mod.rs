@@ -11,10 +11,8 @@ pub mod target;
 pub mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
@@ -25,7 +23,9 @@ use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::target::{Target, failed, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
-use super::Facts;
+use super::{Facts, Hooks};
+use crate::pg::lock::{JobLock, Key};
+use crate::pg::rows::backup_proof;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
@@ -344,19 +344,17 @@ fn expiry_line(when: &str, e: Expired) -> String {
 
 /// One backup to `target`. A `file://` target on the file system of the ClickHouse data is refused before the lock.
 pub async fn run(store: &Store, target: &Target, run: Run) -> Result<RunDoc, Error> {
-    act(store, target, run, None).await
+    act(store, target, run, Hooks::default()).await
 }
 
-/// `run`, which awaits `then` once at the point `at` and then goes on: the test acts in the middle of a run.
-#[cfg(feature = "testkit")]
-pub async fn run_awaiting_at(
+/// `run` with the hooks of a test: an `Await` at a `Point` acts in the middle of a run. A backup has no kill point.
+pub async fn run_with(
     store: &Store,
     target: &Target,
     run: Run,
-    at: Point,
-    then: impl Future<Output = ()> + Send,
+    hooks: Hooks<'_, Point>,
 ) -> Result<RunDoc, Error> {
-    act(store, target, run, Some((at, Box::pin(then)))).await
+    act(store, target, run, hooks).await
 }
 
 /// A point of the copy of the record tables; only the testkit names one, so a release build constructs no variant.
@@ -370,20 +368,11 @@ pub enum Point {
     Checked,
 }
 
-type Pause<'a> = Option<(Point, Pin<Box<dyn Future<Output = ()> + Send + 'a>>)>;
-
-/// Awaits the future of `pause` once, when the run is at its point.
-async fn reached(pause: &mut Pause<'_>, here: impl Fn(Point) -> bool) {
-    if let Some((_, then)) = pause.take_if(|(at, _)| here(*at)) {
-        then.await;
-    }
-}
-
 async fn act(
     store: &Store,
     target: &Target,
     run: Run,
-    mut pause: Pause<'_>,
+    mut hooks: Hooks<'_, Point>,
 ) -> Result<RunDoc, Error> {
     let started = Instant::now();
     if matches!(target, Target::File { .. }) {
@@ -391,7 +380,7 @@ async fn act(
     }
     let (id, cutoff) = ids(store, run.at).await?;
     let lock = Lock::take(store, run.lock_wait, "backup run", &id, run.tag.as_deref()).await?;
-    let result = backup(store, target, &run, &id, &cutoff, &lock, &mut pause).await;
+    let result = backup(store, target, &run, &id, &cutoff, &lock, &mut hooks).await;
     let ended = lock.end(result.is_ok()).await;
     let mut doc = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
@@ -473,7 +462,7 @@ async fn ids(store: &Store, at: i64) -> Result<(String, String), Error> {
 /// The job lock `backup` on a session of its own, and the `job` row of the command that holds it: `backup run`,
 /// `backup verify` or `restore` (docs/spec/deploy.md#backup, "One writer at the target").
 pub(crate) struct Lock {
-    pub(crate) pg: tokio_postgres::Client,
+    lock: JobLock,
     /// `None` for `restore`: its engines are empty, so there is no `job` table to write the row into yet.
     job: Option<i64>,
 }
@@ -488,7 +477,7 @@ impl Lock {
         tag: Option<&str>,
     ) -> Result<Lock, Error> {
         let mut lock = Lock::bare(store, wait).await?;
-        let pg = &lock.pg;
+        let pg = lock.pg();
         // A running row whose lock nobody held belongs to a dead process.
         pg.execute(
             "UPDATE job SET state = 'failed', ended = now() WHERE name = 'backup' AND state = 'running'",
@@ -511,25 +500,15 @@ impl Lock {
 
     /// The lock alone, with no `job` row.
     pub(crate) async fn bare(store: &Store, wait: Duration) -> Result<Lock, Error> {
-        let pg = super::lock_session(store, "backup").await?;
-        // lock_timeout 0 waits for ever: at least 1 ms.
-        let ms = wait.as_millis().max(1);
-        pg.batch_execute(&format!("SET lock_timeout = {ms}"))
-            .await
-            .map_err(pg_error("set the wait of the job lock backup"))?;
-        if let Err(e) = pg
-            .execute("SELECT pg_advisory_lock(hashtext('backup'))", &[])
-            .await
-        {
-            if e.code() != Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
-                return Err(pg_error("take the job lock backup")(e));
-            }
-            return Err(busy(&pg, wait).await);
+        match JobLock::take_within(store, Key::BACKUP, wait).await? {
+            Some(lock) => Ok(Lock { lock, job: None }),
+            None => Err(busy(store.postgres(), wait).await),
         }
-        pg.batch_execute("RESET lock_timeout")
-            .await
-            .map_err(pg_error("reset the lock wait"))?;
-        Ok(Lock { pg, job: None })
+    }
+
+    /// The session of the lock: the statements of the command that must run while it holds the lock.
+    pub(crate) fn pg(&self) -> &tokio_postgres::Client {
+        &self.lock.pg
     }
 
     /// The `job` row of the run gets its end; the lock ends with the session.
@@ -538,7 +517,7 @@ impl Lock {
             return Ok(());
         };
         let state = if ok { "done" } else { "failed" };
-        self.pg
+        self.pg()
             .execute(
                 "UPDATE job SET state = $1, ended = now() WHERE id = $2",
                 &[&state, &job],
@@ -688,7 +667,7 @@ async fn backup(
     id: &str,
     cutoff: &str,
     lock: &Lock,
-    pause: &mut Pause<'_>,
+    hooks: &mut Hooks<'_, Point>,
 ) -> Result<RunDoc, Error> {
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
@@ -706,13 +685,13 @@ async fn backup(
     }
     let newest = existing.last();
 
-    let (postgres, files, pg_schema, cut) = copy_postgres(&lock.pg, target, id).await?;
+    let (postgres, files, pg_schema, cut) = copy_postgres(lock.pg(), target, id).await?;
     let Copied {
         tables,
         entries,
         rebased,
         written,
-    } = copy_clickhouse(store, target, &reader, id, newest, pause).await?;
+    } = copy_clickhouse(store, target, &reader, id, newest, hooks).await?;
 
     let mut config = Vec::new();
     let mut config_bytes = 0;
@@ -758,13 +737,7 @@ async fn backup(
 
     // The new base is named by a complete manifest now, so the mark of a failed proof can go.
     for (table, partition) in &rebased {
-        lock.pg
-            .execute(
-                "UPDATE backup_proof SET chain_bad = false WHERE tbl = $1 AND partition = $2",
-                &[table, partition],
-            )
-            .await
-            .map_err(pg_error("clear chain_bad of a new base"))?;
+        backup_proof::clear_chain_bad(lock.pg(), table, partition).await?;
     }
     let expiry_after = expire(target, cutoff).await?;
     Ok(RunDoc {
@@ -913,7 +886,7 @@ async fn copy_clickhouse(
     reader: &PieceReader,
     id: &str,
     newest: Option<&Manifest>,
-    pause: &mut Pause<'_>,
+    hooks: &mut Hooks<'_, Point>,
 ) -> Result<Copied, Error> {
     let ch = store.clickhouse();
     let since = newest.map_or_else(
@@ -967,7 +940,9 @@ async fn copy_clickhouse(
     for table in order {
         let parts = by_table.remove(&table).unwrap_or_default();
         let counts = counts(store, &table).await?;
-        reached(pause, |at| matches!(at, Point::Counted(t) if t == table)).await;
+        hooks
+            .reached(|at| matches!(at, Point::Counted(t) if *t == table))
+            .await;
         let mut done = TableDone {
             table: table.clone(),
             partitions: 0,
@@ -1021,7 +996,9 @@ async fn copy_clickhouse(
                 }
             };
             written += sizes.compressed_size;
-            reached(pause, |at| matches!(at, Point::Copied(t) if t == table)).await;
+            hooks
+                .reached(|at| matches!(at, Point::Copied(t) if *t == table))
+                .await;
             let rows = reader.rows(store, target, &p.table, &piece).await?;
             entries.push(TableEntry {
                 table: p.table,
@@ -1045,7 +1022,7 @@ async fn copy_clickhouse(
         .into_iter()
         .map(|(table, partition, low)| ((table, partition), low))
         .collect();
-    reached(pause, |at| at == Point::Checked).await;
+    hooks.reached(|&at| at == Point::Checked).await;
     let stays = |table: &str, partition: &str| {
         let key = (table.to_owned(), partition.to_owned());
         matches!((lowest.get(&key), tops.get(&key)), (Some(low), Some(top)) if low <= top)

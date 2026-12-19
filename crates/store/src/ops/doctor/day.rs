@@ -4,8 +4,9 @@
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use super::COLLECT_LOCK;
+use crate::calendar;
 use crate::ops::prune::Run;
+use crate::pg::lock::{self, Key};
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -113,14 +114,13 @@ pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error>
     let row = store
         .postgres()
         .query_one(
-            "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
-               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
-               UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = j.name) FROM job AS j \
-               WHERE j.name LIKE 'import:%' AND j.state = 'running' \
-                 AND EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                   AND classid = ((hashtext(j.name)::bigint >> 32) & 4294967295)::oid \
-                   AND objid = (hashtext(j.name)::bigint & 4294967295)::oid)) AS open",
+            &format!(
+                "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
+                   SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
+                   UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = j.name) FROM job AS j \
+                   WHERE j.name LIKE 'import:%' AND j.state = 'running' AND {}) AS open",
+                lock::held_sql("hashtext(j.name)::bigint")
+            ),
             &[&today, &clean],
         )
         .await
@@ -139,13 +139,13 @@ pub(super) async fn unclean_stop(
 ) -> Result<Option<(Day, String)>, Error> {
     let row = pg
         .query_opt(
-            "SELECT ins, to_char(w AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS \"UTC\"') FROM \
-               (SELECT ins, w FROM batch WHERE writer = 'collect' ORDER BY epoch DESC LIMIT 1) AS last \
-             WHERE ins < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) \
-               AND NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                 AND classid = $2 AND objid = $3)",
-            &[&today, &COLLECT_LOCK.0, &COLLECT_LOCK.1],
+            &format!(
+                "SELECT ins, to_char(w AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS \"UTC\"') FROM \
+                   (SELECT ins, w FROM batch WHERE writer = 'collect' ORDER BY epoch DESC LIMIT 1) AS last \
+                 WHERE ins < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) AND NOT {}",
+                Key::COLLECT.held_sql()
+            ),
+            &[&today],
         )
         .await
         .map_err(pg_error("read the clean-stop mark of collect"))?;
@@ -252,18 +252,9 @@ pub(super) async fn stored(
     Ok(out)
 }
 
-/// `YYYY-MM-DD` of an insert day.
+/// `YYYY-MM-DD` of an insert day. An insert day is a `UInt16` of the record, never below 0.
 pub(super) fn date(d: Day) -> String {
-    // Days to a civil date: Howard Hinnant's algorithm, for the proleptic Gregorian calendar.
-    let z = i64::from(d) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (year, month, day) = calendar::civil(u64::try_from(d).unwrap_or(0));
     format!("{year:04}-{month:02}-{day:02}")
 }
 

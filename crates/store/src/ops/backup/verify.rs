@@ -6,8 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use futures_util::SinkExt;
@@ -23,7 +21,7 @@ use crate::governor::{self, Bulk};
 use crate::migrations;
 use crate::ops::progress::Bar;
 use crate::ops::scrub;
-use crate::ops::{Marks, gigabytes, thousands};
+use crate::ops::{Hooks, Marks, gigabytes, thousands};
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -176,8 +174,6 @@ pub enum Point {
     Restored,
 }
 
-type Pause<'a> = Option<(Point, Pin<Box<dyn Future<Output = ()> + Send + 'a>>)>;
-
 /// One run on the backup `id` (the newest with `None`) at `target`.
 pub async fn run(
     store: &Store,
@@ -186,21 +182,20 @@ pub async fn run(
     scope: Scope,
     v: &Verify,
 ) -> Result<Ended, Error> {
-    act(store, target, id, scope, v, None).await
+    act(store, target, id, scope, v, Hooks::default()).await
 }
 
-/// `run`, which awaits `then` once at `at` and then goes on: the test measures or stops a step in the middle.
-#[cfg(feature = "testkit")]
-pub async fn run_awaiting_at(
+/// `run` with the hooks of a test: an `Await` at a `Point` measures or stops a step in the middle. Verify has no
+/// kill point.
+pub async fn run_with(
     store: &Store,
     target: &Target,
     id: Option<&str>,
     scope: Scope,
     v: &Verify,
-    at: Point,
-    then: impl Future<Output = ()> + Send,
+    hooks: Hooks<'_, Point>,
 ) -> Result<Ended, Error> {
-    act(store, target, id, scope, v, Some((at, Box::pin(then)))).await
+    act(store, target, id, scope, v, hooks).await
 }
 
 async fn act(
@@ -209,7 +204,7 @@ async fn act(
     id: Option<&str>,
     scope: Scope,
     v: &Verify,
-    mut pause: Pause<'_>,
+    mut hooks: Hooks<'_, Point>,
 ) -> Result<Ended, Error> {
     // A failed write of the collection proves nothing about a chain: no proof row, no mark.
     target.write_collection(store.clickhouse()).await?;
@@ -229,7 +224,7 @@ async fn act(
             .to_owned(),
     })?;
     let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
-    let result = verify(store, target, m, scope, v, &lock, &mut pause).await;
+    let result = verify(store, target, m, scope, v, &lock, &mut hooks).await;
     let ended = lock.end(result.is_ok()).await;
     let out = result?;
     ended?;
@@ -243,10 +238,10 @@ async fn verify(
     scope: Scope,
     v: &Verify,
     lock: &Lock,
-    pause: &mut Pause<'_>,
+    hooks: &mut Hooks<'_, Point>,
 ) -> Result<Ended, Error> {
-    let scratch = Scratch::clean(store, &lock.pg).await?;
-    let proofs = proofs(&lock.pg).await?;
+    let scratch = Scratch::clean(store, lock.pg()).await?;
+    let proofs = proofs(lock.pg()).await?;
     let order = order(m, &proofs);
     let mut doc = VerifyDoc {
         format: VerifyFormat::V1,
@@ -261,13 +256,13 @@ async fn verify(
     let take = if scope == Scope::All { order.len() } else { 1 };
     for e in order.into_iter().take(take) {
         if let Some(wait) = room(store, e, v.disk_free_min).await? {
-            cycle(&lock.pg, m, &mut doc).await?;
+            cycle(lock.pg(), m, &mut doc).await?;
             return Ok(Ended::Waits { wait, done: doc });
         }
-        let proof = scratch.prove(store, target, m, e, v.sample, pause).await?;
-        let cycle_now = next_cycle(&lock.pg, m).await?;
+        let proof = scratch.prove(store, target, m, e, v.sample, hooks).await?;
+        let cycle_now = next_cycle(lock.pg(), m).await?;
         backup_proof::put(
-            &lock.pg,
+            lock.pg(),
             &Proof {
                 tbl: e.table.clone(),
                 partition: e.partition.clone(),
@@ -283,9 +278,9 @@ async fn verify(
         doc.ok &= proof.ok;
         doc.partitions.push(proof);
     }
-    doc.postgres = postgres(&lock.pg, target, m).await?;
+    doc.postgres = postgres(lock.pg(), target, m).await?;
     doc.ok &= doc.postgres.iter().all(|p| p.ok);
-    cycle(&lock.pg, m, &mut doc).await?;
+    cycle(lock.pg(), m, &mut doc).await?;
     Ok(Ended::Done(doc))
 }
 
@@ -459,7 +454,7 @@ impl Scratch {
         m: &Manifest,
         e: &TableEntry,
         sample: u64,
-        pause: &mut Pause<'_>,
+        hooks: &mut Hooks<'_, Point>,
     ) -> Result<PartitionProof, Error> {
         let mut proof = PartitionProof {
             table: e.table.clone(),
@@ -502,9 +497,7 @@ impl Scratch {
             self.drop_table(&e.table).await?;
             return Ok(proof);
         }
-        if let Some((_, then)) = pause.take_if(|(at, _)| *at == Point::Restored) {
-            then.await;
-        }
+        hooks.reached(|&at| at == Point::Restored).await;
         let at = || {
             ch_error(format!(
                 "read the restored partition {}/{}",

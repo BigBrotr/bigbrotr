@@ -3,9 +3,10 @@
 
 use std::collections::BTreeSet;
 
+use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::backup::list::{self, ListDoc};
 use bigbrotr_store::ops::backup::manifest::Manifest;
-use bigbrotr_store::ops::backup::{Point, Report, run, run_awaiting_at};
+use bigbrotr_store::ops::backup::{Point, Report, run, run_with};
 use bigbrotr_store::ops::{Marks, OpsReport};
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
@@ -58,15 +59,14 @@ async fn list_reads_manifests() {
     let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     // A third backup killed between its pieces and its manifest.
     let (tx, rx) = oneshot::channel();
-    let killed = run_awaiting_at(
+    let killed = run_with(
         db.store(),
         &target,
         plan(t0 + 120),
-        Point::Checked,
-        async move {
+        Hooks::awaiting(Point::Checked, async move {
             tx.send(()).unwrap();
             std::future::pending::<()>().await;
-        },
+        }),
     );
     tokio::select! {
         ended = killed => panic!("the backup ended: {ended:?}"),
@@ -120,11 +120,11 @@ async fn list_reads_manifests() {
     let json: serde_json::Value = serde_json::from_str(&super::json(&report)).unwrap();
     assert_eq!(json["format"], "bigbrotr.backup.list/1");
     assert_eq!(json["next"], serde_json::Value::Null);
-    assert!(
-        report.render(Marks::PIPE).starts_with("backups at s3://"),
-        "{}",
-        report.render(Marks::PIPE)
-    );
+    let OpsReport::Backup(backup) = &report else {
+        unreachable!()
+    };
+    let text = backup.render(Marks::PIPE);
+    assert!(text.starts_with("backups at s3://"), "{text}");
 
     target
         .put(

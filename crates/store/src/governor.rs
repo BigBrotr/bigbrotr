@@ -17,7 +17,7 @@ use crate::metrics::{StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
 use crate::pg::rows::{governor as row, marked_day, wanted};
-use crate::transfer::{Month, Received};
+use crate::transfer::{MonthCount, Received};
 use crate::{Error, Store, ch_error};
 
 /// The tick of the loop. The thresholds below are constants: start values until the v0.2 load test, changed only by
@@ -451,7 +451,7 @@ pub struct Governor {
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
-    month: Option<Month>,
+    month: Option<MonthCount>,
     /// The writer sends the chain time of each epoch at its acknowledgement (`try_send`: a full channel drops a time,
     /// never blocks the chain).
     chain_times: mpsc::Receiver<Duration>,
@@ -522,7 +522,7 @@ impl Governor {
                 .postgres_run(Again::Always, row::read)
                 .await?
                 .and_then(|r| serde_json::from_value(r.stages.get("transfer")?.clone()).ok())
-                .unwrap_or_else(|| Month::start(at)),
+                .unwrap_or_else(|| MonthCount::start(at)),
         };
         let (live, history) = self.received.take();
         let month = month.at(at).add(live, history);
