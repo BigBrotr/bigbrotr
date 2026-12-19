@@ -147,6 +147,9 @@ mod actor {
     /// Turns of the runtime, with the clock held, in which a loopback frame reaches the other side.
     const TURNS: usize = 1_000;
     const FIRST_EVENT: &str = r#"{"limit":0,"start":"first_event"}"#;
+    /// The filter of the `req` session of the events before `EOSE` under `KindPolicy::all(Full)`: a `req` row notes the
+    /// ephemeral kinds skipped, as relays do not store them (docs/spec/collect.md#levels).
+    const EARLY: &str = r#"{"limit":0,"skipped":[[20000,29999]]}"#;
 
     /// A report of the actor in the form that both sides of a case write: no permit, the session as its number,
     /// each time in Unix milliseconds.
@@ -240,7 +243,7 @@ mod actor {
                 want.push(Seen::Open {
                     session: opened,
                     method: Method::Req,
-                    filter: r#"{"limit":0}"#.to_owned(),
+                    filter: EARLY.to_owned(),
                     at,
                 });
                 early = Some((opened, at, 0));
@@ -367,10 +370,7 @@ mod actor {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            opens,
-            [(Method::Req, r#"{"limit":0}"#), (Method::Live, FIRST_EVENT)]
-        );
+        assert_eq!(opens, [(Method::Req, EARLY), (Method::Live, FIRST_EVENT)]);
         let Some(Seen::End {
             method: Method::Live,
             status: Status::Ok,
@@ -525,7 +525,7 @@ mod actor {
                 Seen::Open {
                     session: 1,
                     method: Method::Req,
-                    filter: r#"{"limit":0}"#.to_owned(),
+                    filter: EARLY.to_owned(),
                     at: ms(10_000),
                 },
                 Seen::Copy {
@@ -1036,7 +1036,7 @@ mod actor {
 
         let early = run.open().await;
         assert_eq!(early.method, Method::Req);
-        assert_eq!(early.filter, r#"{"limit":0}"#);
+        assert_eq!(early.filter, EARLY);
         let (before, end) = run.until_end().await;
         let got = copies(&before);
         assert_eq!(got.len(), 2, "{before:?}");
@@ -1455,7 +1455,7 @@ mod actor {
     /// docs/spec/config.md#filters): a REQ walk lists them when they are few (`default = "skip"`), else asks every
     /// kind; an ephemeral kind kept at `full` is kept from live only, so the note of a history row names it skipped;
     /// and with only ephemeral kinds kept, the walk asks for nothing and its note keeps no kind. A `neg` session still
-    /// asks every kind (finding on #670) and notes the same kinds as the walk. Kind 30024 (long-form content) is not
+    /// asks every kind (finding on #611) and notes the same kinds as the walk. Kind 30024 (long-form content) is not
     /// ephemeral. Source of truth: the runs of each policy resolved here by hand from the two sections, the `REQ`
     /// filters that the replay relay received, and the events signed by the replay fixtures.
     #[tokio::test(start_paused = true)]
@@ -1685,6 +1685,60 @@ mod actor {
         run.stop(Stop::Clean).await;
     }
 
+    /// A policy that keeps no kind gets no live part: its live `REQ` would ask `"kinds":[]`, which some relays read as
+    /// every kind, so live asks nothing, as a walk of no kind sends no page (`walk::no_kind_asks_nothing`). Hostile:
+    /// the tap plays such a relay, it takes an empty `kinds` out of each request, and the relay holds a stored event
+    /// and pushes one live. The actor opens no live socket and sends no live `REQ`, so no live row comes. Its history
+    /// part runs on its own socket: a NIP-77 session over the window ends `ok` and notes every kind skipped
+    /// (`"kept":[]`). Race: the stop comes after a live event was pushed, and ends the actor with no live row. Source of
+    /// truth: the upgrades and the requests that the replay relay counts, and the policy resolved here by hand.
+    #[tokio::test(start_paused = true)]
+    async fn no_kind_no_live_socket() {
+        let key = &fixtures::keys()[0];
+        let base = fixtures::SYNTHETIC_BASE;
+        let stored = fixtures::signed(key, base + 1, Kind(1), Vec::new(), "stored".to_owned());
+        let pushed = fixtures::signed(key, base + 2, Kind(1), Vec::new(), "pushed".to_owned());
+        let w = Window {
+            t_from: base,
+            t_to: base + 20,
+        };
+        let net = replay(config(vec![stored], 1, Vec::new())).await;
+        let mut play = Play::pass();
+        play.up = Box::new(|text| Up::Pass(text.replace(r#""kinds":[],"#, "")));
+        let tap = Tap::play(net.addr(0), play).await;
+        let policy = KindPolicy::all(Level::Skip);
+        let mut run = spawn_admitting(tap.addr, policy, Arc::new(|_| None));
+
+        run.actor.history(w, Class::Nip77, SessionId(102), None);
+        let (before, end) = to_end(&mut run, SessionId(102), &[]).await;
+        let want = format!(
+            r#"{{"since":{},"until":{},"kept":[]}}"#,
+            w.t_from,
+            w.t_to - 1
+        );
+        assert_eq!(
+            (end.method, end.status, &*end.filter),
+            (Method::Neg, Status::Ok, want.as_str())
+        );
+        net.publish(0, pushed);
+        let rest = run.stop(Stop::Clean).await;
+        let live: Vec<&Report> = before
+            .iter()
+            .chain(&rest)
+            .filter(|r| match r {
+                Report::SessionOpen(o) => o.method == Method::Live,
+                Report::SessionEnd(e) => e.method == Method::Live,
+                Report::Copy { .. } => true,
+                _ => false,
+            })
+            .collect();
+        assert!(live.is_empty(), "{live:?}");
+        let c = net.counters(0);
+        assert_eq!(c.upgrades.len(), 1, "only the history socket");
+        let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
+        assert!(!subs.contains(&"live"), "{subs:?}");
+    }
+
     /// A message of `max_event_size` + 1 KiB + 1 byte is a message-limit gap of its session, counts no `too_large`,
     /// and costs no new connection. `Huge` sends one before the answer to each `REQ`, so it is an early event: the
     /// early `req` session holds the gap, and the live session starts at the `EOSE` of the subscription with `since`,
@@ -1706,7 +1760,10 @@ mod actor {
         let end = run.end().await;
         assert_eq!(end.session, early.session);
         assert_eq!(end.status, Status::Interrupted);
-        assert_eq!(end.filter, r#"{"limit":0,"gap":"message_limit"}"#);
+        assert_eq!(
+            end.filter,
+            r#"{"limit":0,"skipped":[[20000,29999]],"gap":"message_limit"}"#
+        );
         assert!(end.rejected.is_empty(), "{:?}", end.rejected);
         let eose = br#"["EOSE","live"]"#.len();
         assert_eq!(
