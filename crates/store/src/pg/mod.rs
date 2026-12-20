@@ -439,6 +439,40 @@ impl Store {
         Ok(gone.into_iter().map(EventId).collect())
     }
 
+    /// Deletes the `wanted` rows `(id, relay)` of each id of `ids`, outside the chain: a NIP-77 session that ends
+    /// `inconsistent` or `violation` deletes the rows of its own ids before its final row goes, and so before its
+    /// relay is free for the next session (docs/spec/collect.md#spot-checks). Returns the rows deleted; a row of
+    /// another relay stays, also of the same id. The ids go sorted, each once, in statements of
+    /// `WANTED_STATEMENT_KEYS`, each in key order: the statements and the lock order of the epoch delete
+    /// (docs/spec/flow.md#wanted-delete) and of `fetch_failed`. Each statement commits alone, so no row is held past
+    /// its statement, and a call of the 1,000,000 rows of a relay (about 1,000 s at 1 ms a key on the share of
+    /// staging) holds no transaction: its caller chooses where it waits. A call that failed, also on a deadlock with
+    /// an epoch transaction that holds two of its keys in the other order, keeps the statements before the error, and
+    /// the same call again deletes what is left. A statement whose connection ended runs again on a new one: when the
+    /// first run committed, its rows count as gone, not deleted. The key has no session: a `want` of the same key
+    /// that runs before the statement keeps the old row, which the statement then deletes; one that runs while the
+    /// statement holds the row waits for it and then writes its own row. So the caller lets the next session write
+    /// only after this call returned.
+    pub async fn unwant(&self, relay: RelayId, ids: &[EventId]) -> Result<u64, Error> {
+        let relay = relay_key(relay)?;
+        let mut ids: Vec<&[u8; 32]> = ids.iter().map(|id| &id.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut deleted = 0;
+        for part in ids.chunks(WANTED_STATEMENT_KEYS) {
+            let keys: &[wanted::Key] = &part
+                .iter()
+                .map(|&&id| wanted::Key { id, relay })
+                .collect::<Vec<_>>();
+            deleted += self
+                .postgres_run(Again::Always, |pg| async move {
+                    wanted::delete_in(pg, keys).await
+                })
+                .await?;
+        }
+        Ok(deleted)
+    }
+
     /// Whether a process holds the collect lock of this database: `relay probe` writes the class of a relay only
     /// while no collect uses it (docs/spec/collect.md#class). Any holder of the key counts, also a shared one: a
     /// collect could not take the lock then either.
