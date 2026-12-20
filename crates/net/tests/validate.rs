@@ -416,8 +416,10 @@ mod validate {
     /// Property: a pause of the host that begins while the dial of an attempt waits for a place of its full address
     /// ends the attempt with that pause, at once and with no connection, as a pause that ran at its start does: the
     /// attempt does not count. Source of truth: the pause that the test sets, the places that it holds
-    /// (`OTHER_SOCKETS`), and the upgrade count of the replay relay. The deadline is a hang guard.
-    #[tokio::test]
+    /// (`OTHER_SOCKETS`), and the upgrade count of the replay relay. The deadline is a hang guard on the paused clock,
+    /// shorter than the pause: an attempt that waited for the end of the pause would meet it
+    /// (docs/spec/code.md#tests).
+    #[tokio::test(start_paused = true)]
     async fn pause_during_the_wait() {
         let net = replay(fixtures::synthetic(1), Vec::new()).await;
         let table = table();
