@@ -213,14 +213,13 @@ impl Cold {
     /// the total quota, or the permit stays with them (`add`).
     pub fn copy(&mut self, open: &mut Epoch, a: Admitted, seen: Seen, permit: Permit, now_ms: i64) {
         let month = partition(a.event().created_at);
-        let body = !matches!(seen, Seen::Known { .. });
         if self.goes_open(open, month, now_ms) {
-            let bytes = open.push_copy(&a, body, None);
+            let bytes = open.push_copy(&a, seen, None);
             open.keep(permit, bytes);
             return;
         }
         let (relay, recv) = (a.relay(), a.recv_ms());
-        let bytes = self.buffer(month, now_ms).rows.push_copy(&a, body, None);
+        let bytes = self.buffer(month, now_ms).rows.push_copy(&a, seen, None);
         self.add(month, relay, bytes, recv, Some(permit));
     }
 
