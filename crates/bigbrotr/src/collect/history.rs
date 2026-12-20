@@ -21,9 +21,11 @@
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
 //!
 //! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) also reads its
-//! history sessions that ended refused and the asked windows of its closed live recoveries: from the store at each
-//! step, and from each end before its epoch is acknowledged (the runner's own ends; `Toward::Recovered` from the
-//! stage), so a refused window or a recovery window is never read late for one step.
+//! history sessions that ended refused or covered a window and the asked windows of its closed live recoveries: from
+//! the store at each step, and from each end before its epoch is acknowledged (the runner's own ends;
+//! `Toward::Recovered` from the stage), so a refused window or a recovery window is never read late for one step. A
+//! recovery window lies above the cursor, which does not hold it, so without the written windows of the runner's own
+//! ends the plan would ask it again at each step until the epoch of its session is acknowledged.
 //!
 //! The months of the open windows go to the chain as its hot months of history (`Hot::History`,
 //! docs/spec/flow.md#epoch, "Hot and cold months"): a window's month is hot before its first session starts and stays
@@ -180,6 +182,8 @@ pub(super) struct Runner {
     /// The asked windows of the closed live recoveries of each relay: those of the store at the last step and each end
     /// since.
     recovered: HashMap<RelayId, Vec<Window>>,
+    /// The written windows of the runner's own history ends that the store did not hold at the last step.
+    written: HashMap<RelayId, Vec<Window>>,
     served: BTreeMap<RelayId, u64>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
@@ -219,6 +223,7 @@ impl Runner {
             pos: HashMap::new(),
             refused: HashMap::new(),
             recovered: HashMap::new(),
+            written: HashMap::new(),
             served: BTreeMap::new(),
             ready: Vec::new(),
             now: SystemTime::UNIX_EPOCH,
@@ -481,6 +486,15 @@ impl Runner {
         let now_ms = unix_ms(now);
         self.served = self.store.served(now).await?;
         let mut covered = self.store.covered().await?;
+        for (relay, written) in &mut self.written {
+            let stored = covered.entry(*relay).or_default();
+            written.retain(|w| {
+                !stored
+                    .iter()
+                    .any(|s| s.t_from <= w.t_from && w.t_to <= s.t_to)
+            });
+            stored.extend(written.iter().copied());
+        }
         let actors: Vec<RelayId> = read_actors(&self.actors).keys().copied().collect();
         let mut refused = self.store.refused().await?;
         let mut recovered = self.store.recoveries().await?;
@@ -497,6 +511,8 @@ impl Runner {
         }
         self.refused.retain(|r, _| actors.contains(r));
         self.recovered.retain(|r, _| actors.contains(r));
+        self.written
+            .retain(|r, w| !w.is_empty() && actors.contains(r));
         let mut relays = Vec::new();
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
@@ -907,6 +923,7 @@ impl Runner {
             );
         }
         if covered {
+            self.written.entry(run.relay).or_default().push(e.window);
             // The cursor moves only down, to the bottom of a written window that starts below the top of the range:
             // a session on a recovery window at or above it moves nothing (docs/spec/collect.md#recovery-windows).
             let top = plan::top(self.pos.get(&run.relay).copied(), refused, unix_s(self.now));

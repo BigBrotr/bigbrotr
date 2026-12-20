@@ -169,7 +169,6 @@ impl<'a> Harness<'a> {
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
-            loaded: None,
             shares: super::flow::Shares::default(),
             hub: None,
             refused: None,

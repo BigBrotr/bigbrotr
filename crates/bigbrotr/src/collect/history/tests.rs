@@ -117,6 +117,8 @@ struct Wiring {
     /// The actors and the host table run on `PlanNet`, so a refusal pause ends on the plan's clock; else on tokio's
     /// and the wall clock, as in the role, and the rows of the actors have wall-clock times.
     plan_net: bool,
+    /// The steps of the plan before this role: a role that starts after another goes on from its clock.
+    first_step: u64,
 }
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
@@ -137,6 +139,7 @@ impl Default for Wiring {
             hold_fetched: None,
             hold_from: Vec::new(),
             plan_net: false,
+            first_step: 0,
         }
     }
 }
@@ -237,6 +240,8 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
+    /// The history credit of the pool: at 0 the plan starts no session.
+    credit: bigbrotr_core::permit::Credit,
     runner_stop: oneshot::Sender<()>,
     runner: JoinHandle<()>,
     stopping: oneshot::Sender<()>,
@@ -300,7 +305,6 @@ impl Role {
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
-            loaded: None,
             shares: flow::Shares::default(),
             hub: Some(hub.clone()),
             refused: None,
@@ -326,7 +330,7 @@ impl Role {
         }));
         let (hold_neg_end, hold_end) = watch::channel(false);
         let (release, mut released) = mpsc::unbounded_channel::<RelayId>();
-        let steps = Arc::new(AtomicU64::new(0));
+        let steps = Arc::new(AtomicU64::new(wiring.first_step));
         let tap = {
             let (tapped, stage_tx) = (Arc::clone(&tapped), stage_tx.clone());
             let steps = Arc::clone(&steps);
@@ -564,6 +568,7 @@ impl Role {
             actors_at,
             paused_at,
             actors,
+            credit: pool.credit(),
             runner_stop,
             runner,
             stopping,
@@ -600,6 +605,30 @@ impl Role {
         })
         .await;
         assert!(waited.is_ok(), "not reached: {what}");
+    }
+
+    /// The stop of a crash: every task of the role ends where it is, with no final row and no last epoch; the actors
+    /// drop their sockets.
+    async fn kill(self) {
+        let Role {
+            runner,
+            actors,
+            tasks,
+            stage,
+            chain,
+            ..
+        } = self;
+        for t in tasks.iter().chain([&runner, &stage]) {
+            t.abort();
+        }
+        chain.abort();
+        let actors = std::mem::take(&mut *actors.write().unwrap());
+        for a in actors.values() {
+            a.stop(Stop::Removed);
+        }
+        for a in actors.into_values() {
+            a.join().await;
+        }
     }
 
     /// The clean stop of the role: the runner, then the actors, then the stage and the chain.
