@@ -454,6 +454,7 @@ impl Server {
             held,
             pushed: Mutex::new(Vec::new()),
             keep_streamed: AtomicBool::new(true),
+            history_closed: AtomicBool::new(false),
             corpus,
             period: rate.period(),
             started: Instant::now(),
@@ -553,6 +554,14 @@ impl Handle {
     /// subscription (`limit` 0), a fetch by `ids` and a NIP-11 GET are none.
     pub fn history_started(&self, relay: usize) -> Option<Instant> {
         lock(&self.shared.relays[relay]).history_at
+    }
+
+    /// From now on each relay with a history store refuses a new history request (as `history_started` names it)
+    /// with `CLOSED` or `NEG-ERR`, and still answers the `NEG-MSG` rounds of an open reconciliation and each fetch
+    /// by `ids`: the end of load test row 3, after which the sessions in flight end and the served log stops growing
+    /// (docs/spec/code.md#load-row3).
+    pub fn close_history(&self) {
+        self.shared.history_closed.store(true, Ordering::Relaxed);
     }
 
     /// The open subscriptions of the relay that ask live events only (every filter with `limit` 0), over its
@@ -883,6 +892,8 @@ struct Shared {
     pushed: Mutex<Vec<Pushed>>,
     /// The streamed events of `Flood` and `BadSigs` get a line of `pushed` (`Handle::forget_streamed`).
     keep_streamed: AtomicBool,
+    /// `Handle::close_history`.
+    history_closed: AtomicBool,
     corpus: Vec<Event>,
     period: Option<Duration>,
     started: Instant,
@@ -1787,6 +1798,7 @@ impl Read {
 }
 
 const READ_ONLY: &str = "blocked: this relay serves a history store and takes no write";
+const HISTORY_CLOSED: &str = "blocked: the history of this relay is closed";
 
 /// One message to a relay with a history store (docs/spec/code.md#history-store): under the lock of the relay the
 /// counters and the parts that read no store, then the reads on a blocking thread with no lock held, so a cold read
@@ -1799,6 +1811,13 @@ async fn on_held(
     held: &Held,
     msg: Result<wire::ClientMsg, wire::Refused>,
 ) {
+    if shared.history_closed.load(Ordering::Relaxed)
+        && let Ok(m) = &msg
+        && asks_history(m)
+    {
+        lock(&shared.relays[relay]).refuse_history(conn, m);
+        return;
+    }
     let read = lock(&shared.relays[relay]).before_read(conn, msg);
     let Some(read) = read else {
         return;
@@ -1812,6 +1831,27 @@ async fn on_held(
 }
 
 impl Relay {
+    /// The answer of a closed history (`Handle::close_history`) to a history request. A refused `REQ` ends the open
+    /// subscription of its id, as any `REQ` replaces it.
+    fn refuse_history(&mut self, conn: u64, msg: &wire::ClientMsg) {
+        let Some(c) = self.conns.get_mut(&conn) else {
+            return;
+        };
+        let answer = match msg {
+            wire::ClientMsg::NegOpen { sub, .. } => {
+                c.negs.remove(sub);
+                wire::neg_err_msg(sub, HISTORY_CLOSED)
+            }
+            wire::ClientMsg::Req { sub, .. } => {
+                c.subs.remove(sub);
+                wire::closed_msg(sub, HISTORY_CLOSED)
+            }
+            wire::ClientMsg::Count { sub, .. } => wire::closed_msg(sub, HISTORY_CLOSED),
+            _ => return,
+        };
+        c.send_text(&answer);
+    }
+
     /// The part of `on_held` under the lock before the reads: `None` when the message is answered here.
     fn before_read(
         &mut self,

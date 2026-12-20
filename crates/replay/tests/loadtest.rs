@@ -3425,6 +3425,106 @@ fn row3_clock_starts_at_history() {
     assert!(server.history_started(2).is_some());
 }
 
+// Property: after `close_history` a relay with a history store refuses each new history request (a `REQ` of which
+// one filter has `since` and a `limit` above 0, beside an `ids` filter too; a `COUNT`; a `NEG-OPEN`) and still answers
+// the reconciliation that was open before (race), a fetch by `ids` and a live subscription (`limit` 0) with its live
+// copies (restricted: only history closes). Source of truth: the frames on the sockets.
+#[test]
+fn row3_history_closes() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+
+    use bigbrotr_replay::{Class, Config, History, Nip77, Rate, Server};
+    use negentropy::{Negentropy, NegentropyStorageVector};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let held: Vec<_> = (0..6)
+        .map(|n| row0::event(n, row0::T + u64::from(n), 1))
+        .collect();
+    let on: Vec<(&bigbrotr_core::Event, &[u16])> =
+        held.iter().map(|e| (e, &[0u16, 1][..])).collect();
+    let store = row0::TempStore::new(&on, 2);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let config = Config {
+        corpus: Vec::new(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![Class::Nip77(Nip77::default()), Class::Paged],
+        served_log: None,
+    };
+    let history = History {
+        store: Arc::clone(&store.store),
+        first: 0,
+    };
+    let server = rt
+        .block_on(Server::spawn_history_on(
+            Ipv4Addr::LOCALHOST,
+            config,
+            history,
+        ))
+        .unwrap();
+    let mut set = NegentropyStorageVector::new();
+    set.seal().unwrap();
+    let init = row0::hex(&Negentropy::owned(set, 0).unwrap().initiate().unwrap());
+    let mut neg = row0::connect(&server, 0);
+    neg.send(Message::text(
+        json!(["NEG-OPEN", "open", {}, init]).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(row0::recv(&mut neg)[0], "NEG-MSG");
+    let mut ws = row0::connect(&server, 1);
+    assert!(row0::events(&mut ws, &json!(["REQ", "live", {"limit": 0}])).is_empty());
+    server.close_history();
+    let refused = |ws: &mut _, msg: serde_json::Value, kind: &str| {
+        let sub = msg[1].as_str().unwrap().to_owned();
+        tungstenite_send(ws, &msg);
+        let answer = row0::recv(ws);
+        assert_eq!(
+            (answer[0].as_str(), answer[1].as_str()),
+            (Some(kind), Some(sub.as_str())),
+            "{answer}"
+        );
+        assert!(
+            answer[2].as_str().unwrap().starts_with("blocked: "),
+            "{answer}"
+        );
+    };
+    let id = row0::hex(&held[0].id.0);
+    refused(
+        &mut ws,
+        json!(["REQ", "page", {"since": row0::T, "limit": 2}]),
+        "CLOSED",
+    );
+    refused(
+        &mut ws,
+        json!(["REQ", "mixed", {"ids": [id]}, {"until": row0::T + 9, "limit": 1}]),
+        "CLOSED",
+    );
+    refused(&mut neg, json!(["COUNT", "c", {}]), "CLOSED");
+    refused(&mut neg, json!(["NEG-OPEN", "new", {}, init]), "NEG-ERR");
+    tungstenite_send(&mut neg, &json!(["NEG-MSG", "open", init]));
+    assert_eq!(row0::recv(&mut neg)[0], "NEG-MSG");
+    assert_eq!(
+        row0::events(&mut ws, &json!(["REQ", "ids", {"ids": [id]}])).len(),
+        1
+    );
+    assert!(row0::events(&mut ws, &json!(["REQ", "live2", {"limit": 0}])).is_empty());
+    server.publish(1, row0::event(99, row0::T + 100, 1));
+    let copy = row0::recv(&mut ws);
+    assert_eq!(copy[0], "EVENT", "{copy}");
+}
+
+fn tungstenite_send(
+    ws: &mut tokio_tungstenite::tungstenite::WebSocket<std::net::TcpStream>,
+    msg: &serde_json::Value,
+) {
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        msg.to_string(),
+    ))
+    .unwrap();
+}
+
 // Property: the seven measures of row 3 come from their series by the rules of docs/spec/code.md#load-row3:
 // `history_mb_s` is the rise of `bb_net_received_bytes_total` of every method but `live` from the end of the settle
 // time to the end of the row over those seconds (a jump inside the settle time and every live byte left out);

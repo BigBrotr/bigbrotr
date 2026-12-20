@@ -359,6 +359,13 @@ impl Relays {
             .min()
     }
 
+    /// `Handle::close_history` on every server: the end of row 3.
+    fn close_history(&self) {
+        for s in &self.servers {
+            s.close_history();
+        }
+    }
+
     /// The copies skipped so far because the budget had no room.
     fn skipped(&self) -> u64 {
         self.servers
