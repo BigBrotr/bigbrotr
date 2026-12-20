@@ -10,6 +10,7 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_store::lookup::{self, LookupError, Plan, Word};
 use bigbrotr_store::migrations::Target;
+use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::testkit::TempDb;
 
 use fixture::{DAY, Ev, HOUR, INS, Rec, S0, Sg, Ss, hex_of};
@@ -147,7 +148,8 @@ async fn write_relays_at_created_at() {
 
 // Property: a missing id is IndexIncomplete while an id_index day is marked, and NotFound once the mark is gone; a
 // mark of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
-// write_relays with the word "not recorded", and a sightings page with no item and no summary, never 0; an insert day
+// write_relays with the word "not recorded", a sightings page with no item and no summary, never 0, and no word on one
+// relay, not even an `absent` from a session that covered the event; an insert day
 // with an off period and a sighting of this installation written on it reads all. A body with no sighting yet (an
 // epoch between its steps) has null sighting counts, never 0. Source of truth: docs/spec/api.md#res-event and
 // docs/spec/flow.md#epoch.
@@ -234,6 +236,14 @@ async fn miss_is_index_incomplete() {
     assert_eq!(
         page.missing.0,
         [("presence".to_owned(), MissingWord::NotRecorded)]
+    );
+    // one relay: session 2001 covered the event, but no sighting was recorded, so it proves no absence
+    let w1 = bigbrotr_core::url::canonical("wss://w1.example").unwrap();
+    assert_eq!(
+        lookup::presence(&store, &id(&off.id), &w1, Some(S0 + DAY))
+            .await
+            .unwrap(),
+        lookup::OnRelay::NotRecorded
     );
 
     let doc = lookup::event(&store, &Input::Event(id(&on.id)), Some(S0 + 5 * DAY))
@@ -575,17 +585,18 @@ async fn served_page_items() {
         }
     }
     assert_eq!(got, want);
-    let empty = lookup::sightings(&store, &id, Some(at), Word::Seen, 0, None)
+    // a limit of 0 gives the page of 1: a page of no item would give a next that a walk follows for ever
+    let first = lookup::sightings(&store, &id, Some(at), Word::Seen, 0, None)
         .await
         .unwrap();
-    assert!(empty.items.is_empty());
-    let rest = lookup::sightings(&store, &id, Some(at), Word::Seen, 10, empty.next.as_deref())
+    assert_eq!(first.items.iter().map(item).collect::<Vec<_>>(), want[..1]);
+    let rest = lookup::sightings(&store, &id, Some(at), Word::Seen, 10, first.next.as_deref())
         .await
         .unwrap();
-    assert_eq!(rest.items.iter().map(item).collect::<Vec<_>>(), want);
+    assert_eq!(rest.items.iter().map(item).collect::<Vec<_>>(), want[1..]);
     assert_eq!(rest.next, None);
     let r1 = bigbrotr_core::url::canonical("wss://w1.example").unwrap();
-    let one = lookup::presence(&store, &id, &r1, Some(at)).await.unwrap();
+    let one = fixture::recorded(lookup::presence(&store, &id, &r1, Some(at)).await.unwrap());
     assert_eq!(item(&one), want[0]);
     let absent = lookup::sightings(&store, &id, Some(at), Word::Absent, 10, None)
         .await
@@ -595,4 +606,148 @@ async fn served_page_items() {
         1,
         "w3: seen only after the instant, covered by session 2004"
     );
+}
+
+// Property: a rebuild of the id index that ends between the read of the marks and the read of the id gives the event,
+// never NotFound (docs/spec/cli.md#exit-codes: with an incomplete id index a command never says "not found"): the
+// lookup reads the marks first. Source of truth: the rows below and `ops::repair::rebuild_marked`, the rebuild of
+// maintain, run in the hook between the two reads.
+#[tokio::test]
+async fn rebuild_between_the_reads() {
+    let db = fixture::database().await;
+    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let rec = Rec {
+        relays: vec![relay(1)],
+        events: vec![e.clone()],
+        unindexed: vec![e.id.clone()],
+        sightings: vec![Sg::of(&e, 1, "live", S0)],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    db.postgres()
+        .execute(
+            "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', $1, now())",
+            &[&i32::from(e.ins)],
+        )
+        .await
+        .unwrap();
+    let reader = db.store_as("reader").await;
+    let input = Input::Event(id(&e.id));
+    let rebuild = async {
+        assert_eq!(repair::rebuild_marked(db.store()).await.unwrap().len(), 1);
+    };
+    let found = lookup::event_with(
+        &reader,
+        &input,
+        Some(S0 + DAY),
+        Hooks::awaiting((), rebuild),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.doc.event.id, e.id);
+    // a mark that is gone before the marks are read, with no index row: NotFound
+    let other = Input::Event(id(&hex_of(1, 2)));
+    let got = lookup::event(&reader, &other, Some(S0 + DAY)).await;
+    assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
+}
+
+/// base64url with no padding through a text of bits: a plain second form of RFC 4648 section 5.
+fn b64_bits(bytes: &[u8]) -> String {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let bits: String = bytes.iter().map(|b| format!("{b:08b}")).collect();
+    bits.as_bytes()
+        .chunks(6)
+        .map(|c| {
+            let six = format!("{:0<6}", std::str::from_utf8(c).unwrap());
+            char::from(alphabet[usize::from_str_radix(&six, 2).unwrap()])
+        })
+        .collect()
+}
+
+// Property: `next` is the cursor of docs/spec/api.md#pagination, base64url with no padding of {"k": the sort key of
+// the last item, "f": the first 8 bytes of BLAKE3 over the canonical JSON of the filter}; the filter is the event, the
+// word and the instant when one is given. A cursor of another event, word or instant, a cursor that names an item of
+// the other form, and a text that is no cursor give `Cursor`, never a page. Source of truth: the spec text, computed
+// here with the blake3 crate and a second base64url form; the rows below.
+#[tokio::test]
+async fn cursor_is_bound_to_its_page() {
+    let db = fixture::database().await;
+    let a = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let b = Ev::new(&hex_of(1, 2), &hex_of(2, 1), 1, C0);
+    let rec = Rec {
+        relays: vec![relay(1), relay(2), relay(3)],
+        events: vec![a.clone(), b.clone()],
+        sightings: vec![
+            Sg::of(&a, 1, "req", S0 + 5 * HOUR),
+            Sg::of(&a, 2, "req", S0 + 6 * HOUR),
+            Sg::of(&b, 1, "req", S0 + HOUR),
+            Sg::of(&b, 2, "req", S0 + 2 * HOUR),
+            Sg::of(&b, 3, "req", S0 + 3 * HOUR),
+        ],
+        sessions: (1..=3)
+            .map(|r| Ss::ok(2_000 + u64::from(r), r, "req", C0 - 10, C0 + 10, S0))
+            .collect(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let store = db.store_as("reader").await;
+    let at = S0 + DAY;
+    let (ia, ib) = (id(&a.id), id(&b.id));
+    let page = |e, at, word, after: Option<String>| {
+        let store = &store;
+        async move {
+            lookup::sightings(store, &e, at, word, 1, after.as_deref())
+                .await
+                .map(|p| (p.items.len(), p.next))
+        }
+    };
+    let next = page(ia, Some(at), Word::Seen, None)
+        .await
+        .unwrap()
+        .1
+        .unwrap();
+    let filter = format!(
+        "{{\"at_ms\":{at},\"id\":\"{}\",\"presence\":\"seen\"}}",
+        a.id
+    );
+    let f = hex::encode(&blake3::hash(filter.as_bytes()).as_bytes()[..8]);
+    let k = format!("[{},\"wss://w1.example\",\"req\",0]", S0 + 5 * HOUR);
+    assert_eq!(
+        next,
+        b64_bits(format!("{{\"k\":{k},\"f\":\"{f}\"}}").as_bytes())
+    );
+    assert_eq!(
+        page(ia, Some(at), Word::Seen, Some(next.clone()))
+            .await
+            .unwrap(),
+        (1, None)
+    );
+    let other_form = b64_bits(format!("{{\"k\":\"wss://w1.example\",\"f\":\"{f}\"}}").as_bytes());
+    for (e, at, word, cursor) in [
+        (ib, Some(at), Word::Seen, next.clone()),
+        (ia, Some(at), Word::Absent, next.clone()),
+        (ia, Some(at + 1), Word::Seen, next.clone()),
+        (ia, None, Word::Seen, next.clone()),
+        (ia, Some(at), Word::Seen, other_form),
+        (ia, Some(at), Word::Seen, next[1..].to_owned()),
+        (ia, Some(at), Word::Seen, format!("{next}=")),
+        (ia, Some(at), Word::Seen, b64_bits(b"not json")),
+        (ia, Some(at), Word::Seen, String::new()),
+    ] {
+        let got = page(e, at, word, Some(cursor.clone())).await;
+        assert!(matches!(got, Err(LookupError::Cursor)), "{cursor}: {got:?}");
+    }
+    // with no instant, the cursor binds none: a walk at as_of, the W of the newest batch row of collect
+    db.postgres()
+        .execute(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+             VALUES (1, 'collect', to_timestamp($1::bigint), $2, 1, 1)",
+            &[&((S0 + DAY) / 1000), &i32::from(INS + 1)],
+        )
+        .await
+        .unwrap();
+    let next = page(ib, None, Word::Seen, None).await.unwrap().1;
+    let (n, next) = page(ib, None, Word::Seen, next).await.unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(page(ib, None, Word::Seen, next).await.unwrap(), (1, None));
 }

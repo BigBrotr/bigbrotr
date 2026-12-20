@@ -1,6 +1,8 @@
 //! A record written as SQL rows by the admin user of a test database: the tests state their expected answers from
 //! these values and the rules of docs/spec/data.md, never from a view.
 
+use bigbrotr_core::doc::Sighting;
+use bigbrotr_store::lookup;
 use bigbrotr_store::testkit::TempDb;
 
 /// 2026-12-01 00:00 UTC, ms: the sessions start around it.
@@ -369,4 +371,12 @@ pub(crate) fn hex_of(tag: u8, n: u64) -> String {
 
 pub(crate) fn n64(n: usize) -> u64 {
     u64::try_from(n).unwrap()
+}
+
+/// The item of a `lookup::presence` answer for an event whose sightings were recorded.
+pub(crate) fn recorded(answer: lookup::OnRelay) -> Sighting {
+    match answer {
+        lookup::OnRelay::Item(item) => item,
+        lookup::OnRelay::NotRecorded => panic!("not recorded"),
+    }
 }

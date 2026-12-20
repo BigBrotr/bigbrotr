@@ -9,8 +9,8 @@ use bigbrotr_core::doc::{
     SeenWord, Sighting, SightingsDoc, SightingsFormat, UnknownByReason, UnknownReason, UnknownWord,
 };
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Access, Method};
-use serde::Deserialize;
+use bigbrotr_core::{Access, EventId, Method};
+use serde::{Deserialize, Serialize};
 
 use super::{Body, LookupError, Reads};
 use crate::{Error, ch_error};
@@ -25,14 +25,125 @@ pub enum Word {
 }
 
 impl Word {
-    /// The first byte of the cursors of its pages: a cursor of another word is refused.
-    fn tag(self) -> char {
+    fn name(self) -> &'static str {
         match self {
-            Word::Seen => 's',
-            Word::Absent => 'a',
-            Word::Unknown => 'u',
+            Word::Seen => "seen",
+            Word::Absent => "absent",
+            Word::Unknown => "unknown",
         }
     }
+}
+
+/// What a page lists, as its cursors bind it: the event, the word, and the instant when the caller gives one (a walk
+/// with no instant follows `as_of`).
+pub(super) struct Filter {
+    id: String,
+    word: Word,
+    at_ms: Option<i64>,
+}
+
+/// The cursor of docs/spec/api.md#pagination: the sort key of the last item given and the hash of the filter.
+#[derive(Serialize, Deserialize)]
+struct Cursor {
+    k: Key,
+    f: String,
+}
+
+/// The sort key of an item: (first time seen, relay, method, source) for `served` and `announced`, the relay for the
+/// others. One page holds one of the two forms.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Key {
+    Seen(i64, String, String, u16),
+    Other(String),
+}
+
+impl Filter {
+    pub(super) fn of(id: &EventId, word: Word, at_ms: Option<i64>) -> Filter {
+        Filter {
+            id: hex::encode(id.0),
+            word,
+            at_ms,
+        }
+    }
+
+    /// The first 8 bytes of BLAKE3 over the canonical JSON of the filter (keys in their order, no space), as 16
+    /// lower-case hex characters. The values are hex, a word and a number: none needs an escape.
+    fn hash(&self) -> String {
+        let at = self
+            .at_ms
+            .map_or(String::new(), |t| format!("\"at_ms\":{t},"));
+        let json = format!(
+            "{{{at}\"id\":\"{}\",\"presence\":\"{}\"}}",
+            self.id,
+            self.word.name()
+        );
+        hex::encode(
+            blake3::hash(json.as_bytes())
+                .as_bytes()
+                .get(..8)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// `next`: base64url with no padding of `{"k", "f"}`, in this order.
+    fn cursor(&self, k: Key) -> String {
+        let c = Cursor { k, f: self.hash() };
+        // numbers and strings: serde_json has no error to give for them
+        b64url(&serde_json::to_vec(&c).unwrap_or_default())
+    }
+
+    /// The key of a cursor of a page of this filter; `Cursor` for any other text.
+    fn key(&self, cursor: &str) -> Result<Key, LookupError> {
+        let c: Cursor = from_b64url(cursor)
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .ok_or(LookupError::Cursor)?;
+        let form = matches!(
+            (self.word, &c.k),
+            (Word::Seen, Key::Seen(..)) | (Word::Absent | Word::Unknown, Key::Other(_))
+        );
+        if c.f == self.hash() && form {
+            Ok(c.k)
+        } else {
+            Err(LookupError::Cursor)
+        }
+    }
+}
+
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// base64url with no padding (RFC 4648, section 5).
+fn b64url(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .zip([16u32, 8, 0])
+            .fold(0u32, |n, (b, shift)| n | (u32::from(*b) << shift));
+        for shift in [18u32, 12, 6, 0].into_iter().take(chunk.len() + 1) {
+            let six = usize::try_from((n >> shift) & 63).unwrap_or_default();
+            out.extend(B64URL.get(six).map(|c| char::from(*c)));
+        }
+    }
+    out
+}
+
+/// The bytes of a base64url text with no padding, as `b64url` writes it; `None` for any other text.
+fn from_b64url(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        let six = u32::try_from(B64URL.iter().position(|b| *b == c)?).ok()?;
+        // acc keeps at most 13 bits that count: fewer than 8 left, and 6 new
+        acc = ((acc << 6) | six) & 0x3fff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+        }
+    }
+    // a text of 4n + 1 characters leaves 6 bits; the encoder leaves fewer, all zero
+    (bits < 6 && acc & ((1 << bits) - 1) == 0).then_some(out)
 }
 
 /// One row of `bb.sightings_of`: a canonical relay, method, access and source.
@@ -341,11 +452,8 @@ fn other_item(a: &Answer) -> Option<Sighting> {
     }
 }
 
-/// The key of an item in the order of its page: first time seen, relay, method and source for `served` and
-/// `announced`; the relay for the others. Its parts are joined by NUL, which no URL holds, and the time has a fixed
-/// width, so the order of the text is the order of the parts.
-fn key(word: Word, item: &Sighting) -> String {
-    let t = word.tag();
+/// The key of an item in the order of its page.
+fn key(item: &Sighting) -> Key {
     match item {
         Sighting::Seen {
             relay,
@@ -353,32 +461,30 @@ fn key(word: Word, item: &Sighting) -> String {
             src,
             first_seen_ms,
             ..
-        } => {
-            let time = i128::from(*first_seen_ms) - i128::from(i64::MIN);
-            format!("{t}\0{time:020}\0{relay}\0{}\0{src:05}", method.as_str())
+        } => Key::Seen(
+            *first_seen_ms,
+            relay.clone(),
+            method.as_str().to_owned(),
+            *src,
+        ),
+        Sighting::Absent { relay, .. } | Sighting::Unknown { relay, .. } => {
+            Key::Other(relay.clone())
         }
-        Sighting::Absent { relay, .. } | Sighting::Unknown { relay, .. } => format!("{t}\0{relay}"),
     }
 }
 
-/// The page `word` of the event `body` at `at_ms`.
+/// The page of `filter` of the event `body` at `at_ms`: at most `limit` items, at least 1 (a page of none would give
+/// a `next` that a walk follows for ever), after the item of the cursor `after`.
 pub(super) async fn sightings(
     reads: &Reads<'_>,
     body: &Body,
     at_ms: i64,
-    word: Word,
+    filter: &Filter,
     limit: usize,
     after: Option<&str>,
 ) -> Result<SightingsDoc, LookupError> {
-    let after = after
-        .map(|c| {
-            hex::decode(c)
-                .ok()
-                .and_then(|b| String::from_utf8(b).ok())
-                .filter(|k| k.starts_with(word.tag()))
-                .ok_or(LookupError::Cursor)
-        })
-        .transpose()?;
+    let (word, limit) = (filter.word, limit.max(1));
+    let after = after.map(|c| filter.key(c)).transpose()?;
     let provenance = reads.provenance(body).await?;
     let as_of_ms = reads.as_of().await?;
     let empty = |provenance, presence, missing| SightingsDoc {
@@ -422,13 +528,12 @@ pub(super) async fn sightings(
             .collect(),
     };
     if let Some(after) = &after {
-        all.retain(|i| key(word, i) > *after);
+        all.retain(|i| key(i) > *after);
     }
-    // `next` is the key of the last item given; a page of no item (limit 0) gives the place it started from.
-    let next = (all.len() > limit).then(|| match limit.checked_sub(1).and_then(|i| all.get(i)) {
-        Some(last) => hex::encode(key(word, last)),
-        None => hex::encode(after.unwrap_or_else(|| word.tag().to_string())),
-    });
+    all.truncate(limit.saturating_add(1));
+    let next = (all.len() > limit)
+        .then(|| all.get(limit - 1).map(|last| filter.cursor(key(last))))
+        .flatten();
     all.truncate(limit);
     let mut doc = empty(Provenance::All, Some(presence), Vec::new());
     doc.items = all;

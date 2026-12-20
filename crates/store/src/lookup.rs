@@ -10,12 +10,13 @@ mod page;
 use std::fmt;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{Sighting, SightingsDoc};
+use bigbrotr_core::doc::{Provenance, Sighting, SightingsDoc};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
 use crate::migrations::Target;
+use crate::ops::Hooks;
 use crate::pg::Again;
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, Store, ch_error};
@@ -35,7 +36,7 @@ pub enum LookupError {
     NotAnEvent,
     /// The relay of a presence question is not in the registry.
     NoRelay,
-    /// A cursor that no page of this event and word gave.
+    /// A cursor that no page of this event, word and instant gave (`400 cursor-filter-mismatch`), or no cursor.
     Cursor,
     /// A view gave a row outside its documented words: a bug of the view, never an answer.
     Row {
@@ -92,10 +93,30 @@ impl std::error::Error for LookupError {
 /// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
 /// (docs/spec/data.md#current-state, future rule included).
 pub async fn event(store: &Store, input: &Input, at_ms: Option<i64>) -> Result<Found, LookupError> {
+    event_in(store, input, at_ms, Hooks::default()).await
+}
+
+/// `event` with the hook of a test, awaited once between the read of the marks and the read of the id.
+#[cfg(feature = "testkit")]
+pub async fn event_with(
+    store: &Store,
+    input: &Input,
+    at_ms: Option<i64>,
+    hooks: Hooks<'_, ()>,
+) -> Result<Found, LookupError> {
+    event_in(store, input, at_ms, hooks).await
+}
+
+async fn event_in(
+    store: &Store,
+    input: &Input,
+    at_ms: Option<i64>,
+    hooks: Hooks<'_, ()>,
+) -> Result<Found, LookupError> {
     let reads = Reads::of(store).await?;
     let at_ms = reads.at(at_ms).await?;
     let (body, plan) = match input {
-        Input::Event(id) | Input::Hex(id) => (reads.by_id(id).await?, Plan::IdIndex),
+        Input::Event(id) | Input::Hex(id) => (reads.by_id(id, hooks).await?, Plan::IdIndex),
         Input::Address(c) => (reads.current(c).await?, Plan::Address),
         Input::Author(_) => return Err(LookupError::NotAnEvent),
     };
@@ -134,9 +155,20 @@ pub async fn sightings(
     after: Option<&str>,
 ) -> Result<SightingsDoc, LookupError> {
     let reads = Reads::of(store).await?;
+    let filter = page::Filter::of(id, word, at_ms);
     let at_ms = reads.at(at_ms).await?;
-    let body = reads.by_id(id).await?;
-    page::sightings(&reads, &body, at_ms, word, limit, after).await
+    let body = reads.by_id(id, Hooks::default()).await?;
+    page::sightings(&reads, &body, at_ms, &filter, limit, after).await
+}
+
+/// The answer of `presence` on one relay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnRelay {
+    /// The item that the page of its word gives the relay.
+    Item(Sighting),
+    /// Provenance was `off` for the insert period of the event: its sightings were not recorded, so no word holds,
+    /// neither `served` nor an `absent` from a session (`not recorded`, docs/spec/api.md#res-event).
+    NotRecorded,
 }
 
 /// The presence of the event `id` on the relay `relay` (any address of it: the relay map gives its canonical relay)
@@ -146,11 +178,16 @@ pub async fn presence(
     id: &EventId,
     relay: &RelayUrl,
     at_ms: Option<i64>,
-) -> Result<Sighting, LookupError> {
+) -> Result<OnRelay, LookupError> {
     let reads = Reads::of(store).await?;
     let at_ms = reads.at(at_ms).await?;
-    let body = reads.by_id(id).await?;
-    page::one(&reads, &body, relay, at_ms).await
+    let body = reads.by_id(id, Hooks::default()).await?;
+    if reads.provenance(&body).await? == Provenance::Off {
+        return Ok(OnRelay::NotRecorded);
+    }
+    page::one(&reads, &body, relay, at_ms)
+        .await
+        .map(OnRelay::Item)
 }
 
 /// A body as `bb.event_by_id` gives it.
@@ -216,8 +253,18 @@ impl<'s> Reads<'s> {
         Ok(self.store.w_ms().await?.unwrap_or(0))
     }
 
-    /// The body of `id` through `id_index`; a miss is `IndexIncomplete` while an `id_index` day is marked.
-    async fn by_id(&self, id: &EventId) -> Result<Body, LookupError> {
+    /// The body of `id` through `id_index`; a miss is `IndexIncomplete` when an `id_index` day was marked before the
+    /// read. The marks come first: a rebuild that ends between the two reads then gives the event, or
+    /// `IndexIncomplete`, never `NotFound` on an index that was incomplete (docs/spec/cli.md#exit-codes). A mark added
+    /// after the read of the marks comes from an epoch that is not acknowledged yet, so its event is after `as_of`, and
+    /// `NotFound` holds as of `as_of`.
+    async fn by_id(&self, id: &EventId, mut hooks: Hooks<'_, ()>) -> Result<Body, LookupError> {
+        let marks = self
+            .store
+            .postgres_run(Again::Always, marked_day::list)
+            .await?;
+        let incomplete = marks.iter().any(|m| m.tbl == Locator::IdIndex);
+        hooks.reached(|()| true).await;
         let hex = hex::encode(id.0);
         let found: Option<Body> = self
             .query(&format!("SELECT {BODY} FROM bb.event_by_id(id = '{hex}')"))
@@ -226,21 +273,9 @@ impl<'s> Reads<'s> {
             .map_err(ch_error("read the event by id"))?;
         match found {
             Some(body) => Ok(body),
-            None => Err(self.miss().await?),
+            None if incomplete => Err(LookupError::IndexIncomplete),
+            None => Err(LookupError::NotFound),
         }
-    }
-
-    /// The error of a miss through `id_index`.
-    async fn miss(&self) -> Result<LookupError, Error> {
-        let marks = self
-            .store
-            .postgres_run(Again::Always, marked_day::list)
-            .await?;
-        Ok(if marks.iter().any(|m| m.tbl == Locator::IdIndex) {
-            LookupError::IndexIncomplete
-        } else {
-            LookupError::NotFound
-        })
     }
 
     /// The body of `id` from a read of `events` by `created_at` from `since`.

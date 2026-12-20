@@ -432,7 +432,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
     for (i, (relay, a)) in want.iter().enumerate() {
         if (i + n + 3).is_multiple_of(6) {
             let r = url::canonical(relay).unwrap();
-            let item = lookup::presence(store, &id, &r, Some(t)).await.unwrap();
+            let item = fixture::recorded(lookup::presence(store, &id, &r, Some(t)).await.unwrap());
             assert_eq!(
                 of_item(&item),
                 (relay.clone(), a.clone()),
@@ -520,7 +520,8 @@ async fn restricted_is_unknown() {
         };
         for relay in [1, 2] {
             let r = url::canonical(&relay_url(relay)).unwrap();
-            let item = lookup::presence(&store, &id, &r, Some(at)).await.unwrap();
+            let item =
+                fixture::recorded(lookup::presence(&store, &id, &r, Some(at)).await.unwrap());
             assert_eq!(
                 of_item(&item),
                 (relay_url(relay), want.clone()),
