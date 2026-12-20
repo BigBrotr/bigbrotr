@@ -18,7 +18,9 @@ const PROJECT: &str = "bigbrotr-loadtest";
 const PAUSED_EXEC: &str = "is paused, unpause the container before exec";
 /// The longest wait for the stack to run again after a pause: a hang guard, longer than any full gate.
 const PAUSE_MAX: Duration = Duration::from_secs(6 * 3600);
-/// The time in which no container was paused that a start may take (`WAIT_SECS` of gates/wait-healthy).
+/// The time in which no container was paused that a start may take (`WAIT_SECS` of gates/wait-healthy), and the
+/// start period of the health checks of the engines (`BB_LOAD_START_SECS` of tests/load/compose.yaml), so that their
+/// failed checks do not end it first (#1954).
 const START_SECS: &str = "600";
 /// The replay relays listen here; the engines are on 127.0.0.1, which the dial guard of collect refuses for a relay.
 pub const RELAYS_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 2, 1);
@@ -185,6 +187,7 @@ impl Stack {
                 ("BB_LOAD_CH_PORT", ch_port.to_string()),
                 ("BB_LOAD_PG_PORT", pg_port.to_string()),
                 ("BB_LOAD_USER", owner),
+                ("BB_LOAD_START_SECS", START_SECS.to_owned()),
             ],
             ch_port,
             metrics_port,

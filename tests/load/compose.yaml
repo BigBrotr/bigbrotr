@@ -49,6 +49,11 @@ services:
       test: ["CMD-SHELL", "clickhouse-client --host \"$$(hostname -i)\" --user bigbrotr --password bigbrotr -q 'SELECT 1'"]
       interval: 2s
       retries: 60
+      # The start budget of the harness (START_SECS of crates/replay/src/loadtest/stack.rs): a failed check before the
+      # first that passes does not count. Without it, 60 failed checks end a first start that a busy disk slows
+      # (initdb and the setup server took over 195 s at 50 to 67 % I/O full, #1954).
+      start_period: ${BB_LOAD_START_SECS:?}s
+      start_interval: 2s
 
   postgres:
     image: postgres:18
@@ -68,6 +73,8 @@ services:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bigbrotr", "-d", "bigbrotr"]
       interval: 2s
       retries: 60
+      start_period: ${BB_LOAD_START_SECS:?}s   # as for clickhouse
+      start_interval: 2s
 
   migrate:
     <<: *bigbrotr

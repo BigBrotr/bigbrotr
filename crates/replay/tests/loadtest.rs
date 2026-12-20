@@ -2980,9 +2980,10 @@ mod scale {
 
 /// The start of the stack while tools/longrun pauses its containers for a full gate (#1710).
 mod start {
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use super::{TempContainer, TempStack, docker, now_ms, temp_stack};
+    use super::{TempContainer, TempStack, docker, fresh_name, now_ms, stack, temp_stack};
 
     /// The four services of tests/load/compose.yaml with their order, each a shell in the PostgreSQL 18 image of
     /// compose.yaml, on the folder of the test (`/shared`). An engine is healthy once the test writes its file;
@@ -3273,6 +3274,74 @@ services:
             err.starts_with("docker compose exec -T postgres false"),
             "{err}"
         );
+    }
+
+    /// The service `postgres` of tests/load/compose.yaml as a shell, with every health setting of that file but two:
+    /// its check counts its own tries in the container and passes from the fifth, and it has 2 retries. So it fails
+    /// more checks in a row than its retries before its first pass, as initdb under a busy disk did (#1954).
+    const SLOW_ENGINE: &str = r#"services:
+  postgres:
+    entrypoint: ["sh", "-c"]
+    command: ["trap 'exit 0' TERM; sleep infinity & wait"]
+    healthcheck:
+      test: ["CMD-SHELL", "echo >> /tmp/tries; [ $$(wc -l < /tmp/tries) -gt 4 ]"]
+      retries: 2
+"#;
+
+    /// tests/load/compose.yaml, then each of `overrides`, in a Compose project and folder of the test.
+    fn load_stack(overrides: &[&str]) -> TempStack {
+        let name = fresh_name();
+        let dir = std::env::temp_dir().join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut stack = stack::Stack::prepare(
+            &root.join("tests/load/compose.yaml"),
+            &dir,
+            &[],
+            &[],
+            "24GB",
+            0.0,
+        )
+        .unwrap()
+        .in_project(&name);
+        for (i, text) in overrides.iter().enumerate() {
+            let file = dir.join(format!("override-{i}.yaml"));
+            std::fs::write(&file, text).unwrap();
+            stack = stack.and_file(&file);
+        }
+        TempStack { stack, dir }
+    }
+
+    // Property: an engine of tests/load/compose.yaml whose first start fails more checks in a row than its retries
+    // still starts, once a check passes within the start budget of the harness: a failed check before the first pass
+    // does not count (#1954). The same engine with no start period ends the start at its retries, so the start
+    // period of the file is what lets it in; an engine that exits in the start period ends the start at once
+    // (hostile: no wait of the whole budget for a dead engine). Source of truth: the tries that the check counts in
+    // its container, the retries of the override, and the state that `docker inspect` reports.
+    #[test]
+    fn a_slow_first_start_of_an_engine_is_no_failure() {
+        let slow = load_stack(&[SLOW_ENGINE]);
+        slow.stack.start(&["postgres"]).unwrap();
+        let id = slow.stack.run(&["ps", "-q", "postgres"]).unwrap();
+        assert_eq!(state(id.trim()), "running healthy 0");
+        let tries: u32 = docker(&["exec", id.trim(), "sh", "-c", "wc -l < /tmp/tries"])
+            .parse()
+            .unwrap();
+        assert!(tries >= 5, "{tries} tries");
+
+        let counted = load_stack(&[
+            SLOW_ENGINE,
+            "services:\n  postgres:\n    healthcheck: {start_period: 0s}\n",
+        ]);
+        let err = counted.stack.start(&["postgres"]).unwrap_err().to_string();
+        assert!(err.contains("2 checks failed in a row"), "{err}");
+
+        let dead = load_stack(&[
+            SLOW_ENGINE,
+            "services:\n  postgres:\n    command: [\"exit 1\"]\n",
+        ]);
+        let err = dead.stack.start(&["postgres"]).unwrap_err().to_string();
+        assert!(err.contains("is exited"), "{err}");
     }
 }
 
