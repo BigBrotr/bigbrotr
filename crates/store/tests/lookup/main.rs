@@ -1,7 +1,9 @@
 //! `store::lookup` as the user `reader`: one event, its sightings and its presence words (docs/spec/api.md#res-event,
-//! docs/spec/api.md#res-sightings, docs/spec/data.md#presence, docs/spec/data.md#current-state).
+//! docs/spec/api.md#res-sightings, docs/spec/data.md#presence, docs/spec/data.md#current-state), and the addresses of
+//! the relay counts (docs/spec/api.md#res-relays).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod addresses;
 mod fixture;
 mod presence;
 

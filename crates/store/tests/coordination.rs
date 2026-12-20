@@ -13,6 +13,7 @@ use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
 
@@ -39,6 +40,19 @@ fn gov(v: u64) -> Governor {
         wanted: 3,
         reason: "start".to_owned(),
         stages: json!({"transfer": {"day": 20800}, "store": {"record_bytes": 7}, "collect": {"at_ms": v}}),
+    }
+}
+
+/// The row of `role` at its tick `v`: its heartbeat and its `round` field are `v`, so a read names the write.
+fn role(role: Role, v: u64) -> RoleStatus {
+    let mut fields = serde_json::Map::new();
+    fields.insert("round".to_owned(), json!(v));
+    RoleStatus {
+        role,
+        at: t(v),
+        state: State::Running,
+        since: t(1),
+        fields,
     }
 }
 
@@ -142,6 +156,7 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             governor: row::read(pg).await.unwrap(),
             epochs: batches(db).await,
             marked_days: marked_day::list(pg).await.unwrap(),
+            roles: role_status::list(pg).await.unwrap(),
         }
     );
     let listed = c.relay_statuses().await.unwrap();
@@ -162,15 +177,15 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
 }
 
 // Property: `Coordination::connect` takes a PostgreSQL URL alone and gives each read equal to the read through the
-// store's connection: the snapshot (governor row, newest epochs of collect, marked days), every relay status row with
-// its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse database is dropped first, so
-// no read can need it, and the session is read-only, so no read writes. A read cancelled in flight leaves no
+// store's connection: the snapshot (governor row, newest epochs of collect, marked days, role rows), every relay status
+// row with its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse database is dropped
+// first, so no read can need it, and the session is read-only, so no read writes. A read cancelled in flight leaves no
 // transaction open: each read is dropped while a statement of it waits on a table lock, the snapshot once at each of
-// its three statements; then no backend of the database is idle in a transaction (`pg_stat_activity`), and the next
-// snapshot sees a governor row written after the cancel. A read while
-// the governor row is written again and again gives one whole row each time, never older than the last read. A URL
-// that is not one is a usage error; a database that does not exist an engine error. Source of truth: the rows
-// written here, read by SQL and by the row functions on the store's connection.
+// its four statements; then no backend of the database is idle in a transaction (`pg_stat_activity`), and the next
+// snapshot sees a governor row written after the cancel. A read while the governor row is written again and again
+// gives one whole row each time, never older than the last read. A URL that is not one is a usage error; a database
+// that does not exist an engine error. Source of truth: the rows written here, read by SQL and by the row functions on
+// the store's connection.
 #[tokio::test]
 async fn reads_equal_store() {
     let db = TempDb::new().await;
@@ -194,6 +209,9 @@ async fn reads_equal_store() {
         .await
         .unwrap();
     row::upsert(pg, &gov(1)).await.unwrap();
+    for r in [Role::Maintain, Role::Census] {
+        role_status::upsert(pg, &role(r, 1)).await.unwrap();
+    }
     marked_day::mark(pg, Locator::Tags, 20_796, t(2_000))
         .await
         .unwrap();
@@ -226,6 +244,7 @@ async fn reads_equal_store() {
     assert_eq!(s.governor, Some(gov(1)));
     assert_eq!(s.epochs.len(), 2);
     assert_eq!(s.marked_days.len(), 1);
+    assert_eq!(s.roles, [role(Role::Census, 1), role(Role::Maintain, 1)]);
     assert_eq!(c.w_ms().await.unwrap(), Some(9_000));
     let status2 = canonical("wss://status2.example.com").unwrap();
     assert_eq!(c.relay(&status2).await.unwrap(), RelayLookup::NoRow);
@@ -233,7 +252,7 @@ async fn reads_equal_store() {
     // Cancelled reads, each at a statement held by a lock, then a governor row that only a new snapshot can see.
     let lock = connect(&db.postgres_url()).await;
     let watch = connect(&db.postgres_url()).await;
-    for (v, table) in (101..).zip(["governor", "batch", "marked_day"]) {
+    for (v, table) in (101..).zip(["governor", "batch", "marked_day", "role_status"]) {
         cancel_blocked(c.snapshot(10), table, &lock, &watch).await;
         no_open_transaction(&c, &watch).await;
         row::upsert(pg, &gov(v)).await.unwrap();
@@ -364,17 +383,20 @@ async fn relay_lookup_three_answers() {
     );
 }
 
-/// Commits state `v` in one transaction on `pg`, as one tick of collect would: the governor row `gov(v)`, the `batch`
-/// row of epoch `v` and the marked day `20_000 + v`. Under `hold`, the transaction first takes the `marked_day` table,
-/// and the caller commits it.
-async fn write_state(pg: &tokio_postgres::Client, v: u64, hold: bool) {
+/// Commits state `v` in one transaction on `pg`, as one tick of collect and one of the census would: the governor row
+/// `gov(v)`, the `batch` row of epoch `v`, the marked day `20_000 + v` and the census row `role(Census, v)`. With
+/// `hold`, the transaction first takes that table, and the caller commits it.
+async fn write_state(pg: &tokio_postgres::Client, v: u64, hold: Option<&str>) {
     pg.batch_execute("BEGIN").await.unwrap();
-    if hold {
-        pg.batch_execute("LOCK TABLE marked_day IN ACCESS EXCLUSIVE MODE")
+    if let Some(table) = hold {
+        pg.batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
             .await
             .unwrap();
     }
     row::upsert(pg, &gov(v)).await.unwrap();
+    role_status::upsert(pg, &role(Role::Census, v))
+        .await
+        .unwrap();
     let epoch = i64::try_from(v).unwrap();
     pg.execute(
         "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
@@ -387,14 +409,14 @@ async fn write_state(pg: &tokio_postgres::Client, v: u64, hold: bool) {
     marked_day::mark(pg, Locator::Tags, day, t(v))
         .await
         .unwrap();
-    if !hold {
+    if hold.is_none() {
         pg.batch_execute("COMMIT").await.unwrap();
     }
 }
 
-/// The state number of a snapshot: the governor version, the newest epoch and the count of marked days, which are
-/// one number when the three come from one committed state.
-fn state(s: &Snapshot) -> (u64, u64, usize) {
+/// The state number of a snapshot: the governor version, the newest epoch, the count of marked days and the tick of
+/// the census row, which are one number when the four come from one committed state.
+fn state(s: &Snapshot) -> (u64, u64, usize, u64) {
     let g = s
         .governor
         .as_ref()
@@ -403,7 +425,12 @@ fn state(s: &Snapshot) -> (u64, u64, usize) {
         .epochs
         .first()
         .map_or(0, |b| u64::try_from(b.epoch).unwrap());
-    (g, e, s.marked_days.len())
+    let r = match s.roles.as_slice() {
+        [] => 0,
+        [census] => census.fields["round"].as_u64().unwrap(),
+        more => panic!("one census row: {more:?}"),
+    };
+    (g, e, s.marked_days.len(), r)
 }
 
 /// Waits, without a clock, until a statement of this database waits on a lock of `table`.
@@ -426,13 +453,15 @@ async fn until_blocked(watch: &tokio_postgres::Client, table: &str) {
     }
 }
 
-// Property: `snapshot` gives the governor row, the newest epochs and the marked days of one committed state. A
-// writer commits state 2 between the statements of a read: it holds `marked_day` until the read waits on it, so the
-// governor and epoch statements ran on state 1 and the marked-day statement runs after the commit. The snapshot
-// gives state 1 whole; the same three row reads as separate statements give a mix, the governor of state 1 and the
-// marked days of state 2, so the arrangement catches a read that is not one snapshot. Then 60 states committed while
-// snapshots run: each snapshot is one state, never older than the one before. Source of truth: the state numbers
-// written here, each in one transaction.
+// Property: `snapshot` gives the governor row, the newest epochs, the marked days and the role rows of one committed
+// state. A writer commits the next state, a tick of collect and a tick of the census in one transaction, between the
+// statements of a read: it holds a table until the read waits on it, so the statements before it ran on the state
+// before. Held at `marked_day`, the marked-day and role statements run after the commit; held at `role_status`, only
+// the role statement does. Each time the snapshot gives the state before whole, the governor row and the census row
+// of the new tick in neither; the same four row reads as separate statements give a mix, so the arrangement catches a
+// read that is not one snapshot. Then 60 states committed while snapshots run: each snapshot is one state, never older
+// than the one before. Race: the commit inside a running read. Restricted: a read-only session. Source of truth: the
+// state numbers written here, each in one transaction.
 #[tokio::test]
 async fn snapshot_is_one_state() {
     let db = TempDb::new().await;
@@ -440,46 +469,57 @@ async fn snapshot_is_one_state() {
     let writer = connect(&db.postgres_url()).await;
     let watch = connect(&db.postgres_url()).await;
     let mut c = Coordination::connect(&url).await.unwrap();
-    assert_eq!(state(&c.snapshot(5).await.unwrap()), (0, 0, 0));
-    write_state(&writer, 1, false).await;
-    assert_eq!(state(&c.snapshot(5).await.unwrap()), (1, 1, 1));
+    assert_eq!(state(&c.snapshot(5).await.unwrap()), (0, 0, 0, 0));
+    write_state(&writer, 1, None).await;
+    assert_eq!(state(&c.snapshot(5).await.unwrap()), (1, 1, 1, 1));
 
-    write_state(&writer, 2, true).await;
-    let commit = async {
-        until_blocked(&watch, "marked_day").await;
-        writer.batch_execute("COMMIT").await.unwrap();
-    };
-    let (s, ()) = tokio::join!(c.snapshot(5), commit);
-    let s = s.unwrap();
-    assert_eq!(state(&s), (1, 1, 1));
-    assert_eq!(s.governor, Some(gov(1)));
-    assert_eq!(s.epochs.iter().map(|b| b.epoch).collect::<Vec<_>>(), [1]);
-    assert_eq!(state(&c.snapshot(5).await.unwrap()), (2, 2, 2));
+    for (v, table) in [(2, "marked_day"), (3, "role_status")] {
+        write_state(&writer, v, Some(table)).await;
+        let commit = async {
+            until_blocked(&watch, table).await;
+            writer.batch_execute("COMMIT").await.unwrap();
+        };
+        let (s, ()) = tokio::join!(c.snapshot(5), commit);
+        let s = s.unwrap();
+        let before = v - 1;
+        let n = usize::try_from(before).unwrap();
+        assert_eq!(state(&s), (before, before, n, before), "held at {table}");
+        assert_eq!(s.governor, Some(gov(before)));
+        assert_eq!(s.roles, [role(Role::Census, before)]);
+        let n = usize::try_from(v).unwrap();
+        assert_eq!(state(&c.snapshot(5).await.unwrap()), (v, v, n, v));
+    }
 
-    // The control: three statements outside one transaction.
+    // The control: four statements outside one transaction.
     let plain = connect(&url).await;
-    write_state(&writer, 3, true).await;
-    let separate = async {
-        Snapshot {
-            governor: row::read(&plain).await.unwrap(),
-            epochs: bigbrotr_store::pg::rows::batch::newest(&plain, "collect", 5)
-                .await
-                .unwrap(),
-            marked_days: marked_day::list(&plain).await.unwrap(),
-        }
-    };
-    let commit = async {
-        until_blocked(&watch, "marked_day").await;
-        writer.batch_execute("COMMIT").await.unwrap();
-    };
-    let (mixed, ()) = tokio::join!(separate, commit);
-    assert_eq!(state(&mixed), (2, 2, 3));
+    for (v, table, mixed) in [
+        (4, "marked_day", (3, 3, 4, 4)),
+        (5, "role_status", (4, 4, 4, 5)),
+    ] {
+        write_state(&writer, v, Some(table)).await;
+        let separate = async {
+            Snapshot {
+                governor: row::read(&plain).await.unwrap(),
+                epochs: bigbrotr_store::pg::rows::batch::newest(&plain, "collect", 5)
+                    .await
+                    .unwrap(),
+                marked_days: marked_day::list(&plain).await.unwrap(),
+                roles: role_status::list(&plain).await.unwrap(),
+            }
+        };
+        let commit = async {
+            until_blocked(&watch, table).await;
+            writer.batch_execute("COMMIT").await.unwrap();
+        };
+        let (s, ()) = tokio::join!(separate, commit);
+        assert_eq!(state(&s), mixed, "held at {table}");
+    }
 
-    let last = 63;
+    let last = 65;
     let done = std::cell::Cell::new(false);
     let write = async {
-        for v in 4..=last {
-            write_state(&writer, v, false).await;
+        for v in 6..=last {
+            write_state(&writer, v, None).await;
             tokio::task::yield_now().await;
         }
         done.set(true);
@@ -487,8 +527,8 @@ async fn snapshot_is_one_state() {
     let read = async {
         let mut seen = Vec::new();
         while !done.get() {
-            let (g, e, m) = state(&c.snapshot(1).await.unwrap());
-            assert_eq!((e, u64::try_from(m).unwrap()), (g, g), "one state");
+            let (g, e, m, r) = state(&c.snapshot(1).await.unwrap());
+            assert_eq!((e, u64::try_from(m).unwrap(), r), (g, g, g), "one state");
             seen.push(g);
             tokio::task::yield_now().await;
         }
@@ -498,7 +538,7 @@ async fn snapshot_is_one_state() {
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
     assert_eq!(
         state(&c.snapshot(1).await.unwrap()),
-        (last, last, usize::try_from(last).unwrap())
+        (last, last, usize::try_from(last).unwrap(), last)
     );
 }
 
@@ -822,4 +862,153 @@ async fn two_pauses_of_one_host_at_once() {
             "round {i}"
         );
     }
+}
+
+/// A role row as SQL reads it: the role, the heartbeat, the state, the start of the run and the fields.
+type RoleRow = (String, SystemTime, String, SystemTime, serde_json::Value);
+
+/// Every `role_status` row by SQL, in role order.
+async fn role_rows(db: &TempDb) -> Vec<RoleRow> {
+    db.postgres()
+        .query(
+            "SELECT role, at, state, since, fields::text FROM role_status ORDER BY role",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let fields: &str = r.get(4);
+            (
+                r.get(0),
+                r.get(1),
+                r.get(2),
+                r.get(3),
+                serde_json::from_str(fields).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// `r` as `role_rows` reads it, from the written values.
+fn sql_row(r: &RoleStatus) -> RoleRow {
+    (
+        r.role.as_str().to_owned(),
+        r.at,
+        r.state.as_str().to_owned(),
+        r.since,
+        serde_json::Value::Object(r.fields.clone()),
+    )
+}
+
+/// The backend of this database that waits on a lock, by its pid.
+async fn waiting_pid(watch: &tokio_postgres::Client) -> i32 {
+    loop {
+        let row = watch
+            .query_opt(
+                "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
+                 AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap();
+        if let Some(r) = row {
+            return r.get(0);
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property: `upsert_role_status` writes the row of one role at its tick: the first tick inserts it, a later tick of
+// the role replaces every column, a tick of another role leaves it as it was, and each row read back by SQL equals the
+// written one. Hostile: fields with nested values, quotes, text outside ASCII and the end values of JSON integers,
+// then a later tick with none. A write cut by a terminated backend while it waits on a lock of the table runs again
+// on a new connection and leaves the one row of that tick. Race: two ticks of one role from two processes at once, 20
+// times: the row is one of the two whole, never a mix. Restricted: through a read-only session the write fails with
+// 25006 and changes no row. Source of truth: the rows by SQL, and `pg_stat_activity` (the backend that was ended).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn role_tick_written() {
+    let db = TempDb::new().await;
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let mut maintain = role(Role::Maintain, 10);
+    maintain.fields.insert(
+        "next".to_owned(),
+        json!({"job": "compact \"day\"", "note": "naïve ✓ 日", "at_ms": i64::MAX, "low": i64::MIN, "parts": [1, [], {}]}),
+    );
+    c.upsert_role_status(&maintain).await.unwrap();
+    assert_eq!(role_rows(&db).await, [sql_row(&maintain)]);
+    let census = role(Role::Census, 11);
+    c.upsert_role_status(&census).await.unwrap();
+    assert_eq!(role_rows(&db).await, [sql_row(&census), sql_row(&maintain)]);
+    let stopped = RoleStatus {
+        role: Role::Maintain,
+        at: t(20),
+        state: State::Stopped,
+        since: t(15),
+        fields: serde_json::Map::new(),
+    };
+    c.upsert_role_status(&stopped).await.unwrap();
+    assert_eq!(role_rows(&db).await, [sql_row(&census), sql_row(&stopped)]);
+
+    // The backend of the write ended while the write waits on a lock of the table.
+    let lock = connect(&db.postgres_url()).await;
+    let watch = connect(&db.postgres_url()).await;
+    lock.batch_execute("BEGIN; LOCK TABLE role_status IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let tick = role(Role::Census, 30);
+    let end = async {
+        let pid = waiting_pid(&watch).await;
+        let ended: bool = watch
+            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(ended);
+        lock.batch_execute("COMMIT").await.unwrap();
+        pid
+    };
+    let (written, pid) = tokio::join!(c.upsert_role_status(&tick), end);
+    written.unwrap();
+    assert_eq!(role_rows(&db).await, [sql_row(&tick), sql_row(&stopped)]);
+    let alive: i64 = watch
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE pid = $1",
+            &[&pid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(alive, 0, "the write ran again on a new connection");
+
+    // Two ticks of one role at once.
+    let other = Coordination::connect(&db.postgres_url()).await.unwrap();
+    for v in 100..120_u64 {
+        let (one, two) = (role(Role::Serve, v), role(Role::Serve, v + 1_000));
+        let (a, b) = tokio::join!(c.upsert_role_status(&one), other.upsert_role_status(&two));
+        a.unwrap();
+        b.unwrap();
+        let rows = role_rows(&db).await;
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(
+            rows[2] == sql_row(&one) || rows[2] == sql_row(&two),
+            "{:?}",
+            rows[2]
+        );
+    }
+
+    let before = role_rows(&db).await;
+    let read_only = Coordination::connect(&read_only_url(&db)).await.unwrap();
+    let e = read_only
+        .upsert_role_status(&role(Role::Census, 200))
+        .await
+        .unwrap_err();
+    let Error::Postgres { source, .. } = &e else {
+        panic!("{e}")
+    };
+    assert_eq!(
+        source.code(),
+        Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION)
+    );
+    assert_eq!(role_rows(&db).await, before);
 }
