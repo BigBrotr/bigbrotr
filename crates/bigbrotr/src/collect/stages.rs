@@ -20,13 +20,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bigbrotr_core::doc::{CollectRelays, Ingest};
+use bigbrotr_core::relay_state::REFUSES_MS;
 use bigbrotr_core::{Method, RelayId, Window};
 
 use super::rows::Seen;
 use super::scheduler::plan::partition;
 use crate::config::{Since, Unit};
 use crate::date::Date;
-use crate::render::form::{float, ratio};
+use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
     Admission, Collect, Dedupe, Derived, History, Hosts, Lag, Memory, Permits, Sockets, Stages,
     Wanted, Writer,
@@ -38,8 +39,6 @@ const MINUTE_MS: i64 = 60_000;
 const PAUSES_MS: i64 = 600_000;
 /// A host refused in the last 24 h counts in `hosts.refusing_24h`.
 const DAY_MS: i64 = 86_400_000;
-/// A run of refused rounds of 7 days or more is `refusing`, a shorter one `paused` (docs/spec/census.md#refusals).
-const REFUSING_MS: i64 = 7 * DAY_MS;
 /// Besides the current and the previous month, the writer keeps this many months of history windows hot
 /// (`store::writer::Hot`).
 const HISTORY_HOT: usize = 2;
@@ -101,9 +100,9 @@ pub(super) struct States {
     pub(super) revisit: u32,
     pub(super) probe: u32,
     pub(super) backoff: u32,
-    /// `refused` with a run of refused rounds shorter than 7 days, or with none known.
+    /// `refused` with a run of refused rounds shorter than `REFUSES_MS`, or with none known.
     pub(super) paused: u32,
-    /// `refused` with a run of 7 days or more.
+    /// `refused` with a run of `REFUSES_MS` or more: "refuses this installation" (docs/spec/census.md#refusals).
     pub(super) refusing: u32,
 }
 
@@ -114,7 +113,7 @@ impl States {
             "connected" => &mut self.connected,
             "revisit" => &mut self.revisit,
             "backoff" => &mut self.backoff,
-            "refused" if refused_since_ms.is_some_and(|s| at_ms - s >= REFUSING_MS) => {
+            "refused" if refused_since_ms.is_some_and(|s| at_ms - s >= REFUSES_MS) => {
                 &mut self.refusing
             }
             "refused" => &mut self.paused,
@@ -166,6 +165,59 @@ struct Sample {
     live: u64,
     other: u64,
     pause_s: f64,
+}
+
+/// The counters of the sockets at one instant, read or interpolated.
+#[derive(Clone, Copy, Debug)]
+struct Counters {
+    live: f64,
+    other: f64,
+    pause_s: f64,
+}
+
+impl Sample {
+    fn counters(self) -> Counters {
+        Counters {
+            live: float(self.live),
+            other: float(self.other),
+            pause_s: self.pause_s,
+        }
+    }
+}
+
+/// The counters at `t`, a time before the newest of `samples`: linear between the two readings around `t`. Before
+/// the oldest reading they rise from 0 at `start_ms`, the start of the process; before the start they are 0. The ticks
+/// are not exactly 10 s apart by the clock of `at_ms` (a late wake, a slewed clock), so the edge of a window seldom
+/// falls on a reading: the window holds its exact length only by the counter at its edge (docs/spec/flow.md#status:
+/// "the 60 s before its tick").
+fn counters_at(samples: &VecDeque<Sample>, start_ms: i64, t: i64) -> Counters {
+    let start = Sample {
+        at_ms: start_ms,
+        live: 0,
+        other: 0,
+        pause_s: 0.0,
+    };
+    let before = samples
+        .iter()
+        .rev()
+        .find(|s| s.at_ms <= t)
+        .copied()
+        .or((start_ms <= t).then_some(start));
+    let after = samples.iter().find(|s| s.at_ms > t).copied();
+    match (before, after) {
+        (Some(b), Some(a)) => {
+            let share = float(u64::try_from(t - b.at_ms).unwrap_or(0))
+                / float(u64::try_from(a.at_ms - b.at_ms).unwrap_or(1).max(1));
+            let (b, a) = (b.counters(), a.counters());
+            Counters {
+                live: b.live + (a.live - b.live) * share,
+                other: b.other + (a.other - b.other) * share,
+                pause_s: b.pause_s + (a.pause_s - b.pause_s) * share,
+            }
+        }
+        (Some(b), None) => b.counters(),
+        (None, _) => start.counters(),
+    }
 }
 
 /// Counts by second, of the last minute.
@@ -362,13 +414,14 @@ impl Tally {
     /// reading are kept, so the next ticks take their differences.
     pub(super) fn collect(&self, at_ms: i64, reading: &Reading) -> Collect {
         let mut t = self.inner();
-        t.samples.push_back(Sample {
+        let sample = Sample {
             at_ms,
             live: reading.received_live,
             other: reading.received_other,
             pause_s: reading.read_pause_s,
-        });
-        // The newest reading at or before 10 min ago stays: it is the base of the read pauses.
+        };
+        t.samples.push_back(sample);
+        // The newest reading at or before 10 min ago stays: the edge of the window of the read pauses lies after it.
         while t
             .samples
             .get(1)
@@ -376,29 +429,18 @@ impl Tally {
         {
             t.samples.pop_front();
         }
-        // The counters of the sockets start at 0 with the process.
-        let start = Sample {
-            at_ms: t.since_ms,
-            live: 0,
-            other: 0,
-            pause_s: 0.0,
-        };
-        let base = |span: i64| {
-            t.samples
-                .iter()
-                .rev()
-                .find(|s| s.at_ms <= at_ms - span)
-                .copied()
-                .unwrap_or(start)
-        };
-        let (minute, ten) = (base(MINUTE_MS), base(PAUSES_MS));
-        let seconds = |from: i64| float(u64::try_from(at_ms - from).unwrap_or(0).max(1)) / 1000.0;
-        let minute_s = seconds(minute.at_ms);
-        let history_60s = reading.received_other.saturating_sub(minute.other);
+        // The windows of the counters: the last minute and the last 10 min, or the time since the start when shorter.
+        let up_ms = at_ms - t.since_ms;
+        let window_s = |ms: i64| float(u64::try_from(ms.min(up_ms)).unwrap_or(0).max(1)) / 1000.0;
+        let now = sample.counters();
+        let minute = counters_at(&t.samples, t.since_ms, at_ms - MINUTE_MS);
+        let ten = counters_at(&t.samples, t.since_ms, at_ms - PAUSES_MS);
+        let live_60s = (now.live - minute.live).max(0.0);
+        let history_60s = (now.other - minute.other).max(0.0);
         let copies = t.copies.minute(at_ms);
         let new = t.new.minute(at_ms);
         // Copies and bodies of the minute, over its part since the start.
-        let per_s = seconds(at_ms - MINUTE_MS.min(at_ms - t.since_ms));
+        let per_s = window_s(MINUTE_MS);
         let s = reading.seen.states;
         let age = |ms: Option<i64>| ms.map_or(0, |m| lag(m, at_ms));
         Collect {
@@ -449,13 +491,12 @@ impl Tally {
             stages: Stages {
                 sockets: Sockets {
                     live: s.connected,
-                    live_bytes_per_s: float(reading.received_live.saturating_sub(minute.live))
-                        / minute_s,
-                    read_pause_s: (reading.read_pause_s - ten.pause_s).max(0.0),
+                    live_bytes_per_s: live_60s / window_s(MINUTE_MS),
+                    read_pause_s: (now.pause_s - ten.pause_s).max(0.0),
                     out_of_live: s.revisit,
                     history_requests: reading.seen.requests,
-                    history_bytes_per_s: float(history_60s) / minute_s,
-                    history_bytes_60s: history_60s,
+                    history_bytes_per_s: history_60s / window_s(MINUTE_MS),
+                    history_bytes_60s: whole(history_60s),
                 },
                 hosts: Hosts {
                     paused: count(reading.seen.paused.len()),
@@ -716,9 +757,10 @@ mod tests {
         );
     }
 
-    // Property: the bytes of history in the 60 s before the tick are the difference of the counter of the sockets to
-    // its reading of 60 s before, or to 0 at the start; the read pauses are those of the last 10 min. Source of
-    // truth: counter readings by hand.
+    // Property: the bytes of history in the 60 s before the tick are the counter of the sockets now less its value
+    // 60 s before, or less 0 while collect runs for less than 60 s; the read pauses are those of the last 10 min. A
+    // window edge between two readings takes the counter linear between them. Source of truth: counter readings by
+    // hand; after 610 s of 4 s of pauses, 600 s hold 4 × 600 / 610 s.
     #[test]
     fn socket_counters_by_difference() {
         let t = tally();
@@ -730,6 +772,7 @@ mod tests {
         };
         let c = t.collect(since + 30_000, &reading(1_000, 2.0));
         assert_eq!(c.stages.sockets.history_bytes_60s, 1_000);
+        assert_eq!(c.stages.sockets.history_bytes_per_s, 1_000.0 / 30.0);
         let c = t.collect(since + 60_000, &reading(1_500, 2.0));
         assert_eq!(c.stages.sockets.history_bytes_60s, 1_500);
         let c = t.collect(since + 90_000, &reading(4_000, 5.0));
@@ -737,7 +780,47 @@ mod tests {
         assert_eq!(c.stages.sockets.read_pause_s, 5.0);
         let c = t.collect(since + 700_000, &reading(4_000, 9.0));
         assert_eq!(c.stages.sockets.history_bytes_60s, 0);
-        assert_eq!(c.stages.sockets.read_pause_s, 4.0);
+        assert!((c.stages.sockets.read_pause_s - 4.0 * 600.0 / 610.0).abs() < 1e-9);
+    }
+
+    // Property: with ticks that are not whole multiples of 10 s apart (a late wake, a slewed wall clock), the 60 s and
+    // the 10 min windows still hold exactly 60 s and 600 s: history at 80% of `bandwidth` reads 80%, below the 90% of
+    // step 1 of the bottleneck rule. Source of truth: docs/spec/flow.md#status (step 1: "the 60 s before its tick");
+    // counters that grow at a constant rate, so each window holds rate × length, by hand: 80 B/s × 60 s = 4,800 B, and
+    // 0.01 s of pauses a second × 600 s = 6 s. Hostile: the sixth tick back is 1 ms after the window's start, so no
+    // reading is at or before it (the review of #1893: 5,600 B, read as 93%).
+    #[test]
+    fn windows_exact_under_jittered_ticks() {
+        let t = Tally::new(0, "all", 0);
+        let reading = |at: i64| Reading {
+            received_other: u64::try_from(at * 80 / 1000).unwrap(),
+            read_pause_s: f64::from(u32::try_from(at).unwrap()) / 100_000.0,
+            ..Reading::default()
+        };
+        let mut c = t.collect(10_001, &reading(10_001));
+        for at in (20_000..=70_000).step_by(10_000) {
+            c = t.collect(at, &reading(at));
+        }
+        assert_eq!(c.stages.sockets.history_bytes_60s, 4_800);
+        assert!(
+            c.stages.sockets.history_bytes_60s < 5_400,
+            "90% of 60 s of 100 B/s"
+        );
+        assert!(
+            (c.stages.sockets.history_bytes_per_s - 80.0).abs() < 0.01,
+            "{c:?}"
+        );
+        // Ticks 0 to 6 ms late for 12 minutes: the edges 60 s and 600 s back fall between two readings.
+        let t = Tally::new(0, "all", 0);
+        for k in 1..=72 {
+            let at = k * 10_000 + k % 7;
+            c = t.collect(at, &reading(at));
+        }
+        assert!((c.stages.sockets.read_pause_s - 6.0).abs() < 1e-9, "{c:?}");
+        assert!(
+            (c.stages.sockets.history_bytes_per_s - 80.0).abs() < 0.01,
+            "{c:?}"
+        );
     }
 
     // Property: a relay is `refusing` when its run of refused rounds is 7 days or more, else `paused`. Source of
@@ -746,8 +829,8 @@ mod tests {
     fn refused_split_at_seven_days() {
         let at = 1_700_000_000_000;
         let mut s = States::default();
-        s.count("refused", Some(at - REFUSING_MS), at);
-        s.count("refused", Some(at - REFUSING_MS + 1), at);
+        s.count("refused", Some(at - REFUSES_MS), at);
+        s.count("refused", Some(at - REFUSES_MS + 1), at);
         s.count("refused", None, at);
         s.count("probe", None, at);
         assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));

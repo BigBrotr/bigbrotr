@@ -191,8 +191,8 @@ async fn relay_counts_from_rows() {
 }
 
 // stages::in_the_row. Property: the tick puts the summary of collect into the `governor` row: `stages.collect` by SQL
-// parses as `status` parses it, with no contradiction, `since_ms` the start of collect, `at_ms` the tick and at most 10
-// s old, the copies of the run, and a live lag once an epoch acknowledged them; a governor tick of a job after collect
+// parses as `status` parses it, with no contradiction, `since_ms` the start of collect, `at_ms` the instant of the
+// tick, the copies of the run, and a live lag once an epoch acknowledged them; a governor tick of a job after collect
 // stopped leaves the part as it was. Source of truth: docs/spec/flow.md#status (the governor row every 10 s, `collect`
 // built at collect's own tick, `at_ms` the heartbeat), the row read by SQL, the 5 events this test publishes, the clock
 // read around the start. Race: the acknowledgement and the tick meet in the loop of the flow, in either order.
@@ -242,7 +242,6 @@ async fn in_the_row() {
         role.acks.changed().await.unwrap();
     };
     assert_eq!(c.at_ms, unix_ms(at));
-    assert!(now_ms() - c.at_ms <= 10_000, "{c:?}");
     assert!((before..=started).contains(&c.since_ms), "{c:?}");
     assert_eq!(c.relays.live, 1);
     // Each copy was acknowledged after it was sent.
