@@ -482,3 +482,97 @@ async fn restricted_never_sampled() {
         assert_eq!(answer, "absent", "{method}: the control");
     }
 }
+
+/// 2020-01-01 00:00: the top of the window before 2020, one window of 18,262 days (`plan::month`).
+const Y2020: u64 = 1_577_836_800;
+
+// spot::known_reads_are_bounded. Property: the known ids of a window are read in at most 32 spans that follow each
+// other from its bottom to its top with no gap, whatever its length, and a window of up to 32 days, as every month, is
+// read by days, so a read holds the ids of one day at most. Hostile: a window up to the last second of `u64`, as a
+// relay's event can name any second; an empty window and one whose top is below its bottom give no read. Source of
+// truth: the calendar, by hand (2023-10 has 31 days, 2023-11 has 30; the window before 2020 is 18,262 days, 32 spans of
+// 49,307,400 s).
+#[test]
+fn known_reads_are_bounded() {
+    let cases = [
+        ("before 2020", 0, Y2020, 32, 49_307_400),
+        ("2023-10", OCT_1, NOV_1, 31, 86_400),
+        ("2023-11", NOV_1, DEC_1, 30, 86_400),
+        ("32 days", NOV_1, NOV_1 + 32 * 86_400, 32, 86_400),
+        ("33 days", NOV_1, NOV_1 + 33 * 86_400, 32, 89_100),
+        ("10 s", NOV_1, NOV_1 + 10, 1, 10),
+        ("every second", 0, u64::MAX, 32, u64::MAX.div_ceil(32)),
+        ("the last 5 s", u64::MAX - 5, u64::MAX, 1, 5),
+        ("empty", NOV_1, NOV_1, 0, 0),
+        ("top below bottom", DEC_1, NOV_1, 0, 0),
+    ];
+    for (name, t_from, t_to, reads, longest) in cases {
+        let spans: Vec<Window> = read_spans(Window { t_from, t_to }).collect();
+        assert_eq!(spans.len(), reads, "{name}");
+        let mut at = t_from;
+        for s in &spans {
+            assert_eq!(s.t_from, at, "{name}: no gap");
+            assert!(s.t_from < s.t_to && s.t_to - s.t_from <= longest, "{name}");
+            at = s.t_to;
+        }
+        assert!(spans.is_empty() || at == t_to, "{name}: up to the top");
+        assert_eq!(
+            spans.iter().map(|s| s.t_to - s.t_from).max().unwrap_or(0),
+            longest,
+            "{name}"
+        );
+    }
+}
+
+// spot::known_set_of_wide_window. Property: the known ids of a relay in the window before 2020, which holds 18,262
+// days, come from 32 reads of `sightings`, not from one read for each day, and they are the relay's own ids of the
+// window, in `created_at` then id order; every id of the window enters the map. The record holds as `live` sightings
+// of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
+// window; of X: 4 events of 2010. Oracles: `system.query_log` of ClickHouse for the reads, and the events that the
+// test wrote; docs/spec/collect.md#dedupe-map (the local set of a relay: the ids it served to this installation).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn known_set_of_wide_window() {
+    let db = TempDb::new().await;
+    let x = elsewhere(&db).await;
+    let url = canonical("wss://r.example").unwrap();
+    let r = db.store().relay_id(&url, "operator").await.unwrap();
+    let mut own = synthetic_at(3, 1_000);
+    own.extend(synthetic_at(3, 946_684_800));
+    own.extend(synthetic_at(3, Y2020 - 3));
+    let outside = synthetic_at(1, Y2020);
+    let others = synthetic_at(4, 1_262_304_000);
+    let copies: Vec<(&Event, RelayId)> = (own.iter().chain(&outside).map(|e| (e, r)))
+        .chain(others.iter().map(|e| (e, x)))
+        .collect();
+    sightings_by_writer_as(&db, &copies, Method::Live).await;
+
+    let map = admit::SharedMap::default();
+    let window = Window {
+        t_from: 0,
+        t_to: Y2020,
+    };
+    let set = relay_set(db.store(), &map, window, r, true).await.unwrap();
+
+    let mut expected: Vec<(u64, EventId)> = own.iter().map(|e| (e.created_at, e.id)).collect();
+    expected.sort_unstable();
+    assert_eq!(set, expected);
+    {
+        let known = admit::read_map(&map);
+        for e in own.iter().chain(&others) {
+            assert!(known.known_id(&e.id).is_some(), "an id of the window");
+        }
+        assert!(known.known_id(&outside[0].id).is_none(), "2020-01-01");
+    }
+    let reads: Vec<String> = db
+        .query_log(
+            &format!(
+                "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                 AND query_kind = 'Select' AND has(tables, '{}.sightings') \
+                 AND startsWith(query, 'SELECT DISTINCT created_at, id, relay, src, kind')",
+                db.name()
+            ),
+            32,
+        )
+        .await;
+    assert_eq!(reads.len(), 32, "one read for each span, not for each day");
+}

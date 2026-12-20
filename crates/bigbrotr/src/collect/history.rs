@@ -74,9 +74,10 @@ use crate::date::{now_ms, unix_ms, unix_s};
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
 /// The free connections of the body fetch (docs/spec/collect.md#nip77).
 const FETCH_SLOTS: usize = 16;
-/// The span of one read of a relay's known ids (`Runner::relay_set`): a read holds the ids of one day of the record, of
-/// any relay, never those of a whole window.
+/// The shortest span of one read of a relay's known ids (`relay_set`): one day of the record.
 const KNOWN_READ_S: u64 = 86_400;
+/// The reads of one `relay_set`, at most: a window longer than this many days is read in this many equal spans.
+const KNOWN_READS: u64 = 32;
 /// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
 /// (docs/spec/collect.md#class).
 const NEG_ERRORS: u32 = 3;
@@ -715,7 +716,10 @@ impl Runner {
             Some(match held {
                 Some(set) => set,
                 // The plan's window was loaded before this relay had a session in it.
-                None => self.relay_set(window, relay).await?,
+                None => {
+                    let (store, map) = (&self.parts.store, &self.parts.map);
+                    relay_set(store, map, window, relay, self.setup.provenance).await?
+                }
             })
         } else {
             None
@@ -806,8 +810,8 @@ impl Runner {
     }
 
     /// The ids of the spot check of `stretch` of the walk `session` (docs/spec/collect.md#spot-checks): a sample of its
-    /// missing known ids, from one read of the known ids of the stretch, so a walk holds none of them between two
-    /// checks. None with provenance `off`, which keeps no relay's ids.
+    /// missing known ids, from a read of the known ids of the stretch at the check (`relay_set`), so a walk holds none
+    /// of them between two checks. None with provenance `off`, which keeps no relay's ids.
     async fn check_ids(
         &self,
         session: SessionId,
@@ -819,8 +823,9 @@ impl Runner {
         if !self.setup.provenance {
             return Ok(Vec::new());
         }
-        let known = self.relay_set(stretch.window, run.relay).await?;
-        let map = super::admit::read_map(&self.parts.map);
+        let (store, map) = (&self.parts.store, &self.parts.map);
+        let known = relay_set(store, map, stretch.window, run.relay, true).await?;
+        let map = super::admit::read_map(map);
         let seed = self.spread.hash_one((session.0, stretch.window.t_from));
         Ok(spot::missing_known(
             &known,
@@ -828,32 +833,6 @@ impl Runner {
             |id| Some(map.known_id(id)?.kind()),
             seed,
         ))
-    }
-
-    /// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set,
-    /// from one read of each day of the window, which closes at once. A read holds every id of its day, of any relay,
-    /// until it returns (48 B each, docs/spec/collect.md#dedupe-map), one read at a time, as the runner is one task; the
-    /// set holds 40 B per id of the relay. The ids enter the map, where the plan's window that covers them keeps them
-    /// anyway. With provenance `off`: every id of the window.
-    async fn relay_set(
-        &self,
-        window: Window,
-        relay: RelayId,
-    ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
-        let mut set = Vec::new();
-        let mut from = window.t_from;
-        while from < window.t_to {
-            let to = window.t_to.min(from.saturating_add(KNOWN_READ_S));
-            let read =
-                dedupe::Window::read(&self.parts.store, from, to, &[relay], self.setup.provenance)
-                    .await?;
-            let mut map = super::admit::write_map(&self.parts.map);
-            let id = map.load_window(read);
-            set.extend(map.local_set(id, relay).unwrap_or_default());
-            map.close_window(id);
-            from = to;
-        }
-        Ok(set)
     }
 
     /// The actor ended a session. A NEG session that reconciled `ok` with wanted ids waits on them; every other
@@ -1151,6 +1130,52 @@ impl Runner {
         self.pump();
         self.drain().await;
     }
+}
+
+/// The spans that `relay_set` reads `window` in, in order: each `KNOWN_READ_S` long, or 1/`KNOWN_READS` of a longer
+/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. Every month is read by days, so a
+/// read holds the ids of one day; the window before 2020 (`plan::month`), 18,262 days that hold 1,026,522 ids in the
+/// corpus, fewer than its worst day, is read in 32 spans: a read for each day kept the runner on empty reads for
+/// most of a minute.
+fn read_spans(window: Window) -> impl Iterator<Item = Window> {
+    let length = window.t_to.saturating_sub(window.t_from);
+    let span = KNOWN_READ_S.max(length.div_ceil(KNOWN_READS));
+    let mut from = window.t_from;
+    std::iter::from_fn(move || {
+        (from < window.t_to).then(|| {
+            let to = window.t_to.min(from.saturating_add(span));
+            let read = Window {
+                t_from: from,
+                t_to: to,
+            };
+            from = to;
+            read
+        })
+    })
+}
+
+/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set,
+/// from one read of each span of `read_spans`, which closes at once. A read holds every id of its span, of any relay,
+/// until it returns (48 B each, docs/spec/collect.md#dedupe-map), one read at a time, as the runner is one task; the
+/// set holds 40 B per id of the relay. The ids enter the map, where the plan's window that covers them keeps them
+/// anyway. With provenance `off`: every id of the window.
+async fn relay_set(
+    store: &Store,
+    map: &SharedMap,
+    window: Window,
+    relay: RelayId,
+    provenance: bool,
+) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
+    let mut set = Vec::new();
+    for span in read_spans(window) {
+        let read =
+            dedupe::Window::read(store, span.t_from, span.t_to, &[relay], provenance).await?;
+        let mut map = super::admit::write_map(map);
+        let id = map.load_window(read);
+        set.extend(map.local_set(id, relay).unwrap_or_default());
+        map.close_window(id);
+    }
+    Ok(set)
 }
 
 /// The attempts of the `wanted` rows of `ids` and `relay`, by id: the rows of the ids of one NEG session only, never
