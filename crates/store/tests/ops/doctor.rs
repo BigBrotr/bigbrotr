@@ -1820,7 +1820,8 @@ async fn journal_row_hides_only_its_cut_bodies() {
             db.postgres(),
             u64::try_from(acknowledged).unwrap(),
             20_797,
-            &entries
+            &entries,
+            &[]
         )
         .await
         .unwrap()
@@ -1921,7 +1922,7 @@ async fn start_between_the_reads_is_no_fault() {
             .unwrap();
     }
     assert!(
-        epoch_journal::delete(&start, row.epoch, row.ins, &row.entries)
+        epoch_journal::delete(&start, row.epoch, row.ins, &row.entries, &row.samples)
             .await
             .unwrap()
     );

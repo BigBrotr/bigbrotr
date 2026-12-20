@@ -816,7 +816,7 @@ impl Writer {
         // Only the row that was read: a row of other content with its number is a later writer's.
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;
-        if !epoch_journal::delete(pg, row.epoch, row.ins, &row.entries).await? {
+        if !epoch_journal::delete(pg, row.epoch, row.ins, &row.entries, &row.samples).await? {
             return Err(Error::CollectLocked);
         }
         drop(connection);
@@ -1322,7 +1322,7 @@ impl Writer {
         let own = if entries.is_empty() {
             epoch_journal::absent(pg, epoch.number).await
         } else {
-            epoch_journal::write(pg, epoch.number, epoch.ins, &entries).await
+            epoch_journal::write(pg, epoch.number, epoch.ins, &entries, &[]).await
         };
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         let own = own.inspect_err(|_| connection.reset())?;
