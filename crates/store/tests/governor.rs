@@ -497,30 +497,23 @@ fn epoch_never_below_the_chain_floor() {
     assert_eq!(at_max.state, state(50 * MB, 10, Bulk::MayStart));
 }
 
-/// How long the `sessions` insert of each epoch waits in the engine, in the test of a slow chain: with the rest of the
-/// chain, about 0.4 of a 2 s epoch, between the calm 0.25 and the hot 0.5.
-const SLOW_SESSIONS_S: f64 = 0.75;
+/// The chain time of each epoch on the slow disk of the test of a slow chain, ms: 0.4 of a 2 s epoch, between the calm
+/// 0.25 and the hot 0.5.
+const SLOW_CHAIN_MS: u64 = 800;
 
-// Property: on a disk where each chain takes a fixed 0.75 s or more, the epoch follows the measured chain and bulk work
-// gets its go-ahead: the chain of a real writer, whose `sessions` insert waits in the engine, feeds the governor its
-// chain times as collect does; from the 20th the governor raises the epoch to 5 x the p95 chain time, the chain
-// opens its next epoch at that length, L falls under 0.25 and a calm tick gives `may_start`. Before the chain floor,
-// L stayed at about 0.4 of the 2 s epoch: a dead band at every tick of 50, and bulk work never started.
-// Source of truth: the chain times of the acks, the deadlines that the chain asks of its clock, the `governor` row
-// read by SQL, and docs/spec/flow.md#governor ("The epoch follows the chain", L, the calm 0.25).
+// Property: on a disk where each chain takes a fixed 0.8 s, the epoch follows the chain and bulk work gets its
+// go-ahead: the governor gets the chain time of each epoch of a real chain, as collect sends it; from the 20th it
+// raises the epoch to 5 x the p95 chain time, 4 s, the chain opens its next epoch at that length, L falls to 0.2, under
+// the calm 0.25, and a calm tick gives `may_start` (at the 21st tick on an engine that no other test loads). Before the
+// chain floor, L stayed at 0.4 of the 2 s epoch: a dead band at every tick of 50, and bulk work never started. The
+// chain times are given, not measured: the verdict does not hang on the speed of the engine. Source of truth: the
+// deadlines that the chain asks of its clock, the `governor` row read by SQL, and docs/spec/flow.md#governor ("The
+// epoch follows the chain", L, the calm 0.25), by hand: 5 x 800 ms.
 #[tokio::test]
 async fn slow_chain_lets_bulk_start() {
     /// 2026-12-10 00:00:00 UTC.
     const START_MS: i64 = 1_796_860_800_000;
     let db = TempDb::new().await;
-    // The hook of the slow disk: each insert into `sessions` computes a column that sleeps.
-    db.clickhouse()
-        .query(&format!(
-            "ALTER TABLE sessions ADD COLUMN slow UInt8 MATERIALIZED sleep({SLOW_SESSIONS_S})"
-        ))
-        .execute()
-        .await
-        .unwrap();
     let url = bigbrotr_core::url::canonical("wss://slow.example.com").unwrap();
     let relay = db.store().relay_id(&url, "operator").await.unwrap();
     let pool = Pool::new(MB, MAX, MB);
@@ -553,11 +546,10 @@ async fn slow_chain_lets_bulk_start() {
     let mut deadline = clock.deadline();
     let mut tick_s = u64::try_from(START_MS / 1_000).unwrap();
     let mut lengths = Vec::new();
-    let mut chains = Vec::new();
     let mut last_due = START_MS;
     let mut started = None;
     for n in 1..=50_u64 {
-        // One epoch with a final row: its chain writes `sessions`, the slow step.
+        // One epoch with a final row.
         let row = bigbrotr_store::writer::SessionRow {
             id: bigbrotr_core::SessionId(n),
             relay,
@@ -597,15 +589,12 @@ async fn slow_chain_lets_bulk_start() {
         lengths.push(due - last_due);
         last_due = due;
         clock.set(due);
-        let ack = (*acks
-            .wait_for(|a| a.as_ref().is_some_and(|a| a.epoch == n))
+        acks.wait_for(|a| a.as_ref().is_some_and(|a| a.epoch == n))
             .await
-            .unwrap())
-        .unwrap();
-        chains.push(ack.chain_ms);
-        // As collect sends it (`collect::flow`).
+            .unwrap();
+        // As collect sends the chain time of an ack (`collect::flow`).
         ended_tx
-            .try_send(Duration::from_millis(u64::from(ack.chain_ms)))
+            .try_send(Duration::from_millis(SLOW_CHAIN_MS))
             .unwrap();
         tick_s += 10;
         let state = g.tick(db.store(), time(tick_s)).await.unwrap();
@@ -615,21 +604,19 @@ async fn slow_chain_lets_bulk_start() {
         }
     }
     drop(tx);
-    let (n, state) = started.unwrap_or_else(|| {
-        panic!("no go-ahead in 50 epochs: chains {chains:?} ms, epoch lengths {lengths:?} ms")
-    });
-    assert!(
-        chains
-            .iter()
-            .all(|&c| f64::from(c) >= SLOW_SESSIONS_S * 1_000.0),
-        "every chain waits for its sessions insert: {chains:?}"
-    );
+    let (n, state) =
+        started.unwrap_or_else(|| panic!("no go-ahead in 50 epochs: epoch lengths {lengths:?} ms"));
     // The first epoch ran at 2 s; the governor raised the epoch to the chain floor, and the chain opened its next
-    // epoch at that length.
+    // epoch at that length. Other tests make the shared engine delay inserts (`DelayedInserts` counts for the whole
+    // server), which the governor reads as pressure: then the epoch can be longer, and the go-ahead later.
+    let floor = Duration::from_millis(5 * SLOW_CHAIN_MS);
     assert_eq!(lengths[0], 2_000, "{lengths:?}");
-    assert!(state.epoch >= Duration::from_millis(5 * 750), "{state:?}");
+    assert!(state.epoch >= floor, "{state:?}");
     let next = deadline.borrow().unwrap() - last_due;
-    assert!(next >= 5 * 750, "the chain's next epoch: {next} ms");
+    assert!(
+        u128::try_from(next).unwrap() >= floor.as_millis(),
+        "the chain's next epoch: {next} ms"
+    );
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!(r.bulk, Bulk::MayStart);
     assert!(r.l.unwrap() < 0.25, "L {:?} after {n} epochs", r.l);

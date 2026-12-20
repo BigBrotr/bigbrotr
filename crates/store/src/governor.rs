@@ -829,16 +829,20 @@ fn chain_floor(chains: &VecDeque<Duration>) -> Duration {
     if chains.len() < CHAIN_MIN {
         return EPOCH_MIN;
     }
-    let mut sorted: Vec<Duration> = chains.iter().copied().collect();
+    (nearest_rank(chains, 95) * CHAIN_FLOOR_FACTOR).clamp(EPOCH_MIN, EPOCH_MAX)
+}
+
+/// The nearest-rank `percent` percentile of `times`: the smallest time with at least `percent`% of the times at or
+/// below it; 0 with no time. The chain floor and the limit of the epoch transaction (`writer::commit_limit`) use it.
+pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Duration {
+    let mut sorted: Vec<Duration> = times.iter().copied().collect();
     sorted.sort_unstable();
-    // Nearest rank: the smallest time with at least 95% of the times at or below it.
-    let rank = (sorted.len() * 95).div_ceil(100);
-    let p95 = rank
+    (sorted.len() * percent)
+        .div_ceil(100)
         .checked_sub(1)
         .and_then(|i| sorted.get(i))
         .copied()
-        .unwrap_or_default();
-    (p95 * CHAIN_FLOOR_FACTOR).clamp(EPOCH_MIN, EPOCH_MAX)
+        .unwrap_or_default()
 }
 
 /// The sizes of the `store` part of the row, bytes.

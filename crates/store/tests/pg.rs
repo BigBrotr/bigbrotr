@@ -2063,53 +2063,46 @@ async fn hung_server_one_connect_for_the_calls_that_wait() {
     assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
 }
 
-/// How long each `INSERT` into `batch` waits in the test of slow commits: above the 5 s floor of the limit, under the
-/// 15 s that one transaction that did not answer gives.
-const SLOW_COMMIT_S: u32 = 7;
-
-// Property: on a server where every epoch transaction takes 7 s, the epoch confirms once the limit adapts: the first
-// attempt ends at the 5 s floor with `Timeout` and confirms nothing, the second runs under 15 s (3 x the 5 s it waited)
-// and confirms the epoch once; the metric `bb_store_epoch_commit_limit_seconds` follows (5 s, then 15 s, then 3 x the
-// time of the confirmed one), and the transaction that timed out left no `batch` row. With the fixed 5 s, every attempt
-// ended with `Timeout`. Commits are made slow by a trigger that waits in each `INSERT` into `batch`, the row the epoch
-// writes first: a lock held once would slow only the first attempt. Source of truth: the `batch` rows read by SQL, the
-// errors of `Writer::commit`, and docs/spec/flow.md#commit-limit.
+// Property: an epoch transaction that does not commit within its limit confirms nothing and raises the limit of the
+// next attempt from 5 s to 15 s, whichever stops it first: the writer's wait (`Timeout`) or PostgreSQL's
+// `statement_timeout` (57014), both at the limit; the next attempt confirms the epoch once, and its commit keeps the
+// limit at 15 s or more while the 5 s stays among the last times. A lock on `batch`, the row that the epoch writes
+// first, holds the first attempt until the test ends the lock: past the limit, whatever the speed of the engine. Which
+// timer reaches the writer first is a race of the two: both must give the same limit (the review of PR #1908 saw the
+// server first in 1 of 10 runs; `writer::tests::commit_time_cases` holds that input). Source of truth: the `batch` rows
+// read by SQL, the errors of `Writer::commit`, and docs/spec/flow.md#commit-limit (5 s, then 3 x the 5 s waited).
 #[tokio::test]
-async fn slow_commits_confirm_once_the_limit_adapts() {
+async fn held_commit_raises_the_limit() {
     let db = TempDb::new().await;
-    db.postgres()
-        .batch_execute(&format!(
-            "CREATE FUNCTION slow_batch() RETURNS trigger LANGUAGE plpgsql AS \
-               $$ BEGIN PERFORM pg_sleep({SLOW_COMMIT_S}); RETURN NEW; END $$; \
-             CREATE TRIGGER slow_batch BEFORE INSERT ON batch FOR EACH ROW EXECUTE FUNCTION slow_batch()"
-        ))
-        .await
-        .unwrap();
     let m = StoreMetrics::default();
     let mut w = db.writer().await.with_metrics(m.clone());
     let mut epoch = bigbrotr_store::testkit::epoch(1);
     bigbrotr_store::testkit::seal(&mut epoch, 1_796_860_799_900, 1_796_860_499_900);
-    let batch_rows = || async {
-        db.postgres()
-            .query_one("SELECT count(*) FROM batch", &[])
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-    };
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
     match w.commit(&epoch).await {
         Err(Error::Timeout { at, after_s: 5 }) => assert_eq!(at, "epoch transaction"),
-        other => panic!("the first attempt: {other:?}"),
+        Err(Error::Postgres { source, .. })
+            if source.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {}
+        other => panic!("the held attempt: {other:?}"),
     }
-    assert_eq!(batch_rows().await, 0);
-    let after_timeout = m.epoch_commit_limit_seconds.get();
+    assert_eq!(m.epoch_commit_limit_seconds.get(), 15.0);
+    db.postgres().batch_execute("COMMIT").await.unwrap();
     let ack = w.commit(&epoch).await.unwrap();
     assert_eq!(ack.epoch, 1);
-    assert_eq!(batch_rows().await, 1);
-    assert_eq!(after_timeout, 15.0);
-    let limit = m.epoch_commit_limit_seconds.get();
+    let batch: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(batch, 1, "the held attempt confirmed nothing");
     assert!(
-        (f64::from(3 * SLOW_COMMIT_S)..45.0).contains(&limit),
-        "3 x the time of the confirmed transaction: {limit}"
+        m.epoch_commit_limit_seconds.get() >= 15.0,
+        "{}",
+        m.epoch_commit_limit_seconds.get()
     );
 }
 

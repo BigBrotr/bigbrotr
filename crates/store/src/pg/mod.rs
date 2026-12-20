@@ -739,9 +739,9 @@ impl Connection {
 
     /// Sets the clean-stop mark: the chain of collect calls it once it ends normally, after its last acknowledged
     /// epoch (docs/spec/statistics.md#clean-stop). It runs as every request of the writer, on a session that holds the
-    /// collect lock and has passed the fence, within the 5 s of an epoch transaction. A connection without the collect
-    /// lock (census, an import) writes no mark.
-    pub(crate) async fn mark_clean(&mut self) -> Result<(), Error> {
+    /// collect lock and has passed the fence, with `limit`, the limit of an epoch transaction, as its
+    /// `statement_timeout`. A connection without the collect lock (census, an import) writes no mark.
+    pub(crate) async fn mark_clean(&mut self, limit: std::time::Duration) -> Result<(), Error> {
         if self.lock.is_none() {
             return Ok(());
         }
@@ -750,9 +750,12 @@ impl Connection {
             let done = async {
                 let at = "set the clean-stop mark";
                 let tx = c.transaction().await.map_err(pg_error(at))?;
-                tx.batch_execute("SET LOCAL statement_timeout = 5000")
-                    .await
-                    .map_err(pg_error(at))?;
+                tx.batch_execute(&format!(
+                    "SET LOCAL statement_timeout = {}",
+                    limit.as_millis()
+                ))
+                .await
+                .map_err(pg_error(at))?;
                 collect_stop::write(&tx, true).await?;
                 tx.commit().await.map_err(pg_error(at))
             }
@@ -917,8 +920,8 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
 const WANTED_STATEMENT_KEYS: usize = 500;
 /// An epoch transaction sends no `wanted` statement after its first once it is this old, in milliseconds of the chain's
 /// clock: with the last statement, the rest of the transaction and its COMMIT it ends inside the limit of
-/// `statement_timeout` and of the writer's wait, at least 5 s (`writer::COMMIT_FLOOR`). The keys that it does not reach wait for the next epoch transactions
-/// (docs/spec/flow.md#epoch, step 5).
+/// `statement_timeout` and of the writer's wait, at least 5 s (`writer::COMMIT_FLOOR`). The keys that it does not
+/// reach wait for the next epoch transactions (docs/spec/flow.md#epoch, step 5).
 const WANTED_BUDGET_MS: i64 = 1_500;
 
 /// The last epoch transaction that a writer sent: its epoch, its transaction id, and the `wanted` keys that it deleted.
@@ -939,18 +942,17 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
     Ok(keys)
 }
 
-/// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's wait
-/// for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned` times
-/// that moved, the
-/// first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert day of each locator
-/// in `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of the epoch. Returns
-/// how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one always and the next
-/// ones while the transaction is younger than `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent
-/// before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent
-/// again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and the keys that
-/// it deleted are returned. Any other `batch` row of this epoch number, of another writer, makes the INSERT fail: it
-/// never confirms this epoch. On both paths a journal row of this epoch number that this writer did not write is
-/// `CollectLocked` (`end_journal`), and the transaction is not committed.
+/// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
+/// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
+/// times that moved, the first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert
+/// day of each locator in `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of
+/// the epoch. Returns how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one
+/// always and the next ones while the transaction is younger than `WANTED_BUDGET_MS` on `clock`. `sent` is the last
+/// transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the
+/// epoch is sent again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and
+/// the keys that it deleted are returned. Any other `batch` row of this epoch number, of another writer, makes the
+/// INSERT fail: it never confirms this epoch. On both paths a journal row of this epoch number that this writer did not
+/// write is `CollectLocked` (`end_journal`), and the transaction is not committed.
 #[allow(clippy::too_many_arguments, reason = "the parts of one transaction")]
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,

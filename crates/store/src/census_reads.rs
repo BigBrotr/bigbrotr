@@ -26,6 +26,11 @@ type BoxError = Box<dyn std::error::Error + Sync + Send>;
 /// The `method` of a `checks` row from which collect wrote it (census from 1, collect from 128).
 const COLLECT_METHOD: u8 = 128;
 
+/// The UTC bucket of a `live` row of `checks`: its `at` and `last_at` lie in one (docs/spec/census.md#health-evidence).
+/// So a `live` row that overlaps a range starts less than one bucket before it: the bound that keeps the read of a
+/// range to the months near it.
+const LIVE_BUCKET_MS: i64 = 300_000;
+
 /// One `active` or `dormant` relay with a host, as the census schedules it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CensusRelay {
@@ -272,12 +277,14 @@ impl Store {
                  FROM checks \
                  WHERE (type IN ('open', 'read') AND at >= fromUnixTimestamp64Milli(?) \
                         AND at < fromUnixTimestamp64Milli(?)) \
-                    OR (type = 'live' AND at < fromUnixTimestamp64Milli(?) \
+                    OR (type = 'live' AND at > fromUnixTimestamp64Milli(?) \
+                        AND at < fromUnixTimestamp64Milli(?) \
                         AND coalesce(last_at, at) >= fromUnixTimestamp64Milli(?)) \
                  ORDER BY at, relay, type, method",
             )
             .bind(unix_ms(from))
             .bind(unix_ms(to))
+            .bind(unix_ms(from) - LIVE_BUCKET_MS)
             .bind(unix_ms(to))
             .bind(unix_ms(from))
             .fetch_all()

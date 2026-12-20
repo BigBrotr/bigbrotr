@@ -827,7 +827,7 @@ async fn rows_by_time() {
             check(
                 "live",
                 5,
-                from - 10 * 60_000,
+                from - 3 * 60_000,
                 128,
                 "ok",
                 "",
@@ -840,7 +840,7 @@ async fn rows_by_time() {
             check(
                 "live",
                 6,
-                from - 10 * 60_000,
+                from - 3 * 60_000,
                 128,
                 "ok",
                 "",
@@ -879,7 +879,7 @@ async fn rows_by_time() {
         (
             5,
             1_005,
-            from - 10 * 60_000,
+            from - 3 * 60_000,
             0,
             Writer::Collect,
             Check::Live {
