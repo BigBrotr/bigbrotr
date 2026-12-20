@@ -658,7 +658,7 @@ $ ./bigbrotr doctor
 4. `docker compose up -d`: Compose pulls the new images, `migrate` applies the migrations, the roles start on the new schema.
 5. `doctor` proves the result.
 
-**Two versions never write at the same time.** The rule lives in the binary, not in the order in which Compose recreates services. Every role holds the PostgreSQL schema advisory lock in shared mode while it runs and reads the table `migration_announce` at each governor tick (10 s) ([data.md#postgresql](data.md#postgresql)). `migrate` compares the migrations applied in each engine with its own list. With nothing pending it exits 0 at once and writes nothing, so a plain `docker compose up -d`, which starts the exited `migrate` again, never pauses collect. With a migration pending:
+**Two versions never write at the same time.** The rule lives in the binary, not in the order in which Compose recreates services. Every role holds the PostgreSQL schema advisory lock in shared mode while it runs and reads the table `migration_announce` at each governor tick (10 s) ([data.md#postgresql](data.md#postgresql)). `migrate` compares the migrations applied in each engine with its own list. With nothing pending it exits 0 at once: it announces nothing, takes no schema lock and changes no schema, so a plain `docker compose up -d`, which starts the exited `migrate` again, never pauses collect. Two steps still run at such a start: the user step ([Secrets](#secrets)) and, from v0.4, the mark of a database where collect never ran ([data.md#postgresql](data.md#postgresql), "Clean stop"), which writes only on such a database. With a migration pending:
 
 1. `migrate` writes the announcement row, then waits for the schema lock in exclusive mode. A role takes the row as live only while a `migrate` holds its own advisory lock on a session that began before the row was written, so a row that a killed `migrate` left pauses no role; the next `migrate` deletes such a row under its lock, also with nothing pending. A role takes its shared hold on a connection named `bigbrotr <role>` (`application_name`), so step 4 names it.
 2. An old role that sees the row finishes its epoch, ends its sessions, releases the lock and waits without writing until Compose replaces it. maintain also cancels its running bulk statement (a backup, a verify step, a compaction, a rebuild) with `KILL QUERY`. A cancelled backup leaves a piece that no manifest names, which the next expiry deletes ([Backup](#backup)).
@@ -877,7 +877,7 @@ One host is the product. Each role needs only two addresses, `BIGBROTR_CLICKHOUS
 
 | Layout | Status |
 |---|---|
-| serve or the engines on a second host | a later row ([ROADMAP.md](../../ROADMAP.md)): one host is measured too small for serve beside collect |
+| serve or the engines on a second host | a later row ([ROADMAP.md](../../ROADMAP.md)): one host is measured too small for serve beside collect. An engine there can be on a public address that changes, so each role then resolves the engine hosts of the dial guard again while it runs, not once per start ([collect.md#dial-guard](collect.md#dial-guard)) |
 | two collect roles on one database | not supported: a stated limit. The dedupe map and the flow control live in the RAM of one process. |
 | two census or two maintain roles on one database | not supported: a stated limit (double probes, double jobs); a second census exits on its advisory lock ([census.md#life-cycle](census.md#life-cycle)) |
 | a cluster of ClickHouse nodes | not on the plan |
@@ -892,7 +892,7 @@ These are configuration and documentation, not code. Each comes back when its tr
 
 | Row | What it would be | Trigger |
 |---|---|---|
-| Roles under systemd with external engines | the static binary as the four roles, with a systemd template, the grants SQL and the ClickHouse config printed for the user's engines | a user cannot run Compose |
+| Roles under systemd with external engines | the static binary as the four roles, with a systemd template, the grants SQL and the ClickHouse config printed for the user's engines; the dial guard resolves the engine hosts again while a role runs, as for a second host ([#more-than-one-host](#more-than-one-host)) | a user cannot run Compose |
 | Read replica | a ClickHouse replica that serve reads from | reads of a real installation slow the writer despite the reader limits |
 | Object storage disk | a ClickHouse S3 disk for old partitions | a real installation outgrows its local disks |
 | Helm chart, Kubernetes | a chart for the same services | a user runs Kubernetes and asks |
@@ -930,7 +930,7 @@ Release: v0.3 (`SHA256SUMS`), v0.7 (attestations and SBOM)
 <a id="staging"></a>
 ## Staging instance
 
-The project runs a staging instance on the development VM, under `/work/staging`, from the first stage; its install folder (its `compose.yaml`, `.env`, `bigbrotr.toml` and `secrets/`) is `/work/staging/current`, and so for `/work/staging-2` and `/work/staging-3` at v1.0. Each install folder's `.env` sets `COMPOSE_PROJECT_NAME` (`bigbrotr-staging`, `bigbrotr-staging-2`, `bigbrotr-staging-3`), because the folder name `current` would name the project. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on the development pool, which has no redundancy, so it is never the only copy of anything. `/data` is not used before the production install at v1.0, which is the owner's step.
+The project runs a staging instance on the development VM, under `/work/staging`, from the first stage; its install folder (its `compose.yaml`, `.env`, `bigbrotr.toml` and `secrets/`) is `/work/staging/current`, and so for `/work/staging-2` and `/work/staging-3` at v1.0. Each install folder's `.env` sets `COMPOSE_PROJECT_NAME` (`bigbrotr-staging`, `bigbrotr-staging-2`, `bigbrotr-staging-3`), because the folder name `current` would name the project. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on the development pool, which has no redundancy, so it is never the only copy of anything. Development may use `/data` for Docker data and test engines, and the production install moves to its own VM later (the owner, 2026-12-19; `DECISIONS.md`, the row of the scale test).
 
 **The soak.** Staging runs the newest green build of `dev` all the time, with the Compose install as a user does it, on the widest relay set the stage supports. One step differs, and the size rule wins: the `memory` of its `bigbrotr.toml` is the staging size of the stage ("Size per stage" below), not the need that `init` writes. A new build replaces the old one; the data is dropped and built again when the schema changed. A watcher (the sweeper, in its maintenance pass) reads its `status`, `doctor`, alerts and oracle results and opens one issue per defect (label `correctness`), so slow defects (memory growth, refusals, drift) are found while the code is young. The soak gates nothing: no stage waits for it. On it run:
 

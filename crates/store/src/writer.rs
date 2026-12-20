@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
 use tracing::Instrument;
 
-pub(crate) use census::COLLECT_METHOD;
+pub(crate) use census::{COLLECT_METHOD, StateLogRecord};
 pub use census::{
     CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, Families, Family, HostCopy, ProbeSlot,
     Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,

@@ -612,7 +612,7 @@ async fn tables_match_data_md() {
 
 /// The PostgreSQL tables of v0.3, the two `relay_status` columns that v0.3 reads and the samples columns of
 /// `epoch_journal`. Source of truth: the release line of docs/spec/data.md#postgresql.
-const V03_PG: [&str; 18] = [
+const V03_PG: [&str; 19] = [
     "alert_state",
     "backup_proof",
     "candidate",
@@ -627,6 +627,7 @@ const V03_PG: [&str; 18] = [
     "migration_announce",
     "part_snapshot",
     "relay_state_log",
+    "relay_state_log.copied",
     "relay_status.live_event_at",
     "relay_status.refused_since",
     "repeats",

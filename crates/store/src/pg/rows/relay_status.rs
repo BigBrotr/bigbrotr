@@ -1,8 +1,10 @@
-//! `relay_status`: one row per relay. Three writers share it, each with its own columns:
+//! `relay_status`: one row per relay. Four writers share it, each with its own columns:
 //!
 //! - the 10 s tick of collect writes the `Tick` columns, only for the relays whose values changed (`upsert_changed`);
 //! - the role that gets a refusal writes the host pause into every row of the host (`pause_host`,
-//!   docs/spec/collect.md#backoff);
+//!   docs/spec/collect.md#backoff), and the census the pause of the 403 rule (`pause_403`, `end_403`);
+//! - the census writes `refused_since`, in a statement of its own (`refused_since`): no tick, which writes from a row
+//!   read earlier, can write over it (docs/spec/census.md#registry-writes);
 //! - every role and the CLI count new connections, requests and refusals (`count_*`, docs/spec/collect.md#limits).
 //!
 //! Per host by sum: each row counts its own relay, and the count of a host is the sum over the rows of its relays
@@ -81,14 +83,13 @@ impl Refusal {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [&str; 28] = [
+const TICK: [&str; 27] = [
     "socket",
     "class",
     "probed_at",
     "page",
     "depth_limit",
     "auth_required",
-    "refused_since",
     "outcome",
     "outcome_reason",
     "outcome_at",
@@ -123,7 +124,6 @@ pub struct Tick {
     pub page: Option<i32>,
     pub depth_limit: Option<i64>,
     pub auth_required: Option<bool>,
-    pub refused_since: Option<SystemTime>,
     pub outcome: Option<Outcome>,
     pub outcome_reason: Option<String>,
     pub outcome_at: Option<SystemTime>,
@@ -158,7 +158,6 @@ impl Tick {
             page: None,
             depth_limit: None,
             auth_required: None,
-            refused_since: None,
             outcome: None,
             outcome_reason: None,
             outcome_at: None,
@@ -193,6 +192,8 @@ pub struct RelayStatus {
     /// The host pause: its end and its current wait in seconds.
     pub refused_until: Option<SystemTime>,
     pub refused_wait: Option<i32>,
+    /// The first refused round of the current run of refusals, as the census wrote it (`refused_since`).
+    pub refused_since: Option<SystemTime>,
     pub hour_start: Option<SystemTime>,
     pub conns_hour: i16,
     /// The UTC day of the day counters, days since 1970-01-01.
@@ -268,7 +269,7 @@ pub async fn upsert_changed(
             json_text(t.spot_checks_day.as_ref()),
             json_text(t.invalid.as_ref()),
         );
-        let params: [&(dyn ToSql + Sync); 30] = [
+        let params: [&(dyn ToSql + Sync); 29] = [
             &t.relay,
             &at,
             &socket,
@@ -277,7 +278,6 @@ pub async fn upsert_changed(
             &t.page,
             &t.depth_limit,
             &t.auth_required,
-            &t.refused_since,
             &outcome,
             &t.outcome_reason,
             &t.outcome_at,
@@ -323,7 +323,8 @@ fn select_sql(filter: &str) -> String {
     let tick: Vec<String> = TICK.iter().map(|c| format!("s.{c}")).collect();
     format!(
         "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.hour_start, s.conns_hour, \
-           s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, s.refused_after_success, {} \
+           s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, s.refused_after_success, \
+           s.refused_since, {} \
          FROM relay r LEFT JOIN relay_status s ON s.relay = r.id {filter} ORDER BY s.relay",
         tick.join(", ")
     )
@@ -331,8 +332,8 @@ fn select_sql(filter: &str) -> String {
 
 /// A row of `select_sql`.
 fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
-    // The tick columns start after the 12 others, in the order of TICK.
-    let t = |i: usize| 12 + i;
+    // The tick columns start after the 13 others, in the order of TICK.
+    let t = |i: usize| 13 + i;
     let tick = Tick {
         relay: get(r, 0, at)?,
         socket: get(r, t(0), at)?,
@@ -341,28 +342,27 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         page: get(r, t(3), at)?,
         depth_limit: get(r, t(4), at)?,
         auth_required: get(r, t(5), at)?,
-        refused_since: get(r, t(6), at)?,
-        outcome: get(r, t(7), at)?,
-        outcome_reason: get(r, t(8), at)?,
-        outcome_at: get(r, t(9), at)?,
-        failed_run: get(r, t(10), at)?,
-        spot_checks_day: json(r, t(11), at)?,
-        broad_filters_refused: get(r, t(12), at)?,
-        attempts: get(r, t(13), at)?,
-        next_attempt: get(r, t(14), at)?,
-        last_error: get(r, t(15), at)?,
-        live_rate: get(r, t(16), at)?,
-        live_event_at: get(r, t(17), at)?,
-        bucket: get(r, t(18), at)?,
-        read_pause_ms: get(r, t(19), at)?,
-        credit_bytes: get(r, t(20), at)?,
-        served_today: get(r, t(21), at)?,
-        cold_bytes: get(r, t(22), at)?,
-        pinned: get(r, t(23), at)?,
-        wanted: get(r, t(24), at)?,
-        invalid: json(r, t(25), at)?,
-        silence_closes: get(r, t(26), at)?,
-        sole_source: get(r, t(27), at)?,
+        outcome: get(r, t(6), at)?,
+        outcome_reason: get(r, t(7), at)?,
+        outcome_at: get(r, t(8), at)?,
+        failed_run: get(r, t(9), at)?,
+        spot_checks_day: json(r, t(10), at)?,
+        broad_filters_refused: get(r, t(11), at)?,
+        attempts: get(r, t(12), at)?,
+        next_attempt: get(r, t(13), at)?,
+        last_error: get(r, t(14), at)?,
+        live_rate: get(r, t(15), at)?,
+        live_event_at: get(r, t(16), at)?,
+        bucket: get(r, t(17), at)?,
+        read_pause_ms: get(r, t(18), at)?,
+        credit_bytes: get(r, t(19), at)?,
+        served_today: get(r, t(20), at)?,
+        cold_bytes: get(r, t(21), at)?,
+        pinned: get(r, t(22), at)?,
+        wanted: get(r, t(23), at)?,
+        invalid: json(r, t(24), at)?,
+        silence_closes: get(r, t(25), at)?,
+        sole_source: get(r, t(26), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,
@@ -371,6 +371,7 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
             tick,
             refused_until: get(r, 3, at)?,
             refused_wait: get(r, 4, at)?,
+            refused_since: get(r, 12, at)?,
             hour_start: get(r, 5, at)?,
             conns_hour: get(r, 6, at)?,
             day: get(r, 7, at)?,
@@ -479,6 +480,63 @@ pub async fn pause_host(
     )
     .await
     .map_err(pg_error("write the pause of a host"))
+}
+
+/// The pause of the 403 rule, in seconds: 24 h (docs/spec/census.md#refusals). A pause of the refusal rule is at most
+/// 6 h (docs/spec/collect.md#backoff), so this wait names a pause of the 403 rule.
+pub const WAIT_403: i32 = 86_400;
+
+/// Writes the pause of the 403 rule of `host` at `at`: `WAIT_403` seconds from `at`, as `pause_host` writes a pause,
+/// so a further 403 renews it and a longer pause stays. Returns the rows written.
+pub async fn pause_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Result<u64, Error> {
+    let until = at + std::time::Duration::from_secs(WAIT_403.unsigned_abs().into());
+    pause_host(c, host, at, until, WAIT_403).await
+}
+
+/// Ends the pause of the 403 rule of `host` that a `pause_403` at or before `at` wrote, in one statement: the rows of
+/// the host whose pause has the wait of that rule and an end no later than `at` plus that wait get no pause, so the
+/// refusal rule starts again from its first wait. A pause of the refusal rule, also one written after the 403 pause,
+/// and a 403 pause renewed after `at` stay. Returns the rows written.
+pub async fn end_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Result<u64, Error> {
+    c.execute(
+        "UPDATE relay_status s SET refused_until = NULL, refused_wait = NULL FROM relay r \
+         WHERE r.id = s.relay AND r.host = $1 AND s.refused_wait = $3 \
+         AND s.refused_until <= $2::timestamptz + $3 * interval '1 second'",
+        &[&host, &at, &WAIT_403],
+    )
+    .await
+    .map_err(pg_error("end the 403 pause of a host"))
+}
+
+/// Writes `refused_since` of `relay`, the first refused round of its current run of refusals, `None` after an
+/// answered, `limited` or failed round (docs/spec/census.md#refusals). One statement, and no other column: the tick
+/// of collect never writes the column, so a tick from a row read before this write keeps it. A relay with no row
+/// gets one for a run that starts; a clear of a relay with no row writes nothing.
+pub async fn refused_since(
+    c: &impl GenericClient,
+    relay: i32,
+    since: Option<SystemTime>,
+) -> Result<(), Error> {
+    let at = "write refused_since";
+    match since {
+        Some(since) => {
+            c.execute(
+                "INSERT INTO relay_status AS s (relay, at, socket, attempts, refused_since) VALUES ($1, $2, $3, 0, $2) \
+                 ON CONFLICT (relay) DO UPDATE SET refused_since = EXCLUDED.refused_since",
+                &[&relay, &since, &NEW_SOCKET.as_str()],
+            )
+            .await
+        }
+        None => {
+            c.execute(
+                "UPDATE relay_status SET refused_since = NULL WHERE relay = $1",
+                &[&relay],
+            )
+            .await
+        }
+    }
+    .map_err(pg_error(at))?;
+    Ok(())
 }
 
 /// Counts one new connection attempt to `relay` at `at`, in its hour and its day: refused and failed ones too.

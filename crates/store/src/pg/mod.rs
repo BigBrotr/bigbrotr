@@ -19,7 +19,7 @@ use tokio_postgres::Client;
 
 use crate::chain::Clock;
 use crate::writer::{Ack, Change, Epoch, Stream};
-use crate::{Error, Store, pg_error};
+use crate::{Error, Store, pg_error, registry};
 use lock::Key;
 use rows::marked_day::{self, Locator};
 use rows::{collect_fence, collect_stop, epoch_journal, relay_status, repeats, text_enum, wanted};
@@ -74,55 +74,29 @@ impl Store {
     }
 
     /// The registry id of `url` and the id of its host: the `host` and `relay` rows are inserted when missing, with
-    /// `source` as the discovery source (docs/spec/data.md#postgresql). The writer copies the row into `relays` in the
-    /// first step of the first epoch that cites the id, so the copy is in ClickHouse before any row of the relay.
-    /// Collect writes the host into each `checks` row of its own connections (docs/spec/census.md#check-result). A
-    /// relay row that is there keeps its host, also none: the host is then 0 (`host_id`), which `Epoch::push_check`
-    /// refuses.
+    /// `source` as the discovery source (docs/spec/data.md#postgresql). A candidate of the URL, `waiting` or `expired`,
+    /// gives way to the relay, which takes its discovery columns: one URL has one row (docs/spec/census.md#registry-writes).
+    /// One transaction on the store's transaction connection: the URL lock, then the relay, so a writer of the same URL
+    /// at once (the census, `relay add`, `relay block`, a seed) waits or is waited for, and never leaves a second row.
+    /// The writer copies the row into `relays` in the first step of the first epoch that cites the id, so the copy is in
+    /// ClickHouse before any row of the relay. Collect writes the host into each `checks` row of its own connections
+    /// (docs/spec/census.md#check-result). A relay row that is there keeps its host, also none: the host is then 0
+    /// (`host_id`), which `Epoch::push_check` refuses.
     pub async fn relay_host(&self, url: &RelayUrl, source: &str) -> Result<(RelayId, u32), Error> {
-        let network = url.network().as_str();
-        let at = "insert the relay row";
-        // Each statement keeps a row that is there: the call runs again whole.
-        let (id, host): (i32, Option<i32>) = self
-            .postgres_run(Again::Always, |pg| async move {
-                pg.execute(
-                    "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
-                    &[&url.host(), &network],
-                )
-                .await
-                .map_err(pg_error("insert the host row"))?;
-                // norm_version 1: the URL rules v1 of core::url (docs/spec/census.md#url-rules).
-                let row = pg
-                    .query_opt(
-                        "WITH new AS (\
-                           INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
-                                              discovered_at, discovered_source) \
-                           SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
-                           ON CONFLICT (url) DO NOTHING RETURNING id, host) \
-                         SELECT id, host FROM new UNION ALL SELECT id, host FROM relay WHERE url = $1",
-                        &[
-                            &url.as_str(),
-                            &network,
-                            &url.secret_path(),
-                            &source,
-                            &url.host(),
-                        ],
-                    )
-                    .await
-                    .map_err(pg_error(at))?;
-                // No row: another session inserted the URL and committed after this statement read its snapshot, so
-                // the insert did nothing and the read did not see the row. A new statement sees it.
-                let row = match row {
-                    Some(row) => row,
-                    None => pg
-                        .query_one("SELECT id, host FROM relay WHERE url = $1", &[&url.as_str()])
-                        .await
-                        .map_err(pg_error(at))?,
-                };
-                Ok((
-                    row.try_get(0).map_err(pg_error(at))?,
-                    row.try_get(1).map_err(pg_error(at))?,
-                ))
+        let at = "enter a relay row";
+        let now = SystemTime::now();
+        let (mut slot, seen) = self.pg_tx.lock().await;
+        // The transaction finds the row that a first run committed: after an end of its connection it runs again whole.
+        let (id, host) = slot
+            .run(Again::Always, seen, |mut c| async move {
+                let entered = async {
+                    let tx = c.transaction().await.map_err(pg_error(at))?;
+                    let entered = registry::relay_of_url(&tx, url, source, now).await?;
+                    tx.commit().await.map_err(pg_error(at))?;
+                    Ok(entered)
+                }
+                .await;
+                (c, entered)
             })
             .await?;
         let id = u32::try_from(id).map_err(|_| Error::NoRelay { relay: 0 })?;
@@ -438,6 +412,51 @@ impl Store {
             done => done.map_err(|(e, _)| e)?,
         };
         Ok(gone.into_iter().map(EventId).collect())
+    }
+
+    /// Deletes the `wanted` rows `(id, relay)` of each id of `ids`, outside the chain: the rows of the own ids of a
+    /// NIP-77 session that ends `inconsistent` or `violation` (docs/spec/collect.md#spot-checks). Returns the rows
+    /// deleted; a row of another relay stays, also of the same id. The ids go sorted, each once, in statements of
+    /// `WANTED_STATEMENT_KEYS`, each in key order: the statements and the lock order of the epoch delete
+    /// (docs/spec/flow.md#wanted-delete) and of `fetch_failed`. Each statement commits alone, so no row is held past
+    /// its statement, and a call of the 1,000,000 rows of a relay (about 1,000 s at 1 ms a key on the share of
+    /// staging) holds no transaction. An epoch transaction sorts its keys per statement only, so it can hold a key of
+    /// a statement of this call and wait on another that the statement holds: PostgreSQL then ends one of the two
+    /// (40P01) and rolls it back whole. A statement so ended runs again, `UNWANT_TRIES` times in all. A call that
+    /// failed or stopped (its future dropped, its process killed) keeps the statements that committed, and the same
+    /// call again deletes what is left. A statement whose connection ended runs again on a new one: when the first run
+    /// committed, its rows count as gone, not deleted.
+    ///
+    /// The order of the caller. The key has no session: a `want` of the same key that runs before the statement keeps
+    /// the old row, which the statement then deletes; one that runs while the statement holds the row waits for it and
+    /// then writes its own row. So the relay stays out of the plan until a call returns `Ok`, a failed call is made
+    /// again only before that, and the final row of the session goes only after the `Ok`. A call on a task of its own
+    /// frees the caller, not the relay.
+    pub async fn unwant(&self, relay: RelayId, ids: &[EventId]) -> Result<u64, Error> {
+        let relay = relay_key(relay)?;
+        let mut ids: Vec<&[u8; 32]> = ids.iter().map(|id| &id.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut deleted = 0;
+        for part in ids.chunks(WANTED_STATEMENT_KEYS) {
+            let keys: &[wanted::Key] = &part
+                .iter()
+                .map(|&&id| wanted::Key { id, relay })
+                .collect::<Vec<_>>();
+            let mut tries = 1;
+            deleted += loop {
+                match self
+                    .postgres_run(Again::Always, |pg| async move {
+                        wanted::delete_in(pg, keys).await
+                    })
+                    .await
+                {
+                    Err(e) if tries < UNWANT_TRIES && deadlock(&e) => tries += 1,
+                    done => break done?,
+                }
+            };
+        }
+        Ok(deleted)
     }
 
     /// Whether a process holds the collect lock of this database: `relay probe` writes the class of a relay only
@@ -918,6 +937,11 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
 /// The `wanted` keys of one epoch transaction, in statements of this many: 18 kB of parameters, and at about 1 ms a
 /// key on the PostgreSQL share of staging with 5,000,000 rows (measured, #1782) a statement ends in about 0.5 s.
 const WANTED_STATEMENT_KEYS: usize = 500;
+/// The runs of one statement of `Store::unwant` when PostgreSQL ends each run to break a deadlock. After the rollback
+/// of the statement the epoch transaction goes on to its end, and the next run waits for it. A further deadlock of
+/// the same statement needs a later epoch transaction with keys of the statement in the other order: the third is an
+/// error of the call.
+const UNWANT_TRIES: u32 = 3;
 /// An epoch transaction sends no `wanted` statement after its first once it is this old, in milliseconds of the chain's
 /// clock: with the last statement, the rest of the transaction and its COMMIT it ends inside the limit of
 /// `statement_timeout` and of the writer's wait, at least 5 s (`writer::COMMIT_FLOOR`). The keys that it does not
@@ -1110,6 +1134,12 @@ fn wanted_row(r: &tokio_postgres::Row) -> Result<Option<wanted::Wanted>, Error> 
         at: r.try_get(2).map_err(pg_error(WANTED_READ))?,
         attempts: r.try_get(3).map_err(pg_error(WANTED_READ))?,
     }))
+}
+
+/// Whether PostgreSQL ended the statement of `e` to break a deadlock (40P01): it rolled the statement back whole.
+fn deadlock(e: &Error) -> bool {
+    matches!(e, Error::Postgres { source, .. }
+        if source.code() == Some(&tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED))
 }
 
 pub(crate) fn relay_key(relay: RelayId) -> Result<i32, Error> {

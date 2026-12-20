@@ -1,0 +1,372 @@
+//! The registry writes of one relay URL (docs/spec/census.md#registry-writes): the entry of a URL and the user
+//! transitions of `relay add`, `relay block` and `relay unblock`. Each writer of a URL takes its URL lock first and
+//! reads its rows only then, so one URL has one row, in `relay` or `candidate`, in each order of its writers. A user
+//! transition writes PostgreSQL only, through `Coordination`: `crates/bigbrotr` needs no engine client for it
+//! (docs/spec/code.md#dependency-rules, rule 7), and the census copies its log row to ClickHouse
+//! (`CensusLock::copy_missing`).
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::url::RelayUrl;
+use tokio_postgres::{Client, GenericClient};
+
+use crate::chain::Clock;
+use crate::coordination::Coordination;
+use crate::pg::Again;
+use crate::pg::rows::candidate::{self, Attempt, Candidate, Status};
+use crate::pg::rows::registry::{self as rows, Discovery};
+use crate::pg::rows::relay_state;
+use crate::{Error, pg_error};
+
+/// The next attempt of a URL that `relay add` queues is this far after its time: the CLI makes the first attempt at
+/// once, so the census never tries the URL during it, and tries it after a CLI that stopped.
+pub const ADD_HOLD: Duration = Duration::from_secs(600);
+
+/// The result of one validation attempt of a candidate, as the census or the CLI decided it
+/// (docs/spec/census.md#validation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Validation {
+    /// Steps 1 to 3 passed: the candidate enters the registry.
+    Passed,
+    /// The attempt failed: its columns, the status `expired` after the last one.
+    Failed(Attempt),
+    /// A refused answer, no attempt: the next one comes at this time.
+    Refused(SystemTime),
+}
+
+/// What `relay add` found for its URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Added {
+    /// A new candidate, source `operator`.
+    New,
+    /// A candidate with this status before; it is `waiting` now.
+    Candidate(Status),
+    /// A relay of the registry: nothing is written.
+    Known { relay: RelayId, state: RelayState },
+}
+
+/// What `relay block` found for its URL; a relay that was `blocked` already gets no write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    pub relay: RelayId,
+    pub was: Was,
+}
+
+/// The row of a URL before `relay block`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Was {
+    Relay(RelayState),
+    /// A candidate, `waiting` or `expired`: the `blocked` relay took its place and its discovery columns.
+    Candidate,
+    /// No row: a `blocked` relay, source `operator`, so discovery skips the URL.
+    Unknown,
+}
+
+/// What `relay unblock` found for its URL; only a `blocked` relay is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unblocked {
+    /// It is `dormant` now, with the same id, and its dormant check is due at once.
+    Dormant(RelayId),
+    NotBlocked {
+        relay: RelayId,
+        state: RelayState,
+    },
+    /// No relay has the URL.
+    NoRelay,
+}
+
+impl Coordination {
+    /// `relay add` (docs/spec/census.md#validation): a relay of the URL is `Known` with its id and state, and nothing
+    /// is written; a candidate is `waiting` again; else a new candidate, source `operator`. A written candidate has
+    /// its next attempt `ADD_HOLD` after the time. One transaction: the URL lock, the row lock, then its time from
+    /// `clock`. A transaction whose answer was lost is not sent again: its error is the answer (`pg::Again::Unless`).
+    pub async fn relay_add(&self, url: &RelayUrl, clock: &dyn Clock) -> Result<Added, Error> {
+        self.run(Again::Unless, |mut c| async move {
+            let added = add(&mut c, url, clock).await;
+            (c, added)
+        })
+        .await
+    }
+
+    /// The result of the first attempt of `relay add`, written as `CensusLock::validated` writes it, with its time
+    /// from `clock` after the locks. Returns whether the URL had a `waiting` candidate: with none, nothing is written.
+    pub async fn relay_added(
+        &self,
+        url: &RelayUrl,
+        clock: &dyn Clock,
+        result: &Validation,
+    ) -> Result<bool, Error> {
+        self.run(Again::Unless, |mut c| async move {
+            let written = async {
+                let tx = c.transaction().await.map_err(pg_error(ADDED))?;
+                let written = validated(&tx, url, result, || time(clock)).await?;
+                tx.commit().await.map_err(pg_error(ADDED))?;
+                Ok(written)
+            }
+            .await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// `relay block` (docs/spec/census.md#life-cycle): a relay in another state becomes `blocked` with health
+    /// `unknown`; a candidate gives way to a `blocked` relay with its discovery columns; an unknown URL gets its host
+    /// when new and a `blocked` relay, source `operator`. Each change writes a `relay-block` log row. One transaction:
+    /// the URL lock, the row lock, then its time from `clock`, so a judgement of the census that waits on the row
+    /// finds it `blocked`, and a block that waits on a judgement logs the judged state.
+    pub async fn relay_block(&self, url: &RelayUrl, clock: &dyn Clock) -> Result<Blocked, Error> {
+        self.run(Again::Unless, |mut c| async move {
+            let blocked = block(&mut c, url, clock).await;
+            (c, blocked)
+        })
+        .await
+    }
+
+    /// `relay unblock` (docs/spec/census.md#life-cycle): a `blocked` relay becomes `dormant` with the same id,
+    /// `recheck_at` at its time, and a `relay-unblock` log row; any other row is not written. One transaction, as
+    /// `relay_block`.
+    pub async fn relay_unblock(
+        &self,
+        url: &RelayUrl,
+        clock: &dyn Clock,
+    ) -> Result<Unblocked, Error> {
+        self.run(Again::Unless, |mut c| async move {
+            let unblocked = unblock(&mut c, url, clock).await;
+            (c, unblocked)
+        })
+        .await
+    }
+}
+
+const ADDED: &str = "write the attempt of relay add";
+
+/// The time of `clock` now.
+fn time(clock: &dyn Clock) -> SystemTime {
+    let ms = clock.now_ms();
+    let span = Duration::from_millis(ms.unsigned_abs());
+    if ms >= 0 {
+        UNIX_EPOCH + span
+    } else {
+        UNIX_EPOCH - span
+    }
+}
+
+/// The id of a registry row as a relay id: identity ids start at 1.
+fn relay_id(id: i32) -> RelayId {
+    RelayId(u32::try_from(id).unwrap_or(0))
+}
+
+async fn add(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Added, Error> {
+    let at = "relay add";
+    let tx = c.transaction().await.map_err(pg_error(at))?;
+    rows::lock(&tx, url).await?;
+    let added = match rows::relay_for_update(&tx, url).await? {
+        Some(l) => Added::Known {
+            relay: relay_id(l.id),
+            state: l.state,
+        },
+        None => match rows::candidate_for_update(&tx, url).await? {
+            Some(status) => {
+                rows::requeue(&tx, url, time(clock) + ADD_HOLD).await?;
+                Added::Candidate(status)
+            }
+            None => {
+                let now = time(clock);
+                let new = Candidate {
+                    url: url.clone(),
+                    discovered_at: now,
+                    discovered_source: "operator".to_owned(),
+                    discovered_from: None,
+                    last_mentioned_at: now,
+                    attempts: 0,
+                    next_attempt_at: Some(now + ADD_HOLD),
+                    last_reason: None,
+                    status: Status::Waiting,
+                };
+                candidate::upsert(&tx, &new).await?;
+                Added::New
+            }
+        },
+    };
+    tx.commit().await.map_err(pg_error(at))?;
+    Ok(added)
+}
+
+async fn block(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Blocked, Error> {
+    let at = "relay block";
+    let tx = c.transaction().await.map_err(pg_error(at))?;
+    rows::lock(&tx, url).await?;
+    let blocked = match rows::relay_for_update(&tx, url).await? {
+        Some(l) => block_row(&tx, l, clock).await?,
+        None => {
+            let taken = rows::take_candidate(&tx, url).await?;
+            let now = time(clock);
+            let was = match taken {
+                Some(_) => Was::Candidate,
+                None => Was::Unknown,
+            };
+            let discovery = taken.unwrap_or_else(|| operator(now));
+            match enter(&tx, url, RelayState::Blocked, now, &discovery).await? {
+                Some(id) => {
+                    relay_state::log(&tx, id, now, None, RelayState::Blocked, "relay-block")
+                        .await?;
+                    Blocked {
+                        relay: relay_id(id),
+                        was,
+                    }
+                }
+                // A writer without the URL lock (an import) committed a row of the URL meanwhile: block that row.
+                None => match rows::relay_for_update(&tx, url).await? {
+                    Some(l) => block_row(&tx, l, clock).await?,
+                    None => return Err(Error::NoRelay { relay: 0 }),
+                },
+            }
+        }
+    };
+    tx.commit().await.map_err(pg_error(at))?;
+    Ok(blocked)
+}
+
+/// Blocks the locked relay row `l` with a `relay-block` log row; a row that is `blocked` already gets no write.
+async fn block_row(
+    c: &impl GenericClient,
+    l: rows::Locked,
+    clock: &dyn Clock,
+) -> Result<Blocked, Error> {
+    if l.state != RelayState::Blocked {
+        let now = time(clock);
+        rows::set_state(c, l.id, RelayState::Blocked, now, None).await?;
+        relay_state::log(
+            c,
+            l.id,
+            now,
+            Some(l.state),
+            RelayState::Blocked,
+            "relay-block",
+        )
+        .await?;
+    }
+    Ok(Blocked {
+        relay: relay_id(l.id),
+        was: Was::Relay(l.state),
+    })
+}
+
+async fn unblock(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Unblocked, Error> {
+    let at = "relay unblock";
+    let tx = c.transaction().await.map_err(pg_error(at))?;
+    rows::lock(&tx, url).await?;
+    let unblocked = match rows::relay_for_update(&tx, url).await? {
+        Some(l) if l.state == RelayState::Blocked => {
+            let now = time(clock);
+            rows::set_state(&tx, l.id, RelayState::Dormant, now, Some(now)).await?;
+            relay_state::log(
+                &tx,
+                l.id,
+                now,
+                Some(RelayState::Blocked),
+                RelayState::Dormant,
+                "relay-unblock",
+            )
+            .await?;
+            Unblocked::Dormant(relay_id(l.id))
+        }
+        Some(l) => Unblocked::NotBlocked {
+            relay: relay_id(l.id),
+            state: l.state,
+        },
+        None => Unblocked::NoRelay,
+    };
+    tx.commit().await.map_err(pg_error(at))?;
+    Ok(unblocked)
+}
+
+/// The discovery columns of a URL that the user names and that no source found before.
+fn operator(at: SystemTime) -> Discovery {
+    Discovery {
+        at,
+        source: "operator".to_owned(),
+        from: None,
+        last_mentioned_at: None,
+    }
+}
+
+/// The `relay` row of `url` in `state` since `at`, on its host (inserted when new), with the discovery columns `d`, and
+/// its id. The caller holds the URL lock and found no relay of the URL; `None` when a writer without that lock (an
+/// import) committed a row of the URL meanwhile, which stays as it is.
+async fn enter(
+    c: &impl GenericClient,
+    url: &RelayUrl,
+    state: RelayState,
+    at: SystemTime,
+    d: &Discovery,
+) -> Result<Option<i32>, Error> {
+    let host = rows::host(c, url).await?;
+    rows::insert_relay(c, url, host, state, at, d).await
+}
+
+/// Writes the result `v` of a validation attempt of `url` in the transaction `c`: the URL lock, the candidate row
+/// lock, then the time `at()`. Only a `waiting` candidate is written: `Failed` writes its attempt, `Refused` moves its
+/// next attempt, `Passed` removes it and enters the relay (`active`, health `unknown`, its discovery columns) with a
+/// `validated` log row. A candidate of a URL that is a relay already (two rows that an older binary left) goes, and
+/// the relay stays as it is. Returns whether the URL had a `waiting` candidate.
+pub(crate) async fn validated(
+    c: &impl GenericClient,
+    url: &RelayUrl,
+    v: &Validation,
+    at: impl FnOnce() -> SystemTime,
+) -> Result<bool, Error> {
+    rows::lock(c, url).await?;
+    if rows::candidate_for_update(c, url).await? != Some(Status::Waiting) {
+        return Ok(false);
+    }
+    let now = at();
+    match v {
+        Validation::Failed(attempt) => candidate::attempt(c, url, attempt).await,
+        Validation::Refused(until) => rows::refused(c, url, *until).await,
+        Validation::Passed => {
+            let taken = rows::take_candidate(c, url).await?;
+            if rows::relay_of(c, url).await?.is_some() {
+                return Ok(true);
+            }
+            let discovery = taken.unwrap_or_else(|| operator(now));
+            if let Some(id) = enter(c, url, RelayState::Active, now, &discovery).await? {
+                relay_state::log(c, id, now, None, RelayState::Active, "validated").await?;
+            }
+            Ok(true)
+        }
+    }
+}
+
+/// The id and host of the relay of `url` in the transaction `c`, entered when new (`Store::relay_host`): the URL lock,
+/// then the relay; with none, the host when new and an `active` relay at `at`, with the discovery columns of a
+/// candidate of the URL, `waiting` or `expired`, which goes, else of `source` at `at`.
+pub(crate) async fn relay_of_url(
+    c: &impl GenericClient,
+    url: &RelayUrl,
+    source: &str,
+    at: SystemTime,
+) -> Result<(i32, Option<i32>), Error> {
+    rows::lock(c, url).await?;
+    if let Some(known) = rows::relay_of(c, url).await? {
+        return Ok(known);
+    }
+    let discovery = rows::take_candidate(c, url)
+        .await?
+        .unwrap_or_else(|| Discovery {
+            at,
+            source: source.to_owned(),
+            from: None,
+            last_mentioned_at: None,
+        });
+    let host = rows::host(c, url).await?;
+    match rows::insert_relay(c, url, host, RelayState::Active, at, &discovery).await? {
+        Some(id) => Ok((id, Some(host))),
+        // A writer without the URL lock (an import) committed a row of the URL meanwhile: its id and host.
+        None => rows::relay_of(c, url)
+            .await?
+            .ok_or(Error::NoRelay { relay: 0 }),
+    }
+}

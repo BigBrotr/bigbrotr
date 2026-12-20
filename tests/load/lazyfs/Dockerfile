@@ -14,6 +14,12 @@ ARG TOML11_COMMIT=dcfe39a783a94e8d52c885e5883a6fbb21529019
 # spdlog v1.10.0
 ARG SPDLOG_SHA256=697f91700237dbae2326b90469be32b876b2b44888302afbc7aceb68bcfe8224
 RUN git clone https://github.com/dsrhaslab/lazyfs /lazyfs && cd /lazyfs && git checkout "$LAZYFS_COMMIT"
+# LazyFS refuses every rename flag with EINVAL, and ClickHouse then refuses CREATE OR REPLACE of an existing view and
+# EXCHANGE TABLES (renameat2 RENAME_EXCHANGE: "System call renameat2() is not supported", migration 0008, #1945). The
+# patch passes RENAME_NOREPLACE and RENAME_EXCHANGE to the folder below, as ext4, XFS and ZFS 2.2 take them, and
+# swaps the paths in the cache of LazyFS, so that unsynced pages follow their file.
+COPY rename-flags.patch /lazyfs/
+RUN git -C /lazyfs apply rename-flags.patch
 WORKDIR /lazyfs/libs/libpcache/build/_deps
 RUN git clone https://github.com/ToruNiina/toml11 toml-src && git -C toml-src checkout "$TOML11_COMMIT" \
     && git -C toml-src rev-parse HEAD | grep -qx "$TOML11_COMMIT"

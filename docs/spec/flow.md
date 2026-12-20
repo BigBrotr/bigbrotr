@@ -645,10 +645,10 @@ chain       epoch 88214      —        0.31 s          of 2.0 s              �
 engine      parts 87         —        —               150 / 300 / 600       merges 31%
 wanted      12,408 ids       6 m      8,000 /s fetch  of 5,000,000          ▯▯▯▯▯▯▯▯▯▯ 0%
 derived     id_index, tags   1.4 s    —               marked days 0
-bottleneck now: history bandwidth (60 MB/s). Idle: 24 cores, 81% of disk write.
+bottleneck now: history bandwidth (60 MB/s).
 ```
 
-`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle. `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
+`cps` = copies per second. The last line answers the question of this file: what limits now. It names no idle resource: no row holds the idle cores or the disk write, and no exit row reads them; a load test report that needs what stays idle is the trigger to add them (#1419). `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
 
 **History work.** `relays.history` counts the relays that history asks: the collected relays of class `nip77` or `paged` ([collect.md#class](collect.md#class)); it is 0 with `since = "none"`. `relays.history_done` counts those of them with no second of `created_at` left to ask. One rule says which seconds are left: "What history asks" of the scheduler ([collect.md#history-asks](collect.md#history-asks)). `status` has no rule of its own: collect counts both at its tick, and it takes a relay as done when the function that gives the plan of the scheduler the next window of that relay gives none. One code path gives both results, so `relays.history_done` is below `relays.history` exactly while the scheduler has a window left to ask. History work is left when `relays.history_done` is below `relays.history` or `governor.wanted` is above 0. `status` judges this on the fields of the document that it prints, so a reader of the document judges the same.
 
@@ -682,7 +682,7 @@ While `sole_source` is NULL ([#sole-source](#sole-source)) the last line is `sol
 
 The status page of the web interface shows the same stages ([web.md](web.md)).
 
-Release: v0.2 (`status`; the `Idle:` part of the bottleneck line waits for a source of the idle cores and the disk write), v0.3 (the politeness and spot-check lines; `rejected_inserts` in the `store` part of the `governor` row), v0.6 (status page).
+Release: v0.2 (`status`), v0.3 (the politeness and spot-check lines; `rejected_inserts` in the `store` part of the `governor` row), v0.6 (status page).
 
 <a id="load-test"></a>
 ## Flow tests
