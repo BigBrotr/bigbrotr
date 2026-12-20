@@ -172,8 +172,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         self.unsubscribe(&sub).await;
         let end = match answer {
-            // `Budget` does not come: a step waits for credit (`AtZero::Wait`).
-            Answer::Refused { .. } | Answer::Paused | Answer::Budget => return Err(NoResult),
+            // `Budget` and `NoPermit` do not come: a step reads with `AtZero::Wait` on the socket of `ready`.
+            Answer::Refused { .. } | Answer::Paused | Answer::Budget | Answer::NoPermit => {
+                return Err(NoResult);
+            }
             // A pause that began while the step waited: another socket of the host was refused, so this answer, or
             // its silence, is no measurement of the relay (as `Status::Refused` of step 2).
             _ if self.paused() => return Err(NoResult),
@@ -237,10 +239,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// A step may go out, and the history socket is open, dialled when there is none with the step's `reserve`
-    /// given back while it dials (`History::open`). A refused dial has gone the refusal path.
+    /// given back while it dials (`History::open`). A refused dial has gone the refusal path. A step stops at credit
+    /// 0 (`may_go`), so a `reserve` that does not come back at credit 0 after the dial gives no result either.
     async fn ready(&mut self, reserve: &mut Option<Permit>) -> Result<(), NoResult> {
         self.may_go()?;
-        self.socket = Some(self.open(reserve).await.map_err(|_| NoResult)?);
+        let socket = self.open(reserve, AtZero::End).await;
+        self.socket = Some(socket.map_err(|_| NoResult)?);
         Ok(())
     }
 

@@ -4,7 +4,9 @@
 //! that meets the pause does not wait for its end: the request ends `Paused`, its session `refused`
 //! (docs/spec/collect.md#backoff, rule 3). Once the socket is open the request goes out with the permit of its
 //! answer, as every history request does. One case for each history request of #1861: a page of a REQ walk, a body
-//! fetch, a NIP-77 session with its local set.
+//! fetch, a NIP-77 session with its local set. Taking the permits again is a new take under the credit: at credit 0
+//! a request whose session stops at credit 0 (a walk page or check, a `COUNT`) does not go out, and its session ends
+//! `budget` with no wait for credit (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks).
 //! Sources of truth: the pool's own count of the bytes in use (`Pool::in_use`); the per-address table, filled by the
 //! test by hand (`OTHER_SOCKETS` places of the address, `CONNECTIONS_PER_RELAY` connections of the hour); the replay
 //! relay's count of upgrades; the tap, which reads the pool when each request of the actor reaches it; and the start
@@ -18,6 +20,7 @@ mod common;
 mod history_dial {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
 
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::refusal::Pause;
@@ -56,8 +59,8 @@ mod history_dial {
         Walk,
         /// A body fetch of the relay's ten ids: it reserves 10 × 2,500 B.
         Fetch,
-        /// A NIP-77 session: its local set holds 1,000 × 40 B for the whole session; its first request, `COUNT`,
-        /// reserves nothing of its own.
+        /// A NIP-77 session: its local set holds 1,000 × 40 B for the whole session but for the dials of its socket;
+        /// its first request, `COUNT`, reserves nothing of its own.
         Sync,
     }
 
@@ -237,6 +240,17 @@ mod history_dial {
         assert_eq!(run.clock.unix_ms(), at, "the clock moved");
     }
 
+    /// Waits, with the paused clock held, until the history socket opens: the relay counts its upgrade.
+    async fn opened(s: &Setup, case: &str) {
+        for _ in 0..TURNS {
+            if s.upgrades() == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(s.upgrades(), 1, "{case}: the socket did not open");
+    }
+
     /// The reports up to the end of the work of `SESSION`; a spot check of a walk gets no ids, so it passes. The
     /// copies drop here, and their permits with them.
     async fn ended(run: &mut Run) -> Ended {
@@ -383,13 +397,7 @@ mod history_dial {
             s.run.pool.credit().set(1);
             drop(held);
             // The socket opens on loopback while the clock is held.
-            for _ in 0..TURNS {
-                if s.upgrades() == 1 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(s.upgrades(), 1, "{case}: the socket did not open");
+            opened(&s, &case).await;
             settle(&s.run).await;
             assert_eq!(s.held(), 0, "{case}");
             assert!(
@@ -402,6 +410,122 @@ mod history_dial {
             assert_eq!(pool.in_use(PoolKind::History), 0, "{case}");
             assert!(tap.log().iter().all(|f| !f.out), "{case}");
         }
+    }
+
+    /// When the governor removes the credit while a dial waits.
+    #[derive(Clone, Copy, Debug)]
+    enum Zero {
+        /// The credit is 0 when the socket opens.
+        AtTheOpen,
+        /// The credit is 1 B when the socket opens, so the permits that the dial gave back wait for room; then it
+        /// falls to 0.
+        WhileTheyWait,
+    }
+
+    /// The governor removes the credit while the dial of a history request waits for a place of a full address
+    /// (the failing input of the review of #1878). A walk page and the `COUNT` of a NIP-77 session stop at credit 0:
+    /// the permits that the dial gave back do not come back, nothing goes out, and the session ends `budget` at once,
+    /// also when the credit falls to 0 while they wait for room. Before the fix the walk waited for credit with no
+    /// end (no session end in 48 h of the paused clock). A body fetch waits for credit and holds no permit while it
+    /// waits. The socket stays: when the credit comes back, the work goes out on it, with no second connection.
+    #[tokio::test(start_paused = true)]
+    async fn credit_falls_to_zero_during_the_dial() {
+        for zero in [Zero::AtTheOpen, Zero::WhileTheyWait] {
+            for work in Work::ALL {
+                let case = format!("{work:?}, credit 0 {zero:?}");
+                let mut s = Setup::new().await;
+                let held = Wait::Place.hold(&s.run, s.tap.addr);
+                work.give(&s);
+                s.run.lookups.recv().await.unwrap();
+                settle(&s.run).await;
+                s.run.pool.credit().set(match zero {
+                    Zero::AtTheOpen => 0,
+                    Zero::WhileTheyWait => 1,
+                });
+                drop(held);
+                opened(&s, &case).await;
+                settle(&s.run).await;
+                assert_eq!(s.held(), 0, "{case}: a permit at the open");
+                s.run.pool.credit().set(0);
+                match work {
+                    Work::Walk | Work::Sync => assert_eq!(
+                        ended(&mut s.run).await,
+                        Ended::Session(Status::Budget),
+                        "{case}"
+                    ),
+                    Work::Fetch => settle(&s.run).await,
+                }
+                assert!(
+                    s.seen.lock().unwrap().is_empty(),
+                    "{case}: a request at credit 0"
+                );
+                assert_eq!(s.held(), 0, "{case}: at credit 0");
+                s.run.pool.credit().set(POOL_BYTES);
+                if !matches!(work, Work::Fetch) {
+                    work.give(&s);
+                }
+                assert_eq!(ended(&mut s.run).await, work.served(), "{case}");
+                assert_eq!(s.upgrades(), 1, "{case}: a second connection");
+                assert_eq!(s.first(), Some(work.reserved()), "{case}");
+                assert_eq!(s.held(), 0, "{case}: after the work");
+            }
+        }
+    }
+
+    /// The spot check of a walk must dial: the host of the relay reset the history connection while the walk waited
+    /// for the ids of its check, so the `CLOSE` of the page fails and the socket is gone. The governor removed the
+    /// credit meanwhile. The dial gives the rest of the page's reservation back, and at credit 0 it does not come
+    /// back: the check does not go out, as one with no reservation left, and the walk ends `budget` at its last
+    /// passed check (docs/spec/collect.md#spot-checks). Before the fix the check waited for credit with no end. The
+    /// id asked is one that the relay holds: a check that went out would end the session `inconsistent`.
+    #[tokio::test(start_paused = true)]
+    async fn check_that_must_dial_at_credit_0() {
+        let mut s = Setup::new().await;
+        Work::Walk.give(&s);
+        let session = loop {
+            if let Report::Checkpoint { session, .. } = s.run.next().await {
+                break session;
+            }
+        };
+        assert_eq!(s.upgrades(), 1);
+        // The pages of the walk, each `REQ` after the `CLOSE` of the one before.
+        let pages = s.seen.lock().unwrap().len();
+        s.tap.reset.notify_waiters();
+        settle(&s.run).await;
+        s.run.pool.credit().set(0);
+        s.run.actor.check(session, vec![s.ids[0]]);
+        assert_eq!(ended(&mut s.run).await, Ended::Session(Status::Budget));
+        assert_eq!(s.upgrades(), 2, "the check dialled");
+        assert_eq!(
+            s.seen.lock().unwrap().len(),
+            pages,
+            "a frame after the pages"
+        );
+        assert_eq!(s.held(), 0);
+    }
+
+    /// The class probe sends no step without history credit, as a walk sends no page (docs/spec/collect.md#scheduler,
+    /// "Budget"): a probe whose first dial waits for a place of a full address while the governor removes the credit
+    /// gives no result once the socket opens, with no step out and no permit held. Before the fix the first step,
+    /// which reserves no bytes, took its permit at credit 0, went out, and waited for credit to read its answer: no
+    /// result within the hour.
+    #[tokio::test(start_paused = true)]
+    async fn probe_at_credit_0_after_the_dial() {
+        let mut s = Setup::new().await;
+        let held = Wait::Place.hold(&s.run, s.tap.addr);
+        let result = s.run.actor.probe(s.ids.clone());
+        s.run.lookups.recv().await.unwrap();
+        settle(&s.run).await;
+        s.run.pool.credit().set(0);
+        drop(held);
+        let result = tokio::time::timeout(Duration::from_secs(3_600), result).await;
+        assert!(
+            matches!(result, Ok(Err(_))),
+            "a result, or a wait: {result:?}"
+        );
+        assert_eq!(s.upgrades(), 1);
+        assert!(s.seen.lock().unwrap().is_empty(), "a step at credit 0");
+        assert_eq!(s.held(), 0);
     }
 
     /// A restricted address: the name of the relay resolves to a private address, which the dial guard refuses

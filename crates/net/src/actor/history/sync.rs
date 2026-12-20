@@ -116,9 +116,9 @@ pub(super) enum Reconciled {
 impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One window of a NIP-77 relay against `local`: its session opens, the pieces are reconciled newest first, as
     /// a walk goes back from the end of its window, and the session ends with `remote_ids` summed over its pieces.
-    /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples;
-    /// a set that leaves no room in the whole history pool for one answer beside them can never run: `budget`, as
-    /// with no credit at the start.
+    /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples,
+    /// but for the dials of the history socket (`History::open`); a set that leaves no room in the whole history pool
+    /// for one answer beside them can never run: `budget`, as with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
         // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
         // id (finding on #611).
@@ -128,7 +128,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         local.sort_unstable();
         local.dedup();
         let held = local.len().saturating_mul(LOCAL_ID_BYTES);
-        // The answers of the samples are reserved with the set, so the checks go out at credit 0 too.
+        // The answers of the samples are reserved with the set, so the checks go out at credit 0 too, on a socket
+        // that needs no dial (docs/spec/collect.md#spot-checks).
         let answers = if self.ctx.shared.samples {
             SAMPLE_BYTES
         } else {
@@ -562,8 +563,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// the request not checkable. The copies are `req` copies of the session, as the bodies of a fetch: their
     /// sightings stay whatever the status. The status of the session: `violation` for a need id still not served,
     /// else `inconsistent` for a served have or held-elsewhere id, else `ok`. A request that cannot go out ends it
-    /// as one of the walk: `refused` in a host pause or at a refusal, `budget` at credit 0 with the reservation spent,
-    /// `interrupted` for a failed dial or send and at `stop`; the 1% rule `violation`.
+    /// as one of the walk: `refused` in a host pause or at a refusal, `budget` at credit 0 with the reservation spent
+    /// or given back for a dial (`History::open`), `interrupted` for a failed dial or send and at `stop`; the 1% rule
+    /// `violation`.
     async fn spot(&mut self, session: SessionId, s: &mut Running, answers: Permit) -> Status {
         let (reply, given) = oneshot::channel();
         self.ctx.report(Report::Samples { session, reply }).await;
@@ -638,7 +640,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Answer::Lost | Answer::Unsent => Some(Status::Interrupted),
                 Answer::Violation => Some(Status::Violation),
                 Answer::Refused { .. } | Answer::Paused => Some(Status::Refused),
-                Answer::Budget => Some(Status::Budget),
+                Answer::Budget | Answer::NoPermit => Some(Status::Budget),
             };
             if ended.is_some() {
                 break;
@@ -682,14 +684,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// none (`History::open`), with the NIP-77 message limit, after its first take of the bytes of `reserve` from the
     /// bandwidth budget and the slot of the host ceiling. `Err`: `refused` for a refused upgrade (the host pause
     /// began), for a pause that the dial met, or for one that began while the request waited for its slot (the socket
-    /// stays); else `interrupted`: the dial or the send failed, or `stop`, and the socket is gone.
+    /// stays); `budget` when the permits that the dial gave back do not come back at credit 0, as a new request does
+    /// not go out at credit 0 (`may_ask`; the socket stays); else `interrupted`: the dial or the send failed, or
+    /// `stop`, and the socket is gone.
     async fn request(
         &mut self,
         text: String,
         reserve: &mut Option<Permit>,
     ) -> Result<Socket, Status> {
-        let mut socket = self.open(reserve).await.map_err(|answer| match answer {
+        let opened = self.open(reserve, AtZero::End).await;
+        let mut socket = opened.map_err(|answer| match answer {
             Answer::Refused { .. } | Answer::Paused => Status::Refused,
+            Answer::NoPermit => Status::Budget,
             _ => Status::Interrupted,
         })?;
         let reserved = reserve.as_ref().map_or(0, Permit::bytes);
