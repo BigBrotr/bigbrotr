@@ -108,6 +108,11 @@ pub(super) enum Toward {
     },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End(SessionEnd),
+    /// A live recovery of `relay` ended: history asks its asked window (docs/spec/collect.md#recovery-windows).
+    Recovered {
+        relay: RelayId,
+        window: bigbrotr_core::Window,
+    },
 }
 
 /// A body that came for a session of the runner: `server` served it, at `at_ms`.
@@ -201,6 +206,14 @@ impl Hub {
         let mut s = self.state();
         s.closed = true;
         s.tallies = Tallies::default();
+    }
+
+    /// A live recovery of `relay` that asked `window` ended: the runner reads it before its row is acknowledged.
+    fn recovered(&self, relay: RelayId, window: bigbrotr_core::Window) {
+        if !self.state().closed {
+            // A runner that has ended reads nothing.
+            let _ = self.tx.send(Toward::Recovered { relay, window });
+        }
     }
 
     /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
@@ -566,6 +579,21 @@ impl Stage {
                 }
             }
             Report::SessionEnd(e) => {
+                // A live recovery: its asked window `[since, t_to)` goes to history (`store::Store::recoveries`).
+                if e.method == Method::Req
+                    && e.gap_from_ms.is_some()
+                    && let Some(hub) = &self.hub
+                    && let Some(since) = Asked::parse(&e.filter).since
+                    && since < e.window.t_to
+                {
+                    hub.recovered(
+                        e.relay,
+                        bigbrotr_core::Window {
+                            t_from: since,
+                            t_to: e.window.t_to,
+                        },
+                    );
+                }
                 // A history session of the runner: it writes the final row when its wanted ids are done.
                 let e = match &self.hub {
                     Some(hub) => match hub.ended(e) {

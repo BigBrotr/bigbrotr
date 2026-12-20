@@ -20,6 +20,11 @@
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
 //!
+//! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) also reads its
+//! history sessions that ended refused and the asked windows of its closed live recoveries: from the store at each
+//! step, and from each end before its epoch is acknowledged (the runner's own ends; `Toward::Recovered` from the
+//! stage), so a refused window or a recovery window is never read late for one step.
+//!
 //! The months of the open windows go to the chain as its hot months of history (`Hot::History`,
 //! docs/spec/flow.md#epoch, "Hot and cold months"): a window's month is hot before its first session starts and stays
 //! hot until the window closes, so the rows of its sessions never wait in a cold buffer.
@@ -170,6 +175,11 @@ pub(super) struct Runner {
     /// always starts at the cursor that its session moved, and the plan asks only below the cursor, so this is how
     /// the plan reads a written window whose epoch waits for its acknowledgement.
     pos: HashMap<RelayId, u64>,
+    /// The refused history windows of each relay: those of the store at the last step and each end since.
+    refused: HashMap<RelayId, Vec<plan::Refused>>,
+    /// The asked windows of the closed live recoveries of each relay: those of the store at the last step and each end
+    /// since.
+    recovered: HashMap<RelayId, Vec<Window>>,
     served: BTreeMap<RelayId, u64>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
@@ -207,6 +217,8 @@ impl Runner {
             probed_tx,
             probed_rx,
             pos: HashMap::new(),
+            refused: HashMap::new(),
+            recovered: HashMap::new(),
             served: BTreeMap::new(),
             ready: Vec::new(),
             now: SystemTime::UNIX_EPOCH,
@@ -469,8 +481,23 @@ impl Runner {
         let now_ms = unix_ms(now);
         self.served = self.store.served(now).await?;
         let mut covered = self.store.covered().await?;
-        let mut relays = Vec::new();
         let actors: Vec<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        let mut refused = self.store.refused().await?;
+        let mut recovered = self.store.recoveries().await?;
+        for &relay in &actors {
+            let stored = refused.remove(&relay).unwrap_or_default();
+            let stored = stored.into_iter().map(|r| plan::Refused {
+                status: r.status,
+                top: r.t_to,
+                started_ms: r.started_ms,
+            });
+            union(self.refused.entry(relay).or_default(), stored);
+            let stored = recovered.remove(&relay).unwrap_or_default();
+            union(self.recovered.entry(relay).or_default(), stored);
+        }
+        self.refused.retain(|r, _| actors.contains(r));
+        self.recovered.retain(|r, _| actors.contains(r));
+        let mut relays = Vec::new();
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
                 continue;
@@ -513,6 +540,10 @@ impl Runner {
                 wanted,
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
                 covered: covered.remove(&relay).unwrap_or_default(),
+                broad_filters: p.probe.broad_filters_refused == Some(true),
+                probed_at: p.probe.probed_at.map(unix_ms),
+                refused: self.refused.get(&relay).cloned().unwrap_or_default(),
+                recovered: self.recovered.get(&relay).cloned().unwrap_or_default(),
             });
         }
         let inputs = Inputs {
@@ -701,6 +732,9 @@ impl Runner {
                     .await
             }
             Toward::End(e) => self.ended(e).await,
+            Toward::Recovered { relay, window } => {
+                union(self.recovered.entry(relay).or_default(), [window]);
+            }
         }
     }
 
@@ -858,13 +892,25 @@ impl Runner {
             .collect();
         let mut moves = Vec::new();
         let covered = !e.window.is_empty();
+        let refused = self.refused.entry(run.relay).or_default();
+        if matches!(
+            e.status,
+            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
+        ) {
+            union(
+                refused,
+                [plan::Refused {
+                    status: e.status,
+                    top: e.window.t_to,
+                    started_ms: e.started_ms,
+                }],
+            );
+        }
         if covered {
-            // The cursor moves only down, to the bottom of a written window (docs/spec/collect.md#recovery-windows).
-            let lower = self
-                .pos
-                .get(&run.relay)
-                .is_none_or(|&p| e.window.t_from < p);
-            if lower {
+            // The cursor moves only down, to the bottom of a written window that starts below the top of the range:
+            // a session on a recovery window at or above it moves nothing (docs/spec/collect.md#recovery-windows).
+            let top = plan::top(self.pos.get(&run.relay).copied(), refused, unix_s(self.now));
+            if e.window.t_from < top {
                 self.pos.insert(run.relay, e.window.t_from);
                 moves.push(CursorMove {
                     relay: run.relay,
@@ -988,6 +1034,15 @@ fn broad_filters(p: &Probed) -> Option<bool> {
         }
     }
     flag
+}
+
+/// Adds each of `new` that `held` does not hold yet.
+fn union<T: PartialEq>(held: &mut Vec<T>, new: impl IntoIterator<Item = T>) {
+    for t in new {
+        if !held.contains(&t) {
+            held.push(t);
+        }
+    }
 }
 
 fn e_is_neg(class: Class) -> bool {
