@@ -73,6 +73,11 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    --local, the owner's flag: every gate runs on this host: tools/gate full --no-status <commit> ($GATE in its place
    only in the self-test; a real run ignores GATE with a line), with GATE_TRAIN=1: this gate keeps its priority,
    every other gate runs at a lower one (tools/gate, "Priority").
+   Hosted dev is red: the newest push run of ci.yml on dev with a verdict (a cancelled run has none) is red, a job
+   that a train run has too (TRAIN_JOBS) failed in it, and the reporter issue "ci/<job> failed" of that job is open.
+   A hosted train would be red for the reason dev is, so the gates of this train run on this host, as with --local,
+   with the line "hosted dev is red (#N): local gate". Each run of this tool reads it again: a green push run on
+   dev, or the closed issue, and the gate is a hosted run again. A gh call that fails here: the hosted gate.
    A train whose tree passed before (.git/green-trees) is not gated again. The gate line logs the seconds, "N tests"
    when the gate prints them (a hosted run: the sum of its shares) and the hosted run.
 3. Red, a hosted train: one round of runs at the same time, so a red train costs the time of one more run, not of
@@ -127,6 +132,7 @@ REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}  # t
 PAGE, MAX_PRS = 40, 100   # commits and their authors make GitHub count about 10,500 nodes per PR; the limit is 500,000
 DEFECT_HOURS = 24         # as tools/next: a red dev older than this stops the run
 RED_DEV = "gate/dev failed"  # the reporter issue of a dev that is red twice in a row
+TRAIN_JOBS = ("tests", "checks", "release-build")  # the jobs of a push run of dev that a train run has too (ci.yml)
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
 POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a run to appear; for a run to end (its
@@ -253,6 +259,29 @@ def holding(issues, trusted):
     """The open issues that hold critical PRs: the reporter issue RED_DEV only."""
     return [i["number"] for i in issues if red_issue(i, trusted) and i["title"].strip() == RED_DEV]
 
+def hosted_red(issues, trusted):
+    """The open reporter issue "ci/<job> failed" of a job of TRAIN_JOBS that failed in the newest push run of ci.yml
+    on dev with a verdict; None when that run is green, when no such job failed in it (cargo audit and fuzz are in
+    no train run), when its issue is not open, or when gh does not answer. A push run cancels the one before it on
+    dev, so a cancelled run is passed over. issues: the open issues; no call to gh when none of them is such an issue."""
+    found = {i["title"].strip(): i["number"] for i in issues if red_issue(i, trusted)}
+    if not any("ci/%s failed" % job in found for job in TRAIN_JOBS):
+        return None
+    runs = gh_json("run", "list", "--workflow", "ci.yml", "--branch", "dev", "--event", "push", "--status", "completed", "--limit", "20",
+                   "--json", "databaseId,conclusion") or []
+    last = next((r for r in runs if r.get("conclusion") in ("success", "failure")), None)
+    if not last or last["conclusion"] == "success":
+        return None
+    jobs = (gh_json("run", "view", str(last["databaseId"]), "--json", "jobs") or {}).get("jobs") or []
+    failed = {j["name"].split()[0] for j in jobs if j.get("conclusion") == "failure"}  # "tests 2/4" is the job tests
+    return next((found["ci/%s failed" % job] for job in TRAIN_JOBS if job in failed and "ci/%s failed" % job in found), None)
+
+def place(local, cars, issues, trusted):
+    """Where the gates of a train run: (far, note). far: on hosted CI. Not far: on this host, by --local (local) or
+    because hosted dev is red (hosted_red); note is then the line of the log that says why."""
+    red = None if local or not cars else hosted_red(issues, trusted)
+    return not local and not red, "hosted dev is red (#%d): local gate" % red if red else ""
+
 def denied_paths(text):
     """The repository paths of the Edit(...) deny rules of .claude/settings.json (text); a host path Edit(//...) is not one."""
     rules = json.loads(text or "{}").get("permissions", {}).get("deny", [])
@@ -302,6 +331,7 @@ def open_prs(approved=()):
     issues = json.loads(run("gh", "issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title,labels,author,body").stdout)
     has = lambda i, name: any(l["name"] == name for l in i.get("labels") or [])
     open_prs.blocked = {i["number"] for i in issues if has(i, "blocked")}
+    open_prs.issues, open_prs.trusted = issues, trusted
     red = holding(issues, trusted)
     settings = os.path.join(".claude", "settings.json")
     denied = denied_paths(open(settings, encoding="utf-8").read() if os.path.exists(settings) else "")
@@ -707,7 +737,7 @@ def sweep(repo, closed, day, mark=None):
         out.write(day + "\n")
     return gone
 
-def train(repo, cars, local=False, far=False):
+def train(repo, cars, local=False, far=False, note=""):
     """local (the self-test only): the cars are branches of origin, and the train lands with a push. far: each gate
     is a run of hosted CI; with no verdict from it the train ends: nothing merges. train.moved: a PR was merged or
     dropped, so the next train may hold other PRs (step 5)."""
@@ -721,6 +751,7 @@ def train(repo, cars, local=False, far=False):
     if not cars:
         return print("train: empty") or 0
     stamp(repo)
+    note and log(repo, note)  # why the gates of this train run on this host (main)
     log(repo, "train: " + " ".join(c["name"] for c in cars))
     base = git("rev-parse", "origin/dev", cwd=repo)
     try:
@@ -773,7 +804,12 @@ if a[:2] == ["workflow", "run"]:  # hosted CI: a run of the branch; its conclusi
     with open(tmp + "/runs", "a") as f:
         f.write(json.dumps({"conclusion": states[0] or ("failure" if p.returncode else "success"), "log": p.stdout + p.stderr}) + "\n")
     print("https://github.com/o/r/actions/runs/%d" % len(open(tmp + "/runs").readlines()))
-if a[:2] == ["run", "view"]:
+dev = json.loads(os.environ.get("FAKE_DEV", "{}"))  # the push runs of dev: {"list": [a run, ...], "jobs": [a job of each, ...]}
+if a[:2] == ["run", "list"]:
+    print(json.dumps(dev.get("list", [])))
+if a[:2] == ["run", "view"] and a[-1] == "jobs":
+    print(json.dumps({"jobs": dev["jobs"]}))
+elif a[:2] == ["run", "view"]:
     r, at = json.loads(open(tmp + "/runs").readlines()[int(a[2]) - 1]), "\t2026-01-01T00:00:00.0000000Z "
     if "--log-failed" in a:
         print("".join("tests 1/4\tShare 1/4%s\x1b[36;1m%s\x1b[0m\n" % (at, l) for l in r["log"].splitlines()) + "gate\tEach share" + at + "false")
@@ -1240,13 +1276,61 @@ def self_test():
         assert "!" + on_train in when("long") and "!" + on_train in when("fuzz-targets"), "no long job and no fuzz on a train branch"
         assert "github.ref == 'refs/heads/dev'" in when("report"), "a reporter issue only for dev"
         assert re.search(r"^    needs: \[changed, tests, checks, release-build, long\]$", job("gate"), re.M) and on_train in job("gate"), "the one result of the run"
+        reported = re.search(r"^    needs: \[(.*)\]$", job("report"), re.M).group(1).split(", ")
+        assert all(re.search(r"^  %s:$" % j, yml, re.M) and j in reported for j in TRAIN_JOBS), "each job of TRAIN_JOBS has its reporter issue"
+        print("--- hosted dev is red (a red push run by a job of a train run, its reporter issue open): the gates run on this host; else hosted")
+        ci = lambda n, name, who="github-actions": {"number": n, "title": "ci/%s failed" % name, "author": {"login": who}}
+        def dev_runs(*conclusions, failed=("tests 2/4",)):  # the push runs of dev, newest first, and the jobs of each
+            names = ("changed", "tests 1/4", "tests 2/4", "checks", "release-build", "long", "gate", "report")
+            os.environ["FAKE_DEV"] = json.dumps({"list": [{"databaseId": 900 + n, "conclusion": c} for n, c in enumerate(conclusions)],
+                                                 "jobs": [{"name": j, "conclusion": "failure" if j in failed + ("gate",) else "success"} for j in names]})
+        dev_runs("cancelled", "failure", "success")
+        before = len(calls())
+        assert hosted_red([ci(34, "tests")], {"o"}) == 34 and calls()[before:] == [
+            "run list --workflow ci.yml --branch dev --event push --status completed --limit 20 --json databaseId,conclusion", "run view 901 --json jobs"], calls()[before:]
+        assert hosted_red([ci(33, "long"), ci(34, "tests", "o"), {"number": 35, "title": "x"}], {"o"}) == 34, "the issue of the job that failed, by a trusted login too"
+        before = len(calls())
+        assert hosted_red([ci(33, "long"), ci(36, "fuzz"), {"number": 35, "title": "ci/tests failed later"}], {"o"}) is None and len(calls()) == before, \
+            "a red push run but no open issue of a train job: hosted, and no call to gh"
+        assert hosted_red([ci(34, "tests", "x")], {"o"}) is None, "the issue of a stranger counts for nothing"
+        dev_runs("cancelled", "success", "failure")
+        assert hosted_red([ci(34, "tests")], {"o"}) is None, "the newest push run with a verdict is green: hosted"
+        dev_runs("failure", failed=("long",))
+        assert hosted_red([ci(33, "long"), ci(34, "tests")], {"o"}) is None, "red by cargo audit, which no train run has: hosted"
+        dev_runs("failure", failed=("checks", "release-build"))
+        assert hosted_red([ci(34, "tests"), ci(37, "release-build")], {"o"}) == 37, "the open issue of a job that failed in that run"
+        dev_runs("cancelled", "cancelled")
+        assert hosted_red([ci(34, "tests")], {"o"}) is None, "no push run with a verdict: hosted"
+        os.environ.pop("FAKE_DEV")
+        assert hosted_red([ci(34, "tests")], {"o"}) is None, "gh lists no run: hosted"
+        branches(("r1", "r1.txt"), ("r2", "r2.txt"), ("r3", "r3.txt"))
+        cars = lambda *names: [{"name": b, "head": "origin/" + b, "title": b} for b in names]
+        def placed(names, issues, by_flag=False):  # a train with its gates where place puts them: (far, its log lines, its gh calls)
+            os.environ["GATE"], before = gate_sh, len(calls())
+            where, note = place(by_flag, cars(*names), issues, {"o"})
+            assert train(work, cars(*names), local=True, far=where, note=note) == 0
+            return where, open(loop).read().split("\n--- ")[-1], calls()[before:]
+        dev_runs("failure")
+        where, text, made = placed(["r1"], [ci(34, "tests")])
+        assert not where and re.search(r" train\nhosted dev is red \(#34\): local gate\ntrain: r1\ngate: green in \d+s \(train of 1\)\nmerged: r1;", text), text
+        assert not any(c.startswith("workflow run") for c in made), "no hosted run while hosted dev is red\n%s" % made
+        dev_runs("success", "failure")  # the next push run on dev is green: the train goes back to hosted gates by itself
+        where, text, made = placed(["r2"], [ci(34, "tests")])
+        assert where and "hosted dev" not in text and re.search(r"gate: green in \d+s, 12 tests \(train of 1\), run \d+\nmerged: r2;", text), text
+        assert sum(c.startswith("workflow run") for c in made) == 1, made
+        dev_runs("failure")
+        where, text, made = placed(["r3"], [])  # a red push run, no reporter issue: hosted, as before
+        assert where and "hosted dev" not in text and ", run " in text and "merged: r3;" in text, text
+        assert place(True, cars("r3"), [ci(34, "tests")], {"o"}) == (False, "") and place(False, [], [ci(34, "tests")], {"o"}) == (True, ""), "--local says no reason; an empty train asks nothing"
+        os.environ.pop("FAKE_DEV")
     print("self-test ok")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--max", type=int, default=0, help="at most N PRs per train (default: all)")
     ap.add_argument("--owner", type=int, action="append", default=[], metavar="N", help="the owner sends PR N, which changes a protected path, to the train")
-    ap.add_argument("--local", action="store_true", help="the owner only: gate on this host (tools/gate full), not on hosted CI")
+    ap.add_argument("--local", action="store_true", help="the owner only: gate on this host (tools/gate full), not on hosted CI; "
+                    "a train does it by itself while hosted dev is red")
     ap.add_argument("--steps", action="store_true", help="print the step of each open PR as JSON; merge nothing")
     ap.add_argument("--self-test", action="store_true", help="run trains against a bare repository and a fake gh in a temporary directory")
     opt = ap.parse_args()
@@ -1280,7 +1364,8 @@ def main():
     record(".", rows, open_prs.blocked)
     cars = cars_of(rows, opt.max)
     git("fetch", "--quiet", "origin", "dev", *["pull/%d/head" % c["number"] for c in cars], cwd=".")
-    code = train(os.getcwd(), cars, far=not opt.local)
+    far, note = place(opt.local, cars, open_prs.issues, open_prs.trusted)
+    code = train(os.getcwd(), cars, far=far, note=note)
     if run("git", "symbolic-ref", "--short", "HEAD", check=False).stdout.strip() == "dev" and \
             run("git", "merge", "--ff-only", "--quiet", "origin/dev", check=False).returncode:
         print("the checkout cannot follow dev: the run stops (docs/LOOP.md)")
