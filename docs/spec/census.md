@@ -684,7 +684,7 @@ One row per check per subject per round in `checks` (ClickHouse), never updated,
 | `reason` | closed list below; empty only with plain `ok` |
 | `reason_text` | the raw text of the relay or the error, with URLs and addresses replaced by placeholders, at most 200 characters |
 | `http_status` | the HTTP status when the reason is `http`, and the upgrade status for `http` checks |
-| `ms` | duration of the phase; empty when not reached. `open`: TCP connect start to upgrade complete |
+| `ms` | duration of the phase; empty when not reached. `open`: TCP connect start to upgrade complete. A `read` row of collect: empty also when collect stopped reading the socket (a brake of its own) between the `REQ` and the answer, because the time of the answer is then not known |
 | `dns_ms`, `tcp_ms`, `tls_ms`, `upgrade_ms` | `open`: the time of each phase; empty when not reached or not used (`dns_ms` for an IP literal or an overlay name, `tls_ms` for `ws`) |
 | `family`, `ip` | v4 or v6, and the address used (`open`, `dns`, `ssl`) |
 | `tcp_v4`, `tcp_v6` | `open` of the census: the TCP outcome of each family: `ok`, `not-tried` (the other family connected first), `timeout`, `port-closed`, `unreachable`, `monitor` (no route on this host); empty when the host has no address of that family |

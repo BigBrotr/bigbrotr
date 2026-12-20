@@ -1,6 +1,8 @@
 //! The messages of the live socket (docs/spec/collect.md#live, docs/spec/collect.md#verification): each frame to
 //! its session, the marks of the message limit, `EOSE` and `CLOSED`, and the end of the sessions of the socket.
 
+use std::time::Duration;
+
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::relay_state::CheckReason;
@@ -14,7 +16,7 @@ use super::{
     Actor, After, Cause, Conn, EOSE_WAIT, GAP, LIVE_DROPS, LIVE_DROPS_SPAN, RENEW, close_live_sub,
     pooled, req_close, running, settle, stop_reading, unwant_live,
 };
-use crate::actor::{GOODBYE_WAIT, Report, Running, Stop, unix_s};
+use crate::actor::{FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, delivery, unix_s};
 use crate::dial::Resolve;
 use crate::limit::Mark;
 use crate::msg::{Filter, RelayMsg};
@@ -62,6 +64,63 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let report = self.ctx.open_row(&s);
         self.emit(c, report).await;
         s
+    }
+
+    /// With `Shared::evidence`: a message of the relay at `at` (`text`, or a pong for `None`) that counts in
+    /// `Report::Delivered`.
+    pub(super) async fn deliver(&mut self, c: &mut Conn, text: Option<&[u8]>, at: i64) {
+        if !self.ctx.shared.evidence {
+            return;
+        }
+        let event = match text.map(delivery) {
+            None => false,
+            Some(Some(event)) => event,
+            Some(None) => return,
+        };
+        if let Some(done) = self.delivered.add(self.ctx.relay, at, event) {
+            self.emit(c, Report::Delivered(done)).await;
+        }
+    }
+
+    /// Whether `text`, read at the clock time `read_at`, is the first answer of the live `REQ` that waits for one
+    /// (`answered`). Decided when the frame is read, before it waits for its live permit: a wait of ours is no delay
+    /// of the relay.
+    pub(super) async fn first_answer(&mut self, c: &mut Conn, text: &[u8], read_at: Duration) {
+        if c.live.awaits.is_none() {
+            return;
+        }
+        let answer = match RelayMsg::parse(text) {
+            Ok(RelayMsg::Event { sub, .. }) if sub == c.live.sub => FirstAnswer::Event,
+            Ok(RelayMsg::Eose { sub }) if sub == c.live.sub => FirstAnswer::Eose,
+            Ok(RelayMsg::Closed { sub, message, .. }) if sub == c.live.sub => {
+                FirstAnswer::Closed(message)
+            }
+            Ok(RelayMsg::Other) if RelayMsg::kind(text).as_deref() == Some("AUTH") => {
+                FirstAnswer::Auth
+            }
+            _ => return,
+        };
+        self.answered(c, answer, read_at).await;
+    }
+
+    /// `answer` at the clock time `at`, when the live `REQ` waits for its first one (`Report::Answered`). Its delay
+    /// is known only when the socket was read all the time since the `REQ`. It is taken on the monotonic clock, as
+    /// the phases of the dial: the system clock can step between the `REQ` and the answer.
+    pub(super) async fn answered(&mut self, c: &mut Conn, answer: FirstAnswer, at: Duration) {
+        let Some(a) = c.live.awaits.take() else {
+            return;
+        };
+        let delay = at.saturating_sub(c.live.asked_at);
+        let report = Report::Answered {
+            relay: self.ctx.relay,
+            asked_ms: a.asked_ms,
+            ms: a
+                .unread
+                .is_zero()
+                .then(|| i64::try_from(delay.as_millis()).unwrap_or(i64::MAX)),
+            answer,
+        };
+        self.emit(c, report).await;
     }
 
     /// `Ctx::refused` through `emit`.
@@ -244,10 +303,20 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// again; past `LIVE_DROPS` in `LIVE_DROPS_SPAN` the running live session holds the gap and reads on, as the
     /// recovery `req` does, so the socket stays and the session rows stay bounded. A message that is no `EVENT` (a
     /// `CLOSED`, an `EOSE`) cannot be read, so the socket ends, every session with the gap. At its `Tail` the rest of
-    /// its bytes count in the session of its subscription that runs then.
-    pub(super) async fn dropped(&mut self, c: &mut Conn, mark: Mark, at: i64) -> Option<After> {
+    /// its bytes count in the session of its subscription that runs then. `at` and `read_at`: the Unix and the clock
+    /// time of its read.
+    pub(super) async fn dropped(
+        &mut self,
+        c: &mut Conn,
+        mark: Mark,
+        at: i64,
+        read_at: Duration,
+    ) -> Option<After> {
         let (head, bytes) = match mark {
-            Mark::Head { head, bytes } => (head, bytes),
+            Mark::Head { head, bytes } => {
+                self.deliver(c, Some(&head), at).await;
+                (head, bytes)
+            }
             Mark::Tail { bytes } => {
                 let sub = c.dropping.take()?;
                 let s = running(c, &sub)?;
@@ -266,6 +335,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             return Some(self.close(c, at, Cause::MessageLimit).await);
         };
+        if sub == c.live.sub {
+            self.answered(c, FirstAnswer::Event, read_at).await;
+        }
         let s = self.session(c, &sub, at).await?;
         s.messages += 1;
         s.bytes = s.bytes.saturating_add(bytes);

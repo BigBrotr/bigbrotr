@@ -12,6 +12,7 @@ pub mod coverage;
 pub mod dedupe;
 pub mod disk;
 pub mod governor;
+pub mod lookup;
 pub mod metrics;
 pub mod migrations;
 pub mod ops;

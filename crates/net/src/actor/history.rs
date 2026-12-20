@@ -25,10 +25,13 @@ use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::{Control, Ctx, GOODBYE_WAIT, LocalSet, Report, Running, request, stop_signal, write};
+use super::{
+    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, request,
+    stop_signal, write,
+};
 use crate::addr::{Kind, RequestSlot};
 use crate::bandwidth::Take;
-use crate::dial::{self, Resolve, Socket};
+use crate::dial::{Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
@@ -91,6 +94,8 @@ pub(super) struct History<R> {
     frame_limit: usize,
     /// The bytes of the history permit that the local set of the running NIP-77 session holds.
     local: u64,
+    /// What the history socket received in the bucket that runs (`Report::Delivered`).
+    delivered: Deliveries,
 }
 
 /// The history subscription of a walk, a fetch or a probe step: its id, whether a request went out on it, and
@@ -197,6 +202,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
             local: 0,
+            delivered: Deliveries::default(),
         }
     }
 
@@ -222,10 +228,38 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Some(Work::Probe { ids, reply }) => self.probe(&ids, reply).await,
                 None => break,
             }
-            // Between two items the actor holds no history permit.
+            // Between two items the actor holds no history permit, and collect has the deliveries of the item.
             self.credit(&None);
+            self.deliveries_done().await;
         }
         self.close().await;
+        self.deliveries_done().await;
+    }
+
+    /// The bucket in progress to collect (`Report::Delivered`).
+    async fn deliveries_done(&mut self) {
+        if let Some(done) = self.delivered.0.take() {
+            self.ctx.report(Report::Delivered(done)).await;
+        }
+    }
+
+    /// With `Shared::evidence`: a message of the relay at `at` (`text`, or a pong for `None`) that counts in
+    /// `Report::Delivered`. The wait for room in the channel of collect is our own brake, not silence of the relay:
+    /// it moves `deadline` (docs/spec/collect.md#req-walk, rule 7).
+    async fn deliver(&mut self, text: Option<&[u8]>, at: i64, deadline: &mut Duration) {
+        if !self.ctx.shared.evidence {
+            return;
+        }
+        let event = match text.map(delivery) {
+            None => false,
+            Some(Some(event)) => event,
+            Some(None) => return,
+        };
+        if let Some(done) = self.delivered.add(self.ctx.relay, at, event) {
+            let before = self.ctx.shared.clock.now();
+            self.ctx.report(Report::Delivered(done)).await;
+            *deadline += self.ctx.shared.clock.now().saturating_sub(before);
+        }
     }
 
     /// One window: its session opens, the walk reads it page by page with its spot checks, and the session ends
@@ -770,7 +804,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let clock = self.ctx.shared.clock.clone();
         self.credit(reserve);
         let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
-        let text = loop {
+        let (text, at) = loop {
             let wait = deadline.saturating_sub(clock.now());
             let starved = socket.ws.get_ref().starved();
             let frame = tokio::select! {
@@ -787,20 +821,24 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match frame {
                 Some(Some(Ok(Message::Text(text)))) => {
                     self.ctx.served(text.len());
-                    break Bytes::from(text);
+                    let at = clock.unix_ms();
+                    self.deliver(Some(text.as_bytes()), at, deadline).await;
+                    break (Bytes::from(text), at);
                 }
                 // A mark of `limit::Limit`, which drops every binary message of the relay: the `Head` of a message
                 // above the limit, the first mark of the socket. The bytes read of the message count.
                 Some(Some(Ok(Message::Binary(_)))) => {
-                    if let Some(s) = s.as_mut() {
-                        let limit = socket.ws.get_mut();
-                        if let Some(Mark::Head { bytes, .. }) = limit.mark() {
+                    let limit = socket.ws.get_mut();
+                    let mark = limit.mark();
+                    let unmarked = limit.unmarked();
+                    if let Some(Mark::Head { head, bytes }) = mark {
+                        self.deliver(Some(&head), clock.unix_ms(), deadline).await;
+                        if let Some(s) = s.as_mut() {
                             s.messages += 1;
-                            s.bytes = s
-                                .bytes
-                                .saturating_add(bytes)
-                                .saturating_add(limit.unmarked());
+                            s.bytes = s.bytes.saturating_add(bytes).saturating_add(unmarked);
                         }
+                    }
+                    if let Some(s) = s.as_mut() {
                         s.message_limit = true;
                     }
                     return Read::Limit;
@@ -813,13 +851,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     return Read::Limit;
                 }
+                Some(Some(Ok(Message::Pong(_)))) => {
+                    self.deliver(None, clock.unix_ms(), deadline).await;
+                }
                 // A ping gets its pong from the WebSocket layer; it answers no request.
-                Some(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)))) => {}
+                Some(Some(Ok(Message::Ping(_) | Message::Frame(_)))) => {}
                 None => return Read::Silent,
                 Some(None | Some(Ok(Message::Close(_)) | Err(_))) => return Read::Closed,
             }
         };
-        let at = clock.unix_ms();
         let before = clock.now();
         let permit = tokio::select! {
             biased;
@@ -886,10 +926,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn dial(&mut self) -> Result<Socket, Answer> {
         let s = &self.ctx.shared;
         let most = s.limits.message_max.max(s.limits.neg_message_max);
-        let dialled = tokio::select! {
-            biased;
-            () = stop_signal(&mut self.stopped) => return Err(Answer::Lost),
-            d = dial::dial(&self.ctx.url, &s.guard, s.resolver.as_ref(), &s.table, Kind::Other, most) => d,
+        let Some(dialled) = self.ctx.dial(Kind::Other, most, &mut self.stopped).await else {
+            return Err(Answer::Lost);
         };
         match dialled {
             Ok(mut open) => {
