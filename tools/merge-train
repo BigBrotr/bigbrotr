@@ -113,12 +113,12 @@ REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}  # t
 PAGE, MAX_PRS = 40, 100   # commits and their authors make GitHub count about 10,500 nodes per PR; the limit is 500,000
 DEFECT_HOURS = 24         # as tools/next: a red dev older than this stops the run
 RED_DEV = "gate/dev failed"  # the reporter issue of a dev that is red twice in a row
+TRAIN_JOBS = ("tests", "checks", "release-build")  # the jobs of a push run of dev that a train run has too (ci.yml)
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
 POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a run to appear; for a run to end (its
                                     # jobs stop themselves after 14 minutes: .github/workflows/ci.yml)
 RETRY = (60, 180, 600)    # seconds before each new run of a commit whose hosted run gave no verdict (the owner, 2026-12-19)
-TRAIN_JOBS = ("tests", "checks", "release-build")  # the jobs of a push run of dev that a train run has too (ci.yml)
 
 def run(*cmd, cwd=None, check=True, env=None):
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
