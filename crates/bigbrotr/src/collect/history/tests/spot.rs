@@ -168,8 +168,9 @@ async fn need_sample_not_served_is_violation() {
 // events of 2023-11 and leaves those with an even first byte out of its NIP-77 set; the record holds 12 of those as
 // `live` sightings of H (H's local set: its have list, all of it sampled), half of the others from another relay (need
 // ids whose body is known), and none of the rest (wanted). Hostile: H hides events from its set and serves them by id.
-// Race: the next session of H can write its `wanted` rows before the epoch that deletes those of the first (#1886);
-// only the rows written before the end of the first are checked. Oracles: the request log of H, `sightings`, `wanted`
+// Race: the next session of H can want the same ids before the epoch that deletes the rows of the first commits; it
+// writes them again at its own end (`neg::failed_delete_races`), so only the rows written before the end of the first
+// are checked. Oracles: the request log of H, `sightings`, `wanted`
 // and `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("What a failed check does").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn have_sample_served_is_inconsistent() {
@@ -284,6 +285,86 @@ async fn walk_missing_known_id_served_is_inconsistent() {
     let asked = asked_by_id(&net, 0);
     assert!(asked.contains(&missing), "{asked:?}");
     assert!(asked.iter().all(|r| r.is_subset(&missing)), "{asked:?}");
+}
+
+// spot::walk_check_unread_covers_nothing. Property: a walk whose spot check could not read the known ids of its stretch
+// proves nothing there: it covers no part of that stretch or below it, and its `ok` end is written `interrupted`. W of
+// `walk_missing_known_id_served_is_inconsistent` leaves out of its broad answers the ids that the record holds of it,
+// so a check that reads them ends the walk `inconsistent`. The tap holds W's reports from the check of its stretch of
+// 2023-11 on; with the epochs held, the test revokes SELECT on `sightings` from the user `collect` and gives the stage
+// the check: the read fails, the check asks nothing, and the walk ends. With the grant back, the window is asked again
+// and its check catches W. Hostile: W hides from broad filters. Restricted: the user `collect` without its read of
+// `sightings`. Race: the read fails while the walk waits on its check. Oracles: `sessions FINAL`, read with SQL of this
+// test; docs/spec/collect.md#spot-checks (a check passes with nothing to test only where the known ids show none) and
+// the window of a walk's row, "the stretch read and checked" (`bigbrotr_net::walk::Outcome`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn walk_check_unread_covers_nothing() {
+    let db = TempDb::new().await;
+    let events = synthetic(20);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::HideFromSet { broad_req: true }],
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let w = relays[0].0;
+    let missing: Vec<&Event> = events.iter().filter(|e| hidden(e)).collect();
+    assert!(!missing.is_empty());
+    let on_w: Vec<(&Event, RelayId)> = missing.iter().map(|e| (*e, w)).collect();
+    sightings_by_writer_as(&db, &on_w, Method::Live).await;
+    let wiring = Wiring {
+        hold_from: vec![(w, Trigger::Check(NOV_1))],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the check of W's walk of 2023-11 held", || async {
+        tapped
+            .lock()
+            .unwrap()
+            .held_from
+            .iter()
+            .any(|(of, r)| *of == w && matches!(r, Report::Checkpoint { .. }))
+    })
+    .await;
+    role.hold_chain.send_replace(true);
+    let grant =
+        |verb: &str, to: &str| format!("{verb} SELECT ON {}.sightings {to} collect", db.name());
+    db.clickhouse()
+        .query(&grant("REVOKE", "FROM"))
+        .execute()
+        .await
+        .unwrap();
+    let before = tapped.lock().unwrap().ended.len();
+    role.release(w);
+    role.until("W's walk of 2023-11 ended", || async {
+        tapped.lock().unwrap().ended[before..]
+            .iter()
+            .any(|(of, _, _)| *of == w)
+    })
+    .await;
+    db.clickhouse()
+        .query(&grant("GRANT", "TO"))
+        .execute()
+        .await
+        .unwrap();
+    role.hold_chain.send_replace(false);
+    role.until("a later walk of 2023-11 caught W", || async {
+        asked_november(&db, w, "req").await.len() >= 2
+    })
+    .await;
+    role.stop().await;
+
+    let rows = asked_november(&db, w, "req").await;
+    let (status, t_from, t_to, ..) = &rows[0];
+    assert_eq!(status, "interrupted");
+    assert_eq!(t_from, t_to, "covers nothing");
+    assert_eq!(rows[1].0, "inconsistent");
 }
 
 // spot::walk_missing_known_id_gone_is_ok. Property: a known id that a walk does not return and that its relay does not

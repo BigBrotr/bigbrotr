@@ -163,6 +163,107 @@ async fn unserved_race_end_to_end() {
     assert_eq!(times_asked(&net, 0, &e.id), 3);
 }
 
+// neg::failed_delete_races. Property: the delete of the `wanted` rows of a NEG session that failed a check, which
+// commits after the next session of the same relay wanted the same ids, takes no id from that session: its end writes
+// the rows again and fetches each body, and it ends `ok` with `missing` 0, no id counted unserved. And a body of one of
+// the ids that comes on another relay before the delete commits gives the failed relay no `neg` sighting. R and V hold
+// 3 events of 2023-11, none in the record; Q holds them out of its NIP-77 set and serves on its live socket what the
+// test publishes. The tap gives the stage the first NEG end of R as `inconsistent` and of V as `violation`, whose wait
+// of 15 min, at 1 s of plan time a step, outlasts the test; the chain is held from the start, so the final rows and
+// the deletes wait. R's second session wants the same 3 ids, and the tap holds its end; then the test publishes the
+// first event on Q, lets the epochs commit, waits until the deletes took the rows, and gives the stage the held end.
+// Race: the deletes commit after the next session of R wrote its rows, and after the body came (#1886). Hostile: the
+// failed checks of R and V. Oracles: `wanted`, `sightings` and `sessions FINAL`, read with SQL of this test; the
+// request log of R; docs/spec/collect.md#nip77 ("Unserved ids": an id counts in `missing` only after it failed 3
+// times; "When a body arrives") and #spot-checks ("What a failed check does").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_delete_races() {
+    let db = TempDb::new().await;
+    let events = hidden(&[1, 1, 1]);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: vec![Hostile::HideFromSet { broad_req: false }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let (r, v, q) = (relays[0].0, relays[1].0, relays[2].0);
+    let wiring = Wiring {
+        step_s: 1,
+        fail_first: vec![(r, Status::Inconsistent), (v, Status::Violation)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    role.hold_chain.send_replace(true);
+    role.hold_neg_end.send_replace(true);
+    let tapped = Arc::clone(&role.tapped);
+    role.until("V's failed end passed, R's second end held", || async {
+        let t = tapped.lock().unwrap();
+        t.fail_first.is_empty() && t.need.len() == 3 && t.held.len() == 1
+    })
+    .await;
+    let ids: BTreeSet<EventId> = events.iter().map(|e| e.id).collect();
+    for need in tapped.lock().unwrap().need.values() {
+        assert_eq!(need.iter().copied().collect::<BTreeSet<_>>(), ids);
+    }
+    assert_eq!(
+        wanted_rows(&db, r).await,
+        3,
+        "the delete waits in the stage"
+    );
+    assert_eq!(wanted_rows(&db, v).await, 3);
+    net.publish(2, events[0].clone());
+    role.hold_chain.send_replace(false);
+    role.until("Q's copy written, the deletes took the rows", || async {
+        sightings_of(&db, &events[0].id)
+            .await
+            .contains(&(q.0, "live".to_owned()))
+            && wanted_rows(&db, r).await == 0
+            && wanted_rows(&db, v).await == 0
+    })
+    .await;
+    role.release(r);
+    role.until("R's final row of 2023-11", || async {
+        november_neg(&db, r).await.is_some()
+    })
+    .await;
+    role.stop().await;
+
+    let (status, _, missing, unserved) = november_neg(&db, r).await.unwrap();
+    assert_eq!((status.as_str(), missing, unserved.as_str()), ("ok", 0, ""));
+    for (relay, failed) in [(r, "inconsistent"), (v, "violation")] {
+        let rows = neg_rows(&db, relay).await;
+        let statuses: Vec<&str> = rows.iter().map(|(s, _, _)| s.as_str()).collect();
+        assert_eq!(
+            statuses
+                .into_iter()
+                .filter(|s| *s != "ok")
+                .collect::<Vec<_>>(),
+            [failed],
+            "the first session only"
+        );
+    }
+    // R's second session announced the first id, whose body came while it waited for its end: its sighting.
+    assert_eq!(
+        sightings_of(&db, &events[0].id).await,
+        BTreeSet::from([(q.0, "live".to_owned()), (r.0, "neg".to_owned())]),
+        "none of V"
+    );
+    for e in &events[1..] {
+        assert_eq!(
+            sightings_of(&db, &e.id).await,
+            BTreeSet::from([(r.0, "req".to_owned())])
+        );
+        assert_eq!(times_asked(&net, 0, &e.id), 1, "fetched once");
+    }
+    assert_eq!(wanted_rows(&db, r).await, 0, "no row left");
+    assert_eq!(wanted_rows(&db, v).await, 0);
+}
+
 // neg::unserved_reverse_order. Property: a body that comes on another relay while its id waits on its third body
 // request gives the announcer its `neg` sighting and deletes its row (docs/spec/collect.md#nip77, "When a body
 // arrives"), so the `EOSE` of the third request that comes after counts nothing: the announcer's `ok` row has
@@ -507,14 +608,14 @@ async fn need_ids_sighted_or_counted() {
     assert!(sightings_of(&db, &f.id).await.is_empty(), "seed {seed}");
 }
 
-// neg::session_end_reads_own_rows. Property: the end of a NEG session reads the `wanted` rows of its own ids only, so
-// a relay with 1,000,000 rows costs it 10 rows (issue #1781: collect read every row of the relay at each end, and the
-// kernel killed it at its memory limit). The test writes 999,990 rows of made-up ids of relay R by SQL, under the
-// cap of NIP-77 credit; R holds 10 events of 2023-11, which its NEG session announces: 1,000,000 rows when the tap
-// holds the session's end. The read that the runner makes at an end then returns those 10 rows, with 0 attempts;
-// after the release each of the 10 is fetched once, and only the 999,990 rows stay. Hostile: the rows of R that the
-// session did not announce. Oracles: the 10 ids of the corpus given to R, the request log of R, `wanted` read with SQL
-// of this test; docs/spec/collect.md#nip77.
+// neg::session_end_reads_own_rows. Property: the end of a NEG session reads the `wanted` rows of its own ids only, so a
+// relay with 1,000,000 rows costs it 10 rows (issue #1781: collect read every row of the relay at each end, and the
+// kernel killed it at its memory limit). The test writes 999,990 rows of made-up ids of relay R by SQL, under the cap
+// of NIP-77 credit; R holds 10 events of 2023-11, which its NEG session announces: 1,000,000 rows when the tap holds
+// the session's end. The read of rows that the runner makes at an end then returns those 10 rows, with 0 attempts, and
+// no other; after the release each of the 10 is fetched once, and only the 999,990 rows stay. Hostile: the rows of R
+// that the session did not announce. Oracles: the 10 ids of the corpus given to R, the request log of R, `wanted` read
+// with SQL of this test; docs/spec/collect.md#nip77.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_end_reads_own_rows() {
     let db = TempDb::new().await;
@@ -548,12 +649,11 @@ async fn session_end_reads_own_rows() {
     })
     .await;
     let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
-    let map: crate::collect::admit::SharedMap =
-        Arc::new(RwLock::new(bigbrotr_store::dedupe::Map::new()));
-    let read = session_wanted(db.store(), &map, r, &ids).await.unwrap();
+    // The read of the end, as the runner makes it: a read of every row of R would give 1,000,000.
+    let read = session_rows(db.store(), r, &ids).await.unwrap();
     assert_eq!(
-        read.iter().map(|w| (w.id, w.attempts)).collect::<Vec<_>>(),
-        ids.iter().map(|id| (*id, 0)).collect::<Vec<_>>()
+        read,
+        ids.iter().map(|id| (*id, 0)).collect::<HashMap<_, _>>()
     );
 
     role.release(r);

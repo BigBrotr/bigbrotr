@@ -119,6 +119,8 @@ struct Wiring {
     plan_net: bool,
     /// The steps of the plan before this role: a role that starts after another goes on from its clock.
     first_step: u64,
+    /// `Tapped::fail_first` from before the runner starts.
+    fail_first: Vec<(RelayId, Status)>,
 }
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
@@ -128,6 +130,8 @@ enum Trigger {
     Need,
     /// A copy of this id.
     Copy(EventId),
+    /// The spot check of a stretch of a walk that holds this second.
+    Check(u64),
 }
 
 impl Default for Wiring {
@@ -140,6 +144,7 @@ impl Default for Wiring {
             hold_from: Vec::new(),
             plan_net: false,
             first_step: 0,
+            fail_first: Vec::new(),
         }
     }
 }
@@ -181,6 +186,10 @@ struct Tapped {
     /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
+    /// The first end of a NEG session with a need list of each of these relays reaches the stage with this status, as
+    /// the end of a session that failed a check would, and is never held: the relay's samples passed, so a failed
+    /// check comes only this way.
+    fail_first: Vec<(RelayId, Status)>,
 }
 
 impl Tapped {
@@ -203,6 +212,9 @@ impl Tapped {
                 && match (trigger, r) {
                     (Trigger::Need, Report::Need { .. }) => true,
                     (Trigger::Copy(id), Report::Copy { copy, .. }) => copy.event().id == id,
+                    (Trigger::Check(at), Report::Checkpoint { stretch, .. }) => {
+                        stretch.contains(at)
+                    }
                     _ => false,
                 }
         });
@@ -335,6 +347,7 @@ impl Role {
         let tapped = Arc::new(Mutex::new(Tapped {
             hold_fetched: wiring.hold_fetched,
             hold_from: wiring.hold_from,
+            fail_first: wiring.fail_first,
             ..Tapped::default()
         }));
         let (hold_neg_end, hold_end) = watch::channel(false);
@@ -394,6 +407,25 @@ impl Role {
                             continue;
                         }
                     }
+                    let r = match r {
+                        Report::SessionEnd(mut e) if e.method == Method::Neg => {
+                            let failed = {
+                                let mut t = tapped.lock().unwrap();
+                                let at = t.fail_first.iter().position(|(of, _)| *of == e.relay);
+                                at.filter(|_| t.need.contains_key(&e.session))
+                                    .map(|at| t.fail_first.remove(at).1)
+                            };
+                            if let Some(status) = failed {
+                                e.status = status;
+                                if stage_tx.send(Report::SessionEnd(e)).await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            Report::SessionEnd(e)
+                        }
+                        r => r,
+                    };
                     match &r {
                         Report::Fetched { missed, .. } => {
                             let mut t = tapped.lock().unwrap();

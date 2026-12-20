@@ -21,15 +21,36 @@ pub(super) struct Claims {
     /// The need ids whose body is stored or in an open epoch: the `neg` sightings of the session, held until its
     /// samples pass (docs/spec/collect.md#nip77, "Announced is not served").
     announced: Vec<KnownId>,
-    /// The ids of `announced` whose body came on another relay: their `wanted` rows go after their sightings.
-    arrived: Vec<EventId>,
+    /// The bodies that came on other relays for ids that the session wanted, while it waited for its end: their rows
+    /// go with the end, after the sightings that it gives.
+    arrived: Vec<KnownId>,
     /// A random sample of the have ids: a have list can name every id of a local set, so only the sample is held.
     have: Reservoir,
     seed: u64,
     /// The actor asked the samples. With `provenance = "off"` it asks none, and the session has no `neg` sighting.
     asked: bool,
-    /// `None` until the actor reports the end; then whether it ended `ok`, which it does only when its samples passed.
-    passed: Option<bool>,
+    verdict: Option<Verdict>,
+}
+
+/// The end of a NIP-77 session as its claims take it (docs/spec/collect.md#spot-checks, "What a failed check does").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// `ok` after its samples passed: every held `neg` sighting goes.
+    Passed,
+    /// `inconsistent` or `violation`: the session's own claims, its held need ids and its `wanted` rows, are void.
+    Failed,
+    /// Any other end, or `ok` with no samples asked (provenance `off`, an empty window): no sample proved the held need
+    /// ids, so they are dropped. A `wanted` row stays a claim of the relay, which a body that comes later turns into a
+    /// `neg` sighting (docs/spec/collect.md#nip77, "When a body arrives"), so a body that came while it waited does too.
+    Unproved,
+}
+
+/// What the end of a NIP-77 session hands on: the `neg` sightings of its need ids, and the bodies of its wanted ids
+/// that came while it waited, whose rows now go (`Stage::verdict`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Ended {
+    pub(super) sightings: Vec<KnownId>,
+    pub(super) arrived: Vec<KnownId>,
 }
 
 impl Claims {
@@ -41,7 +62,7 @@ impl Claims {
             have: Reservoir::new(seed),
             seed,
             asked: false,
-            passed: None,
+            verdict: None,
         }
     }
 
@@ -49,19 +70,16 @@ impl Claims {
         self.announced.push(known);
     }
 
-    /// The body of a `wanted` id of this session's relay came on another relay (docs/spec/collect.md#nip77, "When a
-    /// body arrives"): true when the claims take its `neg` sighting and the delete of its row. Before the end the
-    /// sighting is held with the others; after a failed end the relay gets none, and the delete of the failed
-    /// session's rows takes its row. False after an `ok` end: both go now.
-    pub(super) fn arrived(&mut self, known: KnownId) -> bool {
-        match self.passed {
-            None => {
-                self.announced.push(known);
-                self.arrived.push(known.id());
-                true
-            }
-            Some(passed) => !passed,
-        }
+    /// The actor has not reported the end.
+    pub(super) fn waits(&self) -> bool {
+        self.verdict.is_none()
+    }
+
+    /// The body of an id that this session wanted came on another relay while the session waits for its end
+    /// (docs/spec/collect.md#nip77, "When a body arrives"): its sighting and the delete of its row wait for the end
+    /// too. It is a need id whose body is known now, so the need sample can take it.
+    pub(super) fn hold(&mut self, known: KnownId) {
+        self.arrived.push(known);
     }
 
     /// A have id with the kind of its body, `None` when the map does not know it: an unknown kind may be one of the
@@ -79,6 +97,7 @@ impl Claims {
         let known: Vec<Known> = self
             .announced
             .iter()
+            .chain(&self.arrived)
             .map(|k| Known {
                 id: k.id(),
                 kind: k.kind(),
@@ -92,27 +111,29 @@ impl Claims {
         }
     }
 
-    /// The `neg` sightings that go to the writer at the end of the session that the actor reported with `status`,
-    /// with the ids whose `wanted` rows go after them: all of them when it asked its samples and ended `ok`, which it
-    /// does only when every sample passed; none on any other end (docs/spec/collect.md#spot-checks, "What a failed
-    /// check does"). With `provenance = "off"` it asks no samples and no sighting exists: an `ok` end gives the rows
-    /// only. A second end, the final row of the session, gets nothing.
-    pub(super) fn verdict(&mut self, status: Status) -> (Vec<KnownId>, Vec<EventId>) {
-        if self.passed.is_some() {
-            return (Vec::new(), Vec::new());
+    /// The end that the actor reported with `status`, once: a second end, the final row of the session, gives
+    /// nothing. `ok` comes only when every sample passed. The arrivals of a failed session are its caller's to sort:
+    /// the rows that it alone wanted are void, those that another session of the relay wanted too are not
+    /// (`Stage::verdict`).
+    pub(super) fn verdict(&mut self, status: Status) -> Option<(Verdict, Ended)> {
+        if self.verdict.is_some() {
+            return None;
         }
-        let ok = status == Status::Ok;
-        self.passed = Some(ok);
+        let verdict = match status {
+            Status::Ok if self.asked => Verdict::Passed,
+            Status::Inconsistent | Status::Violation => Verdict::Failed,
+            _ => Verdict::Unproved,
+        };
+        self.verdict = Some(verdict);
         self.have = Reservoir::new(self.seed);
-        let (announced, arrived) = (
-            std::mem::take(&mut self.announced),
-            std::mem::take(&mut self.arrived),
-        );
-        match (ok, self.asked) {
-            (true, true) => (announced, arrived),
-            (true, false) => (Vec::new(), arrived),
-            (false, _) => (Vec::new(), Vec::new()),
-        }
+        let announced = std::mem::take(&mut self.announced);
+        let arrived = std::mem::take(&mut self.arrived);
+        let sightings = if verdict == Verdict::Passed {
+            announced
+        } else {
+            Vec::new()
+        };
+        Some((verdict, Ended { sightings, arrived }))
     }
 }
 
@@ -166,7 +187,7 @@ mod tests {
     use bigbrotr_replay::fixtures;
     use bigbrotr_store::dedupe::{KnownId, Map};
 
-    use super::{Claims, Stretch, missing_known};
+    use super::{Claims, Ended, Stretch, Verdict, missing_known};
 
     fn id(n: u32) -> EventId {
         let mut b = [0; 32];
@@ -263,14 +284,13 @@ mod tests {
             .collect()
     }
 
-    // Property: the need sample is taken from the held need ids and the have sample from the have ids, both without
-    // an id of a restricted kind or an id whose kind the map does not know; the held `neg` sightings go to the writer,
-    // all of them, only after the samples were asked and the session ended `ok`, on no other end, and once. Race: a
-    // body that comes on another relay before the end is held with them, and its `wanted` row goes only with them;
-    // one that comes after a failed end is taken and gives nothing; one after a passed end is not taken, so its
-    // sighting and its delete go at once.
-    // Source of truth: docs/spec/collect.md#nip77 ("Announced is not served", "When a body arrives"), #spot-checks (the
-    // NIP-77 rows, "What a failed check does"), #restricted (rule 1); the kinds of the events made here.
+    // Property: the need sample is taken from the held need ids and the held arrivals, the have sample from the have
+    // ids, both without an id of a restricted kind or an id whose kind the map does not know. The end decides once:
+    // `ok` after the samples gives every held need id its `neg` sighting; `inconsistent` and `violation` fail and give
+    // none; any other end, and `ok` with no samples asked, proves nothing and gives none. On every end the held
+    // arrivals are handed on, so their rows can go (race: a body before the end; the end decides what it gives). Source
+    // of truth: docs/spec/collect.md#nip77 ("Announced is not served", "When a body arrives"), #spot-checks (the NIP-77
+    // rows, "What a failed check does"), #restricted (rule 1); the kinds of the events made here.
     #[test]
     fn claims_sample_and_verdict() {
         let keys = fixtures::keys();
@@ -279,7 +299,6 @@ mod tests {
             .map(|(at, k)| fixtures::signed(&keys[0], at, Kind(k), Vec::new(), format!("{at}")))
             .collect();
         let held = known(&events);
-        let came = known(&events[5..]);
         let kept: Vec<EventId> = vec![events[0].id, events[5].id];
         for status in Status::ALL {
             let mut c = Claims::new(9);
@@ -290,7 +309,8 @@ mod tests {
                 c.have(k.id(), Some(k.kind()));
             }
             c.have(id(3), None);
-            assert!(c.arrived(came[0]), "held before the end");
+            assert!(c.waits());
+            c.hold(held[5]);
             let s = c.samples();
             for sample in [&s.need, &s.have] {
                 let mut got = sample.clone();
@@ -300,23 +320,41 @@ mod tests {
                 assert_eq!(got, want, "{status:?}");
             }
             assert!(s.elsewhere.is_empty());
-            let handed = c.verdict(status);
-            if status == Status::Ok {
-                assert_eq!(handed, (held.clone(), vec![events[5].id]));
+            let (verdict, ended) = c.verdict(status).unwrap();
+            let want = match status {
+                Status::Ok => Verdict::Passed,
+                Status::Inconsistent | Status::Violation => Verdict::Failed,
+                _ => Verdict::Unproved,
+            };
+            assert_eq!(verdict, want, "{status:?}");
+            let sightings = if status == Status::Ok {
+                held[..5].to_vec()
             } else {
-                assert_eq!(handed, (Vec::new(), Vec::new()), "{status:?}");
-            }
-            assert_eq!(c.arrived(came[0]), status != Status::Ok, "{status:?}");
-            assert_eq!(c.verdict(Status::Ok), (Vec::new(), Vec::new()), "once");
+                Vec::new()
+            };
+            assert_eq!(
+                ended,
+                Ended {
+                    sightings,
+                    arrived: vec![held[5]]
+                },
+                "{status:?}"
+            );
+            assert!(!c.waits());
+            assert_eq!(c.verdict(Status::Ok), None, "once");
         }
-        // With provenance `off`: no samples, no sighting; the row of a body that came goes.
+        // With provenance `off`: no samples, so an `ok` end proves nothing.
         let mut c = Claims::new(9);
         c.need(held[0]);
-        assert!(c.arrived(came[0]));
+        c.hold(held[5]);
+        let (verdict, ended) = c.verdict(Status::Ok).unwrap();
+        assert_eq!(verdict, Verdict::Unproved);
         assert_eq!(
-            c.verdict(Status::Ok),
-            (Vec::new(), vec![events[5].id]),
-            "no samples asked"
+            ended,
+            Ended {
+                sightings: Vec::new(),
+                arrived: vec![held[5]]
+            }
         );
     }
 }
