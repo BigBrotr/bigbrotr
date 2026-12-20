@@ -1126,12 +1126,12 @@ A `TIMEOUT` line is a mutant whose tests ran past 5 × T: a hang, or a survivor 
 |---|---|---|---|---|
 | `core`, every test | every file of `core` | 15 s | 11 s | 2,768 |
 | `net`, every test (`bandwidth` 128 s) | every file of `net` | 180 s | 43 s | 321 |
-| `store`, writer and chain: `census_epoch`, `chain`, `collect_lock` | `writer.rs`, `writer/`, `chain.rs`, `chain/` | 1,178 s | 73 s | 55 |
+| `store`, writer and chain: `census_epoch`, `chain_1` to `chain_4`, `collect_lock` | `writer.rs`, `writer/`, `chain.rs`, `chain/` | 1,178 s | 73 s | 55 |
 | `store`, operations: `ops` | `ops/` | 822 s | 73 s | 78 |
 | `store`, migrate: `migrate`, `schema` | `migrations/` | at most 464 s | 73 s | 132 |
-| `store`, the rest: every test binary but `census_epoch`, `chain`, `migrate`, `ops` and `schema` | every other file of `store` | at most 696 s | 73 s | 91 |
+| `store`, the rest: every test binary but `census_epoch`, `chain_1` to `chain_4`, `migrate`, `ops` and `schema` | every other file of `store` | at most 696 s | 73 s | 91 |
 
-Every test of `store` takes 2,519 s (n_max 25). The tests of `store` wait on the `/work` disk: on a hosted runner `chain` takes 74 s and `ops` 101 s. A new measure of T (engines with their data in memory, `--test-tool nextest`, faster tests) changes only the last column.
+Every test of `store` takes 2,519 s (n_max 25). The tests of `store` wait on the `/work` disk: on a hosted runner `chain` (before its split into `chain_1` to `chain_4`) took 74 s and `ops` 101 s. A new measure of T (engines with their data in memory, `--test-tool nextest`, faster tests) changes only the last column.
 
 **The scope of a stage.** The critical paths are the files of the critical crates `core`, `net` and `store` (`query` from v0.4, when it joins the workspace), but the two files below. A file stays when it holds a mechanism of [Mechanisms that need an independent review](#critical), or when an exit row is judged by what it writes. Four groups stay by the second rule only:
 
