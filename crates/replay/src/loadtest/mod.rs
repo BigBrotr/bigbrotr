@@ -2123,6 +2123,7 @@ mod tests {
                 extra: 0,
                 unserved: 2,
             },
+            served_missing: 0,
             held: row3::Held {
                 events: 10,
                 pairs: 30,
@@ -2170,6 +2171,24 @@ mod tests {
             json!({ "events": 10, "pairs": 30, "least_bytes": 40_000 })
         );
         assert_eq!(doc["oom_kill"], json!({ "collect": 1, "clickhouse": 0 }));
+        assert!(!md.contains("row 0 missing"), "{md}");
+
+        // Row 0 during 3 fails; its line says which part.
+        ran.completeness.missing = 7;
+        ran.served_missing = 3;
+        let (doc, md, _) = rendered_with(std::slice::from_ref(&step), Some(&ran), &[3]);
+        assert!(
+            md.contains("row 0 missing 3 in the served log, 4 in ok sessions"),
+            "{md}"
+        );
+        let missing: Vec<&Value> = doc["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["row"] == "0" && m["during"] == 3 && m["name"] == "missing")
+            .map(|m| &m["value"])
+            .collect();
+        assert_eq!(missing, [&json!(7)]);
 
         ran.measures = Err("no fed relay got a history request".into());
         let (doc, md, passed) = rendered_with(&[step], Some(&ran), &[3]);

@@ -492,6 +492,8 @@ pub struct Ran {
     pub measures: Result<Vec<(&'static str, f64)>, String>,
     /// Row 0 `during` 3.
     pub completeness: Completeness,
+    /// The part of its `missing` that the served log gave; the rest are pairs of `ok` sessions (`row0::held`).
+    pub served_missing: u64,
     pub held: Held,
     /// The capacity of the layout, bytes a second.
     pub capacity: f64,
@@ -638,12 +640,13 @@ async fn run_in(
         .end(ended_ms, &[])
         .and_then(|c| Ok((c, clickhouse.end(ended_ms, &[])?)));
     let down = stack.down();
-    let (measures, completeness, idle, samples) = result?;
+    let (measures, (completeness, served_missing), idle, samples) = result?;
     let oom = oom?;
     down?;
     Ok(Ran {
         measures,
         completeness,
+        served_missing,
         held,
         capacity,
         corpus_line,
@@ -657,7 +660,7 @@ async fn run_in(
 
 type Measured = (
     Result<Vec<(&'static str, f64)>, String>,
-    Completeness,
+    (Completeness, u64),
     idle::Idle,
     Vec<sample::Sample>,
 );
@@ -732,7 +735,7 @@ async fn measure(
     net.stop().await;
     let idle = idle::read(stack).await?;
     let samples = run.sampler.finish();
-    Ok((measures, completeness, idle, samples))
+    Ok((measures, (completeness, served.missing), idle, samples))
 }
 
 /// `DelayedInserts` and `RejectedInserts` of ClickHouse `system.events` now (0 before the first).
@@ -801,6 +804,14 @@ pub fn report_line(ran: &Ran) -> String {
         thousands(ran.held.least_bytes),
         ran.capacity / 1e6
     );
+    if ran.completeness.missing > 0 {
+        let _ = write!(
+            s,
+            " · row 0 missing {} in the served log, {} in ok sessions",
+            ran.served_missing,
+            ran.completeness.missing.saturating_sub(ran.served_missing)
+        );
+    }
     s
 }
 
