@@ -11,7 +11,6 @@ pub mod target;
 pub mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -22,8 +21,9 @@ use serde::{Deserialize, Serialize};
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::target::{Target, failed, safe_segment};
-use self::verify::{Scope, Verify, VerifyDoc};
+use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
 use super::{Facts, Hooks};
+use crate::disk::DiskFreeMin;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::backup_proof;
 use crate::{Error, Store, ch_error, pg_error};
@@ -92,25 +92,25 @@ pub struct Run {
     pub tag: Option<String>,
     pub config: Vec<ConfigFile>,
     pub lock_wait: Duration,
+    /// `[resources] disk_free_min`: the history guard of the room check before each piece read.
+    pub disk_free_min: DiskFreeMin,
 }
 
 impl BackupCmd {
-    /// The command of the binary: the target of `Facts`; for `run` the config files from `BIGBROTR_CONFIG` and the
-    /// `.env` of the working folder (the install folder in the `cli` container).
+    /// The command of the binary: the target and the checked configuration file of `Facts`; for `run` the config
+    /// files: that file, which the check has just read, so a failed read is a refusal, and the `.env` of the working
+    /// folder (the install folder in the `cli` container) when it exists.
     pub async fn run(self, store: &Store) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
+                let checked = facts.config("backup run")?;
                 let target = facts.target()?;
-                let mut config = Vec::new();
-                let toml = std::env::var("BIGBROTR_CONFIG")
-                    .unwrap_or_else(|_| "/etc/bigbrotr/bigbrotr.toml".to_owned());
-                if let Some(bytes) = read_optional(&toml)? {
-                    config.push(ConfigFile {
-                        name: "bigbrotr.toml",
-                        bytes,
-                    });
-                }
-                if let Some(bytes) = read_optional(".env")? {
+                let mut config = vec![ConfigFile {
+                    name: "bigbrotr.toml",
+                    bytes: std::fs::read(&checked.path)
+                        .map_err(|e| unreadable(&checked.path, e.kind()))?,
+                }];
+                if let Some(bytes) = read_optional(Path::new(".env"))? {
                     config.push(ConfigFile {
                         name: "env",
                         bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
@@ -124,13 +124,14 @@ impl BackupCmd {
                     tag,
                     config,
                     lock_wait: LOCK_WAIT,
+                    disk_free_min: checked.disk_free_min,
                 };
                 run(store, &target, plan).await.map(Report::Run)
             }
             BackupCmd::Verify { id, all, facts } => {
                 let scope = if all { Scope::All } else { Scope::Next };
                 let v = Verify {
-                    disk_free_min: facts.disk_free_min("backup verify")?,
+                    disk_free_min: facts.config("backup verify")?.disk_free_min,
                     lock_wait: LOCK_WAIT,
                     sample: verify::SAMPLE,
                 };
@@ -198,15 +199,20 @@ pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
     })
 }
 
-fn read_optional(path: &str) -> Result<Option<Vec<u8>>, Error> {
-    let mut bytes = Vec::new();
-    match std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut bytes)) {
-        Ok(_) => Ok(Some(bytes)),
+/// The bytes of `path`, `None` when it does not exist.
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::BackupRefused {
-            reason: format!("{path} cannot be read: {}", e.kind()),
-            fix: "make the file readable by the user of bigbrotr".to_owned(),
-        }),
+        Err(e) => Err(unreadable(path, e.kind())),
+    }
+}
+
+/// The refusal of a config file that `backup run` copies and cannot read.
+fn unreadable(path: &Path, kind: std::io::ErrorKind) -> Error {
+    Error::BackupRefused {
+        reason: format!("{} cannot be read: {kind}", path.display()),
+        fix: "make the file readable by the user of bigbrotr".to_owned(),
     }
 }
 
@@ -364,6 +370,9 @@ pub enum Point {
     Counted(&'static str),
     /// After the first `BACKUP` of a partition of this table, before the rows of its piece are read.
     Copied(&'static str),
+    /// After the first `RESTORE` of a piece of this table into the scratch database, before its `count()` and the
+    /// drop.
+    Restored(&'static str),
     /// After the second read of the partitions, before the manifest.
     Checked,
 }
@@ -672,7 +681,7 @@ async fn backup(
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
     drain(store, target).await?;
-    let reader = PieceReader::open(store).await?;
+    let reader = PieceReader::open(store, run.disk_free_min).await?;
     let expiry_before = expire(target, cutoff).await?;
     let (existing, _) = manifests(target).await?;
     if existing.iter().any(|m| m.id == id) {
@@ -962,7 +971,7 @@ async fn copy_clickhouse(
             let now = counts.get(&p.partition_id).copied().unwrap_or(0);
             let named = last.get(&key);
             let choice = manifest::choose(named, now, p.changed != 0, chain_bad);
-            let (piece, chain, sizes) = match choice {
+            let (piece, mut chain, mut sizes) = match choice {
                 // Not copied: the entry of the newest manifest again, with the rows of its piece.
                 Choice::Same => {
                     entries.extend(named.cloned());
@@ -999,7 +1008,29 @@ async fn copy_clickhouse(
             hooks
                 .reached(|at| matches!(at, Point::Copied(t) if *t == table))
                 .await;
-            let rows = reader.rows(store, target, &p.table, &piece).await?;
+            let rows = loop {
+                match reader
+                    .rows(store, target, &p.table, &piece, sizes.total_size, hooks)
+                    .await?
+                {
+                    Ok(rows) => break rows,
+                    // The chain under the increment is damaged at the target: a piece that does not restore
+                    // starts a new base, as one that cannot chain does.
+                    Err(_) if !chain.is_empty() => {
+                        target.remove(&piece).await?;
+                        sizes = backup_piece(store, target, &p, &piece, None).await?;
+                        written += sizes.compressed_size;
+                        done.increments.retain(|i| *i != p.partition_id);
+                        done.bases.push(p.partition_id.clone());
+                        chain.clear();
+                    }
+                    Err(e) => {
+                        return Err(ch_error(format!(
+                            "restore the piece {piece} to count its rows"
+                        ))(e));
+                    }
+                }
+            };
             entries.push(TableEntry {
                 table: p.table,
                 partition: p.partition_id,
@@ -1064,21 +1095,35 @@ async fn counts(store: &Store, table: &str) -> Result<BTreeMap<String, u64>, Err
     Ok(rows.into_iter().collect())
 }
 
-/// Reads the rows of a piece from the piece itself, through a database of the engine `Backup` on it:
-/// `<record database>_piece`, which exists only while one piece is read. ClickHouse opens the piece with its chain as
-/// a restore does, so the count is what `RESTORE` gives, without the rows that a lightweight `DELETE` hid. No other
-/// source is exact: `system.backups` has no row count, and `count.txt` of a part counts the hidden rows too. Measured
-/// on 26.8.59.11, a partition of 50,000,000 rows on the disk `backups`: 60 parts, create 0.1 s, `count()` 2 ms (no
-/// column read); with a `DELETE` mask on every part, `count()` 15 ms and 3 MB read; an empty piece gives 0.
+/// The scratch table of `PieceReader` is dropped after its count, so no part of it waits for the disk as a part of
+/// the record does. Measured on 26.8.59.11 for a piece of 4 small parts: the `RESTORE` of the data 0.85 to 2.0 s with
+/// the settings of the record table, 0.02 s without.
+const NO_FSYNC: &str = "fsync_after_insert = 0, fsync_part_directory = 0";
+
+/// The comment of the scratch database of `PieceReader`: only a database with it is this command's.
+const PIECE_MARK: &str = "bigbrotr backup run: the rows of one piece";
+
+/// Reads the rows of a piece from the piece itself, by a restore of it with its chain into a scratch database,
+/// `<record database>_piece`, which exists only while one piece is read: the empty table first, then its merges
+/// stopped, then the data, as `backup verify` restores a partition. The count is what `RESTORE` gives, before any
+/// merge of repeat rows (`events`, `sightings`) and without the rows that a lightweight `DELETE` hid. No other
+/// source is exact: `system.backups` has no row count, and `count.txt` of a part counts the hidden rows too. A
+/// database of the engine `Backup` on the piece gives the same count without a copy, but ClickHouse keeps a storage
+/// policy with the opened piece, its chain and their S3 clients for each one until it restarts (#1772: 1.1 MiB per
+/// backup of the chain, measured on 26.8.59.11), so no run opens one. The cost, measured:
+/// docs/spec/deploy.md#backup, "The rows of a piece".
 struct PieceReader {
     record: String,
     database: String,
+    /// The history guard of the room check before each restore.
+    disk_free_min: DiskFreeMin,
 }
 
 impl PieceReader {
-    /// Drops the database that a killed run left. A database of that name with another engine is not this command's
-    /// and is never dropped: the run stops before its first write.
-    async fn open(store: &Store) -> Result<PieceReader, Error> {
+    /// Drops the database that a killed run left: it has the comment `PIECE_MARK`. A database of that name without
+    /// it is not this command's and is never dropped: the run stops before its first write. The drop waits for a
+    /// `RESTORE` of the killed run that ClickHouse still runs (measured on 26.8.59.11).
+    async fn open(store: &Store, disk_free_min: DiskFreeMin) -> Result<PieceReader, Error> {
         let ch = store.clickhouse();
         let record: String = ch
             .query("SELECT currentDatabase()")
@@ -1090,26 +1135,26 @@ impl PieceReader {
                 "the database {record:?} has a name no piece reader can take; nothing was written"
             )));
         }
-        let database = format!("{record}_piece");
-        let engine: Option<String> = ch
-            .query("SELECT engine FROM system.databases WHERE name = ?")
-            .bind(&database)
+        let reader = PieceReader {
+            database: format!("{record}_piece"),
+            record,
+            disk_free_min,
+        };
+        let comment: Option<String> = ch
+            .query("SELECT comment FROM system.databases WHERE name = ?")
+            .bind(&reader.database)
             .fetch_optional()
             .await
             .map_err(ch_error("read system.databases"))?;
-        match engine.as_deref() {
+        match comment.as_deref() {
             None => {}
-            Some("Backup") => {
-                ch.query(&format!("DROP DATABASE IF EXISTS `{database}` SYNC"))
-                    .execute()
-                    .await
-                    .map_err(ch_error(format!("drop the database {database}")))?;
-            }
-            Some(other) => {
+            Some(PIECE_MARK) => reader.drop_scratch(store).await?,
+            Some(_) => {
+                let database = &reader.database;
                 return Err(Error::BackupFailed {
                     detail: format!(
-                        "the database {database} has the engine {other}: backup run reads each piece through a \
-                         database of that name and does not drop one it did not make; nothing was written"
+                        "the database {database} exists and backup run did not make it: backup run restores each \
+                         piece into a database of that name and does not drop one it did not make; nothing was written"
                     ),
                     fix: format!(
                         "rename or drop the database {database} as the admin user, then run it again"
@@ -1117,41 +1162,85 @@ impl PieceReader {
                 });
             }
         }
-        Ok(PieceReader { record, database })
+        Ok(reader)
     }
 
-    /// `count()` of `table` in the piece at `piece`, which this run wrote.
+    /// `count()` of `table` in the piece at `piece`, which this run wrote, of `bytes` with its chain; the inner error
+    /// is what ClickHouse said when the piece did not restore with its chain. The scratch database goes in both cases.
+    /// The restore takes up to `bytes` on the disk of the record until the drop, so it starts only while free space
+    /// minus `bytes` stays above the history guard, as a verify step (docs/spec/deploy.md#backup-verify, step 4);
+    /// else the run stops before it, exit 1. A restore that fails anyway (a damaged chain, or room that other writes
+    /// took meanwhile) takes the path of a damaged chain, and the room is asked again before the read of the new base.
     async fn rows(
         &self,
         store: &Store,
         target: &Target,
         table: &str,
         piece: &str,
-    ) -> Result<u64, Error> {
+        bytes: u64,
+        hooks: &mut Hooks<'_, Point>,
+    ) -> Result<Result<u64, clickhouse::error::Error>, Error> {
+        if let Some(wait) = space(store, bytes, self.disk_free_min).await? {
+            return Err(Error::BackupFailed {
+                detail: format!(
+                    "backup run stops before it restores the piece {piece} to read its rows: the restore {wait}"
+                ),
+                fix: "free space on the disk of the ClickHouse data (bigbrotr status --why disk), then bigbrotr \
+                      backup run"
+                    .to_owned(),
+            });
+        }
         let ch = store.clickhouse();
         let at = || ch_error(format!("count the rows of the piece {piece}"));
         ch.query(&format!(
-            "CREATE DATABASE `{}` ENGINE = Backup('{}', {})",
-            self.database,
-            self.record,
-            target.clickhouse(piece)
+            "CREATE DATABASE `{}` COMMENT '{PIECE_MARK}'",
+            self.database
         ))
         .execute()
         .await
         .map_err(at())?;
+        let source = format!("`{}`.`{table}`", self.record);
+        let into = format!("`{}`.`{table}`", self.database);
+        let from = target.clickhouse(piece);
+        let restore = async {
+            for sql in [
+                format!("RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1"),
+                format!("ALTER TABLE {into} MODIFY SETTING {NO_FSYNC}"),
+                format!("SYSTEM STOP MERGES {into}"),
+                // The table differs from the one in the piece by the two settings only.
+                format!(
+                    "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS allow_different_table_def = 1"
+                ),
+            ] {
+                ch.query(&sql).execute().await?;
+            }
+            Ok(())
+        };
+        if let Err(e) = restore.await {
+            self.drop_scratch(store).await?;
+            return Ok(Err(e));
+        }
+        hooks
+            .reached(|at| matches!(at, Point::Restored(t) if *t == table))
+            .await;
         let rows = ch
+            .query(&format!("SELECT count() FROM {into}"))
+            .fetch_one()
+            .await;
+        self.drop_scratch(store).await?;
+        rows.map(Ok).map_err(at())
+    }
+
+    async fn drop_scratch(&self, store: &Store) -> Result<(), Error> {
+        store
+            .clickhouse()
             .query(&format!(
-                "SELECT count() FROM `{}`.`{table}`",
+                "DROP DATABASE IF EXISTS `{}` SYNC {NO_DROP_LIMIT}",
                 self.database
             ))
-            .fetch_one()
-            .await
-            .map_err(at())?;
-        ch.query(&format!("DROP DATABASE `{}` SYNC", self.database))
             .execute()
             .await
-            .map_err(at())?;
-        Ok(rows)
+            .map_err(ch_error(format!("drop the database {}", self.database)))
     }
 }
 

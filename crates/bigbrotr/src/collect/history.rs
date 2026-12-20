@@ -8,7 +8,8 @@
 //!
 //! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
-//! asks it; `unserved::Tally` gives its final row. A session that a request that did not go out ends writes
+//! asks it; its `unserved::Tally`, which the hub holds, gives its final row. The runner gives the hub the third failure
+//! of each id, the stage each wanted id and each sighting. A session that a request that did not go out ends writes
 //! `t_from = t_to`, `refused` or `interrupted` by `Fetched.refused`. The runner writes the final row through the
 //! stage, with the cursor move of its written window and the bodies that came: the stage sends after the row the
 //! `neg` sighting of each other relay that announced a body, then the delete of the body's `wanted` rows and the
@@ -18,6 +19,15 @@
 //!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
+//!
+//! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) also reads its
+//! history sessions that ended refused or covered a window and the asked windows of its closed live recoveries: from
+//! the store at each step, and from each end before its epoch is acknowledged (the runner's own ends;
+//! `Toward::Recovered` from the stage), so a refused window or a recovery window is never read late for one step. A
+//! recovery window lies above the cursor, which does not hold it, so without the written windows of the runner's own
+//! ends the plan would ask it again at each step until the epoch of its session is acknowledged. RAM keeps only the
+//! ends that the last store read did not hold: the store read is the record, and a list that kept every window would
+//! grow with each recovery and be compared pair by pair at each step.
 //!
 //! The months of the open windows go to the chain as its hot months of history (`Hot::History`,
 //! docs/spec/flow.md#epoch, "Hot and cold months"): a window's month is hot before its first session starts and stays
@@ -50,7 +60,7 @@ use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::registry;
-use super::scheduler::unserved::Tally;
+use crate::date::{now_ms, unix_ms, unix_s};
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
 /// (docs/spec/collect.md#relays, start value).
@@ -127,7 +137,6 @@ struct Run {
     class: Class,
     /// The asked window.
     window: Window,
-    tally: Tally,
     wanted: Vec<EventId>,
     /// Each body that came for this session: the relay that served it and when its request ended, in ms.
     arrived: BTreeMap<EventId, (RelayId, i64)>,
@@ -142,19 +151,7 @@ struct Run {
 }
 
 pub(super) struct Runner {
-    store: Arc<Store>,
-    hub: Hub,
-    toward: mpsc::UnboundedReceiver<Toward>,
-    stage: mpsc::Sender<Report>,
-    actors: Actors,
-    board: Board,
-    spawn: Spawn,
-    ids: Arc<dyn Ids>,
-    map: SharedMap,
-    credit: Credit,
-    table: Table,
-    unserved: Counter,
-    hot: watch::Sender<Hot>,
+    parts: Parts,
     setup: Setup,
     windows: Vec<Win>,
     runs: BTreeMap<SessionId, Run>,
@@ -172,6 +169,15 @@ pub(super) struct Runner {
     /// always starts at the cursor that its session moved, and the plan asks only below the cursor, so this is how
     /// the plan reads a written window whose epoch waits for its acknowledgement.
     pos: HashMap<RelayId, u64>,
+    /// The runner's own history ends that ended refused and that the last store read did not hold.
+    refused: HashMap<RelayId, Vec<plan::Refused>>,
+    /// The lowest top of the refused history windows of each relay at the last step, of the store and of RAM.
+    refused_low: HashMap<RelayId, u64>,
+    /// The asked windows of closed live recoveries that the stage sent and the last store read did not hold; none
+    /// while `since` is none, when history asks nothing.
+    recovered: HashMap<RelayId, Vec<Window>>,
+    /// The written windows of the runner's own history ends that the last store read did not hold.
+    written: HashMap<RelayId, Vec<Window>>,
     served: BTreeMap<RelayId, u64>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
@@ -184,19 +190,7 @@ impl Runner {
     pub(super) fn new(parts: Parts, setup: Setup) -> Runner {
         let (probed_tx, probed_rx) = mpsc::unbounded_channel();
         Runner {
-            store: parts.store,
-            hub: parts.hub,
-            toward: parts.toward,
-            stage: parts.stage,
-            actors: parts.actors,
-            board: parts.board,
-            spawn: parts.spawn,
-            ids: parts.ids,
-            map: parts.map,
-            credit: parts.credit,
-            table: parts.table,
-            unserved: parts.unserved,
-            hot: parts.hot,
+            parts,
             setup,
             windows: Vec::new(),
             runs: BTreeMap::new(),
@@ -209,6 +203,10 @@ impl Runner {
             probed_tx,
             probed_rx,
             pos: HashMap::new(),
+            refused: HashMap::new(),
+            refused_low: HashMap::new(),
+            recovered: HashMap::new(),
+            written: HashMap::new(),
             served: BTreeMap::new(),
             ready: Vec::new(),
             now: SystemTime::UNIX_EPOCH,
@@ -226,7 +224,7 @@ impl Runner {
             tokio::select! {
                 _ = &mut stop => break,
                 _ = tick.tick() => self.step().await,
-                Some(t) = self.toward.recv() => self.toward(t).await,
+                Some(t) = self.parts.toward.recv() => self.toward(t).await,
                 Some((relay, probed)) = self.probed_rx.recv() => self.probed(relay, probed).await,
             }
         }
@@ -240,7 +238,7 @@ impl Runner {
         for session in held {
             self.interrupt(session, at).await;
         }
-        self.hub.close();
+        self.parts.hub.close();
     }
 
     /// One read of the registry, the probes and the coverage, then one step of the plan.
@@ -270,7 +268,7 @@ impl Runner {
     /// Stops the actor of each relay that the registry no longer holds `active`, and starts one for each listed
     /// `active` relay of the networks of the file that has none (docs/spec/collect.md#relays).
     async fn registry(&mut self, at: i64) -> Result<(), bigbrotr_store::Error> {
-        let rows = self.store.relays().await?;
+        let rows = self.parts.store.relays().await?;
         let mut states = Vec::with_capacity(rows.len());
         let mut start = Vec::new();
         for r in &rows {
@@ -296,7 +294,7 @@ impl Runner {
                 start.push((r.id, url));
             }
         }
-        let running: Vec<registry::Actor> = read_actors(&self.actors)
+        let running: Vec<registry::Actor> = read_actors(&self.parts.actors)
             .keys()
             .map(|&relay| registry::Actor {
                 relay,
@@ -314,17 +312,18 @@ impl Runner {
         }
         for (relay, url) in start {
             let mut actors = self
+                .parts
                 .actors
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let std::collections::btree_map::Entry::Vacant(free) = actors.entry(relay) {
                 tracing::info!(relay = relay.0, url = %url, "relay active: its actor starts");
                 // The URL first: a refusal of the new actor finds the host of its pause.
-                self.board.add(relay, url.clone());
-                free.insert((self.spawn)(relay, url));
+                self.parts.board.add(relay, url.clone());
+                free.insert((self.parts.spawn)(relay, url));
             }
         }
-        let active: HashSet<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        let active: HashSet<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
         self.ladder.retain(|r| active.contains(&r));
         Ok(())
     }
@@ -332,6 +331,7 @@ impl Runner {
     /// The relay left the registry: its actor stops, and its open sessions end `interrupted` at the instant read.
     async fn stop_relay(&mut self, stop: registry::Stop) {
         let handle = self
+            .parts
             .actors
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -360,7 +360,7 @@ impl Runner {
         }
         if let Some(h) = handle {
             h.stop(Stop::Removed);
-            let (board, relay) = (self.board.clone(), stop.relay);
+            let (board, relay) = (self.parts.board.clone(), stop.relay);
             tokio::spawn(async move { board.ended(relay, h.join().await) });
         }
     }
@@ -371,8 +371,9 @@ impl Runner {
         &mut self,
         now: SystemTime,
     ) -> Result<BTreeMap<RelayId, pg::Probed>, bigbrotr_store::Error> {
-        let relays: Vec<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        let relays: Vec<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
         let probes: BTreeMap<RelayId, pg::Probed> = self
+            .parts
             .store
             .probes(&relays)
             .await?
@@ -398,12 +399,15 @@ impl Runner {
     /// when it has one (`Store::newest_id`); the pool of ids held elsewhere for a relay with none comes with the spot
     /// checks (#586). A read that fails probes nothing: the next read of the probes tries again.
     fn probe(&mut self, relay: RelayId, now: SystemTime) {
-        if !read_actors(&self.actors).contains_key(&relay) {
+        if !read_actors(&self.parts.actors).contains_key(&relay) {
             return;
         }
         self.probing.insert(relay);
         let until = unix_s(now).saturating_sub(PROBE_BEFORE_S);
-        let (store, actors) = (Arc::clone(&self.store), Arc::clone(&self.actors));
+        let (store, actors) = (
+            Arc::clone(&self.parts.store),
+            Arc::clone(&self.parts.actors),
+        );
         let (reads, tx) = (Arc::clone(&self.probe_reads), self.probed_tx.clone());
         tokio::spawn(async move {
             let newest = {
@@ -446,8 +450,8 @@ impl Runner {
             broad_filters_refused: broad_filters(&p),
         };
         let written = {
-            let _rows = self.board.write().await;
-            self.store.write_probe(relay, now, &probe).await
+            let _rows = self.parts.board.write().await;
+            self.parts.store.write_probe(relay, now, &probe).await
         };
         match written {
             Ok(()) => {
@@ -469,10 +473,37 @@ impl Runner {
     ) -> Result<(), bigbrotr_store::Error> {
         let clock = unix_s(now);
         let now_ms = unix_ms(now);
-        self.served = self.store.served(now).await?;
-        let mut covered = self.store.covered().await?;
+        self.served = self.parts.store.served(now).await?;
+        let holds = |s: &Window, w: &Window| s.t_from <= w.t_from && w.t_to <= s.t_to;
+        let mut covered = self.parts.store.covered().await?;
+        held_back(&mut self.written, &mut covered, holds);
+        let mut recovered = self.parts.store.recoveries().await?;
+        held_back(&mut self.recovered, &mut recovered, holds);
+        let mut refused: BTreeMap<RelayId, Vec<plan::Refused>> = self
+            .parts
+            .store
+            .refused()
+            .await?
+            .into_iter()
+            .map(|(relay, rows)| {
+                let rows = rows.into_iter().map(|r| plan::Refused {
+                    status: r.status,
+                    top: r.t_to,
+                    started_ms: r.started_ms,
+                });
+                (relay, rows.collect())
+            })
+            .collect();
+        held_back(&mut self.refused, &mut refused, |s, r| s == r);
+        let actors: Vec<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
+        self.written.retain(|r, _| actors.contains(r));
+        self.recovered.retain(|r, _| actors.contains(r));
+        self.refused.retain(|r, _| actors.contains(r));
+        self.refused_low = actors
+            .iter()
+            .filter_map(|&r| Some((r, refused.get(&r)?.iter().map(|x| x.top).min()?)))
+            .collect();
         let mut relays = Vec::new();
-        let actors: Vec<RelayId> = read_actors(&self.actors).keys().copied().collect();
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
                 continue;
@@ -481,9 +512,10 @@ impl Runner {
                 continue;
             };
             let paused = self
+                .parts
                 .board
                 .url(relay)
-                .is_some_and(|u| self.table.paused(&u).is_some());
+                .is_some_and(|u| self.parts.table.paused(&u).is_some());
             if class == Class::Live
                 || paused
                 || self.probing.contains(&relay)
@@ -491,7 +523,7 @@ impl Runner {
             {
                 continue;
             }
-            let stored = self.store.cursor(relay, Stream::History).await?;
+            let stored = self.parts.store.cursor(relay, Stream::History).await?;
             let cursor = stored
                 .and_then(|p| u64::try_from(p).ok())
                 .into_iter()
@@ -501,8 +533,8 @@ impl Runner {
                 self.pos.insert(relay, c);
             }
             let wanted = if class == Class::Nip77 {
-                let n = self.store.wanted_count(relay).await?;
-                self.board.wanted(relay, n);
+                let n = self.parts.store.wanted_count(relay).await?;
+                self.parts.board.wanted(relay, n);
                 n
             } else {
                 0
@@ -515,6 +547,10 @@ impl Runner {
                 wanted,
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
                 covered: covered.remove(&relay).unwrap_or_default(),
+                broad_filters: p.probe.broad_filters_refused == Some(true),
+                probed_at: p.probe.probed_at.map(unix_ms),
+                refused: refused.remove(&relay).unwrap_or_default(),
+                recovered: recovered.remove(&relay).unwrap_or_default(),
             });
         }
         let inputs = Inputs {
@@ -530,8 +566,8 @@ impl Runner {
                     idle_since: w.idle_since,
                 })
                 .collect(),
-            credit: self.credit.get(),
-            slots: read_actors(&self.actors).len(),
+            credit: self.parts.credit.get(),
+            slots: read_actors(&self.parts.actors).len(),
             memory: u64::MAX,
             density: Vec::new(),
         };
@@ -550,14 +586,14 @@ impl Runner {
                         })
                         .collect();
                     let read = dedupe::Window::read(
-                        &self.store,
+                        &self.parts.store,
                         w.t_from,
                         w.t_to,
                         &relays,
                         self.setup.provenance,
                     )
                     .await?;
-                    let map = super::admit::write_map(&self.map).load_window(read);
+                    let map = super::admit::write_map(&self.parts.map).load_window(read);
                     self.windows.push(Win {
                         window: w,
                         map,
@@ -579,7 +615,7 @@ impl Runner {
     fn close(&mut self, w: Window) {
         if let Some(at) = self.windows.iter().position(|o| o.window == w) {
             let o = self.windows.remove(at);
-            super::admit::write_map(&self.map).close_window(o.map);
+            super::admit::write_map(&self.parts.map).close_window(o.map);
             self.publish_hot();
         }
     }
@@ -592,7 +628,7 @@ impl Runner {
             .map(|w| plan::partition(w.window.t_from))
             .collect();
         let hot = Hot::History(months);
-        self.hot.send_if_modified(|now| {
+        self.parts.hot.send_if_modified(|now| {
             let changed = *now != hot;
             *now = hot;
             changed
@@ -616,21 +652,21 @@ impl Runner {
         let mut local_map = None;
         let local = if class == Class::Nip77 {
             let map_id = self.windows[at].map;
-            let set = super::admit::read_map(&self.map).local_set(map_id, relay);
+            let set = super::admit::read_map(&self.parts.map).local_set(map_id, relay);
             Some(match set {
                 Some(set) => set,
                 None => {
                     // The plan's window was loaded before this relay had a session in it: one read of this window
                     // gives its set.
                     let read = dedupe::Window::read(
-                        &self.store,
+                        &self.parts.store,
                         window.t_from,
                         window.t_to,
                         &[relay],
                         self.setup.provenance,
                     )
                     .await?;
-                    let mut map = super::admit::write_map(&self.map);
+                    let mut map = super::admit::write_map(&self.parts.map);
                     let id = map.load_window(read);
                     local_map = Some(id);
                     map.local_set(id, relay).unwrap_or_default()
@@ -639,15 +675,15 @@ impl Runner {
         } else {
             None
         };
-        let session = self.ids.next().await;
-        self.hub.run(session);
-        let sent = read_actors(&self.actors).get(&relay).map(|h| {
+        let session = self.parts.ids.next().await;
+        self.parts.hub.run(session, relay, class == Class::Nip77);
+        let sent = read_actors(&self.parts.actors).get(&relay).map(|h| {
             h.history(window, class, session, local.map(LocalSet));
         });
         if sent.is_none() {
-            self.hub.end(session, Vec::new(), Vec::new());
+            self.parts.hub.end(session, Vec::new(), Vec::new());
             if let Some(id) = local_map {
-                super::admit::write_map(&self.map).close_window(id);
+                super::admit::write_map(&self.parts.map).close_window(id);
             }
             return Ok(());
         }
@@ -666,7 +702,6 @@ impl Runner {
                 relay,
                 class,
                 window,
-                tally: Tally::default(),
                 wanted: Vec::new(),
                 arrived: BTreeMap::new(),
                 ended: None,
@@ -682,21 +717,13 @@ impl Runner {
         match t {
             Toward::Needed { session, wanted } => {
                 if let Some(run) = self.runs.get_mut(&session) {
-                    for id in &wanted {
-                        run.tally.wanted(*id);
-                    }
                     run.wanted.extend(wanted);
-                }
-            }
-            Toward::Piece { session, need } => {
-                if let Some(run) = self.runs.get_mut(&session) {
-                    run.tally.need(need);
                 }
             }
             Toward::Checkpoint { session } => {
                 // The samples of the checks come with #586: no ids, the check passes.
                 if let Some(run) = self.runs.get(&session)
-                    && let Some(h) = read_actors(&self.actors).get(&run.relay)
+                    && let Some(h) = read_actors(&self.parts.actors).get(&run.relay)
                 {
                     h.check(session, Vec::new());
                 }
@@ -711,12 +738,14 @@ impl Runner {
                 self.fetched(session, relay, &missed, &unsent, refused)
                     .await
             }
-            Toward::Sighted { relay, id } => {
-                for run in self.runs.values_mut().filter(|r| r.relay == relay) {
-                    run.tally.sighted(id);
+            Toward::End(e) => self.ended(e).await,
+            // With `since = "none"` history asks nothing, so no recovery window either
+            // (docs/spec/collect.md#recovery-windows).
+            Toward::Recovered { relay, window } => {
+                if self.setup.since.is_some() {
+                    self.recovered.entry(relay).or_default().push(window);
                 }
             }
-            Toward::End(e) => self.ended(e).await,
         }
     }
 
@@ -751,7 +780,6 @@ impl Runner {
                 return;
             }
         };
-        self.hub.watch(relay, &ids, true);
         self.fetch.add(session, relay, &wanted);
         self.pump();
         self.drain().await;
@@ -764,18 +792,19 @@ impl Runner {
         ids: &[EventId],
     ) -> Result<Vec<Wanted>, bigbrotr_store::Error> {
         let attempts: HashMap<EventId, i16> = self
+            .parts
             .store
-            .wanted(relay)
+            .wanted(relay, ids)
             .await?
             .into_iter()
             .map(|w| (EventId(w.key.id), w.attempts))
             .collect();
         let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
-        for (id, r) in self.store.announcers(ids).await? {
+        for (id, r) in self.parts.store.announcers(ids).await? {
             holders.entry(id).or_default().push(r);
         }
         let mut seen = HashSet::new();
-        let map = super::admit::read_map(&self.map);
+        let map = super::admit::read_map(&self.parts.map);
         Ok(ids
             .iter()
             .filter(|id| seen.insert(**id))
@@ -798,15 +827,14 @@ impl Runner {
 
     /// The body requests that the free connections take, the ids that failed and the sessions that wait on nothing.
     fn pump(&mut self) {
-        let actors: BTreeSet<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        let actors: BTreeSet<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
         let step = self.fetch.step(&self.served, &actors, FETCH_SLOTS);
-        for (session, id) in step.failed {
-            if let Some(run) = self.runs.get_mut(&session) {
-                run.tally.failed(id);
-            }
-        }
+        // Fetch fails an id also without a count of the store: a row at the last attempt when its session came, or
+        // a count that the store did not write. `fetched` gives the hub the failures that the store counted.
+        let failed: Vec<EventId> = step.failed.iter().map(|(_, id)| *id).collect();
+        self.parts.hub.failed(&failed);
         for req in step.requests {
-            if let Some(h) = read_actors(&self.actors).get(&req.relay) {
+            if let Some(h) = read_actors(&self.parts.actors).get(&req.relay) {
                 h.fetch(req.ids.clone(), req.session);
             }
             self.asked.insert(req.relay, req);
@@ -850,9 +878,10 @@ impl Runner {
         let Some(run) = self.runs.remove(&session) else {
             return;
         };
-        self.hub.watch(run.relay, &run.wanted, false);
+        // Out of the hub first: no failure and no sighting reaches the Tally after its count.
+        let tally = self.parts.hub.tally(session).unwrap_or_default();
         if e.method == Method::Neg {
-            let end = run.tally.end(e.status, e.window, &self.unserved);
+            let end = tally.end(e.status, e.window, &self.parts.unserved);
             e.status = end.status;
             e.window = end.window;
             e.missing = end.missing;
@@ -875,13 +904,33 @@ impl Runner {
             .collect();
         let mut moves = Vec::new();
         let covered = !e.window.is_empty();
+        if matches!(
+            e.status,
+            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
+        ) {
+            self.refused
+                .entry(run.relay)
+                .or_default()
+                .push(plan::Refused {
+                    status: e.status,
+                    top: e.window.t_to,
+                    started_ms: e.started_ms,
+                });
+        }
         if covered {
-            // The cursor moves only down, to the bottom of a written window (docs/spec/collect.md#recovery-windows).
-            let lower = self
-                .pos
+            self.written.entry(run.relay).or_default().push(e.window);
+            // The cursor moves only down, to the bottom of a written window that starts below the top of the range:
+            // a session on a recovery window at or above it moves nothing (docs/spec/collect.md#recovery-windows).
+            let low = self
+                .refused
                 .get(&run.relay)
-                .is_none_or(|&p| e.window.t_from < p);
-            if lower {
+                .into_iter()
+                .flatten()
+                .map(|r| r.top)
+                .chain(self.refused_low.get(&run.relay).copied())
+                .min();
+            let top = plan::top(self.pos.get(&run.relay).copied(), low, unix_s(self.now));
+            if e.window.t_from < top {
                 self.pos.insert(run.relay, e.window.t_from);
                 moves.push(CursorMove {
                     relay: run.relay,
@@ -902,8 +951,8 @@ impl Runner {
             "history session ends"
         );
         let status = e.status;
-        self.hub.end(session, moves, bodies);
-        if self.stage.send(Report::SessionEnd(e)).await.is_err() {
+        self.parts.hub.end(session, moves, bodies);
+        if self.parts.stage.send(Report::SessionEnd(e)).await.is_err() {
             tracing::warn!(session = session.0, "the stage has ended: no final row");
         }
         if e_is_neg(run.class) {
@@ -936,7 +985,7 @@ impl Runner {
             }
         }
         if let Some(id) = run.local_map {
-            super::admit::write_map(&self.map).close_window(id);
+            super::admit::write_map(&self.parts.map).close_window(id);
         }
     }
 
@@ -975,10 +1024,15 @@ impl Runner {
                 run.own_close = true;
             }
         }
-        if !missed.is_empty()
-            && let Err(e) = self.store.fetch_failed(missed).await
-        {
-            tracing::warn!(error = %e, ids = missed.len(), "failed fetches not counted in the wanted rows");
+        if !missed.is_empty() {
+            match self.parts.store.fetch_failed(missed).await {
+                // The third failure deleted every row of these ids: it fails in each session that holds one open,
+                // also one whose actor still reconciles (docs/spec/collect.md#nip77, "Unserved ids").
+                Ok(gone) => self.parts.hub.failed(&gone),
+                Err(e) => {
+                    tracing::warn!(error = %e, ids = missed.len(), "failed fetches not counted in the wanted rows")
+                }
+            }
         }
         self.pump();
         self.drain().await;
@@ -1002,22 +1056,23 @@ fn broad_filters(p: &Probed) -> Option<bool> {
     flag
 }
 
+/// Adds to the store read `stored` each of the runner's `pending` ends that no entry of its relay `holds`, and keeps in
+/// `pending` only those: the ends whose epoch still waits for its acknowledgement.
+fn held_back<T: Copy>(
+    pending: &mut HashMap<RelayId, Vec<T>>,
+    stored: &mut BTreeMap<RelayId, Vec<T>>,
+    holds: impl Fn(&T, &T) -> bool,
+) {
+    for (relay, ends) in pending.iter_mut() {
+        let stored = stored.entry(*relay).or_default();
+        ends.retain(|e| !stored.iter().any(|s| holds(s, e)));
+        stored.extend(ends.iter().copied());
+    }
+    pending.retain(|_, ends| !ends.is_empty());
+}
+
 fn e_is_neg(class: Class) -> bool {
     class == Class::Nip77
-}
-
-fn now_ms() -> i64 {
-    super::admit::now_ms()
-}
-
-fn unix_ms(t: SystemTime) -> i64 {
-    t.duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-fn unix_s(t: SystemTime) -> u64 {
-    t.duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

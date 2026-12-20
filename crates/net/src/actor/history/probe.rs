@@ -10,7 +10,7 @@
 
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::verify::Admitted;
+use bigbrotr_core::verify::{Admitted, Reject};
 use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
@@ -78,8 +78,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 1,
                 |copy| {
                     events = events.saturating_add(1);
-                    let Some(copy) = copy else { return };
-                    let at = copy.event().created_at;
+                    // An event of a kind at `skip` is an answer of the relay as any other: its `created_at` shows
+                    // whether the relay keeps history and obeys `until`, whatever this installation keeps.
+                    let at = match copy {
+                        Ok(copy) => copy.event().created_at,
+                        Err(Reject::Skipped { created_at, .. }) => created_at,
+                        Err(_) => return,
+                    };
                     created_at.get_or_insert(at);
                     if at <= until {
                         below = below.saturating_add(1);
@@ -114,7 +119,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 },
                 ids.len(),
                 |copy| {
-                    if copy.is_some_and(|copy| ids.contains(&copy.event().id)) {
+                    if copy.is_ok_and(|copy| ids.contains(&copy.event().id)) {
                         served = served.saturating_add(1);
                     }
                 },
@@ -132,14 +137,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// One `REQ` step on a new subscription, read to its end; `seen` gets each `EVENT` of it: the copy that passed
-    /// admission, or `None`. The step reserves the worst case of `events` events before it goes out and holds it to
-    /// its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
+    /// admission, or why none did. The step reserves the worst case of `events` events before it goes out and holds it
+    /// to its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
     /// `None`: the request did not go out, as its send failed.
     async fn step(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
         events: usize,
-        mut seen: impl FnMut(Option<&Admitted>),
+        mut seen: impl FnMut(Result<&Admitted, Reject>),
     ) -> Result<Option<(End, u64)>, NoResult> {
         // The credit is checked before the wait for room: with none the wait never ends (the walk ends `budget`).
         self.may_go()?;

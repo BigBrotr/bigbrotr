@@ -1,0 +1,311 @@
+//! The repair after an unclean stop of ClickHouse or of the host (docs/spec/data.md#unclean-stop, steps 1 and 2), and
+//! the rebuild of each marked insert day of a locator from `events` (docs/spec/data.md#locators). maintain calls `run`
+//! at its start and at each tick, then `rebuild_marked`; step 3 is v0.4.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+
+use super::rebuild::insert;
+use super::{Hooks, LOCATORS, open_postgres, queue};
+use crate::calendar::day;
+use crate::pg::Connection;
+use crate::pg::rows::marked_day::{self, Locator, Mark};
+use crate::{Error, Store, ch_error, pg_error};
+
+/// The host boot id: one value per kernel boot, the same in every container of the host.
+pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+
+const DAY_MS: i64 = 86_400_000;
+
+/// What maintain saw of the engine and of the host at its last check.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Seen {
+    /// The start of the ClickHouse server, Unix seconds: now less its uptime, both whole seconds, so two reads of one
+    /// start differ by at most 1.
+    pub clickhouse_start: i64,
+    pub boot_id: String,
+}
+
+/// The checkpoint of the job row `repair` (docs/spec/data.md#unclean-stop).
+#[derive(Deserialize)]
+struct Checkpoint {
+    #[serde(flatten)]
+    seen: Seen,
+    /// The broken parts of the derived tables at the last check, `<table>/<part>`. A check queues a rebuild only for a
+    /// part that is not here, so a part that stays set aside does not rebuild its table again at every start.
+    #[serde(default)]
+    broken: Vec<String>,
+}
+
+/// The boot id of this host (`BOOT_ID`).
+pub fn boot_id() -> std::io::Result<String> {
+    std::fs::read_to_string(BOOT_ID).map(|s| s.trim().to_owned())
+}
+
+/// Step 1: the marks to write at `now_ms` after `stored` when the engine and the host are `now`. One mark per insert
+/// day of the last 24 h per locator after a start of ClickHouse (a start more than 1 s after the stored one: the two
+/// reads of one start differ by at most 1 s) or of the host (another boot id); none else. With nothing stored, no check
+/// has run yet and nothing proves a clean stop, so the marks too: the rebuild of a day costs seconds.
+pub fn check(stored: Option<&Seen>, now: &Seen, now_ms: i64) -> Vec<(Locator, i32)> {
+    let restarted = stored
+        .is_none_or(|s| s.boot_id != now.boot_id || now.clickhouse_start > s.clickhouse_start + 1);
+    if !restarted {
+        return Vec::new();
+    }
+    (i32::from(day(now_ms - DAY_MS))..=i32::from(day(now_ms)))
+        .flat_map(|d| LOCATORS.map(|l| (l, d)))
+        .collect()
+}
+
+/// What one check did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Checked {
+    /// The marks written; a day already marked keeps its mark.
+    pub marked: u64,
+    /// The `rebuild:<table>` jobs queued for broken parts of derived tables.
+    pub queued: Vec<String>,
+}
+
+/// Steps 1 and 2 when ClickHouse or the host started since the last check (`check`): the marks of the last 24 h, and a
+/// `rebuild:<table>` job for each derived table with a part that the engine set aside as broken; a broken part of a
+/// record table is `doctor`'s (`RecordPartBroken`), as no rebuild can give its rows. The marks, the jobs and the new
+/// checkpoint are one transaction, so a run that stops before its end leaves the old checkpoint and the next run does
+/// it all again. `boot_id`: `boot_id()`; `now`: the clock of the host, which seals the epochs (`ins`).
+pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checked, Error> {
+    open_postgres(store).await?;
+    let ch = store.clickhouse();
+    let clickhouse_start: i64 = ch
+        .query("SELECT toInt64(toUnixTimestamp(now())) - toInt64(uptime())")
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the start of ClickHouse"))?;
+    let now_seen = Seen {
+        clickhouse_start,
+        boot_id: boot_id.to_owned(),
+    };
+    let stored = checkpoint(store).await?;
+    let now_ms = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let marks = check(stored.as_ref().map(|c| &c.seen), &now_seen, now_ms);
+    if marks.is_empty() {
+        return Ok(Checked::default());
+    }
+    let broken: Vec<(String, String)> = ch
+        .query(
+            "SELECT table, name FROM system.detached_parts WHERE database = currentDatabase() \
+             AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
+             AND table IN (SELECT name FROM system.tables \
+               WHERE database = currentDatabase() AND storage_policy = 'derived') \
+             ORDER BY table, name",
+        )
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the broken parts of the derived tables"))?;
+    let parts: Vec<String> = broken.iter().map(|(t, n)| format!("{t}/{n}")).collect();
+    let before = stored.map(|c| c.broken).unwrap_or_default();
+    let mut queued: Vec<String> = broken
+        .iter()
+        .zip(&parts)
+        .filter(|(_, part)| !before.contains(part))
+        .map(|((table, _), _)| format!("rebuild:{table}"))
+        .collect();
+    queued.dedup();
+    let checkpoint = serde_json::json!({
+        "clickhouse_start": now_seen.clickhouse_start,
+        "boot_id": now_seen.boot_id,
+        "broken": parts,
+    })
+    .to_string();
+    let at = "write the repair after a start";
+    let mut connection = Connection::new(store.pg_config.clone(), false);
+    let tx = connection
+        .client()
+        .await?
+        .transaction()
+        .await
+        .map_err(pg_error(at))?;
+    let mut marked = 0;
+    for (tbl, ins) in marks {
+        marked += u64::from(marked_day::mark(&tx, tbl, ins, now).await?);
+    }
+    queue(&tx, &queued, "{\"cause\": \"broken part\"}").await?;
+    tx.execute(
+        "WITH up AS (UPDATE job SET state = 'done', started = $2, ended = $2, checkpoint = $1::text::jsonb \
+           WHERE id = (SELECT max(id) FROM job WHERE name = 'repair') RETURNING id) \
+         INSERT INTO job (name, state, started, ended, checkpoint) \
+         SELECT 'repair', 'done', $2, $2, $1::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
+        &[&checkpoint, &now],
+    )
+    .await
+    .map_err(pg_error(at))?;
+    tx.commit().await.map_err(pg_error(at))?;
+    Ok(Checked { marked, queued })
+}
+
+/// The checkpoint of the newest job row `repair`; `None` before the first check, and for a checkpoint that this binary
+/// cannot read, which counts as no check.
+async fn checkpoint(store: &Store) -> Result<Option<Checkpoint>, Error> {
+    let row = store
+        .postgres()
+        .query_opt(
+            "SELECT checkpoint::text FROM job WHERE name = 'repair' ORDER BY id DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read the repair checkpoint"))?;
+    Ok(row
+        .and_then(|r| r.get::<_, Option<String>>(0))
+        .and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// A point of the rebuild of one marked day where a test acts (`Hooks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DayStep {
+    /// The rows of the day are in the locator; every reader still sees the mark.
+    Inserted,
+    /// The mark is deleted in the open transaction, before the rows of the parts of `events` that are new since the
+    /// first read.
+    Deleted,
+}
+
+/// Rebuilds each marked insert day of each locator from `events`, then deletes its mark (docs/spec/data.md#locators).
+/// Returns the marks it removed, in the order of `marked_day::list`.
+pub async fn rebuild_marked(store: &Store) -> Result<Vec<Mark>, Error> {
+    rebuild_marked_with(store, Hooks::default()).await
+}
+
+/// `rebuild_marked` with the hooks of a test at the first mark's `DayStep`s. A `Kill` returns there as a kill of the
+/// role would: the transaction rolls back and the mark stays.
+pub async fn rebuild_marked_with(
+    store: &Store,
+    mut hooks: Hooks<'_, DayStep>,
+) -> Result<Vec<Mark>, Error> {
+    open_postgres(store).await?;
+    let marks = marked_day::list(store.postgres()).await?;
+    let mut connection = Connection::new(store.pg_config.clone(), false);
+    let mut done = Vec::new();
+    for mark in marks {
+        if !rebuild_day(store, &mut connection, &mark, &mut hooks).await? {
+            break;
+        }
+        done.push(mark);
+    }
+    Ok(done)
+}
+
+/// The day `mark.ins` of `mark.tbl`, in two inserts. The chain marks a skipped day in its epoch transaction, after the
+/// `events` step, with `ON CONFLICT DO NOTHING`: while this mark is there, the skip of an epoch whose bodies land after
+/// the first insert read `events` leaves no trace. So the second insert runs after the delete of the mark, in its
+/// transaction: a skip that marks the day before the delete had its bodies in `events` before it, and this insert reads
+/// them; a skip after it waits for the commit and then writes a new mark. The second insert reads only the parts of
+/// `events` made since the first read (new bodies, merges), so the epoch transaction of a skip waits seconds at most.
+/// Returns false where a `Kill` of `hooks` stopped it.
+async fn rebuild_day(
+    store: &Store,
+    connection: &mut Connection,
+    mark: &Mark,
+    hooks: &mut Hooks<'_, DayStep>,
+) -> Result<bool, Error> {
+    let (tbl, ins) = (mark.tbl, mark.ins);
+    let ch = store.clickhouse();
+    let at = || ch_error(format!("rebuild the insert day {ins} of {}", tbl.as_str()));
+    let before: Vec<String> = ch
+        .query(
+            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active",
+        )
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the parts of events"))?;
+    ch.query(&insert(tbl, "ins = ?"))
+        .bind(ins)
+        .execute()
+        .await
+        .map_err(at())?;
+    if hooks.halted(|s| *s == DayStep::Inserted).await {
+        return Ok(false);
+    }
+    let pg_at = "delete a rebuilt mark";
+    let tx = connection
+        .client()
+        .await?
+        .transaction()
+        .await
+        .map_err(pg_error(pg_at))?;
+    let deleted = tx
+        .execute(
+            "DELETE FROM marked_day WHERE tbl = $1 AND ins = $2",
+            &[&tbl.as_str(), &ins],
+        )
+        .await
+        .map_err(pg_error(pg_at))?;
+    if hooks.halted(|s| *s == DayStep::Deleted).await {
+        return Ok(false);
+    }
+    // With no row, another process rebuilt the day and deleted the mark since the list was read.
+    if deleted > 0 {
+        ch.query(&insert(tbl, "ins = ? AND NOT has(?, _part)"))
+            .bind(ins)
+            .bind(&before)
+            .execute()
+            .await
+            .map_err(at())?;
+    }
+    tx.commit().await.map_err(pg_error(pg_at))?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOCATORS, Seen, check};
+
+    /// 2026-12-10 12:00:00 UTC, in insert day 20797.
+    const NOON_MS: i64 = 1_796_904_000_000;
+
+    fn seen(start: i64, boot: &str) -> Seen {
+        Seen {
+            clickhouse_start: start,
+            boot_id: boot.to_owned(),
+        }
+    }
+
+    // Property: a start of ClickHouse more than 1 s after the stored one, another boot id, or no stored check gives one
+    // mark per locator for each insert day that the last 24 h touch; the same start (to 1 s, the error of two reads)
+    // and boot id, or an earlier start, give none. Source of truth: docs/spec/data.md#unclean-stop, step 1, and the
+    // days counted here by hand (20797 is 2026-12-10).
+    #[test]
+    fn marks_the_days_of_the_last_24_h() {
+        let stored = seen(1_000, "a");
+        let both: Vec<_> = [20_796, 20_797]
+            .into_iter()
+            .flat_map(|d| LOCATORS.map(|l| (l, d)))
+            .collect();
+        assert_eq!(check(Some(&stored), &seen(1_002, "a"), NOON_MS), both);
+        assert_eq!(check(Some(&stored), &seen(1_000, "b"), NOON_MS), both);
+        assert_eq!(check(None, &seen(1_000, "a"), NOON_MS), both);
+        for same in [
+            seen(1_000, "a"),
+            seen(1_001, "a"),
+            seen(999, "a"),
+            seen(10, "a"),
+        ] {
+            assert_eq!(check(Some(&stored), &same, NOON_MS), Vec::new(), "{same:?}");
+        }
+        // At the first and the last millisecond of a day the 24 h still touch two days.
+        let midnight = NOON_MS - 43_200_000;
+        assert_eq!(check(None, &stored, midnight)[0].1, 20_796);
+        assert_eq!(check(None, &stored, midnight).last().unwrap().1, 20_797);
+        assert_eq!(check(None, &stored, midnight - 1)[0].1, 20_795);
+        assert_eq!(check(None, &stored, midnight - 1).last().unwrap().1, 20_796);
+    }
+
+    // Property: the boot id of this host reads as one line with no space around it. Source of truth: the kernel file
+    // `BOOT_ID`, a UUID of 36 characters (proc(5), random).
+    #[test]
+    fn boot_id_is_the_kernel_uuid() {
+        let id = super::boot_id().unwrap();
+        assert_eq!(id.len(), 36, "{id}");
+        assert_eq!(id.matches('-').count(), 4, "{id}");
+    }
+}

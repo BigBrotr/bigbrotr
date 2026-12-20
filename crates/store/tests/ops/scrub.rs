@@ -6,10 +6,8 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Selector;
-use bigbrotr_core::verify::admit;
-use bigbrotr_core::{Event, Kind, KindPolicy, Level, Method, Received, SessionId};
+use bigbrotr_core::{Event, Kind, KindPolicy, Level};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Item, run};
@@ -19,7 +17,7 @@ use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
-use super::{copy, json, relays};
+use super::{json, received, relays};
 
 async fn scrub(db: &TempDb, sample: Option<u64>) -> (OpsReport, ScrubDoc) {
     scrub_as(db.store(), sample).await
@@ -60,26 +58,12 @@ async fn through_chain_at(db: &TempDb, events: &[Event], policy: Option<&KindPol
     let (acks, _ack) = tokio::sync::watch::channel(None);
     let chain = tokio::spawn(run(rx, db.writer().await, acks));
     for e in events {
-        let admitted = match policy {
-            None => copy(e, relay, 1_796_860_000_000),
-            Some(policy) => {
-                let raw = e.to_json();
-                let len = u64::try_from(raw.len()).unwrap();
-                let r = Received {
-                    relay,
-                    session: SessionId(1),
-                    method: Method::Req,
-                    raw: raw.into(),
-                    recv_ms: 1_796_860_000_000,
-                    permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-                };
-                admit(&r, policy, 1 << 20, |_| None).unwrap()
-            }
-        };
-        let size = u64::try_from(e.to_json().len()).unwrap();
-        let permit = Pool::new(size, 0, 0)
-            .try_take(PoolKind::Live, size)
-            .unwrap();
+        let (admitted, permit) = received(
+            e,
+            relay,
+            1_796_860_000_000,
+            policy.unwrap_or(super::policy()),
+        );
         tx.send(Item::Copy(admitted, Seen::New, permit))
             .await
             .unwrap();

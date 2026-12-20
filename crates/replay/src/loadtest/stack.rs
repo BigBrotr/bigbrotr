@@ -36,6 +36,9 @@ pub const RELAY_STATUS: &str =
 pub const REGISTRY: &str =
     "postgresql('postgres:5432', 'bigbrotr', 'relay', 'bigbrotr', 'bigbrotr')";
 
+/// The `bandwidth` of the `bigbrotr.toml` of the stack, in bytes a second (`20MB/s`).
+pub const BANDWIDTH_BYTES_S: u64 = 20_000_000;
+
 /// The name of replay relay `i` on port `port`, which `BB_TEST_HOSTS` points at the address of the relay.
 pub fn relay_url(i: usize, port: u16) -> String {
     format!("ws://r{i}.replay.test:{port}")
@@ -99,7 +102,8 @@ impl Stack {
         }
         let _ = write!(
             toml,
-            "]\n\n[resources]\nmemory = \"{memory}\"\nbandwidth = \"20MB/s\"\nconnections = \"auto\"\n"
+            "]\n\n[resources]\nmemory = \"{memory}\"\nbandwidth = \"{}MB/s\"\nconnections = \"auto\"\n",
+            BANDWIDTH_BYTES_S / 1_000_000
         );
         std::fs::write(dir.join("bigbrotr.toml"), toml)?;
         // 1 × live is 10 M events a day (docs/spec/flow.md#load-test); r of the test corpus is 9.69.
@@ -600,12 +604,26 @@ pub fn scrape(addr: &str) -> Option<String> {
 
 /// The sum over every label set of the metric `name` in a `/metrics` text; `None` when it has no sample.
 pub fn metric(text: &str, name: &str) -> Option<f64> {
+    metric_without(text, name, None)
+}
+
+/// The sum over the label sets of the metric `name` that do not hold the label `left_out` (`method="live"`), in a
+/// `/metrics` text; `None` when the metric has no sample.
+pub fn metric_without(text: &str, name: &str, left_out: Option<&str>) -> Option<f64> {
     let mut found = None;
     for line in text.lines().filter(|l| !l.starts_with('#')) {
         let Some(rest) = line.strip_prefix(name) else {
             continue;
         };
         if !(rest.starts_with(' ') || rest.starts_with('{')) {
+            continue;
+        }
+        let labels = rest
+            .strip_prefix('{')
+            .and_then(|r| r.split_once('}'))
+            .map_or("", |(l, _)| l);
+        if left_out.is_some_and(|l| labels.split(',').any(|x| x == l)) {
+            found = Some(found.unwrap_or(0.0));
             continue;
         }
         if let Some(v) = rest.rsplit(' ').next().and_then(|v| v.parse::<f64>().ok()) {

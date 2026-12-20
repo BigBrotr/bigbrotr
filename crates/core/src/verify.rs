@@ -95,11 +95,16 @@ pub enum Reject {
     BadId,
     /// Step 7: the Schnorr check of `sig` fails, or `pubkey` is not a point.
     BadSig,
-    /// A kind at level `skip`: counted before steps 5 to 7, so never verified. Not an error.
-    Skipped,
+    /// A kind at level `skip`: counted before steps 5 to 7, so never verified. Not an error. It carries the id and
+    /// `created_at` that steps 1 to 4 read: neither proves anything, as the id is not computed again (step 6), but a
+    /// REQ walk pages by them (docs/spec/collect.md#req-walk, rule 2).
+    Skipped { id: EventId, created_at: u64 },
 }
 
 impl Reject {
+    /// The counter label of `Skipped`, which is no reject reason (docs/spec/collect.md#verification).
+    pub const SKIPPED: &'static str = "skipped";
+
     /// The counter label: the `result` of `bb_bigbrotr_admitted_total` and the key of the session counts.
     pub fn reason(&self) -> &'static str {
         match self {
@@ -110,7 +115,7 @@ impl Reject {
             Reject::TooLarge(_) => "too_large",
             Reject::BadId => "bad_id",
             Reject::BadSig => "bad_sig",
-            Reject::Skipped => "skipped",
+            Reject::Skipped { .. } => Self::SKIPPED,
         }
     }
 }
@@ -132,7 +137,10 @@ pub fn admit(
     let event = parsed.event;
     let level = policy.level(event.kind);
     if level == Level::Skip {
-        return Err(Reject::Skipped);
+        return Err(Reject::Skipped {
+            id: event.id,
+            created_at: event.created_at,
+        });
     }
     let preimage = event.id_preimage();
     let size = preimage.len().saturating_add(OUTSIDE_PREIMAGE);

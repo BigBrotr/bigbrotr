@@ -25,7 +25,7 @@ Run 2 measures each endpoint at least --gap seconds (default 3600) after its run
 Pace (DECISIONS.md, "A probe of live relays"): one connection per resolved address at a time, the starts on an
 endpoint at least 1 s apart, so the two REQs of a pair run one after the other on the window that `until` freezes;
 every new IPv4 connection of the probe (to a relay, a second try, a control connect) takes a slot of one pace, at
-least 1 s after the one before; the fixed User-Agent; a refused answer (HTTP 429, HTTP 503 with Retry-After, CLOSED
+least 0.1 s after the one before; the fixed User-Agent; a refused answer (HTTP 429, HTTP 503 with Retry-After, CLOSED
 rate-limited) ends the endpoint for that run. The dial goes to the addresses resolved once per endpoint and run, and
 only when every answer is a public address: the IPv6 address first, the IPv4 address when that fails at TCP. No
 redirect is followed.
@@ -73,7 +73,7 @@ OPTIONS = {"A": (10, 0.9, 0.5), "B": (20, 0.95, 0.3)}  # events on each side, ov
 LIMIT, LAG, NEG_SINCE, PAIRS = 50, 300, 3600, 5        # census.md#alias-test; pairs per endpoint (the issue)
 EMPTY_SET = "6100000200"   # negentropy v1: version 0x61, one range up to infinity (00 00), mode IdList (02), 0 ids
 SPACING, CONNECT_S, ANSWER_S = 1.0, 10, 10             # census.md#pace; estimates
-PARALLEL, ALL_SPACING, AGAIN_S = 32, 1.0, 120          # endpoints at once; between two IPv4 starts; the second chance
+PARALLEL, ALL_SPACING, AGAIN_S = 32, 0.1, 120          # endpoints at once; between two IPv4 starts (10 a second); the second chance
 CONTROL, HOLD_S, NOT_VALID = ("1.1.1.1", 443), 10, 0.05  # the control connect; the hold after a local fault; DECISIONS.md
 MAX_MESSAGE, MAX_BYTES, MAX_DOC = 1 << 20, 8 << 20, 1 << 20   # MAX_DOC: the body of a NIP-11 answer (census.md#checks)
 VOLATILE = ("created_at_lower_limit", "created_at_upper_limit")  # fields of `limitation` that doc_norm drops (census.md#storage)
@@ -1157,7 +1157,8 @@ def self_test():
     TCP, v4 = fake_tcp, Pace(ALL_SPACING, lambda: now[0], sleep)
     assert asyncio.run(dials(v4)) == ["connected", "connect ECONNREFUSED", "connected"], started
     ipv4 = [t for t, a in started if ":" not in a]
-    assert len(ipv4) == 4 and all(b - a >= 1.0 for a, b in zip(ipv4, ipv4[1:])), started
+    gaps = [b - a for a, b in zip(ipv4, ipv4[1:])]  # 1e-9: the sum of floats of the test clock
+    assert ALL_SPACING == 0.1 and len(ipv4) == 4 and min(gaps) > ALL_SPACING - 1e-9 and min(gaps) < ALL_SPACING + 1e-9, started
     assert [a for _, a in started if a in ("2001:db8::1", "192.0.2.1")] == ["2001:db8::1", "192.0.2.1"], "IPv6 first"
     assert in_order({"192.0.2.9", "192.0.2.1", "2001:db8::2", "2001:db8::1"}) == ("2001:db8::1", "192.0.2.1")
     assert [a for _, a in started].index(CONTROL[0]) > [a for _, a in started].index("192.0.2.2"), "a control follows"

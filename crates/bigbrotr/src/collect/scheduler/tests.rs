@@ -1,6 +1,6 @@
 //! The plan of the scheduler end to end, as tests: `plan::next` picks the windows, the actors walk or reconcile them
 //! with replay relays, and the admission stage and the chain write them with the grants of the SQL user `collect`
-//! (the wiring of `collect::neg::Harness`).
+//! (the wiring of `collect::neg_tests::Harness`).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashSet};
@@ -13,7 +13,7 @@ use bigbrotr_store::testkit::TempDb;
 
 use super::plan::{self, Assign, CLOSE_AFTER_S, Inputs, Open};
 use super::samples::Held;
-use crate::collect::neg::{Harness, ids_of};
+use crate::collect::neg_tests::{Harness, ids_of};
 
 /// 2020-01-01 00:00 UTC: the end of partition 0 (docs/spec/data.md#partitions).
 const Y2020: u64 = 1_577_836_800;
@@ -96,6 +96,10 @@ async fn overflow_window_covers() {
                 wanted: 0,
                 depth_limit: None,
                 covered,
+                broad_filters: false,
+                probed_at: None,
+                refused: Vec::new(),
+                recovered: Vec::new(),
             });
         }
         let steps = plan::next(&Inputs {

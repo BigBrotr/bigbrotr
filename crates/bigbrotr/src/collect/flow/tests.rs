@@ -41,6 +41,7 @@ use super::super::metrics;
 use super::super::rows::Board;
 use super::*;
 use crate::config;
+use crate::date::now_ms;
 
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -61,16 +62,6 @@ impl Resolve for Loopback {
             .map(relay_ip);
         Ok(vec![IpAddr::V4(own.unwrap_or(Ipv4Addr::LOCALHOST))])
     }
-}
-
-fn now_ms() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap()
 }
 
 /// What an actor told collect about a session: its relay, method, open or final status, and its filter; at its end,
@@ -188,7 +179,6 @@ async fn guard_closes_subscriptions() {
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
         map: Arc::clone(&map),
-        loaded: None,
         shares: shares.clone(),
         hub: None,
         refused: None,
@@ -762,7 +752,6 @@ impl Role {
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
-            loaded: None,
             shares: shares.clone(),
             hub: None,
             refused: Some(refused),
@@ -869,6 +858,44 @@ impl Role {
             .await
             .expect("the tick did not end in time")
             .unwrap();
+    }
+
+    /// One try of a tick at `at` that no other test on the shared engine moved: the credit before it and the
+    /// `governor` row after it, or `None`. Delayed inserts and the merge pool are read on the whole server, so a try
+    /// that saw delayed inserts, a merge pool at or above the calm bound 0.7 of docs/spec/flow.md#governor, or no
+    /// reading of the engine is `None`; it may have halved the credit.
+    async fn try_alone(
+        &mut self,
+        db: &TempDb,
+        at: SystemTime,
+    ) -> Option<(i64, rows::governor::Governor)> {
+        let before = rows::governor::read(db.postgres()).await.unwrap();
+        self.tick(at).await;
+        let after = rows::governor::read(db.postgres()).await.unwrap()?;
+        // The first reading of the engine is only the base of the count: the row has none.
+        let delayed = after.stages["store"]
+            .get("delayed_inserts")
+            .and_then(serde_json::Value::as_u64);
+        let counted = delayed == Some(0) || (before.is_none() && delayed.is_none());
+        // No row before: the credit of a start.
+        (counted && after.m.is_some_and(|m| m < 0.7))
+            .then(|| (before.map_or(0, |b| b.credit), after))
+    }
+
+    /// `try_alone` at `at` until a try sees no other test. Only for a tick whose chain signal comes again (no epoch
+    /// ended since the tick before), and judged from the credit before its last try: the tries before may have halved
+    /// it.
+    async fn tick_alone(&mut self, db: &TempDb, at: SystemTime) -> (i64, rows::governor::Governor) {
+        let first = tokio::time::Instant::now();
+        loop {
+            if let Some(alone) = self.try_alone(db, at).await {
+                return alone;
+            }
+            assert!(
+                first.elapsed() < DEADLINE,
+                "every tick at {at:?} saw another test"
+            );
+        }
     }
 
     /// Takes session reports until one of a live session of `relay` with `status` comes.
@@ -1282,6 +1309,109 @@ async fn lost_schema_lock_taken_again() {
         .await
         .unwrap();
     role.stop().await;
+}
+
+/// The advisory locks in shared mode in this database, granted or asked for: only the schema lock is taken in that mode
+/// (docs/spec/deploy.md#upgrade).
+async fn shared_requests(db: &TempDb) -> u64 {
+    let n: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ShareLock' \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    u64::try_from(n).unwrap()
+}
+
+// Property: a paused role waits for the announcement to go with no schema lock, held or asked for: it takes the lock
+// again only once the row is gone (docs/spec/collect.md#start-stop-crash, "An upgrade"), so `migrate` never finds it
+// among the holders (docs/spec/deploy.md#upgrade, step 4). A session holds the schema lock in exclusive mode, as
+// `migrate` does while it applies, and a `migrate` waits with its live announcement: each tick reads the row and the
+// next tick goes in; a role that asked for the lock at a tick would wait behind the exclusive hold, so the third tick
+// would never go in. Once that `migrate` gives up and deletes the row, the next tick ends the wait. Hostile: a row
+// that a killed `migrate` left (written by SQL) ends the wait at the first tick. Race: the ticks come while `migrate`
+// waits. Restricted: the stores of the wait are the ClickHouse user `collect`. Sources of truth: pg_locks; the
+// `migrate` of the store with one file more than this binary; the key of the schema lock as #624 names it,
+// 0x6262736368656d61 ("bbschema").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paused_role_waits_without_the_lock() {
+    let db = TempDb::new().await;
+    let stores = || async { Ok(db.store_as("collect").await) };
+    let at = |n: u64| UNIX_EPOCH + Duration::from_secs(wall_s() + n);
+    db.postgres()
+        .execute(
+            "INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_left_by_a_kill', now())",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (ticks, rx) = mpsc::channel(1);
+    ticks.send(at(0)).await.unwrap();
+    tokio::time::timeout(DEADLINE, super::super::gone(stores, rx))
+        .await
+        .expect("a row left by a killed migrate ends the wait at the first tick");
+
+    // The hold is on the connection of the test's store, so `migrate` runs on a store of its own: an advisory lock
+    // is taken again by the session that holds it.
+    let key = 0x6262_7363_6865_6d61_i64;
+    db.postgres()
+        .execute("SELECT pg_advisory_lock($1)", &[&key])
+        .await
+        .unwrap();
+    let admin: String = db
+        .clickhouse()
+        .query("SELECT currentUser()")
+        .fetch_one()
+        .await
+        .unwrap();
+    let migrator = db.store_as(&admin).await;
+    let (files, clock) = (ahead(), Manual::new(0));
+    let o = ahead_options(&files, &clock);
+    let mut run = std::pin::pin!(store_migrations::run(&migrator, &o));
+    tokio::select! {
+        r = &mut run => panic!("migrate ended with the lock held: {r:?}"),
+        () = announced(&clock) => {}
+    }
+    let (ticks, rx) = mpsc::channel(1);
+    let mut wait = std::pin::pin!(super::super::gone(stores, rx));
+    // One tick waits in the channel: the third goes in only once the read of the first has ended.
+    for n in 0..3 {
+        tokio::time::timeout(DEADLINE, async {
+            tokio::select! {
+                () = &mut wait => panic!("the wait ended while the announcement is live"),
+                sent = ticks.send(at(n)) => sent.unwrap(),
+            }
+        })
+        .await
+        .expect("a tick of the wait asked for the schema lock and waits behind the exclusive hold");
+    }
+    assert_eq!(shared_requests(&db).await, 0);
+
+    clock.set(300_000);
+    let e = tokio::time::timeout(DEADLINE, run)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    tokio::time::timeout(DEADLINE, async {
+        for n in 3.. {
+            tokio::select! {
+                () = &mut wait => return,
+                sent = ticks.send(at(n)) => sent.unwrap(),
+            }
+        }
+    })
+    .await
+    .expect("the wait ends at a tick after the announcement is gone");
+    assert_eq!(shared_requests(&db).await, 0);
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&key])
+        .await
+        .unwrap();
 }
 
 // Property: at each tick every relay's `relay_status` row holds the snapshot of its actor and collect's own values
@@ -1894,12 +2024,18 @@ async fn host_pause_shared() {
     role.stop().await;
 }
 
-// Property: a chain that a lock holds shows in the governor: within 2 ticks of the lock the `governor` row has L above
-// 0.5 and the credit halved, and after the lock the credit climbs again. Source of truth: docs/spec/flow.md#governor
-// (L: the age of the chain in flight at the tick / the epoch length; above 0.5 is hot, and a hot tick halves the
-// credit; a calm tick adds 5% of the cap), the epoch of 2 s, the credit counted by hand from 1 MiB; the lock waiter in
-// `pg_locks`, which says that the epoch in flight is held. Hostile: a second session holds `LOCK TABLE batch` while
-// collect writes.
+// Property: a chain that a lock holds shows in the governor by its age alone: with no epoch in flight a tick is calm; a
+// tick just before the epoch in flight is half an epoch old keeps the credit (the dead band), and the next one has L
+// above 0.5 in the `governor` row and the credit halved; after the lock the credit climbs again. Source of truth:
+// docs/spec/flow.md#governor (L: the longer of the median chain time of the epochs acknowledged since the tick before
+// and the age of the chain in flight at the tick, / the epoch length; above 0.5 is hot, and a hot tick halves the
+// credit; below 0.25 is calm, and a calm tick adds 5% of the cap), the epoch of 2 s, the credit counted by hand from 1
+// MiB; the lock waiter in `pg_locks`, which says that the epoch in flight is held; the take of that epoch, which is the
+// instant of the chain clock that sealed it. Hostile: a second session holds `LOCK TABLE batch` while collect writes.
+// The chain clock is a `Manual` that the test moves, so no epoch ends before the lock: the chain time of an epoch is
+// how long ClickHouse took to write it, which the load of the host sets, and one that ended after the last calm tick
+// made the dead-band tick hot (#1833). Other tests move the server-wide signals of the engine: a tick that saw one is
+// not judged (`Role::try_alone`).
 #[tokio::test]
 async fn governor_sees_a_stalled_chain() {
     let db = TempDb::new().await;
@@ -1914,24 +2050,39 @@ async fn governor_sees_a_stalled_chain() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let clock = Manual::new(now_ms());
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(clock.clone()),
+        checks: false,
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
     let (relay, url) = &relays[0];
     role.spawn(*relay, url);
     role.live(*relay, Status::Open).await;
-    let max = i64::from(1 << 20);
+    let cap = i64::from(1 << 20);
     let row = async || rows::governor::read(db.postgres()).await.unwrap().unwrap();
-    // Two calm ticks: 5% of the cap each.
-    role.tick(SystemTime::now()).await;
-    role.tick(SystemTime::now()).await;
-    let before = row().await.credit;
-    assert_eq!(before, 2 * (max / 20), "{:?}", row().await);
+    // No epoch in flight and none ended: two calm ticks, 5% of the cap each.
+    let start = at_ms(clock.now());
+    for n in 1..=2 {
+        let (before, after) = role.tick_alone(&db, start).await;
+        assert_eq!(after.credit, before + cap / 20, "calm tick {n}: {after:?}");
+    }
 
-    // The test's own session takes the lock; the epoch in flight waits on it. The reads of the test run in the same
-    // transaction, each statement on the newest committed rows.
+    // The test's own session takes the lock, then the chain clock seals the first epoch, which waits on the lock. The
+    // reads of the test run in the same transaction, each statement on the newest committed rows.
     let lock = db.postgres();
     lock.batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
+    let mut deadline = clock.deadline();
+    let due = tokio::time::timeout(DEADLINE, deadline.wait_for(Option::is_some))
+        .await
+        .expect("the chain waits for no epoch end")
+        .unwrap()
+        .unwrap();
+    clock.set(due);
     reached("the chain waits on the lock", || async {
         let n: i64 = db
             .postgres()
@@ -1946,16 +2097,43 @@ async fn governor_sees_a_stalled_chain() {
     })
     .await;
     let taken = role.running.borrow().expect("an epoch in flight");
-    // The first tick comes just before the chain is half an epoch old: the dead band, the credit stays.
-    role.tick(taken + governor::EPOCH_MIN / 2 - Duration::from_millis(1))
-        .await;
-    assert_eq!(row().await.credit, before);
-    role.tick(taken + 2 * governor::EPOCH_MIN).await;
-    let hot = row().await;
-    assert!(hot.l.unwrap() > 0.5, "{hot:?}");
-    assert_eq!(hot.credit, before / 2, "{hot:?}");
+    assert_eq!(taken, at_ms(due));
+    // The dead-band tick and the hot tick are judged as a pair, each on a try that saw no other test, from a credit of
+    // at least 10% of the cap: its halving is above 1% of the cap, so it is not 0. A try that saw another test may have
+    // halved the credit, so the pair starts again; ticks at the take (age 0, L 0) raise the credit first, each calm.
+    let first = tokio::time::Instant::now();
+    loop {
+        assert!(
+            first.elapsed() < DEADLINE,
+            "every stalled pair saw another test"
+        );
+        let mut credit = row().await.credit;
+        while credit < 2 * (cap / 20) {
+            let (before, raised) = role.tick_alone(&db, taken).await;
+            assert_eq!(
+                raised.credit,
+                before + cap / 20,
+                "tick at the take: {raised:?}"
+            );
+            credit = raised.credit;
+        }
+        // Just before the chain is half an epoch old: the dead band, the credit stays.
+        let dead_band = taken + governor::EPOCH_MIN / 2 - Duration::from_millis(1);
+        let Some((before, dead)) = role.try_alone(&db, dead_band).await else {
+            continue;
+        };
+        assert_eq!(dead.credit, before, "{dead:?}");
+        let Some((before, hot)) = role.try_alone(&db, taken + 2 * governor::EPOCH_MIN).await else {
+            continue;
+        };
+        assert!(hot.l.is_some_and(|l| l > 0.5), "{hot:?}");
+        assert_eq!(hot.credit, before / 2, "{hot:?}");
+        break;
+    }
 
-    // After the lock the epoch commits, and the credit climbs again.
+    // After the lock the epoch commits. Its chain time reaches one of the next two ticks, as the governor loop takes
+    // the acknowledgement before or after the first; the chain clock seals no other epoch, so the tick after them has
+    // no chain in flight and none ended, and is calm.
     let acked = *role.acks.borrow();
     lock.batch_execute("ROLLBACK").await.unwrap();
     tokio::time::timeout(
@@ -1966,18 +2144,11 @@ async fn governor_sees_a_stalled_chain() {
     .await
     .expect("the epoch was not acknowledged after the lock")
     .unwrap();
-    let mut credit = hot.credit;
-    for _ in 0..4 {
-        role.tick(SystemTime::now()).await;
-        credit = row().await.credit;
-        if credit > hot.credit {
-            break;
-        }
-    }
-    assert!(
-        credit > hot.credit,
-        "the credit stayed at {credit} after the lock"
-    );
+    let after = taken + 3 * governor::EPOCH_MIN;
+    role.tick(after).await;
+    role.tick(after).await;
+    let (before, climbed) = role.tick_alone(&db, after).await;
+    assert_eq!(climbed.credit, before + cap / 20, "{climbed:?}");
     role.stop().await;
 }
 

@@ -1,0 +1,831 @@
+//! What history asks a relay through the role (docs/spec/collect.md#history-asks, #recovery-windows): no window at or
+//! below one that its relay refused until the next probe, a window refused for its size by paged `REQ`, and the asked
+//! window of each live recovery. The record is read with the SQL of this file, the requests from the request log of
+//! each replay relay.
+
+use super::*;
+
+/// The class of `relay`, probed at the plan's first instant with page 500 and no flag, so the role does not probe it.
+async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
+    let start = UNIX_EPOCH + Duration::from_secs(START_S);
+    let probe = bigbrotr_store::pg::Probe {
+        class: Some(class),
+        probed_at: Some(start),
+        page: Some(500),
+        auth_required: Some(false),
+        broad_filters_refused: Some(false),
+    };
+    db.store().write_probe(relay, start, &probe).await.unwrap();
+}
+
+/// The `REQ` filters without `ids` that replay relay `i` received with an `until` below `t`.
+fn asked_below(net: &bigbrotr_replay::Handle, i: usize, t: u64) -> usize {
+    net.counters(i)
+        .reqs
+        .iter()
+        .flat_map(|q| &q.filters)
+        .filter(|f| f.ids.is_none() && f.until.is_some_and(|u| u < t))
+        .count()
+}
+
+/// The closed history and recovery rows of `relay` as (method, status, t_from, t_to), in order of id.
+async fn rows(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, u64)> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(method), toString(status), t_from, t_to FROM sessions FINAL \
+             WHERE relay = ? AND method IN ('req', 'neg') AND status != 'open' ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The rows of `relay` with `status`.
+async fn with_status(db: &TempDb, relay: RelayId, status: &str) -> usize {
+    rows(db, relay)
+        .await
+        .iter()
+        .filter(|(_, s, ..)| s == status)
+        .count()
+}
+
+/// Waits until the role has run `n` more steps of the plan.
+async fn steps_on(role: &mut Role, n: u64) {
+    let (steps, to) = (Arc::clone(&role.steps), role.steps() + n);
+    role.until(&format!("{n} plan steps"), || {
+        let steps = Arc::clone(&steps);
+        async move { steps.load(Ordering::SeqCst) >= to }
+    })
+    .await;
+}
+
+// scheduler::refused_window_asked_once. Property: a window that its relay refused with `CLOSED restricted:` is asked
+// once for each probe, not once for each step of the plan: from the `CLOSED`, over 20 plan steps and a restart of
+// the role, no `REQ` asks below the refused top, and `sessions` holds one `refused_auth` row; after `probed_at` moves
+// past the start of that session, the window is asked once more and refused again, and then not again. A paged
+// replay relay holds 30 events of 2023-10 and 30 of 2023-11 and answers each `REQ` with an `until` below 2023-11-01
+// with `CLOSED restricted:` (`Hostile::RefuseOld`); `since = "all"`. Restricted: the relay refuses what it holds.
+// Race: the `refused_auth` row and the next plan step meet in RAM (the runner reads the end before its epoch).
+// Oracles: the request log of the replay relay and `sessions FINAL`, read with SQL of this test; the probe moved by
+// SQL. The test counts plan steps, never time; it runs on the multi-threaded runtime of the other role tests, since
+// the engines answer on the real clock and a paused clock would run the chain's timers on while they answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refused_window_asked_once() {
+    let db = TempDb::new().await;
+    let events: Vec<Event> = synthetic_at(30, OCT_15)
+        .into_iter()
+        .chain(synthetic(30))
+        .collect();
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events,
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::RefuseOld { before: NOV_1 }],
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Paged).await;
+
+    let mut role = Role::start(&db, &relays, 0).await;
+    role.until("the CLOSED of the window below 2023-11-01", || async {
+        with_status(&db, relay, "refused_auth").await == 1
+    })
+    .await;
+    assert_eq!(asked_below(&net, 0, NOV_1), 1);
+    steps_on(&mut role, 20).await;
+    assert_eq!(
+        asked_below(&net, 0, NOV_1),
+        1,
+        "asked again within 20 steps"
+    );
+    role.stop().await;
+
+    let mut role = Role::start(&db, &relays, 0).await;
+    steps_on(&mut role, 20).await;
+    assert_eq!(
+        asked_below(&net, 0, NOV_1),
+        1,
+        "asked again after a restart"
+    );
+    let refused: Vec<i64> = db
+        .clickhouse()
+        .query(
+            "SELECT toUnixTimestamp64Milli(started) FROM sessions FINAL WHERE relay = ? AND status = 'refused_auth'",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(refused.len(), 1);
+
+    // A new probe after that start: the window is asked once more.
+    db.postgres()
+        .execute(
+            "UPDATE relay_status SET probed_at = to_timestamp($1::bigint / 1000.0) WHERE relay = $2",
+            &[
+                &(refused[0] + 1),
+                &i32::try_from(relay.0).unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+    role.until("the window asked once more and refused", || async {
+        with_status(&db, relay, "refused_auth").await == 2
+    })
+    .await;
+    steps_on(&mut role, 20).await;
+    role.stop().await;
+    assert_eq!(asked_below(&net, 0, NOV_1), 2);
+    let rows = rows(&db, relay).await;
+    assert_eq!(
+        rows.iter().filter(|(_, s, ..)| s == "refused_auth").count(),
+        2,
+        "{rows:?}"
+    );
+    // History covered what is above the refused top, and nothing below it.
+    let written = written(&db).await;
+    assert!(holds(&written[&relay.0], NOV_1, DEC_1), "{rows:?}");
+    assert!(
+        written[&relay.0].iter().all(|(f, _)| *f >= NOV_1),
+        "{rows:?}"
+    );
+    // No cursor moves below the refused top.
+    assert_eq!(
+        cursor(&db, relay).await,
+        Some(i64::try_from(NOV_1).unwrap())
+    );
+}
+
+/// The history cursor `pos` of `relay`; `None`: no row, or NULL.
+async fn cursor(db: &TempDb, relay: RelayId) -> Option<i64> {
+    db.postgres()
+        .query_opt(
+            "SELECT pos FROM cursor WHERE relay = $1 AND stream = 'history'",
+            &[&i32::try_from(relay.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .and_then(|r| r.get(0))
+}
+
+// scheduler::refused_size_window_goes_to_req. Property: on a relay without the broad-filters flag, a window that
+// NIP-77 refused even at 1 h is asked by paged `REQ`, which covers it, and history goes on below it by NIP-77. A
+// NIP-77 replay relay with `max_sync` 0 refuses every set that is not empty; it holds 10 events near the top of
+// 2023-12 and 10 near the top of 2023-10, and `since` is 2023-10-31 22:00. `sessions` holds, in order: one `neg` row
+// `refused_size` for December, the `req` row that covers it `ok`, the `neg` row `ok` of the empty November, one `neg`
+// row `refused_size` for the end of October, the `req` row that covers it `ok`; and every event has a `req` sighting
+// on the relay. Restricted: the relay refuses every set with an event. The actors and the host table run on the plan
+// clock, so the request budget of the host has room at each step. Oracles: `sessions FINAL` and `sightings`, read with
+// SQL of this test; the windows by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refused_size_window_goes_to_req() {
+    let db = TempDb::new().await;
+    let since = NOV_1 - 7_200;
+    let events: Vec<Event> = synthetic_at(10, START_S - 60)
+        .into_iter()
+        .chain(synthetic_at(10, NOV_1 - 1_800))
+        .collect();
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77 {
+            max_sync: 0,
+            ..Nip77::default()
+        })],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let wiring = Wiring {
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, since, wiring).await;
+    role.until("October covered by REQ", || async {
+        rows(&db, relay)
+            .await
+            .iter()
+            .any(|(m, s, f, t)| m == "req" && s == "ok" && *f == since && *t == NOV_1)
+    })
+    .await;
+    steps_on(&mut role, 5).await;
+    role.stop().await;
+    let rows = rows(&db, relay).await;
+    let top = rows[0].3;
+    assert!(top >= START_S, "{rows:?}");
+    let want = |m: &str, s: &str, f: u64, t: u64| (m.to_owned(), s.to_owned(), f, t);
+    assert_eq!(
+        rows,
+        vec![
+            want("neg", "refused_size", top, top),
+            want("req", "ok", DEC_1, top),
+            want("neg", "ok", NOV_1, DEC_1),
+            want("neg", "refused_size", NOV_1, NOV_1),
+            want("req", "ok", since, NOV_1),
+        ]
+    );
+    let sighted: BTreeSet<String> = db
+        .clickhouse()
+        .query("SELECT lower(hex(id)) FROM sightings WHERE relay = ? AND method = 'req'")
+        .bind(relay.0)
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(sighted, hex_ids(&events));
+}
+
+/// The closed live sessions of `relay`, as their `ended` in Unix ms, oldest first.
+async fn live_ends(db: &TempDb, relay: RelayId) -> Vec<i64> {
+    db.clickhouse()
+        .query(
+            "SELECT toUnixTimestamp64Milli(ended) FROM sessions FINAL \
+             WHERE relay = ? AND method = 'live' AND status != 'open' ORDER BY ended",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The closed `req` rows of `relay` whose `t_to` is above the second of their `started`, as (`since` of the filter,
+/// `t_to`, `found`), oldest first. No other row has that shape, a live recovery has it
+/// (docs/spec/collect.md#live, "The session of a recovery"); the tests count the recovery requests in the request
+/// log of the relay (`gap_reqs`) to show it.
+async fn recoveries(db: &TempDb, relay: RelayId) -> Vec<(u64, u64, u64)> {
+    db.clickhouse()
+        .query(
+            "SELECT JSONExtractUInt(filter, 'since'), t_to, found FROM sessions FINAL WHERE relay = ? \
+             AND method = 'req' AND status != 'open' AND toInt128(t_to) * 1000 > toUnixTimestamp64Milli(started) \
+             ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The recovery `REQ`s that replay relay `i` received, as their asked seconds `[since, until]`: subscription `gap` or
+/// `gap-<n>` (docs/spec/collect.md#live).
+fn gap_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
+    net.counters(i)
+        .reqs
+        .into_iter()
+        .filter(|q| q.sub.starts_with("gap"))
+        .flat_map(|q| q.filters)
+        .map(|f| (f.since.unwrap(), f.until.unwrap()))
+        .collect()
+}
+
+/// The history `REQ`s with an `until` and no `ids` that replay relay `i` received, as `[since, until]`, in order:
+/// the pages of the walks; a spot check asks by `ids`.
+fn walk_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
+    net.counters(i)
+        .reqs
+        .into_iter()
+        .filter(|q| q.sub.starts_with('h'))
+        .flat_map(|q| q.filters)
+        .filter(|f| f.ids.is_none())
+        .filter_map(|f| f.until.map(|u| (f.since.unwrap_or(0), u)))
+        .collect()
+}
+
+/// A live gap of replay relay `i`, whose actor is `relay`: the relay stops until its live session is closed, the
+/// events that `gap` makes from the end of that session (Unix seconds, the plan clock) are stored on it, and it starts
+/// again, so its actor asks the gap with a live recovery. Returns the events.
+async fn live_gap(
+    role: &mut Role,
+    db: &TempDb,
+    net: &bigbrotr_replay::Handle,
+    (i, relay): (usize, RelayId),
+    gap: impl Fn(u64) -> Vec<Event>,
+) -> Vec<Event> {
+    let before = live_ends(db, relay).await.len();
+    net.kill(i).await;
+    role.until(
+        "the live session of the stopped relay is closed",
+        || async { live_ends(db, relay).await.len() > before },
+    )
+    .await;
+    let end = live_ends(db, relay).await.last().copied().unwrap();
+    let events = gap(u64::try_from(end / 1000).unwrap());
+    for e in &events {
+        net.publish(i, e.clone());
+    }
+    net.restart(i).await.unwrap();
+    events
+}
+
+/// `n` signed events of kind `kind` in the 100 s that end 10 s before `end`, inside the 120 s margin of a recovery, a
+/// `p` tag on each kind 1059 as a gift wrap has; `tag` makes them differ from the events of another call.
+fn gap_events(n: usize, end: u64, kind: u16, tag: &str) -> Vec<Event> {
+    let keys = bigbrotr_replay::fixtures::keys();
+    let to = hex::encode(keys[1].x_only_public_key().0.to_byte_array());
+    (0..n)
+        .map(|j| {
+            let tags = if kind == 1059 {
+                vec![vec!["p".to_owned(), to.clone()]]
+            } else {
+                Vec::new()
+            };
+            bigbrotr_replay::fixtures::signed(
+                &keys[j % keys.len()],
+                end - 110 + u64::try_from(j % 100).unwrap(),
+                bigbrotr_core::Kind(kind),
+                tags,
+                format!("{tag} {j}"),
+            )
+        })
+        .collect()
+}
+
+/// A closed history row of `relay` by `method` holds `[w.0, w.1)` whole and ended `ok`.
+async fn covers(db: &TempDb, relay: RelayId, method: &str, w: (u64, u64)) -> bool {
+    rows(db, relay)
+        .await
+        .iter()
+        .any(|(m, s, f, t)| m == method && s == "ok" && *f <= w.0 && w.1 <= *t)
+}
+
+/// The role on a replay server whose relay `j` plays `relays[j]` (mode, class on the wire, class of its probe), on
+/// the plan clock, with `since` one hour before the plan's first instant: the first history session of each relay asks
+/// that hour, and only live gaps are left to ask after it. Returns once each relay has a closed history row.
+async fn role_on(
+    db: &TempDb,
+    relays: &[(Hostile, ReplayClass, Class)],
+    first_step: u64,
+) -> (bigbrotr_replay::Handle, Vec<(RelayId, RelayUrl)>, Role) {
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: relays.iter().map(|(h, ..)| h.clone()).collect(),
+        classes: relays.iter().map(|(_, c, _)| *c).collect(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let ids = super::relays(db, &net).await;
+    for ((relay, _), (.., class)) in ids.iter().zip(relays) {
+        write_class(db, *relay, *class).await;
+    }
+    let role = restart(db, &ids, first_step).await;
+    (net, ids, role)
+}
+
+/// The role on `relays` from plan step `first_step` on, as `role_on` starts it; returns once each relay has a closed
+/// `req` or `neg` row: before the first live gap, its first history session.
+async fn restart(db: &TempDb, relays: &[(RelayId, RelayUrl)], first_step: u64) -> Role {
+    let wiring = Wiring {
+        plan_net: true,
+        first_step,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(db, relays, START_S - 3_600, wiring).await;
+    role.until("a closed history row of each relay", || async {
+        let mut all = true;
+        for (relay, _) in relays {
+            all &= !rows(db, *relay).await.is_empty();
+        }
+        all
+    })
+    .await;
+    role
+}
+
+// scheduler::gap_above_page_asked_again. Property: the part of a live gap above the relay's cut is asked again by
+// history: a paged and a NIP-77 replay relay cut each answer to a filter without `ids` at 500 events
+// (`Hostile::PageCap`); each stops, and 2,000 events of the 100 s before the end of its live session wait on it. The
+// recovery of each gets 500; then a history session of the relay's class covers the asked window of the recovery `ok`,
+// the record has a sighting of each of the 2,000 events on that relay, and no history `req` row has its `t_to` above
+// the second of its `started`: the rows of that shape are as many as the recovery requests in the request log.
+// Hostile: both relays cut below the page of the walk. Oracles: `sessions FINAL` and `sightings`, read with SQL of
+// this test; the request log of each replay relay; the events published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gap_above_page_asked_again() {
+    let db = TempDb::new().await;
+    let cap = Hostile::PageCap { events: 500 };
+    let classes = [
+        (cap.clone(), ReplayClass::Paged, Class::Paged),
+        (cap, ReplayClass::Nip77(Nip77::default()), Class::Nip77),
+    ];
+    let (net, relays, mut role) = role_on(&db, &classes, 0).await;
+    for (i, ((relay, _), (.., class))) in relays.iter().zip(&classes).enumerate() {
+        let events = live_gap(&mut role, &db, &net, (i, *relay), |end| {
+            gap_events(2_000, end, 1, &format!("gap {i}"))
+        })
+        .await;
+        role.until("the recovery is closed", || async {
+            !recoveries(&db, *relay).await.is_empty()
+        })
+        .await;
+        let recovered = recoveries(&db, *relay).await;
+        assert_eq!(recovered.len(), 1);
+        let (since, t_to, found) = recovered[0];
+        assert_eq!(found, 500, "the recovery gets the cut");
+        let method = if *class == Class::Paged { "req" } else { "neg" };
+        role.until(
+            "history covers the asked window of the recovery",
+            || async { covers(&db, *relay, method, (since, t_to)).await },
+        )
+        .await;
+        role.until("a sighting of each event of the gap", || async {
+            sighted(&db, *relay).await.is_superset(&hex_ids(&events))
+        })
+        .await;
+    }
+    role.stop().await;
+    for (i, (relay, _)) in relays.iter().enumerate() {
+        assert_eq!(recoveries(&db, *relay).await.len(), gap_reqs(&net, i).len());
+    }
+}
+
+// scheduler::recovery_window_after_restart. Property: the window of a recovery whose final row is acknowledged
+// survives a crash of the role before history asked it: after the restart it is asked and covered, and of two
+// overlapping recovery windows no second is asked again once covered. A paged replay relay answers each `REQ` with an
+// `until` by `CLOSED restricted:` (`Hostile::RefuseOld`) during the first gap, so that recovery ends without `EOSE`
+// and keeps the gap start; the second gap's recovery asks again from that start, with a cut at 500
+// (`Hostile::PageCap`), so its window holds the first. The history credit is 0 until the crash: no history session
+// starts. Race: the crash between the acknowledged row and the plan step that would ask it. Oracles: `sessions FINAL`
+// and `sightings`, read with SQL of this test; the request log of the replay relay, whose walk pages ask each second of
+// the window once: their `until`s never go up again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recovery_window_after_restart() {
+    let db = TempDb::new().await;
+    let classes = [(
+        Hostile::PageCap { events: 500 },
+        ReplayClass::Paged,
+        Class::Paged,
+    )];
+    let (net, relays, mut role) = role_on(&db, &classes, 0).await;
+    let relay = relays[0].0;
+    role.credit.set(0);
+    let walked = walk_reqs(&net, 0).len();
+    net.set_hostile(0, Some(Hostile::RefuseOld { before: u64::MAX }))
+        .unwrap();
+    let first = live_gap(&mut role, &db, &net, (0, relay), |end| {
+        gap_events(300, end, 1, "first")
+    })
+    .await;
+    role.until("the refused recovery is closed", || async {
+        recoveries(&db, relay).await.len() == 1
+    })
+    .await;
+    net.set_hostile(0, Some(Hostile::PageCap { events: 500 }))
+        .unwrap();
+    let second = live_gap(&mut role, &db, &net, (0, relay), |end| {
+        gap_events(300, end, 1, "second")
+    })
+    .await;
+    role.until("the second recovery is closed", || async {
+        recoveries(&db, relay).await.len() == 2
+    })
+    .await;
+    let windows = recoveries(&db, relay).await;
+    assert_eq!(windows[0].0, windows[1].0, "the kept start: {windows:?}");
+    assert!(windows[0].1 < windows[1].1, "{windows:?}");
+    let window = (windows[1].0, windows[1].1);
+    assert_eq!(
+        walk_reqs(&net, 0).len(),
+        walked,
+        "history asked at credit 0"
+    );
+    let at = role.steps();
+    role.kill().await;
+
+    let mut role = restart(&db, &relays, at).await;
+    role.until("history covers the recovery windows", || async {
+        covers(&db, relay, "req", window).await
+    })
+    .await;
+    let events: Vec<Event> = first.into_iter().chain(second).collect();
+    role.until("a sighting of each event of both gaps", || async {
+        sighted(&db, relay).await.is_superset(&hex_ids(&events))
+    })
+    .await;
+    steps_on(&mut role, 20).await;
+    role.stop().await;
+    let pages: Vec<u64> = walk_reqs(&net, 0)[walked..]
+        .iter()
+        .filter(|(_, u)| window.0 <= *u && *u < window.1)
+        .map(|(_, u)| *u)
+        .collect();
+    assert!(!pages.is_empty());
+    assert!(
+        pages.windows(2).all(|p| p[1] <= p[0]),
+        "a second asked again: {pages:?}, window {window:?}, rows {:?}",
+        rows(&db, relay).await
+    );
+    assert_eq!(gap_reqs(&net, 0).len(), 2);
+}
+
+// scheduler::recovery_window_keeps_cursor. Property: a session on a recovery window moves no history cursor. Two
+// paged replay relays, each with two live gaps one simulated day apart. Relay 0: its `cursor.pos` after its first
+// history session is unchanged by each session on a recovery window. Relay 1, restricted: it answers each `REQ` with
+// an `until` below the plan's 20th step by `CLOSED restricted:` (`Hostile::RefuseOld`), so its first history session
+// is refused: its `pos` is NULL after that session, after an `ok` session on a recovery window, and after a restart
+// of the role and a move of `probed_at` that asks the refused window again. Both: no `REQ` with an `until` asks a
+// second above the top of the relay's first history session and outside the asked windows of its recoveries.
+// Oracles: `cursor` read with SQL of this test; `sessions FINAL`; the request log of each replay relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recovery_window_keeps_cursor() {
+    let db = TempDb::new().await;
+    let before = START_S + 20 * STEP_S;
+    let classes = [
+        (
+            Hostile::PageCap { events: 500 },
+            ReplayClass::Paged,
+            Class::Paged,
+        ),
+        (
+            Hostile::RefuseOld { before },
+            ReplayClass::Paged,
+            Class::Paged,
+        ),
+    ];
+    let (net, relays, mut role) = role_on(&db, &classes, 0).await;
+    let (open, shut) = (relays[0].0, relays[1].0);
+    // The cursor commits in PostgreSQL with the epoch of the row, after the row is in ClickHouse.
+    let pos = Some(i64::try_from(START_S - 3_600).unwrap());
+    role.until("the cursor of the first session of relay 0", || async {
+        cursor(&db, open).await == pos
+    })
+    .await;
+    assert_eq!(with_status(&db, shut, "refused_auth").await, 1);
+    assert_eq!(cursor(&db, shut).await, None);
+    let day = 86_400 / STEP_S + 1;
+    for round in 0..2 {
+        let now = role.steps();
+        // Round 0 starts its gap two steps past the refused span of relay 1, so its window lies above it.
+        let to = now.max(20) + if round == 0 { 2 } else { day };
+        steps_on(&mut role, to - now).await;
+        for (i, (relay, _)) in relays.iter().enumerate() {
+            live_gap(&mut role, &db, &net, (i, *relay), |end| {
+                gap_events(50, end, 1, &format!("round {round} relay {i}"))
+            })
+            .await;
+            role.until("the recovery is closed", || async {
+                recoveries(&db, *relay).await.len() == round + 1
+            })
+            .await;
+            let (since, t_to, _) = recoveries(&db, *relay).await[round];
+            role.until("history covers the recovery window", || async {
+                covers(&db, *relay, "req", (since, t_to)).await
+            })
+            .await;
+        }
+        assert_eq!(cursor(&db, open).await, pos, "round {round}");
+        assert_eq!(cursor(&db, shut).await, None, "round {round}");
+    }
+    let at = role.steps();
+    role.stop().await;
+
+    let mut role = restart(&db, &relays, at).await;
+    let refused: i64 = db
+        .clickhouse()
+        .query(
+            "SELECT toUnixTimestamp64Milli(started) FROM sessions FINAL WHERE relay = ? AND status = 'refused_auth'",
+        )
+        .bind(shut.0)
+        .fetch_one()
+        .await
+        .unwrap();
+    db.postgres()
+        .execute(
+            "UPDATE relay_status SET probed_at = to_timestamp($1::bigint / 1000.0) WHERE relay = $2",
+            &[&(refused + 1), &i32::try_from(shut.0).unwrap()],
+        )
+        .await
+        .unwrap();
+    role.until("the refused window asked again and refused", || async {
+        with_status(&db, shut, "refused_auth").await == 2
+    })
+    .await;
+    steps_on(&mut role, 20).await;
+    role.stop().await;
+    assert_eq!(cursor(&db, open).await, pos);
+    assert_eq!(cursor(&db, shut).await, None);
+
+    for (i, (relay, _)) in relays.iter().enumerate() {
+        let first_top = rows(&db, *relay).await[0].3;
+        let gaps = gap_reqs(&net, i);
+        assert_eq!(gaps.len(), 2, "relay {i}");
+        for (since, until) in walk_reqs(&net, i) {
+            if until < first_top {
+                continue;
+            }
+            let from = since.max(first_top);
+            assert!(
+                gaps.iter().any(|&(f, u)| f <= from && until <= u),
+                "relay {i} asked [{from}, {until}] outside {gaps:?}"
+            );
+        }
+    }
+}
+
+// scheduler::recovery_window_hostile. Property: a relay that cuts each answer at 100 events, below its `page` of 500,
+// gives its recovery 100 of the 500 events of its gap, and history walks the asked window of that recovery to a
+// sighting of every event. Hostile: the cut below the page (`Hostile::PageCap`). Restricted: 100 of the events are of
+// kind 1059 with a `p` tag, and each gets its sighting. That no spot check asks one of them waits on #586: the runner
+// samples no check before it, and this relay serves every event to the walk, so no sample could hold one (finding on
+// #600). Oracles: `sessions FINAL` and `sightings`, read with SQL of this test; the events published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recovery_window_hostile() {
+    let db = TempDb::new().await;
+    let classes = [(
+        Hostile::PageCap { events: 100 },
+        ReplayClass::Paged,
+        Class::Paged,
+    )];
+    let (net, relays, mut role) = role_on(&db, &classes, 0).await;
+    let relay = relays[0].0;
+    let events = live_gap(&mut role, &db, &net, (0, relay), |end| {
+        gap_events(400, end, 1, "note")
+            .into_iter()
+            .chain(gap_events(100, end, 1059, "wrap"))
+            .collect()
+    })
+    .await;
+    role.until("the recovery is closed", || async {
+        !recoveries(&db, relay).await.is_empty()
+    })
+    .await;
+    let (since, t_to, found) = recoveries(&db, relay).await[0];
+    assert_eq!(found, 100, "the recovery gets the cut");
+    role.until(
+        "history covers the asked window of the recovery",
+        || async { covers(&db, relay, "req", (since, t_to)).await },
+    )
+    .await;
+    role.until("a sighting of each event of the gap", || async {
+        sighted(&db, relay).await.is_superset(&hex_ids(&events))
+    })
+    .await;
+    role.stop().await;
+    assert_eq!(events.iter().filter(|e| e.kind.0 == 1059).count(), 100);
+    assert_eq!(gap_reqs(&net, 0).len(), 1);
+}
+
+/// A runner with no task of its own on the relays of `net`, each with its actor, and `since`: the test runs its steps.
+/// The reports of the actors wait unread in the returned channel.
+async fn runner_alone(
+    db: &TempDb,
+    net: &bigbrotr_replay::Handle,
+    since: Option<u64>,
+) -> (Runner, mpsc::Receiver<Report>, Vec<RelayId>) {
+    let relays = super::relays(db, net).await;
+    let map = admit::SharedMap::default();
+    let (hub, toward) = Hub::new();
+    let ids: Arc<dyn Ids> = Arc::new(StoreIds {
+        block: tokio::sync::Mutex::new(db.writer().await.session_ids()),
+    });
+    let shared = super::super::super::shared(
+        Arc::new(Loopback {
+            down: BTreeSet::new(),
+        }),
+        Guard::default(),
+        Arc::clone(&ids),
+        (
+            Limits::start(512 << 10),
+            Arc::new(KindPolicy::all(Level::Full)),
+        ),
+        admit::fingerprints(&map),
+        None,
+        &NetMetrics::default(),
+    );
+    let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
+    let (sink, reports) = mpsc::channel(512);
+    let spawn: Spawn = {
+        let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
+        Box::new(move |id, url| {
+            actor::spawn(id, url, None, shared.clone(), pool.clone(), sink.clone())
+        })
+    };
+    let actors: Actors = Arc::new(RwLock::new(
+        relays
+            .iter()
+            .map(|(id, url)| (*id, spawn(*id, url.clone())))
+            .collect(),
+    ));
+    let board = Board::default();
+    for (id, url) in &relays {
+        board.add(*id, url.clone());
+    }
+    let mut registry = Registry::default();
+    let runner = Runner::new(
+        Parts {
+            store: Arc::new(db.store_as("collect").await),
+            hub,
+            toward,
+            stage: mpsc::channel(512).0,
+            actors,
+            board,
+            spawn,
+            ids,
+            map,
+            credit: pool.credit(),
+            table: shared.table.clone(),
+            unserved: metrics::register(&mut registry).unserved_ids,
+            hot: watch::channel(Hot::History(BTreeSet::new())).0,
+        },
+        Setup {
+            listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
+            networks: vec![Network::Clearnet],
+            since,
+            provenance: true,
+            every: Duration::from_millis(200),
+            clock: Arc::new(std::time::SystemTime::now),
+        },
+    );
+    (
+        runner,
+        reports,
+        relays.into_iter().map(|(id, _)| id).collect(),
+    )
+}
+
+/// The windows that the runner keeps in RAM, of all relays.
+fn held(runner: &Runner) -> Vec<bigbrotr_core::Window> {
+    runner.recovered.values().flatten().copied().collect()
+}
+
+// Property: the runner keeps in RAM only the recovery windows that the stage sent and the last store read did not hold,
+// so the list stays bounded however many recoveries a relay has: 1,000 recoveries of one relay, one a minute. With
+// `since = "none"` it keeps none, also with no plan step. With `since` set, after a step whose store read holds the
+// 1,000 rows, it keeps only the one window whose row the store does not hold yet. Race: the window of a recovery whose
+// epoch waits is kept until the read holds it. Source of truth: docs/spec/collect.md#recovery-windows (with `since =
+// "none"` history asks no recovery window); the rows that the test writes by SQL as the record of acknowledged
+// epochs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recovery_windows_bounded() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let window = |i: u64| bigbrotr_core::Window {
+        t_from: START_S + i * 60 - 120,
+        t_to: START_S + i * 60 + 1,
+    };
+    for since in [None, Some(0)] {
+        let (mut runner, _reports, relays) = runner_alone(&db, &net, since).await;
+        let relay = relays[0];
+        if since.is_some() {
+            db.clickhouse()
+                .query(&format!(
+                    "INSERT INTO sessions (id, relay, method, filter, t_from, t_to, started, ended, status) \
+                     SELECT 1000000 + number, ?, 'req', \
+                       concat('{{\"since\":', toString({START_S} + number * 60 - 120), ',\"until\":', \
+                         toString({START_S} + number * 60), '}}'), \
+                       {START_S} + number * 60 + 1, {START_S} + number * 60 + 1, \
+                       fromUnixTimestamp64Milli(toInt64(({START_S} + number * 60) * 1000)), \
+                       fromUnixTimestamp64Milli(toInt64(({START_S} + number * 60) * 1000)), 'interrupted' \
+                     FROM numbers(1000)"
+                ))
+                .bind(relay.0)
+                .execute()
+                .await
+                .unwrap();
+            let stored = runner.parts.store.recoveries().await.unwrap();
+            assert_eq!(stored[&relay], (0..1_000).map(window).collect::<Vec<_>>());
+        }
+        for i in 0..1_001 {
+            runner
+                .toward(Toward::Recovered {
+                    relay,
+                    window: window(i),
+                })
+                .await;
+        }
+        match since {
+            None => assert!(held(&runner).is_empty(), "since none"),
+            Some(_) => assert_eq!(held(&runner).len(), 1_001),
+        }
+        runner.step().await;
+        let expected = match since {
+            None => Vec::new(),
+            Some(_) => vec![window(1_000)],
+        };
+        assert_eq!(held(&runner), expected, "since {since:?}");
+        for a in read_actors(&runner.parts.actors).values() {
+            a.stop(Stop::Removed);
+        }
+    }
+}

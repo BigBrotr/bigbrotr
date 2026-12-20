@@ -549,5 +549,5 @@ async fn measure(
             samples,
         });
     }
-    Ok((phases, run.finish()?))
+    Ok((phases, run.finish(Vec::new())?))
 }

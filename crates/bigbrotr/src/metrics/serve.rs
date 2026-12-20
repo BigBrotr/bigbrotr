@@ -7,10 +7,8 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use bigbrotr_core::doc::ProblemDoc;
-use bigbrotr_store::Store;
 use prometheus_client::registry::Registry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -18,8 +16,7 @@ use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::cli::Out;
-use crate::render::thousands;
+use crate::cli::{Class, Failure, Out};
 
 use super::Handles;
 
@@ -39,8 +36,6 @@ const CONNECTIONS: usize = 32;
 const CHECK_WAIT: Duration = Duration::from_secs(5);
 /// At the stop, the connections in flight get this long to end.
 const STOP_WAIT: Duration = Duration::from_secs(2);
-/// The oldest W that is still ready, as an age in milliseconds (docs/spec/collect.md#start-stop-crash).
-const READY_MS: i64 = 30_000;
 
 /// Runs `role` with the endpoints on `port` beside it, and stops them after it. The role gets the handles of the
 /// registry that `/metrics` serves. A listen address that cannot be read exits 2 and one that cannot be bound exits 1,
@@ -48,16 +43,12 @@ const READY_MS: i64 = 30_000;
 pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce(Handles) -> u8) -> u8 {
     let text = std::env::var(LISTEN).ok();
     let Some(addr) = listen_addr(text.as_deref(), port) else {
-        return out.problem(
-            &ProblemDoc::new(
-                "usage",
-                format!("{LISTEN} is not an address and port"),
-                400,
-                format!("{LISTEN} takes the form 0.0.0.0:{port}"),
-                vec![format!("unset {LISTEN}")],
-            ),
-            2,
-        );
+        return Failure::usage(
+            format!("{LISTEN} is not an address and port"),
+            format!("{LISTEN} takes the form 0.0.0.0:{port}"),
+            vec![format!("unset {LISTEN}")],
+        )
+        .print(out);
     };
     let listener = match std::net::TcpListener::bind(addr).and_then(|l| {
         l.set_nonblocking(true)?;
@@ -65,16 +56,15 @@ pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce(Handles) -> u8) ->
     }) {
         Ok(l) => l,
         Err(e) => {
-            return out.problem(
-                &ProblemDoc::new(
-                    "internal",
-                    format!("the metrics port {addr} cannot be bound"),
-                    500,
-                    e.to_string(),
-                    vec![format!("set {LISTEN} to a free address and port")],
-                ),
-                1,
-            );
+            return Failure::new(
+                Class::Runtime,
+                "internal",
+                format!("the metrics port {addr} cannot be bound"),
+                500,
+                e.to_string(),
+                vec![format!("set {LISTEN} to a free address and port")],
+            )
+            .print(out);
         }
     };
     if let Ok(local) = listener.local_addr() {
@@ -299,9 +289,7 @@ impl Answer {
     }
 }
 
-/// The readiness of collect: both engines answer and W, the time up to which the last acknowledged epoch holds every
-/// live row, is at most 30 s old (docs/spec/collect.md#start-stop-crash, "Ready"). W is a time of the clock of this
-/// process: the admission stage moves it every 500 ms, also with no event.
+/// The readiness of collect, by the check of `bigbrotr health collect` with its text (`collect::readiness`).
 struct Readiness {
     /// The engine URLs, or the line that says which is not set.
     urls: Result<(String, String), String>,
@@ -324,24 +312,10 @@ impl Readiness {
         }
     }
 
-    /// Each check connects anew: an engine that went away and came back is seen at the next check.
     async fn check(&self) -> Result<(), String> {
         let (ch, pg) = self.urls.as_ref().map_err(Clone::clone)?;
         let _one = self.one.lock().await;
-        let checked = timeout(CHECK_WAIT, async {
-            let store = Store::connect(ch, pg).await.map_err(|e| {
-                format!(
-                    "collect is not reachable: {}: {e}",
-                    crate::store_problem(&e).title
-                )
-            })?;
-            let w_ms = store
-                .w_ms()
-                .await
-                .map_err(|e| format!("collect is not ready: {e}"))?;
-            ready(w_ms, now_ms()).map_err(|why| format!("collect is not ready: {why}"))
-        })
-        .await;
+        let checked = timeout(CHECK_WAIT, crate::collect::readiness(ch, pg)).await;
         checked.unwrap_or_else(|_| {
             Err(format!(
                 "collect is not ready: an engine does not answer within {} s",
@@ -349,29 +323,6 @@ impl Readiness {
             ))
         })
     }
-}
-
-/// The rule: ready when W is at most `READY_MS` before `now_ms`, a time of the same clock. `health collect` has the
-/// same rule in its own file (lane collect) until it calls this one (#1286).
-fn ready(w_ms: Option<i64>, now_ms: i64) -> Result<(), String> {
-    let Some(w_ms) = w_ms else {
-        return Err("no epoch of collect is acknowledged yet".into());
-    };
-    let age = now_ms.saturating_sub(w_ms);
-    if age <= READY_MS {
-        return Ok(());
-    }
-    Err(format!(
-        "W is {} ms old, over {} ms",
-        thousands(age.unsigned_abs()),
-        thousands(READY_MS.unsigned_abs())
-    ))
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]

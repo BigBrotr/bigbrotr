@@ -1,0 +1,382 @@
+//! `maintain rebuild <locator>`: a locator built again from `events`, one `created_at` month at a time, while the chain
+//! keeps writing it (docs/spec/statistics.md#rebuild, "Locators"; docs/spec/cli.md#rebuild). Also the one SQL that
+//! builds the rows of a locator from rows of `events`, which the repair of a marked insert day runs too (`repair`).
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use tokio_postgres::Client;
+
+use super::{Hooks, LOCATORS, open_postgres};
+use crate::governor::{self, Bulk};
+use crate::pg::rows::derived::{self, Derived, State};
+use crate::pg::rows::marked_day::Locator;
+use crate::{Error, Store, ch_error, pg_error};
+
+/// How often a rebuild that waits for the go-ahead reads the `governor` row again. collect writes it each 10 s; a read
+/// is one PostgreSQL row.
+const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
+/// Every `TRUNCATE` of a rebuild passes the engine's drop limits (docs/spec/data.md#drop-limits).
+const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+
+/// The statement that inserts into `tbl` the rows of the rows of `events` that `filter` keeps: the rows that the chain
+/// writes for those body rows (docs/spec/data.md#locators). `tags` holds the single-letter tags with a value, NIP-01's
+/// `[A-Za-z]`; a `meta` row has no tags, so it has no `tags` row. The prefixes are the first bytes of the id and the
+/// pubkey. A row already there has the same key, and the two merge (`ReplacingMergeTree`).
+pub(super) fn insert(tbl: Locator, filter: &str) -> String {
+    let (columns, select, from) = match tbl {
+        Locator::IdIndex => (
+            "id8, created_at, kind, pk4",
+            "substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
+            "events",
+        ),
+        Locator::Tags => (
+            "name, value, created_at, kind, pk4, id4, ins",
+            "tag[1], tag[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4), ins",
+            "events ARRAY JOIN tags AS tag",
+        ),
+        Locator::ByTime => (
+            "kind, created_at, id8, pk4",
+            "kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)",
+            "events",
+        ),
+        Locator::ByAuthor => (
+            "pk8, created_at, kind, id8",
+            "substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8)",
+            "events",
+        ),
+    };
+    let tags_only = if tbl == Locator::Tags {
+        " AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$')"
+    } else {
+        ""
+    };
+    format!(
+        "INSERT INTO {} ({columns}) SELECT {select} FROM {from} WHERE ({filter}){tags_only}",
+        tbl.as_str()
+    )
+}
+
+/// The locator that `maintain rebuild <name>` rebuilds, or the reason it refuses the name: no other table is a locator,
+/// a record table is never rebuilt (its rows come from relays), and the statistics tables come at v0.4. The binary
+/// prints the reason as a usage error (docs/spec/cli.md#rebuild: a record table exits 2).
+pub fn locator(name: &str) -> Result<Locator, String> {
+    LOCATORS
+        .into_iter()
+        .find(|l| l.as_str() == name)
+        .ok_or_else(|| {
+            format!(
+                "{name} is no locator: maintain rebuild rebuilds id_index, tags, by_time and by_author in this build, \
+                 and never a record table such as events, whose rows only relays give"
+            )
+        })
+}
+
+/// A point of a rebuild where a test acts (`Hooks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The table is empty and `state` says `rebuilding`.
+    Truncated,
+    /// The governor gave no go-ahead; the rebuild reads its row again in `GO_AHEAD_POLL`.
+    Waiting,
+    /// Before the insert of month `n` of the list, counted from 0, once the go-ahead came.
+    Month(usize),
+}
+
+/// What one run did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rebuild {
+    /// The table holds the rows of every row of `events`, and `state` is `ok` again.
+    Done(RebuildDoc),
+    /// Another process holds the job lock `rebuild:<table>`; this run changed nothing.
+    Busy,
+}
+
+/// A finished rebuild: what the progress lines and the last line of docs/spec/cli.md#rebuild print.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RebuildDoc {
+    pub table: String,
+    /// The months of `events` read, oldest first; a test that stops the run early gets the months before the stop.
+    pub months: Vec<MonthDone>,
+}
+
+/// One month read into the table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MonthDone {
+    /// `YYYY-MM`, `before 2020` (partition 0) or `from 2040` (partition 1) (docs/spec/data.md#partitions).
+    pub month: String,
+    pub ms: u64,
+}
+
+/// Rebuilds `tbl` from `events`: steps 1, 3, 4 and 7 of docs/spec/statistics.md#rebuild on the table itself, after a
+/// `TRUNCATE`. Before each month it waits until the governor gives bulk work the go-ahead (docs/spec/cli.md#rebuild).
+/// `progress` gets each month once it is in the table.
+pub async fn run(
+    store: &Store,
+    tbl: Locator,
+    progress: &mut (dyn FnMut(&MonthDone) + Send),
+) -> Result<Rebuild, Error> {
+    run_with(store, tbl, progress, Hooks::default()).await
+}
+
+/// `run` with the hooks of a test at its `Step`s. A `Kill` returns there as a kill of the role would: the lock goes
+/// with its session, `state` stays `rebuilding` and the `job` row `running`, and the next run starts again from step 1.
+pub async fn run_with(
+    store: &Store,
+    tbl: Locator,
+    progress: &mut (dyn FnMut(&MonthDone) + Send),
+    mut hooks: Hooks<'_, Step>,
+) -> Result<Rebuild, Error> {
+    open_postgres(store).await?;
+    let name = format!("rebuild:{}", tbl.as_str());
+    let Some(lock) = Lock::take(store, &name).await? else {
+        return Ok(Rebuild::Busy);
+    };
+    let jobs = lock.start_jobs(&name).await?;
+    let mut doc = RebuildDoc {
+        table: tbl.as_str().to_owned(),
+        months: Vec::new(),
+    };
+    // Step 1: while `state` is `rebuilding`, a miss in the table answers "index incomplete" (docs/spec/data.md#locators).
+    lock.state(store, tbl, State::Rebuilding).await?;
+    lock.prove().await?;
+    let ch = store.clickhouse();
+    ch.query(&format!("TRUNCATE TABLE {} {NO_DROP_LIMIT}", tbl.as_str()))
+        .execute()
+        .await
+        .map_err(ch_error(format!("empty {} for its rebuild", tbl.as_str())))?;
+    if hooks.halted(|s| *s == Step::Truncated).await {
+        return Ok(Rebuild::Done(doc));
+    }
+    // Step 3: the months that hold rows now. A row of `events` that lands later is in the table by the chain, which
+    // writes the locators after `events`, so after this `TRUNCATE`; a skipped insert marks its day (`repair`).
+    let months: Vec<String> = ch
+        .query(
+            "SELECT partition_id FROM system.parts WHERE database = currentDatabase() AND table = 'events' \
+             AND active AND rows > 0 GROUP BY partition_id \
+             ORDER BY multiIf(partition_id = '0', 0, partition_id = '1', 1000000, toUInt32(partition_id))",
+        )
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the months of events"))?;
+    // Step 4: one statement per month, every row of `events` in it, with no `ins` limit and no token.
+    for (i, month) in months.iter().enumerate() {
+        while governor::go_ahead(store).await != Bulk::MayStart {
+            hooks.reached(|s| *s == Step::Waiting).await;
+            tokio::time::sleep(GO_AHEAD_POLL).await;
+        }
+        if hooks.halted(|s| *s == Step::Month(i)).await {
+            return Ok(Rebuild::Done(doc));
+        }
+        lock.prove().await?;
+        let start = Instant::now();
+        ch.query(&insert(tbl, "_partition_id = ?"))
+            .bind(month)
+            .execute()
+            .await
+            .map_err(ch_error(format!(
+                "rebuild {} from the events of {}",
+                tbl.as_str(),
+                shown(month)
+            )))?;
+        let done = MonthDone {
+            month: shown(month),
+            ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        };
+        progress(&done);
+        doc.months.push(done);
+    }
+    // Step 7.
+    lock.state(store, tbl, State::Ok).await?;
+    lock.end_jobs(&jobs).await?;
+    lock.release(&name).await?;
+    Ok(Rebuild::Done(doc))
+}
+
+/// A partition id of `events` as a month: `YYYY-MM`, or the name of an overflow partition.
+fn shown(partition: &str) -> String {
+    match partition {
+        "0" => "before 2020".to_owned(),
+        "1" => "from 2040".to_owned(),
+        p if p.len() == 6 => format!("{}-{}", &p[..4], &p[4..]),
+        p => p.to_owned(),
+    }
+}
+
+/// The job lock `rebuild:<table>` on a PostgreSQL session of its own (docs/spec/data.md#postgresql, "Job lock"):
+/// `pg_try_advisory_lock(hashtext(name))`, so a second runner of the same name gets `Busy`, and a crash frees it. Its
+/// name is the job's, as `doctor` reads a job lock (`hashtext(j.name)`); the keys of `pg::lock::JobLock` are fixed
+/// names. The client never connects again, so an answer on it proves that the session has held the lock since the take,
+/// and each statement that changes the table or its state comes after such a proof.
+struct Lock(Client);
+
+impl Lock {
+    async fn take(store: &Store, name: &str) -> Result<Option<Lock>, Error> {
+        let at = format!("take the job lock {name}");
+        let (pg, connection) = store
+            .pg_config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .map_err(pg_error(at.clone()))?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::warn!(error = %e, "connection of a rebuild lock ended");
+            }
+        });
+        let got: bool = pg
+            .query_one("SELECT pg_try_advisory_lock(hashtext($1))", &[&name])
+            .await
+            .map_err(pg_error(at))?
+            .get(0);
+        Ok(got.then_some(Lock(pg)))
+    }
+
+    async fn prove(&self) -> Result<(), Error> {
+        self.0
+            .query_one("SELECT 1", &[])
+            .await
+            .map_err(pg_error(
+                "prove the rebuild lock: its session ended, so another rebuild can run; this one stopped",
+            ))?;
+        Ok(())
+    }
+
+    /// The `job` rows of this rebuild: each queued one (maintain's, prune's, the repair's) and each running one, whose
+    /// process is dead as this session holds the lock, become `running`; with none, a new row. A row queued later
+    /// stays queued: it asks for a rebuild that reads the record after its cause.
+    async fn start_jobs(&self, name: &str) -> Result<Vec<i64>, Error> {
+        let at = "start the rebuild job rows";
+        let mut ids: Vec<i64> = self
+            .0
+            .query(
+                "UPDATE job SET state = 'running', started = now() \
+                 WHERE name = $1 AND state IN ('queued', 'running') RETURNING id",
+                &[&name],
+            )
+            .await
+            .map_err(pg_error(at))?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        if ids.is_empty() {
+            ids.push(
+                self.0
+                    .query_one(
+                        "INSERT INTO job (name, state, started) VALUES ($1, 'running', now()) RETURNING id",
+                        &[&name],
+                    )
+                    .await
+                    .map_err(pg_error(at))?
+                    .get(0),
+            );
+        }
+        Ok(ids)
+    }
+
+    async fn end_jobs(&self, ids: &[i64]) -> Result<(), Error> {
+        self.0
+            .execute(
+                "UPDATE job SET state = 'done', ended = now() WHERE id = ANY($1)",
+                &[&ids],
+            )
+            .await
+            .map_err(pg_error("end the rebuild job rows"))?;
+        Ok(())
+    }
+
+    /// `state` of the `derived` row of `tbl`: first to `derived_state` in ClickHouse, then to PostgreSQL, the
+    /// authority (docs/spec/statistics.md#checkpoint). For a locator the row holds only `state`; a first rebuild
+    /// writes the row.
+    async fn state(&self, store: &Store, tbl: Locator, state: State) -> Result<(), Error> {
+        let updated = SystemTime::now();
+        let row = match derived::get(&self.0, tbl.as_str()).await? {
+            Some(d) => Derived {
+                state,
+                updated,
+                ..d
+            },
+            None => Derived {
+                tbl: tbl.as_str().to_owned(),
+                done_ins: 0,
+                epoch: 1,
+                canon: 0,
+                canon_removed: 0,
+                kept_months: Vec::new(),
+                rolled: 0,
+                state,
+                updated,
+            },
+        };
+        let ms = updated
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        self.prove().await?;
+        store
+            .clickhouse()
+            .query(
+                "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
+            )
+            .bind(&row.tbl)
+            .bind(row.done_ins)
+            .bind(row.epoch)
+            .bind(row.canon)
+            .bind(row.canon_removed)
+            .bind(&row.kept_months)
+            .bind(row.state.as_str())
+            .bind(ms)
+            .execute()
+            .await
+            .map_err(ch_error(format!("write the state of {}", tbl.as_str())))?;
+        derived::put(&self.0, &row).await
+    }
+
+    /// Frees the lock before the session ends, so the next run of this process takes it at once.
+    async fn release(self, name: &str) -> Result<(), Error> {
+        self.0
+            .query_one("SELECT pg_advisory_unlock(hashtext($1))", &[&name])
+            .await
+            .map_err(pg_error(format!("free the job lock {name}")))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOCATORS, locator, shown};
+
+    // Property: the names of the four locators are rebuilt and every other name is refused with a reason that names the
+    // locators and the record. Source of truth: the locator list of docs/spec/data.md#locators and the refusal of a
+    // record table in docs/spec/cli.md#rebuild.
+    #[test]
+    fn only_locators_are_rebuilt() {
+        for l in LOCATORS {
+            assert_eq!(locator(l.as_str()), Ok(l));
+        }
+        for name in [
+            "events",
+            "sightings",
+            "sessions",
+            "relay_day",
+            "by_arrival",
+            "",
+            "ID_INDEX",
+        ] {
+            let reason = locator(name).unwrap_err();
+            assert!(
+                reason.contains("id_index, tags, by_time and by_author"),
+                "{reason}"
+            );
+            assert!(reason.contains("record table"), "{reason}");
+        }
+    }
+
+    // Property: a partition id reads as its month, and the overflow partitions by their range. Source of truth: the
+    // partition expression of docs/spec/data.md#events (0 before 2020, 1 from 2040).
+    #[test]
+    fn months_read_as_months() {
+        assert_eq!(shown("202412"), "2024-12");
+        assert_eq!(shown("0"), "before 2020");
+        assert_eq!(shown("1"), "from 2040");
+    }
+}

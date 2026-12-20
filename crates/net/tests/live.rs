@@ -212,12 +212,118 @@ mod live {
             read(&mut relay).await,
             format!(r#"["REQ","gap",{{"kinds":[1,7],"since":{since},"until":{until}}}]"#)
         );
-        // The recovery is a `req` row: it carries the note of the kept kinds as the live rows do.
+        // The recovery is a `req` row: it notes the kinds of a history row, here those of live, as no kept kind is
+        // ephemeral (`live_req_rows_note_the_history_kinds`).
         assert_eq!(
             gap.filter,
             format!(r#"{{"kinds":[1,7],"since":{since},"until":{until},"kept":[[1,1],[7,7]]}}"#)
         );
         run.stop(Stop::Clean).await;
+    }
+
+    /// The `req` rows of the live socket note the kinds as a history row does. Kinds 1 and 24133 are kept: the live
+    /// `REQ` and its recovery ask both (docs/spec/collect.md#live, "The filter"), and the live row notes both kept. But
+    /// relays do not store ephemeral events, so the history coverage of kind 24133 stays unknown
+    /// (docs/spec/collect.md#levels): the rows of the early events and of the recovery note kind 1 only. Hostile: the
+    /// relay ignores `limit:0` with an event of kind 24133, and serves one to the recovery too. Each is a `req` copy
+    /// of its session, a sighting, and no note changes. Race: the actor stops while the recovery waits for its
+    /// `EOSE`. The recovery ends `interrupted` with the filter of its open row. Source of truth: the policy resolved
+    /// here by hand, and the frames that the scripted relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn live_req_rows_note_the_history_kinds() {
+        let rules = [
+            (Selector::Kind(Kind(1)), Level::Full),
+            (Selector::Kind(Kind(24_133)), Level::Full),
+        ];
+        let policy = KindPolicy::new(&rules, Level::Skip).unwrap();
+        let key = &fixtures::keys()[0];
+        let ephemeral =
+            |at: u64| fixtures::signed(key, at, Kind(24_133), Vec::new(), String::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_admitting(listener.local_addr().unwrap(), policy, Arc::new(|_| None));
+        let mut relay = accept(&listener).await;
+        assert_eq!(
+            read(&mut relay).await,
+            r#"["REQ","live",{"kinds":[1,24133],"limit":0}]"#
+        );
+
+        // Events before `EOSE`: the relay ignored `limit:0`. The clock is held until the live session starts, so the
+        // event is read before the 30 s of the first-event rule.
+        let early = ephemeral(fixtures::SYNTHETIC_BASE);
+        write(&mut relay, &event_msg("live", &early)).await;
+        let Report::SessionOpen(open) = run.held().await else {
+            panic!("want the early session");
+        };
+        let early_filter = r#"{"kinds":[1,24133],"limit":0,"kept":[[1,1]]}"#;
+        assert_eq!((open.method, &*open.filter), (Method::Req, early_filter));
+        let Report::Copy { copy, .. } = run.held().await else {
+            panic!("want the copy of the early event");
+        };
+        assert_eq!(
+            (copy.event().id, copy.method(), copy.session()),
+            (early.id, Method::Req, open.session)
+        );
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let replaced = read(&mut relay).await;
+        assert!(
+            replaced.starts_with(r#"["REQ","live",{"kinds":[1,24133],"since":"#),
+            "{replaced}"
+        );
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let Report::SessionEnd(end) = run.held().await else {
+            panic!("want the end of the early session");
+        };
+        assert_eq!(
+            (end.session, end.status, &*end.filter),
+            (open.session, Status::Interrupted, early_filter)
+        );
+        let Report::SessionOpen(live) = run.held().await else {
+            panic!("want the live session");
+        };
+        assert_eq!(live.method, Method::Live);
+        assert!(
+            live.filter.contains(r#""kept":[[1,1],[24133,24133]]"#),
+            "{}",
+            live.filter
+        );
+
+        // The relay closes the socket; the next one asks the gap with the kinds of live.
+        relay.close(None).await.unwrap();
+        let end = run.end().await;
+        assert_eq!(end.session, live.session);
+        let mut relay = accept(&listener).await;
+        assert_eq!(
+            read(&mut relay).await,
+            r#"["REQ","live",{"kinds":[1,24133],"limit":0}]"#
+        );
+        let gap = run.open().await;
+        let since = unix_s(end.ended_ms) - 120;
+        let until = unix_s(gap.started_ms);
+        assert_eq!(
+            read(&mut relay).await,
+            format!(r#"["REQ","gap",{{"kinds":[1,24133],"since":{since},"until":{until}}}]"#)
+        );
+        let gap_filter =
+            format!(r#"{{"kinds":[1,24133],"since":{since},"until":{until},"kept":[[1,1]]}}"#);
+        assert_eq!((gap.method, &gap.filter), (Method::Req, &gap_filter));
+        let served = ephemeral(since + 1);
+        write(&mut relay, &event_msg("gap", &served)).await;
+        let Report::Copy { copy, .. } = run.next().await else {
+            panic!("want the copy of the recovery");
+        };
+        assert_eq!(
+            (copy.event().id, copy.method(), copy.session()),
+            (served.id, Method::Req, gap.session)
+        );
+
+        let rest = run.stop(Stop::Clean).await;
+        let [Report::SessionEnd(end)] = rest.as_slice() else {
+            panic!("want the end of the recovery, got {rest:?}");
+        };
+        assert_eq!(
+            (end.session, end.status, end.found, &end.filter),
+            (gap.session, Status::Interrupted, 1, &gap_filter)
+        );
     }
 
     /// Pings go out every 60 s; a relay that answers none loses the socket at the third ping time (two missed
@@ -303,9 +409,11 @@ mod live {
         assert_eq!(until, unix_s(gap.started_ms));
         assert!(unix_s(end.ended_ms) <= until);
         assert!(until <= unix_s(run.clock.unix_ms_at(c.requests[2])));
+        // The policy keeps every kind, so the recovery asks every kind; as a `req` row it notes the ephemeral kinds
+        // skipped (docs/spec/collect.md#levels).
         assert_eq!(
             gap.filter,
-            format!(r#"{{"since":{since},"until":{until}}}"#)
+            format!(r#"{{"since":{since},"until":{until},"skipped":[[20000,29999]]}}"#)
         );
         got.sort_unstable();
         let mut want: Vec<_> = corpus.iter().map(|e| e.id).collect();

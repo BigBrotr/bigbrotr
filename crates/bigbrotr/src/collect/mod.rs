@@ -24,9 +24,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::policy::{PolicyError, Selector};
 use bigbrotr_core::url::RelayUrl;
@@ -37,11 +36,11 @@ use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
-use bigbrotr_store::governor::{self, Clock as _, Governor};
+use bigbrotr_store::dedupe::{Map, fallback};
+use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
-use bigbrotr_store::ops::reconcile;
+use bigbrotr_store::ops::{LOCATORS, reconcile};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Writer};
@@ -52,13 +51,13 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
-use crate::cli::Out;
+use crate::cli::{Failure, Out};
 use crate::config::kinds::{Kinds, Left};
 use crate::config::{self, Relays, seeds::Seeds};
 use crate::date::Date;
 use crate::metrics::Handles;
 
-pub(crate) use health::health;
+pub(crate) use health::{health, readiness};
 
 /// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops
 /// the reads of the actors. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
@@ -73,8 +72,11 @@ const SCHEMA_WAIT: Duration = Duration::from_secs(5);
 /// A session id that PostgreSQL did not give is asked again after this wait; the actor waits for it.
 const IDS_RETRY: Duration = Duration::from_secs(1);
 /// The dedupe map holds the ids of the last 48 h (docs/spec/collect.md#dedupe-map, fill rule 1): the start loads them,
-/// and the window of that load closes 48 h later.
+/// each held 48 h from the load.
 const MAP_HOLD_MS: i64 = 48 * 3_600_000;
+/// After an unclean stop, the start marks the insert days of this span for a rebuild of the locators
+/// (docs/spec/collect.md#start-stop-crash, step 3.2).
+const DAY_MS: i64 = 86_400_000;
 
 /// How the role ended after a signal: SIGTERM is the clean stop of Compose (exit 0), SIGINT a Ctrl-C (exit 130,
 /// docs/spec/cli.md#exit-codes). Both stop the same way.
@@ -85,12 +87,12 @@ enum Stopped {
 
 /// How one start of the role ended: stopped by a signal, or paused for a migration announcement with its last epoch
 /// acknowledged and the schema lock released (docs/spec/collect.md#start-stop-crash, "An upgrade").
-enum Ended {
+enum Outcome {
     Stopped(Stopped),
     Paused,
 }
 
-enum Failure {
+enum Ended {
     Store(Error),
     /// The resolver or the signal handlers of the host did not start.
     Host(&'static str, std::io::Error),
@@ -99,9 +101,9 @@ enum Failure {
     Engine(String),
 }
 
-impl From<Error> for Failure {
-    fn from(e: Error) -> Failure {
-        Failure::Store(e)
+impl From<Error> for Ended {
+    fn from(e: Error) -> Ended {
+        Ended::Store(e)
     }
 }
 
@@ -112,53 +114,32 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let checked = config::check(path, Date::today(), Seeds::load());
     let Some((config, derived)) = checked.valid else {
         let detail: Vec<String> = checked.errors.iter().map(|f| f.message.clone()).collect();
-        return out.problem(
-            &ProblemDoc::new(
-                "config",
-                format!("{} is not valid", path.display()),
-                400,
-                detail.join("; "),
-                vec![format!("bigbrotr config check {}", path.display())],
-            ),
-            2,
-        );
+        return Failure::config(
+            format!("{} is not valid", path.display()),
+            detail.join("; "),
+            vec![format!("bigbrotr config check {}", path.display())],
+        )
+        .print(out);
     };
-    let urls: Vec<RelayUrl> = match &config.relays {
-        Relays::Listed(list) => list
-            .iter()
-            .filter(|u| config.networks.contains(&u.network()))
-            .cloned()
-            .collect(),
-        Relays::Discovered => {
-            return out.problem(
-                &ProblemDoc::new(
-                    "config",
-                    "collect of this build reads only a list of relays".into(),
-                    400,
-                    "\"discovered\" takes the relays of the registry from v0.3 (docs/spec/collect.md#relays)".into(),
-                    vec!["list the relays in [collect] relays".into()],
-                ),
-                2,
-            );
-        }
-    };
-    // `config::check` refused every rule set that core's resolver refuses, so the `else` never runs.
-    let Ok(policy) = policy(&config.kinds) else {
-        let doc = ProblemDoc::new(
-            "internal",
-            "the kind policy does not build".into(),
-            500,
+    // `config check` gives a "discovered" file as `unbuilt`, never as `valid` (`config::build::refusal`), and refuses
+    // every rule set that core's resolver refuses, so the `else` never runs.
+    let (Relays::Listed(list), Ok(policy)) = (&config.relays, policy(&config.kinds)) else {
+        return Failure::internal(
+            "a valid file gives no relay list or kind policy".into(),
             String::new(),
-            Vec::new(),
-        );
-        return out.problem(&doc, 1);
+        )
+        .print(out);
     };
+    let urls: Vec<RelayUrl> = list
+        .iter()
+        .filter(|u| config.networks.contains(&u.network()))
+        .cloned()
+        .collect();
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
     let pool = flow::pools(&derived, &handles.core);
     let limits_of_governor = flow::limits(&derived, config.disk_free_min);
-    let ((ch, pg), runtime) = match crate::engines(out).and_then(|e| Ok((e, crate::runtime(out)?)))
-    {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -187,34 +168,17 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     match runtime.block_on(run(&ch, &pg, urls, admitting, pools, setup, &handles)) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
-        Err(Failure::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
-        Err(Failure::Host(what, e)) => out.problem(
-            &ProblemDoc::new(
-                "internal",
-                format!("{what} does not start"),
-                500,
-                e.to_string(),
-                Vec::new(),
-            ),
-            1,
-        ),
-        Err(Failure::Engine(host)) => out.problem(
-            &ProblemDoc::new(
-                "store-unavailable",
-                format!("the engine host {host} has no address"),
-                503,
-                "collect dials no relay before it knows every address of its engines (docs/spec/collect.md#dial-guard)"
-                    .into(),
-                vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
-            ),
-            1,
-        ),
+        Err(Ended::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
+        Err(Ended::Host(what, e)) => {
+            Failure::internal(format!("{what} does not start"), e.to_string()).print(out)
+        }
+        Err(Ended::Engine(host)) => no_address(&host, "collect").print(out),
     }
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the schema lock in shared mode,
 /// the relays with their ids, the start of the live gap that each relay asks first (its live `pos`), and the dedupe map
-/// with the window of its load and the time at which that window closes.
+/// of the start load.
 struct Started {
     store: Store,
     writer: Writer,
@@ -222,7 +186,6 @@ struct Started {
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
     gaps: HashMap<bigbrotr_core::RelayId, i64>,
     map: Map,
-    loaded: (WindowId, i64),
 }
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
@@ -248,10 +211,10 @@ async fn run(
     pools: (Pool, governor::Limits, Option<u64>, u64),
     setup: history::Setup,
     handles: &Handles,
-) -> Result<Stopped, Failure> {
+) -> Result<Stopped, Ended> {
     // Before any step: a SIGTERM during the start ends the role with nothing written.
     let mut signals = Signals::new()?;
-    let resolver = Resolver::new().map_err(|e| Failure::Host("the DNS resolver", e))?;
+    let resolver = Resolver::new().map_err(|e| Ended::Host("the DNS resolver", e))?;
     let inputs = Inputs {
         ch,
         pg,
@@ -264,10 +227,10 @@ async fn run(
     };
     loop {
         match Box::pin(inputs.once(&mut signals)).await? {
-            Ended::Stopped(how) => return Ok(how),
+            Outcome::Stopped(how) => return Ok(how),
             // Paused: nothing is written until the announcement is gone, then the role resumes as after a start.
-            Ended::Paused => tokio::select! {
-                () = gone(ch, pg) => {}
+            Outcome::Paused => tokio::select! {
+                () = gone(|| connect(ch, pg), governor::Every::new()) => {}
                 how = signals.next() => return Ok(how),
             },
         }
@@ -276,7 +239,7 @@ async fn run(
 
 impl Inputs<'_> {
     /// One start of the role and its run, to a signal or to the pause of an announcement.
-    async fn once(&self, signals: &mut Signals) -> Result<Ended, Failure> {
+    async fn once(&self, signals: &mut Signals) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
         let (pool, governed, bandwidth, cold_quota) = self.pools.clone();
         let provenance = self.setup.provenance;
@@ -286,11 +249,11 @@ impl Inputs<'_> {
             // epoch transaction.
             let of_governor = (connect(ch, pg).await?, Coordination::connect(pg).await?);
             // After `start`: the engines answered, so a name of the Compose network has its address now.
-            Ok::<_, Failure>((started, of_governor, engines(ch, pg, &self.resolver).await?))
+            Ok::<_, Ended>((started, of_governor, engines(ch, pg, &self.resolver).await?))
         };
         let (started, (of_governor, of_rows), engines) = tokio::select! {
             begun = begun => begun?,
-            how = signals.next() => return Ok(Ended::Stopped(how)),
+            how = signals.next() => return Ok(Outcome::Stopped(how)),
         };
         let Started {
             store,
@@ -299,7 +262,6 @@ impl Inputs<'_> {
             relays,
             gaps,
             map,
-            loaded,
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
@@ -350,7 +312,6 @@ impl Inputs<'_> {
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map,
-            loaded: Some(loaded),
             shares: shares.clone(),
             hub: Some(hub.clone()),
             refused: Some(refused),
@@ -500,27 +461,25 @@ impl Inputs<'_> {
                 "collect paused for a migration: the last epoch is acknowledged and the schema lock released; it \
                  resumes once the announcement is gone"
             );
-            return Ok(Ended::Paused);
+            return Ok(Outcome::Paused);
         };
         tracing::info!("collect stopped: the last epoch is acknowledged");
-        Ok(Ended::Stopped(how))
+        Ok(Outcome::Stopped(how))
     }
 }
 
-/// Paused (docs/spec/deploy.md#upgrade): at each governor tick the schema lock is taken in shared mode until no live
-/// announcement is there, then released: start step 2 takes it again. Nothing is written meanwhile. A read that fails
-/// is tried again at the next tick: a lost engine pauses the role as long as it is lost.
-async fn gone(ch: &str, pg: &str) {
-    let mut every = governor::Every::new();
-    loop {
-        every.tick().await;
-        let free = async {
-            let store = connect(ch, pg).await?;
-            match SchemaLock::shared(&store, flow::ROLE).await? {
-                Some(lock) => lock.release().await.map(|()| true),
-                None => Ok(false),
-            }
-        };
+/// Paused (docs/spec/collect.md#start-stop-crash, "An upgrade"): at each tick of `ticks` the announcement is read on a
+/// store of `store` with no lock, until no live one is there; then start step 2 takes the schema lock again. So the
+/// paused role holds nothing that `migrate` waits for or names (docs/spec/deploy.md#upgrade, steps 2 and 4), and
+/// nothing is written. A read that fails is tried again at the next tick: a lost engine pauses the role as long as it
+/// is lost. Also returns when `ticks` ends.
+async fn gone<F>(store: impl Fn() -> F, mut ticks: impl governor::Clock)
+where
+    F: Future<Output = Result<Store, Error>>,
+{
+    while ticks.tick().await.is_some() {
+        let free =
+            async { Ok::<_, Error>(migrations::announcement(&store().await?).await?.is_none()) };
         match free.await {
             Ok(true) => return,
             Ok(false) => {}
@@ -554,6 +513,8 @@ pub(super) fn shared<R>(
         limits,
         policy,
         fingerprints,
+        samples: false,
+        evidence: false,
     }
 }
 
@@ -626,7 +587,7 @@ async fn start(
         .await?
         .with_metrics(metrics.clone());
     repair(&store, &mut writer).await?;
-    let (map, loaded) = load_map(&store, admit::now_ms(), provenance).await?;
+    let map = load_map(&store, crate::date::now_ms(), provenance).await?;
     let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
@@ -644,7 +605,6 @@ async fn start(
         relays,
         gaps,
         map,
-        loaded,
     })
 }
 
@@ -667,6 +627,20 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
         );
     }
     let moved = reconcile::cursors(store, None).await?;
+    // Step 3.2: an `open` row is the sign of an unclean stop, which can lose the locator rows of acknowledged epochs.
+    if writer.open_sessions().await? > 0 {
+        let now = SystemTime::now();
+        let now_ms = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let marked = writer
+            .mark_days(&LOCATORS, now_ms - DAY_MS, now_ms + 1, now)
+            .await?;
+        tracing::warn!(
+            marked,
+            "start repair: the locator days of the last 24 h marked for a rebuild"
+        );
+    }
     let closed = writer.close_open_sessions().await?;
     if closed > 0 || !moved.back.is_empty() {
         tracing::warn!(
@@ -678,36 +652,45 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
     Ok(())
 }
 
-/// Step 4: one read of the ids with a `created_at` from 48 h before `now_ms` on, into a new map. Its window stays open
-/// for 48 h, so a copy of those ids that arrives again is known in RAM, never asked of the fallback read. With
-/// provenance `off` the read is on `events` (docs/spec/collect.md#dedupe-map).
-async fn load_map(
-    store: &Store,
-    now_ms: i64,
-    provenance: bool,
-) -> Result<(Map, (WindowId, i64)), Error> {
+/// Step 4: one read of the ids with a `created_at` from 48 h before `now_ms` on, into a new map. They hold for 48 h as
+/// the ids that arrive (fill rule 1), so a copy of one that arrives again is known in RAM, never asked of the fallback
+/// read; the load keeps no window, so no sorted list beside the entries. With provenance `off` the read is on `events`
+/// (docs/spec/collect.md#dedupe-map).
+async fn load_map(store: &Store, now_ms: i64, provenance: bool) -> Result<Map, Error> {
     let from = u64::try_from((now_ms - MAP_HOLD_MS).div_euclid(1_000)).unwrap_or(0);
-    let window = Window::read(store, from, u64::MAX, &[], provenance).await?;
     let mut map = Map::new();
-    let id = map.load_window(window);
-    Ok((map, (id, now_ms + MAP_HOLD_MS)))
+    map.load_held(store, from, now_ms + MAP_HOLD_MS, provenance)
+        .await?;
+    Ok(map)
 }
 
-/// Step 8 of the dial guard: every address of every host of the two engine URLs (docs/spec/collect.md#dial-guard).
-/// A host with no address is tried again for `ENGINES_WAIT`, as an engine that does not answer, then fails: the guard
-/// never runs without an engine address that a client can reach.
-async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>, Failure> {
+/// Step 8 of the dial guard for collect: the addresses of the hosts of the two engine URLs, each tried again for
+/// `ENGINES_WAIT`, as an engine that does not answer.
+async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>, Ended> {
     let hosts = engine_hosts(ch, pg)?;
+    engine_addresses(&hosts, resolver, ENGINES_WAIT)
+        .await
+        .map_err(Ended::Engine)
+}
+
+/// Step 8 of the dial guard: every address of every engine host (docs/spec/collect.md#dial-guard). A host with no
+/// address is tried again until `wait` has passed since the first lookup, then is the `Err`: the guard never runs
+/// without an engine address that a client can reach.
+pub(crate) async fn engine_addresses(
+    hosts: &[String],
+    resolver: &Resolver,
+    wait: Duration,
+) -> Result<Vec<IpAddr>, String> {
     let first = Instant::now();
     let mut addresses = Vec::new();
     for host in hosts {
         loop {
-            match resolver.engine(&host).await {
+            match resolver.engine(host).await {
                 Some(ips) => {
                     addresses.extend(ips);
                     break;
                 }
-                None if first.elapsed() >= ENGINES_WAIT => return Err(Failure::Engine(host)),
+                None if first.elapsed() >= wait => return Err(host.clone()),
                 None => {
                     tracing::warn!(host, "an engine host has no address; collect tries again");
                     tokio::time::sleep(ENGINES_RETRY).await;
@@ -716,6 +699,18 @@ async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>,
         }
     }
     Ok(addresses)
+}
+
+/// The problem of an engine host with no address, for `who`, the command that dials no relay without it.
+pub(crate) fn no_address(host: &str, who: &str) -> Failure {
+    Failure::unavailable(
+        "store-unavailable",
+        format!("the engine host {host} has no address"),
+        format!(
+            "{who} dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"
+        ),
+        vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
+    )
 }
 
 /// The engines, tried again for `ENGINES_WAIT` while they do not answer; a URL that cannot be read fails at once.
@@ -799,7 +794,7 @@ fn chain_ended(ended: Result<Result<(), Error>, JoinError>) -> Result<(), Error>
 }
 
 /// The chain ended before the stage: while rows can still come, only `CollectLocked` ends it (`chain::run`).
-fn lost(ended: Result<Result<(), Error>, JoinError>) -> Failure {
+fn lost(ended: Result<Result<(), Error>, JoinError>) -> Ended {
     chain_ended(ended)
         .err()
         .unwrap_or(Error::CollectLocked)
@@ -834,13 +829,13 @@ impl Ids for StoreIds {
 /// docs/spec/code.md#replay) also answers the names of `BB_TEST_HOSTS`, `name=ip,…` (a name given twice has both
 /// answers), for the relays and for the engine hosts: the process tests reach their replay relays by names that the
 /// URL rules accept, while the URL rules refuse a loopback address in every build.
-struct Resolver {
+pub(crate) struct Resolver {
     host: HostResolver,
     fixed: HashMap<String, Vec<IpAddr>>,
 }
 
 impl Resolver {
-    fn new() -> std::io::Result<Resolver> {
+    pub(crate) fn new() -> std::io::Result<Resolver> {
         let test_build = Guard::default()
             .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
             .is_ok();
@@ -898,8 +893,8 @@ struct Signals {
 }
 
 impl Signals {
-    fn new() -> Result<Signals, Failure> {
-        let handler = |kind| signal(kind).map_err(|e| Failure::Host("a signal handler", e));
+    fn new() -> Result<Signals, Ended> {
+        let handler = |kind| signal(kind).map_err(|e| Ended::Host("a signal handler", e));
         Ok(Signals {
             term: handler(SignalKind::terminate())?,
             interrupt: handler(SignalKind::interrupt())?,
@@ -914,8 +909,9 @@ impl Signals {
     }
 }
 
+// Test code only: the NIP-77 harness that the tests of `history` and `scheduler` share.
 #[cfg(test)]
-mod neg;
+mod neg_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1057,7 +1053,7 @@ mod tests {
         )
         .await;
         match got {
-            Err(Failure::Engine(host)) => assert_eq!(host, "fe80::1%bb-no-such-if"),
+            Err(Ended::Engine(host)) => assert_eq!(host, "fe80::1%bb-no-such-if"),
             Err(_) => panic!("another failure"),
             Ok(ips) => panic!("{ips:?}"),
         }

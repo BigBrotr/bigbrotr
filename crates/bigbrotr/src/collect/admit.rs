@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
@@ -24,7 +24,7 @@ use bigbrotr_net::actor::{Fingerprints, Report, SessionEnd, SessionOpen};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
-use bigbrotr_store::dedupe::{KnownId, Map, Seen, WindowId};
+use bigbrotr_store::dedupe::{KnownId, Map, Seen};
 use bigbrotr_store::writer::{Ack, Change, CursorMove, SessionMethod, SessionRow, Stream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
@@ -32,6 +32,8 @@ use tokio::time::MissedTickBehavior;
 use super::flow::Shares;
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
+use super::scheduler::unserved::{Tallies, Tally};
+use crate::date::now_ms;
 
 /// How often the stage tries to move W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
@@ -89,14 +91,11 @@ pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
 /// of the reports of its actor.
 #[derive(Debug)]
 pub(super) enum Toward {
-    /// The need ids of a piece that are `wanted` rows now: the stage wrote them before this goes out.
+    /// The need ids of a piece that are `wanted` rows now: the stage wrote them, and gave them to the session's
+    /// Tally before, so the third failure of each reaches it (`Hub::failed`).
     Needed {
         session: SessionId,
         wanted: Vec<EventId>,
-    },
-    Piece {
-        session: SessionId,
-        need: u64,
     },
     Fetched {
         session: SessionId,
@@ -108,14 +107,13 @@ pub(super) enum Toward {
     Checkpoint {
         session: SessionId,
     },
-    /// A copy of a watched id from its relay went to the chain: the epoch of the final row of a session sent after
-    /// this holds its sighting, or an earlier one does.
-    Sighted {
-        relay: RelayId,
-        id: EventId,
-    },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End(SessionEnd),
+    /// A live recovery of `relay` ended: history asks its asked window (docs/spec/collect.md#recovery-windows).
+    Recovered {
+        relay: RelayId,
+        window: bigbrotr_core::Window,
+    },
 }
 
 /// A body that came for a session of the runner: `server` served it, at `at_ms`.
@@ -136,7 +134,10 @@ struct Ending {
 /// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
 /// reports (`Toward`) in place of writing their final row, and sends what the runner attaches to a final row right
 /// after that row, so a cursor never goes into an epoch before the session that proves it
-/// (docs/spec/collect.md#start-stop-crash). Clones share the state.
+/// (docs/spec/collect.md#start-stop-crash). The Tallies of the runner's NEG sessions live here, under one lock, so
+/// that the stage gives a Tally its wanted ids before their `wanted` rows exist and each sighting as it hands it to
+/// the chain, and the runner each third failure, in the order in which they happen (docs/spec/collect.md#nip77,
+/// "Unserved ids"). Clones share the state.
 #[derive(Clone)]
 pub(super) struct Hub {
     tx: mpsc::UnboundedSender<Toward>,
@@ -148,7 +149,7 @@ struct HubState {
     /// The runner has ended (`Hub::close`).
     closed: bool,
     sessions: HashSet<SessionId>,
-    watched: HashSet<(RelayId, EventId)>,
+    tallies: Tallies,
     endings: HashMap<SessionId, Ending>,
 }
 
@@ -166,9 +167,14 @@ impl Hub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The runner started `session`: its reports go to the runner from now on.
-    pub(super) fn run(&self, session: SessionId) {
-        self.state().sessions.insert(session);
+    /// The runner started `session` of `relay`, a NEG session when `neg`: its reports go to the runner from now on,
+    /// and a NEG session has its Tally.
+    pub(super) fn run(&self, session: SessionId, relay: RelayId, neg: bool) {
+        let mut s = self.state();
+        s.sessions.insert(session);
+        if neg {
+            s.tallies.start(session, relay);
+        }
     }
 
     /// The runner gives the final row of `session` to the stage itself, with `cursors` and the rows of `bodies` to
@@ -176,20 +182,21 @@ impl Hub {
     pub(super) fn end(&self, session: SessionId, cursors: Vec<CursorMove>, bodies: Vec<Body>) {
         let mut s = self.state();
         s.sessions.remove(&session);
+        s.tallies.take(session);
         if !cursors.is_empty() || !bodies.is_empty() {
             s.endings.insert(session, Ending { cursors, bodies });
         }
     }
 
-    /// The copies of `id` from `relay` are told to the runner (`Toward::Sighted`), or no longer.
-    pub(super) fn watch(&self, relay: RelayId, ids: &[EventId], on: bool) {
-        let mut s = self.state();
-        for id in ids {
-            if on {
-                s.watched.insert((relay, *id));
-            } else {
-                s.watched.remove(&(relay, *id));
-            }
+    /// The Tally of the NEG session `session`, which leaves the hub: the runner ends the session with it.
+    pub(super) fn tally(&self, session: SessionId) -> Option<Tally> {
+        self.state().tallies.take(session)
+    }
+
+    /// The third attempt of each of `ids` failed: it fails in every open NEG session that holds it open.
+    pub(super) fn failed(&self, ids: &[EventId]) {
+        if !ids.is_empty() {
+            self.state().tallies.failed(ids);
         }
     }
 
@@ -199,7 +206,15 @@ impl Hub {
     pub(super) fn close(&self) {
         let mut s = self.state();
         s.closed = true;
-        s.watched.clear();
+        s.tallies = Tallies::default();
+    }
+
+    /// A live recovery of `relay` that asked `window` ended: the runner reads it before its row is acknowledged.
+    fn recovered(&self, relay: RelayId, window: bigbrotr_core::Window) {
+        if !self.state().closed {
+            // A runner that has ended reads nothing.
+            let _ = self.tx.send(Toward::Recovered { relay, window });
+        }
     }
 
     /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
@@ -265,8 +280,6 @@ pub(super) struct Admission {
     pub(super) queue_max: usize,
     /// The dedupe map as the start loaded it (docs/spec/collect.md#start-stop-crash, step 4).
     pub(super) map: SharedMap,
-    /// The window of that load and the Unix millisecond at which the stage closes it.
-    pub(super) loaded: Option<(WindowId, i64)>,
     /// The sole-source share of each relay: the live state `sole_closed` closes the relays above its value.
     pub(super) shares: Shares,
     /// The history runner, when one runs.
@@ -277,23 +290,33 @@ pub(super) struct Admission {
     pub(super) board: Board,
 }
 
+/// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
+/// `READ_RETRY_FIRST` up to `READ_RETRY_MAX`. The stage waits on an engine that is away, as the epochs do.
+async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>>>(
+    ids: usize,
+    failed: &'static str,
+    mut step: impl FnMut() -> F,
+) -> T {
+    let mut wait = READ_RETRY_FIRST;
+    loop {
+        match step().await {
+            Ok(done) => return done,
+            Err(e) => {
+                tracing::warn!(error = %e, ids, wait_ms = wait.as_millis(), "{failed}");
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(READ_RETRY_MAX);
+            }
+        }
+    }
+}
+
 /// The fallback read of the role, as the user of the store: sent again until ClickHouse answers.
 pub(super) fn read_of(store: Arc<Store>) -> Read {
     Arc::new(move |keys: Vec<Key>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
-            let mut wait = READ_RETRY_FIRST;
-            loop {
-                match fallback::resolve(&store, &keys).await {
-                    Ok(found) => return found,
-                    Err(e) => {
-                        tracing::warn!(error = %e, ids = keys.len(), wait_ms = wait.as_millis(),
-                            "fallback read failed; read again after the wait");
-                        tokio::time::sleep(wait).await;
-                        wait = (wait * 2).min(READ_RETRY_MAX);
-                    }
-                }
-            }
+            let failed = "fallback read failed; read again after the wait";
+            retry(keys.len(), failed, || fallback::resolve(&store, &keys)).await
         })
     })
 }
@@ -304,14 +327,9 @@ pub(super) fn want_of(store: Arc<Store>) -> Want {
     Arc::new(move |relay: RelayId, ids: Vec<EventId>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
-            let mut wait = READ_RETRY_FIRST;
             let at = SystemTime::now();
-            while let Err(e) = store.want(relay, at, &ids).await {
-                tracing::warn!(error = %e, ids = ids.len(), wait_ms = wait.as_millis(),
-                    "wanted rows not written; written again after the wait");
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(READ_RETRY_MAX);
-            }
+            let failed = "wanted rows not written; written again after the wait";
+            retry(ids.len(), failed, || store.want(relay, at, &ids)).await;
         })
     })
 }
@@ -321,18 +339,8 @@ pub(super) fn announcers_of(store: Arc<Store>) -> Announcers {
     Arc::new(move |ids: Vec<EventId>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
-            let mut wait = READ_RETRY_FIRST;
-            loop {
-                match store.announcers(&ids).await {
-                    Ok(pairs) => return pairs,
-                    Err(e) => {
-                        tracing::warn!(error = %e, ids = ids.len(), wait_ms = wait.as_millis(),
-                            "announcers of bodies not read; read again after the wait");
-                        tokio::time::sleep(wait).await;
-                        wait = (wait * 2).min(READ_RETRY_MAX);
-                    }
-                }
-            }
+            let failed = "announcers of bodies not read; read again after the wait";
+            retry(ids.len(), failed, || store.announcers(&ids)).await
         })
     })
 }
@@ -453,7 +461,6 @@ struct Stage {
     held: Vec<(SessionRow, Change)>,
     last_end_ms: i64,
     map: SharedMap,
-    loaded: Option<(WindowId, i64)>,
     /// The highest epoch acknowledged in this run, 0 before the first. A copy enters the map with the tag
     /// `acked + 1`: no epoch acknowledged before it carries the copy.
     acked: u64,
@@ -489,7 +496,6 @@ impl Stage {
             held: Vec::new(),
             last_end_ms: 0,
             map: admission.map,
-            loaded: admission.loaded,
             acked: 0,
             read: admission.read,
             want: admission.want,
@@ -519,7 +525,9 @@ impl Stage {
                 Ok(())
             }
             Report::Piece { session, need, .. } => {
-                self.give(session, Toward::Piece { session, need });
+                if let Some(hub) = &self.hub {
+                    hub.state().tallies.need(session, need);
+                }
                 Ok(())
             }
             Report::Fetched {
@@ -544,7 +552,11 @@ impl Stage {
                 Ok(())
             }
             // The have list is spot-checked from v0.2 (#586) and recorded from v0.5.
-            Report::Have { .. } => Ok(()),
+            Report::Have { .. }
+            | Report::Samples { .. }
+            | Report::Dial(_)
+            | Report::Answered { .. }
+            | Report::Delivered(_) => Ok(()),
             // The actor paused the host in its table already; the rows share that pause.
             Report::Refused { relay, .. } => {
                 if let Some(rows) = &self.refused {
@@ -563,6 +575,21 @@ impl Stage {
                 }
             }
             Report::SessionEnd(e) => {
+                // A live recovery: its asked window `[since, t_to)` goes to history (`store::Store::recoveries`).
+                if e.method == Method::Req
+                    && e.gap_from_ms.is_some()
+                    && let Some(hub) = &self.hub
+                    && let Some(since) = Asked::parse(&e.filter).since
+                    && since < e.window.t_to
+                {
+                    hub.recovered(
+                        e.relay,
+                        bigbrotr_core::Window {
+                            t_from: since,
+                            t_to: e.window.t_to,
+                        },
+                    );
+                }
                 // A history session of the runner: it writes the final row when its wanted ids are done.
                 let e = match &self.hub {
                     Some(hub) => match hub.ended(e) {
@@ -642,6 +669,11 @@ impl Stage {
             }
         }
         if !wanted.is_empty() {
+            // The Tally first: a third failure that deletes the new rows finds the ids in it
+            // (docs/spec/collect.md#nip77, "Unserved ids").
+            if let Some(hub) = &self.hub {
+                hub.state().tallies.wanted(session, &wanted);
+            }
             (self.want)(open.relay, wanted.clone()).await;
         }
         wanted
@@ -692,7 +724,7 @@ impl Stage {
             } else {
                 write_map(&self.map).enter(&p.copy, self.acked + 1)
             };
-            self.send_copy(p, seen).await?;
+            self.send_copy(p, seen, true).await?;
         }
         while self.queue.len() < self.queue_max
             && let Some(p) = self.waiting.pop_front()
@@ -714,12 +746,18 @@ impl Stage {
     /// the fingerprint of this verified signature when it had none) and goes to the chain.
     async fn write(&mut self, p: Pending) -> Result<(), Closed> {
         let seen = write_map(&self.map).enter(&p.copy, self.acked + 1);
-        self.send_copy(p, seen).await
+        let fresh = !matches!(seen, Seen::Known { .. });
+        self.send_copy(p, seen, fresh).await
     }
 
     /// The permit goes to the chain with the copy: it holds the bytes of the rows until their epoch is acknowledged,
     /// or until they are written when they wait in a cold buffer while the total holds (docs/spec/flow.md#cold-quota).
-    async fn send_copy(&mut self, p: Pending, seen: Seen) -> Result<(), Closed> {
+    ///
+    /// `fresh`: the map did not know the id when the copy came. A fresh body of an id that an open NEG session waits
+    /// on, from any socket but a body fetch of the runner, is a body that arrives (docs/spec/collect.md#nip77): each
+    /// other relay with a `wanted` row of it gets its `neg` sighting, then the rows go (`bodies`). A body of a fetch
+    /// gets them after the final row of the session that asked for it.
+    async fn send_copy(&mut self, p: Pending, seen: Seen, fresh: bool) -> Result<(), Closed> {
         let result = match seen {
             Seen::Known { .. } => "known",
             Seen::New | Seen::Unsure => "new",
@@ -732,14 +770,25 @@ impl Stage {
             now_ms(),
         );
         self.metrics.count(result, 1);
-        let (relay, id) = (p.copy.relay(), p.copy.event().id);
-        let sent = self.send(Item::Copy(p.copy, seen, p.permit)).await;
-        if let Some(hub) = &self.hub
-            && hub.state().watched.contains(&(relay, id))
-        {
-            let _ = hub.tx.send(Toward::Sighted { relay, id });
+        let (id, server, at_ms, session) = (
+            p.copy.event().id,
+            p.copy.relay(),
+            p.copy.recv_ms(),
+            p.copy.session(),
+        );
+        self.send(Item::Copy(p.copy, seen, p.permit)).await?;
+        let arrives = fresh
+            && self.hub.as_ref().is_some_and(|hub| {
+                let s = hub.state();
+                !s.tallies.holds(session) && s.tallies.is_open(&id)
+            });
+        if arrives {
+            let body = Body { id, server, at_ms };
+            for item in self.bodies(vec![body]).await {
+                self.send(item).await?;
+            }
         }
-        sent
+        Ok(())
     }
 
     fn done(&mut self, session: SessionId) {
@@ -769,13 +818,6 @@ impl Stage {
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
         if self.lookups > 0.0 {
             self.metrics.dedupe_hit_ratio.set(self.hits / self.lookups);
-        }
-        // From now on the ids of the start load leave by the fill rules: one that arrived again holds 48 h from that copy.
-        if let Some((window, close_ms)) = self.loaded
-            && now >= close_ms
-        {
-            write_map(&self.map).close_window(window);
-            self.loaded = None;
         }
         if now - self.expired_ms >= EXPIRE_EVERY_MS {
             write_map(&self.map).expire(now);
@@ -842,9 +884,9 @@ impl Stage {
         Ok(())
     }
 
-    /// The rows of the bodies that came for a session (docs/spec/collect.md#nip77): the relay that served a body has
-    /// its `req` sighting from the copy, which went to the chain before the final row; each other relay that announced
-    /// it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
+    /// The rows of the bodies that came for a session, or on another socket (docs/spec/collect.md#nip77): the relay
+    /// that served a body has its sighting from the copy, which went to the chain before; each other relay that
+    /// announced it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
     /// between them leaves an announcer with its sighting and its row, never with neither. A body that the map does not
     /// hold never reached the chain: its rows stay, and are fetched again.
     ///
@@ -894,8 +936,19 @@ impl Stage {
         items
     }
 
+    /// Sends `item`; a sighting that it holds then reaches the Tallies of its relay: the final row of a session
+    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`).
     async fn send(&self, item: Item) -> Result<(), Closed> {
-        self.items.send(item).await.map_err(|_| Closed)
+        let sighting = match &item {
+            Item::Copy(a, ..) => Some((a.relay(), a.event().id)),
+            Item::Announced { id, relay, .. } => Some((*relay, id.id())),
+            _ => None,
+        };
+        self.items.send(item).await.map_err(|_| Closed)?;
+        if let (Some((relay, id)), Some(hub)) = (sighting, &self.hub) {
+            hub.state().tallies.sighted(relay, &id);
+        }
+        Ok(())
     }
 
     /// The row at open: `status = open`, `ended = 0`, no window yet (docs/spec/collect.md#sessions).
@@ -1016,13 +1069,6 @@ fn session_method(m: Method) -> Option<SessionMethod> {
     }
 }
 
-/// The clock of collect, in Unix milliseconds: W is a time of it.
-pub(super) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
@@ -1047,7 +1093,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::super::metrics::Verdict;
-    use super::super::{Resolver, load_map};
+    use super::super::{MAP_HOLD_MS, Resolver, load_map};
     use super::*;
 
     /// The event size limit of the start values (docs/spec/config.md#event-size).
@@ -1198,7 +1244,6 @@ mod tests {
                     metrics: metrics.clone(),
                     queue_max,
                     map: Arc::clone(&map),
-                    loaded: None,
                     shares: Shares::default(),
                     hub: None,
                     refused: None,
@@ -1337,7 +1382,6 @@ mod tests {
                 metrics: AdmitMetrics::default(),
                 queue_max: 8,
                 map: Arc::clone(&map),
-                loaded: None,
                 hub: Some(hub.clone()),
                 refused: None,
                 board: Board::default(),
@@ -1346,7 +1390,7 @@ mod tests {
             stopping_rx,
         ));
         let now = now_ms();
-        hub.run(SessionId(7));
+        hub.run(SessionId(7), a, true);
         actor
             .send(open(7, a, Method::Neg, "{}", now - 5_000))
             .await
@@ -1416,7 +1460,7 @@ mod tests {
                         .collect::<Vec<_>>()
                 )),
                 Item::Copy(..) | Item::Session(..) => Some(format!("{i:?}")),
-                Item::Watermark(_) => None,
+                Item::Watermark(_) | Item::Check(_) | Item::Sample(_) => None,
             })
             .collect();
         let x = hex::encode(events[0].id.0);
@@ -1502,7 +1546,6 @@ mod tests {
             metrics: AdmitMetrics::default(),
             queue_max: 8,
             map: Arc::default(),
-            loaded: None,
             hub: None,
             refused: None,
             board: Board::default(),
@@ -2002,6 +2045,8 @@ mod tests {
                 policy: Arc::new(policy),
                 fingerprints: fingerprints(&run.map),
                 bandwidth: None,
+                samples: false,
+                evidence: false,
             };
             let (sink, mut reports) = mpsc::channel(64);
             let (noted, saw) = mpsc::unbounded_channel();
@@ -2349,6 +2394,48 @@ mod tests {
         assert_eq!(count(&db, "SELECT count() FROM events").await, 0);
     }
 
+    // Property: the start load holds each id of the last 48 h as an id that arrives (fill rule 1), to 48 h after the
+    // load, and keeps no window: the id is known until the second before that end, and the first expiry from that
+    // second removes it, which no open window that covers its `created_at` would. An id older than 48 h is not loaded.
+    // Source of truth: docs/spec/collect.md#start-stop-crash (step 4: "they hold for 48 h, as the ids that arrive")
+    // and #dedupe-map (fill rule 1); the bodies this test writes and their times.
+    #[tokio::test]
+    async fn start_load_held_by_arrival() {
+        let db = TempDb::new().await;
+        let a = relay(&db, "wss://a.example").await;
+        let now = now_ms();
+        let now_s = u64::try_from(now / 1_000).unwrap();
+        let fresh = synthetic_at(1, now_s - 3_600).remove(0);
+        let old = synthetic_at(1, now_s - 49 * 3_600).remove(0);
+        let run = Run::start(&db, 8, None, Vec::new()).await;
+        run.send(open(1, a, Method::Live, "{}", now)).await;
+        run.send(copy(&fresh, a, 1, Method::Live, now)).await;
+        run.send(copy(&old, a, 1, Method::Live, now)).await;
+        run.send(end_with(
+            1,
+            a,
+            Method::Live,
+            (now, now + 1),
+            2,
+            BTreeMap::new(),
+        ))
+        .await;
+        let (stage, chain, _) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let store = db.store_as("collect").await;
+        let loaded_at = now_ms();
+        let mut map = load_map(&store, loaded_at, true).await.unwrap();
+        assert!(map.known_id(&fresh.id).is_some());
+        assert!(map.known_id(&old.id).is_none(), "an id older than 48 h");
+        let end = (loaded_at + MAP_HOLD_MS).div_euclid(1_000) * 1_000;
+        map.expire(end - 1_000);
+        assert!(map.known_id(&fresh.id).is_some(), "the second before 48 h");
+        map.expire(end);
+        assert!(map.known_id(&fresh.id).is_none(), "held by a window");
+    }
+
     // Property: the need list of a NIP-77 piece splits by the dedupe map. An id whose body is stored (the start
     // loaded it, as the user `collect`) or in an epoch not yet acknowledged is one `KnownId` held by its session, with
     // the `created_at` and kind of its body; a skipped id is present and gets nothing; every other id is one `wanted`
@@ -2383,7 +2470,7 @@ mod tests {
         chain.await.unwrap().unwrap();
 
         let store = Arc::new(db.store_as("collect").await);
-        let (map, loaded) = load_map(&store, now_ms(), true).await.unwrap();
+        let map = load_map(&store, now_ms(), true).await.unwrap();
         // No chain takes the rows: the epoch of `fresh` is never acknowledged. With no room in the fallback queue its
         // live copy is written at once, so the map knows it before the next report.
         let (items, mut rows) = mpsc::channel(64);
@@ -2410,7 +2497,6 @@ mod tests {
                 hub: None,
                 refused: None,
                 board: Board::default(),
-                loaded: Some(loaded),
                 shares: Shares::default(),
             },
         );
@@ -2436,7 +2522,7 @@ mod tests {
             "one write, ended when report returns"
         );
         let mut wanted: Vec<(EventId, i16)> = store
-            .wanted(a)
+            .wanted(a, &[stored.id, unknown, fresh.id, skipped.id, made_up])
             .await
             .unwrap()
             .into_iter()
@@ -2501,7 +2587,7 @@ mod tests {
 
         let store = db.store_as("collect").await;
         let wanted: Vec<EventId> = store
-            .wanted(a)
+            .wanted(a, &ids)
             .await
             .unwrap()
             .into_iter()

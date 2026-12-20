@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId};
@@ -17,7 +18,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::Error;
 use crate::dedupe::{KnownId, Seen};
-use crate::writer::{Ack, Change, Cold, CursorMove, Epoch, Hot, SessionRow, Writer};
+use crate::writer::{
+    Ack, Change, CheckRow, Cold, CursorMove, Epoch, Hot, SampleRow, SessionRow, Writer,
+};
 
 /// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
 pub const EPOCH_MIN: Duration = Duration::from_secs(2);
@@ -47,6 +50,12 @@ pub enum Item {
     Session(SessionRow, Change),
     /// A cursor move: it waits behind the held final rows of its relay that move its cursor (`SessionRow::streams`).
     Cursor(CursorMove),
+    /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
+    /// Boxed: a row is about ten times the size of the other items.
+    Check(Box<CheckRow>),
+    /// A sample of a session, sent before the final row of that session: it goes out with that row, never before it
+    /// (docs/spec/data.md#samples). The samples of a session with no final row are never written.
+    Sample(SampleRow),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
     /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer,
     /// whose relay has `pinned` (docs/spec/collect.md#start-stop-crash). The epoch sealed next takes the highest W
@@ -106,10 +115,14 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 
 /// Runs until `items` closes, then writes every cold and held row in the epochs that follow, commits the last one and
 /// returns. A failed commit is sent again with growing waits: collect waits, because no row of the next epoch is read
-/// while that one is due. Each epoch opens with the length on the governor's channel at that moment. The writer
-/// publishes the seal time of the epoch in flight from its take to its acknowledgement (`Writer::chain_running`).
-/// `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)` when a take of
-/// the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role, #collect-fence).
+/// while that one is due. The end does not wait for the `wanted` keys that the writer holds for later epochs: their
+/// rows stay (docs/spec/flow.md#wanted-delete). Each epoch opens with the length on the governor's channel at that
+/// moment. The writer publishes the seal time of the epoch in flight from its take to its acknowledgement
+/// (`Writer::chain_running`). `Err(CollectLocked)` at once when another process holds the collect lock, and
+/// `Err(CollectFenced)` when a take of the lock again finds another fence token: collect exits 1
+/// (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced` or an
+/// `Item::Sample` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would: the
+/// rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart.
 ///
 /// At its normal end the chain of collect sets the clean-stop mark, after its last acknowledged epoch; an error of
 /// that write is the error of the run (docs/spec/statistics.md#clean-stop). The writer ends with the run: a resume
@@ -138,7 +151,8 @@ pub async fn run(
     } = writer.inputs.clone();
     let mut cold = Cold::of(&writer);
     let mut number = writer.next_epoch();
-    let mut open = Epoch::new(number);
+    let provenance = writer.provenance;
+    let mut open = Epoch::new(number, provenance);
     let mut idle = Some(writer);
     let mut chain: Option<InFlight> = None;
     let deadline = |from: i64| from + epoch_ms(*length.borrow());
@@ -158,7 +172,7 @@ pub async fn run(
             cold.fill(&mut open, now, closed);
             open.seal(now, w_ms);
             number += 1;
-            let sealed = std::mem::replace(&mut open, Epoch::new(number));
+            let sealed = std::mem::replace(&mut open, Epoch::new(number, provenance));
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
             // The epoch ends with its commit: the permits of its rows return with the acknowledgement.
@@ -184,11 +198,24 @@ pub async fn run(
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
+                    // No `neg` sighting and no sample with provenance `off` (docs/spec/collect.md#nip77): a producer that
+                    // sends one has a bug, and the chain ends before the row reaches an epoch, as a kill would.
+                    Some(Item::Announced { .. }) if provenance == Provenance::Off => {
+                        return Err(Error::ProvenanceOffRow { epoch: number, table: "sightings", rows: 1 });
+                    }
+                    Some(Item::Sample(_)) if provenance == Provenance::Off => {
+                        return Err(Error::ProvenanceOffRow { epoch: number, table: "samples", rows: 1 });
+                    }
                     Some(Item::Announced { id, relay, access, recv_ms }) => {
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
                     }
                     Some(Item::Session(s, pos)) => cold.session(&mut open, s, pos),
                     Some(Item::Cursor(c)) => cold.cursor(&mut open, c),
+                    // A refused row is a fault of collect: the chain logs it and goes on.
+                    Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {
+                        tracing::error!(error = %e, "a checks row of collect refused");
+                    },
+                    Some(Item::Sample(s)) => cold.sample(s),
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,
                 }
@@ -218,13 +245,17 @@ fn epoch_ms(length: Duration) -> i64 {
     i64::try_from(length.max(EPOCH_MIN).as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The ack of `epoch`, or `CollectLocked` or `CollectFenced`: the errors that a retry cannot clear.
+/// The ack of `epoch`, or `CollectLocked`, `CollectFenced` or `ProvenanceOffRow`: the errors that a retry cannot clear.
 async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
     loop {
         match w.commit(epoch).await {
             Ok(ack) => return Ok(ack),
-            Err(e @ (Error::CollectLocked | Error::CollectFenced)) => return Err(e),
+            Err(
+                e @ (Error::CollectLocked | Error::CollectFenced | Error::ProvenanceOffRow { .. }),
+            ) => {
+                return Err(e);
+            }
             Err(e) => {
                 tracing::warn!(epoch = epoch.number(), error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
                 tokio::time::sleep(wait).await;

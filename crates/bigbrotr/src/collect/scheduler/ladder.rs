@@ -231,6 +231,10 @@ mod tests {
             wanted: 0,
             depth_limit: Some(from),
             covered: Vec::new(),
+            broad_filters: false,
+            probed_at: None,
+            refused: Vec::new(),
+            recovered: Vec::new(),
         }
     }
 

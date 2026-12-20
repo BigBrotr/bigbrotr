@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::refusal::Pause;
+use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
 use bigbrotr_net::actor::Report;
@@ -112,6 +112,57 @@ proptest! {
             &events,
             None,
         );
+        prop_assert!(
+            matches!(
+                run.outcome.status,
+                Status::Ok | Status::Saturated | Status::Inconsistent
+            ),
+            "{:?}", run.outcome
+        );
+    }
+
+    /// The events of a kind at `skip` page as copies do (rules 2 and 3), and the walk never asks their kind (#1784). A
+    /// walk over every kind that gets some kinds as skipped copies keeps none of them, returns every event of the
+    /// other kinds in its window or names its second in a gap of at least a page, and covers the whole window, as in
+    /// `boundary_second_not_lost`. With a relay that cuts below its page it still ends. Source of truth: the generated
+    /// relay content, with the NIP-01 rules of `FakeRelay`.
+    #[test]
+    fn skipped_kinds_page_as_copies(
+        events in relay_content(),
+        (page, cut) in (page(), page()),
+        w in window(),
+        skip in any::<[bool; 6]>(),
+    ) {
+        let skipped: Vec<Kind> = (0..6u16).filter(|k| skip[usize::from(*k)]).map(Kind).collect();
+        let kept: Vec<Ev> = events.iter().copied().filter(|e| !skipped.contains(&e.kind)).collect();
+        let relay = FakeRelay::new(&events, page).skip(skipped.clone());
+        let run = drive(Walk::new(w, None, page), &relay, None, &kept, None);
+        let gaps: Vec<u64> = run.outcome.saturated.iter().map(|g| g.second).collect();
+        for e in &events {
+            let skip = skipped.contains(&e.kind);
+            prop_assert!(!(skip && run.ids.contains(&e.id)), "kept a skipped copy {:?}", e);
+            if !skip && asked(e, w, None) {
+                prop_assert!(
+                    run.ids.contains(&e.id) || gaps.contains(&e.created_at),
+                    "lost {:?}", e
+                );
+            }
+        }
+        for s in &gaps {
+            let n = events.iter().filter(|e| e.created_at == *s && asked(e, w, None)).count();
+            prop_assert!(n >= page, "the gap {} holds {} events, under the page {}", s, n, page);
+        }
+        let status = if gaps.is_empty() {
+            Status::Ok
+        } else {
+            Status::Saturated
+        };
+        prop_assert_eq!((run.outcome.status, run.outcome.window), (status, w));
+        let named = |f: &Filter| f.kinds.iter().flatten().any(|k| skipped.contains(k));
+        prop_assert!(!run.requests.iter().any(named), "asked a skipped kind");
+
+        let relay = FakeRelay::new(&events, cut.min(page)).skip(skipped);
+        let run = drive(Walk::new(w, None, page), &relay, None, &kept, None);
         prop_assert!(
             matches!(
                 run.outcome.status,
@@ -799,6 +850,321 @@ fn rejected_page_moves_nothing() {
     interrupted(&walk);
 }
 
+/// The walk of #1784: a page of only copies of a kind at `skip`, below the last kept event of the window, moves
+/// `until` below them, and the walk ends at the empty page `ok` with its whole window (rules 2 and 3). No skipped copy
+/// is a copy of the run, and one that the request before returned at the boundary second is `Seen`, so the session
+/// counts it once. Before #1784 such a page ended the walk `interrupted`, covering nothing. Source of truth: rules 2
+/// and 3 of docs/spec/collect.md#req-walk applied here by hand.
+#[test]
+fn skipped_page_moves_until() {
+    let w = Window {
+        t_from: 1_000,
+        t_to: 2_000,
+    };
+    // F of a kept kind; E1 and E2 of kind 30024, at `skip`.
+    let f = ev(0, 1_503, 1);
+    let (e1, e2) = (ev(1, 1_500, 30_024), ev(2, 1_400, 30_024));
+    let relay = FakeRelay::new(&[f, e1, e2], 2).skip([Kind(30_024)]);
+    let run = drive(Walk::new(w, None, 2), &relay, None, &[f], None);
+    // Page 1: F and E1. Page 2 at 1_500: E1 seen and E2, only skipped copies. Page 3 at 1_400: E2 seen, a complete
+    // second. Page 4 at 1_399: empty.
+    let untils: Vec<u64> = run.requests.iter().map(|f| f.until).collect();
+    assert_eq!(untils, [1_999, 1_500, 1_400, 1_399]);
+    assert_eq!(run.checks, [(w, CheckResult::Passed)]);
+    assert_eq!(
+        (
+            run.outcome.status,
+            run.outcome.window,
+            run.outcome.out_of_filter
+        ),
+        (Status::Ok, w, 0)
+    );
+    assert_eq!(run.ids, HashSet::from([f.id]));
+
+    // The sequence of the issue, at a page of 500: E at the oldest second of the relay, F 3 s above it.
+    let mut walk = Walk::new(w, None, 500);
+    assert_eq!(walk.on_page(&page_of(&[f]), false), [Fate::New]);
+    assert_eq!(walk.on_skipped(e1.id, e1.created_at), Fate::New);
+    walk.on_page(&[], true);
+    assert_eq!(request(&walk).until, 1_500);
+    assert_eq!(walk.on_skipped(e1.id, e1.created_at), Fate::Seen);
+    walk.on_page(&[], true);
+    assert_eq!(request(&walk).until, 1_499);
+    walk.on_page(&[], true);
+    assert_eq!(
+        walk.next(),
+        Step::Check {
+            stretch: w,
+            saturated: Vec::new()
+        }
+    );
+    walk.on_check(CheckResult::Passed);
+    let Step::Done(out) = walk.next() else {
+        panic!("the walk goes on after its last check: {:?}", walk.next())
+    };
+    assert_eq!((out.status, out.window), (Status::Ok, w));
+}
+
+/// A skipped copy in the second of a kept one is an id of that second as the kept one is (rule 2): asked again at the
+/// boundary it is `Seen`, so a short page of the two completes the second at once. In a full second the walk asks the
+/// kept kind alone, never the skipped one, and over every kind the second stays a gap. Source of truth: rule 2 and "The
+/// saturated second" of docs/spec/collect.md#req-walk by hand.
+#[test]
+fn skipped_copy_shares_its_second() {
+    let w = Window {
+        t_from: 1_000,
+        t_to: 2_000,
+    };
+    let f = ev(0, 1_503, 1);
+    let (k, e) = (ev(1, 1_500, 1), ev(2, 1_500, 30_024));
+    let relay = FakeRelay::new(&[f, k, e], 3).skip([Kind(30_024)]);
+    let run = drive(Walk::new(w, None, 3), &relay, None, &[f, k], None);
+    let untils: Vec<u64> = run.requests.iter().map(|f| f.until).collect();
+    assert_eq!(untils, [1_999, 1_500, 1_499]);
+    assert_eq!((run.outcome.status, run.outcome.window), (Status::Ok, w));
+    assert_eq!(run.ids, HashSet::from([f.id, k.id]));
+
+    // A second copy of kind 30024 fills the page of the second.
+    let e2 = ev(3, 1_500, 30_024);
+    let relay = FakeRelay::new(&[f, k, e, e2], 3).skip([Kind(30_024)]);
+    let run = drive(Walk::new(w, None, 3), &relay, None, &[f, k], None);
+    let asked: Vec<(u64, Option<Vec<Kind>>)> = run
+        .requests
+        .iter()
+        .map(|f| (f.until, f.kinds.clone()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (1_999, None),
+            (1_500, None),
+            (1_500, Some(vec![Kind(1)])),
+            (1_499, None)
+        ]
+    );
+    assert_eq!(
+        (
+            run.outcome.status,
+            run.outcome.window,
+            run.outcome.saturated
+        ),
+        (
+            Status::Saturated,
+            w,
+            vec![Gap {
+                second: 1_500,
+                kinds: Vec::new()
+            }]
+        )
+    );
+}
+
+/// Hostile: a skipped copy outside the window of the request, above `until` or below `since`, moves no boundary and is
+/// no event out of the filter: it is counted `skipped` (rule 9 reads the copies). Beside a kept event the walk goes on
+/// below that one, never back above `until`; a page of only such copies moves nothing, so the walk stops `interrupted`
+/// where it got to, as at a page of rejected events. Source of truth: rules 2 and 9 of docs/spec/collect.md#req-walk
+/// by hand.
+#[test]
+fn skipped_copy_outside_the_request() {
+    let w = Window {
+        t_from: 1_000,
+        t_to: 2_000,
+    };
+    let mut walk = Walk::new(w, None, 500);
+    let f = ev(0, 1_503, 1);
+    let (above, below) = (ev(1, 2_500, 30_024), ev(2, 900, 30_024));
+    assert_eq!(walk.on_skipped(above.id, above.created_at), Fate::Out);
+    assert_eq!(walk.on_page(&page_of(&[f]), false), [Fate::New]);
+    assert_eq!(walk.on_skipped(below.id, below.created_at), Fate::Out);
+    walk.on_page(&[], true);
+    assert_eq!(request(&walk).until, 1_503);
+    // F seen, and a copy 1 s above the `until` of the request: the second of F is complete.
+    walk.on_page(&page_of(&[f]), false);
+    assert_eq!(walk.on_skipped(above.id, 1_504), Fate::Out);
+    walk.on_page(&[], true);
+    assert_eq!(request(&walk).until, 1_502);
+    assert_eq!(walk.on_skipped(above.id, above.created_at), Fate::Out);
+    walk.on_page(&[], true);
+    let Step::Done(out) = walk.next() else {
+        panic!(
+            "the walk goes on after a page of skipped copies above `until`: {:?}",
+            walk.next()
+        )
+    };
+    assert_eq!(
+        (out.status, out.window, out.out_of_filter),
+        (
+            Status::Interrupted,
+            Window {
+                t_from: 2_000,
+                t_to: 2_000
+            },
+            0
+        )
+    );
+}
+
+/// Hostile: a relay that ignores `kinds` answers a walk of kind 1 with copies of kind 7, at `skip`, page after page.
+/// They page as copies do, so the walk reads down through them and ends `ok` with its whole window; none is out of the
+/// filter, and no request asks kind 7. A second full of such copies would come back at each ask of its kinds, so it is
+/// a gap of each kind asked with no request for it; over every kind it is a gap of the whole second. Source of truth:
+/// rules 2 and 3 and "The saturated second" of docs/spec/collect.md#req-walk by hand.
+#[test]
+fn skipped_copies_of_a_relay_that_ignores_kinds() {
+    let w = Window {
+        t_from: 1_000,
+        t_to: 2_000,
+    };
+    let one = [Kind(1)];
+    // Kind 1 at 1_900, then 40 copies of kind 7, one each 10 s from 1_400 down to 1_010.
+    let mut events = vec![ev(0, 1_900, 1)];
+    events.extend((1..=40).map(|n| ev(n, 1_000 + 10 * n, 7)));
+    let relay = FakeRelay::new(&events, 5).skip([Kind(7)]).any_kind();
+    let run = drive(
+        Walk::new(w, Some(one.to_vec()), 5),
+        &relay,
+        Some(&one),
+        &events[..1],
+        None,
+    );
+    assert_eq!(
+        (
+            run.outcome.status,
+            run.outcome.window,
+            run.outcome.out_of_filter
+        ),
+        (Status::Ok, w, 0)
+    );
+    assert_eq!(run.ids, HashSet::from([events[0].id]));
+    // Page 1 holds kind 1 and 4 copies, pages 2 to 10 a seen copy and 4 new ones, page 11 the last copy seen, which
+    // completes its second, and page 12 is empty.
+    assert_eq!(run.requests.len(), 12);
+    assert!(run.requests.iter().all(|f| f.kinds == Some(one.to_vec())));
+
+    let full: Vec<Ev> = (0..6).map(|n| ev(n, 1_500, 7)).collect();
+    let listed = [Kind(1), Kind(2)];
+    let relay = FakeRelay::new(&full, 5).skip([Kind(7)]).any_kind();
+    let run = drive(
+        Walk::new(w, Some(listed.to_vec()), 5),
+        &relay,
+        Some(&listed),
+        &[],
+        None,
+    );
+    let untils: Vec<u64> = run.requests.iter().map(|f| f.until).collect();
+    assert_eq!(untils, [1_999, 1_499]);
+    assert_eq!(
+        (run.outcome.status, run.outcome.saturated),
+        (
+            Status::Saturated,
+            vec![Gap {
+                second: 1_500,
+                kinds: listed.to_vec()
+            }]
+        )
+    );
+    let relay = FakeRelay::new(&full, 5).skip([Kind(7)]);
+    let run = drive(Walk::new(w, None, 5), &relay, None, &[], None);
+    let asked: Vec<(u64, Option<Vec<Kind>>)> = run
+        .requests
+        .iter()
+        .map(|f| (f.until, f.kinds.clone()))
+        .collect();
+    assert_eq!(asked, [(1_999, None), (1_499, None)]);
+    assert_eq!(
+        run.outcome.saturated,
+        [Gap {
+            second: 1_500,
+            kinds: Vec::new()
+        }]
+    );
+}
+
+/// Hostile, in a saturated second asked by kind: kinds 2 and 3 come back as a full page of only skipped copies, which
+/// the same ask would get again. They stay a gap with kind 1, which filled a page alone, and the walk goes below the
+/// second. Source of truth: "The saturated second" of docs/spec/collect.md#req-walk by hand.
+#[test]
+fn skipped_page_in_a_split_second() {
+    let w = Window {
+        t_from: 1_000,
+        t_to: 2_000,
+    };
+    let mut walk = Walk::new(w, Some(vec![Kind(1), Kind(2), Kind(3)]), 3);
+    let ones: Vec<Ev> = (0..3).map(|n| ev(n, 1_500, 1)).collect();
+    walk.on_page(&page_of(&ones), true);
+    assert_eq!(request(&walk).kinds, Some(vec![Kind(1)]));
+    walk.on_page(&page_of(&ones), true);
+    assert_eq!(request(&walk).kinds, Some(vec![Kind(2), Kind(3)]));
+    for n in 3..6 {
+        assert_eq!(walk.on_skipped(nth(n), 1_500), Fate::New);
+    }
+    walk.on_page(&[], true);
+    assert_eq!(
+        request(&walk),
+        Filter {
+            since: 1_000,
+            until: 1_499,
+            kinds: Some(vec![Kind(1), Kind(2), Kind(3)]),
+            limit: 3
+        }
+    );
+    walk.on_page(&[], true);
+    walk.on_check(CheckResult::Passed);
+    let Step::Done(out) = walk.next() else {
+        panic!("the walk goes on after its last check: {:?}", walk.next())
+    };
+    assert_eq!(
+        (out.status, out.saturated),
+        (
+            Status::Saturated,
+            vec![Gap {
+                second: 1_500,
+                kinds: vec![Kind(1), Kind(2), Kind(3)]
+            }]
+        )
+    );
+}
+
+/// Race: a `CLOSED` or the end of the socket comes on the page of only skipped copies, before its `EOSE`. The page
+/// moves nothing, and the walk ends at its last passed check, here none: `interrupted`, covering nothing. A next walk
+/// of the window reads it whole (`skipped_page_moves_until`). Source of truth: the status table of
+/// docs/spec/collect.md#sessions.
+#[test]
+fn closed_on_a_skipped_page() {
+    let w = Window {
+        t_from: 1_000,
+        t_to: 2_000,
+    };
+    let f = ev(0, 1_503, 1);
+    let (e1, e2) = (ev(1, 1_500, 30_024), ev(2, 1_400, 30_024));
+    for closed in [true, false] {
+        let mut walk = Walk::new(w, None, 2);
+        walk.on_page(&page_of(&[f]), false);
+        walk.on_skipped(e1.id, e1.created_at);
+        walk.on_page(&[], true);
+        assert_eq!(walk.on_skipped(e1.id, e1.created_at), Fate::Seen);
+        assert_eq!(walk.on_skipped(e2.id, e2.created_at), Fate::New);
+        if closed {
+            walk.on_closed(Closed::parse("error: shutting down"));
+        } else {
+            walk.on_silence();
+        }
+        let Step::Done(out) = walk.next() else {
+            panic!("the walk goes on after its page ended: {:?}", walk.next())
+        };
+        assert_eq!(
+            (out.status, out.window),
+            (
+                Status::Interrupted,
+                Window {
+                    t_from: 2_000,
+                    t_to: 2_000
+                }
+            )
+        );
+    }
+}
+
 #[test]
 fn violation_covers_nothing() {
     let w = Window {
@@ -821,6 +1187,101 @@ fn violation_covers_nothing() {
             }
         )
     );
+}
+
+/// A status that covers nothing covers nothing also after a spot check passed: the stretch read and checked before a
+/// `violation` or an `inconsistent` end is not written, while a `refused` end keeps it (`refused_auth` after a check:
+/// `refused_ends_at_point_reached`). The walk is the one place of this rule for a `req` row: collect moves the history
+/// cursor to the window that the walk reports. Source of truth: the status table and "Partial coverage, one rule" of
+/// docs/spec/collect.md#sessions; the checks of the run, which `drive` answers from the relay content.
+#[test]
+fn covers_nothing_after_a_passed_check() {
+    // One event a second and a page of 5: each page moves 4 seconds, a checkpoint comes every 100 pages.
+    let events: Vec<Ev> = (0..1_000).map(|n| ev(n, n, 1)).collect();
+    let w = Window {
+        t_from: 0,
+        t_to: 1_000,
+    };
+    let nothing = Window {
+        t_from: 1_000,
+        t_to: 1_000,
+    };
+    let relay = FakeRelay::new(&events, 5);
+    for (stop, status, covers) in [
+        (Stop::Refused, Status::Refused, true),
+        (Stop::Violation, Status::Violation, false),
+    ] {
+        let run = drive(
+            Walk::new(w, None, 5),
+            &relay,
+            None,
+            &events,
+            Some((150, stop)),
+        );
+        let [(stretch, CheckResult::Passed)] = run.checks[..] else {
+            panic!("one passed check before step 150: {:?}", run.checks)
+        };
+        let window = if covers { stretch } else { nothing };
+        assert_eq!((run.outcome.status, run.outcome.window), (status, window));
+    }
+    // The relay hides an event below the first stretch and serves it by id: the last check finds it.
+    let hidden = FakeRelay::new(&events, 5).hide([events[100].id]);
+    let run = drive(Walk::new(w, None, 5), &hidden, None, &events, None);
+    assert_eq!(run.checks[0].1, CheckResult::Passed);
+    assert_eq!(run.checks.last().unwrap().1, CheckResult::Served);
+    assert_eq!(
+        (run.outcome.status, run.outcome.window),
+        (Status::Inconsistent, nothing)
+    );
+}
+
+/// A walk of no kind asks no page: `kinds: []` gets every kind from some relays, which would all be out of the filter.
+/// Its end check tests the whole window, and the row of such a walk notes every kind skipped (`"kept":[]`), so it
+/// claims no absence (docs/spec/collect.md#levels: history asks only for the kept kinds that relays store, and with only
+/// ephemeral kinds kept that is none). A served id still makes it `inconsistent`; an empty window asks nothing. Source
+/// of truth: the window given.
+#[test]
+fn no_kind_asks_nothing() {
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    for (result, status, window) in [
+        (CheckResult::Passed, Status::Ok, w),
+        (
+            CheckResult::Served,
+            Status::Inconsistent,
+            Window {
+                t_from: 2_000,
+                t_to: 2_000,
+            },
+        ),
+    ] {
+        let mut walk = Walk::new(w, Some(Vec::new()), 500);
+        assert_eq!(
+            walk.next(),
+            Step::Check {
+                stretch: w,
+                saturated: Vec::new()
+            }
+        );
+        walk.on_check(result);
+        let Step::Done(out) = walk.next() else {
+            panic!("a walk of no kind asks: {:?}", walk.next())
+        };
+        assert_eq!(
+            (out.status, out.window, out.saturated, out.out_of_filter),
+            (status, window, Vec::new(), 0)
+        );
+    }
+    let empty = Window {
+        t_from: 2_000,
+        t_to: 2_000,
+    };
+    let Step::Done(out) = Walk::new(empty, Some(Vec::new()), 500).next() else {
+        panic!("an empty window asks")
+    };
+    assert_eq!((out.status, out.window), (Status::Ok, empty));
 }
 
 /// Whether a `REQ` text that the tap logged asks `id` by id.

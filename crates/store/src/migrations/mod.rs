@@ -23,7 +23,7 @@ pub use self::cmd::{
     Applied, BackupCheck, BackupResult, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
     SchemaAfter,
 };
-pub use self::lock::{SCHEMA_WAIT, SchemaLock};
+pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use crate::chain::{Clock, Wall};
 use crate::ops::backup::target::Target as BackupTarget;
 use crate::{Engine, Error, Store, ch_error, pg_error};
@@ -186,6 +186,11 @@ pub const POSTGRES: &[Migration] = &[
         version: 7,
         name: "collect_stop",
         sql: include_str!("../../../../migrations/postgres/0007_collect_stop.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "journal_samples",
+        sql: include_str!("../../../../migrations/postgres/0008_journal_samples.sql"),
     },
 ];
 

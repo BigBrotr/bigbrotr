@@ -11,23 +11,27 @@ mod probe;
 mod sync;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::verify::Admitted;
+use bigbrotr_core::verify::{Admitted, Reject};
 use bigbrotr_core::{EventId, Method, Received, SessionId, Window};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::{Control, Ctx, GOODBYE_WAIT, LocalSet, Report, Running, request, stop_signal, write};
+use super::{
+    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, request,
+    stop_signal, write,
+};
 use crate::addr::{Kind, RequestSlot};
 use crate::bandwidth::Take;
-use crate::dial::{self, Resolve, Socket};
+use crate::dial::{Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
@@ -90,6 +94,8 @@ pub(super) struct History<R> {
     frame_limit: usize,
     /// The bytes of the history permit that the local set of the running NIP-77 session holds.
     local: u64,
+    /// What the history socket received in the bucket that runs (`Report::Delivered`).
+    delivered: Deliveries,
 }
 
 /// The history subscription of a walk, a fetch or a probe step: its id, whether a request went out on it, and
@@ -196,6 +202,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
             local: 0,
+            delivered: Deliveries::default(),
         }
     }
 
@@ -221,18 +228,51 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Some(Work::Probe { ids, reply }) => self.probe(&ids, reply).await,
                 None => break,
             }
-            // Between two items the actor holds no history permit.
+            // Between two items the actor holds no history permit, and collect has the deliveries of the item.
             self.credit(&None);
+            self.deliveries_done().await;
         }
         self.close().await;
+        self.deliveries_done().await;
+    }
+
+    /// The bucket in progress to collect (`Report::Delivered`).
+    async fn deliveries_done(&mut self) {
+        if let Some(done) = self.delivered.0.take() {
+            self.ctx.report(Report::Delivered(done)).await;
+        }
+    }
+
+    /// With `Shared::evidence`: a message of the relay at `at` (`text`, or a pong for `None`) that counts in
+    /// `Report::Delivered`. The wait for room in the channel of collect is our own brake, not silence of the relay:
+    /// it moves `deadline` (docs/spec/collect.md#req-walk, rule 7).
+    async fn deliver(&mut self, text: Option<&[u8]>, at: i64, deadline: &mut Duration) {
+        if !self.ctx.shared.evidence {
+            return;
+        }
+        let event = match text.map(delivery) {
+            None => false,
+            Some(Some(event)) => event,
+            Some(None) => return,
+        };
+        if let Some(done) = self.delivered.add(self.ctx.relay, at, event) {
+            let before = self.ctx.shared.clock.now();
+            self.ctx.report(Report::Delivered(done)).await;
+            *deadline += self.ctx.shared.clock.now().saturating_sub(before);
+        }
     }
 
     /// One window: its session opens, the walk reads it page by page with its spot checks, and the session ends
     /// with the status and the written window of the walk (docs/spec/collect.md#sessions); the asked window is in
     /// the filter.
     async fn walk(&mut self, w: Window, session: SessionId) {
-        let mut s = self.open_window(w, session, Method::Req).await;
-        let mut walk = Walk::new(w, None, self.page);
+        // A short list of kept kinds is asked by name, so the relay sends no event of a skipped kind
+        // (docs/spec/config.md#filters).
+        let kinds = self.ctx.history_kinds.asked();
+        let mut s = self
+            .open_window(w, session, Method::Req, kinds.clone())
+            .await;
+        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), self.page);
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -265,13 +305,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             &mut reserve,
                             AtZero::End,
                             |copy| match copy {
-                                Some(copy) => {
+                                Ok(copy) => {
                                     let e = copy.event();
                                     walk.on_page(&[(e.id, e.created_at, e.kind)], false)
                                         .pop()
                                         .unwrap_or(Fate::Out)
                                 }
-                                None => {
+                                Err(Reject::Skipped { id, created_at }) => {
+                                    walk.on_skipped(id, created_at)
+                                }
+                                Err(_) => {
                                     walk.on_rejected();
                                     Fate::Out
                                 }
@@ -322,16 +365,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The session of the history window `w` opens (docs/spec/collect.md#sessions). The asked window is in its
-    /// filter, where `since` and `until` are both included: `[t_from, t_to)` ends at `t_to` − 1. Its own window
-    /// covers nothing until its end writes one.
+    /// filter, where `since` and `until` are both included: `[t_from, t_to)` ends at `t_to` − 1, with the `kinds`
+    /// asked, `None` for every kind; its row notes the history kinds (`Kinds::history`). Its own window covers nothing
+    /// until its end writes one.
     pub(super) async fn open_window(
         &self,
         w: Window,
         session: SessionId,
         method: Method,
+        kinds: Option<Arc<[bigbrotr_core::Kind]>>,
     ) -> Running {
         let asked = Filter {
-            kinds: None,
+            kinds,
             since: Some(w.t_from),
             until: Some(w.t_to.saturating_sub(1)),
             limit: None,
@@ -376,7 +421,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     reserve,
                     AtZero::End,
                     |copy| match copy {
-                        Some(copy) if chunk.contains(&copy.event().id) => {
+                        Ok(copy) if chunk.contains(&copy.event().id) => {
                             served = true;
                             Fate::New
                         }
@@ -460,7 +505,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     &mut reserve,
                     AtZero::Wait,
                     |copy| {
-                        let Some(copy) = copy else {
+                        let Ok(copy) = copy else {
                             return Fate::Out;
                         };
                         // An id not asked, or a body that fails verification, answers nothing.
@@ -571,8 +616,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// One request on the subscription `sub`, read to its `EOSE` or its `CLOSED`; `msg` makes it from the id. A
     /// request after another goes out on a new id, also after a `CLOSED`; a subscription that the relay holds open
-    /// gets its `CLOSE` first. `fate` decides each `EVENT` of `sub`: an admitted copy, or `None` for one that failed
-    /// admission; only a `New` copy goes to collect. `at_zero`: what a message past the reservation does at credit 0.
+    /// gets its `CLOSE` first. `fate` decides each `EVENT` of `sub`: an admitted copy, or why admission made none;
+    /// only a `New` copy goes to collect, and a copy of a kind at `skip` is counted unless it is `Seen`. `at_zero`:
+    /// what a message past the reservation does at credit 0.
     async fn ask(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
@@ -580,7 +626,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         s: &mut Running,
         reserve: &mut Option<Permit>,
         at_zero: AtZero,
-        fate: impl FnMut(Option<&Admitted>) -> Fate,
+        fate: impl FnMut(Result<&Admitted, Reject>) -> Fate,
     ) -> Answer {
         if sub.used {
             self.unsubscribe(sub).await;
@@ -604,7 +650,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         s: &mut Running,
         reserve: &mut Option<Permit>,
         at_zero: AtZero,
-        mut fate: impl FnMut(Option<&Admitted>) -> Fate,
+        mut fate: impl FnMut(Result<&Admitted, Reject>) -> Fate,
     ) -> Answer {
         let clock = self.ctx.shared.clock.clone();
         self.credit(reserve);
@@ -669,26 +715,26 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         recv_ms: at,
                         permit,
                     };
-                    match s.admit(&r, &self.ctx.shared) {
-                        Ok(Some(copy)) => match fate(Some(&copy)) {
-                            Fate::New => {
-                                s.found += 1;
-                                self.ctx
-                                    .report(Report::Copy {
-                                        copy,
-                                        permit: r.permit,
-                                    })
-                                    .await;
-                            }
-                            Fate::Seen => {}
-                            Fate::Out => {
-                                *s.rejected.entry("out_of_filter".to_owned()).or_default() += 1;
-                            }
-                        },
-                        Ok(None) => {
-                            let _ = fate(None);
+                    let Ok(verdict) = s.admit(&r, &self.ctx.shared) else {
+                        return Answer::Violation;
+                    };
+                    match (fate(verdict.as_ref().map_err(|reject| *reject)), verdict) {
+                        (Fate::New, Ok(copy)) => {
+                            s.found += 1;
+                            self.ctx
+                                .report(Report::Copy {
+                                    copy,
+                                    permit: r.permit,
+                                })
+                                .await;
                         }
-                        Err(()) => return Answer::Violation,
+                        (Fate::Out, Ok(_)) => {
+                            *s.rejected.entry("out_of_filter".to_owned()).or_default() += 1;
+                        }
+                        // A walk reads the copies of its boundary second twice (rule 2): a skipped one counts once.
+                        (Fate::New | Fate::Out, Err(Reject::Skipped { .. })) => s.skipped(),
+                        // A seen copy; or a reject, which admission counted.
+                        (Fate::Seen, _) | (_, Err(_)) => {}
                     }
                     // The relay answered the request: its silence counts from here, after the report, so a wait of
                     // collect for room in its channel is not silence (rule 7). No other frame moves the deadline
@@ -758,7 +804,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let clock = self.ctx.shared.clock.clone();
         self.credit(reserve);
         let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
-        let text = loop {
+        let (text, at) = loop {
             let wait = deadline.saturating_sub(clock.now());
             let starved = socket.ws.get_ref().starved();
             let frame = tokio::select! {
@@ -775,20 +821,24 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match frame {
                 Some(Some(Ok(Message::Text(text)))) => {
                     self.ctx.served(text.len());
-                    break Bytes::from(text);
+                    let at = clock.unix_ms();
+                    self.deliver(Some(text.as_bytes()), at, deadline).await;
+                    break (Bytes::from(text), at);
                 }
                 // A mark of `limit::Limit`, which drops every binary message of the relay: the `Head` of a message
                 // above the limit, the first mark of the socket. The bytes read of the message count.
                 Some(Some(Ok(Message::Binary(_)))) => {
-                    if let Some(s) = s.as_mut() {
-                        let limit = socket.ws.get_mut();
-                        if let Some(Mark::Head { bytes, .. }) = limit.mark() {
+                    let limit = socket.ws.get_mut();
+                    let mark = limit.mark();
+                    let unmarked = limit.unmarked();
+                    if let Some(Mark::Head { head, bytes }) = mark {
+                        self.deliver(Some(&head), clock.unix_ms(), deadline).await;
+                        if let Some(s) = s.as_mut() {
                             s.messages += 1;
-                            s.bytes = s
-                                .bytes
-                                .saturating_add(bytes)
-                                .saturating_add(limit.unmarked());
+                            s.bytes = s.bytes.saturating_add(bytes).saturating_add(unmarked);
                         }
+                    }
+                    if let Some(s) = s.as_mut() {
                         s.message_limit = true;
                     }
                     return Read::Limit;
@@ -801,13 +851,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     return Read::Limit;
                 }
+                Some(Some(Ok(Message::Pong(_)))) => {
+                    self.deliver(None, clock.unix_ms(), deadline).await;
+                }
                 // A ping gets its pong from the WebSocket layer; it answers no request.
-                Some(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)))) => {}
+                Some(Some(Ok(Message::Ping(_) | Message::Frame(_)))) => {}
                 None => return Read::Silent,
                 Some(None | Some(Ok(Message::Close(_)) | Err(_))) => return Read::Closed,
             }
         };
-        let at = clock.unix_ms();
         let before = clock.now();
         let permit = tokio::select! {
             biased;
@@ -874,10 +926,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn dial(&mut self) -> Result<Socket, Answer> {
         let s = &self.ctx.shared;
         let most = s.limits.message_max.max(s.limits.neg_message_max);
-        let dialled = tokio::select! {
-            biased;
-            () = stop_signal(&mut self.stopped) => return Err(Answer::Lost),
-            d = dial::dial(&self.ctx.url, &s.guard, s.resolver.as_ref(), &s.table, Kind::Other, most) => d,
+        let Some(dialled) = self.ctx.dial(Kind::Other, most, &mut self.stopped).await else {
+            return Err(Answer::Lost);
         };
         match dialled {
             Ok(mut open) => {

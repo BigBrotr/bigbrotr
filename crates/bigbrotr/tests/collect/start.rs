@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Event;
+use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Hostile, Rate};
 use bigbrotr_store::migrations::{
@@ -990,6 +991,312 @@ async fn map_loaded_before_dial() {
             );
         }
     }
+}
+
+/// The rows of `marked_day`: (table, insert day, `since` in Unix ms).
+async fn marks(db: &TempDb) -> BTreeSet<(String, i32, i64)> {
+    db.postgres()
+        .query(
+            "SELECT tbl::text, ins, (extract(epoch FROM since) * 1000)::bigint FROM marked_day",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+/// The UTC day of a Unix millisecond, in days since 1970-01-01.
+fn day_of(ms: i64) -> i32 {
+    i32::try_from(ms.div_euclid(86_400_000)).unwrap()
+}
+
+// Property: after `kill -9` during an epoch, the restart marks for a rebuild each locator (`id_index`, `tags`,
+// `by_time`, `by_author`) on each insert day of the 24 h up to its start, before it closes the `open` sessions; a
+// clean stop marks none. The restart whose close of the `open` sessions ClickHouse refuses to the user `collect`
+// exits 1 with the marks written and the `open` row still there, so the marks come before the close; the next start
+// closes it and adds no mark. A start after a clean stop adds none.
+// Source of truth: docs/spec/collect.md#start-stop-crash (steps 3.2 and 3.3: the marks after an unclean stop, the
+// close last) and docs/spec/data.md#postgresql (`marked_day`); the rows read with SQL; the days by hand from the
+// `since` that each mark keeps, which the test brackets by its own clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kill_9_marks_locator_days() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let publish = |n: usize| {
+        let now_s = u64::try_from(now_ms() / 1000).unwrap();
+        for e in synthetic_at(n, now_s - 5) {
+            net.publish(0, e);
+        }
+    };
+    // A clean stop, then a start: no mark.
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 1).await;
+    publish(3);
+    wait_until("the copies are in the record", &c, || async {
+        count(&db, "SELECT count() FROM sightings").await >= 3
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let clean = marks(&db).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 1).await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(
+        marks(&db).await,
+        clean,
+        "a start after a clean stop marked a day"
+    );
+
+    // A kill during an epoch.
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 1).await;
+    publish(3);
+    wait_until("the new copies are in the record", &c, || async {
+        count(&db, "SELECT count() FROM sightings").await >= 6
+    })
+    .await;
+    c.kill();
+    let killed = marks(&db).await;
+    db.revoke_insert("sessions").await;
+    let before = now_ms();
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
+    let after = now_ms();
+    assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert_eq!(
+        live(&db, "open").await,
+        1,
+        "the close went before the marks"
+    );
+    let marked = marks(&db).await;
+    let new: Vec<&(String, i32, i64)> = marked.difference(&killed).collect();
+    assert!(!new.is_empty(), "log:\n{log}");
+    let since = new[0].2;
+    assert!(before <= since && since <= after, "{new:?}");
+    let days: Vec<i32> = (day_of(since - 86_400_000)..=day_of(since)).collect();
+    for tbl in ["id_index", "tags", "by_time", "by_author"] {
+        for &d in &days {
+            assert!(
+                marked.iter().any(|(t, ins, _)| t == tbl && *ins == d),
+                "{tbl} day {d}: {marked:?}"
+            );
+        }
+    }
+    for (tbl, ins, at) in &new {
+        assert!(days.contains(ins) && *at == since, "{tbl} {ins} {at}");
+    }
+    assert_eq!(
+        marked.len(),
+        killed.len() + new.len(),
+        "a mark that was there changed"
+    );
+
+    db.grant_insert("sessions").await;
+    let c = live_only(&db, &urls(&net));
+    repaired_and_live(&db, &c).await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    // The days of the first marks only: a restart after 00:00 UTC marks a new day too.
+    let of_days = |m: &BTreeSet<(String, i32, i64)>| -> Vec<(String, i32, i64)> {
+        m.iter()
+            .filter(|(_, ins, _)| days.contains(ins))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        of_days(&marks(&db).await),
+        of_days(&marked),
+        "the start after the repair marked again"
+    );
+}
+
+/// The replay relay of `sigterm_closes_history_at_w` with its own corpus and mode, on `RELAYS_AT`.
+async fn one_relay(
+    corpus: Vec<Event>,
+    hostile: Hostile,
+    class: bigbrotr_replay::Class,
+) -> bigbrotr_replay::Handle {
+    bigbrotr_replay::Server::spawn_with_paths_on(
+        super::common::role::RELAYS_AT,
+        bigbrotr_replay::Config {
+            corpus,
+            relays: 0,
+            rate: Rate::off(),
+            hostile: vec![hostile],
+            classes: vec![class],
+            served_log: None,
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap()
+}
+
+/// The `REQ` filters of a history walk that relay 0 of `net` received, in order: no `ids`, not the live `limit` 0.
+fn walk_reqs(net: &bigbrotr_replay::Handle) -> Vec<bigbrotr_replay::Filter> {
+    net.counters(0)
+        .reqs
+        .into_iter()
+        .filter(|q| q.sub.starts_with('h'))
+        .flat_map(|q| q.filters)
+        .filter(|f| f.ids.is_none() && f.limit != Some(0))
+        .collect()
+}
+
+// Property: SIGTERM during a `REQ` walk and a NIP-77 session exits 0 within 30 s and leaves no `open` session; the
+// `req` row covers exactly the stretch walked and checked, the `neg` row covers nothing, and the `wanted` rows of the
+// NIP-77 session stay; every final row ends at or before W. Relay A, paged, holds 1,000 events of one per second and
+// cuts each page at 3 (`Hostile::PageCap`), so its walk has hundreds of pages; after 3 pages the test makes it answer
+// without `EOSE` (`Hostile::NoEose`), and the walk waits on its page when SIGTERM comes. Its first spot check would
+// come after 100 pages, more than 5 minutes at the 18 requests a minute of its host, so the stretch walked and checked
+// is empty and the row covers nothing; the stretch of a passed check is the rule of the actor (net `tests/session.rs`).
+// Relay B, NIP-77, announces 20,000 events of its own that it never serves (`Hostile::AdvertisePopular`): its session
+// waits on the `wanted` ids that it asks by id. Hostile: A stops answering mid-walk, B never serves. Oracles: the
+// request log of each replay relay; `sessions FINAL`, `wanted` and `batch`, read with SQL of this test; the rule of
+// docs/spec/collect.md#sessions ("Partial coverage, one rule": a check after each 100 pages sets the bottom of the
+// checked stretch to the `until` of the next page + 1) and #start-stop-crash ("Clean stop").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sigterm_closes_history_at_w() {
+    let db = TempDb::new().await;
+    let now_s = u64::try_from(now_ms() / 1000).unwrap();
+    let a = one_relay(
+        synthetic_at(1_000, now_s - 1_060),
+        Hostile::PageCap { events: 3 },
+        bigbrotr_replay::Class::Paged,
+    )
+    .await;
+    let b = one_relay(
+        synthetic_at(20_000, now_s - 30_000),
+        Hostile::AdvertisePopular,
+        bigbrotr_replay::Class::Nip77(bigbrotr_replay::Nip77::default()),
+    )
+    .await;
+    let list = [
+        format!("ws://r0.replay.test:{}", a.addr(0).port()),
+        format!("ws://r1.replay.test:{}", b.addr(0).port()),
+    ];
+    // Classes as a probe of now writes them: the role does not probe, and history starts at its first step.
+    let mut ids = Vec::new();
+    for (url, class) in list
+        .iter()
+        .zip([bigbrotr_core::Class::Paged, bigbrotr_core::Class::Nip77])
+    {
+        let id = db
+            .store()
+            .relay_id(&canonical(url).unwrap(), "operator")
+            .await
+            .unwrap();
+        let probe = bigbrotr_store::pg::Probe {
+            class: Some(class),
+            probed_at: Some(SystemTime::now()),
+            page: Some(500),
+            auth_required: Some(false),
+            broad_filters_refused: Some(false),
+        };
+        db.store()
+            .write_probe(id, SystemTime::now(), &probe)
+            .await
+            .unwrap();
+        ids.push(id.0);
+    }
+    let c = Collect::spawn(&super::common::role::env(&db, &list), &[], Stdio::null());
+    // The `wanted` ids of B asked at most `attempts` times.
+    let wanted = |attempts: i16| {
+        let db = &db;
+        let relay = i32::try_from(ids[1]).unwrap();
+        async move {
+            db.postgres()
+                .query(
+                    "SELECT id FROM wanted WHERE relay = $1 AND attempts <= $2",
+                    &[&relay, &attempts],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get::<_, Vec<u8>>(0))
+                .collect::<BTreeSet<_>>()
+        }
+    };
+    wait_until("3 pages of A's walk", &c, || async {
+        walk_reqs(&a).len() >= 3
+    })
+    .await;
+    a.set_hostile(0, Some(Hostile::NoEose)).unwrap();
+    let switched = walk_reqs(&a).len();
+    wait_until("a page of A answered without EOSE", &c, || async {
+        walk_reqs(&a).len() > switched
+    })
+    .await;
+    wait_until("B's session waits on its wanted ids", &c, || async {
+        !wanted(0).await.is_empty()
+            && b.counters(0)
+                .reqs
+                .iter()
+                .any(|q| q.filters.iter().any(|f| f.ids.is_some()))
+    })
+    .await;
+    // An id leaves `wanted` at its third failed attempt (docs/spec/collect.md#nip77, "Unserved ids"): one not asked
+    // yet cannot get there in the instant before SIGTERM, inside the 18 requests a minute of its host.
+    let waits = wanted(0).await;
+    assert!(!waits.is_empty(), "no wanted id of B waits unasked");
+    // `term` fails the test when the exit takes more than 30 s (`common::role::CLEAN_STOP`).
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE status = 'open'"
+        )
+        .await,
+        0,
+        "log:\n{log}"
+    );
+    let w: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'collect'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let rows: Vec<(u32, String, String, u64, u64, i64)> = db
+        .clickhouse()
+        .query(
+            "SELECT relay, toString(method), toString(status), t_from, t_to, toUnixTimestamp64Milli(ended) \
+             FROM sessions FINAL WHERE method IN ('req', 'neg') ORDER BY id",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    for r in &rows {
+        assert!(r.5 <= w, "{r:?} ends after W {w}");
+    }
+    // A: one session, which the stop cut: its top is the `until` of its first page + 1 (rule 1 of #req-walk), and with
+    // fewer than 101 requests no spot check passed, so its checked stretch is empty.
+    let reqs = walk_reqs(&a);
+    assert!(reqs.len() <= 100, "{} requests", reqs.len());
+    let top = reqs[0].until.unwrap() + 1;
+    let row: Vec<_> = rows.iter().filter(|r| r.0 == ids[0]).collect();
+    assert_eq!(row.len(), 1, "{rows:?}");
+    assert_eq!(
+        (row[0].1.as_str(), row[0].2.as_str(), row[0].3, row[0].4),
+        ("req", "interrupted", top, top),
+        "{rows:?}"
+    );
+    // B: its session covers nothing, and its wanted rows stay.
+    let row = rows
+        .iter()
+        .rfind(|r| r.0 == ids[1] && r.1 == "neg")
+        .unwrap();
+    assert_eq!(row.2, "interrupted", "{rows:?}");
+    assert_eq!(row.3, row.4, "{rows:?}");
+    let after = wanted(2).await;
+    assert!(waits.is_subset(&after), "a wanted row went");
 }
 
 /// The ClickHouse files of a release one file ahead of this binary: a new table `pause_probe`.

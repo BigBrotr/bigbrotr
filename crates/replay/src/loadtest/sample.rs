@@ -18,6 +18,11 @@ pub(super) const METRICS: [&str; 3] = [
     "bb_bigbrotr_admitted_total",
 ];
 
+/// The series of `bb_net_received_bytes_total` of every method but `live`: the history bytes of load test row 3.
+pub(super) const HISTORY_BYTES: &str = "history_received_bytes";
+const RECEIVED: &str = "bb_net_received_bytes_total";
+const LIVE: &str = "method=\"live\"";
+
 /// One sampled value.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sample {
@@ -73,6 +78,9 @@ impl Sampler {
                         if let Some(v) = stack::metric(&text, name) {
                             set.push((name, v));
                         }
+                    }
+                    if let Some(v) = stack::metric_without(&text, RECEIVED, Some(LIVE)) {
+                        set.push((HISTORY_BYTES, v));
                     }
                 }
                 let mut out = crate::lock(&out);

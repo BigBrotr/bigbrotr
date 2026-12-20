@@ -7,7 +7,9 @@ pub mod compact;
 pub mod doctor;
 pub mod progress;
 pub mod prune;
+pub mod rebuild;
 pub mod reconcile;
+pub mod repair;
 pub mod restore;
 pub mod scrub;
 
@@ -18,22 +20,44 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::Document;
 use serde::Serialize;
+use tokio_postgres::GenericClient;
 
 use self::backup::target::Target;
 use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
 use crate::pg::Again;
+use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, pg_error};
 
-/// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file, the backup
+/// The locators that the chain writes, that a mark names and that `maintain rebuild` rebuilds
+/// (docs/spec/data.md#locators). `by_arrival` (v0.4) is never marked: it is written with the bodies.
+pub const LOCATORS: [Locator; 4] = [
+    Locator::IdIndex,
+    Locator::Tags,
+    Locator::ByTime,
+    Locator::ByAuthor,
+];
+
+/// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and that passed its check
+/// (`config check`): its path and its `[resources] disk_free_min`. One value, so `backup run` copies the file whose
+/// `disk_free_min` it runs with: the `BIGBROTR_CONFIG` of the process names another file when `-c` is given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub path: PathBuf,
+    pub disk_free_min: DiskFreeMin,
+}
+
+/// What a command needs from outside the store: the configuration file and its `[resources] disk_free_min`, the backup
 /// target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret files, the SQL users and the
 /// path of `bigbrotr.toml.restored`. A database command does not read the configuration file: the app that has read
-/// it sets `disk_free_min`. clap fills it with `Default`: the environment of the process, and no `disk_free_min`, so a
-/// command that needs it and was not given it never guesses one that differs from the file collect runs with.
+/// and checked it sets `config`. clap fills it with `Default`: the environment of the process, and no `config`, so a
+/// command that needs it and was not given it never guesses a `disk_free_min` that differs from the file collect runs
+/// with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
-    /// `None`: the app did not read it. `backup verify` then refuses; `doctor` shows no guards.
-    pub disk_free_min: Option<DiskFreeMin>,
+    /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
+    /// refuse; `doctor` shows no guards.
+    pub config: Option<Checked>,
     /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
     pub backup_url: Option<String>,
     /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default `/run/secrets/backup_credentials`.
@@ -51,7 +75,7 @@ pub struct Facts {
 impl Default for Facts {
     fn default() -> Facts {
         Facts {
-            disk_free_min: None,
+            config: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
@@ -72,9 +96,9 @@ impl Facts {
         Target::parse(url, || backup::credentials_in(&self.credentials))
     }
 
-    /// `disk_free_min`, or the refusal of a command that needs it (exit 2).
-    pub fn disk_free_min(&self, command: &str) -> Result<DiskFreeMin, Error> {
-        self.disk_free_min.ok_or_else(|| Error::BackupRefused {
+    /// The checked configuration file, or the refusal of a command that needs its `disk_free_min` (exit 2).
+    pub fn config(&self, command: &str) -> Result<&Checked, Error> {
+        self.config.as_ref().ok_or_else(|| Error::BackupRefused {
             reason: format!(
                 "{command} needs disk_free_min of [resources], and the configuration file was not read"
             ),
@@ -110,7 +134,8 @@ pub enum OpsCmd {
     /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
     Prune(prune::Args),
     /// Restore a backup into empty engines (<id> · --list)
-    Restore(restore::Args),
+    // Boxed: three options and `Facts` make it the largest command, and `StoreCmd` holds `OpsCmd` inline.
+    Restore(Box<restore::Args>),
 }
 
 /// The document of each operations command, one variant per command; it serializes as that document.
@@ -330,6 +355,23 @@ async fn unmigrated(store: &Store) -> Result<(), Error> {
     } else {
         Err(Error::Behind { details })
     }
+}
+
+/// Queues one `job` row of each name of `names` with `args` (JSON), unless one of that name is queued: a queued job has
+/// not started, so it reads the record as it is when it runs. One statement, so it is whole or absent.
+async fn queue(c: &impl GenericClient, names: &[String], args: &str) -> Result<(), Error> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    c.execute(
+        "INSERT INTO job (name, args, state) SELECT want.name, $2::text::jsonb, 'queued' \
+         FROM unnest($1::text[]) AS want (name) \
+         WHERE NOT EXISTS (SELECT 1 FROM job WHERE job.name = want.name AND state = 'queued')",
+        &[&names, &args],
+    )
+    .await
+    .map_err(pg_error("queue the rebuilds"))?;
+    Ok(())
 }
 
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).

@@ -217,20 +217,22 @@ async fn bodies(db: &TempDb, ids: &[EventId]) -> Vec<(u16, String, String, Strin
 }
 
 /// What admission keeps of `e` at `level` (docs/spec/collect.md#levels): all of it at `full`; all but the content at
-/// `lean`, so tags and signature stay.
+/// `lean`, so tags and signature stay; at `meta` only id, author, kind and time, so no signature.
 fn kept(e: &Event, level: &str) -> (u16, String, String, String) {
     let content = if level == "full" {
         e.content.clone()
     } else {
         String::new()
     };
-    (e.kind.0, level.to_owned(), content, hex::encode(e.sig))
+    let sig = if level == "meta" { [0; 64] } else { e.sig };
+    (e.kind.0, level.to_owned(), content, hex::encode(sig))
 }
 
 // Property: admission stores each copy at the level of its kind in `[collect.kinds]`: kinds 4 and 1059 of the
 // `encrypted` group at `encrypted = "lean"` keep their signature and tags and lose their content; a kind rule
 // `"4" = "full"` beats the group, so kind 4 keeps its content after a restart while kind 1059 stays `lean`; the kinds
-// outside the group take the default, kind 30078 of the restricted set too. Restricted: the events of kinds 4 and 1059
+// outside the group take the default, kind 30078 of the restricted set too: `full` in the first two rounds and `meta`
+// after a restart with `default = "meta"`, while the group stays `lean`. Restricted: the events of kinds 4 and 1059
 // are `p`-tagged to a key that is no session's, as the restricted events of the load test; collect stores them all
 // the same (the group decides storage only, the restricted set decides only what a session may sample). Sources of
 // truth: docs/spec/config.md#kinds (precedence) and #encrypted, docs/spec/collect.md#levels (what `lean` keeps) and
@@ -258,8 +260,8 @@ async fn encrypted_group() {
         }
         .push(e);
     }
-    assert!(fours.len() >= 2 && wraps.len() >= 2);
-    let open = synthetic_at(4, now_s);
+    assert!(fours.len() >= 3 && wraps.len() >= 3);
+    let open = synthetic_at(6, now_s);
     // Kind 30078 (NIP-78 application data): in the restricted set, outside the group.
     let app = |round: usize| {
         signed(
@@ -271,14 +273,25 @@ async fn encrypted_group() {
         )
     };
 
+    // Each round: its name, the lines of `[collect]` and of `[collect.kinds]`, and the level of kind 4 and of the kinds
+    // outside the group.
+    let settings = [
+        ("lean", "", "encrypted = \"lean\"\n", ("lean", "full")),
+        (
+            "four",
+            "",
+            "encrypted = \"lean\"\n\"4\" = \"full\"\n",
+            ("full", "full"),
+        ),
+        (
+            "meta",
+            "default = \"meta\"\n",
+            "encrypted = \"lean\"\n",
+            ("lean", "meta"),
+        ),
+    ];
     let mut rounds = Vec::new();
-    for (round, kinds) in [
-        ("lean", "encrypted = \"lean\"\n"),
-        ("four", "encrypted = \"lean\"\n\"4\" = \"full\"\n"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (round, (name, collect, kinds, _)) in settings.into_iter().enumerate() {
         let events: Vec<Event> = [
             fours[round].clone(),
             wraps[round].clone(),
@@ -287,7 +300,7 @@ async fn encrypted_group() {
             app(round),
         ]
         .into();
-        let c = with_kinds(env(&db, &urls(&net)), kinds.0, "", kinds.1);
+        let c = with_kinds(env(&db, &urls(&net)), name, collect, kinds);
         live_open(&db, &c, 1).await;
         for e in &events {
             net.publish(0, e.clone());
@@ -302,15 +315,14 @@ async fn encrypted_group() {
         rounds.push((events, bodies(&db, &ids).await));
     }
 
-    for (round, (events, got)) in rounds.iter().enumerate() {
+    for (round, ((events, got), (.., (four, other)))) in rounds.iter().zip(settings).enumerate() {
         assert!(events.iter().all(|e| !e.content.is_empty()));
-        let four = if round == 0 { "lean" } else { "full" };
         let mut want = vec![
             kept(&events[0], four),
             kept(&events[1], "lean"),
-            kept(&events[2], "full"),
-            kept(&events[3], "full"),
-            kept(&events[4], "full"),
+            kept(&events[2], other),
+            kept(&events[3], other),
+            kept(&events[4], other),
         ];
         want.sort();
         let mut got = got.clone();
@@ -322,7 +334,7 @@ async fn encrypted_group() {
         "SELECT count() FROM events FINAL WHERE kind IN (4, 1059) AND length(tags) = 1",
     )
     .await;
-    assert_eq!(tags, 4, "lean keeps the tags");
+    assert_eq!(tags, 6, "lean keeps the tags");
     assert_invariants_zero(&invariants(&db).await, "");
 }
 
@@ -427,8 +439,9 @@ async fn sightings_of(db: &TempDb, relay: u32, e: &Event) -> u64 {
 // E, admission counts it `skipped` and writes no sighting, and the walk ends `ok`; (4) `bb.presence` answers
 // `unknown` / `not_provable` for (E, B), with that session as its proof, while the same session proves G `absent`
 // and F, which B also serves, is `served`. Again on relay C with `default = "skip"`, `encrypted = "skip"` and only
-// `"1" = "full"`, whose note is `kept`: E7, served by C, is `unknown`, G `absent`. Hostile: B and C serve a kind that
-// the policy skips, in a walk that asks every kind. Race: the rule changes across a restart while the record holds E;
+// `"1" = "full"`: the walk lists the kept kind (`"kinds":[1]`, docs/spec/config.md#filters), so C sends no event of
+// kind 7, and the note is `kept`: E7, which C holds, is `unknown`, G `absent`. Hostile: B serves a kind that the
+// policy skips, in a walk that asks every kind, as the oldest event of the window. Race: the rule changes across a restart while the record holds E;
 // every row of the proving session carries the note (the open one too, while no merge removed it), so the row that
 // the merge keeps reads the same. Restricted: collect writes as the ClickHouse user `collect`, the view is read as
 // `reader`; the note skips kinds 4 and 1059 of the group too. Source of truth: the corpus given to each replay relay;
@@ -442,12 +455,12 @@ async fn skip_rule_never_proves_absence() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    // 2.5 days ago: inside `since = "3 days"`, in a hot month. F is the oldest event of B and of C: a walk whose
-    // oldest events are all of a skipped kind ends `interrupted` and covers nothing (#1784).
+    // 2.5 days ago: inside `since = "3 days"`, in a hot month. E is the oldest event of B: the last page of its walk
+    // holds only a skipped copy, and the walk still ends `ok` and covers it (#1784).
     let at = now_s - 216_000;
     let key = &keys()[0];
-    let f = signed(key, at, Kind(1), Vec::new(), "on b and c".to_owned());
-    let e = signed(key, at + 1, Kind(30_024), Vec::new(), "a draft".to_owned());
+    let e = signed(key, at, Kind(30_024), Vec::new(), "a draft".to_owned());
+    let f = signed(key, at + 1, Kind(1), Vec::new(), "on b and c".to_owned());
     let e7 = signed(key, at + 2, Kind(7), Vec::new(), "+".to_owned());
     let g = signed(key, at + 3, Kind(1), Vec::new(), "only on a".to_owned());
     let (_a_net, a_url, a, _) = paged(&db, "a", vec![e.clone(), e7.clone(), g.clone()]).await;
@@ -473,7 +486,8 @@ async fn skip_rule_never_proves_absence() {
     want.sort();
     assert_eq!(stored, want);
 
-    // Each skip round: the relay, the rule, the event of a skipped kind that it serves, and the note of its sessions.
+    // Each skip round: the relay, the rule, the event of a skipped kind that it holds, the kinds that its walk asks
+    // (`null`: every kind) with the copies that it serves of that event, and the note of its sessions.
     let group = "[[4,4],[13,13],[445,445],[1059,1059],[1234,1234],[7374,7376],[10013,10013],[17375,17375],\
                  [20000,29999],[30024,30024],[31234,31234]]";
     let rounds = [
@@ -485,6 +499,7 @@ async fn skip_rule_never_proves_absence() {
             "",
             "encrypted = \"skip\"\n",
             &e,
+            ("null", 1),
             ("skipped", group),
         ),
         (
@@ -495,10 +510,13 @@ async fn skip_rule_never_proves_absence() {
             "default = \"skip\"\n",
             "encrypted = \"skip\"\n\"1\" = \"full\"\n",
             &e7,
+            ("[1]", 0),
             ("kept", "[[1,1]]"),
         ),
     ];
-    for (name, url, canonical, relay, collect, kinds, skipped, (key, runs)) in rounds {
+    for (name, url, canonical, relay, collect, kinds, skipped, (asked, served), (key, runs)) in
+        rounds
+    {
         let process = with_kinds(history_env(&db, &[url]), name, collect, kinds);
         wait_until(
             "a closed walk covers the skipped event and F is sighted",
@@ -520,7 +538,7 @@ async fn skip_rule_never_proves_absence() {
         )
         .unwrap();
 
-        // The relay served the event of the skipped kind: counted, no sighting.
+        // A copy of the skipped kind that the relay served is counted; none has a sighting.
         let (status, skipped_n): (String, u32) = db
             .clickhouse()
             .query("SELECT toString(status), rejected['skipped'] FROM sessions FINAL WHERE id = ?")
@@ -528,7 +546,11 @@ async fn skip_rule_never_proves_absence() {
             .fetch_one()
             .await
             .unwrap();
-        assert_eq!((status.as_str(), skipped_n), ("ok", 1), "session {session}");
+        assert_eq!(
+            (status.as_str(), skipped_n),
+            ("ok", served),
+            "session {session}"
+        );
         assert_eq!(sightings_of(&db, relay, skipped).await, 0);
         // Every row of the session notes the skipped kinds: the final one, and the open one while no merge removed it.
         let filters: Vec<String> = db
@@ -539,10 +561,17 @@ async fn skip_rule_never_proves_absence() {
             .await
             .unwrap();
         assert!(!filters.is_empty());
-        let want: serde_json::Value = serde_json::from_str(runs).unwrap();
+        let (asked, runs): (serde_json::Value, serde_json::Value) = (
+            serde_json::from_str(asked).unwrap(),
+            serde_json::from_str(runs).unwrap(),
+        );
         for filter in &filters {
             let filter: serde_json::Value = serde_json::from_str(filter).unwrap();
-            assert_eq!(filter[key], want, "{filter}");
+            assert_eq!(
+                (&filter["kinds"], &filter[key]),
+                (&asked, &runs),
+                "{filter}"
+            );
         }
 
         let (word, reason, proof) = presence(&db, canonical, skipped, at_ms).await;

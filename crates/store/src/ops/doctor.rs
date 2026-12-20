@@ -252,7 +252,8 @@ impl Args {
     }
 }
 
-/// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` and the backup target.
+/// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` of the checked configuration
+/// file and the backup target.
 pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, Error> {
     check(
         store,
@@ -260,7 +261,7 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
             wait: ACK_WAIT,
             today: day::today(),
             full,
-            disk_free_min: facts.disk_free_min,
+            disk_free_min: facts.config.as_ref().map(|c| c.disk_free_min),
             target: facts.backup_url.as_ref().map(|_| facts.target()),
         },
     )
