@@ -1021,16 +1021,14 @@ pub(crate) async fn commit_epoch(
     Ok(deleted)
 }
 
-/// Deletes the journal row that this writer wrote for `epoch`: the row with the entries of the epoch, none for an
-/// epoch with no entry. Any other row of that epoch number is `CollectLocked` and stays: another writer took the lock
-/// after this one opened, or while the connection of this one was down between two tries, and only the completion of
-/// collect may take its row (the caller ends the transaction that is open).
+/// Deletes the journal row that this writer wrote for `epoch`: the row with the entries and samples of the epoch, none
+/// for an epoch with neither. Any other row of that epoch number is `CollectLocked` and stays: another writer took the
+/// lock after this one opened, or while the connection of this one was down between two tries, and only the completion
+/// of collect may take its row (the caller ends the transaction that is open).
 async fn end_journal(pg: &tokio_postgres::Client, epoch: &Epoch) -> Result<(), Error> {
-    let entries = epoch.journal();
-    let own = if entries.is_empty() {
-        epoch_journal::absent(pg, epoch.number()).await?
-    } else {
-        epoch_journal::delete(pg, epoch.number(), epoch.ins(), &entries, &[]).await?
+    let own = match epoch.journal() {
+        None => epoch_journal::absent(pg, epoch.number()).await?,
+        Some(j) => epoch_journal::delete(pg, j.epoch, j.ins, &j.entries, &j.samples).await?,
     };
     if own {
         Ok(())

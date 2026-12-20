@@ -1,8 +1,11 @@
 //! The `samples` rows: one per id that a spot check asked (docs/spec/data.md#samples). The chain writes them in the
-//! step of their session's final row, never before it (docs/spec/flow.md#epoch, step 4).
+//! step of their session's final row, after that row (docs/spec/flow.md#epoch, step 4), and the journal row of their
+//! epoch holds them until the epoch is acknowledged.
 
 use bigbrotr_core::{EventId, Kind, RelayId, SessionId};
 use serde::Serialize;
+
+use crate::pg::rows::epoch_journal::Sample;
 
 /// Why the id was asked (docs/spec/data.md#samples, `claim`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +72,37 @@ impl From<SampleRow> for SampleRecord {
             },
             asked_at: s.asked_at_ms,
             ins: 0,
+        }
+    }
+}
+
+impl SampleRecord {
+    /// The row as the journal row of its epoch holds it: the stored values; its `ins` is the `ins` of that row.
+    pub(super) fn journaled(&self) -> Sample {
+        Sample {
+            relay: self.relay,
+            session: self.session,
+            id: self.id,
+            created_at: self.created_at,
+            kind: self.kind,
+            claim: self.claim,
+            outcome: self.outcome,
+            asked_at: self.asked_at,
+        }
+    }
+
+    /// The row of a journaled sample, with the `ins` of its journal row.
+    pub(super) fn of_journal(s: &Sample, ins: u16) -> SampleRecord {
+        SampleRecord {
+            relay: s.relay,
+            session: s.session,
+            id: s.id,
+            created_at: s.created_at,
+            kind: s.kind,
+            claim: s.claim,
+            outcome: s.outcome,
+            asked_at: s.asked_at,
+            ins,
         }
     }
 }
