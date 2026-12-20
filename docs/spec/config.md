@@ -68,6 +68,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[resources] disk_free_min` | `"auto"`: max(10 GB, 1.2 × the largest record partition), computed again at each governor tick | compaction needs about one partition of free space; a share of the disk leaves terabytes idle on a large disk and too little on a small one | start value |
 | `[resources] bandwidth` | `"5MB/s"` | NIP-77 history of the whole network in about 16 days; 40 Mbit/s fits a common home line | start value; days estimate ([deploy.md#sizing](deploy.md#sizing)) |
 | `[resources] transfer_per_month` | `"0"` (no limit) | the project instance has no cap; `init` and `config check` print the expected live traffic next to this key | — |
+| `[resources] new_connections_per_second` | `20` | not a measured limit: through a tunnel to a rented server the development host carried 600 of 600 new connections at 20 a second and 1,500 of 1,500 at 50; through the carrier-grade NAT of its ISP its path broke at 20 and at 5 a second and held 1 for an hour (measured, [DECISIONS.md](../../DECISIONS.md)). At 20 collect opens the live sockets of the example in about 2.6 min and the census part holds about 5,740 relays ([resources](#resources)) | start value |
 | `[resources] connections` | `"auto"`: live first, one socket per active relay, then the history pool, at least the history floor of 20 sockets, capped by the collect share | the user cannot know the number, and the program can compute it ([Shares](#shares)) | start value (factors) |
 | `[serve] access` | `"private"` | the peer address is never a security boundary; every request needs a token | — |
 | `[serve] allowed_origins` | `[]` | no CORS headers unless an origin is named | — |
@@ -511,7 +512,7 @@ Release: v0.10
 <a id="resources"></a>
 ## [resources]
 
-The five keys are limits, not targets. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the sole-source value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
+The six keys are limits, not targets. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the sole-source value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
@@ -520,8 +521,9 @@ The five keys are limits, not targets. When one bites, the program gives up work
 | `bandwidth` | rate | ceiling of history and audit download; live has no ceiling | v0.2 |
 | `transfer_per_month` | size, `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
 | `connections` | `"auto"` or an integer | sockets open at one time: live first, then the history pool | v0.1 (`"auto"` from the listed relays), v0.2 (the history pool) |
+| `new_connections_per_second` | a whole number from 1 to 1,000 | new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
 
-Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `KiB`, `%`. A bare number is an error, except `connections`. `"0"` means "no limit".
+Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `KiB`, `%`. A bare number is an error, except `connections` and `new_connections_per_second`. `"0"` means "no limit".
 
 `memory` is written in the file and never detected at start. `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB, never a share of the RAM. `config check`: `memory` below `"6GB"` is an error; a collect share that cannot hold the fixed parts and the history floor is an error that names the largest `seeds:N` that fits ([Shares](#shares)); above the available RAM of the machine (the container limit, if there is one) is a warning; below the computed need is a warning that names how many relays stay out of live.
 
@@ -530,6 +532,24 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 `bandwidth` limits only history and audit, so arrival times stay true. History sends no REQ page and no NIP-77 message without a byte permit for the expected reply, so the ceiling holds without dropping data.
 
 `transfer_per_month`: the daily history quota of [flow.md#transfer](flow.md#transfer) (one formula, owned there). Live is counted but never stops. When expected live alone is over the limit, `config check` and `status` say so. A pause does not burn the budget; it is used later in the month. Live of the whole network is about 2.2 TB a month at 3 M events a day (estimate: events × 9.69 relays × 2,500 B).
+
+`new_connections_per_second` is the pace of the new connections of the whole host, beside the 4 opens a second of each address ([collect.md#limits](collect.md#limits)). The limit is the network path's, and collect and the census dial at once, so the key is their total and each role has a fixed part. This key gives up no work: an open waits for its turn. Each process that dials relays paces its own address table with a gap between two opens, in whole milliseconds, rounded up:
+
+| Process | Part | Gap between two opens | At 20 | At 1 |
+|---|---|---|---|---|
+| collect | 3/4 | ⌈4,000 / (3 × value)⌉ ms | 67 ms | 1,334 ms |
+| census | 1/4 | ⌈4,000 / value⌉ ms | 200 ms | 4,000 ms |
+| `relay add` of more than one URL | the census gap, beside the two roles | ⌈4,000 / value⌉ ms | 200 ms | 4,000 ms |
+
+So the two roles together open at most the value a second on average, and at most the value + 1 in any one second (each part rounds up; the value itself when it is a multiple of 4). While a `relay add` of a list runs, the host can pass the value by a quarter. A command that dials one relay opens a few connections, outside the pace. A dial of a host name with both address families takes two turns, one for each family: 30.8% of the URLs of the test corpus that opened have both (measured), so a dial costs 1.31 turns on average. `config check` prints both gaps on the row of the key; it refuses 0, which opens nothing, and a value above 1,000, which paces nothing (the 2,212 sockets of the [example](#example-default) open in about 6 s). The pace does not adapt to failed connects: it would learn only after the path broke.
+
+What a value costs (estimates, at 1.31 turns a dial):
+
+- collect opens the 1,812 live sockets of the example in about 2.6 min at 20, 26 min at 2 and 53 min at 1. A relay that is not open yet has no live arrival times; its gap returns as `req` ([collect.md#live](collect.md#live)).
+- the census part holds the checks of about 287 `active` relays for each unit of the value, 5,740 at 20, with the daily re-check of the dormant relays ([census.md#costs](census.md#costs)); about 188 for each unit if the v0.5 checks open through the same table. Above that the checks come late ([census.md#pace](census.md#pace)).
+- at a first start with `"discovered"` the census validates the seed list at its part, and collect reads a relay only after its validation: a seed list of 1,812 URLs takes about 8 min at 20, 40 min at 4 and 2.6 h at 1.
+
+Which value: a line behind a carrier-grade NAT like the one below writes 1; a server with a direct path can write more than 20. The two paths of the development host: through the NAT of its ISP every connect failed after about 320 opens at 20 a second and after about 150 at 5 a second, and 1.22 a second held for an hour; through a tunnel to a rented server 1,500 of 1,500 passed at 50 a second ([DECISIONS.md](../../DECISIONS.md), the row of this key).
 
 `connections = "auto"`: one live socket per active relay first, then the history pool, at least the history floor of 20 sockets, capped by what the collect share holds ([Shares](#shares)); `config check` prints the number and its parts. An integer caps the sockets lower, and the cap takes from the history pool first, down to the history floor, then from live; an integer that the collect share cannot hold is an error that names the largest valid value.
 
@@ -790,24 +810,25 @@ Example, the default installation:
 ```
 $ bigbrotr config check
 ✓ bigbrotr.toml · hash 5e1d07c2
-key                            value                                              origin
-collect.relays                 discovered → 1,812 active relays                   bigbrotr.toml:9
-collect.networks               clearnet                                           default
-collect.since                  all                                                default
-collect.keep                   off                                                default
-collect.provenance             all                                                default
-collect.default                full                                               default
-collect.kinds.encrypted        lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234   default
-ephemeral kinds                skip → 20000-29999                                 default
-collect.auth                   off                                                default
-census.publish.enabled         false                                              default
-rank.seeds                     none: no ranking                                   default
-rank.publish.enabled           false                                              default
-resources.memory               11GB                                               bigbrotr.toml:44
-resources.connections          2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
-resources.disk_free_min        10 GB                                              computed: auto, the 10 GB floor (no partition yet)
-resources.bandwidth            5MB/s                                              default
-resources.transfer_per_month   no limit                                           default
+key                                   value                                              origin
+collect.relays                        discovered → 1,812 active relays                   bigbrotr.toml:9
+collect.networks                      clearnet                                           default
+collect.since                         all                                                default
+collect.keep                          off                                                default
+collect.provenance                    all                                                default
+collect.default                       full                                               default
+collect.kinds.encrypted               lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234   default
+ephemeral kinds                       skip → 20000-29999                                 default
+collect.auth                          off                                                default
+census.publish.enabled                false                                              default
+rank.seeds                            none: no ranking                                   default
+rank.publish.enabled                  false                                              default
+resources.memory                      11GB                                               bigbrotr.toml:44
+resources.connections                 2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
+resources.disk_free_min               10 GB                                              computed: auto, the 10 GB floor (no partition yet)
+resources.bandwidth                   5MB/s                                              default
+resources.transfer_per_month          no limit                                           default
+resources.new_connections_per_second  20/s → collect 67 ms · census 200 ms between opens  default
 filters   live and history ask for all kinds; skipped kinds are dropped at admission
 relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators), no operator contact
 memory    11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62 · postgres 0.27 · fixed first: census 1.07 · maintain 1.07
@@ -1116,6 +1137,7 @@ memory = "11GB"                      # the whole installation; computed need for
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
+# new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 
 [serve]
 # access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1

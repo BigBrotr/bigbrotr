@@ -19,7 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusCmd, Why};
-use crate::config::{COLD_PER_RELAY, Derived, Free};
+use crate::config::{Derived, Free};
 use crate::date::unix_ms;
 use crate::render::form::{float, whole};
 use stages::{Collect, Inputs};
@@ -116,6 +116,8 @@ pub(crate) struct Limits {
     pub(crate) live_pool: u64,
     pub(crate) cold_quota: u64,
     pub(crate) cold_per_relay: u64,
+    /// The global pace of new connections, a second.
+    pub(crate) new_connections_per_second: usize,
     pub(crate) collect_memory: u64,
     /// The four free-space thresholds of docs/spec/flow.md#disk.
     pub(crate) alert: u64,
@@ -201,7 +203,8 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         bandwidth: derived.bandwidth.filter(|b| *b > 0),
         live_pool: derived.collect.live_bytes,
         cold_quota: derived.collect.cold_total,
-        cold_per_relay: COLD_PER_RELAY,
+        cold_per_relay: derived.collect.cold_per_relay,
+        new_connections_per_second: derived.new_connections_per_second,
         collect_memory: derived.split.collect,
         alert: free_bytes(derived.disk.alert, volume),
         refuse: free_bytes(derived.disk.refuse, volume),
@@ -417,7 +420,8 @@ pub(crate) enum RelayFormat {
 }
 
 impl RelayDoc {
-    pub(crate) fn of(url: &str, r: &RelayStatus) -> RelayDoc {
+    /// `cold_per_relay`: the quota of the file (`Collect::cold_per_relay`).
+    pub(crate) fn of(url: &str, r: &RelayStatus, cold_per_relay: u64) -> RelayDoc {
         let t = &r.tick;
         RelayDoc {
             format: RelayFormat::V1,
@@ -436,7 +440,7 @@ impl RelayDoc {
             credit_bytes: t.credit_bytes,
             served_today_bytes: t.served_today,
             cold_bytes: t.cold_bytes,
-            cold_per_relay_bytes: COLD_PER_RELAY,
+            cold_per_relay_bytes: cold_per_relay,
             pinned_ms: t.pinned,
             wanted: t.wanted,
             invalid: t.invalid.clone(),
@@ -478,12 +482,16 @@ pub(crate) async fn view(
 }
 
 /// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer.
-async fn relay(postgres_url: &str, url: &RelayUrl) -> Result<RelayDoc, Failed> {
+async fn relay(
+    postgres_url: &str,
+    url: &RelayUrl,
+    cold_per_relay: u64,
+) -> Result<RelayDoc, Failed> {
     let c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
     match c.relay(url).await.map_err(Failed::Store)? {
-        RelayLookup::Row(r) => Ok(RelayDoc::of(url.as_str(), &r)),
+        RelayLookup::Row(r) => Ok(RelayDoc::of(url.as_str(), &r, cold_per_relay)),
         RelayLookup::NoRelay => Err(Failed::NoRelay(url.as_str().to_owned())),
         RelayLookup::NoRow => Err(Failed::NoRelayRow(url.as_str().to_owned())),
     }
@@ -514,7 +522,6 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
     };
     let result = match &args.relay {
         Some(StatusCmd::Relay { url }) => {
-            // One relay needs no limit of the file.
             let canonical = match bigbrotr_core::url::canonical(url) {
                 Ok(u) => u,
                 Err(e) => {
@@ -529,12 +536,21 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                     .print(out);
                 }
             };
+            // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
+            let derived = match crate::derived(
+                global,
+                out,
+                "status relay has no cold quota to compare with",
+            ) {
+                Ok(d) => d,
+                Err(code) => return code,
+            };
             let runtime = match crate::runtime(out) {
                 Ok(r) => r,
                 Err(code) => return code,
             };
             runtime
-                .block_on(relay(&pg, &canonical))
+                .block_on(relay(&pg, &canonical, derived.collect.cold_per_relay))
                 .map(|doc| out.document(&doc, |style| text::relay(&doc, style)))
         }
         None => {

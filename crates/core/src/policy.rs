@@ -1,5 +1,5 @@
-//! The storage level of every kind by the precedence of docs/spec/config.md#kinds, the NIP-01 class of a kind, and
-//! the restricted set of docs/spec/collect.md#restricted.
+//! The storage level of every kind by the precedence of docs/spec/config.md#kinds, the NIP-01 class of a kind, the
+//! encrypted group of docs/spec/config.md#encrypted, and the restricted set of docs/spec/collect.md#restricted.
 
 use std::fmt;
 
@@ -8,6 +8,23 @@ use crate::{Kind, Level};
 /// The kinds that relays serve only to a party of the event, so absence is never claimed for them
 /// (docs/spec/collect.md#restricted). Settled at the v0.2 close, frozen at v1.0.
 pub const RESTRICTED: [Kind; 4] = [Kind(4), Kind(78), Kind(1059), Kind(30078)];
+
+/// The kinds whose content is ciphertext by their NIP (docs/spec/config.md#encrypted): a storage group only. It decides
+/// how much of an event is stored, never what a session proves: that is `RESTRICTED`, which this group leaves as it is.
+pub const ENCRYPTED: [Kind; 12] = [
+    Kind(4),
+    Kind(13),
+    Kind(445),
+    Kind(1059),
+    Kind(1234),
+    Kind(7374),
+    Kind(7375),
+    Kind(7376),
+    Kind(10013),
+    Kind(17375),
+    Kind(30024),
+    Kind(31234),
+];
 
 /// The class of a kind by NIP-01.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,6 +57,8 @@ impl Kind {
 pub enum Selector {
     Kind(Kind),
     Range(Kind, Kind),
+    /// The kinds of `ENCRYPTED`: below a kind and a range, above a class.
+    Encrypted,
     Class(KindClass),
 }
 
@@ -75,8 +94,9 @@ impl KindPolicy {
         }
     }
 
-    /// The most specific rule wins: a kind, then a narrower range, then a wider range, then a class, then
-    /// `default`. An ephemeral kind (20000 to 29999) is `skip` unless a kind or a range names it.
+    /// The most specific rule wins: a kind, then a narrower range, then a wider range, then the encrypted group, then
+    /// a class, then `default`. An ephemeral kind (20000 to 29999) is `skip` unless a kind or a range names it; the
+    /// group holds none.
     pub fn new(rules: &[(Selector, Level)], default: Level) -> Result<Self, PolicyError> {
         let mut ranges = Vec::new();
         for (i, &(selector, level)) in rules.iter().enumerate() {
@@ -85,7 +105,7 @@ impl KindPolicy {
             }
             let (lo, hi) = match selector {
                 Selector::Class(KindClass::Ephemeral) => return Err(PolicyError::EphemeralClass),
-                Selector::Class(_) => continue,
+                Selector::Class(_) | Selector::Encrypted => continue,
                 Selector::Kind(k) => (k.0, k.0),
                 Selector::Range(lo, hi) if lo > hi => {
                     return Err(PolicyError::ReversedRange(selector));
@@ -117,6 +137,11 @@ impl KindPolicy {
                     }
                 }
                 None => {}
+            }
+        }
+        if let Some((_, level)) = rules.iter().find(|(s, _)| *s == Selector::Encrypted) {
+            for kind in ENCRYPTED {
+                policy.levels[usize::from(kind.0)] = *level;
             }
         }
         // Ranges nest or are apart, so the wider one is written first and each narrower one inside it after.

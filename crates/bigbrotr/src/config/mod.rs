@@ -13,6 +13,7 @@ mod size;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::KindClass;
@@ -24,6 +25,7 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
+use crate::key::Refused;
 use derived::Load;
 pub(crate) use derived::{
     AUTO_FLOOR, COLD_PER_RELAY, Collect, Connections, Disk, DiskFreeMin, Free, HISTORY_FLOOR,
@@ -78,6 +80,8 @@ pub(crate) struct Config {
     /// Bytes a calendar month; `None`: no limit (`"0"`).
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) connections: Connections,
+    /// New connections a second over every address: the global pace of `Table::pace`.
+    pub(crate) new_connections_per_second: usize,
 }
 
 /// `since` as written (docs/spec/config.md#time-window).
@@ -133,6 +137,11 @@ pub(crate) struct Derived {
     pub(crate) disk: Disk,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
+    pub(crate) new_connections_per_second: usize,
+    /// The gaps between two opens of collect and of the census (`derived::collect_gap`, `derived::census_gap`): the
+    /// one place of their parts of `new_connections_per_second`.
+    pub(crate) collect_gap: Duration,
+    pub(crate) census_gap: Duration,
     pub(crate) since: Window,
     pub(crate) filters: Filters,
     /// The `# date:` of the seed list the estimates read.
@@ -164,6 +173,9 @@ impl Derived {
             disk: Disk::of(config.disk_free_min),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
+            new_connections_per_second: config.new_connections_per_second,
+            collect_gap: derived::collect_gap(config.new_connections_per_second),
+            census_gap: derived::census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
             filters: Filters::of(&config.kinds),
             seeds_date: seeds.date.clone(),
@@ -183,7 +195,7 @@ pub(crate) struct Finding {
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
-    /// `deletions`, `toml`, `file`, `this-build`.
+    /// `deletions`, `toml`, `file`, `this-build`, `secret-file`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -285,25 +297,44 @@ pub(crate) fn check(path: &Path, today: Date, seeds: Option<Result<Seeds, String
 }
 
 /// Every setup gap of docs/spec/deploy.md#monitoring that is open, in the words of the `setup` line: no backup target,
-/// no `notify_url`, no `heartbeat_url`. `env` reads a variable; a secret file counts when it holds a line.
-pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> Vec<String> {
-    let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
-    let secret = |name: &str| {
-        env(name)
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .is_some_and(|v| !v.trim().is_empty())
-    };
+/// no `notify_url`, no `heartbeat_url`. `env` reads a variable; an alert target counts when its variable names a file
+/// that holds a line, and a missing file is a target that is off (maintain reads each "only when its file exists",
+/// docs/spec/deploy.md#secrets). A file that is there and breaks a file rule of docs/spec/security.md#secrets is an
+/// error (rule `secret-file`), as it stops the role that reads it with exit 2. The error names the file and the rule,
+/// never a byte of it.
+pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, Vec<Finding>) {
+    let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
     let mut gaps = Vec::new();
-    if !set("BIGBROTR_BACKUP_URL") {
+    let mut errors = Vec::new();
+    if set("BIGBROTR_BACKUP_URL").is_none() {
         gaps.push("backup none".to_owned());
     }
-    if !secret("BIGBROTR_NOTIFY_URL_FILE") {
-        gaps.push("notify off".to_owned());
+    for (variable, gap) in [
+        ("BIGBROTR_NOTIFY_URL_FILE", "notify off"),
+        ("BIGBROTR_HEARTBEAT_URL_FILE", "heartbeat off"),
+    ] {
+        let on = match set(variable).map(|path| (crate::key::read_secret(Path::new(&path)), path)) {
+            None | Some((Err(Refused::Missing), _)) => false,
+            Some((Ok(secret), _)) => !secret.bytes().trim_ascii().is_empty(),
+            Some((Err(why), path)) => {
+                errors.push(Finding {
+                    key: String::new(),
+                    line: None,
+                    column: None,
+                    rule: "secret-file".into(),
+                    message: format!(
+                        "the secret file {path} of {variable}: {why}; the role that reads it stops with exit 2 \
+                         (docs/spec/security.md#secrets)"
+                    ),
+                });
+                false
+            }
+        };
+        if !on {
+            gaps.push(gap.to_owned());
+        }
     }
-    if !secret("BIGBROTR_HEARTBEAT_URL_FILE") {
-        gaps.push("heartbeat off".to_owned());
-    }
-    gaps
+    (gaps, errors)
 }
 
 /// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity]`.
@@ -362,7 +393,11 @@ const RESOURCES_KEYS: &[&str] = &[
     "bandwidth",
     "transfer_per_month",
     "connections",
+    "new_connections_per_second",
 ];
+/// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
+/// so a larger value paces nothing.
+const NEW_CONNECTIONS_MAX: usize = 1000;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
 const ALERT_KEYS: &[&str] = &["notify_url", "heartbeat_url"];
 
@@ -399,6 +434,7 @@ struct ResourceKeys {
     bandwidth: Option<u64>,
     transfer_per_month: Option<u64>,
     connections: Connections,
+    new_connections_per_second: usize,
 }
 
 impl File {
@@ -526,6 +562,7 @@ impl File {
             bandwidth: resources.bandwidth,
             transfer_per_month: resources.transfer_per_month,
             connections: resources.connections,
+            new_connections_per_second: resources.new_connections_per_second,
         })
     }
 
@@ -612,6 +649,7 @@ impl File {
         let mut bandwidth = Some(BANDWIDTH);
         let mut transfer_per_month = None;
         let mut connections = Connections::Auto;
+        let mut new_connections_per_second = bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND;
         if let Some(table) = table {
             for (key, item) in table.iter() {
                 let at = key.span().start;
@@ -636,6 +674,11 @@ impl File {
                             .unwrap_or(transfer_per_month);
                     }
                     "connections" => connections = self.connections(item).unwrap_or(connections),
+                    "new_connections_per_second" => {
+                        new_connections_per_second = self
+                            .new_connections(item)
+                            .unwrap_or(new_connections_per_second);
+                    }
                     k => self.other_key(k, "resources", RESOURCES_KEYS, &[], at),
                 }
             }
@@ -657,6 +700,7 @@ impl File {
             bandwidth,
             transfer_per_month,
             connections,
+            new_connections_per_second,
         }
     }
 
@@ -1193,6 +1237,30 @@ impl File {
         None
     }
 
+    /// `new_connections_per_second`: a whole number from 1 to `NEW_CONNECTIONS_MAX`. 0 would open no connection.
+    fn new_connections(&mut self, item: &Item<'_>) -> Option<usize> {
+        if let DeValue::Integer(i) = item.get_ref()
+            && let Some(n) = i64::from_str_radix(i.as_str(), i.radix())
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| (1..=NEW_CONNECTIONS_MAX).contains(n))
+        {
+            return Some(n);
+        }
+        let message = format!(
+            "new_connections_per_second = {}: write a whole number of new connections a second from 1 to \
+             {NEW_CONNECTIONS_MAX}",
+            self.written(item)
+        );
+        self.error_at(
+            "resources.new_connections_per_second",
+            item.span().start,
+            "type",
+            message,
+        );
+        None
+    }
+
     /// `since`: `"all"`, `"none"`, a past day `"YYYY-MM-DD"`, or a duration in its long form.
     fn since(&mut self, item: &Item<'_>) -> Option<Since> {
         let key = "collect.since";
@@ -1492,6 +1560,35 @@ mod tests {
         );
     }
 
+    /// Property (#1828): the cold quota of one relay is 1/8 of the cold total, so at a small memory one relay with old
+    /// months stops below the total, never fills it alone; it is at most 32 MB on a large machine and at least 2 MiB,
+    /// four events of the largest size, with a rest of nothing. Source of truth: the row "cold per relay" of
+    /// docs/spec/flow.md#permits and the per-relay quota of docs/spec/flow.md#cold-quota.
+    #[test]
+    fn cold_per_relay_is_a_part_of_the_total() {
+        let of = |memory: u64, relays: u64, events: u64| {
+            Collect::of(
+                Split::of(memory).collect,
+                relays,
+                events,
+                Some(BANDWIDTH),
+                Connections::Auto,
+            )
+        };
+        for memory in [6, 8, 11] {
+            let c = of(memory * GB, 20, 1_940_000);
+            assert_eq!(c.cold_per_relay, c.cold_total / 8, "{memory} GB");
+            assert!(c.cold_per_relay < c.cold_total / 4, "{memory} GB");
+        }
+        let large = of(64 * GB, 20, 1_940_000);
+        assert_eq!(large.cold_total, 512_000_000);
+        assert_eq!(large.cold_per_relay, 32_000_000);
+        assert_eq!(large.cold_per_relay, COLD_PER_RELAY);
+        let nothing = Collect::of(0, 20, 1_940_000, Some(BANDWIDTH), Connections::Auto);
+        assert_eq!(nothing.cold_total, 0);
+        assert_eq!(nothing.cold_per_relay, 4 * 512 * KIB);
+    }
+
     /// Property: the derived sockets and pools equal the columns of the collector share table, the load test machine
     /// included (10 M events a day, which no file can name before the seed list), and the live + history split of
     /// the worked cases. Source of truth: the tables of docs/spec/flow.md#permits and docs/spec/config.md#shares,
@@ -1555,6 +1652,12 @@ mod tests {
                 &what("history cap"),
             );
             near(c.cold_total, &row("cold buffers")[col], 1e6, &what("cold"));
+            near(
+                c.cold_per_relay,
+                &row("cold per relay")[col],
+                1e6,
+                &what("cold per relay"),
+            );
             let left = c.rest - c.live_bytes - c.history_cap - c.cold_total;
             near(left, &row("left for open windows")[col], 1e9, &what("left"));
         }

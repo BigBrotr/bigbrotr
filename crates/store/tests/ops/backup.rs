@@ -2188,18 +2188,26 @@ async fn backup_jobs(db: &TempDb) -> i64 {
         .get(0)
 }
 
+/// Writes the credentials of the test S3 server as the file `path`, under the file rules of
+/// docs/spec/security.md#secrets: `write` leaves mode 0666 less the umask, so the mode is set to 0600.
+pub(crate) fn credentials_file(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, credentials()).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 /// The `Facts` that the binary gives `backup run` for the target of `db`, with no configuration file, and the
 /// credentials file that they name, written here; the caller removes it.
 fn binary_facts(db: &TempDb) -> (Facts, std::path::PathBuf) {
-    let credentials_file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("{}-credentials", db.name()));
-    std::fs::write(&credentials_file, credentials()).unwrap();
+    credentials_file(&file);
     let facts = Facts {
         backup_url: Some(target_url(db)),
-        credentials: credentials_file.clone(),
+        credentials: file.clone(),
         ..Facts::default()
     };
-    (facts, credentials_file)
+    (facts, file)
 }
 
 /// `backup run` of the binary with `facts`.
@@ -2425,6 +2433,126 @@ async fn backup_run_copies_only_a_regular_file() {
     assert_eq!(backup_jobs(&db).await, 0);
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_file(&credentials_file).unwrap();
+    clean(&target).await;
+}
+
+/// Asserts that `backup run`, `backup verify` and `backup list` of the binary with `facts` each stop at the credentials
+/// file of `facts` with `rule`: exit 2 and the text `the backup credentials file <path>: <rule>`, which holds no byte of
+/// the file. Nothing is written at `target`, and the job lock `backup` is never taken.
+async fn credentials_refused(db: &TempDb, target: &Target, facts: &Facts, rule: &str) {
+    let commands = [
+        ("backup run", backup_run(facts)),
+        (
+            "backup verify",
+            BackupCmd::Verify {
+                id: None,
+                all: false,
+                facts: facts.clone(),
+            },
+        ),
+        (
+            "backup list",
+            BackupCmd::List {
+                facts: facts.clone(),
+            },
+        ),
+    ];
+    for (name, command) in commands {
+        let Err(e) = command.run(db.store()).await else {
+            panic!("{name}, {rule}: the file was used");
+        };
+        assert_eq!(e.exit_code(), 2, "{name}: {e}");
+        assert!(
+            !e.to_string().contains(SECRET) && !format!("{e:?}").contains(SECRET),
+            "{name}, {rule}: the error holds a byte of the file"
+        );
+        let head = format!(
+            "the backup credentials file {}: {rule}",
+            facts.credentials.display()
+        );
+        assert!(e.to_string().starts_with(&head), "{name}: {e}");
+    }
+    assert!(
+        files(target).await.is_empty(),
+        "{rule}: written at the target"
+    );
+    assert_eq!(backup_jobs(db).await, 0, "{rule}: the job lock was taken");
+}
+
+// Property (`key_file_rules` for the backup credentials, docs/spec/security.md#secrets "File rules"; #1890): `backup
+// run`, `backup verify` and `backup list` of the binary read `backup_credentials` under the file rules. A file that is
+// missing, a FIFO, of 4097 bytes or group-readable (0640), each with the right credentials in it, is refused with exit
+// 2 and `the backup credentials file <path>: <rule>`, which holds no byte of the file, before the job lock and before
+// any write at the target. Hostile: a writer waits on the FIFO with the right credentials. The commands never open the
+// FIFO, so a FIFO with no writer never blocks them, and the bytes of the writer still wait for the read of the test.
+// Before the fix each of these files was used. The same file with mode 0600 is used: `backup run` passes. Source of
+// truth: the rules of the spec, the modes and file types made here, the files at the target and the `job` rows of
+// PostgreSQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn key_file_rules() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let dir =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-secrets", db.name()));
+    std::fs::create_dir(&dir).unwrap();
+    let config = dir.join("bigbrotr.toml");
+    std::fs::write(&config, "[collect]\n").unwrap();
+    let file = dir.join("backup_credentials");
+    let facts = checked(
+        &Facts {
+            backup_url: Some(target_url(&db)),
+            credentials: file.clone(),
+            ..Facts::default()
+        },
+        &config,
+    );
+    let mode =
+        |m: u32| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+
+    credentials_refused(&db, &target, &facts, "missing").await;
+
+    let made = std::process::Command::new("mkfifo")
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo: {made}");
+    mode(0o600);
+    // Its open waits for a reader: a command that opens the FIFO, or the read of the test below.
+    let writer = std::thread::spawn({
+        let file = file.clone();
+        move || std::fs::write(file, credentials())
+    });
+    credentials_refused(&db, &target, &facts, "a FIFO, not a regular file").await;
+    assert!(
+        std::fs::read(&file).unwrap() == credentials().as_bytes(),
+        "the writer still waits"
+    );
+    writer.join().unwrap().unwrap();
+    std::fs::remove_file(&file).unwrap();
+
+    let mut large = credentials().trim_end().as_bytes().to_vec();
+    large.resize(4096, b' ');
+    large.push(b'\n');
+    std::fs::write(&file, &large).unwrap();
+    mode(0o600);
+    credentials_refused(&db, &target, &facts, "more than 4096 bytes").await;
+
+    std::fs::write(&file, credentials()).unwrap();
+    mode(0o640);
+    credentials_refused(&db, &target, &facts, "mode 0640: ").await;
+    mode(0o600);
+    let Report::Run(done) = backup_run(&facts).run(db.store()).await.unwrap() else {
+        panic!("not the document of backup run")
+    };
+    assert!(done.ok);
+    assert_eq!(
+        entry(&manifest(&target, &done.id).await, "events", "202412").rows,
+        2
+    );
+    assert_eq!(backup_jobs(&db).await, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
     clean(&target).await;
 }
 

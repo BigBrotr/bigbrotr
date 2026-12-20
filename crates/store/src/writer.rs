@@ -9,7 +9,7 @@ mod chain_id;
 mod cold;
 mod samples;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -49,8 +49,13 @@ use crate::{Error, ch_error, count, pg, pg_error};
 const EPOCH_BYTES: usize = 128_000_000;
 /// Or at 1,000,000 rows in one buffer. As many `wanted` keys wait at most (docs/spec/flow.md#wanted-delete).
 const EPOCH_ROWS: usize = 1_000_000;
-/// The PostgreSQL transaction of an epoch that does not answer in this time does not confirm it.
-const PG_TIMEOUT: Duration = Duration::from_secs(5);
+/// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
+/// `COMMIT_FACTOR` × the p99 of the last `COMMIT_WINDOW` attempts, between `COMMIT_FLOOR` and `COMMIT_CEILING`. A
+/// transaction that does not answer in it does not confirm its epoch, and the epoch is sent again (at least once).
+const COMMIT_WINDOW: usize = 100;
+const COMMIT_FACTOR: u32 = 3;
+const COMMIT_FLOOR: Duration = Duration::from_secs(5);
+const COMMIT_CEILING: Duration = Duration::from_secs(60);
 /// A locator insert that does not answer in this time is skipped, and its insert day marked (docs/spec/flow.md#epoch,
 /// step 3).
 const LOCATOR_DEADLINE: Duration = Duration::from_secs(2);
@@ -643,6 +648,9 @@ pub struct Writer {
     /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
     acked: Option<u64>,
     next_epoch: u64,
+    /// The time of the last `COMMIT_WINDOW` epoch transactions, oldest first: until the answer, or the limit of one
+    /// that did not answer in it. They give the limit of the next one (`commit_limit`).
+    commits: VecDeque<Duration>,
     metrics: StoreMetrics,
     /// The `Unsure` bodies of the acknowledged epochs whose key `events` held: `Ack::repeated`.
     repeated: u64,
@@ -825,6 +833,7 @@ impl Writer {
             }),
             acked: None,
             next_epoch: last + 1,
+            commits: VecDeque::with_capacity(COMMIT_WINDOW),
             metrics: StoreMetrics::default(),
             repeated: 0,
             inputs: Inputs::default(),
@@ -1005,6 +1014,14 @@ impl Writer {
         self
     }
 
+    /// The writer with `times` as the times of its last epoch transactions: a test starts at a limit that only slow
+    /// commits give (`commit_limit`), without their wait.
+    #[cfg(feature = "testkit")]
+    pub fn with_commit_times(mut self, times: &[Duration]) -> Writer {
+        self.commits = times.iter().copied().collect();
+        self
+    }
+
     /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> events (one
     /// INSERT per month partition) ->
     /// sightings, checks, id_index, tags, by_time and by_author in parallel -> sessions -> samples, each step
@@ -1066,14 +1083,18 @@ impl Writer {
         let client = connection.client().await?;
         let wanted = pg::wanted_keys(&self.wanted_left, epoch)?;
         let clock = &*self.inputs.clock;
+        let limit = commit_limit(&self.commits);
+        m.epoch_commit_limit_seconds.set(limit.as_secs_f64());
+        let begun = Instant::now();
         let done = timed(
             &m,
             "postgres",
             tokio::time::timeout(
-                PG_TIMEOUT,
+                limit,
                 pg::commit_epoch(
                     client,
                     clock,
+                    limit,
                     &ack,
                     epoch,
                     &wanted,
@@ -1084,6 +1105,14 @@ impl Writer {
             ),
         )
         .await;
+        if let Some(t) = commit_time(matches!(done, Ok(Ok(_))), begun.elapsed(), limit) {
+            if self.commits.len() == COMMIT_WINDOW {
+                self.commits.pop_front();
+            }
+            self.commits.push_back(t);
+            m.epoch_commit_limit_seconds
+                .set(commit_limit(&self.commits).as_secs_f64());
+        }
         match done {
             Ok(Ok(deleted)) => {
                 self.repeated = ack.repeated;
@@ -1122,7 +1151,7 @@ impl Writer {
                 connection.reset();
                 return Err(Error::Timeout {
                     at: "epoch transaction".to_owned(),
-                    after_s: PG_TIMEOUT.as_secs(),
+                    after_s: limit.as_secs(),
                 });
             }
         }
@@ -1256,10 +1285,15 @@ impl Writer {
         Ok(())
     }
 
-    /// Sets the clean-stop mark on the connection of the collect lock (`chain::run` at its normal end); a writer
-    /// without the lock writes none.
+    /// Sets the clean-stop mark on the connection of the collect lock (`chain::run` at its normal end), under the
+    /// limit of the next epoch transaction: on a disk where commits take longer than 5 s, the mark commits as the
+    /// epochs before it did. A writer without the lock writes none.
     pub(crate) async fn mark_clean(&self) -> Result<(), Error> {
-        self.pg.lock().await.mark_clean().await
+        self.pg
+            .lock()
+            .await
+            .mark_clean(commit_limit(&self.commits))
+            .await
     }
 
     /// Closes every `open` session at W (`Store::w_ms`), 0 before any epoch, or at the `pinned` time of its relay
@@ -1826,6 +1860,34 @@ async fn pinned(pg: &tokio_postgres::Client) -> Result<HashMap<RelayId, i64>, Er
         .collect())
 }
 
+/// The time limit of the next epoch transaction after the transaction times `commits` (docs/spec/flow.md#commit-limit):
+/// `COMMIT_FACTOR` × their p99 (the nearest rank), between `COMMIT_FLOOR` and `COMMIT_CEILING`. Under 100 times the
+/// p99 is the slowest one, so one transaction that did not answer raises the limit of the next at once: with a fixed
+/// limit, a disk on which each commit takes longer would never confirm an epoch. A whole number of milliseconds,
+/// rounded up: PostgreSQL takes its `statement_timeout` in milliseconds, and it must not end a statement before the
+/// writer's own wait ends (`commit_time`).
+fn commit_limit(commits: &VecDeque<Duration>) -> Duration {
+    let limit = (crate::governor::nearest_rank(commits, 99) * COMMIT_FACTOR)
+        .clamp(COMMIT_FLOOR, COMMIT_CEILING);
+    Duration::from_millis(u64::try_from(limit.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX))
+}
+
+/// The time that an attempt of the epoch transaction under `limit`, which ended after `took`, adds to the times of
+/// `commit_limit`: `took` if it committed; the limit if it ended without a commit at or past the limit; none if it
+/// failed earlier, which tells nothing of the time of a commit. The writer's wait and PostgreSQL's `statement_timeout`
+/// both run to the limit, and either can reach the writer first: the error of the server (57014) comes after the
+/// limit too, because the two have one limit in whole milliseconds and the writer starts its wait before the server
+/// starts its statement. With a limit of 5.444921 s the server got 5,444 ms, and its error came up to 1 ms early.
+fn commit_time(committed: bool, took: Duration, limit: Duration) -> Option<Duration> {
+    if committed {
+        Some(took)
+    } else if took >= limit {
+        Some(limit)
+    } else {
+        None
+    }
+}
+
 /// Runs one step of the chain and observes its time in `bb_store_chain_seconds{step}`, also when it fails.
 async fn timed<F: Future>(m: &StoreMetrics, step: &str, f: F) -> F::Output {
     let start = Instant::now();
@@ -2034,5 +2096,151 @@ fn network_value(network: Option<Network>) -> i8 {
         Some(Network::I2p) => 3,
         Some(Network::Loki) => 4,
         None => 5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    use super::{commit_limit, commit_time};
+
+    // Property: the limit of the next epoch transaction is 3 x the nearest-rank p99 of the last transaction times,
+    // within 5 s and 60 s: 5 s with no time; one transaction that did not answer in 5 s gives 15 s, then 45 s, then the
+    // 60 s that a hung server never passes; among 100 times the slowest one alone does not move it, two do.
+    // Source of truth: the nearest-rank definition (for 100 values the 99th) and docs/spec/flow.md#commit-limit, by hand.
+    #[test]
+    fn commit_limit_cases() {
+        let times = |parts: &[(usize, u64)]| -> VecDeque<Duration> {
+            parts
+                .iter()
+                .flat_map(|&(n, ms)| std::iter::repeat_n(Duration::from_millis(ms), n))
+                .collect()
+        };
+        // (transaction times, limit in ms)
+        let cases: [(VecDeque<Duration>, u64); 10] = [
+            (times(&[]), 5_000),
+            (times(&[(1, 8)]), 5_000),
+            (times(&[(1, 1_666)]), 5_000),
+            (times(&[(1, 2_000)]), 6_000),
+            (times(&[(1, 5_000)]), 15_000),
+            (times(&[(1, 5_000), (1, 15_000)]), 45_000),
+            (times(&[(1, 5_000), (1, 15_000), (1, 45_000)]), 60_000),
+            (times(&[(50, 10), (1, 7_000)]), 21_000),
+            (times(&[(99, 10), (1, 20_000)]), 5_000),
+            (times(&[(98, 10), (2, 20_000)]), 60_000),
+        ];
+        for (commits, want) in cases {
+            assert_eq!(
+                commit_limit(&commits),
+                Duration::from_millis(want),
+                "{commits:?}"
+            );
+        }
+        // A committed time is not a whole number of ms: the limit is, rounded up, never under 3 x the time, and
+        // within 5 s and 60 s as before. (the slowest time in ns, 3 x it in ns by hand, the limit in ms)
+        let part: [(u64, u64, u64); 6] = [
+            (1_814_973_667, 5_444_921_001, 5_445),
+            (1_666_666_667, 5_000_000_001, 5_001),
+            (1_666_666_666, 4_999_999_998, 5_000),
+            (2_000_000_000, 6_000_000_000, 6_000),
+            (19_999_999_999, 59_999_999_997, 60_000),
+            (20_000_000_001, 60_000_000_003, 60_000),
+        ];
+        for (slowest, three, want) in part {
+            let limit = commit_limit(&VecDeque::from([Duration::from_nanos(slowest)]));
+            assert_eq!(limit, Duration::from_millis(want), "{slowest} ns");
+            assert!(
+                limit >= Duration::from_nanos(three).min(Duration::from_secs(60)),
+                "{slowest} ns"
+            );
+        }
+    }
+
+    // Property: an attempt of the epoch transaction adds its time if it committed, also just past the limit (the wait
+    // reads the transaction first); the limit if it ended without a commit at or past the limit, whether the writer's
+    // wait ended it or PostgreSQL's `statement_timeout` (57014), which reaches the writer after the limit; nothing if
+    // it failed before the limit (a cancel by hand, a lost backend). Source of truth: docs/spec/flow.md#commit-limit,
+    // by hand per case; the 57014 case is the input of the review of PR #1908: the server's error came before the
+    // writer's wait in 1 of 10 runs, and the limit stayed 5 s.
+    #[test]
+    fn commit_time_cases() {
+        // (committed, took in ms, limit in ms, the time added in ms)
+        let cases: [(bool, u64, u64, Option<u64>); 7] = [
+            (true, 120, 5_000, Some(120)),
+            (true, 5_003, 5_000, Some(5_003)),
+            (false, 5_000, 5_000, Some(5_000)),
+            (false, 5_004, 5_000, Some(5_000)),
+            (false, 15_001, 15_000, Some(15_000)),
+            (false, 4_999, 5_000, None),
+            (false, 30, 5_000, None),
+        ];
+        let ms = Duration::from_millis;
+        for (committed, took, limit, want) in cases {
+            assert_eq!(
+                commit_time(committed, ms(took), ms(limit)),
+                want.map(ms),
+                "committed {committed}, {took} ms of {limit} ms"
+            );
+        }
+    }
+
+    // Property: on a server where every epoch transaction needs a fixed time, the epoch confirms once the limit adapts:
+    // 7 s at the second attempt (5 s, then 15 s), 20 s at the third (45 s), 50 s at the fourth (60 s); one that needs
+    // over 60 s never confirms, and the limit stays 60 s. The same after commits whose times are not whole ms (a disk
+    // that was slow, then slower): 1.814973667 s gives 5.445 s, and the 7 s transaction confirms at the second attempt
+    // (16.335 s). An attempt that does not commit in its limit ends at it, by the writer's wait or by PostgreSQL's
+    // `statement_timeout`: the limit in whole ms as `pg::commit_epoch` sends it, and its error 0.6 ms later (the round
+    // trips before the statement and the way back, measured in the review of PR #1908). The same attempts either way.
+    // Before the fixes of that review, an attempt that PostgreSQL ended added no time: the 7 s server never confirmed
+    // when its error came first (round 1), then only after the 1.814973667 s commit, whose limit of 5.444921001 s
+    // PostgreSQL got as 5,444 ms (round 2: the time lost in 6 of 20 runs on the engines). Source of truth:
+    // docs/spec/flow.md#commit-limit ("one transaction that did not answer in 5 s gives the next one 15 s, then 45 s,
+    // then 60 s"), by hand per case.
+    #[test]
+    fn slow_commits_confirm_once_the_limit_adapts() {
+        let ms = Duration::from_millis;
+        // The attempt, of at most 10, at which a transaction that needs `need` confirms after the commits `before`,
+        // and the limit after it.
+        let attempts = |before: &[u64], need: Duration, server_first: bool| {
+            let mut commits: VecDeque<Duration> =
+                before.iter().copied().map(Duration::from_nanos).collect();
+            for attempt in 1..=10 {
+                let limit = commit_limit(&commits);
+                let committed = need < limit;
+                let statement_timeout = ms(u64::try_from(limit.as_millis()).unwrap());
+                let took = match (committed, server_first) {
+                    (true, _) => need,
+                    (false, true) => statement_timeout + Duration::from_micros(600),
+                    (false, false) => limit,
+                };
+                commits.extend(commit_time(committed, took, limit));
+                if committed {
+                    return (Some(attempt), commit_limit(&commits));
+                }
+            }
+            (None, commit_limit(&commits))
+        };
+        // (the times in ns of the commits before, the time a transaction then needs in ms, the attempt that
+        // confirms, the limit after it in ms)
+        let cases: [(&[u64], u64, Option<u32>, u64); 7] = [
+            (&[], 100, Some(1), 5_000),
+            (&[], 7_000, Some(2), 21_000),
+            (&[], 20_000, Some(3), 60_000),
+            (&[], 50_000, Some(4), 60_000),
+            (&[], 70_000, None, 60_000),
+            (&[1_814_973_667], 7_000, Some(2), 21_000),
+            (&[1_814_973_667], 20_000, Some(3), 60_000),
+        ];
+        for (before, need, attempt, limit) in cases {
+            for server_first in [false, true] {
+                assert_eq!(
+                    attempts(before, ms(need), server_first),
+                    (attempt, ms(limit)),
+                    "{before:?} ns, then {need} ms, PostgreSQL first: {server_first}"
+                );
+            }
+        }
     }
 }

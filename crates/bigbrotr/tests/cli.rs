@@ -269,7 +269,8 @@ async fn exit_codes() {
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("invalid value 'nosuch'") && stderr.contains("[possible values: collect]"),
+        stderr.contains("invalid value 'nosuch'")
+            && stderr.contains("[possible values: collect, census]"),
         "{stderr}"
     );
     assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
@@ -413,12 +414,8 @@ fn v03_tree() {
         &["relay", "block", url, "--confirm=relay.example.com"],
         &["relay", "unblock", url],
         &["relay", "normalize", url, "https://relay.example.com"],
-        &["key", "show"],
-        &["key", "new", "identity", "--confirm=identity"],
-        &["key", "import", "identity", &file],
         &["upgrade", "0.5.0", "--confirm=0.5.0"],
         &["upgrade", "--from", &file],
-        &["maintain", "rebuild", "id_index", "--drop-removed"],
         &["config", "env"],
         &["completions", "bash"],
         &["completions", "zsh"],
@@ -450,6 +447,8 @@ fn v03_tree() {
         &["upgrade", "0.5.0", "--from", &file],
         &["maintain", "rebuild"],
         &["completions", "tcsh"],
+        &["census", "discover"],
+        &["census", "--interval", "60"],
     ] {
         let out = bigbrotr(args, &[]);
         assert_eq!(out.status.code(), Some(2), "{args:?}");

@@ -734,3 +734,441 @@ async fn recovery_read_as_collect() {
     assert_eq!(got, db.store().recoveries().await.unwrap());
     assert!(!got.is_empty());
 }
+
+/// The id of test number `n`: its first byte, so ids sort by `n`.
+fn held_id(n: u8) -> [u8; 32] {
+    let mut id = [0; 32];
+    id[0] = n;
+    id
+}
+
+/// A sighting of id `n` on `relay` by `method`, from source `src` (0: this installation; N: an import).
+async fn sight(db: &TempDb, n: u8, created_at: u64, kind: u16, relay: u32, method: &str, src: u16) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT ?, unhex(?), ?, ?, ?, fromUnixTimestamp64Milli(toInt64(?)), 20796, ?",
+        )
+        .bind(created_at)
+        .bind(hex::encode(held_id(n)))
+        .bind(relay)
+        .bind(method)
+        .bind(src)
+        .bind(i64::try_from(created_at).unwrap() * 1000 + 500)
+        .bind(kind)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The relay asked, the two other relays and an import pseudo relay of the held-elsewhere tests.
+const ASKED: u32 = 7;
+const OTHER_B: u32 = 8;
+const OTHER_C: u32 = 9;
+const IMPORT: u32 = 10;
+/// The window of the held-elsewhere tests: one day.
+const HELD_FROM: u64 = 1_796_688_000;
+const HELD_TO: u64 = HELD_FROM + 86_400;
+
+// Property: the ids held elsewhere for `relay` and a window are the ids of the window that this installation got from
+// other relays (`src = 0`) and never from `relay`, each with its kind, `created_at` and the number of relays that gave
+// it, the most replicated first, at most the count asked; an import is no copy, an id of the restricted set is never
+// in it, and both ends of the window follow `[from, to)`. Read as the SQL user `collect`, with its real grants. Source
+// of truth: the count by hand in the comments, from docs/spec/collect.md#spot-checks ("absence of ids held elsewhere")
+// and #restricted, rule 1.
+#[tokio::test]
+async fn held_elsewhere_counts_by_hand() {
+    let db = TempDb::new().await;
+    let t = HELD_FROM + 3_600;
+    // Id 1: on the relay asked and on one other: the relay gave it, so it is no id held elsewhere.
+    sight(&db, 1, t, 1, ASKED, "live", 0).await;
+    sight(&db, 1, t, 1, OTHER_B, "req", 0).await;
+    // Id 2: on two others, one of them by two methods: 2 relays.
+    sight(&db, 2, t + 1, 1, OTHER_B, "live", 0).await;
+    sight(&db, 2, t + 1, 1, OTHER_B, "req", 0).await;
+    sight(&db, 2, t + 1, 1, OTHER_C, "neg", 0).await;
+    // Id 3: on one other, at the first second of the window: 1 relay.
+    sight(&db, 3, HELD_FROM, 7, OTHER_C, "live", 0).await;
+    // Id 4: on one other, and an import of it on another relay: the import is no copy, 1 relay.
+    sight(&db, 4, t + 2, 30_023, OTHER_B, "req", 0).await;
+    sight(&db, 4, t + 2, 30_023, OTHER_C, "import", 1).await;
+    // Id 5: only in an import, on the relay of the import: no copy at all.
+    sight(&db, 5, t + 3, 1, IMPORT, "import", 1).await;
+    // Id 6: an import says that the relay asked had it; this installation got it only from another relay. The relay's
+    // local set holds what it served to this installation (`src = 0`), so the id is held elsewhere: 1 relay.
+    sight(&db, 6, t + 4, 1, ASKED, "import", 2).await;
+    sight(&db, 6, t + 4, 1, OTHER_B, "live", 0).await;
+    // Ids 7 and 8: kinds 1059 and 4 on both others: the restricted set, never sampled.
+    sight(&db, 7, t + 5, 1059, OTHER_B, "live", 0).await;
+    sight(&db, 7, t + 5, 1059, OTHER_C, "live", 0).await;
+    sight(&db, 8, t + 6, 4, OTHER_B, "live", 0).await;
+    // Ids 9 and 10: one second before the window and its end second.
+    sight(&db, 9, HELD_FROM - 1, 1, OTHER_B, "live", 0).await;
+    sight(&db, 10, HELD_TO, 1, OTHER_C, "live", 0).await;
+    let collect = db.store_as("collect").await;
+    let window = Window {
+        t_from: HELD_FROM,
+        t_to: HELD_TO,
+    };
+    let got = collect
+        .held_elsewhere(RelayId(ASKED), window, 100, 5)
+        .await
+        .unwrap();
+    let rows: Vec<(u8, u16, u64, u32)> = got
+        .iter()
+        .map(|h| (h.id.0[0], h.kind.0, h.created_at, h.copies))
+        .collect();
+    // Id 2 first (2 relays), then ids 3, 4 and 6 (1 relay each) in the order of the seed.
+    assert_eq!(rows[0], (2, 1, t + 1, 2));
+    let mut ones = rows[1..].to_vec();
+    ones.sort_unstable();
+    assert_eq!(
+        ones,
+        [
+            (3, 7, HELD_FROM, 1),
+            (4, 30_023, t + 2, 1),
+            (6, 1, t + 4, 1)
+        ]
+    );
+    // At most the count asked: the most replicated first.
+    let one = collect
+        .held_elsewhere(RelayId(ASKED), window, 1, 5)
+        .await
+        .unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].id.0[0], 2);
+    // From relay C: id 1 (the relay asked and B: 2 relays); id 4, whose import on C is no copy that C gave (1 relay);
+    // id 6 (1 relay). C gave ids 2 and 3.
+    let from_c: Vec<(u8, u32)> = collect
+        .held_elsewhere(RelayId(OTHER_C), window, 100, 5)
+        .await
+        .unwrap()
+        .iter()
+        .map(|h| (h.id.0[0], h.copies))
+        .collect();
+    assert_eq!(from_c[0], (1, 2));
+    let mut sorted = from_c[1..].to_vec();
+    sorted.sort_unstable();
+    assert_eq!(sorted, [(4, 1), (6, 1)]);
+    // The admin user reads the same.
+    assert_eq!(
+        db.store()
+            .held_elsewhere(RelayId(ASKED), window, 100, 5)
+            .await
+            .unwrap(),
+        got
+    );
+}
+
+// Property (hostile: a relay that knows the cut): among ids with the same number of relays, which ones fit in the
+// count asked follows the seed, not the id order, so a relay that cannot guess the seed cannot know which of its hidden
+// ids are asked; one seed gives one answer. Source of truth: 40 ids of 1 relay each, written here; the subsets of 20
+// that 8 seeds give.
+#[tokio::test]
+async fn held_elsewhere_ties_follow_the_seed() {
+    let db = TempDb::new().await;
+    for n in 1..=40 {
+        sight(&db, n, HELD_FROM + u64::from(n), 1, OTHER_B, "live", 0).await;
+    }
+    let collect = db.store_as("collect").await;
+    let window = Window {
+        t_from: HELD_FROM,
+        t_to: HELD_TO,
+    };
+    let mut subsets = Vec::new();
+    for seed in 1..=8_u64 {
+        let got = collect
+            .held_elsewhere(RelayId(ASKED), window, 20, seed)
+            .await
+            .unwrap();
+        let mut ids: Vec<u8> = got.iter().map(|h| h.id.0[0]).collect();
+        assert_eq!(got.len(), 20, "seed {seed}");
+        assert!(got.iter().all(|h| h.copies == 1));
+        let again = collect
+            .held_elsewhere(RelayId(ASKED), window, 20, seed)
+            .await
+            .unwrap();
+        assert_eq!(again, got, "seed {seed}: one seed, one answer");
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 20, "seed {seed}: no id twice");
+        subsets.push(ids);
+    }
+    let lowest: Vec<u8> = (1..=20).collect();
+    assert!(subsets.iter().any(|s| *s != lowest), "{subsets:?}");
+    subsets.sort();
+    subsets.dedup();
+    assert!(subsets.len() > 1, "every seed gave the same 20 ids");
+}
+
+/// One session row through the writer: `method`, `status`, its written window, its `filter`, and its start and end.
+#[allow(clippy::too_many_arguments)]
+fn written_row(
+    id: u64,
+    relay: RelayId,
+    method: bigbrotr_store::writer::SessionMethod,
+    status: Status,
+    window: (u64, u64),
+    filter: &str,
+    started_ms: i64,
+    ended_ms: i64,
+) -> bigbrotr_store::writer::SessionRow {
+    bigbrotr_store::writer::SessionRow {
+        id: bigbrotr_core::SessionId(id),
+        relay,
+        access: bigbrotr_core::Access::Anon,
+        method,
+        filter: filter.to_owned(),
+        t_from: window.0,
+        t_to: window.1,
+        started_ms,
+        ended_ms,
+        found: 0,
+        missing: 0,
+        remote_ids: 0,
+        bytes: 0,
+        messages: 0,
+        pages: 1,
+        rejected: Vec::new(),
+        unserved: Vec::new(),
+        tls: false,
+        status,
+    }
+}
+
+// Property: the history ends of a relay since an instant are its closed `req` and `neg` sessions that ended at or
+// after it and are not a live recovery, in the order of their end, each with its method, status, asked window (the
+// written one; for a session that covers nothing, `[since, until + 1)` of its filter) and end in Unix seconds; a
+// recovery, a live row, an open row, a session replaced by its final row, a session of another relay and one that
+// ended before the instant are not in it. Rows written by the writer, read as the SQL user `collect`. Source of truth:
+// the list in the test, from docs/spec/collect.md#spot-checks and #live ("The session of a recovery").
+#[tokio::test]
+async fn history_ends_in_order() {
+    use bigbrotr_store::testkit;
+    use bigbrotr_store::writer::SessionMethod::{Live, Neg, Req};
+    let db = TempDb::new().await;
+    let url = |i| bigbrotr_core::url::canonical(&format!("wss://ends{i}.example.com")).unwrap();
+    let relay = db.store().relay_id(&url(0), "operator").await.unwrap();
+    let other = db.store().relay_id(&url(1), "operator").await.unwrap();
+    // The probe: 2026-12-09 00:00 UTC.
+    let probe_ms = AT;
+    let started = AT - H;
+    let filter =
+        |since: u64, until: u64| format!(r#"{{"since":{since},"until":{until},"kinds":[1]}}"#);
+    let mut first = testkit::epoch(1);
+    let rows = [
+        // Ended before the probe: not read.
+        written_row(
+            1,
+            relay,
+            Req,
+            Status::Violation,
+            (10, 20),
+            &filter(10, 19),
+            started - DAY,
+            probe_ms - 1,
+        ),
+        // Ended at the probe, `ok`, with its written window.
+        written_row(
+            2,
+            relay,
+            Req,
+            Status::Ok,
+            (100, 200),
+            &filter(100, 199),
+            started,
+            probe_ms,
+        ),
+        // `neg`, covers nothing: the window of its filter, `until` + 1.
+        written_row(
+            3,
+            relay,
+            Neg,
+            Status::Inconsistent,
+            (300, 300),
+            &filter(250, 299),
+            started,
+            probe_ms + 3_000,
+        ),
+        // A live recovery: `t_to` is above its started second.
+        written_row(
+            4,
+            relay,
+            Req,
+            Status::Interrupted,
+            (1_796_770_801, 1_796_770_801),
+            &filter(1_796_770_000, 1_796_770_800),
+            AT - 3_600_000,
+            probe_ms + 4_000,
+        ),
+        // A live session that ended.
+        written_row(
+            5,
+            relay,
+            Live,
+            Status::Ok,
+            (0, 0),
+            "{}",
+            started,
+            probe_ms + 5_000,
+        ),
+        // Open: no final row yet.
+        written_row(
+            6,
+            relay,
+            Req,
+            Status::Open,
+            (400, 500),
+            &filter(400, 499),
+            started,
+            0,
+        ),
+        // Replaced by its final row in the next epoch.
+        written_row(
+            7,
+            relay,
+            Req,
+            Status::Open,
+            (600, 700),
+            &filter(600, 699),
+            started,
+            0,
+        ),
+        // Another relay.
+        written_row(
+            8,
+            other,
+            Req,
+            Status::Ok,
+            (100, 200),
+            &filter(100, 199),
+            started,
+            probe_ms + 1_000,
+        ),
+        // Ended 2 s after the probe, 999 ms into its second: the end second is 2 s after the probe.
+        written_row(
+            9,
+            relay,
+            Req,
+            Status::Budget,
+            (800, 900),
+            &filter(800, 899),
+            started,
+            probe_ms + 2_999,
+        ),
+    ];
+    for r in rows {
+        first.push_session(r);
+    }
+    testkit::seal(&mut first, AT + 10_000, AT + 9_000);
+    let mut w = db.writer().await;
+    w.commit(&first).await.unwrap();
+    // Race: a read between the open row of session 7 and its final row does not give it.
+    let since = UNIX_EPOCH + Duration::from_millis(u64::try_from(probe_ms).unwrap());
+    let before: Vec<u64> = db
+        .store_as("collect")
+        .await
+        .history_ends(relay, since)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.ended)
+        .collect();
+    assert_eq!(before.len(), 3, "{before:?}");
+    let mut second = testkit::epoch(2);
+    second.push_session(written_row(
+        7,
+        relay,
+        Req,
+        Status::Saturated,
+        (600, 650),
+        &filter(600, 699),
+        started,
+        probe_ms + 6_000,
+    ));
+    testkit::seal(&mut second, AT + 20_000, AT + 19_000);
+    w.commit(&second).await.unwrap();
+
+    let collect = db.store_as("collect").await;
+    let got = collect.history_ends(relay, since).await.unwrap();
+    let probe_s = u64::try_from(probe_ms / 1000).unwrap();
+    let window = |t_from, t_to| Window { t_from, t_to };
+    let want = [
+        (Method::Req, Status::Ok, window(100, 200), probe_s),
+        (Method::Req, Status::Budget, window(800, 900), probe_s + 2),
+        (
+            Method::Neg,
+            Status::Inconsistent,
+            window(250, 300),
+            probe_s + 3,
+        ),
+        (
+            Method::Req,
+            Status::Saturated,
+            window(600, 650),
+            probe_s + 6,
+        ),
+    ];
+    let got_tuples: Vec<_> = got
+        .iter()
+        .map(|e| (e.method, e.status, e.asked, e.ended))
+        .collect();
+    assert_eq!(got_tuples, want);
+    // An instant after every end gives none; the other relay has its own.
+    let later = since + Duration::from_secs(60);
+    assert!(collect.history_ends(relay, later).await.unwrap().is_empty());
+    assert_eq!(collect.history_ends(other, since).await.unwrap().len(), 1);
+}
+
+// Property: a session that covers nothing and whose filter has no `since` and `until` as JSON integers keeps its empty
+// written window, so it never claims a window from 0, and the read still gives the rows around it. Source of truth: the
+// rows inserted here; docs/spec/collect.md#recovery-windows (a parse error never opens a window from 0).
+#[tokio::test]
+async fn history_ends_bad_filter() {
+    let db = TempDb::new().await;
+    let bad = |id: u64, filter: &str, ended_ms: i64| Row {
+        filter: filter.to_owned(),
+        ..req(id, 3, 700, 700, ended_ms, "inconsistent")
+    };
+    let rows = [
+        bad(1, "", AT + 1_000),
+        bad(2, r#"{"since":"650","until":699}"#, AT + 2_000),
+        bad(3, r#"{"since":650}"#, AT + 3_000),
+        bad(4, r#"{"since":700,"until":650}"#, AT + 4_000),
+        bad(5, r#"[650, 699]"#, AT + 5_000),
+        Row {
+            filter: r#"{"since":650,"until":699}"#.to_owned(),
+            ..req(6, 3, 700, 700, AT + 6_000, "inconsistent")
+        },
+    ];
+    for r in &rows {
+        insert(db.clickhouse(), r).await;
+    }
+    let collect = db.store_as("collect").await;
+    let since = UNIX_EPOCH + Duration::from_millis(u64::try_from(AT).unwrap());
+    let got: Vec<Window> = collect
+        .history_ends(RelayId(3), since)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.asked)
+        .collect();
+    let empty = Window {
+        t_from: 700,
+        t_to: 700,
+    };
+    assert_eq!(
+        got,
+        [
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            Window {
+                t_from: 650,
+                t_to: 700
+            }
+        ]
+    );
+}

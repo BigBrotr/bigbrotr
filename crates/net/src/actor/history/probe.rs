@@ -16,7 +16,7 @@ use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
-use super::{Answer, AtZero, EVENT_BYTES_START, History, IDS_PER_FILTER};
+use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER};
 use crate::actor::Running;
 use crate::dial::Resolve;
 use crate::msg::{ClientMsg, Filter};
@@ -147,18 +147,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         events: usize,
         mut seen: impl FnMut(Result<&Admitted, Reject>),
     ) -> Result<Option<(End, u64)>, NoResult> {
-        // The credit is checked before the wait for room: with none the wait never ends (the walk ends `budget`).
         self.may_go()?;
-        let Some(permit) = self.reserve(events.saturating_mul(EVENT_BYTES_START)).await else {
-            return Err(NoResult);
-        };
+        // At credit 0, also one that comes while the step waits for room, the permit does not come.
+        let permit = self
+            .reserve(events.saturating_mul(EVENT_BYTES_START))
+            .await
+            .map_err(|_| NoResult)?;
         let mut reserve = Some(permit);
-        // The wait for room can outlast the credit, a pause, or `stop`.
+        // The wait for room can outlast a pause, or `stop`.
         self.ready(&mut reserve).await?;
         let mut sub = self.sub();
         let mut s = self.measure(Method::Req);
         let answer = self
-            .ask(msg, &mut sub, &mut s, &mut reserve, AtZero::Wait, |copy| {
+            .ask(msg, &mut sub, &mut s, &mut reserve, |copy| {
                 seen(copy);
                 // Nothing goes to collect, and nothing is counted as out of the filter.
                 Fate::Seen
@@ -172,7 +173,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         self.unsubscribe(&sub).await;
         let end = match answer {
-            // `Budget` and `NoPermit` do not come: a step reads with `AtZero::Wait` on the socket of `ready`.
+            // At credit 0 an answer past the reservation is not read (`Budget`): no history credit keeps the step
+            // from being read, as a refusal or a pause does. `NoPermit` does not come: the socket of `ready` is open.
             Answer::Refused { .. } | Answer::Paused | Answer::Budget | Answer::NoPermit => {
                 return Err(NoResult);
             }
@@ -243,7 +245,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// 0 (`may_go`), so a `reserve` that does not come back at credit 0 after the dial gives no result either.
     async fn ready(&mut self, reserve: &mut Option<Permit>) -> Result<(), NoResult> {
         self.may_go()?;
-        let socket = self.open(reserve, AtZero::End).await;
+        let socket = self.open(reserve).await;
         self.socket = Some(socket.map_err(|_| NoResult)?);
         Ok(())
     }

@@ -1315,7 +1315,7 @@ $ ./bigbrotr key import identity /tmp/registered.nsec
 ✓ checked: nsec, one line, mode 0600 · npub1r4w2…0hjl · secrets/identity_key (old file kept as identity_key.old-2027-05-18)
 ```
 
-`key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted. `key new probe` makes the probe key and `key new nip85` the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the service key of the current view beside `nip85_key`. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.key.show/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5). The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
+`key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted. `key new probe` makes the probe key and `key new nip85` the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the service key of the current view beside `nip85_key`. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.key.show/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5); `key new` and `key import` print `bigbrotr.key.new/1` and `bigbrotr.key.import/1` (the npub, the file, its mode and the old file kept). A replacement keeps at most one old file a day: a second `key new` or `key import` on the same UTC day exits 2 and changes nothing, so no old key is overwritten. A key file that is a symbolic link is not replaced (exit 2, nothing changed): the old copy would be the link, not the key. The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
 
 Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show` prints "used from v0.5"); v0.5 (`key new probe`, the keys used by collect and census); v0.10 (`key new nip85`)
 
@@ -1362,7 +1362,16 @@ relay_day · epoch 3 → 4 · up to insert day 2027-05-11 · 41 months
   …
   2027-05 ✓  9.8 s
 relay_day rebuilt · 19,812,334 rows · 6 min 29 s · daily job continues at 2027-05-12
+$ ./bigbrotr maintain rebuild id_index
+id_index · from events, one created_at month at a time
+  before 2020 ✓  0.4 s
+  2023-01 ✓  1.2 s
+  …
+  from 2040 ✓  0.1 s
+id_index rebuilt · 43 months · 2 min 11 s
 ```
+
+A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `--drop-removed` changes nothing for it. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`: the table, each month with `took_s`, and `elapsed_s`.
 
 Release: v0.3 (locators), v0.4 (statistics tables)
 

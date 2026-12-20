@@ -313,7 +313,10 @@ async fn renders_from_document() {
         let stages = text::status(&saved, Variant::Stages, &TTY);
         assert!(stages.contains("bottleneck now: engine."), "{stages}");
     }
-    let doc = relay(&url, &relay_url).await.ok().unwrap();
+    let doc = relay(&url, &relay_url, d.collect.cold_per_relay)
+        .await
+        .ok()
+        .unwrap();
     let saved: RelayDoc = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
     for style in [PIPE, TTY] {
         let out = text::relay(&saved, &style);
@@ -328,13 +331,13 @@ async fn renders_from_document() {
         assert!(out.contains("bad\\u{0007}sig 2"), "{out}");
     }
     assert!(matches!(
-        relay(&url, &canonical("wss://no.such.example.org").unwrap()).await,
+        relay(&url, &canonical("wss://no.such.example.org").unwrap(), 1).await,
         Err(Failed::NoRelay(_))
     ));
     let added = canonical("wss://added.example.org").unwrap();
     db.store().relay_id(&added, "operator").await.unwrap();
     assert!(matches!(
-        relay(&url, &added).await,
+        relay(&url, &added, 1).await,
         Err(Failed::NoRelayRow(u)) if u == added.as_str()
     ));
 }

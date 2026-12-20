@@ -13,12 +13,14 @@ macro_rules! site {
     expect(dead_code, reason = "maintain evaluates the rules with #558")
 )]
 mod alerts;
+mod census;
 mod cli;
 mod collect;
 mod config;
 mod date;
 mod deploy;
 mod doc;
+mod key;
 mod logs;
 mod maintain;
 mod metrics;
@@ -36,8 +38,7 @@ use clap::Parser;
 use clap::error::ErrorKind;
 
 use cli::{
-    Class, Cli, Command, ConfigCmd, Failure, Global, KeyCmd, MaintainCmd, Out, RelayCmd, Role,
-    SchemaCmd,
+    Class, Cli, Command, ConfigCmd, Failure, Global, MaintainCmd, Out, RelayCmd, Role, SchemaCmd,
 };
 use doc::ConfigCheckDoc;
 
@@ -100,12 +101,14 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             out,
         ),
         // collect counts into the handles with #1286 (lane collect).
-        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
+        Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
+        Command::Census(cmd) => census::command(&cmd, out),
+        Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
         Command::Status(args) => status::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),
@@ -143,26 +146,14 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             out,
         ),
         Command::Relay(RelayCmd::Normalize { .. }) => ended(unbuilt("relay normalize"), out),
-        // #614: the identity key.
-        Command::Key(KeyCmd::Show) => ended(unbuilt("key show"), out),
-        Command::Key(KeyCmd::New { confirm, .. }) => ended(
-            cli::confirm(
-                "key new identity",
-                "replaces the identity of this installation",
-                "identity",
-                confirm.as_deref(),
-            )
-            .and_then(|()| unbuilt("key new identity")),
-            out,
-        ),
-        Command::Key(KeyCmd::Import { .. }) => ended(unbuilt("key import identity"), out),
+        Command::Key(cmd) => key::command(cmd, out),
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
-        // #625: the jobs of the maintain role; #620: the rebuild of one table.
+        // #625: the jobs of the maintain role.
         Command::Maintain { cmd: None } => maintain::role(out),
         Command::Maintain {
-            cmd: Some(MaintainCmd::Rebuild { .. }),
-        } => ended(unbuilt("maintain rebuild"), out),
+            cmd: Some(MaintainCmd::Rebuild { table, .. }),
+        } => maintain::rebuild(&table, out),
     }
 }
 
@@ -175,8 +166,9 @@ fn config_check(
     strict: bool,
     kind: &[u16],
 ) -> ConfigCheckDoc {
-    let checked = config::check(path, date::Date::today(), seeds);
-    let setup = config::setup_gaps(env);
+    let mut checked = config::check(path, date::Date::today(), seeds);
+    let (setup, secret_files) = config::setup_gaps(env);
+    checked.errors.extend(secret_files);
     ConfigCheckDoc::new(path.display().to_string(), checked, strict, kind, setup)
 }
 

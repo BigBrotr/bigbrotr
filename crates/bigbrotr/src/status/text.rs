@@ -407,11 +407,12 @@ fn collect_rows(s: &mut String, style: &Style, view: &View, c: &Collect) {
             dash,
             dash,
             &format!(
-                "refusals 24 h: {} hosts of {} ({}) · holding a due request {}",
+                "refusals 24 h: {} hosts of {} ({}) · holding a due request {} · new connections at most {}/s",
                 n(style, st.hosts.refusing_24h.into()),
                 n(style, st.hosts.hosts.into()),
                 pct(ratio(st.hosts.refusing_24h.into(), st.hosts.hosts.into())),
-                n(style, st.hosts.holding.into())
+                n(style, st.hosts.holding.into()),
+                l.new_connections_per_second
             ),
         ],
     );
