@@ -207,13 +207,18 @@ impl Tapped {
 fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayId> {
     match r {
         Report::Copy { copy, .. } => Some(copy.relay()),
-        Report::Fetched { relay, .. } | Report::Refused { relay, .. } => Some(*relay),
+        Report::Fetched { relay, .. }
+        | Report::Refused { relay, .. }
+        | Report::Answered { relay, .. } => Some(*relay),
+        Report::Dial(d) => Some(d.relay),
+        Report::Delivered(d) => Some(d.relay),
         Report::SessionOpen(o) => Some(o.relay),
         Report::SessionEnd(e) => Some(e.relay),
         Report::Need { session, .. }
         | Report::Have { session, .. }
         | Report::Piece { session, .. }
-        | Report::Checkpoint { session, .. } => sessions.get(session).copied(),
+        | Report::Checkpoint { session, .. }
+        | Report::Samples { session, .. } => sessions.get(session).copied(),
     }
 }
 

@@ -456,6 +456,8 @@ pub(super) fn shared<R>(
         limits,
         policy,
         fingerprints,
+        samples: false,
+        evidence: false,
     }
 }
 

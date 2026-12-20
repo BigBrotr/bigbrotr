@@ -234,6 +234,8 @@ impl<'a> Harness<'a> {
                 policy: Arc::new(KindPolicy::all(Level::Full)),
                 fingerprints: admit::fingerprints(&self.map),
                 bandwidth: None,
+                samples: false,
+                evidence: false,
             },
             pool,
             self.sink.clone(),
