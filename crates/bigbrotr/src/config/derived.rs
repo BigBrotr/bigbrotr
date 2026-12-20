@@ -223,15 +223,33 @@ impl Load {
     /// A list of canonical URLs: when the ones on the seed list are its first lines, they count as `seeds:N`; every
     /// other URL counts at the rate of the first line, an upper bound for one relay; in all at most the network.
     pub(crate) fn listed<'a>(seeds: &Seeds, urls: impl IntoIterator<Item = &'a str>) -> Load {
-        // The URLs are distinct, so the ones on the list are its first lines when the last of them is line `count`.
+        Load::prefixes(seeds, urls)
+            .pop()
+            .unwrap_or_else(|| Load::counted(seeds, 0, 0, 0))
+    }
+
+    /// `listed` of each first part of `urls`: item `k - 1` is the load of its first `k` URLs. One pass, so the search
+    /// for the longest list that fits reads each URL once.
+    pub(crate) fn prefixes<'a>(
+        seeds: &Seeds,
+        urls: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<Load> {
         let (mut relays, mut count, mut last) = (0, 0, 0);
+        let mut loads = Vec::new();
         for url in urls {
             relays += 1;
             if let Some(n) = seeds.line_of(url) {
                 count += 1;
                 last = last.max(n);
             }
+            loads.push(Load::counted(seeds, relays, count, last));
         }
+        loads
+    }
+
+    /// `relays` URLs, `count` of them on the seed list, the last of those at line `last`.
+    fn counted(seeds: &Seeds, relays: usize, count: usize, last: usize) -> Load {
+        // The URLs are distinct, so the ones on the list are its first lines when the last of them is line `count`.
         let on_list = if last == count { count } else { 0 };
         let first = Load::first_lines(seeds, on_list);
         let others = Load::outside(seeds, relays - on_list);

@@ -13,11 +13,11 @@ use bigbrotr_store::ops::{Marks, OpsReport};
 use serde_json::Value;
 
 use crate::cli::Style;
-use crate::config::{Finding, gb, gb1, kinds};
+use crate::config::{Finding, kinds};
 use crate::doc::{ConfigCheckDoc, Threshold};
 
 pub(crate) mod event;
-mod form;
+pub(crate) mod form;
 mod inert;
 pub(crate) mod relay;
 pub(crate) mod status;
@@ -29,6 +29,7 @@ mod golden_texts;
 #[cfg(test)]
 mod modes;
 
+use form::{gb, gb1, labelled, mb, size, thousands};
 pub(crate) use inert::{ascii, inert};
 
 /// `config check`: the values with their origins, the memory split, what the collect share holds, then the
@@ -192,18 +193,20 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
             labelled(
                 &mut s,
                 style,
+                LABEL,
                 "filters",
                 &format!("live {} · history {}", f.live, f.history),
             );
         }
-        labelled(&mut s, style, "relays see", &doc.relays_see);
+        labelled(&mut s, style, LABEL, "relays see", &doc.relays_see);
         for n in &doc.notes {
-            labelled(&mut s, style, "note", n);
+            labelled(&mut s, style, LABEL, "note", n);
         }
         if !doc.setup.is_empty() {
             labelled(
                 &mut s,
                 style,
+                LABEL,
                 "setup",
                 &format!("{} ({})", doc.setup.join(" · "), setup_hints(&doc.setup)),
             );
@@ -268,8 +271,8 @@ fn kind_table(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         }
     }
     if let Some(f) = &doc.filters {
-        labelled(s, style, "live filter", &f.live);
-        labelled(s, style, "history filter", &f.history);
+        labelled(s, style, LABEL, "live filter", &f.live);
+        labelled(s, style, LABEL, "history filter", &f.history);
     }
 }
 
@@ -294,14 +297,8 @@ fn setup_hints(gaps: &[String]) -> String {
     hints.join("; ")
 }
 
-/// A line of the summary: its label, then the text.
-fn labelled(s: &mut String, style: &Style, label: &str, text: &str) {
-    let _ = if style.tty {
-        writeln!(s, "{label:<15} {text}")
-    } else {
-        writeln!(s, "{label}\t{text}")
-    };
-}
+/// The column of the labels of the summary of `config check`: the longest label and a space.
+const LABEL: usize = 16;
 
 fn finding(s: &mut String, mark: &str, file: &str, f: &Finding) {
     let _ = match (f.line, f.column) {
@@ -366,11 +363,6 @@ fn free(t: &Threshold) -> String {
         Threshold::Bytes(b) => format!("{} GB", gb(*b)),
         Threshold::Percent(p) => format!("{p:.2}% of the volume"),
     }
-}
-
-/// Bytes as whole MB (10^6 B), rounded.
-fn mb(bytes: u64) -> String {
-    thousands((bytes + 500_000) / 1_000_000)
 }
 
 /// A value with no quotes: a list joined with commas, a number as digits.
@@ -669,15 +661,6 @@ pub(crate) fn scrub(doc: &ScrubDoc, style: &Style) -> String {
     s
 }
 
-/// A size for people: TB from 10^12 B, else GB, two decimals.
-pub(crate) fn size(bytes: u64) -> String {
-    if bytes >= 1_000_000_000_000 {
-        format!("{} TB", gb(bytes / 1000))
-    } else {
-        format!("{} GB", gb(bytes))
-    }
-}
-
 /// A failed command, for stderr: what, why, the ways forward.
 pub(crate) fn problem(p: &ProblemDoc, style: &Style) -> String {
     let mut s = format!("{} {}\n{}\n", style.error(), p.title, p.detail);
@@ -698,19 +681,6 @@ fn plural(n: usize, word: &str) -> String {
     } else {
         format!("{n} {word}s")
     }
-}
-
-/// 2212 as `2,212`.
-pub(crate) fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 #[cfg(test)]

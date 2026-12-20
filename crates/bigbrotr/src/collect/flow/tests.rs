@@ -37,6 +37,7 @@ use super::super::metrics;
 use super::super::rows::Board;
 use super::*;
 use crate::config;
+use crate::date::now_ms;
 
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -57,16 +58,6 @@ impl Resolve for Loopback {
             .map(relay_ip);
         Ok(vec![IpAddr::V4(own.unwrap_or(Ipv4Addr::LOCALHOST))])
     }
-}
-
-fn now_ms() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap()
 }
 
 /// What an actor told collect about a session: its relay, method, open or final status, and its filter; at its end,

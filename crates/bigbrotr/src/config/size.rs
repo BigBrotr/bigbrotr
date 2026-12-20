@@ -77,12 +77,6 @@ pub(crate) fn parse(text: &str) -> Result<u64, SizeError> {
     u64::try_from(scaled / div).map_err(|_| SizeError::Bytes)
 }
 
-/// Bytes as GB with two decimals, the form of the shares table (docs/spec/config.md#shares).
-pub(crate) fn gb(bytes: impl Into<u128>) -> String {
-    let hundredths = (bytes.into() * 100 + u128::from(GB / 2)) / u128::from(GB);
-    format!("{}.{:02}", hundredths / 100, hundredths % 100)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +101,5 @@ mod tests {
             parse("99999999999999999999999999999999999999TiB"),
             Err(SizeError::Bytes)
         );
-        assert_eq!(gb(2_388_517_662_u64), "2.39");
     }
 }

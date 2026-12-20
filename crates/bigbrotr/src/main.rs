@@ -63,10 +63,8 @@ fn usage(e: &clap::Error) -> u8 {
     let _ = e.print();
     if std::env::args().any(|a| a == "--json") {
         let detail = e.to_string();
-        cli::usage_doc(&ProblemDoc::new(
-            "usage",
+        let wrong = Failure::usage(
             "wrong usage".into(),
-            400,
             detail
                 .lines()
                 .next()
@@ -74,7 +72,8 @@ fn usage(e: &clap::Error) -> u8 {
                 .trim_start_matches("error: ")
                 .to_owned(),
             vec!["bigbrotr --help".into()],
-        ));
+        );
+        cli::usage_doc(&wrong.problem);
     }
     2
 }
@@ -83,10 +82,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
     match command {
         Command::Config(ConfigCmd::Check { file, strict, kind }) => {
             let path = file.unwrap_or_else(|| global.config.clone());
-            let checked = config::check(&path, date::Date::today(), config::seeds::Seeds::load());
-            let setup = config::setup_gaps(|name| std::env::var(name).ok());
-            let doc =
-                ConfigCheckDoc::new(path.display().to_string(), checked, strict, &kind, setup);
+            let seeds = config::seeds::Seeds::load();
+            let doc = config_check(&path, seeds, |name| std::env::var(name).ok(), strict, &kind);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
                 0 => doc.exit(),
                 failed => failed,
@@ -169,6 +166,20 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
     }
 }
 
+/// The document of `config check` for the file at `path`, with the seed list `seeds` (`Seeds::load`) and the setup
+/// variables that `env` gives; `strict` and `kind` are its flags.
+fn config_check(
+    path: &std::path::Path,
+    seeds: Option<Result<config::seeds::Seeds, String>>,
+    env: impl Fn(&str) -> Option<String>,
+    strict: bool,
+    kind: &[u16],
+) -> ConfigCheckDoc {
+    let checked = config::check(path, date::Date::today(), seeds);
+    let setup = config::setup_gaps(env);
+    ConfigCheckDoc::new(path.display().to_string(), checked, strict, kind, setup)
+}
+
 fn unbuilt(command: &str) -> Result<u8, Failure> {
     Err(Failure::unbuilt(command))
 }
@@ -205,10 +216,7 @@ fn exit_code(class: Class) -> u8 {
 
 /// The exit of a command that returns a failure: its problem printed, its code from its class.
 fn ended(result: Result<u8, Failure>, out: &Out) -> u8 {
-    match result {
-        Ok(code) => code,
-        Err(failure) => out.problem(&failure.problem, exit_code(failure.class)),
-    }
+    result.unwrap_or_else(|failure| failure.print(out))
 }
 
 fn schema_json(words: &[String], out: &Out) -> u8 {
@@ -217,29 +225,20 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
     match documents.iter().find(|d| d.name == name) {
         Some(d) => match serde_json::to_string_pretty(&(d.schema)()) {
             Ok(text) => out.raw(&format!("{text}\n")),
-            Err(e) => out.problem(
-                &ProblemDoc::new(
-                    "internal",
-                    format!("the schema of {name} cannot be written"),
-                    500,
-                    e.to_string(),
-                    Vec::new(),
-                ),
-                1,
-            ),
+            Err(e) => Failure::internal(
+                format!("the schema of {name} cannot be written"),
+                e.to_string(),
+            )
+            .print(out),
         },
         None => {
             let known: Vec<String> = documents.iter().map(|d| d.name.replace('.', " ")).collect();
-            out.problem(
-                &ProblemDoc::new(
-                    "usage",
-                    format!("no command \"{}\" prints a JSON document", words.join(" ")),
-                    400,
-                    format!("the commands with a document: {}", known.join(", ")),
-                    vec!["bigbrotr schema json <command>".into()],
-                ),
-                2,
+            Failure::usage(
+                format!("no command \"{}\" prints a JSON document", words.join(" ")),
+                format!("the commands with a document: {}", known.join(", ")),
+                vec!["bigbrotr schema json <command>".into()],
             )
+            .print(out)
         }
     }
 }
@@ -275,7 +274,7 @@ fn with_disk_free_min(
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables).
 fn store(cmd: StoreCmd, out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match engines(out).and_then(|urls| Ok((urls, runtime(out)?))) {
+    let ((ch, pg), runtime) = match engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -297,7 +296,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
 /// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`, whose user needs only the
 /// grants of `reader`; `BIGBROTR_POSTGRES_URL` gives the schema lock and the ledger (docs/spec/cli.md#short-commands).
 fn schema_docs(out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match engines(out).and_then(|urls| Ok((urls, runtime(out)?))) {
+    let ((ch, pg), runtime) = match engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -321,22 +320,18 @@ fn derived(global: &Global, out: &Out, without: &str) -> Result<config::Derived,
     );
     match checked.valid.or(checked.unbuilt) {
         Some((_, derived)) => Ok(derived),
-        None => Err(out.problem(
-            &ProblemDoc::new(
-                "config",
-                format!("{} has an error, so {without}", global.config.display()),
-                400,
-                checked
-                    .errors
-                    .first()
-                    .map_or_else(String::new, |f| f.message.clone()),
-                vec![format!(
-                    "bigbrotr config check -c {}",
-                    global.config.display()
-                )],
-            ),
-            2,
-        )),
+        None => Err(Failure::config(
+            format!("{} has an error, so {without}", global.config.display()),
+            checked
+                .errors
+                .first()
+                .map_or_else(String::new, |f| f.message.clone()),
+            vec![format!(
+                "bigbrotr config check -c {}",
+                global.config.display()
+            )],
+        )
+        .print(out)),
     }
 }
 
@@ -352,19 +347,18 @@ fn engines(out: &Out) -> Result<(String, String), u8> {
                 .filter(|(_, v)| v.is_err())
                 .map(|(n, _)| *n)
                 .collect();
-            Err(out.problem(
-                &ProblemDoc::new(
-                    "engine-url",
-                    format!("{} not set", missing.join(" and ")),
-                    400,
-                    "the engine addresses come from the environment, never from bigbrotr.toml".into(),
-                    vec![
-                        "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
-                            .into(),
-                    ],
-                ),
-                2,
-            ))
+            Err(Failure::new(
+                Class::Usage,
+                "engine-url",
+                format!("{} not set", missing.join(" and ")),
+                400,
+                "the engine addresses come from the environment, never from bigbrotr.toml".into(),
+                vec![
+                    "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
+                        .into(),
+                ],
+            )
+            .print(out))
         }
     }
 }
@@ -375,17 +369,15 @@ fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
         .enable_all()
         .build()
         .map_err(|e| {
-            out.problem(
-                &ProblemDoc::new(
-                    "internal",
-                    "the async runtime does not start".into(),
-                    500,
-                    e.to_string(),
-                    Vec::new(),
-                ),
-                1,
-            )
+            Failure::internal("the async runtime does not start".into(), e.to_string()).print(out)
         })
+}
+
+/// The engine URLs and the runtime of a command that talks to the engines: the preamble of every such command. `Err`
+/// is the exit code after the problem is printed.
+fn engines_and_runtime(out: &Out) -> Result<((String, String), tokio::runtime::Runtime), u8> {
+    let urls = engines(out)?;
+    Ok((urls, runtime(out)?))
 }
 
 /// The exit code of a store error. A refused login or a missing grant fails again on a retry without a change: 2

@@ -24,7 +24,6 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, Level, RelayId, SessionId};
@@ -49,12 +48,12 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
-use crate::cli::Out;
+use crate::cli::{Failure, Out};
 use crate::config::{self, Relays, seeds::Seeds};
 use crate::date::Date;
 use crate::metrics::Handles;
 
-pub(crate) use health::health;
+pub(crate) use health::{health, readiness};
 
 /// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops
 /// the reads of the actors. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
@@ -81,7 +80,7 @@ enum Stopped {
     Interrupt,
 }
 
-enum Failure {
+enum Ended {
     Store(Error),
     /// The resolver or the signal handlers of the host did not start.
     Host(&'static str, std::io::Error),
@@ -90,9 +89,9 @@ enum Failure {
     Engine(String),
 }
 
-impl From<Error> for Failure {
-    fn from(e: Error) -> Failure {
-        Failure::Store(e)
+impl From<Error> for Ended {
+    fn from(e: Error) -> Ended {
+        Ended::Store(e)
     }
 }
 
@@ -103,55 +102,35 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let checked = config::check(path, Date::today(), Seeds::load());
     let Some((config, derived)) = checked.valid else {
         let detail: Vec<String> = checked.errors.iter().map(|f| f.message.clone()).collect();
-        return out.problem(
-            &ProblemDoc::new(
-                "config",
-                format!("{} is not valid", path.display()),
-                400,
-                detail.join("; "),
-                vec![format!("bigbrotr config check {}", path.display())],
-            ),
-            2,
-        );
+        return Failure::config(
+            format!("{} is not valid", path.display()),
+            detail.join("; "),
+            vec![format!("bigbrotr config check {}", path.display())],
+        )
+        .print(out);
     };
-    let urls: Vec<RelayUrl> = match &config.relays {
-        Relays::Listed(list) => list
-            .iter()
-            .filter(|u| config.networks.contains(&u.network()))
-            .cloned()
-            .collect(),
-        Relays::Discovered => {
-            return out.problem(
-                &ProblemDoc::new(
-                    "config",
-                    "collect of this build reads only a list of relays".into(),
-                    400,
-                    "\"discovered\" takes the relays of the registry from v0.3 (docs/spec/collect.md#relays)".into(),
-                    vec!["list the relays in [collect] relays".into()],
-                ),
-                2,
-            );
-        }
-    };
-    // v0.2 (docs/spec/collect.md#verification): every kind `full`, and the ephemeral kinds `skip`, the level that
+    // `config check` gives a "discovered" file as `unbuilt`, never as `valid` (`config::build::refusal`). v0.2
+    // (docs/spec/collect.md#verification): every kind `full`, and the ephemeral kinds `skip`, the level that
     // docs/spec/config.md#kinds gives an ephemeral kind that no rule names; the rules of `[collect.kinds]` apply from
-    // v0.3. Each error of `KindPolicy::new` names a rule, so with none the `else` never runs.
-    let Ok(policy) = KindPolicy::new(&[], Level::Full) else {
-        let doc = ProblemDoc::new(
-            "internal",
-            "the kind policy does not build".into(),
-            500,
+    // v0.3. Each error of `KindPolicy::new` names a rule, so with none it builds.
+    let (Relays::Listed(list), Ok(policy)) = (&config.relays, KindPolicy::new(&[], Level::Full))
+    else {
+        return Failure::internal(
+            "a valid file gives no relay list or kind policy".into(),
             String::new(),
-            Vec::new(),
-        );
-        return out.problem(&doc, 1);
+        )
+        .print(out);
     };
+    let urls: Vec<RelayUrl> = list
+        .iter()
+        .filter(|u| config.networks.contains(&u.network()))
+        .cloned()
+        .collect();
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
     let pool = flow::pools(&derived, &handles.core);
     let limits_of_governor = flow::limits(&derived, config.disk_free_min);
-    let ((ch, pg), runtime) = match crate::engines(out).and_then(|e| Ok((e, crate::runtime(out)?)))
-    {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -180,28 +159,11 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     match runtime.block_on(run(&ch, &pg, urls, admitting, pools, setup, &handles)) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
-        Err(Failure::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
-        Err(Failure::Host(what, e)) => out.problem(
-            &ProblemDoc::new(
-                "internal",
-                format!("{what} does not start"),
-                500,
-                e.to_string(),
-                Vec::new(),
-            ),
-            1,
-        ),
-        Err(Failure::Engine(host)) => out.problem(
-            &ProblemDoc::new(
-                "store-unavailable",
-                format!("the engine host {host} has no address"),
-                503,
-                "collect dials no relay before it knows every address of its engines (docs/spec/collect.md#dial-guard)"
-                    .into(),
-                vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
-            ),
-            1,
-        ),
+        Err(Ended::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
+        Err(Ended::Host(what, e)) => {
+            Failure::internal(format!("{what} does not start"), e.to_string()).print(out)
+        }
+        Err(Ended::Engine(host)) => no_address(&host, "collect").print(out),
     }
 }
 
@@ -226,18 +188,18 @@ async fn run(
     (pool, governed, bandwidth, cold_quota): (Pool, governor::Limits, Option<u64>, u64),
     setup: history::Setup,
     handles: &Handles,
-) -> Result<Stopped, Failure> {
+) -> Result<Stopped, Ended> {
     let provenance = setup.provenance;
     // Before any step: a SIGTERM during the start ends the role with nothing written.
     let mut signals = Signals::new()?;
-    let resolver = Resolver::new().map_err(|e| Failure::Host("the DNS resolver", e))?;
+    let resolver = Resolver::new().map_err(|e| Ended::Host("the DNS resolver", e))?;
     let begun = async {
         let started = start(ch, pg, urls, provenance, &handles.store).await?;
         // The governor and the relay status rows have connections of their own, so a row never waits behind an epoch
         // transaction.
         let of_governor = (connect(ch, pg).await?, Coordination::connect(pg).await?);
         // After `start`: the engines answered, so a name of the Compose network has its address now.
-        Ok::<_, Failure>((started, of_governor, engines(ch, pg, &resolver).await?))
+        Ok::<_, Ended>((started, of_governor, engines(ch, pg, &resolver).await?))
     };
     let (started, (of_governor, of_rows), engines) = tokio::select! {
         begun = begun => begun?,
@@ -527,7 +489,7 @@ async fn start(
         .await?
         .with_metrics(metrics.clone());
     repair(&store, &mut writer).await?;
-    let map = load_map(&store, admit::now_ms(), provenance).await?;
+    let map = load_map(&store, crate::date::now_ms(), provenance).await?;
     let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
@@ -603,21 +565,33 @@ async fn load_map(store: &Store, now_ms: i64, provenance: bool) -> Result<Map, E
     Ok(map)
 }
 
-/// Step 8 of the dial guard: every address of every host of the two engine URLs (docs/spec/collect.md#dial-guard).
-/// A host with no address is tried again for `ENGINES_WAIT`, as an engine that does not answer, then fails: the guard
-/// never runs without an engine address that a client can reach.
-async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>, Failure> {
+/// Step 8 of the dial guard for collect: the addresses of the hosts of the two engine URLs, each tried again for
+/// `ENGINES_WAIT`, as an engine that does not answer.
+async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>, Ended> {
     let hosts = engine_hosts(ch, pg)?;
+    engine_addresses(&hosts, resolver, ENGINES_WAIT)
+        .await
+        .map_err(Ended::Engine)
+}
+
+/// Step 8 of the dial guard: every address of every engine host (docs/spec/collect.md#dial-guard). A host with no
+/// address is tried again until `wait` has passed since the first lookup, then is the `Err`: the guard never runs
+/// without an engine address that a client can reach.
+pub(crate) async fn engine_addresses(
+    hosts: &[String],
+    resolver: &Resolver,
+    wait: Duration,
+) -> Result<Vec<IpAddr>, String> {
     let first = Instant::now();
     let mut addresses = Vec::new();
     for host in hosts {
         loop {
-            match resolver.engine(&host).await {
+            match resolver.engine(host).await {
                 Some(ips) => {
                     addresses.extend(ips);
                     break;
                 }
-                None if first.elapsed() >= ENGINES_WAIT => return Err(Failure::Engine(host)),
+                None if first.elapsed() >= wait => return Err(host.clone()),
                 None => {
                     tracing::warn!(host, "an engine host has no address; collect tries again");
                     tokio::time::sleep(ENGINES_RETRY).await;
@@ -626,6 +600,18 @@ async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>,
         }
     }
     Ok(addresses)
+}
+
+/// The problem of an engine host with no address, for `who`, the command that dials no relay without it.
+pub(crate) fn no_address(host: &str, who: &str) -> Failure {
+    Failure::unavailable(
+        "store-unavailable",
+        format!("the engine host {host} has no address"),
+        format!(
+            "{who} dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"
+        ),
+        vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
+    )
 }
 
 /// The engines, tried again for `ENGINES_WAIT` while they do not answer; a URL that cannot be read fails at once.
@@ -682,7 +668,7 @@ fn chain_ended(ended: Result<Result<(), Error>, JoinError>) -> Result<(), Error>
 }
 
 /// The chain ended before the stage: while rows can still come, only `CollectLocked` ends it (`chain::run`).
-fn lost(ended: Result<Result<(), Error>, JoinError>) -> Failure {
+fn lost(ended: Result<Result<(), Error>, JoinError>) -> Ended {
     chain_ended(ended)
         .err()
         .unwrap_or(Error::CollectLocked)
@@ -717,13 +703,13 @@ impl Ids for StoreIds {
 /// docs/spec/code.md#replay) also answers the names of `BB_TEST_HOSTS`, `name=ip,…` (a name given twice has both
 /// answers), for the relays and for the engine hosts: the process tests reach their replay relays by names that the
 /// URL rules accept, while the URL rules refuse a loopback address in every build.
-struct Resolver {
+pub(crate) struct Resolver {
     host: HostResolver,
     fixed: HashMap<String, Vec<IpAddr>>,
 }
 
 impl Resolver {
-    fn new() -> std::io::Result<Resolver> {
+    pub(crate) fn new() -> std::io::Result<Resolver> {
         let test_build = Guard::default()
             .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
             .is_ok();
@@ -781,8 +767,8 @@ struct Signals {
 }
 
 impl Signals {
-    fn new() -> Result<Signals, Failure> {
-        let handler = |kind| signal(kind).map_err(|e| Failure::Host("a signal handler", e));
+    fn new() -> Result<Signals, Ended> {
+        let handler = |kind| signal(kind).map_err(|e| Ended::Host("a signal handler", e));
         Ok(Signals {
             term: handler(SignalKind::terminate())?,
             interrupt: handler(SignalKind::interrupt())?,
@@ -797,8 +783,9 @@ impl Signals {
     }
 }
 
+// Test code only: the NIP-77 harness that the tests of `history` and `scheduler` share.
 #[cfg(test)]
-mod neg;
+mod neg_tests;
 
 #[cfg(test)]
 mod tests {
@@ -892,7 +879,7 @@ mod tests {
         )
         .await;
         match got {
-            Err(Failure::Engine(host)) => assert_eq!(host, "fe80::1%bb-no-such-if"),
+            Err(Ended::Engine(host)) => assert_eq!(host, "fe80::1%bb-no-such-if"),
             Err(_) => panic!("another failure"),
             Ok(ips) => panic!("{ips:?}"),
         }

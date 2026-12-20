@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bigbrotr_store::Store;
 use bigbrotr_store::testkit::TempDb;
 use tokio::task::JoinHandle;
 
@@ -230,20 +231,6 @@ fn listen_address() {
     const { assert!(COLLECT_PORT > 1023) };
 }
 
-// Property: W 30,000 ms before the clock value is ready, 30,001 ms is not, and the line gives the age; no W is
-// not ready.
-// Source of truth: docs/spec/collect.md#start-stop-crash ("acknowledged in the last 30 s").
-#[test]
-fn old_w_is_not_ready() {
-    let now = 1_800_000_000_000;
-    assert_eq!(ready(Some(now - 30_000), now), Ok(()));
-    assert_eq!(
-        ready(Some(now - 30_001), now),
-        Err("W is 30,001 ms old, over 30,000 ms".into())
-    );
-    assert!(ready(None, now).is_err());
-}
-
 /// A TCP proxy to PostgreSQL that the test turns off (every connection cut, every new one closed) and on.
 struct Proxy {
     addr: SocketAddr,
@@ -285,10 +272,12 @@ impl Proxy {
 }
 
 // Property: `/readyz` follows the engine: ready with a W of now; not ready, naming PostgreSQL, while PostgreSQL
-// does not answer; ready again when it is back; not ready with the age when the `batch` row is 31 s old.
+// does not answer, with the text of `bigbrotr health collect`, which holds the cause under the error of the engine
+// client; ready again when it is back; not ready with the age when the `batch` row is 31 s old.
 // Source of truth: docs/spec/deploy.md#monitoring (`/readyz`: engines reachable and an epoch acknowledged in the
-// last 30 s; else 503 with the reason); `batch` rows written by this SQL with the clock of PostgreSQL, the clock
-// of this host.
+// last 30 s; else 503 with the reason); the owner's choice of 2026-12-18 on #1671 (`/readyz` uses the check of
+// `health collect` with its cause text); the error of `Store::connect` on the same URL, read here; `batch` rows
+// written by this SQL with the clock of PostgreSQL, the clock of this host.
 #[tokio::test]
 async fn readyz_follows_the_engine() {
     let db = TempDb::new().await;
@@ -318,6 +307,7 @@ async fn readyz_follows_the_engine() {
     assert_eq!(status, 503);
     assert!(body.contains("PostgreSQL"), "{body}");
     assert!(!body.contains("bigbrotr:bigbrotr"), "{body}");
+
     proxy.set(true);
     assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
 
@@ -328,6 +318,31 @@ async fn readyz_follows_the_engine() {
     let (status, body) = get(addr, "/readyz").await;
     assert_eq!(status, 503);
     assert!(body.starts_with("collect is not ready: W is 31,"), "{body}");
+
+    // PostgreSQL at port 0, where no socket can listen: every connection is refused, the same way each time, also
+    // while other tests take ports.
+    let urls = (
+        format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        format!("{login}@127.0.0.1:0/{}", db.name()),
+    );
+    let (addr, _stop, _task) = server(Readiness::new(Ok(urls.clone()))).await;
+    let (status, body) = get(addr, "/readyz").await;
+    assert_eq!(status, 503);
+    let health = crate::collect::readiness(&urls.0, &urls.1)
+        .await
+        .unwrap_err();
+    assert_eq!(body, format!("{health}\n"));
+    // The cause under the error of the client, which its own text does not say.
+    let e = Store::connect(&urls.0, &urls.1).await.err().unwrap();
+    let mut causes = Vec::new();
+    let mut next = std::error::Error::source(&e);
+    while let Some(c) = next {
+        causes.push(c.to_string());
+        next = c.source();
+    }
+    let deepest = causes.last().unwrap();
+    assert!(!e.to_string().contains(deepest.as_str()), "{e}: {causes:?}");
+    assert!(body.contains(deepest.as_str()), "{body}");
 }
 
 /// A listener on a port of its own on 127.0.0.1, for `beside`.

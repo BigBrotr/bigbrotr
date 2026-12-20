@@ -32,8 +32,8 @@ pub(crate) use derived::{
 use filters::Filters;
 use kinds::{Kinds, Left, Rule};
 use seeds::Seeds;
-pub(crate) use size::gb;
-use size::{GB, KIB, SizeError};
+pub(crate) use size::GB;
+use size::{KIB, SizeError};
 
 /// The release whose keys this binary reads.
 const RELEASE: &str = "v0.3";
@@ -1056,39 +1056,81 @@ impl File {
         Some(kinds)
     }
 
-    /// A size string; `example` is the form a fix proposes.
-    fn size(&mut self, key: &str, item: &Item<'_>, example: &str) -> Option<u64> {
-        let at = item.span().start;
-        let written = self.written(item);
-        let short = key.rsplit('.').next().unwrap_or(key);
-        let result = match item.get_ref() {
-            DeValue::String(s) => size::parse(s),
-            DeValue::Integer(_) | DeValue::Float(_) => Err(SizeError::NoUnit),
+    /// The text of a value that is written in quotes with its unit: a size, a percent or a rate. A bare number and a
+    /// value of another type are errors of `key`, worded by `fixes`.
+    fn unit_text<'i>(
+        &mut self,
+        key: &str,
+        item: &'i Item<'_>,
+        fixes: &Fixes<'_>,
+    ) -> Option<&'i str> {
+        match item.get_ref() {
+            DeValue::String(s) => Some(s.as_ref()),
+            DeValue::Integer(_) | DeValue::Float(_) => {
+                let digits = self.written(item);
+                self.bare(key, item, fixes, &digits)
+            }
             _ => {
-                let message = format!(
-                    "{short} = {written}: wrong type; write a size in quotes, such as \"{example}\""
-                );
-                self.error_at(key, at, "type", message);
-                return None;
-            }
-        };
-        match result {
-            Ok(bytes) => Some(bytes),
-            Err(SizeError::NoUnit) => {
-                let digits = written.trim_matches('"');
-                let message = format!(
-                    "{short} = {written}: a bare number has no unit; write \"{digits}GB\" or \"{digits}GiB\""
-                );
-                self.error_at(key, at, "unit", message);
-                None
-            }
-            Err(e) => {
-                let message =
-                    format!("{short} = {written}: {e}; write a size such as \"{example}\"");
-                self.error_at(key, at, "unit", message);
+                let message = format!("{}: wrong type; {}", self.said(key, item), fixes.wrong);
+                self.error_at(key, item.span().start, "type", message);
                 None
             }
         }
+    }
+
+    /// `text` as a size of `key`: with no unit the bare-number error of `digits`, another error worded by `fixes`.
+    fn unit_size(
+        &mut self,
+        key: &str,
+        item: &Item<'_>,
+        (text, digits): (&str, &str),
+        fixes: &Fixes<'_>,
+    ) -> Option<u64> {
+        match size::parse(text) {
+            Ok(bytes) => Some(bytes),
+            Err(SizeError::NoUnit) => self.bare(key, item, fixes, digits),
+            Err(e) => {
+                let message = format!("{}: {e}; {}", self.said(key, item), fixes.other);
+                self.error_at(key, item.span().start, "unit", message);
+                None
+            }
+        }
+    }
+
+    /// The error of the bare number `digits` as the value of `key`.
+    fn bare<T>(
+        &mut self,
+        key: &str,
+        item: &Item<'_>,
+        fixes: &Fixes<'_>,
+        digits: &str,
+    ) -> Option<T> {
+        let message = format!(
+            "{}: a bare number has no unit; write {}",
+            self.said(key, item),
+            (fixes.bare)(digits)
+        );
+        self.error_at(key, item.span().start, "unit", message);
+        None
+    }
+
+    /// `<short key> = <the value as written>`, the start of an error of a value.
+    fn said(&self, key: &str, item: &Item<'_>) -> String {
+        let short = key.rsplit('.').next().unwrap_or(key);
+        format!("{short} = {}", self.written(item))
+    }
+
+    /// A size string; `example` is the form a fix proposes.
+    fn size(&mut self, key: &str, item: &Item<'_>, example: &str) -> Option<u64> {
+        let fixes = Fixes {
+            bare: &|d| format!("\"{d}GB\" or \"{d}GiB\""),
+            wrong: format!("write a size in quotes, such as \"{example}\""),
+            other: format!("write a size such as \"{example}\""),
+        };
+        let text = self.unit_text(key, item, &fixes)?;
+        // The digits of the fix are those of the file: the value as written, without its double quotes.
+        let written = self.written(item);
+        self.unit_size(key, item, (text, written.trim_matches('"')), &fixes)
     }
 
     fn event_size(&mut self, item: &Item<'_>) -> Option<u64> {
@@ -1213,21 +1255,12 @@ impl File {
         let at = item.span().start;
         let written = self.written(item);
         let fix = "write \"auto\", a size such as \"200GB\" or a percent such as \"15%\"";
-        let text = match item.get_ref() {
-            DeValue::String(s) => s.as_ref(),
-            DeValue::Integer(_) | DeValue::Float(_) => {
-                let message = format!(
-                    "disk_free_min = {written}: a bare number has no unit; write \"{written}GB\" or \"{written}%\""
-                );
-                self.error_at(key, at, "unit", message);
-                return None;
-            }
-            _ => {
-                let message = format!("disk_free_min = {written}: wrong type; {fix}");
-                self.error_at(key, at, "type", message);
-                return None;
-            }
+        let fixes = Fixes {
+            bare: &|d| format!("\"{d}GB\" or \"{d}%\""),
+            wrong: fix.to_owned(),
+            other: fix.to_owned(),
         };
+        let text = self.unit_text(key, item, &fixes)?;
         if text == "auto" {
             return Some(DiskFreeMin::Auto);
         }
@@ -1247,81 +1280,44 @@ impl File {
             self.error_at(key, at, "disk-free-min", message);
             return None;
         }
-        match size::parse(text) {
-            Ok(bytes) => Some(DiskFreeMin::Bytes(bytes)),
-            Err(SizeError::NoUnit) => {
-                let message = format!(
-                    "disk_free_min = {written}: a bare number has no unit; write \"{text}GB\" or \"{text}%\""
-                );
-                self.error_at(key, at, "unit", message);
-                None
-            }
-            Err(e) => {
-                self.error_at(
-                    key,
-                    at,
-                    "unit",
-                    format!("disk_free_min = {written}: {e}; {fix}"),
-                );
-                None
-            }
-        }
+        self.unit_size(key, item, (text, text), &fixes)
+            .map(DiskFreeMin::Bytes)
     }
 
     /// `bandwidth` (a rate) or `transfer_per_month` (a size); `"0"` is no limit, `None` inside.
     fn limit(&mut self, key: &str, item: &Item<'_>, quantity: Quantity) -> Option<Option<u64>> {
-        let at = item.span().start;
-        let written = self.written(item);
-        let short = key.rsplit('.').next().unwrap_or(key);
-        let (example, unit) = match quantity {
+        let (example, per) = match quantity {
             Quantity::Rate => ("5MB/s", "MB/s"),
             Quantity::Size => ("500GB", "GB"),
         };
-        let bare = |file: &mut File, digits: &str| {
-            let message = format!(
-                "{short} = {written}: a bare number has no unit; write \"{digits}{unit}\", or \"0\" for no limit"
-            );
-            file.error_at(key, at, "unit", message);
-            None
+        let fixes = Fixes {
+            bare: &|d| format!("\"{d}{per}\", or \"0\" for no limit"),
+            wrong: format!("write a value in quotes, such as \"{example}\", or \"0\" for no limit"),
+            other: format!("write a value such as \"{example}\""),
         };
-        let text = match item.get_ref() {
-            DeValue::String(s) if s == "0" => return Some(None),
-            DeValue::String(s) => s.as_ref(),
-            DeValue::Integer(_) | DeValue::Float(_) => return bare(self, &written),
-            _ => {
-                let message = format!(
-                    "{short} = {written}: wrong type; write a value in quotes, such as \"{example}\", or \"0\" for \
-                     no limit"
-                );
-                self.error_at(key, at, "type", message);
-                return None;
-            }
-        };
+        let text = self.unit_text(key, item, &fixes)?;
+        if text == "0" {
+            return Some(None);
+        }
         let size = match quantity {
             Quantity::Size => text,
             Quantity::Rate => match text.strip_suffix("/s") {
                 Some(t) => t,
-                None if text.bytes().all(|b| b.is_ascii_digit()) => return bare(self, text),
+                None if text.bytes().all(|b| b.is_ascii_digit()) => {
+                    return self.bare(key, item, &fixes, text);
+                }
                 None => {
                     let message = format!(
-                        "{short} = {written}: a rate is a size a second; write a rate such as \"{example}\""
+                        "{}: a rate is a size a second; write a rate such as \"{example}\"",
+                        self.said(key, item)
                     );
-                    self.error_at(key, at, "unit", message);
+                    self.error_at(key, item.span().start, "unit", message);
                     return None;
                 }
             },
         };
-        match size::parse(size) {
-            Ok(0) => Some(None),
-            Ok(bytes) => Some(Some(bytes)),
-            Err(SizeError::NoUnit) => bare(self, size),
-            Err(e) => {
-                let message =
-                    format!("{short} = {written}: {e}; write a value such as \"{example}\"");
-                self.error_at(key, at, "unit", message);
-                None
-            }
-        }
+        self.unit_size(key, item, (size, size), &fixes)
+            .map(|bytes| (bytes > 0).then_some(bytes))
     }
 }
 
@@ -1370,25 +1366,14 @@ fn kind_left(name: &str) -> Result<Left, String> {
     }
 }
 
-/// GB with one decimal: the computed need.
-pub(crate) fn gb1(bytes: u64) -> String {
-    let tenths = (bytes + GB / 20) / (GB / 10);
-    format!("{}.{}", tenths / 10, tenths % 10)
-}
-
-/// GB with no decimals when whole: `"6GB"`, `10 GB`.
-fn gb_short(bytes: u64) -> String {
-    if bytes.is_multiple_of(GB) {
-        (bytes / GB).to_string()
-    } else {
-        gb(bytes)
-    }
-}
-
-/// `3.0 M`.
-fn millions(n: u64) -> String {
-    let tenths = (n + 50_000) / 100_000;
-    format!("{}.{} M", tenths / 10, tenths % 10)
+/// How a key of a size, a percent or a rate words the fix of each error of its value (docs/spec/config.md#errors).
+struct Fixes<'a> {
+    /// The fix of a bare number: the forms with a unit of its digits.
+    bare: &'a dyn Fn(&str) -> String,
+    /// The fix of a value of another type.
+    wrong: String,
+    /// The fix of any other error of the size.
+    other: String,
 }
 
 #[derive(Clone, Copy)]
@@ -1445,6 +1430,11 @@ fn distance(a: &str, b: &str) -> usize {
     }
     row[b.len()]
 }
+
+// `config check` on files, in process: a file of `tests/` beside the process tests of the command line.
+#[cfg(test)]
+#[path = "../../tests/config/check.rs"]
+mod check_tests;
 
 #[cfg(test)]
 mod tests {

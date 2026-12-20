@@ -18,16 +18,17 @@ use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
-use bigbrotr_net::dial::{DialError, Guard, HostResolver, Resolve};
+use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::engine_hosts;
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::cli::{Out, Style};
+use crate::cli::{Class as Exit, Failure, Out, Style};
+use crate::collect::{Resolver, engine_addresses, no_address};
 use crate::config::MESSAGE_POOL;
-use crate::render::thousands;
+use crate::render::form::thousands;
 
 /// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
 /// and silence (30 s), 160 s for four steps. A relay that keeps a step alive with bytes and never ends it, or a NIP-77
@@ -101,19 +102,17 @@ pub(crate) fn command(input: &str, out: &Out) -> u8 {
         Err(failure) => return crate::ended(Err(failure), out),
     };
     if url.network() != Network::Clearnet {
-        return out.problem(
-            &ProblemDoc::new(
-                "not-applicable",
-                format!("{url} is a {} relay", url.network().as_str()),
-                400,
-                "this build dials clearnet relays only; overlay networks come with v0.5".into(),
-                Vec::new(),
-            ),
-            2,
-        );
+        return Failure::new(
+            Exit::Usage,
+            "not-applicable",
+            format!("{url} is a {} relay", url.network().as_str()),
+            400,
+            "this build dials clearnet relays only; overlay networks come with v0.5".into(),
+            Vec::new(),
+        )
+        .print(out);
     }
-    let ((ch, pg), runtime) = match crate::engines(out).and_then(|e| Ok((e, crate::runtime(out)?)))
-    {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -122,8 +121,11 @@ pub(crate) fn command(input: &str, out: &Out) -> u8 {
         Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
     };
     let result = runtime.block_on(async {
-        let engines = engines(&hosts).await?;
-        let resolver = HostResolver::from_host().map_err(|e| Fail::Host(e.to_string()))?;
+        // The resolver of collect: the same lookup of the engine hosts and of the relays.
+        let resolver = Resolver::new().map_err(Fail::Host)?;
+        let engines = engine_addresses(&hosts, &resolver, Duration::ZERO)
+            .await
+            .map_err(Fail::Engine)?;
         let guard = Guard::default().with_engines(engines);
         let interrupted = async {
             // A handler that does not start leaves the probe to its deadline.
@@ -144,51 +146,17 @@ pub(crate) fn command(input: &str, out: &Out) -> u8 {
     match result {
         Ok(Ok(doc)) => out.document(&doc, |style| text(&doc, style)),
         Ok(Err(no)) => out.problem(&problem(&url, &no), exit(&no)),
-        Err(Fail::Engine(host)) => out.problem(
-            &ProblemDoc::new(
-                "store-unavailable",
-                format!("the engine host {host} has no address"),
-                503,
-                "the probe dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"
-                    .into(),
-                vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
-            ),
-            1,
-        ),
-        Err(Fail::Host(e)) => out.problem(
-            &ProblemDoc::new(
-                "internal",
-                "the DNS resolver does not start".into(),
-                500,
-                e,
-                Vec::new(),
-            ),
-            1,
-        ),
+        Err(Fail::Engine(host)) => no_address(&host, "the probe").print(out),
+        Err(Fail::Host(e)) => {
+            Failure::internal("the DNS resolver does not start".into(), e.to_string()).print(out)
+        }
     }
 }
 
 /// The host of the command failed before a dial.
 enum Fail {
     Engine(String),
-    Host(String),
-}
-
-/// Step 8 of the dial guard: every address of every engine host, as its client reaches it (`lookup_host`). A host
-/// with no address fails: the guard never runs without an engine address that a client can reach.
-async fn engines(hosts: &[String]) -> Result<Vec<IpAddr>, Fail> {
-    let mut addresses = Vec::new();
-    for host in hosts {
-        let ips: Vec<IpAddr> = tokio::net::lookup_host((host.as_str(), 0))
-            .await
-            .map(|found| found.map(|a| a.ip()).collect())
-            .unwrap_or_default();
-        if ips.is_empty() {
-            return Err(Fail::Engine(host.clone()));
-        }
-        addresses.extend(ips);
-    }
-    Ok(addresses)
+    Host(std::io::Error),
 }
 
 /// The probe of `url` by the history part of an actor of its own, with `ids` for step 4. Ends with a class, or

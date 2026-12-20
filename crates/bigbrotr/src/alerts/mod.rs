@@ -6,7 +6,7 @@
 use bigbrotr_store::pg::rows::relay_status::Listed;
 
 use crate::config::Derived;
-use crate::render::size;
+use crate::render::form::size;
 use crate::status::stages::{CHAIN_HOT, PARTS_HOT};
 use crate::status::{self, Rows, STALE_MS, Unread};
 

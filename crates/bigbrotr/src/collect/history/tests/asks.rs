@@ -803,7 +803,7 @@ async fn recovery_windows_bounded() {
                 .execute()
                 .await
                 .unwrap();
-            let stored = runner.store.recoveries().await.unwrap();
+            let stored = runner.parts.store.recoveries().await.unwrap();
             assert_eq!(stored[&relay], (0..1_000).map(window).collect::<Vec<_>>());
         }
         for i in 0..1_001 {
@@ -824,7 +824,7 @@ async fn recovery_windows_bounded() {
             Some(_) => vec![window(1_000)],
         };
         assert_eq!(held(&runner), expected, "since {since:?}");
-        for a in read_actors(&runner.actors).values() {
+        for a in read_actors(&runner.parts.actors).values() {
             a.stop(Stop::Removed);
         }
     }
