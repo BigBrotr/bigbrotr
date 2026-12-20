@@ -921,7 +921,7 @@ async fn end_journal(pg: &tokio_postgres::Client, epoch: &Epoch) -> Result<(), E
     let own = if entries.is_empty() {
         epoch_journal::absent(pg, epoch.number()).await?
     } else {
-        epoch_journal::delete(pg, epoch.number(), epoch.ins(), &entries).await?
+        epoch_journal::delete(pg, epoch.number(), epoch.ins(), &entries, &[]).await?
     };
     if own {
         Ok(())

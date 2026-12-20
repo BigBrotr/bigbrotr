@@ -187,6 +187,11 @@ pub const POSTGRES: &[Migration] = &[
         name: "collect_stop",
         sql: include_str!("../../../../migrations/postgres/0007_collect_stop.sql"),
     },
+    Migration {
+        version: 8,
+        name: "journal_samples",
+        sql: include_str!("../../../../migrations/postgres/0008_journal_samples.sql"),
+    },
 ];
 
 /// The migrations that one run knows: the files of this binary, or in a test those and a file of the test after them.
