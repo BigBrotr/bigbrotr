@@ -877,7 +877,7 @@ One host is the product. Each role needs only two addresses, `BIGBROTR_CLICKHOUS
 
 | Layout | Status |
 |---|---|
-| serve or the engines on a second host | a later row ([ROADMAP.md](../../ROADMAP.md)): one host is measured too small for serve beside collect |
+| serve or the engines on a second host | a later row ([ROADMAP.md](../../ROADMAP.md)): one host is measured too small for serve beside collect. An engine there can be on a public address that changes, so each role then resolves the engine hosts of the dial guard again while it runs, not once per start ([collect.md#dial-guard](collect.md#dial-guard)) |
 | two collect roles on one database | not supported: a stated limit. The dedupe map and the flow control live in the RAM of one process. |
 | two census or two maintain roles on one database | not supported: a stated limit (double probes, double jobs); a second census exits on its advisory lock ([census.md#life-cycle](census.md#life-cycle)) |
 | a cluster of ClickHouse nodes | not on the plan |
@@ -892,7 +892,7 @@ These are configuration and documentation, not code. Each comes back when its tr
 
 | Row | What it would be | Trigger |
 |---|---|---|
-| Roles under systemd with external engines | the static binary as the four roles, with a systemd template, the grants SQL and the ClickHouse config printed for the user's engines | a user cannot run Compose |
+| Roles under systemd with external engines | the static binary as the four roles, with a systemd template, the grants SQL and the ClickHouse config printed for the user's engines; the dial guard resolves the engine hosts again while a role runs, as for a second host ([#more-than-one-host](#more-than-one-host)) | a user cannot run Compose |
 | Read replica | a ClickHouse replica that serve reads from | reads of a real installation slow the writer despite the reader limits |
 | Object storage disk | a ClickHouse S3 disk for old partitions | a real installation outgrows its local disks |
 | Helm chart, Kubernetes | a chart for the same services | a user runs Kubernetes and asks |
