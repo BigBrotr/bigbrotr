@@ -745,6 +745,24 @@ fn asks_history(msg: &wire::ClientMsg) -> bool {
     }
 }
 
+/// The method of the stored events of a `REQ` answer: `Probe` for the one filter of step 3 of the probe of collect
+/// (`until` and `limit` 1, nothing else), else `Req`.
+fn req_method(filters: &[Filter]) -> Method {
+    match filters {
+        [f] if f.until.is_some()
+            && f.limit == Some(1)
+            && f.since.is_none()
+            && f.ids.is_none()
+            && f.authors.is_none()
+            && f.kinds.is_none()
+            && f.tags.is_empty() =>
+        {
+            Method::Probe
+        }
+        _ => Method::Req,
+    }
+}
+
 /// A subscription that asks no stored event: every filter has `limit` 0, as a live subscription of collect.
 fn live_only(filters: &[Filter]) -> bool {
     !filters.is_empty() && filters.iter().all(|f| f.limit == Some(0))
@@ -1256,8 +1274,9 @@ impl Relay {
                         take[i] = true;
                     }
                 }
+                let method = req_method(&filters);
                 for (e, _) in self.stored.iter().zip(take).filter(|(_, t)| *t) {
-                    c.send_event(&sub, e, Method::Req);
+                    c.send_event(&sub, e, method);
                     if mode == Some(Hostile::ForgedCopy) {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
                     }
@@ -1924,8 +1943,9 @@ impl Relay {
                 filters,
                 events: Ok(events),
             } => {
+                let method = req_method(&filters);
                 for (id, json) in events {
-                    c.send_copies(&wire::event_json_msg(&sub, &json), Method::Req, vec![id]);
+                    c.send_copies(&wire::event_json_msg(&sub, &json), method, vec![id]);
                 }
                 c.send_text(&wire::eose_msg(&sub));
                 self.counters.eoses += 1;

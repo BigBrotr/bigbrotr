@@ -2098,7 +2098,7 @@ mod row0 {
     /// The store of the events, each on the relays given, built as the history export gives it, in a folder of its
     /// own; one relay per rank.
     pub(super) struct TempStore {
-        dir: PathBuf,
+        pub(super) dir: PathBuf,
         pub(super) store: Arc<Store>,
     }
 
@@ -3448,16 +3448,19 @@ fn row3_clock_starts_at_history() {
     assert!(server.history_started(2).is_some());
 }
 
-// Property: after `close_history` a relay with a history store refuses each new history request (a `REQ` of which
-// one filter has `since` and a `limit` above 0, beside an `ids` filter too; a `COUNT`; a `NEG-OPEN`) and still answers
-// the reconciliation that was open before (race), a fetch by `ids` and a live subscription (`limit` 0) with its live
-// copies (restricted: only history closes). Source of truth: the frames on the sockets.
+// Property: the served log names the copy of step 3 of the probe of collect (`until` and `limit` 1, nothing else)
+// `probe`, of which collect writes no copy, and every other `REQ` answer `req`, also one that adds `kinds` to that
+// filter (hostile). After `close_history` a relay with a history store refuses each new history request (a `REQ` of
+// which one filter has `since` and a `limit` above 0, beside an `ids` filter too; a `COUNT`; a `NEG-OPEN`) and still
+// answers the reconciliation that was open before (race), a fetch by `ids` and a live subscription (`limit` 0) with
+// its live copies (restricted: only history closes). Source of truth: the frames on the sockets and the lines of the
+// served log.
 #[test]
 fn row3_history_closes() {
     use std::net::Ipv4Addr;
     use std::sync::Arc;
 
-    use bigbrotr_replay::{Class, Config, History, Nip77, Rate, Server};
+    use bigbrotr_replay::{Class, Config, History, Nip77, Rate, ServedLog, Server};
     use negentropy::{Negentropy, NegentropyStorageVector};
     use tokio_tungstenite::tungstenite::Message;
 
@@ -3474,7 +3477,7 @@ fn row3_history_closes() {
         rate: Rate::off(),
         hostile: Vec::new(),
         classes: vec![Class::Nip77(Nip77::default()), Class::Paged],
-        served_log: None,
+        served_log: Some(ServedLog::create(&store.dir.join("served.log")).unwrap()),
     };
     let history = History {
         store: Arc::clone(&store.store),
@@ -3487,6 +3490,31 @@ fn row3_history_closes() {
             history,
         ))
         .unwrap();
+    let mut paged = row0::connect(&server, 1);
+    for (sub, filter, method) in [
+        ("probe", json!({"until": row0::T + 9, "limit": 1}), "probe"),
+        (
+            "kinds",
+            json!({"until": row0::T + 9, "limit": 1, "kinds": [1]}),
+            "req",
+        ),
+        (
+            "page",
+            json!({"since": row0::T, "until": row0::T + 9, "limit": 1}),
+            "req",
+        ),
+    ] {
+        assert_eq!(
+            row0::events(&mut paged, &json!(["REQ", sub, filter])).len(),
+            1
+        );
+        let log = std::fs::read_to_string(store.dir.join("served.log")).unwrap();
+        assert_eq!(
+            log.lines().last().unwrap().split('\t').nth(2),
+            Some(method),
+            "{sub}: {log}"
+        );
+    }
     let mut set = NegentropyStorageVector::new();
     set.seal().unwrap();
     let init = row0::hex(&Negentropy::owned(set, 0).unwrap().initiate().unwrap());
