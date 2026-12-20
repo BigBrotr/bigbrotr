@@ -350,18 +350,6 @@ fn gap_events(n: usize, end: u64, kind: u16, tag: &str) -> Vec<Event> {
         .collect()
 }
 
-/// The ids of `relay` in `sightings`, in hex.
-async fn sighted_on(db: &TempDb, relay: RelayId) -> BTreeSet<String> {
-    db.clickhouse()
-        .query("SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ?")
-        .bind(relay.0)
-        .fetch_all::<String>()
-        .await
-        .unwrap()
-        .into_iter()
-        .collect()
-}
-
 /// A closed history row of `relay` by `method` holds `[w.0, w.1)` whole and ended `ok`.
 async fn covers(db: &TempDb, relay: RelayId, method: &str, w: (u64, u64)) -> bool {
     rows(db, relay)
@@ -453,7 +441,7 @@ async fn gap_above_page_asked_again() {
         )
         .await;
         role.until("a sighting of each event of the gap", || async {
-            sighted_on(&db, *relay).await.is_superset(&hex_ids(&events))
+            sighted(&db, *relay).await.is_superset(&hex_ids(&events))
         })
         .await;
     }
@@ -523,7 +511,7 @@ async fn recovery_window_after_restart() {
     .await;
     let events: Vec<Event> = first.into_iter().chain(second).collect();
     role.until("a sighting of each event of both gaps", || async {
-        sighted_on(&db, relay).await.is_superset(&hex_ids(&events))
+        sighted(&db, relay).await.is_superset(&hex_ids(&events))
     })
     .await;
     steps_on(&mut role, 20).await;
@@ -568,8 +556,12 @@ async fn recovery_window_keeps_cursor() {
     ];
     let (net, relays, mut role) = role_on(&db, &classes, 0).await;
     let (open, shut) = (relays[0].0, relays[1].0);
-    let pos = cursor(&db, open).await;
-    assert_eq!(pos, Some(i64::try_from(START_S - 3_600).unwrap()));
+    // The cursor commits in PostgreSQL with the epoch of the row, after the row is in ClickHouse.
+    let pos = Some(i64::try_from(START_S - 3_600).unwrap());
+    role.until("the cursor of the first session of relay 0", || async {
+        cursor(&db, open).await == pos
+    })
+    .await;
     assert_eq!(with_status(&db, shut, "refused_auth").await, 1);
     assert_eq!(cursor(&db, shut).await, None);
     let day = 86_400 / STEP_S + 1;
@@ -678,7 +670,7 @@ async fn recovery_window_hostile() {
     )
     .await;
     role.until("a sighting of each event of the gap", || async {
-        sighted_on(&db, relay).await.is_superset(&hex_ids(&events))
+        sighted(&db, relay).await.is_superset(&hex_ids(&events))
     })
     .await;
     role.stop().await;
