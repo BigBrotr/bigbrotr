@@ -873,6 +873,8 @@ Why these values: khatru's defaults allow 1 new connection per 5 min per IP and 
 
 Shared CDN addresses are exempt from the socket caps, not from the open rate, because thousands of unrelated hosts share them (3,993 URLs of the test corpus on Cloudflare, measured). An address is a CDN address when it is inside the published address ranges of a CDN provider that publishes them, Cloudflare first. The release ships these ranges in one small file, `config/cdn-ranges.txt`, made by `gates/seeds/` from the providers' published lists together with `config/seeds.txt`, refreshed by a pull request before each release; the release check refuses either file when it is older than 60 days ([code.md](code.md)). No ASN database and no file from the user is needed. Every other rule still holds for a CDN address. Why caps: one non-CDN address of the test corpus carries 52 host names (1,522 URLs), another 20 hosts (288 URLs), and 8 addresses carry 10 or more hosts (measured on the test corpus).
 
+**New connections of the host.** Beside the 4 opens a second of each address, every open waits for its turn in the pace of the host, `[resources] new_connections_per_second` ([config.md#resources](config.md#resources)). collect opens one connection every ⌈4,000 / (3 × value)⌉ ms over all addresses (3/4 of the value; 67 ms at the default 20), and the census one every ⌈4,000 / value⌉ ms ([census.md#pace](census.md#pace)). A host name with both address families takes two turns. The wait is no part of the open timeout. A start with 1,812 live sockets opens them in about 2.6 min at 20 (estimate); a relay that is not open yet has no live arrival times, and its gap returns as `req` ([#live](#live)).
+
 **Per relay:**
 
 | Limit | Value (start value) | When exceeded |
@@ -896,7 +898,7 @@ These are constants in the code, not configuration keys ([config.md#constants](c
 
 Tests: `addr::table_matches_spec` (the per-address table in the code equals this one), `addr::cdn_exempt` (an address inside the shipped ranges has no socket cap; one outside has), `host::budget_enforced` (a replay host with 40 relays counts the connections and requests of both roles over 2 h: never above 12 an hour per relay, 60 an hour per host, 20 requests a minute), `host::refused_wins` (a host that answers 429 with `Retry-After: 120` gets nothing new for 120 s with budget left), `host::cli_in_budget` (`relay probe` and `relay check` on a host at its hourly ceiling wait; their connections are counted).
 
-Release: v0.1 (4 opens a second per address), v0.2 (per relay, the per-address table, the request ceiling), v0.3 (the connection budget shared with the census and the CLI, the refusal counters, the shipped CDN ranges, the refusal measure from `checks` rows).
+Release: v0.1 (4 opens a second per address), v0.2 (per relay, the per-address table, the request ceiling), v0.3 (the connection budget shared with the census and the CLI, the pace of new connections of the host, the refusal counters, the shipped CDN ranges, the refusal measure from `checks` rows).
 
 Open: every value of this section is a start value; the 7-day run of v1.0 sets them from the refusal measure, and the soak on staging reports the measure earlier.
 
