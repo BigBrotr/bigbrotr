@@ -55,11 +55,27 @@ impl TempDb {
         db
     }
 
+    /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
+    /// admin URL with no database: a server of the test's own, with limits that the shared one has not.
+    pub async fn on_postgres(pg_url: &str) -> TempDb {
+        let db = TempDb::unmigrated_on(pg_url.to_owned()).await;
+        if let Err(e) = migrate(&db.store, Mode::Apply).await {
+            panic!("migrate {}: {e}", db.name);
+        }
+        db
+    }
+
     /// An empty pair, for the tests of `migrate` itself.
     pub async fn unmigrated() -> TempDb {
+        TempDb::unmigrated_on(
+            std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned()),
+        )
+        .await
+    }
+
+    async fn unmigrated_on(pg_url: String) -> TempDb {
         let ch_url =
             std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE_URL.to_owned());
-        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
         let ch_admin = ClickHouseUrl {
             database: None,
             ..ClickHouseUrl::parse(&ch_url).expect("BB_TEST_CLICKHOUSE")

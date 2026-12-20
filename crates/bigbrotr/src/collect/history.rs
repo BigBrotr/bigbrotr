@@ -748,7 +748,7 @@ impl Runner {
     ) -> Result<Vec<Wanted>, bigbrotr_store::Error> {
         let attempts: HashMap<EventId, i16> = self
             .store
-            .wanted(relay)
+            .wanted(relay, ids)
             .await?
             .into_iter()
             .map(|w| (EventId(w.key.id), w.attempts))

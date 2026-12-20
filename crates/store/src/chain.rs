@@ -115,13 +115,14 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 
 /// Runs until `items` closes, then writes every cold and held row in the epochs that follow, commits the last one and
 /// returns. A failed commit is sent again with growing waits: collect waits, because no row of the next epoch is read
-/// while that one is due. Each epoch opens with the length on the governor's channel at that moment. The writer
-/// publishes the seal time of the epoch in flight from its take to its acknowledgement (`Writer::chain_running`).
-/// `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)` when a take of
-/// the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role, #collect-fence). So does
-/// `Err(ProvenanceOffRow)`: an `Item::Announced` or an `Item::Sample` to a writer with provenance `off`, a bug of the
-/// producer, ends the run at once, as a kill would: the rows of the open epoch are not written, and an epoch in flight
-/// is cut off and recovered after the restart.
+/// while that one is due. While the writer holds 1,000,000 `wanted` keys that no transaction has deleted, no row is
+/// read either; the end does not wait for them, and their rows stay (docs/spec/flow.md#epoch, step 5). Each epoch opens
+/// with the length on the governor's channel at that moment. The writer publishes the seal time of the epoch in flight
+/// from its take to its acknowledgement (`Writer::chain_running`). `Err(CollectLocked)` at once when another process
+/// holds the collect lock, and `Err(CollectFenced)` when a take of the lock again finds another fence token: collect
+/// exits 1 (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced` or an
+/// `Item::Sample` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would: the
+/// rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart.
 ///
 /// At its normal end the chain of collect sets the clean-stop mark, after its last acknowledged epoch; an error of
 /// that write is the error of the run (docs/spec/statistics.md#clean-stop). The writer ends with the run: a resume
@@ -157,6 +158,8 @@ pub async fn run(
     let deadline = |from: i64| from + epoch_ms(*length.borrow());
     let mut due_at = deadline(clock.now_ms());
     let (mut due, mut closed, mut done) = (false, false, false);
+    // The writer holds as many `wanted` keys as one buffer of an epoch: no new row until a transaction deletes some.
+    let mut wanted_full = false;
     // The default inputs have no sender: `changed` would answer at once, every time.
     let mut hot_open = hot.has_changed().is_ok();
     let mut w_ms = 0;
@@ -193,7 +196,7 @@ pub async fn run(
             return w.mark_clean().await;
         }
         tokio::select! {
-            item = items.recv(), if !closed && !due && !open.full() => {
+            item = items.recv(), if !closed && !due && !open.full() && !wanted_full => {
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
@@ -229,6 +232,7 @@ pub async fn run(
                 chain = None;
                 // Before the ack: a reader that sees the ack sees no epoch in flight.
                 w.taken.send_replace(None);
+                wanted_full = w.wanted_full();
                 idle = Some(w);
                 let ack = ack?;
                 // The `pinned` times that the epoch wrote are now in the cursor rows.

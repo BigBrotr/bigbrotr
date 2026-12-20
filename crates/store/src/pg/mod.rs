@@ -17,6 +17,7 @@ use bigbrotr_core::{Class, EventId, RelayId, SessionId};
 use tokio::sync::Mutex;
 use tokio_postgres::Client;
 
+use crate::chain::Clock;
 use crate::writer::{Ack, Change, Epoch, Stream};
 use crate::{Error, Store, pg_error};
 use lock::Key;
@@ -275,14 +276,76 @@ impl Store {
         Ok(())
     }
 
-    /// The `wanted` rows of `relay`, in id order: after a restart, the ids that it announced and that no body
-    /// answered yet (docs/spec/collect.md#nip77). A row whose id is not 32 bytes (no door writes one) fails the read.
-    pub async fn wanted(&self, relay: RelayId) -> Result<Vec<wanted::Wanted>, Error> {
+    /// The `wanted` rows of `relay` whose id is in `ids`, in id order, with their attempts: the rows of the ids of one
+    /// NIP-77 session, never every row of a relay, which can be 1,000,000 (docs/spec/collect.md#nip77). The ids go in
+    /// statements of `WANT_STATEMENT_IDS` on the primary key `(id, relay)`; an id named twice gives its row once, and
+    /// an id with no row of `relay` gives none.
+    pub async fn wanted(
+        &self,
+        relay: RelayId,
+        ids: &[EventId],
+    ) -> Result<Vec<wanted::Wanted>, Error> {
         let relay = relay_key(relay)?;
-        self.postgres_run(Again::Always, |pg| async move {
-            wanted::list_relay(pg, relay).await
-        })
-        .await
+        let mut ids: Vec<&[u8]> = ids.iter().map(|id| &id.0[..]).collect();
+        // Sorted and whole: the statements give their rows in id order one after the other, each id once.
+        ids.sort_unstable();
+        ids.dedup();
+        let mut out = Vec::new();
+        for part in ids.chunks(WANT_STATEMENT_IDS) {
+            let rows = self
+                .postgres_run(Again::Always, |pg| async move {
+                    pg.query(
+                        "SELECT id, relay, at, attempts FROM wanted WHERE id = ANY($1) AND relay = $2 ORDER BY id",
+                        &[&part, &relay],
+                    )
+                    .await
+                    .map_err(pg_error(WANTED_READ))
+                })
+                .await?;
+            for r in &rows {
+                out.extend(wanted_row(r)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// At most `limit` `wanted` rows in `(id, relay)` order after `after`, from the first row with `None`: collect
+    /// pages through `wanted` on the primary key and holds one page at a time (docs/spec/collect.md#nip77). Each page
+    /// reads the committed rows, so a row present at two reads comes once, in its place, whatever is added or deleted
+    /// between them. A row whose id is not 32 bytes (no door writes one) is left out in the statement: it is no wanted
+    /// id, and as it never ends a page, no such row can hold the pages back.
+    pub async fn wanted_after(
+        &self,
+        after: Option<wanted::Key>,
+        limit: u32,
+    ) -> Result<Vec<wanted::Wanted>, Error> {
+        let limit = i64::from(limit);
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                let page = match after {
+                    None => {
+                        pg.query(
+                            "SELECT id, relay, at, attempts FROM wanted WHERE octet_length(id) = 32 \
+                             ORDER BY id, relay LIMIT $1",
+                            &[&limit],
+                        )
+                        .await
+                    }
+                    Some(k) => {
+                        pg.query(
+                            "SELECT id, relay, at, attempts FROM wanted \
+                             WHERE (id, relay) > ($1, $2) AND octet_length(id) = 32 ORDER BY id, relay LIMIT $3",
+                            &[&&k.id[..], &k.relay, &limit],
+                        )
+                        .await
+                    }
+                };
+                page.map_err(pg_error(WANTED_READ))
+            })
+            .await?;
+        rows.iter()
+            .filter_map(|r| wanted_row(r).transpose())
+            .collect()
     }
 
     /// The number of `wanted` rows of `relay`, one count in the engine: the history runner reads it at each plan step,
@@ -818,35 +881,69 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
     Ok(own)
 }
 
+/// The `wanted` keys of one epoch transaction, in statements of this many: 18 kB of parameters, and at about 1 ms a
+/// key on the PostgreSQL share of staging with 5,000,000 rows (measured, #1782) a statement ends in about 0.5 s.
+const WANTED_STATEMENT_KEYS: usize = 500;
+/// An epoch transaction sends no `wanted` statement after its first once it is this old, in milliseconds of the chain's
+/// clock: with the last statement, the rest of the transaction and its COMMIT it ends inside the 5 s of
+/// `statement_timeout` and of the writer's wait. The keys that it does not reach wait for the next epoch transactions
+/// (docs/spec/flow.md#epoch, step 5).
+const WANTED_BUDGET_MS: i64 = 1_500;
+
+/// The last epoch transaction that a writer sent: its epoch, its transaction id, and the `wanted` keys that it deleted.
+pub(crate) struct Sent {
+    epoch: u64,
+    xid: String,
+    deleted: usize,
+}
+
+/// The `wanted` keys that the transaction of `epoch` deletes: first `left`, the keys that the transactions of earlier
+/// epochs did not reach, oldest first; then the keys of the bodies that arrived by this epoch, by cursor.
+pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wanted::Key>, Error> {
+    let mut keys = left.to_vec();
+    for (relay, _, m) in epoch.cursors() {
+        let relay = relay_key(relay)?;
+        keys.extend(m.wanted.iter().map(|id| wanted::Key { id: id.0, relay }));
+    }
+    Ok(keys)
+}
+
 /// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, the
-/// `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert day of each locator in
-/// `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of the epoch. `sent` is the
-/// epoch and the transaction id of the last transaction sent before this one. When that transaction is of this epoch
-/// and committed, its answer was lost (or the epoch is sent again after its ack): only the journal row, which a send
-/// after the ack wrote again, is deleted. Any other `batch` row of this epoch number, of another writer, makes the
-/// INSERT fail: it never confirms this epoch. On both paths a journal row of this epoch number that this writer did
-/// not write is `CollectLocked` (`end_journal`), and the transaction is not committed.
+/// first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert day of each locator
+/// in `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of the epoch. Returns
+/// how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one always and the next
+/// ones while the transaction is younger than `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent
+/// before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent
+/// again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and the keys that
+/// it deleted are returned. Any other `batch` row of this epoch number, of another writer, makes the INSERT fail: it
+/// never confirms this epoch. On both paths a journal row of this epoch number that this writer did not write is
+/// `CollectLocked` (`end_journal`), and the transaction is not committed.
+#[allow(clippy::too_many_arguments, reason = "the parts of one transaction")]
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
+    clock: &dyn Clock,
     ack: &Ack,
     epoch: &Epoch,
+    wanted: &[wanted::Key],
     skipped: &[Locator],
     repeated: &[(repeats::Table, i32, u64)],
-    sent: &mut Option<(u64, String)>,
-) -> Result<(), Error> {
+    sent: &mut Option<Sent>,
+) -> Result<usize, Error> {
     let at = "epoch transaction";
-    if let Some((number, xid)) = sent.as_ref()
-        && *number == ack.epoch
+    if let Some(last) = sent.as_ref()
+        && last.epoch == ack.epoch
     {
         let status: Option<String> = pg
-            .query_one("SELECT pg_xact_status($1::text::xid8)", &[xid])
+            .query_one("SELECT pg_xact_status($1::text::xid8)", &[&last.xid])
             .await
             .map_err(pg_error(at))?
             .get(0);
         if status.as_deref() == Some("committed") {
-            return end_journal(pg, epoch).await;
+            let deleted = last.deleted;
+            return end_journal(pg, epoch).await.map(|()| deleted);
         }
     }
+    let begun = clock.now_ms();
     pg.batch_execute("BEGIN; SET LOCAL statement_timeout = 5000")
         .await
         .map_err(pg_error(at))?;
@@ -865,9 +962,13 @@ pub(crate) async fn commit_epoch(
         .map_err(pg_error(at))?
         .get(0);
     // Kept before COMMIT is sent: an answer lost after it must still find this transaction.
-    *sent = Some((ack.epoch, xid));
+    let sent = sent.insert(Sent {
+        epoch: ack.epoch,
+        xid,
+        deleted: 0,
+    });
     // One statement per column: a move writes only what it changes, and a cursor with no row gets one.
-    let (mut pos, mut pinned, mut wanted) = (Moves::default(), Moves::default(), Vec::new());
+    let (mut pos, mut pinned) = (Moves::default(), Moves::default());
     for (relay, stream, m) in epoch.cursors() {
         let key = relay_key(relay)?;
         for (column, change) in [(&mut pos, m.pos), (&mut pinned, m.pinned)] {
@@ -877,10 +978,6 @@ pub(crate) async fn commit_epoch(
                 Change::Clear => column.push(key, stream, None),
             }
         }
-        wanted.extend(m.wanted.iter().map(|id| wanted::Key {
-            id: id.0,
-            relay: key,
-        }));
     }
     for (column, moves) in [("pos", pos), ("pinned", pinned)] {
         if moves.relay.is_empty() {
@@ -897,9 +994,20 @@ pub(crate) async fn commit_epoch(
         .await
         .map_err(pg_error(at))?;
     }
-    if !wanted.is_empty() {
-        wanted::delete_in(pg, &wanted).await?;
+    // Bounded statements, each in key order: no statement holds a large array, and each key is one descent of the
+    // primary key, where one statement of 300,000 keys hashed the whole table in a backend of 68 MB (#1782). The first
+    // statement goes whatever the time: a slow engine still deletes keys, so the keys that wait go down.
+    let mut deleted = 0;
+    for part in wanted.chunks(WANTED_STATEMENT_KEYS) {
+        if deleted > 0 && clock.now_ms() - begun >= WANTED_BUDGET_MS {
+            break;
+        }
+        let mut part = part.to_vec();
+        part.sort_unstable();
+        wanted::delete_in(pg, &part).await?;
+        deleted += part.len();
     }
+    sent.deleted = deleted;
     for &table in skipped {
         marked_day::mark(pg, table, ins, epoch.sealed_at()).await?;
     }
@@ -909,7 +1017,8 @@ pub(crate) async fn commit_epoch(
     }
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;
-    pg.batch_execute("COMMIT").await.map_err(pg_error(at))
+    pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
+    Ok(deleted)
 }
 
 /// Deletes the journal row that this writer wrote for `epoch`: the row with the entries of the epoch, none for an
@@ -944,6 +1053,25 @@ impl Moves {
         self.stream.push(stream.as_str());
         self.value.push(value);
     }
+}
+
+const WANTED_READ: &str = "read wanted rows";
+
+/// One row of `SELECT id, relay, at, attempts FROM wanted`; `None` for an id that is not 32 bytes, which the
+/// statements of the reads leave out.
+fn wanted_row(r: &tokio_postgres::Row) -> Result<Option<wanted::Wanted>, Error> {
+    let id: Vec<u8> = r.try_get(0).map_err(pg_error(WANTED_READ))?;
+    let Ok(id) = <[u8; 32]>::try_from(id) else {
+        return Ok(None);
+    };
+    Ok(Some(wanted::Wanted {
+        key: wanted::Key {
+            id,
+            relay: r.try_get(1).map_err(pg_error(WANTED_READ))?,
+        },
+        at: r.try_get(2).map_err(pg_error(WANTED_READ))?,
+        attempts: r.try_get(3).map_err(pg_error(WANTED_READ))?,
+    }))
 }
 
 pub(crate) fn relay_key(relay: RelayId) -> Result<i32, Error> {

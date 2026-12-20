@@ -555,10 +555,15 @@ pub struct Writer {
     /// The epoch whose ClickHouse steps are acknowledged and whose transaction is not: its retry runs only the
     /// transaction. An epoch number names one epoch.
     written: Option<Written>,
-    /// The epoch and the PostgreSQL transaction id of the last epoch transaction this writer sent. A retry asks
-    /// PostgreSQL whether that transaction committed, so a lost answer is never taken for the `batch` row of another
-    /// writer with the same epoch number.
-    sent: Option<(u64, String)>,
+    /// The epoch and the PostgreSQL transaction id of the last epoch transaction this writer sent, and the `wanted`
+    /// keys it deleted. A retry asks PostgreSQL whether that transaction committed, so a lost answer is never taken for
+    /// the `batch` row of another writer with the same epoch number.
+    sent: Option<pg::Sent>,
+    /// The `wanted` keys of acknowledged epochs whose rows no epoch transaction has deleted yet, oldest first: the
+    /// next transactions delete them before their own (docs/spec/flow.md#epoch, step 5).
+    wanted_left: Vec<pg::rows::wanted::Key>,
+    /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
+    acked: Option<u64>,
     next_epoch: u64,
     metrics: StoreMetrics,
     /// What the chain reads besides the rows (`chain::run`).
@@ -727,6 +732,8 @@ impl Writer {
             hosts: hosts.into_iter().collect(),
             written: None,
             sent: None,
+            wanted_left: Vec::new(),
+            acked: None,
             next_epoch: last + 1,
             metrics: StoreMetrics::default(),
             inputs: Inputs::default(),
@@ -878,6 +885,17 @@ impl Writer {
         self.next_epoch
     }
 
+    /// The `wanted` keys that acknowledged epochs left to the next epoch transactions (`commit`).
+    pub fn wanted_left(&self) -> usize {
+        self.wanted_left.len()
+    }
+
+    /// As many keys wait as one buffer of an epoch holds: the chain takes no new row until a transaction deletes some,
+    /// so the keys in RAM stay bounded (docs/spec/flow.md#epoch, step 5).
+    pub(crate) fn wanted_full(&self) -> bool {
+        self.wanted_left.len() >= EPOCH_ROWS
+    }
+
     /// hosts and relays copies and the `epoch_journal` row in parallel -> events (one INSERT per month partition) ->
     /// sightings, checks, id_index, tags, by_time and by_author in parallel -> sessions and samples in parallel, each
     /// step acknowledged before the next; then the `batch` row, the cursors, the repeated rows, the marks of the
@@ -934,17 +952,35 @@ impl Writer {
         };
         let mut connection = self.pg.lock().await;
         let client = connection.client().await?;
+        let wanted = pg::wanted_keys(&self.wanted_left, epoch)?;
+        let clock = &*self.inputs.clock;
         let done = timed(
             &m,
             "postgres",
             tokio::time::timeout(
                 PG_TIMEOUT,
-                pg::commit_epoch(client, &ack, epoch, &skipped, &repeated, &mut self.sent),
+                pg::commit_epoch(
+                    client,
+                    clock,
+                    &ack,
+                    epoch,
+                    &wanted,
+                    &skipped,
+                    &repeated,
+                    &mut self.sent,
+                ),
             ),
         )
         .await;
         match done {
-            Ok(Ok(())) => {}
+            Ok(Ok(deleted)) => {
+                // An epoch sent again after its ack: its keys left the list at that ack.
+                if self.acked != Some(epoch.number) {
+                    self.wanted_left = wanted;
+                    self.wanted_left.drain(..deleted);
+                }
+                self.acked = Some(epoch.number);
+            }
             Ok(Err(e)) => {
                 // A failed transaction or a lost backend: the retry opens a new connection, and the close of this
                 // one ends a transaction that is still open.
