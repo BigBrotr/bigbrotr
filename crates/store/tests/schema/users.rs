@@ -1,7 +1,9 @@
 //! The SQL users and their grants (docs/spec/code.md#roles, docs/spec/security.md), and the user step of `migrate`
 //! (docs/spec/deploy.md#secrets).
 
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
@@ -9,7 +11,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::{Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
-use bigbrotr_store::migrations::users::{USERS, set_users};
+use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
@@ -202,6 +204,15 @@ fn secrets(db: &TempDb) -> PathBuf {
     dir
 }
 
+/// Writes `bytes` as the secret file `name` of `dir` with `mode`. A file of this uid with mode 0600 or 0400 keeps the
+/// file rules of docs/spec/security.md#secrets.
+fn secret_file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
+    let file = dir.join(name);
+    std::fs::write(&file, bytes).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    file
+}
+
 /// The error of `SELECT 1` as `user` with `password`, or `None` when it logs in.
 async fn login(db: &TempDb, user: &str, password: &str) -> Option<String> {
     db.clickhouse_as(user)
@@ -224,11 +235,12 @@ async fn user_step_sets_passwords() {
     let dir = secrets(&db);
 
     // Every file but ch_census: the step stops before any change, so collect keeps the password of the engine URL.
-    std::fs::write(
-        dir.join("ch_collect"),
-        format!("{}\n", db.clickhouse_password()),
-    )
-    .unwrap();
+    secret_file(
+        &dir,
+        "ch_collect",
+        format!("{}\n", db.clickhouse_password()).as_bytes(),
+        0o600,
+    );
     let error = set_users(db.store(), &dir, &USERS).await.unwrap_err();
     assert_eq!(error.exit_code(), 2);
     assert_eq!(
@@ -238,12 +250,12 @@ async fn user_step_sets_passwords() {
     assert_eq!(login(&db, "collect", db.clickhouse_password()).await, None);
 
     let user = format!("census_{}", db.name());
-    let file = dir.join(format!("ch_{user}"));
-    std::fs::write(&file, "first-password\n").unwrap();
+    let name = format!("ch_{user}");
+    secret_file(&dir, &name, b"first-password\n", 0o600);
     set_users(db.store(), &dir, &[&user]).await.unwrap();
     assert_eq!(login(&db, &user, "first-password").await, None);
 
-    std::fs::write(&file, "second-password\n").unwrap();
+    secret_file(&dir, &name, b"second-password\n", 0o600);
     set_users(db.store(), &dir, &[&user]).await.unwrap();
     let old = login(&db, &user, "first-password").await;
     let new = login(&db, &user, "second-password").await;
@@ -259,6 +271,87 @@ async fn user_step_sets_passwords() {
         "{old:?}"
     );
     assert_eq!(new, None);
+}
+
+/// How many of `users` the engine knows.
+async fn known(db: &TempDb, users: &[&str]) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.users WHERE has(?, name)")
+        .bind(users)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Asserts that the user step over `users` stops at `file` with `rule`, exit 2, before any change: the engine knows
+/// none of `users`. The text names the path and the rule, never a byte of the file.
+async fn refused_at(db: &TempDb, dir: &Path, users: &[&str], file: &Path, rule: &str) {
+    let error = set_users(db.store(), dir, users).await.unwrap_err();
+    assert!(matches!(error, UserError::Secret { .. }), "{error:?}");
+    assert_eq!(error.exit_code(), 2);
+    let text = error.to_string();
+    assert!(
+        text.starts_with(&format!("secret file {}: {rule}", file.display())),
+        "{text}"
+    );
+    assert!(!text.contains("s3cret"), "{text}");
+    assert_eq!(known(db, users).await, 0, "{rule}: a user changed");
+}
+
+// Property: the user step reads each ch_<user> under the file rules (key_file_rules for the engine secrets): a file
+// that is group-readable (0640), a FIFO (hostile: never opened, so the step never blocks; with no writer, an open
+// would never return), a file of 4097 bytes, or no file stops the step with exit 2 and `secret file <path>: <rule>`
+// before any change, so the user of the valid file beside it is not created either; the same file with mode 0600 sets
+// the password. Source of truth: docs/spec/security.md#secrets ("File rules"), system.users and the logins that the
+// engine accepts. The users have this test's own names: users are global on the shared engine.
+#[tokio::test]
+async fn key_file_rules() {
+    let db = TempDb::new().await;
+    let dir = secrets(&db);
+    let (good, census) = (
+        format!("collect_{}", db.name()),
+        format!("census_{}", db.name()),
+    );
+    let users = [good.as_str(), census.as_str()];
+    secret_file(&dir, &format!("ch_{good}"), b"good-password\n", 0o600);
+    let name = format!("ch_{census}");
+    let file = dir.join(&name);
+
+    refused_at(&db, &dir, &users, &file, "missing").await;
+    secret_file(&dir, &name, b"s3cret-marker\n", 0o640);
+    refused_at(&db, &dir, &users, &file, "mode 0640: ").await;
+    std::fs::remove_file(&file).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    refused_at(&db, &dir, &users, &file, "a FIFO, not a regular file").await;
+    std::fs::remove_file(&file).unwrap();
+    let mut large = b"s3cret-marker".to_vec();
+    large.resize(4097, b'x');
+    secret_file(&dir, &name, &large, 0o600);
+    refused_at(&db, &dir, &users, &file, "more than 4096 bytes").await;
+
+    secret_file(&dir, &name, b"s3cret-marker\n", 0o640);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    set_users(db.store(), &dir, &users).await.unwrap();
+    let logins = [
+        login(&db, &good, "good-password").await,
+        login(&db, &census, "s3cret-marker").await,
+    ];
+    for user in users {
+        db.clickhouse()
+            .query(&format!("DROP USER `{user}`"))
+            .execute()
+            .await
+            .unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(logins, [None, None]);
 }
 
 /// A store of the test pair as `user`, with the password of the engine URL, as a role connects with its own URL.
