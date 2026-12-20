@@ -147,7 +147,7 @@ STARTABLE_DAYS = 3    # a choice
 SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
 SOAK_HOURS = 6        # hours between two soak passes: a choice
 STAGING = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the soak instance (deploy.md#staging)
-DEFECT_HOURS, LAG_HOURS = 24, 6   # choices
+DEFECT_HOURS, LAG_HOURS = 24, 48  # choices; LAG 6 -> 48 on 2026-12-19: a red hosted CI froze every start for 18 h while its fix was in flight
 TRIES, PAUSE = 3, 10  # a failed gh call: tries and seconds between them (choices)
 TARGETS = ("code", "drift", "rules", "tests", "ci")
 PREFIX = {"dogfood": "Dogfood:", "simplify": "Simplify:", "tests": "Tests:", "ci": "CI:"}
@@ -1065,7 +1065,7 @@ def self_test():
     assert held[0][0] == "held" and defects(held, now)[0], "a held correctness issue waits for its lane and nobody works on it: first"
     in_review = plan([old(99, body="Lane: ops")], set(), "v0.1", [{"number": 300, "closingIssuesReferences": [{"number": 99}]}], now)
     assert in_review[0][0] == "FLIGHT" and defects(in_review, now) == (False, None), "its fix PR is in review: not first"
-    assert defects(rows, now, lag=7)[0] and not defects(rows, now, lag=5)[0] and defects([], now) == (False, None)
+    assert defects(rows, now, lag=49)[0] and not defects(rows, now, lag=47)[0] and defects([], now) == (False, None)
     assert act(rows, prof={"workers": 5, "workers_raised": 6}, first=True) == ["start   #18 (-), #21 (ops)  <- fixes first"], "fixes first: only defects"
     m1 = {"title": "v0.1"}
     issue = lambda n, title, **more: dict({"number": n, "title": title, "body": "", "labels": [], "milestone": m1, "createdAt": "2025-12-01T00:00:00Z"}, **more)
