@@ -21,7 +21,7 @@ use tokio_postgres::{Client, IsolationLevel, Transaction};
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
-use crate::pg::rows::relay_status::{self, Listed, RelayStatus, Tick};
+use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::{Error, pg, pg_error};
 
@@ -161,6 +161,81 @@ impl Coordination {
         .await
     }
 
+    /// The counts and the pause of `host` at `at`, the sums over the rows of its relays (`relay_status::read_host`):
+    /// what a new connection to the host must obey (docs/spec/collect.md#limits). A host with no relay counts 0.
+    pub async fn host(&self, host: u32, at: SystemTime) -> Result<HostStatus, Error> {
+        // An id above the range of `host.id` names no row: it reads as a host with no relay.
+        let key = i32::try_from(host).unwrap_or(-1);
+        self.run(Again::Always, |c| async move {
+            let status = relay_status::read_host(&c, key, at).await;
+            (c, status)
+        })
+        .await
+    }
+
+    /// The host of `url` and its counts and pause at `at`, for a URL that has no relay row yet (a candidate, or
+    /// `relay add`): its host is the host of the URL when that host has a relay. `None` when it has none: nothing
+    /// counts its connections yet (docs/spec/collect.md#limits).
+    pub async fn url_host(
+        &self,
+        url: &RelayUrl,
+        at: SystemTime,
+    ) -> Result<Option<(u32, HostStatus)>, Error> {
+        self.run(Again::Always, |c| async move {
+            let read = async {
+                let Some((host, _)) = url_relays(&c, url).await? else {
+                    return Ok(None);
+                };
+                let status = relay_status::read_host(&c, host, at).await?;
+                Ok(Some((u32::try_from(host).unwrap_or(0), status)))
+            }
+            .await;
+            (c, read)
+        })
+        .await
+    }
+
+    /// Counts one new connection attempt to `url` at `at`, for a URL with no relay row: in the row of the lowest
+    /// relay id of its host, so the sum of the host counts it (`url_host`). `false` when the host has no relay: nothing
+    /// is written. Sent again only as `count_connection` is.
+    pub async fn count_url(&self, url: &RelayUrl, at: SystemTime) -> Result<bool, Error> {
+        self.run(Again::Unless, |c| async move {
+            let counted = async {
+                let Some((_, lowest)) = url_relays(&c, url).await? else {
+                    return Ok(false);
+                };
+                relay_status::count_connection(&c, lowest, at).await?;
+                Ok(true)
+            }
+            .await;
+            (c, counted)
+        })
+        .await
+    }
+
+    /// Writes a pause of the host of `url`, for a URL with no relay row, into the row of every relay of that host
+    /// (`relay_status::pause_host`, docs/spec/collect.md#backoff). Returns the rows written: 0 when the host has no
+    /// relay.
+    pub async fn pause_url(
+        &self,
+        url: &RelayUrl,
+        at: SystemTime,
+        until: SystemTime,
+        wait_s: i32,
+    ) -> Result<u64, Error> {
+        self.run(Again::Always, |c| async move {
+            let written = async {
+                let Some((host, _)) = url_relays(&c, url).await? else {
+                    return Ok(0);
+                };
+                relay_status::pause_host(&c, host, at, until, wait_s).await
+            }
+            .await;
+            (c, written)
+        })
+        .await
+    }
+
     async fn run<T, F, Fut>(&self, again: Again, call: F) -> Result<T, Error>
     where
         F: Fn(Client) -> Fut,
@@ -205,6 +280,19 @@ async fn pause(
         .ok_or(Error::NoRelay { relay: relay.0 })?
         .get(0);
     relay_status::pause_host(c, host, at, until, wait_s).await
+}
+
+/// The host row of the host of `url` and the lowest id of its relays; `None` when the host has no relay.
+async fn url_relays(c: &Client, url: &RelayUrl) -> Result<Option<(i32, i32)>, Error> {
+    // `host.name` is unique: at most one row.
+    let row = c
+        .query_opt(
+            "SELECT h.id, min(r.id) FROM host h JOIN relay r ON r.host = h.id WHERE h.name = $1 GROUP BY h.id",
+            &[&url.host()],
+        )
+        .await
+        .map_err(pg_error("read the host of a URL"))?;
+    Ok(row.map(|r| (r.get(0), r.get(1))))
 }
 
 /// Ends a read-only transaction. It wrote nothing, so `COMMIT` only frees its snapshot.

@@ -706,8 +706,9 @@ impl Governor {
         }
         // The limit of the epoch transaction, which the writer sets on the metrics that collect gives both: the row
         // carries it for `CommitSlow` (docs/spec/flow.md#commit-limit). 0: no writer, or no transaction yet.
-        let commit_limit = Duration::try_from_secs_f64(self.metrics.epoch_commit_limit_seconds.get())
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let commit_limit =
+            Duration::try_from_secs_f64(self.metrics.epoch_commit_limit_seconds.get())
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         if commit_limit > 0 {
             stages["store"]["commit_limit_ms"] = commit_limit.into();
         }

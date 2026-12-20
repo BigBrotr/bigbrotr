@@ -1,0 +1,516 @@
+//! The reads of the census and of `relay add` (docs/spec/code.md#dependency-rules, rule 7): the registry, the head
+//! of each relay's state log, the due candidates, the evidence rows of a time range (docs/spec/census.md#health-evidence),
+//! the rounds and the canary counts (docs/spec/census.md#canary), and the connection budget of a URL that has no relay
+//! row yet (docs/spec/collect.md#limits, on `Coordination`). Typed rows with the enums of `core`: a word that no enum
+//! holds fails the read, except a stored URL that the URL rules refuse, which fails only its relay.
+
+use std::time::SystemTime;
+
+use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+use bigbrotr_core::relay_state::{CheckReason, Open, Outcome, Read, Writer};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
+use serde::Deserialize;
+use serde::de::{DeserializeOwned, IntoDeserializer};
+use tokio_postgres::Row;
+use tokio_postgres::types::{FromSql, Type};
+
+use crate::coverage::unix_ms;
+use crate::pg::Again;
+use crate::pg::rows::candidate::{self, Candidate};
+use crate::pg::rows::relay_state::Change;
+use crate::{Error, Store, ch_error, pg_error};
+
+type BoxError = Box<dyn std::error::Error + Sync + Send>;
+
+/// The `method` of a `checks` row from which collect wrote it (census from 1, collect from 128).
+const COLLECT_METHOD: u8 = 128;
+
+/// One `active` or `dormant` relay with a host, as the census schedules it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CensusRelay {
+    pub id: RelayId,
+    pub url: RelayUrl,
+    pub host: u32,
+    pub host_name: String,
+    pub network: Network,
+    pub state: RelayState,
+    pub health: Health,
+    pub state_at: SystemTime,
+    /// The next alias test or dormant check.
+    pub recheck_at: Option<SystemTime>,
+    /// The first refused round of the current run of refusals (`relay_status`); `None` with no status row.
+    pub refused_since: Option<SystemTime>,
+}
+
+/// The registry of `Store::census_relays`: the relays that the census reads, and those whose stored URL the URL
+/// rules refuse, by id: one such row never hides the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CensusRegistry {
+    pub relays: Vec<CensusRelay>,
+    pub refused: Vec<RelayId>,
+}
+
+/// The head of the state log of one relay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogHead {
+    pub relay: RelayId,
+    /// The newest row; `None` for a relay with no log row.
+    pub newest: Option<Change>,
+    /// `at` of the newest row whose round was answered.
+    pub answered_at: Option<SystemTime>,
+    /// The newest row whose `to_state` differs from its `from_state` (a validation has no `from_state`).
+    pub state_change: Option<Change>,
+    /// A row of the log has the relay `active` or `alias`, before or after its change.
+    pub ever_active_or_alias: bool,
+}
+
+/// One row of the evidence of a time range, as `core::relay_state` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CensusRow {
+    pub relay: RelayId,
+    pub host: u32,
+    /// `at` of the row: the start of the check, or the first message of a `live` bucket.
+    pub at_ms: i64,
+    /// 0 for a row of collect.
+    pub round: u32,
+    pub writer: Writer,
+    pub check: Check,
+}
+
+/// What a `checks` row of the evidence says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    Open(Open),
+    Read(Read),
+    /// A `live` bucket of collect: its last message or pong (`at` when the row has none).
+    Live {
+        last_at_ms: i64,
+    },
+}
+
+/// One `rounds` row (docs/spec/census.md#canary).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Round {
+    pub round: u32,
+    pub monitor: u16,
+    pub started_ms: i64,
+    pub finished_ms: i64,
+    pub canary_ok: bool,
+    /// Stored `unknown`: the canary or the mass-failure guard failed, and nothing in the slice is relay evidence.
+    pub unknown: bool,
+    pub subjects: u32,
+    /// The address families whose canary passed.
+    pub v4: bool,
+    pub v6: bool,
+    pub vantage: String,
+    pub vantage_asn: Option<u32>,
+}
+
+/// The census `read` rows of one relay with one result, in a range: the counts that choose the canary pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanaryCount {
+    pub relay: RelayId,
+    pub host: u32,
+    pub status: CheckStatus,
+    pub reason: Option<CheckReason>,
+    pub auth_challenge: bool,
+    pub rows: u64,
+}
+
+impl Store {
+    /// Each `active` or `dormant` relay with a host, from one statement (one snapshot), in id order. The import
+    /// pseudo relays have no host and are not here.
+    pub async fn census_relays(&self) -> Result<CensusRegistry, Error> {
+        let at = "read the registry of the census";
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(
+                    "SELECT r.id, r.url, r.host, h.name, r.network, r.state, r.health, r.state_at, r.recheck_at, \
+                       s.refused_since \
+                     FROM relay r JOIN host h ON h.id = r.host LEFT JOIN relay_status s ON s.relay = r.id \
+                     WHERE r.state IN ('active', 'dormant') ORDER BY r.id",
+                    &[],
+                )
+                .await
+                .map_err(pg_error(at))
+            })
+            .await?;
+        let mut out = CensusRegistry::default();
+        for r in &rows {
+            // An id below 0 (a hand wrote it) names no `RelayId`: the relay is not read.
+            let Ok(id) = u32::try_from(get::<i32>(r, 0, at)?).map(RelayId) else {
+                tracing::warn!("a relay id below 0 in the registry: not read");
+                continue;
+            };
+            let text: String = get(r, 1, at)?;
+            let url = match canonical(&text) {
+                Ok(url) if url.as_str() == text => url,
+                // The URL rules changed after the row was written, or a hand wrote it: this relay is not read, and
+                // the URL text is data, so only the id is logged.
+                _ => {
+                    tracing::warn!(
+                        relay = id.0,
+                        "a stored relay URL that the URL rules refuse: not read"
+                    );
+                    out.refused.push(id);
+                    continue;
+                }
+            };
+            out.relays.push(CensusRelay {
+                id,
+                url,
+                host: u32::try_from(get::<i32>(r, 2, at)?).unwrap_or(0),
+                host_name: get(r, 3, at)?,
+                network: get::<Word<NetworkWord>>(r, 4, at)?.0.0,
+                state: get::<Word<RelayState>>(r, 5, at)?.0,
+                health: get::<Word<Health>>(r, 6, at)?.0,
+                state_at: get(r, 7, at)?,
+                recheck_at: get(r, 8, at)?,
+                refused_since: get(r, 9, at)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The head of the state log of each relay of `relays`, from one statement, in relay order, one per relay; a
+    /// relay with no log row has no row and no time.
+    pub async fn state_log_heads(&self, relays: &[RelayId]) -> Result<Vec<LogHead>, Error> {
+        let at = "read the heads of the state log";
+        let mut keys: Vec<i32> = relays
+            .iter()
+            .map(|r| crate::pg::relay_key(*r))
+            .collect::<Result<_, _>>()?;
+        keys.sort_unstable();
+        keys.dedup();
+        let keys = &keys;
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(
+                    &format!(
+                        "SELECT k.relay, {n}, a.at, {c}, coalesce(e.ever, false) \
+                         FROM unnest($1::integer[]) AS k(relay) \
+                         LEFT JOIN LATERAL (SELECT * FROM relay_state_log l WHERE l.relay = k.relay \
+                           ORDER BY l.at DESC LIMIT 1) n ON true \
+                         LEFT JOIN LATERAL (SELECT max(l.at) AS at FROM relay_state_log l WHERE l.relay = k.relay \
+                           AND l.round_outcome = 'answered') a ON true \
+                         LEFT JOIN LATERAL (SELECT * FROM relay_state_log l WHERE l.relay = k.relay \
+                           AND l.from_state IS DISTINCT FROM l.to_state ORDER BY l.at DESC LIMIT 1) c ON true \
+                         LEFT JOIN LATERAL (SELECT bool_or(l.to_state IN ('active', 'alias') \
+                           OR l.from_state IN ('active', 'alias')) AS ever FROM relay_state_log l \
+                           WHERE l.relay = k.relay) e ON true \
+                         ORDER BY k.relay",
+                        n = LOG_COLUMNS.replace("{t}", "n"),
+                        c = LOG_COLUMNS.replace("{t}", "c"),
+                    ),
+                    &[keys],
+                )
+                .await
+                .map_err(pg_error(at))
+            })
+            .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(LogHead {
+                    relay: RelayId(u32::try_from(get::<i32>(r, 0, at)?).unwrap_or(0)),
+                    newest: change(r, 1, at)?,
+                    answered_at: get(r, 9, at)?,
+                    state_change: change(r, 10, at)?,
+                    ever_active_or_alias: get(r, 18, at)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The `waiting` candidates whose next attempt is due at `now`, the oldest first, at most `limit`
+    /// (`pg::rows::candidate::due`).
+    pub async fn due_candidates(
+        &self,
+        now: SystemTime,
+        limit: u32,
+    ) -> Result<Vec<Candidate>, Error> {
+        let limit = i64::from(limit);
+        self.postgres_run(Again::Always, |pg| async move {
+            candidate::due(pg, now, limit).await
+        })
+        .await
+    }
+
+    /// The evidence of `[from, to)` (docs/spec/census.md#health-evidence): the `open` and `read` rows of both writers
+    /// whose `at` is in it, and the `live` rows of collect whose `[at, last_at]` overlaps it, in `at` order (then
+    /// relay, then `open` before `read`). One statement.
+    pub async fn census_rows(
+        &self,
+        from: SystemTime,
+        to: SystemTime,
+    ) -> Result<Vec<CensusRow>, Error> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct R {
+            check_type: String,
+            host: u32,
+            relay: u32,
+            at_ms: i64,
+            round: u32,
+            method: u8,
+            status_word: String,
+            reason_word: String,
+            http_status: Option<u16>,
+            has_retry_after: bool,
+            has_cf_mitigated: bool,
+            host_sockets: u16,
+            auth_challenge: u8,
+            last_at_ms: i64,
+        }
+        let at = "read the census rows of a range";
+        let rows: Vec<R> = self
+            .clickhouse()
+            .query(
+                "SELECT toString(type) AS check_type, host, relay, toUnixTimestamp64Milli(at) AS at_ms, round, method, \
+                   toString(status) AS status_word, toString(reason) AS reason_word, http_status, \
+                   retry_after IS NOT NULL AS has_retry_after, cf_mitigated IS NOT NULL AS has_cf_mitigated, \
+                   host_sockets, auth_challenge, toUnixTimestamp64Milli(coalesce(last_at, at)) AS last_at_ms \
+                 FROM checks \
+                 WHERE (type IN ('open', 'read') AND at >= fromUnixTimestamp64Milli(?) \
+                        AND at < fromUnixTimestamp64Milli(?)) \
+                    OR (type = 'live' AND at < fromUnixTimestamp64Milli(?) \
+                        AND coalesce(last_at, at) >= fromUnixTimestamp64Milli(?)) \
+                 ORDER BY at, relay, type, method",
+            )
+            .bind(unix_ms(from))
+            .bind(unix_ms(to))
+            .bind(unix_ms(to))
+            .bind(unix_ms(from))
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        rows.into_iter()
+            .map(|r| {
+                let status = || word::<CheckStatus>(&r.status_word, at);
+                let reason = || reason(&r.reason_word, at);
+                let check = match r.check_type.as_str() {
+                    "open" => Check::Open(Open {
+                        status: status()?,
+                        reason: reason()?,
+                        http_status: r.http_status,
+                        retry_after: r.has_retry_after,
+                        cf_mitigated: r.has_cf_mitigated,
+                        host_sockets: r.host_sockets,
+                    }),
+                    "read" => Check::Read(Read {
+                        status: status()?,
+                        reason: reason()?,
+                        auth_challenge: r.auth_challenge == 1,
+                    }),
+                    _ => Check::Live {
+                        last_at_ms: r.last_at_ms,
+                    },
+                };
+                Ok(CensusRow {
+                    relay: RelayId(r.relay),
+                    host: r.host,
+                    at_ms: r.at_ms,
+                    round: r.round,
+                    writer: if r.method < COLLECT_METHOD {
+                        Writer::Census
+                    } else {
+                        Writer::Collect
+                    },
+                    check,
+                })
+            })
+            .collect()
+    }
+
+    /// The `rounds` rows whose slice `[started, finished)` overlaps `[from, to)`, in round order: the rule that every
+    /// reader of the evidence of the range applies (docs/spec/census.md#canary).
+    pub async fn rounds(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Round>, Error> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct R {
+            round: u32,
+            monitor: u16,
+            started_ms: i64,
+            finished_ms: i64,
+            canary_word: String,
+            status_word: String,
+            subjects: u32,
+            families_word: String,
+            vantage: String,
+            vantage_asn: Option<u32>,
+        }
+        let at = "read the rounds of a range";
+        let rows: Vec<R> = self
+            .clickhouse()
+            .query(
+                "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
+                   toUnixTimestamp64Milli(finished) AS finished_ms, toString(canary) AS canary_word, \
+                   toString(status) AS status_word, subjects, toString(families) AS families_word, vantage, \
+                   vantage_asn \
+                 FROM rounds \
+                 WHERE started < fromUnixTimestamp64Milli(?) AND finished > fromUnixTimestamp64Milli(?) \
+                 ORDER BY round",
+            )
+            .bind(unix_ms(to))
+            .bind(unix_ms(from))
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| Round {
+                round: r.round,
+                monitor: r.monitor,
+                started_ms: r.started_ms,
+                finished_ms: r.finished_ms,
+                canary_ok: r.canary_word == "ok",
+                unknown: r.status_word == "unknown",
+                subjects: r.subjects,
+                v4: r.families_word.contains("v4"),
+                v6: r.families_word.contains("v6"),
+                vantage: r.vantage,
+                vantage_asn: r.vantage_asn,
+            })
+            .collect())
+    }
+
+    /// The census `read` rows of `[from, to)` per relay, host and result (status, reason, `auth_challenge`), in that
+    /// order: the counts of the canary pool (docs/spec/census.md#canary). collect's rows never count.
+    pub async fn canary_counts(
+        &self,
+        from: SystemTime,
+        to: SystemTime,
+    ) -> Result<Vec<CanaryCount>, Error> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct R {
+            relay: u32,
+            host: u32,
+            status_word: String,
+            reason_word: String,
+            auth_challenge: u8,
+            rows: u64,
+        }
+        let at = "read the canary counts";
+        let rows: Vec<R> = self
+            .clickhouse()
+            .query(
+                "SELECT relay, host, toString(status) AS status_word, toString(reason) AS reason_word, \
+                   auth_challenge, count() AS rows \
+                 FROM checks \
+                 WHERE type = 'read' AND method < ? AND at >= fromUnixTimestamp64Milli(?) \
+                   AND at < fromUnixTimestamp64Milli(?) \
+                 GROUP BY relay, host, status, reason, auth_challenge \
+                 ORDER BY relay, host, status, reason, auth_challenge",
+            )
+            .bind(COLLECT_METHOD)
+            .bind(unix_ms(from))
+            .bind(unix_ms(to))
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(CanaryCount {
+                    relay: RelayId(r.relay),
+                    host: r.host,
+                    status: word(&r.status_word, at)?,
+                    reason: reason(&r.reason_word, at)?,
+                    auth_challenge: r.auth_challenge == 1,
+                    rows: r.rows,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The columns of a `relay_state_log` row of table alias `{t}`, in the order of `change`.
+const LOG_COLUMNS: &str = "{t}.relay, {t}.at, {t}.to_state, {t}.health, {t}.alias_of, {t}.round_outcome, {t}.reason, {t}.round";
+
+/// The log row at columns `i..i + 8` (`LOG_COLUMNS`); `None` when the join found none (`relay` is NULL).
+fn change(r: &Row, i: usize, at: &str) -> Result<Option<Change>, Error> {
+    let Some(relay) = get::<Option<i32>>(r, i, at)? else {
+        return Ok(None);
+    };
+    Ok(Some(Change {
+        relay,
+        at: get(r, i + 1, at)?,
+        state: get::<Word<RelayState>>(r, i + 2, at)?.0,
+        // A log row written before health was known has none: the health of a relay with no word is `unknown`.
+        health: get::<Option<Word<Health>>>(r, i + 3, at)?.map_or(Health::Unknown, |w| w.0),
+        alias_of: get(r, i + 4, at)?,
+        round_outcome: get::<Option<OutcomeWord>>(r, i + 5, at)?.map(|w| w.0),
+        reason: get(r, i + 6, at)?,
+        round: get(r, i + 7, at)?,
+    }))
+}
+
+fn get<'a, T: FromSql<'a>>(r: &'a Row, i: usize, at: &str) -> Result<T, Error> {
+    r.try_get(i).map_err(pg_error(at))
+}
+
+/// A word of a `text` column as an enum of `core` that serde names: a word outside the enum fails the read.
+struct Word<T>(T);
+
+impl<'a, T: DeserializeOwned> FromSql<'a> for Word<T> {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Word<T>, BoxError> {
+        let text = <&str as FromSql>::from_sql(ty, raw)?;
+        Ok(Word(parse(text)?))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        <&str as FromSql>::accepts(ty)
+    }
+}
+
+/// `core::url::Network` by its word: the network of a relay with a host is never `import`.
+struct NetworkWord(Network);
+
+impl<'de> Deserialize<'de> for NetworkWord {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<NetworkWord, D::Error> {
+        let word = String::deserialize(d)?;
+        [Network::Clearnet, Network::Tor, Network::I2p, Network::Loki]
+            .into_iter()
+            .find(|n| n.as_str() == word)
+            .map(NetworkWord)
+            .ok_or_else(|| serde::de::Error::custom(format!("{word} is no network of a host")))
+    }
+}
+
+/// A round outcome by its word (`Outcome::as_str`).
+struct OutcomeWord(Outcome);
+
+impl<'a> FromSql<'a> for OutcomeWord {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<OutcomeWord, BoxError> {
+        let text = <&str as FromSql>::from_sql(ty, raw)?;
+        [
+            Outcome::Answered,
+            Outcome::Limited,
+            Outcome::Failed,
+            Outcome::Refused,
+            Outcome::Unknown,
+        ]
+        .into_iter()
+        .find(|o| o.as_str() == text)
+        .map(OutcomeWord)
+        .ok_or_else(|| format!("{text} is no round outcome").into())
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        <&str as FromSql>::accepts(ty)
+    }
+}
+
+fn parse<T: DeserializeOwned>(text: &str) -> Result<T, serde::de::value::Error> {
+    T::deserialize(text.into_deserializer())
+}
+
+/// An enum word of a ClickHouse row.
+fn word<T: DeserializeOwned>(text: &str, at: &str) -> Result<T, Error> {
+    parse(text).map_err(|e| ch_error(at)(clickhouse::error::Error::Custom(e.to_string())))
+}
+
+/// The `reason` of a `checks` row: `''` is none.
+fn reason(text: &str, at: &str) -> Result<Option<CheckReason>, Error> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    word(text, at).map(Some)
+}
