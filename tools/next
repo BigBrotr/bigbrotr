@@ -8,7 +8,7 @@ The wave = every open issue, whatever its milestone; an issue is ready when its 
 An issue with the label later is never in the wave: one line counts them. Trusted authors: the owner of
 tools/project.json and the login of gh; the title of an issue by another author is shown as "[data from @login]".
 Lines of the issue body: "Depends on: #N, #M"; "Lane: <name>, <name>" (no line: no lane); "Locks: <name>, <name>".
-A lane holds up to lane_cap workers at once (tools/profile; default 1, BigBrotr: 2, store-schema 1); a lock holds one.
+A lane holds up to lane_cap workers at once (tools/profile; default 1, BigBrotr: 2, store and collect 4, app 3, store-schema 1); a lock holds one.
 A worker is one issue, or a bundle: the issues of one PR, or of one claim before its PR ("tools/tick --claim N M ...",
 one line "N M ..." in .git/loop.bundles). It holds one place in each lane and the union of the locks of its issues.
 An issue whose title starts with "Study:" holds no lane and takes no worker slot: the planner runs it.
@@ -31,7 +31,8 @@ READY   = dependencies closed, lanes free, locks free, and a place up to the sta
           that wait for it, through any chain. The start stage: the earliest place of an issue that can move: no wait
           label (needs-time, needs-owner) and READY, held, FLIGHT, blocked by a question of the plan (the label blocked
           with no open dependency, a closed replacement, a "#N?"), or waiting for an issue that can move; a Close issue moves only through what
-          it waits for. A worker can start every READY line at the same time. Order: the label correctness first, then
+          it waits for. A worker can start every READY line at the same time. Order: the label correctness first (of these the
+          oldest first: the next free place of a lane takes its oldest defect, before any other issue), then
           the earlier place, then the label critical, then "blocks N" (open issues that wait for it), then number. A
           correctness issue with no milestone is in the wave.
 held    = "<- stage M": a place two or more stages after the start stage M, or a "Hardening" issue with a place after
@@ -61,10 +62,14 @@ dry     = the lanes of ROADMAP.md with no open issue in the wave and no issue, o
 inversion = an issue waits on an issue of a later milestone: the earlier milestone cannot close first; re-order.
 later   = the count of issues with the label later.
 fixes   = the defects: RED and correctness issues that nobody works on and that wait for nothing (RED, READY, held),
-          "late <job>" of tools/longrun, main behind dev. One such issue over DEFECT_HOURS old, or main behind dev by
-          over LAG_HOURS: "fixes first", and no line below start but RED and correctness issues starts. A late job
-          is listed but never sets "fixes first" (it waits for memory; no agent can fix that). A correctness issue
-          that waits only for issues of its bundle is READY: it counts, and it starts with them (start, below).
+          "late <job>" of tools/longrun, main behind dev. One such issue that can start now (RED, READY) over
+          DEFECT_HOURS old, or main behind dev by over LAG_HOURS: "fixes first", and no line below start but RED and
+          correctness issues starts. A held defect ("(held)" on the line) waits only for a place in its full lane or
+          for a lock: no agent can start it, so it never sets "fixes first" and stops no other lane (2026-12-20: four
+          defects held by the full lane collect stopped every start); the order of READY gives it the next free place
+          of its lane. A late job is listed but never sets "fixes first" (it waits for memory; no agent can fix that).
+          A correctness issue that waits only for issues of its bundle is READY: it counts, and it starts with them
+          (start, below).
 Lock "process" (ROADMAP.md): the process files that the run changes (tools/next, status, longrun, publish-issues,
 signs, .github/ISSUE_TEMPLATE); read like every lock from the table "Locks".
 Then the action lines, in the order of work of docs/LOOP.md:
@@ -426,7 +431,9 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
             row[0], row[2] = "held", "  <- stage " + start[1]
             i["measured"] = study(i) and kind == "READY" and bool(measured and measured(i["number"]))
     rank = lambda r: {"RED": 0, "OWNER": 1}.get(r[0], 2 if "correctness" in labels(r[1]) else 3)
-    key = lambda r: (GROUP[r[0]], rank(r), r[1]["place"][0] if r[1]["place"] and r[1].get("milestone") else (-1, 0),
+    # the oldest defect first: the next free place of its lane is its own, before any other issue of the lane
+    key = lambda r: (GROUP[r[0]], rank(r), r[1].get("createdAt") or "" if rank(r) == 2 else "",
+                     r[1]["place"][0] if r[1]["place"] and r[1].get("milestone") else (-1, 0),
                      "critical" not in labels(r[1]), r[3], r[1]["number"])
     # READY issues fill a lane up to its cap, a lock up to one; the next waits. A bundle (BUNDLE) holds one place:
     # a READY head takes up to BUNDLE - 1 more issues of its lanes, none started, each with its place up to the stage
@@ -506,15 +513,18 @@ def render(rows, milestone, lanes=(), train=(), planned=(), whole=False, inverte
 def defects(rows, now, late=(), lag=0.0):
     """(fixes first, the line or None). rows: of plan(); late: (job, hours) of tools/longrun; lag: hours main is behind.
     A RED or correctness issue counts only while nobody works on it and nothing it waits for is open (RED, READY, held;
-    not FLIGHT, blocked, OWNER or LOOSE), or it waits only for issues of its bundle (READY: they start with it). A late job is on the line but never sets "fixes first": it waits for memory."""
+    not FLIGHT, blocked, OWNER or LOOSE), or it waits only for issues of its bundle (READY: they start with it). A held
+    one (its lane is full or a lock is taken) is on the line as "(held)" but never sets "fixes first": no agent can
+    start it, and to stop the other lanes frees no place. A late job is on the line but never sets "fixes first": it
+    waits for memory."""
     age = lambda i: (now - stamp(i["createdAt"])).total_seconds() / 3600 if i.get("createdAt") else 0
-    items = [("#%d %s" % (r[1]["number"], "red" if r[0] == "RED" else "correctness"), age(r[1])) for r in rows
-             if r[0] in ("RED", "READY", "held") and (r[0] == "RED" or "correctness" in labels(r[1]))]
-    first = any(h > DEFECT_HOURS for _, h in items) or lag > LAG_HOURS
-    items += [("late " + job, hours) for job, hours in late]
+    items = [("#%d %s" % (r[1]["number"], "red" if r[0] == "RED" else "correctness"), age(r[1]), " (held)" * (r[0] == "held"))
+             for r in rows if r[0] in ("RED", "READY", "held") and (r[0] == "RED" or "correctness" in labels(r[1]))]
+    first = any(h > DEFECT_HOURS for _, h, held in items if not held) or lag > LAG_HOURS
+    items += [("late " + job, hours, "") for job, hours in late]
     if not items and not lag:
         return False, None
-    said = ", ".join("%s %d h" % (name, h) for name, h in sorted(items, key=lambda x: -x[1])) or "none"
+    said = ", ".join("%s %d h%s" % x for x in sorted(items, key=lambda x: -x[1])) or "none"
     said += ", main %d h behind dev" % lag if lag else ""
     return first, "  fixes   %s  <- %s" % ("first" if first else "%d open" % len(items), said)
 
@@ -1071,7 +1081,30 @@ def self_test():
         got = plan([case], set(), "v0.1", [], now, trusted={"o"})
         assert defects(got, now)[0] == want, (case["number"], got[0][0], defects(got, now))
     held = plan([old(97, body="Lane: ops"), dict(old(98, body="Lane: ops"), labels=[], assignees=[{"login": "a"}])], set(), "v0.1", [], now)
-    assert held[0][0] == "held" and defects(held, now)[0], "a held correctness issue waits for its lane and nobody works on it: first"
+    assert held[0][0] == "held" and defects(held, now) == (False, "  fixes   1 open  <- #97 correctness 54 h (held)"), \
+        "a held correctness issue waits for a place in its full lane: listed, never first (2026-12-20: lane collect)"
+    locked = plan([old(97, body="Lane: ops\nLocks: deps"), dict(old(98, body="Lane: io\nLocks: deps"), labels=[], assignees=[{"login": "a"}])], set(), "v0.1", [], now)
+    assert locked[0][2] == "  <- lock deps: #98" and not defects(locked, now)[0], "held by a lock: never first"
+    print("--- a defect held by its full lane stops no other lane; the next free place of the lane takes the oldest defect")
+    work = lambda n, body, **more: dict({"number": n, "title": "work %d" % n, "body": body, "labels": [], "milestone": M1}, **more)
+    full = [old(97, body="Lane: ops"), old(89, body="Lane: ops", createdAt="2025-12-31T00:00:00Z"), work(98, "Lane: ops", assignees=[{"login": "a"}]),
+            work(86, "Lane: ops", assignees=[{"login": "a"}]), work(87, "Lane: ops"), work(88, "Lane: io")]
+    two = {"default": 2}
+    lot = plan(full, set(), "v0.1", [], now, cap=two)
+    assert [(r[1]["number"], r[0], r[2]) for r in lot if r[0] == "held"] == [(n, "held", "  <- lane ops: #86 #98") for n in (97, 89, 87)], lot
+    on, line = defects(lot, now)
+    assert (on, line) == (False, "  fixes   2 open  <- #97 correctness 54 h (held), #89 correctness 30 h (held)"), line
+    assert act(lot, first=on)[0] == "start   #88 (io)  <- workers 3, 2 in flight", "the full lane holds its defects; lane io starts"
+    lot = plan([i for i in full if i["number"] != 86], set(), "v0.1", [], now, cap=two)  # the PR of #86 merged: one free place in lane ops
+    assert [r[1].get("team") for r in lot if r[1].get("team")] == [[97, 89, 87], [88]], "the oldest defect takes the place, then the other defect, then the other work"
+    on, line = defects(lot, now)
+    assert on and line == "  fixes   first  <- #97 correctness 54 h, #89 correctness 30 h", "a defect that can start now: fixes first, as before"
+    assert act(lot, first=on) == ["start   #97+#89 (ops)  <- fixes first"], "the defects of the bundle start; no other issue does"
+    alone = plan([dict(i, milestone=None) if i["number"] == 97 else i for i in full if i["number"] != 86], set(), "v0.1", [], now, cap=two)
+    assert [(r[1]["number"], r[0], r[2]) for r in alone if r[1]["number"] in (97, 89, 87)] == [
+        (97, "READY", "  [correctness]"), (89, "held", "  <- queue lane ops: #98 #97"), (87, "held", "  <- queue lane ops: #98 #97")], \
+        "a defect that joins no bundle (no milestone) takes the place alone: the others of the lane wait behind it"
+    assert defects(alone, now) == (True, "  fixes   first  <- #97 correctness 54 h, #89 correctness 30 h (held)")
     in_review = plan([old(99, body="Lane: ops")], set(), "v0.1", [{"number": 300, "closingIssuesReferences": [{"number": 99}]}], now)
     assert in_review[0][0] == "FLIGHT" and defects(in_review, now) == (False, None), "its fix PR is in review: not first"
     assert defects(rows, now, lag=49)[0] and not defects(rows, now, lag=47)[0] and defects([], now) == (False, None)
