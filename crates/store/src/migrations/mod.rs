@@ -198,6 +198,11 @@ pub const POSTGRES: &[Migration] = &[
         name: "role_status",
         sql: include_str!("../../../../migrations/postgres/0009_role_status.sql"),
     },
+    Migration {
+        version: 10,
+        name: "state_log_copied",
+        sql: include_str!("../../../../migrations/postgres/0010_state_log_copied.sql"),
+    },
 ];
 
 /// The migrations that one run knows: the files of this binary, or in a test those and a file of the test after them.

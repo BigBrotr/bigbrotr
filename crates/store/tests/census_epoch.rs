@@ -110,15 +110,18 @@ fn fixture() -> CensusEpoch {
         .into_iter()
         .map(|c| e.push_check(&one, c).unwrap())
         .collect();
-    e.push_state_log(change(10, T0 + 60_000, 1)).unwrap();
-    e.push_state_log(StateLogRow {
-        from_state: None,
-        outcome: None,
-        reason: "validated".to_owned(),
-        round: 0,
-        health: Some(Health::Unknown),
-        ..change(12, T0 - 1_000, 0)
-    })
+    testkit::push_state_log(&mut e, change(10, T0 + 60_000, 1)).unwrap();
+    testkit::push_state_log(
+        &mut e,
+        StateLogRow {
+            from_state: None,
+            outcome: None,
+            reason: "validated".to_owned(),
+            round: 0,
+            health: Some(Health::Unknown),
+            ..change(12, T0 - 1_000, 0)
+        },
+    )
     .unwrap();
     e.push_round(one, round(3));
     for c in checked {
@@ -318,7 +321,7 @@ async fn random_epochs(seed: u64, epochs: u32) -> u32 {
                 let at = T0 + i64::from(n) * 60_000 + i64::try_from(i).unwrap();
                 rows.push((check(CheckKind::Open, h, r, at), Some(Health::Up), (r, h)));
                 if rng.below(3) == 0 {
-                    e.push_state_log(change(r, at, n)).unwrap();
+                    testkit::push_state_log(&mut e, change(r, at, n)).unwrap();
                     changes += 1;
                 }
             }
@@ -912,7 +915,7 @@ async fn collect_rows_and_missing_copies_refused() {
         Err(Refused::ZeroId)
     );
     assert_eq!(
-        e.push_state_log(change(11, T0, 1)),
+        testkit::push_state_log(&mut e, change(11, T0, 1)),
         Err(Refused::NoRelayCopy(11))
     );
     let mut restricted = check(CheckKind::Read, 1, 10, T0);

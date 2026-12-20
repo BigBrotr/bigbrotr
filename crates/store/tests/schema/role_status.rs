@@ -389,9 +389,10 @@ async fn read_across_the_migration() {
         .await
         .unwrap()
         .unwrap();
+    // The files from role_status on: those after it in the ledger come with it.
     assert_eq!(
         applied.iter().map(|s| s.name).collect::<Vec<_>>(),
-        ["role_status"]
+        POSTGRES[at..].iter().map(|m| m.name).collect::<Vec<_>>()
     );
     let maintain = row(
         Role::Maintain,

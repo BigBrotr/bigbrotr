@@ -431,27 +431,28 @@ async fn feed_bound(db: &TempDb) -> u64 {
     2 * 100 * 1024 + locators
 }
 
-/// The rows of `sql` as `reader`, with the rows it read and its peak memory from the query log.
+/// The rows of `sql` as `reader`, with the rows it read and its peak memory from the query log. The `QueryFinish` row
+/// can come after the answer (`TempDb::query_log`), so the read waits for it.
 async fn read_cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64, u64) {
-    let query_id = format!("{}_{phase}", db.name());
     let ids: Vec<String> = db
         .clickhouse_as("reader")
         .query(&fixture::views(db, sql))
-        .with_setting("query_id", &query_id)
+        .with_setting("query_id", format!("{}_{phase}", db.name()))
         .fetch_all()
         .await
         .unwrap();
-    let ch = db.clickhouse();
-    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
-    let (read, memory): (u64, u64) = ch
-        .query(
-            "SELECT read_rows, memory_usage FROM system.query_log \
-             WHERE query_id = ? AND type = 'QueryFinish'",
+    let log: Vec<(u64, u64)> = db
+        .query_log(
+            &format!(
+                "SELECT read_rows, memory_usage FROM system.query_log \
+                 WHERE query_id = concat(?, '_{phase}') AND type = 'QueryFinish'"
+            ),
+            1,
         )
-        .bind(&query_id)
-        .fetch_one()
-        .await
-        .unwrap();
+        .await;
+    let [(read, memory)] = log[..] else {
+        panic!("the query log of {phase} has not one QueryFinish row: {log:?}")
+    };
     (ids, read, memory)
 }
 

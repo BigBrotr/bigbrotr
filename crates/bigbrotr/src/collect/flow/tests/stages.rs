@@ -113,8 +113,14 @@ async fn relay_counts_from_rows() {
     let (refusing, beside, down, mute) = (ids[n], ids[n + 1], ids[n + 2], ids[n + 3]);
     // Census counted 8 days of refused rounds of the refusing relay.
     let start = SystemTime::now();
-    let mut row = Tick::new(i32::try_from(refusing.0).unwrap());
-    row.refused_since = Some(start - Duration::from_secs(8 * 86_400));
+    let row = Tick::new(i32::try_from(refusing.0).unwrap());
+    db.store()
+        .census_lock()
+        .await
+        .unwrap()
+        .refused_since(refusing, Some(start - Duration::from_secs(8 * 86_400)))
+        .await
+        .unwrap();
     Coordination::connect(&db.postgres_url())
         .await
         .unwrap()

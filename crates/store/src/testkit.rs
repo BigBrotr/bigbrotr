@@ -21,7 +21,7 @@ use crate::chain::Clock;
 use crate::migrations::{CLICKHOUSE, Mode, Target, migrate, statements};
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
-use crate::writer::{Epoch, Writer};
+use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer};
 use crate::{Store, clickhouse_client};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them.
@@ -494,6 +494,12 @@ pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
 /// before stays, and `Writer::commit` refuses the epoch.
 pub fn provenance_off(epoch: &mut Epoch) {
     epoch.set_provenance_off();
+}
+
+/// Pushes a `relay_state_log` copy row into a census epoch, as `CensusLock::copy_missing` does from a PostgreSQL row:
+/// the tests of the census epoch write the copy table without a PostgreSQL row.
+pub fn push_state_log(epoch: &mut CensusEpoch, row: StateLogRow) -> Result<(), Refused> {
+    epoch.push_state_log(row)
 }
 
 /// `text` with each word `from` in it, a name with no letter, digit or `_` on either side, replaced by `to`: the profile

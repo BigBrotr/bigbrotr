@@ -74,10 +74,13 @@ pub(crate) struct Inputs {
     /// P and L of the `governor` row; `None` when its tick could not read the engine.
     pub(crate) parts: Option<f64>,
     pub(crate) chain: Option<f64>,
+    /// The limit of the epoch transaction, ms (`stages.store.commit_limit_ms` of the `governor` row); `None` before
+    /// the first transaction of a writer, and on a key that is no whole number of ms.
+    pub(crate) commit_limit_ms: Option<u64>,
 }
 
-/// The v0.2 rules. The conditions are start values; a rule of two conditions in docs/spec/flow.md#alerts holds the
-/// one that v0.2 can read.
+/// The rules of v0.2 and `CommitSlow` of v0.3. The conditions are start values; a rule of two conditions in
+/// docs/spec/flow.md#alerts holds the one that the inputs can read.
 pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "LiveLagHigh",
@@ -174,6 +177,20 @@ pub(crate) const RULES: &[Rule] = &[
         says: "the role is down or restarts again and again",
         fix: "`docker compose ps`; `docker compose logs <role>`",
     },
+    // 5 s is the floor of the limit (docs/spec/flow.md#commit-limit): above it, the p99 of the last commits has
+    // raised it.
+    Rule {
+        name: "CommitSlow",
+        severity: Severity::Warn,
+        condition: |i| {
+            let ms = i.commit_limit_ms.filter(|ms| *ms > 5_000)?;
+            Some(format!("epoch transaction limit {ms} ms"))
+        },
+        hold_s: 10 * 60,
+        says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
+               one can now hold the chain up to the limit",
+        fix: "`bigbrotr status --stages` (chain line); check the disk and the load of PostgreSQL",
+    },
     Rule {
         name: "PartsHigh",
         severity: Severity::Warning,
@@ -243,6 +260,7 @@ pub(crate) fn inputs(
             .collect(),
         parts: view.governor.parts,
         chain: view.governor.chain,
+        commit_limit_ms: view.governor.commit_limit_ms,
     })
 }
 

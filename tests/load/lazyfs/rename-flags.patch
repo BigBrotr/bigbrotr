@@ -1,0 +1,102 @@
+diff --git a/lazyfs/src/lazyfs.cpp b/lazyfs/src/lazyfs.cpp
+index 3a59f01..a887e82 100644
+--- a/lazyfs/src/lazyfs.cpp
++++ b/lazyfs/src/lazyfs.cpp
+@@ -11,6 +11,8 @@
+ #include <cmath>
+ #include <ctime>
+ #include <dirent.h>
++#include <fcntl.h>
++#include <stdio.h>
+ #include <iostream>
+ #include <lazyfs/lazyfs.hpp>
+ #include <map>
+@@ -1690,8 +1692,18 @@ int LazyFS::lfs_rename (const char* from, const char* to, unsigned int flags) {
+ 
+     int res;
+ 
+-    if (flags)
+-        return -EINVAL;
++    // RENAME_NOREPLACE and RENAME_EXCHANGE (ClickHouse needs both, for EXCHANGE TABLES and CREATE OR REPLACE): the
++    // folder below renames, then the cache moves its paths. Any other flag stays refused.
++    if (flags) {
++        if (flags & ~(RENAME_NOREPLACE | RENAME_EXCHANGE))
++            return -EINVAL;
++        if (renameat2 (AT_FDCWD, from, AT_FDCWD, to, flags) == -1)
++            return -errno;
++        this_ ()->FSCache->exchange_paths (from, to);
++        this_ ()->trigger_crash_fault ("rename", "after", from, to, CLEAR);
++        this_ ()->trigger_configured_clear_fault ("rename", "after", from, to);
++        return 0;
++    }
+ 
+     string last_owner (from);
+     string inode = this_ ()->FSCache->get_original_inode (last_owner);
+diff --git a/libs/libpcache/include/cache/cache.hpp b/libs/libpcache/include/cache/cache.hpp
+index 68dce2d..1f88dba 100644
+--- a/libs/libpcache/include/cache/cache.hpp
++++ b/libs/libpcache/include/cache/cache.hpp
+@@ -254,6 +254,15 @@ class Cache {
+      */
+     bool rename_item (string old_cid, string new_cid);
+ 
++    /**
++     * @brief Swaps the paths a and b, and every path below them, in the path to inode mapping: the cache side of
++     * renameat2 with RENAME_EXCHANGE, and of RENAME_NOREPLACE, whose target has no path in the mapping.
++     *
++     * @param a the first path
++     * @param b the second path
++     */
++    void exchange_paths (string a, string b);
++
+     /**
+      * @brief Removes all cache contents
+      *
+diff --git a/libs/libpcache/src/cache.cpp b/libs/libpcache/src/cache.cpp
+index 08d79e3..2ba3ec8 100644
+--- a/libs/libpcache/src/cache.cpp
++++ b/libs/libpcache/src/cache.cpp
+@@ -17,6 +17,8 @@
+ #include <mutex>
+ #include <spdlog/spdlog.h>
+ #include <sys/syscall.h>
++#include <utility>
++#include <vector>
+ #include <sys/time.h>
+ #include <sys/xattr.h>
+ #include <thread>
+@@ -448,6 +450,34 @@ bool Cache::rename_item (string old_cid, string new_cid) {
+     return return_val;
+ }
+ 
++// path is dir itself or a path inside it
++static bool is_below (const string& path, const string& dir) {
++    return path.compare (0, dir.size (), dir) == 0 && (path.size () == dir.size () || path[dir.size ()] == '/');
++}
++
++void Cache::exchange_paths (string a, string b) {
++
++    std::lock_guard<shared_mutex> lock (lock_cache_mtx);
++
++    // Neither path is below the other: the kernel refuses such a rename before it reaches LazyFS.
++    std::vector<std::pair<string, string>> moved;
++
++    for (auto it = this->file_inode_mapping.begin (); it != this->file_inode_mapping.end ();) {
++        if (is_below (it->first, a)) {
++            moved.emplace_back (b + it->first.substr (a.size ()), it->second);
++        } else if (is_below (it->first, b)) {
++            moved.emplace_back (a + it->first.substr (b.size ()), it->second);
++        } else {
++            ++it;
++            continue;
++        }
++        it = this->file_inode_mapping.erase (it);
++    }
++
++    for (auto const& m : moved)
++        this->file_inode_mapping[m.first] = m.second;
++}
++
+ bool Cache::remove_cached_item (string owner, const char* path, bool is_from_cache) {
+ 
+     std::unique_lock<shared_mutex> lock (lock_cache_mtx, std::defer_lock);

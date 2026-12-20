@@ -8,6 +8,9 @@ The wave = every open issue, whatever its milestone; an issue is ready when its 
 An issue with the label later is never in the wave: one line counts them. Trusted authors: the owner of
 tools/project.json and the login of gh; the title of an issue by another author is shown as "[data from @login]".
 Lines of the issue body: "Depends on: #N, #M"; "Lane: <name>, <name>" (no line: no lane); "Locks: <name>, <name>".
+A reporter issue ("ci/<job> failed", "flaky: <test>", "longrun/<job> failed") has the Lane line that its reporter
+wrote: the one lane of the files of its failing tests, or of the path that the job needs ("--lane", below). So it
+holds a place of that lane in flight, and a flaky issue stands in the queue and in the bundles of its lane.
 A lane holds up to lane_cap workers at once (tools/profile; default 1, BigBrotr: 2, store and collect 4, app 3, store-schema 1); a lock holds one.
 A worker is one issue, or a bundle: the issues of one PR, or of one claim before its PR ("tools/tick --claim N M ...",
 one line "N M ..." in .git/loop.bundles). It holds one place in each lane and the union of the locks of its issues.
@@ -48,7 +51,11 @@ FLIGHT  = assigned, or an open PR closes it or says "Refs #N" (a Hardening issue
           STALE_HOURS with no PR. A claimed planner run (the label blocked, no PR, no open dependency) holds its
           worker only, no lane or lock.
 blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or has the label blocked or needs-time
-          (needs-owner alone is OWNER). "end of stage: #N": a "Hardening" issue is work for the end of its stage; it
+          (needs-owner alone is OWNER). "milestone M: N open": a "Close" issue waits for every other open issue of its
+          milestone that has no label later, whatever its "Depends on" line names: that line is written once and
+          does not follow the new issues (2026-12-20: Close v0.3 lacked 36 of the 68 open issues of v0.3), so
+          the Close issue is never OWNER or READY while one is open.
+          "end of stage: #N": a "Hardening" issue is work for the end of its stage; it
           waits for each other open issue of its lanes (its Lane line and the word after ": " of its title) whose
           milestone or place is its milestone, not another "Hardening" issue or an issue that waits for it through any
           chain, end terms too (a cycle: the lower number keeps its term). It waits for a term as for a dependency:
@@ -61,6 +68,12 @@ dry     = the lanes of ROADMAP.md with no open issue in the wave and no issue, o
           lane is enough to end it. "all" once the close pass of the current milestone is done: plan that row whole.
 inversion = an issue waits on an issue of a later milestone: the earlier milestone cannot close first; re-order.
 later   = the count of issues with the label later.
+lint    = open issues of the wave whose text is against the plan, one line per kind; no agent acts on it, the owner
+          or a plan PR repairs the issue: (1) its "Depends on" line names an issue closed as not planned, which counts
+          as closed, so the issue can start with that work not done (not for a Close issue: it waits for its
+          milestone); (2) a "Depends on:" line that names nothing; (3) at stakes high, a lane of its Lane line is
+          critical (the cell "Critical" of the table "Lanes" of ROADMAP.md) and it has no label critical, so the
+          start line names no critical model.
 fixes   = the defects: RED and correctness issues that nobody works on and that wait for nothing (RED, READY, held),
           "late <job>" of tools/longrun, main behind dev. One such issue that can start now (RED, READY) over
           DEFECT_HOURS old, or main behind dev by over LAG_HOURS: "fixes first", and no line below start but RED and
@@ -85,8 +98,11 @@ start   = RED and READY issues a worker starts now: up to the workers of tools/p
           workers' model. "branch=N-slug": the branch is on origin (git ls-remote): an earlier implementer ended with
           no PR, and the next one continues that branch; a bundle names the branch of each issue that has one: the
           first goes on, the others are merged into it.
-          "#N+#M (lane)": a bundle, one worker: a READY issue N and up to BUNDLE - 1 more of its lanes, none started,
-          each with a place up to the stage after the start stage (an issue with a later place starts alone), no
+          "#N+#M (lane)": a bundle, one worker: a READY issue N and up to BUNDLE - 1 more, none started, each with
+          no lane that N lacks (a head of two lanes takes the issues of each of its lanes and of both; an issue of
+          two lanes never joins a head of one), while the boxes of the bundle, N included, are at most BOXES (a box:
+          a "- [ ]" line of the body; an issue with none counts 1; a head over BOXES starts alone), each with a place
+          up to the stage after the start stage (an issue with a later place starts alone), no
           Hardening, RED, Close or Run: issue; first those of the earlier stage, and of one stage first those linked to
           it (a Depends on line either way, a common waiter, a common lock), then in the order of the screen. So an
           issue of the next stage does not wait behind the lane cap while a bundle of its lane has room. A blocked
@@ -143,6 +159,11 @@ soak    = the staging instance exists (BB_STAGING, default /work/staging/current
 A failed gh call, or tools/merge-train --steps, runs again, up to TRIES times, PAUSE seconds apart (about one gh
 call in 60 times out); then exit 1.
 --locks prints the lanes and locks that FLIGHT issues hold: a maintenance agent leaves those paths alone.
+--lane NAME ... prints the one lane of the names, and " critical" after it when that lane is critical; nothing when a
+name is in no lane or the names are in two. A name with a space is a test as the gate names it, "<binary id> <test>"
+(the file of the test: the root file of its test binary, then the module files that the test path names); any other
+name is a path of the checkout. It reads only the checkout of this file: the reporters call it (the job report of
+.github/workflows/ci.yml, tools/longrun) for the Lane line of a new reporter issue.
 --all lists the blocked issues of later milestones too.
 """
 import argparse, datetime, glob, json, os, re, subprocess, sys, tempfile, time
@@ -150,7 +171,9 @@ import argparse, datetime, glob, json, os, re, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
 STALE_HOURS = 6       # a choice, not a measurement
-BUNDLE = 12           # issues of one lane in one PR (the owner, 2026-12-17; 8 from 2026-12-18; two stages from 2026-12-19; 12 from 2026-12-20): a choice
+BUNDLE = 12           # issues in one PR (the owner, 2026-12-17; 8 from 2026-12-18; two stages from 2026-12-19; 12 from 2026-12-20): a choice
+BOXES = 16            # boxes of one bundle, its first issue included (2026-12-20): a choice. Measured on 3 days: the PRs
+                      # that closed 3 issues or more held 3 to 19 boxes (median 10); the claims of 29 to 34 boxes were given back in part
 STARTABLE_DAYS = 3    # a choice
 SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
 SOAK_HOURS = 6        # hours between two soak passes: a choice
@@ -273,6 +296,7 @@ login = lambda i: (i.get("author") or {}).get("login", "")
 study = lambda i: (i.get("title") or "").startswith("Study:")
 lanes_of = lambda i: [] if study(i) else field(i.get("body"), "lane")  # a study holds no lane: the planner runs it
 hardening = lambda i: (i.get("title") or "").startswith("Hardening")
+boxes = lambda i: max(1, len(re.findall(r"(?m)^\s*[-*] \[[ xX]\]", i.get("body") or "")))  # an issue with no box: 1
 crew = lambda i: re.findall(r"^Hardening \S+: *(\S+)$", (i.get("title") or "").strip())  # "Hardening v0.2: core" -> ["core"]
 keys = lambda i: ["lane " + l for l in lanes_of(i)] + ["lock " + k for k in field(i.get("body"), "locks")]
 
@@ -326,6 +350,10 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
                 seen.add(w); blocks(w, seen)
         return len(seen)
     flight = [i for i in wave if (i.get("milestone") or fixing(i)) and (i["number"] in pr_of or i.get("assignees"))]
+    stage_of = {}  # milestone title -> its open issues with no label later: a Close issue waits for each other one
+    for i in issues:
+        if i.get("milestone") and "later" not in labels(i):
+            stage_of.setdefault(i["milestone"].get("title"), set()).add(i["number"])
     holders = {}  # key -> who holds it: "#N" for a FLIGHT issue, "PR #P" for an open PR diff that is not of one of them
     # a claimed planner run (the label blocked, no PR, no open dependency) holds its worker only, no lane or lock (5)
     planner = lambda i: "blocked" in labels(i) and i["number"] not in pr_of and not any(d in opened or d in swap for d in needs(i) if d != i["number"])
@@ -360,6 +388,10 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
                    for d in needs(i) if (d not in closed or d in swap) and d != n] + ["label " + w for w in ("blocked", "needs-time") if w in labels(i)]
         # the open issues it waits for: each open dependency, and for a replaced one each issue that replaces it
         i["open"] = sorted({m for d in needs(i) if d != n for m in (swap[d] if d in swap else {d} if d in opened else ())})
+        rest = stage_of.get((i.get("milestone") or {}).get("title"), set()) - {n} if n in shut else set()
+        if rest:  # a Close issue: its Depends on line does not follow the new issues of its milestone
+            waiting.insert(len(waiting) - len(labels(i) & {"blocked", "needs-time"}), "milestone %s: %d open" % (i["milestone"].get("title"), len(rest)))
+            i["open"] = sorted(set(i["open"]) | rest)
         if n in done:  # its replacement is closed and it is still open: the work is done or lost; it never starts again
             i["replaced"] = done[n]
             waiting.append("replaced by #%d, closed" % done[n])
@@ -435,9 +467,11 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     key = lambda r: (GROUP[r[0]], rank(r), r[1].get("createdAt") or "" if rank(r) == 2 else "",
                      r[1]["place"][0] if r[1]["place"] and r[1].get("milestone") else (-1, 0),
                      "critical" not in labels(r[1]), r[3], r[1]["number"])
-    # READY issues fill a lane up to its cap, a lock up to one; the next waits. A bundle (BUNDLE) holds one place:
-    # a READY head takes up to BUNDLE - 1 more issues of its lanes, none started, each with its place up to the stage
-    # after the start stage, as the head: the issues of the earlier stage first, and of one stage first one linked to
+    # READY issues fill a lane up to its cap, a lock up to one; the next waits. A bundle (BUNDLE, BOXES) holds one place:
+    # a READY head takes up to BUNDLE - 1 more issues with no lane that it lacks, none started, while the boxes of the
+    # team stay at most BOXES (an issue that does not fit is passed over; a smaller one after it may join), each with
+    # its place up to the stage after the start stage, as the head: the issues of the earlier stage first, and of one
+    # stage first one linked to
     # the team (a Depends on line either way, a common waiter, a common lock), then in the order of the screen. A blocked
     # issue joins only when every open issue it waits for is in the team: the PR closes the chain at once.
     load = {k: list(v) for k, v in holders.items()}
@@ -459,8 +493,8 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         for k in keys(i):
             load.setdefault(k, []).append(name)
         while joins(i) and len(team) < BUNDLE:
-            nums = {t["number"] for t in team}
-            fits = lambda o: (o["number"] not in taken | nums and joins(o) and lanes_of(o) == lanes_of(i)
+            nums, room = {t["number"] for t in team}, BOXES - sum(boxes(t) for t in team)
+            fits = lambda o: (o["number"] not in taken | nums and joins(o) and set(lanes_of(o)) <= set(lanes_of(i)) and boxes(o) <= room
                               and all(name in load.get(k, []) or not full(k, load) for k in keys(o)))
             chain = lambda r: (r[0] == "blocked" and r[1].get("open") and set(r[1]["open"]) <= nums and not r[1].get("replaced")
                                and not labels(r[1]) & {"blocked", *WAITS} and all(d in known for d in needs(r[1])))
@@ -487,6 +521,70 @@ def inversions(issues, train, closed):
             if o and d not in closed and where(i) in train and where(o) in train and train.index(where(o)) > train.index(where(i)):
                 out.append((i["number"], d, where(o)))
     return out
+
+def lint(issues, unplanned=(), critical=()):
+    """The lint lines, one per kind. unplanned: the numbers of the issues closed as not planned or as a duplicate;
+    critical: the critical lanes of ROADMAP.md at stakes high, else none."""
+    wave = [i for i in sorted(issues, key=lambda i: i["number"]) if "later" not in labels(i)]
+    gone = [(i["number"], [d for d in deps(i.get("body")) if d in unplanned]) for i in wave if not (i.get("title") or "").startswith("Close ")]
+    gone = ["#%d (%s)" % (n, " ".join("#%d" % d for d in ds)) for n, ds in gone if ds]
+    empty = ["#%d" % i["number"] for i in wave if any(re.fullmatch(r"\W*depends on\W*", l, re.I) for l in (i.get("body") or "").splitlines())]
+    bare = ["#%d" % i["number"] for i in wave if set(lanes_of(i)) & set(critical) and "critical" not in labels(i)]
+    return ["  lint    %s  <- %s" % (", ".join(ns), why) for ns, why in (
+        (gone, "Depends on names an issue closed as not planned: that work is not done"),
+        (empty, "a Depends on line that names no issue"), (bare, "a critical lane and no label critical")) if ns]
+
+def critical_lanes(text):  # the lanes whose cell "Critical" of the table "Lanes" (ROADMAP.md) says yes
+    return [l for l, c in zip(table(text, "Lanes"), table(text, "Lanes", 3)) if c.lower().startswith("yes")]
+
+def test_file(root, binary, test):
+    """The file of a test as the gate names it, relative to root, or None. binary: the binary id of nextest (PACKAGE for
+    the library, PACKAGE::NAME for a test target, PACKAGE::bin/NAME for a binary); test: its path there (a::b::name).
+    The root file of the target, then one module file per name of the path while one exists: a.rs or a/mod.rs in the
+    folder of the file above it, or in the folder with the name of that file (tests/collect.rs holds its modules in
+    tests/collect/ by #[path]). The package: a Cargo.toml of root or of a folder two levels below it."""
+    import tomllib
+    package, _, target = binary.partition("::")
+    kind, _, name = target.rpartition("/")
+    for manifest in sorted(glob.glob(os.path.join(root, "Cargo.toml")) + glob.glob(os.path.join(root, "*", "*", "Cargo.toml"))):
+        try:
+            with open(manifest, "rb") as f:
+                data = tomllib.load(f)
+        except (OSError, ValueError):
+            continue
+        if (data.get("package") or {}).get("name") == package:
+            break
+    else:
+        return None
+    home = os.path.dirname(manifest)
+    named = lambda key: [t["path"] for t in data.get(key) or [] if t.get("name") == name and t.get("path")]
+    roots = ([(data.get("lib") or {}).get("path") or "src/lib.rs"] if not target else
+             named("bin") + ["src/bin/%s.rs" % name, "src/bin/%s/main.rs" % name, "src/main.rs"] if kind == "bin" else
+             named("test") + ["tests/%s.rs" % name, "tests/%s/main.rs" % name] if not kind else [])
+    at = next((os.path.join(home, r) for r in roots if os.path.isfile(os.path.join(home, r))), None)
+    if not at:
+        return None
+    folders = [os.path.dirname(at)] + [at[:-3]] * (os.path.basename(at) not in ("main.rs", "lib.rs", "mod.rs"))
+    for part in test.split("::")[:-1]:
+        hit = next((f for d in folders for f in (os.path.join(d, part + ".rs"), os.path.join(d, part, "mod.rs")) if os.path.isfile(f)), None)
+        if not hit:
+            break
+        at, folders = hit, [os.path.dirname(hit) if os.path.basename(hit) == "mod.rs" else hit[:-3]]
+    return os.path.relpath(at, root)
+
+def lane_of(root, names, text):
+    """(lane, it is critical) when every name is in the same one lane of the table "Lanes" of text (ROADMAP.md), else
+    None. A name with a space: a test, "<binary id> <test>" (test_file); any other: a path of the checkout root."""
+    lanes = {k: v for k, v in paths(text).items() if k.startswith("lane ")}
+    found = set()
+    for name in names:
+        binary, _, test = name.strip().partition(" ")
+        file = test_file(root, binary, test.strip()) if test else os.path.normpath(binary)
+        found.add(tuple(touches([file], lanes)) if file else ())
+    if len(found) != 1 or len(min(found)) != 1:
+        return None
+    lane = min(found)[0][len("lane "):]
+    return lane, lane in critical_lanes(text)
 
 def render(rows, milestone, lanes=(), train=(), planned=(), whole=False, inverted=(), later=0, after=None, everything=False):
     """after: the next row to plan (default: the row after milestone); everything: list later blocked issues too."""
@@ -870,7 +968,7 @@ def self_test():
              one(315, "time only", "v0.1", lab=["needs-time"]), one(304, "far", "v0.3", "Lane: e")]
     got = see(waits)
     assert got == {311: ("blocked", "<- label blocked, label needs-time"), 312: ("OWNER", "[blocks 2]"), 313: ("blocked", "<- #311, #312"),
-                   314: ("blocked", "<- #313"), 315: ("blocked", "<- label needs-time"), 304: ("READY", "")}, got
+                   314: ("blocked", "<- #313, milestone v0.1: 4 open"), 315: ("blocked", "<- label needs-time"), 304: ("READY", "")}, got
     shown = act(plan(waits, set(), "v0.1", [], now, stages=stages))
     assert shown[0].startswith("start   #304 (e)") and not [l for l in shown if l.startswith("replan")], shown
     asks = waits + [one(316, "question", "v0.1", lab=["blocked"])]
@@ -1371,11 +1469,102 @@ def self_test():
         keys = paths(open(real, encoding="utf-8").read())
         assert touches(["tools/next", ".github/ISSUE_TEMPLATE/close.md"], keys) == ["lock process"], keys.get("lock process")
         assert touches([".github/workflows/ci.yml"], keys) == ["lock ci"] and touches(["tools/gate"], keys) == [], "the core is in no lock"
+    print("--- a bundle is capped by its boxes, the first issue included; an issue with no box counts 1; one that does not fit is passed over")
+    box = lambda n, k, body="Lane: app", **more: lane(n, body + "\n\n**Acceptance**\n" + "- [ ] a box\n" * k, **more)
+    teams = lambda wave, **k: [r[1]["team"] for r in plan(wave, set(), "v0.1", [], now, **k) if r[1].get("team")]
+    assert BOXES == 16 and [boxes(i) for i in (box(1, 3), box(1, 0), lane(1, "Lane: a\n* [x] done\n  - [X] nested\n- [] no box\ntext - [ ] no box"))] == [3, 1, 2]
+    sized = [box(220, 6), box(221, 5), box(222, 6), box(223, 4), box(224, 1), box(225, 0), box(226, 1)]
+    assert teams(sized, cap={"default": 2}) == [[220, 221, 223, 224], [222, 225, 226]], \
+        "6 + 5 + 4 + 1 = 16 boxes: #222 (6) is passed over twice and #225 has no room; they are the next bundle\n%s" % teams(sized, cap={"default": 2})
+    assert teams([box(230, 17), box(231, 1)], cap={"default": 2}) == [[230], [231]], "a head over 16 boxes starts alone"
+    assert teams([box(230, 16), box(231, 1)], cap={"default": 2}) == [[230], [231]] and teams([box(230, 15), box(231, 1)]) == [[230, 231]], "16 with the head"
+    long = [box(232, 8), box(233, 10, "Lane: app\nDepends on: #232"), box(234, 8, "Lane: app\nDepends on: #232")]
+    got = {r[1]["number"]: (r[0], r[2]) for r in plan(long, set(), "v0.1", [], now)}
+    assert got[233] == ("blocked", "  <- #232") and got[234] == ("READY", "  <- bundle #232"), "a chain joins only inside the box cap: #233 waits for the merge\n%s" % got
+    assert len(teams([box(n, 1) for n in range(300, 320)], cap={"default": 2})[0]) == BUNDLE, "small issues: the cap of 12 issues acts first"
+    print("--- a member may have a subset of the lanes of its head: a head of two lanes takes the issues of its lanes")
+    duo = [lane(240, "Lane: store, store-schema"), lane(241, "Lane: store"), lane(242, "Lane: store-schema"), lane(243, "Lane: store-schema, store"),
+           lane(244, "Lane: store, app"), lane(245, "Lane: app")]
+    rows = plan(duo, set(), "v0.1", [], now)
+    got = {r[1]["number"]: (r[0], r[2]) for r in rows}
+    assert got[240] == ("READY", "") and got[241] == got[242] == got[243] == ("READY", "  <- bundle #240"), got
+    assert got[244] == ("held", "  <- queue lane store: #240") and got[245] == ("READY", ""), "a lane that the head lacks: in no bundle of it\n%s" % got
+    assert act(rows, prof={"workers": 9, "workers_raised": 9})[0] == "start   #240+#241+#242+#243 (store,store-schema), #245 (app)  <- workers 9, 0 in flight", act(rows)
+    assert locks(plan([dict(i, assignees=[{"login": "a"}]) for i in duo[:3]], set(), "v0.1", [], now, claimed=[[240, 241, 242]])) == [
+        "lane store: #240", "lane store-schema: #240", "lane store: #241", "lane store-schema: #242"], "in flight: one worker, one place in each lane"
+    assert teams([lane(250, "Lane: store"), lane(251, "Lane: store, store-schema"), lane(252, "Lane: store")], cap={"default": 2}) == [[250, 252], [251]], \
+        "a head of one lane never takes an issue of two: that would take a place of a lane the bundle does not hold"
+    assert teams([box(253, 9, "Lane: store, app"), box(254, 4, "Lane: app"), box(255, 4, "Lane: store"), box(256, 3, "Lane: app")]) == [[253, 254, 256]], \
+        "the box cap holds for a head of two lanes: 9 + 4 + 3 = 16, and #255 (4) waits behind the place of the bundle in lane store"
+    print("--- a reporter issue has the Lane line of its reporter: the lane of the file of its failing test, or of the path of its job")
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = {"crates/store/Cargo.toml": '[package]\nname = "bb-store"\n[[test]]\nname = "odd"\npath = "checks/odd.rs"\n', "crates/store/src/lib.rs": "",
+                "crates/store/src/ops/mod.rs": "", "crates/store/src/ops/backup.rs": "", "crates/store/tests/schema/main.rs": "",
+                "crates/store/tests/schema/views.rs": "", "crates/store/tests/chain.rs": "", "crates/store/checks/odd.rs": "",
+                "crates/app/Cargo.toml": '[package]\nname = "bb"\n', "crates/app/src/main.rs": "", "crates/app/src/collect/mod.rs": "",
+                "crates/app/src/collect/run.rs": "", "crates/app/tests/collect.rs": "", "crates/app/tests/collect/flow.rs": "",
+                "crates/app/tests/common/mod.rs": "", "crates/app/tests/cli.rs": "", "crates/broken/Cargo.toml": "[package", "gates/density/run": ""}
+        for name, text in tree.items():
+            os.makedirs(os.path.dirname(os.path.join(tmp, name)), exist_ok=True)
+            open(os.path.join(tmp, name), "w").write(text)
+        for binary, test, want in (("bb-store::schema", "views::lookups_do_not_grow", "crates/store/tests/schema/views.rs"),
+                                   ("bb-store::schema", "at_the_root", "crates/store/tests/schema/main.rs"),
+                                   ("bb-store", "ops::backup::tests::keeps_bases", "crates/store/src/ops/backup.rs"),
+                                   ("bb-store", "ops::tests::inline", "crates/store/src/ops/mod.rs"), ("bb-store::chain", "a::b", "crates/store/tests/chain.rs"),
+                                   ("bb-store::odd", "x", "crates/store/checks/odd.rs"), ("bb::collect", "flow::starts", "crates/app/tests/collect/flow.rs"),
+                                   ("bb::collect", "common::helper", "crates/app/tests/common/mod.rs"), ("bb::bin/bb", "collect::run::tests::t", "crates/app/src/collect/run.rs"),
+                                   ("bb::none", "x", None), ("no-package", "x", None), ("bb::example/demo", "x", None)):
+            assert test_file(tmp, binary, test) == want, (binary, test, test_file(tmp, binary, test))
+        road = ("## Lanes\n| Lane | Paths | Owns | Critical | From |\n|---|---|---|---|---|\n| gates | `gates/` | x | no | v0.1 |\n"
+                "| store | `crates/store/` | x | yes | v0.1 |\n| store-schema | `crates/store/tests/schema/` | x | yes | v0.1 |\n"
+                "| store-ops | `crates/store/src/ops/` | x | yes | v0.1 |\n| app | `crates/app/` | x | no | v0.1 |\n"
+                "| collect | `crates/app/src/collect/`, `crates/app/tests/collect.rs`, `crates/app/tests/collect/` | x | yes | v0.1 |\n"
+                "## Locks\n| Lock | Paths |\n|---|---|\n| deps | `Cargo.lock` |\n")
+        for names, want in ((["bb-store::schema views::lookups_do_not_grow"], ("store-schema", True)), (["bb::cli a::b"], ("app", False)),
+                            (["bb::collect flow::starts", "bb::bin/bb collect::run::tests::t", "bb::collect at_the_root"], ("collect", True)),
+                            (["bb-store ops::backup::tests::keeps_bases", "bb-store::chain a::b"], None), (["gates/density/run"], ("gates", False)),
+                            (["bb::cli a::b", "no-package x"], None), (["Cargo.lock"], None), (["../crates/app/x"], None), ([], None)):
+            assert lane_of(tmp, names, road) == want, (names, lane_of(tmp, names, road))
+        assert critical_lanes(road) == ["store", "store-schema", "store-ops", "collect"] and critical_lanes(ROADMAP) == [], "a table with no Critical cell: none"
+    this = os.path.join(ROOT, "ROADMAP.md")
+    if os.path.exists(this) and os.path.exists(os.path.join(ROOT, "crates", "store", "tests", "schema", "views.rs")):  # the real tree, with the names of #1935 and #1942
+        text = open(this, encoding="utf-8").read()
+        assert lane_of(ROOT, ["bigbrotr-store::schema views::lookups_do_not_grow_with_the_kind"], text) == ("store-schema", True)
+        assert lane_of(ROOT, ["bigbrotr::collect backends_ended_lock_taken_again"], text) == ("collect", True) and lane_of(ROOT, ["tests/load/crash-drill"], text) == ("measure", False)
+    flaky = lane(260, "Lane: app\n\nThis test failed and then passed on its one retry", title="flaky: bb::cli a::b", labels=defect, author=BOT)
+    red = lane(263, "Lane: app\n\nRed run: x", title="ci/tests failed", milestone=None, author=BOT)
+    assert teams([flaky, lane(261, "Lane: app")], trusted={"o"}) == [[260, 261]], "a flaky issue with a lane is the head of the bundle of its lane"
+    assert teams([dict(flaky, body="This test failed"), lane(261, "Lane: app")], trusted={"o"}) == [[260], [261]], "no Lane line, as before: in no bundle"
+    got = {r[1]["number"]: (r[0], r[2]) for r in plan([lane(262, "Lane: app", assignees=[{"login": "a"}]), flaky, red], set(), "v0.1", [], now, trusted={"o"})}
+    assert got[260] == ("held", "  <- lane app: #262") and got[263] == ("RED", ""), "the flaky issue waits in the queue of its lane; RED starts beyond the cap\n%s" % got
+    got = {r[1]["number"]: (r[0], r[2]) for r in plan([dict(red, assignees=[{"login": "a"}]), lane(261, "Lane: app")], set(), "v0.1", [], now, trusted={"o"})}
+    assert got[261] == ("held", "  <- lane app: #263"), "a RED issue in flight holds a place of its lane before its PR is open\n%s" % got
+    print("--- a Close issue waits for every open issue of its milestone with no label later, whatever its Depends on line names")
+    shutting = [one(270, "Close v0.1", "v0.1", "Depends on: #271", ["needs-owner"]), one(271, "on the line", "v0.1", "Lane: a"),
+                one(272, "new: not on the line", "v0.1", "Lane: b"), one(273, "an idea", "v0.1", lab=["later"]), one(274, "the next stage", "v0.2", "Lane: c")]
+    end = lambda wave, closed=(): {r[1]["number"]: (r[0], r[2].strip()) for r in plan(wave, set(closed), "v0.1", [], now, stages=stages)}[270]
+    assert end(shutting) == ("blocked", "<- #271, milestone v0.1: 2 open"), end(shutting)
+    assert end([i for i in shutting if i["number"] != 271], {271}) == ("blocked", "<- milestone v0.1: 1 open"), \
+        "its line is closed and #272 is open: blocked, where it was OWNER (2026-12-20: Close v0.3 lacked 36 of 68)"
+    assert end([shutting[0]] + shutting[3:], {271, 272}) == ("OWNER", ""), "a later issue and the next stage do not hold it"
+    assert end([dict(shutting[0], labels=[{"name": "needs-time"}])] + shutting[1:]) == ("blocked", "<- #271, milestone v0.1: 2 open, label needs-time")
+    rows = plan(shutting, set(), "v0.1", [], now, stages=stages)
+    assert {r[1]["number"]: r[4] for r in rows}[272] == 0 and next(r[1]["open"] for r in rows if r[1]["number"] == 270) == [271, 272], \
+        "#272 blocks nothing by this rule (no bottleneck line counts the Close issue); the Close issue names what it waits for"
+    print("--- lint: a Depends on line that names a not-planned issue or no issue; a critical lane with no label critical")
+    odd = [one(280, "waits for dropped work", "v0.1", "Lane: a\nDepends on: #290, #291, #292"), one(281, "no name", "v0.1", "Lane: b\nDepends on:"),
+           one(282, "bare", "v0.1", "Lane: c, a"), one(283, "marked", "v0.1", "Lane: c", ["critical"]), one(284, "Close v0.1", "v0.1", "Depends on: #290"),
+           one(285, "parked", "v0.1", "Lane: c\n**Depends on:**", ["later"]), one(286, "Study: c", "v0.1", "Lane: c"),
+           one(287, "prose", "v0.1", "Lane: a\nDepends on the answer of the study.\nDepends on: none")]
+    assert lint(odd, {290, 292, 999}, ["c"]) == ["  lint    #280 (#290 #292)  <- Depends on names an issue closed as not planned: that work is not done",
+                                                "  lint    #281  <- a Depends on line that names no issue",
+                                                "  lint    #282  <- a critical lane and no label critical"], lint(odd, {290, 292, 999}, ["c"])
+    assert lint(odd) == ["  lint    #281  <- a Depends on line that names no issue"] and lint(odd[3:]) == [], "stakes below high: no critical lane; nothing: no line"
     print("--- a PR that says Refs #N (not a Close issue) makes N FLIGHT; a failed gh call runs again")
     hard = [{"number": 50, "title": "Hardening v0.1: net", "body": "Lane: net", "labels": [], "milestone": M1, "assignees": [{"login": "a"}],
              "updatedAt": "2026-01-01T00:00:00Z"}, {"number": 51, "title": "Close v0.1", "body": "", "labels": [], "milestone": M1}]
     refs = plan(hard, set(), "v0.1", [{"number": 60, "body": "Refs #50, refs #51"}], now)
-    assert {r[1]["number"]: (r[0], r[2]) for r in refs} == {50: ("FLIGHT", "  <- PR #60"), 51: ("READY", "")}, refs
+    assert {r[1]["number"]: (r[0], r[2]) for r in refs} == {50: ("FLIGHT", "  <- PR #60"), 51: ("blocked", "  <- milestone v0.1: 1 open")}, refs
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "gh"), "w") as f:  # fails twice, then prints its arguments
             f.write('#!/bin/sh\necho x >> "%s/n"\n[ "$(wc -l < "%s/n")" -gt 2 ] || exit 1\necho "$@"\n' % (tmp, tmp))
@@ -1404,10 +1593,15 @@ def main():
     ap.add_argument("--milestone", help="title (default: the first open milestone in stage order)")
     ap.add_argument("--locks", action="store_true", help="print the lanes and locks that FLIGHT issues hold")
     ap.add_argument("--all", action="store_true", help="list the blocked issues of later milestones too")
+    ap.add_argument("--lane", nargs="+", metavar="NAME", help='print the one lane of the names: "<binary id> <test>" or a path')
     ap.add_argument("--self-test", action="store_true", help="offline test on fixture data")
     opt = ap.parse_args()
     if opt.self_test:
         return self_test()
+    if opt.lane:  # for the reporters: no gh call, only the checkout of this file
+        road = os.path.join(ROOT, "ROADMAP.md")
+        got = lane_of(ROOT, opt.lane, open(road, encoding="utf-8").read() if os.path.exists(road) else "")
+        return print(got[0] + " critical" * got[1]) if got else None
     repo = ["-R", opt.repo] if opt.repo else []
     here = os.path.dirname(os.path.abspath(__file__))
     text = open("ROADMAP.md", encoding="utf-8").read() if os.path.exists("ROADMAP.md") else ""
@@ -1426,7 +1620,7 @@ def main():
     titles = [opt.milestone] if opt.milestone else order(train, [m["title"] for m in milestones])
     titles = titles or ["none"]  # no open milestone: the screen still shows RED, LOOSE and correctness issues
     issues = gh(1000, "issue", "list", *repo, "--state", "open", "--limit", "1000", "--json", "number,title,body,labels,milestone,assignees,updatedAt,createdAt,author")
-    shut = gh(10000, "issue", "list", *repo, "--state", "closed", "--limit", "10000", "--json", "number,closedAt,createdAt,title,milestone")
+    shut = gh(10000, "issue", "list", *repo, "--state", "closed", "--limit", "10000", "--json", "number,closedAt,createdAt,title,milestone,stateReason")
     closed, closed_at = {i["number"] for i in shut}, {i["number"]: i.get("closedAt") for i in shut}
     retired = gh(1000, "issue", "list", *repo, "--state", "closed", "--limit", "1000", "--search", '"Replaces" in:body',
                  "--json", "number,body,author")  # the search is loose; replaces() reads only the whole line
@@ -1509,7 +1703,8 @@ def main():
     branches = pushed([h[len("refs/heads/"):] for h in heads if h.startswith("refs/heads/")])
     shown = render(rows, titles[0], lanes, train, planned, whole, inversions(issues, train, closed), sum("later" in labels(i) for i in issues),
                    after, opt.all)
-    print("\n".join([shown] + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
+    unplanned = {i["number"] for i in shut if (i.get("stateReason") or "").upper() in ("NOT_PLANNED", "DUPLICATE")}
+    print("\n".join([shown] + lint(issues, unplanned, critical_lanes(text) if prof["stakes"] == "high" else []) + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
                                                             conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close else [],
                                                             os.path.exists(STAGING), early, branches,
                                                             unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues}, issues + shut),

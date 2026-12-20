@@ -963,9 +963,9 @@ async fn relay_host_equals_sql() {
 
 // Property: a relay row that is there keeps its host, and each call reads the host of the row at that call. A listed
 // URL whose row has no host (`reconcile` writes such a row from a copy with no host) gives 0 and stays one row with no
-// host; once its host is set, and again after the row moves to another host, the next `relay_host` and the next
-// `relays` give the new id. A host id below 0 gives 0: no `hosts` copy can name it, and the writer copies the relay
-// with host 0. Source of truth: the rows written and changed here with SQL.
+// host, and the call inserts no host row; once its host is set, and again after the row moves to another host, the next
+// `relay_host` and the next `relays` give the new id. A host id below 0 gives 0: no `hosts` copy can name it, and the
+// writer copies the relay with host 0. Source of truth: the rows written and changed here with SQL.
 #[tokio::test]
 async fn relay_host_reads_the_row_at_each_call() {
     let db = TempDb::new().await;
@@ -989,14 +989,21 @@ async fn relay_host_reads_the_row_at_each_call() {
     assert_eq!(hosts_by_sql(&db).await, BTreeMap::from([(relay, None)]));
     assert_eq!(read_hosts(&collect).await, BTreeMap::from([(relay, 0)]));
 
-    // The call inserted the host row of the URL; the relay row did not take it.
-    let own = host_named(&db, "late.example.com").await;
+    // A URL that has a relay gets no write: no host row either (docs/spec/census.md#registry-writes, one row per URL
+    // and a writer that finds the relay writes nothing).
+    let hosts: i64 = pg
+        .query_one("SELECT count(*) FROM host", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(hosts, 0);
     pg.execute(
-        "INSERT INTO host (name, network) VALUES ('moved.example.net', 'clearnet')",
+        "INSERT INTO host (name, network) VALUES ('late.example.com', 'clearnet'), ('moved.example.net', 'clearnet')",
         &[],
     )
     .await
     .unwrap();
+    let own = host_named(&db, "late.example.com").await;
     let moved = host_named(&db, "moved.example.net").await;
     for host in [own, moved] {
         pg.execute("UPDATE relay SET host = $1 WHERE id = $2", &[&host, &relay])

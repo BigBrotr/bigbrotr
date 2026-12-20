@@ -98,6 +98,10 @@ pub(crate) struct GovernorRow {
     /// Rejected inserts in the last governor tick, from `stages.store.rejected_inserts`; `None` when the key is absent,
     /// as for `delayed`.
     pub(crate) rejected: Option<u64>,
+    /// The limit of the epoch transaction of the writer of collect, from `stages.store.commit_limit_ms`; `None` when
+    /// the key is absent (no transaction yet, or a governor with no writer) or holds no whole number of ms
+    /// (docs/spec/flow.md#commit-limit).
+    pub(crate) commit_limit_ms: Option<u64>,
     pub(crate) disk_free: u64,
     pub(crate) wanted: u64,
     /// `none`, `history` or `collection`.
@@ -191,6 +195,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         chain: g.l.map(f64::from),
         delayed: store("delayed_inserts"),
         rejected: store("rejected_inserts"),
+        commit_limit_ms: store("commit_limit_ms"),
         disk_free: unsigned(g.disk_free),
         wanted: unsigned(g.wanted),
         guard: g.guard.as_str().to_owned(),
