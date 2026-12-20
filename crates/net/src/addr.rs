@@ -741,7 +741,8 @@ impl Table {
     /// Whether a history request of `relay` waits for its host now: for the request ceiling of the host
     /// (`history_request`), or in the dial of its socket for the new connections of the hour of the relay or of the
     /// host (`admit`). The input of the bottleneck rule, step 3 (docs/spec/flow.md#status); the refusal pause is not in
-    /// it: `paused` tells it.
+    /// it: `paused` tells it. The table does not know the hold of collect: `Status::host_wait` (`Handle::status`) is
+    /// this without the relays that collect holds.
     pub fn holding(&self, relay: &RelayUrl) -> bool {
         self.inner.state().holding.contains_key(relay.as_str())
     }

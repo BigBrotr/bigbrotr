@@ -18,6 +18,7 @@ mod common;
 mod actor {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::future::Future;
+    use std::net::SocketAddr;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -31,6 +32,7 @@ mod actor {
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::policy::Selector;
     use bigbrotr_core::session::Status;
+    use bigbrotr_core::url::canonical;
     use bigbrotr_core::verify::{Admitted, Check};
     use bigbrotr_core::{
         Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, RelayId, SessionId,
@@ -38,7 +40,8 @@ mod actor {
     };
     use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
     use bigbrotr_net::addr::{
-        CONNECTIONS_PER_RELAY, Kind as Socket, REQUESTS_FLOOR, REQUESTS_PER_MINUTE,
+        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Kind as Socket, REQUESTS_FLOOR,
+        REQUESTS_PER_MINUTE,
     };
     use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
 
@@ -2636,16 +2639,15 @@ mod actor {
     }
 
     /// Holds the clock until the status of the actor of `run` says `want` of its wait for the host
-    /// (`Status::host_wait`), and checks the table says the same.
+    /// (`Status::host_wait`), and the table says the same (`Table::holding`).
     async fn host_wait_is(run: &Run, want: bool) {
         for _ in 0..10 * TURNS {
-            if run.actor.status().host_wait == want {
-                assert_eq!(run.table.holding(&run.url), want);
+            if run.actor.status().host_wait == want && run.table.holding(&run.url) == want {
                 return;
             }
             turn().await;
         }
-        panic!("the status never said host_wait {want}");
+        panic!("the status and the table never said host_wait {want}");
     }
 
     /// The window of the first 20 events of `fixtures::synthetic`: one page.
@@ -2683,22 +2685,33 @@ mod actor {
         host_wait_is(&run, false).await;
     }
 
-    /// The dial of the history socket waits for the new connections of the hour of its relay, 12 that the test
-    /// counted (docs/spec/collect.md#limits): the due request waits for its host, and the status says so until the
-    /// hour lets the dial through, then no more. Source of truth: the upgrade times that the replay relay counts, and
-    /// the hour of the test's connections.
-    #[tokio::test(start_paused = true)]
-    async fn history_dial_waits_for_host() {
+    /// The 12 new connections of the hour of the relay of `run`, taken now, at `at` (docs/spec/collect.md#limits).
+    fn spend_relay(run: &Run, at: SocketAddr) {
+        for _ in 0..CONNECTIONS_PER_RELAY {
+            drop(run.table.try_admit(&run.url, &[at], Socket::Other).unwrap());
+        }
+    }
+
+    /// The 60 new connections of the hour of the host of `run`, taken now by 5 other relays of the host, 12 each, at
+    /// `at`: the relay of `run` has all of its own.
+    fn spend_host(run: &Run, at: SocketAddr) {
+        for port in 1..=CONNECTIONS_PER_HOST / CONNECTIONS_PER_RELAY {
+            let other = canonical(&format!("ws://{}:{port}", run.url.host())).unwrap();
+            assert_ne!(other, run.url);
+            for _ in 0..CONNECTIONS_PER_RELAY {
+                drop(run.table.try_admit(&other, &[at], Socket::Other).unwrap());
+            }
+        }
+    }
+
+    /// The dial of the history socket waits for the new connections of the hour that `spend` took: the due request
+    /// waits for its host, and the status says so until the hour lets the dial through, then no more. Source of truth:
+    /// the upgrade times that the replay relay counts, and the hour of the test's connections.
+    async fn dial_waits_for_host(spend: fn(&Run, SocketAddr)) {
         let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
         let mut run = spawn_probe(net.addr(0));
         let spent = Instant::now();
-        for _ in 0..CONNECTIONS_PER_RELAY {
-            drop(
-                run.table
-                    .try_admit(&run.url, &[net.addr(0)], Socket::Other)
-                    .unwrap(),
-            );
-        }
+        spend(&run, net.addr(0));
         run.actor
             .history(twenty(), Class::Paged, SessionId(101), None);
         assert_eq!(run.open().await.session, SessionId(101));
@@ -2707,6 +2720,62 @@ mod actor {
         assert!(run.actor.status().host_wait);
         assert!(net.counters(0).upgrades.is_empty());
 
+        let (_, end) = to_end(&mut run, SessionId(101), &[]).await;
+        assert_eq!((end.status, end.found), (Status::Ok, 20));
+        assert!(net.counters(0).upgrades[0] >= spent + Duration::from_secs(3_600));
+        host_wait_is(&run, false).await;
+    }
+
+    /// The history dial waits for the 12 new connections of the hour of its relay (`dial_waits_for_host`).
+    #[tokio::test(start_paused = true)]
+    async fn history_dial_waits_for_host() {
+        dial_waits_for_host(spend_relay).await;
+    }
+
+    /// The history dial waits for the 60 new connections of the hour of its host, which the other relays of the host
+    /// took (`dial_waits_for_host`).
+    #[tokio::test(start_paused = true)]
+    async fn history_dial_waits_for_its_host_count() {
+        dial_waits_for_host(spend_host).await;
+    }
+
+    /// Holds the clock until the table counts the relay of `run`, which collect holds, as waiting for its host: the
+    /// dial of the history socket waits for its hour and not for the hold. The status says no wait for the host then.
+    async fn held_dial_is_no_wait_for_host(run: &Run) {
+        for _ in 0..10 * TURNS {
+            if run.table.holding(&run.url) {
+                assert!(!run.actor.status().host_wait);
+                return;
+            }
+            turn().await;
+        }
+        panic!("the dial never waited for its host");
+    }
+
+    /// Race: collect holds the relay while the history dial waits for the 12 new connections of the hour of the
+    /// relay; the hold comes before the window, then again during the wait. The request waits for collect too, so
+    /// the status says no wait for the host while the hold lasts, and says it again when the hold ends. After the
+    /// hour the walk ends `ok`, and the status says no wait. Source of truth: the hold that the test sets, the hour
+    /// of the test's connections, and the upgrade times that the replay relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn hold_ends_the_dial_wait_for_host() {
+        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
+        let mut run = spawn_probe(net.addr(0));
+        let spent = Instant::now();
+        spend_relay(&run, net.addr(0));
+        run.actor.hold_reads(true);
+        run.actor
+            .history(twenty(), Class::Paged, SessionId(101), None);
+        held_dial_is_no_wait_for_host(&run).await;
+        run.actor.hold_reads(false);
+        host_wait_is(&run, true).await;
+        run.actor.hold_reads(true);
+        held_dial_is_no_wait_for_host(&run).await;
+        run.actor.hold_reads(false);
+        host_wait_is(&run, true).await;
+        assert!(net.counters(0).upgrades.is_empty());
+
+        advance_to(spent, Duration::from_secs(3_599)).await;
         let (_, end) = to_end(&mut run, SessionId(101), &[]).await;
         assert_eq!((end.status, end.found), (Status::Ok, 20));
         assert!(net.counters(0).upgrades[0] >= spent + Duration::from_secs(3_600));

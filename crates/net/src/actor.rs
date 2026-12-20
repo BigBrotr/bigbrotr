@@ -552,10 +552,12 @@ impl Handle {
     }
 
     /// A clone of the status, its day counters at the UTC day of the clock, with the wait for the host from the table.
+    /// A request of a relay that collect holds waits for collect too, so it is no wait for the host: the dial of the
+    /// history socket does not wait for the hold, so the table can count the relay then (`Table::holding`).
     fn snapshot(&self) -> status::Status {
         let mut s = self.status.borrow().clone();
         s.roll(self.clock.unix_ms());
-        s.host_wait = self.table.holding(&self.url);
+        s.host_wait = !self.control.borrow().hold && self.table.holding(&self.url);
         s
     }
 }
