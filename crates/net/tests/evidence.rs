@@ -27,7 +27,7 @@ use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
 use bigbrotr_replay::{Class as ReplayClass, Header, Hostile, Nip77, Refusal};
 use common::DAY;
 use common::actor::{
-    BASE_MS, Run, config, most_within, replay, spawn_evidence, spawn_history_evidence,
+    BASE_MS, Run, config, limits, most_within, replay, spawn_evidence, spawn_history_evidence,
 };
 use common::tap::{Play, Tap, Up};
 use tokio::time::Instant;
@@ -415,6 +415,106 @@ async fn a_first_answer_held_unread_has_no_delay() {
         run.actor.hold_reads(false);
         match next_evidence(&mut run).await {
             Report::Answered { answer, ms, .. } => assert_eq!((answer, ms), (want, None), "{case}"),
+            other => panic!("{case}: want the first answer, got {other:?}"),
+        }
+        run.stop(Stop::Removed).await;
+    }
+}
+
+/// Hostile (review of #1850, round 3): the system clock steps between the live `REQ` and its first answer, as at an
+/// NTP step or a VM resume. The delay of the answer is the wait that the tap played, on the monotonic clock: never
+/// negative (a step back of 5 s), never 0 ms for a `CLOSED` failure (a step back of 3 s), never an hour (a step
+/// forward of 1 h); so for an event above the message limit, whose answer is its mark, and for the 30 s of silence.
+/// `asked_ms` stays the Unix time of the `REQ` before the step. Source of truth: the waits that the tap plays on the
+/// tokio clock; the test steps only the Unix time of the actor's clock (`Paused::step`), 1 s after the `REQ`.
+#[tokio::test(start_paused = true)]
+async fn a_clock_step_moves_no_first_answer_delay() {
+    const BACK_5_S: i64 = -5_000;
+    const BACK_3_S: i64 = -3_000;
+    const FORWARD_1_H: i64 = 3_600_000;
+    let eose = (3, r#"["EOSE","live"]"#.to_owned());
+    let closed = (3, r#"["CLOSED","live","error: boom"]"#.to_owned());
+    let failed = FirstAnswer::Closed("error: boom".to_owned());
+    let huge = format!(
+        r#"["EVENT","live",{{"content":"{}"}}]"#,
+        "a".repeat(limits().message_max)
+    );
+    // The case, the step of the Unix time, the answer of the relay (after its wait in seconds), the first answer,
+    // its delay.
+    type Case = (&'static str, i64, Option<(u64, String)>, FirstAnswer, i64);
+    let cases: Vec<Case> = vec![
+        (
+            "back 5 s, eose",
+            BACK_5_S,
+            Some(eose.clone()),
+            FirstAnswer::Eose,
+            3_000,
+        ),
+        (
+            "back 5 s, closed",
+            BACK_5_S,
+            Some(closed.clone()),
+            failed.clone(),
+            3_000,
+        ),
+        ("back 3 s, closed", BACK_3_S, Some(closed), failed, 3_000),
+        (
+            "forward 1 h, eose",
+            FORWARD_1_H,
+            Some(eose),
+            FirstAnswer::Eose,
+            3_000,
+        ),
+        (
+            "back 5 s, an event above the message limit",
+            BACK_5_S,
+            Some((3, huge)),
+            FirstAnswer::Event,
+            3_000,
+        ),
+        (
+            "back 5 s, silence",
+            BACK_5_S,
+            None,
+            FirstAnswer::Silence,
+            30_000,
+        ),
+        (
+            "forward 1 h, silence",
+            FORWARD_1_H,
+            None,
+            FirstAnswer::Silence,
+            30_000,
+        ),
+    ];
+    for (case, step, answer, want, delay) in cases {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let tap = Tap::play(net.addr(0), answer_live(answer.into_iter().collect())).await;
+        let mut run = spawn_evidence(tap.addr);
+        assert!(
+            matches!(next_evidence(&mut run).await, Report::Dial(_)),
+            "{case}"
+        );
+        for _ in 0..TURNS {
+            if tap.log().iter().any(|f| f.out && live_req(&f.text)) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            tap.log().iter().any(|f| f.out && live_req(&f.text)),
+            "{case}"
+        );
+        let asked = run.clock.unix_ms();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        run.clock.step(step);
+        match next_evidence(&mut run).await {
+            Report::Answered {
+                asked_ms,
+                ms,
+                answer,
+                ..
+            } => assert_eq!((answer, ms, asked_ms), (want, Some(delay), asked), "{case}"),
             other => panic!("{case}: want the first answer, got {other:?}"),
         }
         run.stop(Stop::Removed).await;

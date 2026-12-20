@@ -577,6 +577,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 }
             };
             let at = self.ctx.shared.clock.unix_ms();
+            // The clock time of the read, for the delay of a first answer.
+            let read_at = self.ctx.shared.clock.now();
             let msg = match frame {
                 Some(Ok(msg)) => msg,
                 Some(Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong {
@@ -600,7 +602,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 Message::Binary(_) => {
                     // Every binary message is a mark: `limit::Limit` drops those of the relay, no NIP-01 messages.
                     if let Some(mark) = c.socket.ws.get_mut().mark()
-                        && let Some(after) = self.dropped(c, mark, at).await
+                        && let Some(after) = self.dropped(c, mark, at, read_at).await
                     {
                         return after;
                     }
@@ -610,7 +612,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 Message::Ping(_) | Message::Frame(_) => continue,
             };
             self.deliver(c, Some(&text), at).await;
-            self.first_answer(c, &text, at).await;
+            self.first_answer(c, &text, read_at).await;
             // The bytes of the message hold a live permit from here on; without room the socket is not read until
             // one is free (`Next::Permit`).
             let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
@@ -665,7 +667,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
         if silence_at(c).is_some_and(|at| now >= at) {
-            self.answered(c, FirstAnswer::Silence, now_ms).await;
+            self.answered(c, FirstAnswer::Silence, now).await;
         }
         if let Some(done) = self.delivered.ended(now_ms) {
             self.emit(c, Report::Delivered(done)).await;

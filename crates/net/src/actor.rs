@@ -221,8 +221,9 @@ pub enum Report {
     /// tried no connection and gives none.
     Dial(Box<Dial>),
     /// With `Shared::evidence`: the first answer of a live `REQ` that went out at `asked_ms`, decided when its frame
-    /// is read, before it waits for its permit. `ms`: from the `REQ` to the answer; `None` when reading stopped in
-    /// between (a hold of collect or another brake of ours), as the time of the answer is then not known
+    /// is read, before it waits for its permit. `ms`: from the `REQ` to the answer on the monotonic clock, as the
+    /// phases of a dial, so never negative and not moved by a step of the system clock; `None` when reading stopped
+    /// in between (a hold of collect or another brake of ours), as the time of the answer is then not known
     /// (docs/spec/census.md#check-result). The 30 s of `Silence` count only the time in which the socket was read. A
     /// socket that ends before any answer and before the silence limit gives none.
     Answered {

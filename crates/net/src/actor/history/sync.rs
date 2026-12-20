@@ -159,16 +159,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         }
                         _ => status,
                     };
-                    // The set holds its permit for the life of the session (docs/spec/collect.md#nip77); its memory
-                    // goes back with it, before the end of the session waits for room in the channel of collect.
+                    // The set holds its permit for the life of the session (docs/spec/collect.md#nip77).
                     drop(permit);
-                    drop(local);
                     self.local = 0;
                     status
                 }
                 None => Status::Interrupted,
             }
         };
+        // The memory of the set goes back on every path before the end of the session waits for room in the channel
+        // of collect.
+        drop(local);
         self.credit(&None);
         let ended = self.ctx.shared.clock.unix_ms();
         if status == Status::Ok && w.t_from < w.t_to {

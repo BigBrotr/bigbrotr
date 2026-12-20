@@ -9,7 +9,7 @@
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,18 +44,27 @@ const HELD_TURNS: usize = 1_000;
 /// The tokio clock, paused in the tests, as the monotonic clock and as Unix time from `BASE_MS`.
 pub(crate) struct Paused {
     start: Instant,
+    /// The sum of the steps of the Unix time (`step`).
+    stepped_ms: AtomicI64,
 }
 
 impl Paused {
     pub(crate) fn new() -> Self {
         Self {
             start: Instant::now(),
+            stepped_ms: AtomicI64::new(0),
         }
     }
 
-    /// The Unix milliseconds of a tokio instant, as the actor reads them.
+    /// The Unix milliseconds of a tokio instant, as the actor reads them while no step moved them.
     pub(crate) fn unix_ms_at(&self, t: Instant) -> i64 {
         BASE_MS + i64::try_from((t - self.start).as_millis()).unwrap()
+    }
+
+    /// The Unix time jumps by `ms` (back when negative) and the monotonic clock does not, as the system clock does
+    /// at an NTP step or a VM resume.
+    pub(crate) fn step(&self, ms: i64) {
+        self.stepped_ms.fetch_add(ms, Ordering::SeqCst);
     }
 }
 
@@ -65,7 +74,7 @@ impl Clock for Paused {
     }
 
     fn unix_ms(&self) -> i64 {
-        self.unix_ms_at(Instant::now())
+        self.unix_ms_at(Instant::now()) + self.stepped_ms.load(Ordering::SeqCst)
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
